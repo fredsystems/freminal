@@ -212,7 +212,7 @@ enum KittyFileError {
     #[error("file is shorter than the requested range")]
     ShortRead,
     /// The path no longer resolves to the object that was opened.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[error("path no longer resolves to the opened file")]
     ChangedDuringOpen,
     /// The path has no parent directory or no file name to delete by.
@@ -294,10 +294,10 @@ struct LoadedKittyFile {
     /// The file contents.
     data: Vec<u8>,
     /// Whether the file is deleted once read. On Windows it already has been
-    /// by the time this value exists: the handle that read it was opened
-    /// delete-on-close and has been dropped. If that open was refused (a
-    /// sharing violation or access denied) the file was read through an
-    /// ordinary open instead and this is [`KittyFileFate::Keep`].
+    /// by the time this value exists: the handle that read it was marked for
+    /// deletion and has been dropped. If the open that allows marking was
+    /// refused (a sharing violation or access denied) the file was read
+    /// through an ordinary open instead and this is [`KittyFileFate::Keep`].
     fate: KittyFileFate,
     /// The identity of the opened object, so a `t=t` deletion can be bound
     /// to the file that was actually read rather than to whatever the path
@@ -355,40 +355,52 @@ fn require_regular_file(file: std::fs::File) -> Result<std::fs::File, KittyFileE
     }
 }
 
-/// Open `canonical` read-only so that the file is deleted when the returned
-/// handle is closed, and confirm the handle is a regular file.
+/// How a file opened for a deleting `t=t` read was obtained.
+#[cfg(windows)]
+enum KittyDeleteOpen {
+    /// Opened with `DELETE` access, and the handle resolves to the vetted
+    /// path: it may be marked for deletion once the read has run.
+    Deletable(std::fs::File),
+    /// `DELETE` access was refused, so the file was opened for reading only
+    /// and must be left in place.
+    ReadOnly(std::fs::File),
+}
+
+/// Open `canonical` for reading with the access needed to delete it by
+/// handle, and confirm the handle is the file that was vetted.
 ///
 /// Windows has no handle-relative unlink in `std`, and deleting by pathname
 /// would delete whatever the path names by then. `FILE_FLAG_DELETE_ON_CLOSE`
-/// ties the deletion to the handle: the file deleted is the file read. The
-/// open asks for `DELETE` access, which that flag requires, and shares
-/// read, write and delete so that it cannot fail on another process holding
-/// the file open, which `t=t` clients routinely do.
-///
-/// The deletion also happens if a later step rejects the file (it is too
-/// large, or fails to read). That is intended: the caller has already
-/// established that the file is a `tty-graphics-protocol` temporary file the
-/// client handed over for consumption.
+/// is not used because it fires on every close, including when the handle
+/// turns out to be a different file. Instead the open asks for `DELETE`
+/// access (and shares read, write and delete, so it cannot fail on another
+/// process holding the file open, which `t=t` clients routinely do), and the
+/// caller marks the file for deletion with [`mark_handle_for_deletion`] only
+/// after the read has run, and only for a [`KittyDeleteOpen::Deletable`]
+/// handle.
 ///
 /// The open does not follow a link in the final path component
 /// (`FILE_FLAG_OPEN_REPARSE_POINT`), so a link swapped in after
 /// canonicalisation is opened as the link itself, and the handle is rejected
 /// unless it is a regular file that is not a reparse point. The target of such
-/// a link is never opened, read or deleted; only the link entry itself is
-/// removed when the rejected handle closes.
+/// a link is never opened, read or deleted, and neither is the link.
+///
+/// The path the handle resolves to (`GetFinalPathNameByHandleW`) must equal
+/// `canonical`. A handle that resolves elsewhere means the path was swapped
+/// between canonicalisation and the open; it is refused as
+/// [`KittyFileError::ChangedDuringOpen`], so nothing is read or deleted.
 ///
 /// Asking for `DELETE` access can be refused (a sharing violation, because
 /// another process holds the file open without `FILE_SHARE_DELETE`, or access
-/// denied, for example on a read-only file). The image must still load, as it
-/// did before the deletion was bound to the handle, so that refusal falls back
-/// to an ordinary read-only open and the returned fate is
-/// [`KittyFileFate::Keep`].
+/// denied, for example on a read-only file). The image must still load, so
+/// that refusal falls back to an ordinary read-only open that is never
+/// deleted.
 #[cfg(windows)]
-fn open_regular_kitty_file_deleting_on_close(
+fn open_regular_kitty_file_for_delete(
     canonical: &std::path::Path,
-) -> Result<(std::fs::File, KittyFileFate), KittyFileError> {
+) -> Result<KittyDeleteOpen, KittyFileError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use winapi::um::winbase::{FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT};
+    use winapi::um::winbase::FILE_FLAG_OPEN_REPARSE_POINT;
     use winapi::um::winnt::{
         DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GENERIC_READ,
     };
@@ -396,16 +408,18 @@ fn open_regular_kitty_file_deleting_on_close(
     let file = match std::fs::OpenOptions::new()
         .access_mode(GENERIC_READ | DELETE)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(canonical)
     {
         Ok(file) => file,
         Err(e) if delete_open_refusal_allows_plain_read(&e) => {
             tracing::debug!(
-                "Kitty graphics: not deleting {}: delete-on-close open refused ({e}); reading without deletion",
+                "Kitty graphics: not deleting {}: open with delete access refused ({e}); reading without deletion",
                 canonical.display()
             );
-            return Ok((open_regular_kitty_file(canonical)?, KittyFileFate::Keep));
+            return Ok(KittyDeleteOpen::ReadOnly(open_regular_kitty_file(
+                canonical,
+            )?));
         }
         Err(e) => return Err(KittyFileError::Open(e)),
     };
@@ -414,7 +428,214 @@ fn open_regular_kitty_file_deleting_on_close(
     if !metadata.is_file() || is_reparse_point_attributes(metadata.file_attributes()) {
         return Err(KittyFileError::NotRegularFile);
     }
-    Ok((file, KittyFileFate::Delete))
+
+    let final_path = final_path_of_handle(&file).map_err(KittyFileError::Open)?;
+    match check_handle_path(&final_path, canonical) {
+        HandlePathCheck::Matched => Ok(KittyDeleteOpen::Deletable(file)),
+        HandlePathCheck::Mismatched => Err(KittyFileError::ChangedDuringOpen),
+    }
+}
+
+/// Whether the path an open handle resolves to is the path that was vetted.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HandlePathCheck {
+    Matched,
+    Mismatched,
+}
+
+/// Compare the path a handle resolves to with the canonical path that was
+/// vetted before the open.
+///
+/// Both are the normalised `\\?\` DOS form (`std::fs::canonicalize` and
+/// `GetFinalPathNameByHandleW` with `VOLUME_NAME_DOS | FILE_NAME_NORMALIZED`
+/// both report the on-disk spelling of the file), so the comparison is exact.
+/// It is deliberately not case-insensitive: on a directory marked
+/// case-sensitive, two names that differ only in case are different files, and
+/// a false mismatch only costs a refused read while a false match could accept
+/// a swapped entry. Pure logic, testable on every platform.
+#[cfg(any(windows, test))]
+fn check_handle_path(final_path: &std::ffi::OsStr, canonical: &std::path::Path) -> HandlePathCheck {
+    if final_path == canonical.as_os_str() {
+        HandlePathCheck::Matched
+    } else {
+        HandlePathCheck::Mismatched
+    }
+}
+
+/// The longest path `GetFinalPathNameByHandleW` can return, in UTF-16 units
+/// including the terminating NUL: the 32 767-unit extended-length path limit
+/// plus one.
+#[cfg(any(windows, test))]
+const MAX_FINAL_PATH_UNITS: usize = 32_768;
+/// The first buffer offered to `GetFinalPathNameByHandleW`; almost every path
+/// fits, so the retry is the exception.
+#[cfg(windows)]
+const INITIAL_FINAL_PATH_UNITS: usize = 1024;
+/// Calls made to `GetFinalPathNameByHandleW` before giving up: one with the
+/// initial buffer, one with the size it reported, and one spare in case the
+/// path grew in between.
+#[cfg(windows)]
+const MAX_FINAL_PATH_ATTEMPTS: usize = 3;
+
+/// What to do after a call to `GetFinalPathNameByHandleW`.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FinalPathStep {
+    /// The call succeeded; the path is this many UTF-16 units long.
+    Complete(usize),
+    /// The buffer was too small; call again with a buffer of this many units.
+    Retry(usize),
+    /// The call failed, or asked for more than [`MAX_FINAL_PATH_UNITS`].
+    Failed,
+}
+
+/// Interpret the return value of `GetFinalPathNameByHandleW` for a buffer of
+/// `buffer_len` units.
+///
+/// `0` is failure. A value below `buffer_len` is the length written, without
+/// the NUL. A value at or above it is the size needed including the NUL, and is
+/// honoured only up to [`MAX_FINAL_PATH_UNITS`] so a hostile or corrupt
+/// answer cannot drive an unbounded allocation. Pure logic, testable on every
+/// platform.
+#[cfg(any(windows, test))]
+fn final_path_step(returned: u32, buffer_len: usize) -> FinalPathStep {
+    // An unrepresentable size is treated as an oversized one.
+    let returned = usize::value_from(returned).unwrap_or(usize::MAX);
+    if returned == 0 {
+        FinalPathStep::Failed
+    } else if returned < buffer_len {
+        FinalPathStep::Complete(returned)
+    } else if returned > buffer_len && returned <= MAX_FINAL_PATH_UNITS {
+        FinalPathStep::Retry(returned)
+    } else {
+        FinalPathStep::Failed
+    }
+}
+
+/// The path `file`'s handle resolves to, as the normalised DOS path.
+#[cfg(windows)]
+fn final_path_of_handle(file: &std::fs::File) -> std::io::Result<std::ffi::OsString> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use winapi::shared::minwindef::DWORD;
+    use winapi::um::fileapi::GetFinalPathNameByHandleW;
+    use winapi::um::winbase::VOLUME_NAME_DOS;
+
+    /// `FILE_NAME_NORMALIZED`, which is zero and so is the default.
+    const FILE_NAME_NORMALIZED: DWORD = 0x0;
+
+    let mut buffer = vec![0u16; INITIAL_FINAL_PATH_UNITS];
+    for _ in 0..MAX_FINAL_PATH_ATTEMPTS {
+        let units = DWORD::value_from(buffer.len())
+            .map_err(|_| std::io::Error::other("final path buffer too large"))?;
+        // SAFETY: FFI call; `file` owns a valid handle for the duration of the
+        // call, and `buffer` is a writable allocation of exactly `units`
+        // UTF-16 units that outlives it.
+        let returned = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle().cast(),
+                buffer.as_mut_ptr(),
+                units,
+                VOLUME_NAME_DOS | FILE_NAME_NORMALIZED,
+            )
+        };
+        match final_path_step(returned, buffer.len()) {
+            FinalPathStep::Complete(len) => {
+                return buffer
+                    .get(..len)
+                    .map(std::ffi::OsString::from_wide)
+                    .ok_or_else(|| std::io::Error::other("final path length out of range"));
+            }
+            FinalPathStep::Retry(needed) => buffer.resize(needed, 0),
+            FinalPathStep::Failed if returned == 0 => return Err(std::io::Error::last_os_error()),
+            FinalPathStep::Failed => return Err(std::io::Error::other("final path too long")),
+        }
+    }
+    Err(std::io::Error::other("final path kept changing size"))
+}
+
+/// Mark the file `file` is open on for deletion, effective when the last
+/// handle to it closes.
+///
+/// `SetFileInformationByHandle` with `FileDispositionInfo` acts on the file
+/// object the handle refers to, so the file deleted is the file that was read.
+/// The handle must have been opened with `DELETE` access.
+#[cfg(windows)]
+fn mark_handle_for_deletion(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use winapi::shared::minwindef::DWORD;
+    use winapi::shared::ntdef::TRUE;
+    use winapi::um::fileapi::{FILE_DISPOSITION_INFO, SetFileInformationByHandle};
+    use winapi::um::minwinbase::FileDispositionInfo;
+
+    let mut info = FILE_DISPOSITION_INFO { DeleteFile: TRUE };
+    let size = DWORD::value_from(std::mem::size_of::<FILE_DISPOSITION_INFO>())
+        .map_err(|_| std::io::Error::other("disposition info too large"))?;
+    // SAFETY: FFI call; `file` owns a valid handle for the duration of the
+    // call, and `info` is a live, writable `FILE_DISPOSITION_INFO` of exactly
+    // `size` bytes, which is the structure `FileDispositionInfo` names.
+    let succeeded = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle().cast(),
+            FileDispositionInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            size,
+        )
+    };
+    if succeeded == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Read `canonical` on Windows, deleting it afterwards when `fate` says to.
+///
+/// A file whose fate is [`KittyFileFate::Delete`] is opened by
+/// [`open_regular_kitty_file_for_delete`]. After the read has run, whatever its
+/// outcome, the file is marked for deletion through the same handle and the
+/// handle is closed, so the file is gone by the time this returns. A refused
+/// delete-access open reads without deleting and reports
+/// [`KittyFileFate::Keep`].
+#[cfg(windows)]
+fn read_vetted_kitty_file(
+    _original: &std::path::Path,
+    canonical: std::path::PathBuf,
+    fate: KittyFileFate,
+    window: FileWindow,
+    cap: u64,
+) -> Result<LoadedKittyFile, KittyFileError> {
+    let (file, fate) = match fate {
+        KittyFileFate::Keep => (open_regular_kitty_file(&canonical)?, KittyFileFate::Keep),
+        KittyFileFate::Delete => match open_regular_kitty_file_for_delete(&canonical)? {
+            KittyDeleteOpen::Deletable(file) => (file, KittyFileFate::Delete),
+            KittyDeleteOpen::ReadOnly(file) => (file, KittyFileFate::Keep),
+        },
+    };
+
+    // Read through a duplicate so the original handle stays open to carry the
+    // deletion mark.
+    let read = file
+        .try_clone()
+        .map_err(KittyFileError::Read)
+        .and_then(|reader| read_file_window(reader, window, cap));
+
+    if fate == KittyFileFate::Delete
+        && let Err(e) = mark_handle_for_deletion(&file)
+    {
+        tracing::debug!(
+            "Kitty graphics: failed to mark {} for deletion: {e}",
+            canonical.display()
+        );
+    }
+    drop(file);
+
+    Ok(LoadedKittyFile {
+        canonical,
+        data: read?,
+        fate,
+    })
 }
 
 /// `ERROR_ACCESS_DENIED`.
@@ -521,17 +742,18 @@ struct FileWindow {
 /// Read the [`FileWindow`] of the already-opened, already-verified `file`.
 ///
 /// The read goes through [`read_capped`], so nothing is allocated from the
-/// sender's `S=`: the buffer grows only as bytes arrive, and a window past the
-/// [`MAX_KITTY_FILE_BYTES`] cap is refused. A read that comes up short of an
+/// sender's `S=`: the buffer grows only as bytes arrive, and a window past
+/// `cap` bytes is refused as [`KittyFileError::TooLarge`]. Production passes
+/// [`MAX_KITTY_FILE_BYTES`]. A read that comes up short of an
 /// explicit `S=`, or that finds nothing at all (an offset at or past the end
 /// of the file), is [`KittyFileError::ShortRead`].
 fn read_file_window(
     mut file: std::fs::File,
     window: FileWindow,
+    cap: u64,
 ) -> Result<Vec<u8>, KittyFileError> {
     use std::io::{Read as _, Seek as _, SeekFrom};
 
-    let cap = u64::value_from(MAX_KITTY_FILE_BYTES).map_err(|_| KittyFileError::TooLarge)?;
     file.seek(SeekFrom::Start(window.offset))
         .map_err(KittyFileError::Read)?;
 
@@ -575,8 +797,11 @@ fn kitty_path_allowed_on_windows(path_str: &str) -> bool {
 ///
 /// The result carries the canonical path and (on unix) the identity of the
 /// opened object, so a `t=t` deletion targets exactly what was read. On
-/// Windows a file whose fate is [`KittyFileFate::Delete`] is opened
-/// delete-on-close and is gone once this function returns.
+/// Windows a file whose fate is [`KittyFileFate::Delete`] is marked for
+/// deletion through its handle and is gone once this function returns. On
+/// either platform a marked file is also deleted when this function fails
+/// after the open; see [`read_opened_kitty_file`] and
+/// [`read_vetted_kitty_file`].
 fn load_kitty_file(
     payload: &[u8],
     usage: KittyFileUse,
@@ -600,23 +825,67 @@ fn load_kitty_file(
     }
 
     let fate = kitty_file_fate(usage, &canonical);
-    #[cfg(windows)]
-    let (file, fate) = match fate {
-        KittyFileFate::Delete => open_regular_kitty_file_deleting_on_close(&canonical)?,
-        KittyFileFate::Keep => (open_regular_kitty_file(&canonical)?, KittyFileFate::Keep),
-    };
-    #[cfg(not(windows))]
+    let cap = u64::value_from(MAX_KITTY_FILE_BYTES).map_err(|_| KittyFileError::TooLarge)?;
+    read_vetted_kitty_file(path, canonical, fate, window, cap)
+}
+
+/// Read the file at `canonical` on unix, deleting it if `fate` says to and the
+/// read fails.
+///
+/// Nothing is deleted before the open succeeds, so a refused policy or a
+/// failed open leaves the file alone. Once `file` is open, every failure
+/// ([`verify_opened_kitty_file`], a read error, an oversized file, a window
+/// the file cannot supply) of a [`KittyFileFate::Delete`] file deletes it
+/// through [`delete_kitty_temp_entry`], matching Windows, where the deletion
+/// mark is set whatever the read did. The deletion is checked against the
+/// identity of the handle that was opened, so when the path was swapped for
+/// another file the replacement is refused and survives.
+///
+/// `cap` is the most bytes a read may return; see [`read_file_window`].
+#[cfg(unix)]
+fn read_opened_kitty_file(
+    file: std::fs::File,
+    original: &std::path::Path,
+    canonical: std::path::PathBuf,
+    fate: KittyFileFate,
+    window: FileWindow,
+    cap: u64,
+) -> Result<LoadedKittyFile, KittyFileError> {
+    let opened = FileIdentity::of(&file.metadata().map_err(KittyFileError::Open)?);
+    let read = verify_opened_kitty_file(&file, original, &canonical)
+        .and_then(|identity| read_file_window(file, window, cap).map(|data| (identity, data)));
+    match read {
+        Ok((identity, data)) => Ok(LoadedKittyFile {
+            canonical,
+            data,
+            fate,
+            identity,
+        }),
+        Err(error) => {
+            if fate == KittyFileFate::Delete {
+                if let Err(e) = delete_kitty_temp_entry(&canonical, opened) {
+                    tracing::debug!("Kitty graphics: kept temp file after a failed read: {e}");
+                } else {
+                    tracing::debug!("Kitty graphics: deleted temp file after a failed read");
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Open and read the file at `canonical` on unix. See
+/// [`read_opened_kitty_file`] for what a failure does to the file.
+#[cfg(unix)]
+fn read_vetted_kitty_file(
+    original: &std::path::Path,
+    canonical: std::path::PathBuf,
+    fate: KittyFileFate,
+    window: FileWindow,
+    cap: u64,
+) -> Result<LoadedKittyFile, KittyFileError> {
     let file = open_regular_kitty_file(&canonical)?;
-    #[cfg(unix)]
-    let identity = verify_opened_kitty_file(&file, path, &canonical)?;
-    let data = read_file_window(file, window)?;
-    Ok(LoadedKittyFile {
-        canonical,
-        data,
-        fate,
-        #[cfg(unix)]
-        identity,
-    })
+    read_opened_kitty_file(file, original, canonical, fate, window, cap)
 }
 
 /// Whether a `t=t` file at `canonical` may be deleted after reading.
@@ -660,12 +929,23 @@ fn may_delete_kitty_temp_file(canonical: &std::path::Path) -> bool {
 /// to a different directory.
 #[cfg(unix)]
 fn delete_kitty_temp_file(loaded: &LoadedKittyFile) -> Result<(), KittyFileError> {
+    delete_kitty_temp_entry(&loaded.canonical, loaded.identity)
+}
+
+/// Delete the entry at `canonical` if it is still the object `identity`
+/// names. See [`delete_kitty_temp_file`] for the procedure and its residual
+/// window; this form exists so a file whose read failed, and so produced no
+/// [`LoadedKittyFile`], can be deleted the same way.
+#[cfg(unix)]
+fn delete_kitty_temp_entry(
+    canonical: &std::path::Path,
+    identity: FileIdentity,
+) -> Result<(), KittyFileError> {
     use nix::fcntl::{OFlag, open, openat};
     use nix::sys::stat::Mode;
     use nix::unistd::{UnlinkatFlags, unlinkat};
 
-    let (Some(parent), Some(name)) = (loaded.canonical.parent(), loaded.canonical.file_name())
-    else {
+    let (Some(parent), Some(name)) = (canonical.parent(), canonical.file_name()) else {
         return Err(KittyFileError::DeleteTargetInvalid);
     };
 
@@ -686,7 +966,7 @@ fn delete_kitty_temp_file(loaded: &LoadedKittyFile) -> Result<(), KittyFileError
     let metadata = std::fs::File::from(entry)
         .metadata()
         .map_err(KittyFileError::Delete)?;
-    if !metadata.is_file() || FileIdentity::of(&metadata) != loaded.identity {
+    if !metadata.is_file() || FileIdentity::of(&metadata) != identity {
         return Err(KittyFileError::DeleteTargetChanged);
     }
 
@@ -696,11 +976,11 @@ fn delete_kitty_temp_file(loaded: &LoadedKittyFile) -> Result<(), KittyFileError
 
 /// Confirm the deletion of the `t=t` file that `loaded` was read from.
 ///
-/// Windows: the file was opened delete-on-close by [`load_kitty_file`] and the
-/// handle was dropped after reading, so the file deleted is the file read (see
-/// [`open_regular_kitty_file_deleting_on_close`]). All that is left is to
-/// report an entry still present at the path, which means something else held
-/// it open at the time.
+/// Windows: [`load_kitty_file`] marked the file for deletion through the handle
+/// that read it and dropped that handle, so the file deleted is the file read
+/// (see [`open_regular_kitty_file_for_delete`]). All that is left is to report
+/// an entry still present at the path, which means something else held it open
+/// at the time.
 #[cfg(windows)]
 fn delete_kitty_temp_file(loaded: &LoadedKittyFile) -> Result<(), KittyFileError> {
     if loaded.canonical.exists() {
@@ -2264,6 +2544,9 @@ impl TerminalHandler {
     /// [`KittyFileUse::Consume`] (`t=t`), the file is removed after reading, but only when it
     /// lives in a known temporary directory and carries the
     /// `tty-graphics-protocol` marker (see [`may_delete_kitty_temp_file`]).
+    /// Such a file is removed even when the read fails after the open (too
+    /// large, short read, read error), inside [`load_kitty_file`]; a file the
+    /// policy refuses, or that cannot be opened, is never touched.
     ///
     /// `window` selects the byte range (`O=` / `S=`) read from the opened
     /// file; a range the file cannot supply fails like any other read.
@@ -4641,7 +4924,7 @@ mod tests {
     #[cfg(windows)]
     use super::{
         KittyFileFate, KittyFileUse, WIN32_FILE_ATTRIBUTE_REPARSE_POINT, delete_kitty_temp_file,
-        load_kitty_file, open_regular_kitty_file_deleting_on_close,
+        load_kitty_file, open_regular_kitty_file_for_delete,
     };
 
     /// The property the macOS `mmap` reader relies on: XNU rejects a second
@@ -4703,11 +4986,12 @@ mod tests {
         open_regular_kitty_file, verify_opened_kitty_file,
     };
     use super::{
-        FileWindow, KittyFileError, MAX_KITTY_IMAGE_DIMENSION, MAX_SHM_NAME_BYTES, PayloadLimits,
-        ShmBoundsError, WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_SHARING_VIOLATION,
-        decode_png_limited, delete_open_refusal_allows_plain_read, is_refused_kitty_path,
-        is_reparse_point_attributes, kitty_path_allowed_on_windows, read_capped, read_file_window,
-        shm_name_is_safe, shm_read_bounds,
+        FileWindow, FinalPathStep, HandlePathCheck, KittyFileError, MAX_FINAL_PATH_UNITS,
+        MAX_KITTY_IMAGE_DIMENSION, MAX_SHM_NAME_BYTES, PayloadLimits, ShmBoundsError,
+        WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_SHARING_VIOLATION, check_handle_path,
+        decode_png_limited, delete_open_refusal_allows_plain_read, final_path_step,
+        is_refused_kitty_path, is_reparse_point_attributes, kitty_path_allowed_on_windows,
+        read_capped, shm_name_is_safe, shm_read_bounds,
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     use super::{KITTY_SHM_READ_CHUNK, read_kitty_shm_object};
@@ -9139,6 +9423,57 @@ mod tests {
     }
 
     #[test]
+    fn kitty_handle_path_check_is_an_exact_comparison() {
+        use std::ffi::OsStr;
+        use std::path::Path;
+
+        let canonical = Path::new(r"\\?\C:\Temp\tty-graphics-protocol-x.png");
+        assert_eq!(
+            check_handle_path(
+                OsStr::new(r"\\?\C:\Temp\tty-graphics-protocol-x.png"),
+                canonical
+            ),
+            HandlePathCheck::Matched
+        );
+        for different in [
+            r"\\?\C:\Temp\tty-graphics-protocol-y.png",
+            r"\\?\C:\Temp\TTY-GRAPHICS-PROTOCOL-X.PNG",
+            r"\\?\D:\Temp\tty-graphics-protocol-x.png",
+            r"C:\Temp\tty-graphics-protocol-x.png",
+            "",
+        ] {
+            assert_eq!(
+                check_handle_path(OsStr::new(different), canonical),
+                HandlePathCheck::Mismatched,
+                "{different:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn kitty_final_path_step_bounds_the_retry() {
+        // Failure and a missing length.
+        assert_eq!(final_path_step(0, 1024), FinalPathStep::Failed);
+        // A path that fits, with room for the NUL.
+        assert_eq!(final_path_step(1, 1024), FinalPathStep::Complete(1));
+        assert_eq!(final_path_step(1023, 1024), FinalPathStep::Complete(1023));
+        // A path that needs a larger buffer: the reported size includes the NUL.
+        assert_eq!(final_path_step(1025, 1024), FinalPathStep::Retry(1025));
+        assert_eq!(
+            final_path_step(u32::try_from(MAX_FINAL_PATH_UNITS).unwrap(), 1024),
+            FinalPathStep::Retry(MAX_FINAL_PATH_UNITS)
+        );
+        // Beyond the extended-length path limit nothing is allocated.
+        assert_eq!(
+            final_path_step(u32::try_from(MAX_FINAL_PATH_UNITS + 1).unwrap(), 1024),
+            FinalPathStep::Failed
+        );
+        assert_eq!(final_path_step(u32::MAX, 1024), FinalPathStep::Failed);
+        // An answer that does not grow the buffer cannot make progress.
+        assert_eq!(final_path_step(1024, 1024), FinalPathStep::Failed);
+    }
+
+    #[test]
     #[cfg(windows)]
     fn kitty_windows_reparse_attribute_constant_matches_winapi() {
         assert_eq!(
@@ -9177,7 +9512,7 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    fn kitty_delete_on_close_open_rejects_a_link_without_touching_its_target() {
+    fn kitty_delete_open_rejects_a_link_without_touching_its_target() {
         let target = write_unique_png("tty-graphics-protocol-target-");
         let link = target.with_file_name(format!(
             "tty-graphics-protocol-link-{}.png",
@@ -9192,17 +9527,19 @@ mod tests {
             return;
         }
 
-        let result = open_regular_kitty_file_deleting_on_close(&link);
+        let result = open_regular_kitty_file_for_delete(&link);
         let target_survived = target.exists();
+        let link_survived = link.symlink_metadata().is_ok();
         let _ = std::fs::remove_file(&link);
         let _ = std::fs::remove_file(&target);
 
         assert!(
             matches!(result, Err(KittyFileError::NotRegularFile)),
             "a link must be rejected, got {:?}",
-            result.map(|(_, fate)| fate)
+            result.map(|_| ())
         );
         assert!(target_survived, "the link's target must not be deleted");
+        assert!(link_survived, "the link itself must not be deleted");
     }
 
     #[test]
@@ -9312,6 +9649,253 @@ mod tests {
 
         assert!(result.is_ok(), "{result:?}");
         assert!(gone, "the verified file should be unlinked");
+    }
+
+    /// The production file-size cap, as the `u64` the window reader takes.
+    fn test_file_cap() -> u64 {
+        u64::try_from(super::MAX_KITTY_FILE_BYTES).unwrap()
+    }
+
+    /// [`super::read_file_window`] with the production cap.
+    fn read_file_window(
+        file: std::fs::File,
+        window: FileWindow,
+    ) -> Result<Vec<u8>, KittyFileError> {
+        super::read_file_window(file, window, test_file_cap())
+    }
+
+    /// A window starting past the end of a one-pixel PNG, so the read finds
+    /// nothing after a successful open.
+    #[cfg(unix)]
+    const WINDOW_PAST_EOF: FileWindow = FileWindow {
+        offset: 1 << 20,
+        length: None,
+        format_cap: None,
+    };
+
+    #[test]
+    #[cfg(unix)]
+    fn kitty_failed_read_deletes_a_marked_consumed_file() {
+        let path = write_unique_png("tty-graphics-protocol-failed-read-");
+
+        let result = load_kitty_file(
+            path.to_str().expect("utf-8").as_bytes(),
+            KittyFileUse::Consume,
+            WINDOW_PAST_EOF,
+        );
+        let gone = !path.exists();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(
+            matches!(result, Err(KittyFileError::ShortRead)),
+            "the read must fail: {:?}",
+            result.map(|loaded| loaded.data.len())
+        );
+        assert!(gone, "a marked t=t file is deleted when the read fails");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn kitty_failed_read_keeps_a_file_the_policy_does_not_delete() {
+        let unmarked = write_unique_png("freminal_failed_read_unmarked_");
+        let marked_read = write_unique_png("tty-graphics-protocol-failed-read-t-f-");
+
+        let unmarked_result = load_kitty_file(
+            unmarked.to_str().expect("utf-8").as_bytes(),
+            KittyFileUse::Consume,
+            WINDOW_PAST_EOF,
+        );
+        let marked_read_result = load_kitty_file(
+            marked_read.to_str().expect("utf-8").as_bytes(),
+            KittyFileUse::Read,
+            WINDOW_PAST_EOF,
+        );
+        let unmarked_survived = unmarked.exists();
+        let marked_read_survived = marked_read.exists();
+        let _ = std::fs::remove_file(&unmarked);
+        let _ = std::fs::remove_file(&marked_read);
+
+        assert!(matches!(unmarked_result, Err(KittyFileError::ShortRead)));
+        assert!(matches!(marked_read_result, Err(KittyFileError::ShortRead)));
+        assert!(
+            unmarked_survived,
+            "a file without the marker is never deleted"
+        );
+        assert!(marked_read_survived, "t=f never deletes");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn kitty_failed_read_of_a_file_with_fate_keep_deletes_nothing() {
+        // The deletion policy refuses a marked file outside a temporary
+        // directory (see the fate test above); whatever the read then does,
+        // a `Keep` file is left alone.
+        let path = write_unique_png("tty-graphics-protocol-keep-on-failure-");
+        let canonical = std::fs::canonicalize(&path).expect("canonicalise");
+
+        let result = super::read_vetted_kitty_file(
+            &canonical,
+            canonical.clone(),
+            super::KittyFileFate::Keep,
+            WINDOW_PAST_EOF,
+            test_file_cap(),
+        );
+        let survived = path.exists();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(matches!(result, Err(KittyFileError::ShortRead)));
+        assert!(survived, "a Keep file is not deleted when its read fails");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn kitty_consume_of_a_fifo_is_refused_and_not_deleted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo = dir.path().join("tty-graphics-protocol-fifo");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("mkfifo");
+
+        let result = load_kitty_file(
+            fifo.to_str().expect("utf-8").as_bytes(),
+            KittyFileUse::Consume,
+            FileWindow::default(),
+        );
+
+        assert!(matches!(result, Err(KittyFileError::NotRegularFile)));
+        assert!(fifo.exists(), "a file that is not regular is not deleted");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn kitty_too_large_file_is_deleted_only_when_marked() {
+        const CAP: u64 = 16;
+        let contents = [7u8; 64];
+        let marked = write_unique_bytes("tty-graphics-protocol-too-large-", &contents);
+        let unmarked = write_unique_bytes("freminal_too_large_unmarked_", &contents);
+        let exact = write_unique_bytes("tty-graphics-protocol-exact-cap-", &contents[..16]);
+
+        let read = |path: &std::path::Path, cap: u64| {
+            let canonical = std::fs::canonicalize(path).expect("canonicalise");
+            let fate = super::kitty_file_fate(KittyFileUse::Consume, &canonical);
+            super::read_vetted_kitty_file(
+                &canonical,
+                canonical.clone(),
+                fate,
+                FileWindow::default(),
+                cap,
+            )
+        };
+        let marked_result = read(&marked, CAP);
+        let unmarked_result = read(&unmarked, CAP);
+        let exact_result = read(&exact, CAP);
+        let marked_survived = marked.exists();
+        let unmarked_survived = unmarked.exists();
+        let exact_survived = exact.exists();
+        for path in [&marked, &unmarked, &exact] {
+            let _ = std::fs::remove_file(path);
+        }
+
+        assert!(matches!(marked_result, Err(KittyFileError::TooLarge)));
+        assert!(!marked_survived, "a marked file over the cap is deleted");
+        assert!(matches!(unmarked_result, Err(KittyFileError::TooLarge)));
+        assert!(unmarked_survived, "an unmarked file over the cap is kept");
+        assert_eq!(exact_result.map(|loaded| loaded.data.len()).ok(), Some(16));
+        assert!(
+            exact_survived,
+            "a file exactly at the cap is read, and the caller deletes it afterwards"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn kitty_failed_open_verification_does_not_delete_a_swapped_entry() {
+        let path = write_unique_png("tty-graphics-protocol-swapped-");
+        let canonical = std::fs::canonicalize(&path).expect("canonicalise");
+        let opened = open_regular_kitty_file(&canonical).expect("open");
+
+        // Replace the entry after the open. The replacement is created while
+        // the original still exists so it cannot reuse its inode.
+        let replacement = path.with_extension("replacement");
+        std::fs::write(&replacement, b"replacement").expect("write replacement");
+        std::fs::rename(&replacement, &path).expect("swap entry");
+
+        let result = super::read_opened_kitty_file(
+            opened,
+            &path,
+            canonical,
+            super::KittyFileFate::Delete,
+            FileWindow::default(),
+            test_file_cap(),
+        );
+        let content = std::fs::read(&path).ok();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(
+            matches!(result, Err(KittyFileError::ChangedDuringOpen)),
+            "the swapped entry must fail verification: {:?}",
+            result.map(|loaded| loaded.data.len())
+        );
+        assert_eq!(
+            content.as_deref(),
+            Some(&b"replacement"[..]),
+            "the deletion is bound to the opened file, so the replacement survives"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn kitty_failed_open_verification_deletes_the_opened_file_when_it_is_still_there() {
+        // The path resolves to a different file than the one recorded at
+        // canonicalisation, but the entry at the canonical path is still the
+        // opened file: it is a marked temp file and is deleted.
+        let path = write_unique_png("tty-graphics-protocol-moved-");
+        let canonical = std::fs::canonicalize(&path).expect("canonicalise");
+        let other = write_unique_png("freminal_moved_other_");
+        let opened = open_regular_kitty_file(&canonical).expect("open");
+
+        let result = super::read_opened_kitty_file(
+            opened,
+            &other,
+            canonical,
+            super::KittyFileFate::Delete,
+            FileWindow::default(),
+            test_file_cap(),
+        );
+        let gone = !path.exists();
+        let other_survived = other.exists();
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&other);
+
+        assert!(matches!(result, Err(KittyFileError::ChangedDuringOpen)));
+        assert!(gone, "the opened marked file is deleted");
+        assert!(other_survived, "the file the path now names is not touched");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn kitty_failed_read_of_a_marked_file_replies_the_uniform_error() {
+        use freminal_common::buffer_states::kitty_graphics::{
+            KittyAction, KittyControlData, KittyFormat, KittyTransmission,
+        };
+
+        let (mut handler, rx) = kitty_handler_allowing_files();
+        let path = write_unique_png("tty-graphics-protocol-reply-");
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::TransmitAndDisplay),
+                format: Some(KittyFormat::Png),
+                transmission: Some(KittyTransmission::TempFile),
+                image_id: Some(984),
+                data_offset: Some(1 << 20),
+                ..KittyControlData::default()
+            },
+            payload: path.to_str().expect("utf-8").as_bytes().to_vec(),
+        });
+        let gone = !path.exists();
+        let _ = std::fs::remove_file(&path);
+
+        assert_file_refused(&handler, &rx, 984);
+        assert!(gone, "the marked file is deleted although its read failed");
     }
 
     #[test]
