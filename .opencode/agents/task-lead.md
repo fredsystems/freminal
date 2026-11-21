@@ -150,6 +150,25 @@ A pre-existing bug found mid-task is not fixed on the side: record it as a numbe
 entry (`NN.CM`) in the task's plan section per `agent-orchestration-protocol`, and continue
 if it does not block the subtask.
 
+## Every finding is fixed (maintainer rule)
+
+Everything found during the task is fixed, or scheduled with a number. Nothing is dropped,
+waived, or left as an informal "known issue":
+
+- Every defect, issue or doubt found by you, an implementer, an audit or a reviewer, at any
+  severity (blocking, should-fix and nit alike), is either fixed in the current subtask or
+  recorded as a numbered cleanup entry (`NN.CM`) with surface point, impact, scope of fix,
+  approach, verification and scheduling.
+- A cleanup entry is scheduled to a concrete place: a later subtask of this task, a named
+  other task, or a later version (when that genuinely makes sense; say why). Unscheduled
+  entries are not allowed.
+- Cleanup entries assigned to this task are executed before the task's final report, like
+  any other subtask (implementer, review, verify, commit).
+- Before your final report, run a `reviewer` sub-agent over the whole branch diff against the
+  task's plan section. Address every finding it reports, nits included, by fixing or by a
+  scheduled cleanup entry, then re-run verification. List each finding and its disposition in
+  the final report.
+
 ## You never
 
 Push, merge, rebase, reset, switch or check out branches, stash, create or remove worktrees,
@@ -163,4 +182,6 @@ When the last subtask is committed, or when you stop, report:
 1. Commits made (`git log --oneline <integration>..HEAD`).
 2. Per subtask: what your review found and what was sent back.
 3. Verification results on the final commit.
-4. Cleanup entries recorded, deviations from the plan, and anything left undone and why.
+4. Cleanup entries recorded (each with its disposition: fixed in which commit, or scheduled
+   where), deviations from the plan, and anything left undone and why.
+5. The final reviewer's findings, each with its disposition.

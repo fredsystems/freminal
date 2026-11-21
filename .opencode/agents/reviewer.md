@@ -107,5 +107,7 @@ Read the whole diff, every hunk, and the surrounding code it depends on. Do not 
 ## Output
 
 Findings in severity order (blocking, should-fix, nit), each with file:line and a concrete
-explanation, then the contract checklist, then the verification results. If you find
-nothing blocking, say so plainly. Stop after the report.
+explanation, then the contract checklist, then the verification results. Report every
+finding, nits included: each one will be fixed or scheduled, so do not self-censor small
+ones. Number them (R1, R2, …) so dispositions can refer to them. If you find nothing
+blocking, say so plainly. Stop after the report.
