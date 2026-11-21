@@ -1252,6 +1252,12 @@ numerics.
   any exhaustive `TerminalOutput` match that stops compiling. Fuzz reproducer for the
   oversize-mid-transfer case.
 - **Scheduling:** Task 135, executed after 135.C10 and before 135.7.
+- **Done.** `TerminalOutput::KittyGraphicsDropped` (payload-free) is emitted at the terminator of an
+  oversize `_G` APC; `handle_kitty_graphics_dropped` answers one `EFBIG` under the transfer's
+  ids and first-chunk `q` and enters `Discarding` (the dropped chunk may have been the last);
+  while idle or discarding it does nothing. `mod.rs`: one arm in `process_output_in_batch`.
+  Reproducer `kitty-oversize-chunk-mid-transfer` (1 MiB+; replay-only, since fuzzing runs with
+  `-max_len=65536`). Two tmux paths can still drop a wrapped chunk silently: 135.C13.
 
 #### 135.C6 — A pixel size over 65535 drops the whole PTY resize
 
@@ -1362,6 +1368,26 @@ numerics.
 - **Resolved** on the integration branch in `047ef8c3` (lock refreshed; `cargo xtask
 bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz runs until the
   integration branch is merged into it.
+
+#### 135.C13 — A wrapped kitty chunk dropped on the tmux path leaves the transfer receiving
+
+- **Surfaced:** 135.C5 implementer report.
+- **Impact:** the 135.C5 fix covers an oversize kitty APC wherever the APC parser sees it,
+  including inside tmux passthrough (the unwrapped payload is re-parsed). Two other drops are
+  still silent: a `DCS tmux;` wrapper over `MAX_DCS_BYTES` (64 MiB) is dropped by the DCS
+  parser, and a payload nested deeper than `MAX_TMUX_PASSTHROUGH_DEPTH` is dropped in
+  `process_tmux_passthrough_queue`. A chunked transfer then appends the next chunk after a
+  hole, as in 135.C5.
+- **Scope:** the DCS parser's overflow path (`ansi_components/dcs.rs` or wherever the DCS cap
+  lives), `process_tmux_passthrough_queue` (`state/internal.rs`), and possibly the tmux
+  unwrap; **needs orchestrator scope approval**.
+- **Approach:** when a dropped DCS is a tmux wrapper whose inner sequence starts with a kitty
+  APC (`ESC ESC _ G` after `tmux;`), or a too-deep passthrough payload is a kitty APC, emit
+  the same `TerminalOutput::KittyGraphicsDropped` event in stream order.
+- **Verification:** the 135.C5 handler tests repeated through a tmux wrapper over the DCS cap
+  and through over-deep nesting: one `EFBIG`, no image, the next command works; a fuzz
+  reproducer for each.
+- **Scheduling:** Task 135, after 135.7 and before 135.11, subject to the scope approval.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
