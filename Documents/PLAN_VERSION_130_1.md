@@ -763,7 +763,8 @@ binding).**
   `a=q,e=…` as an ordinary load query. **Decision: in scope for part A**, as new subtasks
   135.13 (indexed pixel formats) and 135.14 (`e=` feature query), written from the current
   spec. They run **before** 135.11 and 135.12, so the conformance suite and the docs cover
-  them. Execution order: 135.2–135.10, 135.13, 135.14, 135.11, 135.12.
+  them. Execution order: 135.2–135.10, 135.13, 135.14, 135.11, 135.12 (135.15, added later, runs
+  after 135.14).
 - **Q2, shared-memory names (135.6).** 135.6 said to reject a name without a leading `/`.
   kitty 0.50.0 deliberately accepts one, and freminal already does. **Decision: follow the
   spec.** Its `t=s` row requires terminals to accept names with or without a leading `/`
@@ -874,6 +875,10 @@ No GUI or `mod.rs` change. Tests: a client `i=1` cannot replace a sixel or iTerm
 ids are at or above `2^32`); `I`-only allocation fills gaps and reuses freed ids; re-transmit
 clears cells and placements, and a failed re-transmit leaves the id gone. The primary and
 alternate stores of one pane can still hold the same client id, as today; see 135.C1.
+
+**Done.** `FIRST_AUTO_IMAGE_ID = 1 << 32` for the counter (sixel, iTerm2, id-less kitty);
+`ImageStore::smallest_free_client_id` for `I`-only; re-transmit runs the `d=I` clear first.
+Placeholder cells are wiped by it as by `d=i` (135.C9, Task 136).
 
 #### 135.5 — `a=q` full load path; `a=f` continuation
 
@@ -1041,7 +1046,7 @@ Verification: `cargo xtask lint-markdown`.
 
 135.13 and 135.14 were added after activation (orchestrator decision 2026-11-21, under
 135.1). They run after 135.10 and **before** 135.11 and 135.12, so the conformance suite and
-the documentation cover them: 135.2–135.10, 135.13, 135.14, 135.11, 135.12. 135.11's suite
+the documentation cover them: 135.2–135.10, 135.13, 135.14, 135.15, 135.11, 135.12. 135.11's suite
 and 135.12's docs include indexed formats and feature queries.
 
 #### 135.13 — Indexed pixel formats `f=8` / `f=16`
@@ -1119,6 +1124,38 @@ reply; when it allows it, they are reported. `t=s` is gated by the same policy i
 supported (differs from the spec's "understood" reading and from kitty, which reports them
 unconditionally). Tests cover both policy states.
 
+#### 135.15 — Usage hint `N` (transient)
+
+Added by orchestrator ruling 2026-11-21 (option (c), maintainer-approved). Runs after 135.14
+and before 135.11 and 135.12.
+
+Scope: `kitty_graphics.rs` (the `N` key), `IS` (the hint on images and frames, eviction
+order), `GK` (transmit, `a=f`, `a=c`, the `e=` table), and tests.
+
+What (spec, "Usage hints"): `N` is a bitmask given when image or frame data is transmitted;
+the only defined bit is transient (`N == 1`). Freminal:
+
+- parses `N` into a typed value on the control data (a named domain enum or bitflag newtype,
+  never a `bool`); a non-numeric `N` is a parse error like any other bad numeric value;
+- stores the hint on the image (root frame) and on each frame; `N` has no effect on
+  placement commands;
+- base-quota eviction order becomes: transient images without placements first, then other
+  images without placements, then the oldest (the spec's existing order otherwise
+  unchanged; the just-inserted image stays protected);
+- a frame composited by `a=f` with a base frame, or by `a=c`, is transient if any frame
+  involved is transient;
+- the `e=` reply (135.14) reports `N=1` for `t`, `T`, `q` and `f`, never for `p` (other `N`
+  values are not reported);
+- the hint never bypasses 135.C8's frame-pool rule: a transient frame (composited or new)
+  that does not fit is refused with `ENOSPC` like any other.
+
+Tests: `N=1` on a transmit still stores the image; under base-quota pressure a transient
+unplaced image is evicted before an older non-transient unplaced one, and a placed transient
+image is not preferred; a composited frame inherits the hint (both `a=f`-with-base and
+`a=c`); the `e=` reply includes `N=1` for `e=t`/`e=T`/`e=q`/`e=f` and not for `e=p`; a
+transient frame over the frame pool is `ENOSPC`; `N=x` drops the command like other bad
+numerics.
+
 ### Cleanup entries (Task 135)
 
 #### 135.C1 — Same image id in a pane's primary and alternate stores
@@ -1134,7 +1171,116 @@ unconditionally). Tests cover both policy states.
   per-image generation in the snapshot that the GUI compares.
 - **Verification:** a test that switches screens between two animated images with the same
   id and checks each keeps its own frame; a texture re-upload test across the switch.
-- **Scheduling:** with Task 136, which rewrites the placement model and the image snapshot.
+- **Scheduling:** Task 136 (not Task 135), which rewrites the placement model and the image
+  snapshot and is the next task to touch both GUI files.
+
+#### 135.C2 — `format_kitty_response_body` takes a bare `bool`
+
+- **Surfaced:** 135.2 review (`6c9488a6`).
+- **Impact:** `format_kitty_response_body(id, ok: bool, message)` is a bool parameter, which
+  `freminal-state-representation` forbids; call sites pass bare `true`/`false`.
+- **Scope:** `freminal-common/src/buffer_states/kitty_graphics.rs` and its callers in `GK`.
+- **Approach:** take `Result<(), KittyGraphicsError>` (the outcome `send_kitty_reply`
+  already has) and derive `OK` or the error text from it.
+- **Verification:** reply bytes unchanged; existing format tests pass.
+- **Scheduling:** Task 135, executed after 135.14 and before the final review.
+
+#### 135.C3 — `cargo test -p freminal-terminal-emulator` does not compile alone
+
+- **Surfaced:** 135.2 and 135.3 implementer reports.
+- **Impact:** building the crate's tests on their own fails with type-inference errors in test
+  code (`assert_eq!(x, [])`, `serde_json`) in `ansi.rs` / `dcs.rs` tests, apparently through
+  feature unification; `cargo xtask test` (workspace) passes. A developer iterating on one
+  crate gets a red build. Pre-existing.
+- **Scope:** the failing test assertions only.
+- **Approach:** reproduce, then give the ambiguous assertions explicit types.
+- **Verification:** `cargo test -p freminal-terminal-emulator --no-run` and `cargo xtask test`
+  both pass.
+- **Scheduling:** Task 135, executed after 135.14 and before the final review.
+
+#### 135.C4 — `CSI 15 t` reports the window, not the screen
+
+- **Surfaced:** 135.1 audit (`freminal/src/gui/rendering.rs` ~705-727).
+- **Impact:** `CSI 15 t` (xterm: size of the screen in pixels) answers the window's outer
+  rectangle in egui points.
+- **Scope:** `freminal/src/gui/rendering.rs`, the `ReportRootWindowSizeInPixels` arm.
+- **Approach:** answer the current monitor's size in physical pixels where winit/egui expose
+  it; if it is unavailable, the window's physical inner size (documented fallback).
+- **Verification:** a unit test of the size computation; manual check.
+- **Scheduling:** Task 135, executed with 135.9 (same file and reply path).
+
+#### 135.C5 — An oversize kitty APC mid-transfer leaves the transfer receiving
+
+- **Surfaced:** 135.1 audit (`ansi_components/apc.rs` ~101-153, `GK` chunk state).
+- **Impact:** an APC over `MAX_APC_BYTES` is dropped by the parser before the handler sees it,
+  so a chunked transfer stays `Receiving` and the next chunk is appended after a hole: the
+  image is assembled from non-adjacent data (or fails its length check with a misleading
+  code).
+- **Scope:** the APC drop path and `GK`'s transfer state.
+- **Approach:** have the parser report a dropped oversize kitty APC to the handler (a typed
+  event, no payload), which abandons the transfer with `EFBIG` under the transfer's ids and
+  `q`, and swallows its remaining chunks.
+- **Verification:** a test that sends chunk 1, an oversize chunk 2 and a final chunk 3, and
+  checks one `EFBIG`, no stored image, and that the next command works.
+- **Scope extension approved** (orchestrator, 2026-11-21): `freminal-terminal-emulator/src/ansi_components/apc.rs`,
+  only for this change. A fuzz reproducer goes in `fuzz/regressions/` if the stuck state is
+  reachable from raw bytes (`freminal-trust-boundary`).
+- **Scheduling:** Task 135, executed after 135.6 (it uses the same limits) and before 135.7.
+
+#### 135.C6 — A pixel size over 65535 drops the whole PTY resize
+
+- **Surfaced:** 135.1 audit (`freminal-terminal-emulator/src/io/pty.rs`
+  `pty_size_from_terminal_size`).
+- **Impact:** if either pixel dimension exceeds `u16::MAX` the conversion fails and the
+  rows/columns change is lost too, so the child keeps the old grid.
+- **Scope:** `pty_size_from_terminal_size`.
+- **Approach:** a pixel dimension that does not fit is sent as 0 (unknown), never failing the
+  resize; rows and columns keep their checked conversion.
+- **Verification:** unit test with a 70000-pixel width: rows/cols set, pixel width 0.
+- **Scheduling:** Task 135, executed with 135.9 (same file).
+
+#### 135.C7 — `f=100` decodes any format the `image` crate sniffs
+
+- **Surfaced:** 135.1 audit (`GK` `image::load_from_memory`).
+- **Impact:** the spec defines `f=100` as PNG; freminal also decodes GIF, JPEG and WebP sent
+  as `f=100`, widening the decoder attack surface reachable from terminal output.
+- **Scope:** `GK`'s PNG decode.
+- **Approach:** decode with the format fixed to PNG (`ImageReader::with_format`), in the same
+  change that adds 135.6's `Limits`; a non-PNG payload answers `EBADPNG` (direct) or the
+  collapsed `EBADF`.
+- **Verification:** a JPEG payload sent with `f=100` is refused.
+- **Scheduling:** Task 135, executed with 135.6.
+
+#### 135.C8 — Animation-frame pool: refuse with `ENOSPC` instead of evicting
+
+- **Surfaced:** 135.1 audit (item 4). Ruled a defect by the orchestrator, 2026-11-21: the spec
+  describes only kitty's `ENOSPC` for frame storage, so kitty's behaviour is the tie-breaker.
+- **Impact:** when frames 2..N would exceed the frame pool (five times the base quota),
+  freminal evicts other images and answers `OK`; kitty refuses the new frame with `ENOSPC`.
+- **Scope:** `IS` (the animation pool accounting) and `GK` (`a=f`, `a=c`).
+- **Approach:** an `a=f` that would add a frame, or an `a=c` that would grow the stored frame
+  data, beyond the frame pool answers `ENOSPC` (a new `KittyGraphicsError` variant) and stores
+  nothing; other images are not evicted for frame data. Base-image quota eviction stays as
+  is: it matches the spec's "Image persistence and storage quotas" ("delete older images to
+  make space for the new one") and its delete-command note that images without placements
+  are deleted preferentially (freminal evicts unplaced images first, then the oldest).
+- **Verification:** tests at the pool boundary: a frame that exactly fills the pool is stored;
+  one byte over is `ENOSPC` with no image evicted; the same for a growing `a=c`.
+- **Scheduling:** Task 135, executed with 135.7 (animation).
+
+#### 135.C9 — Deleting an image wipes its Unicode-placeholder cells
+
+- **Surfaced:** 135.4 implementer report (re-transmit reuses the `d=I` clear).
+- **Impact:** freminal stamps a U+10EEEE placeholder as an image cell, so `d=i`/`d=I` and a
+  re-transmit erase the placeholder cells. In kitty they stay text and show the image again
+  once a new virtual placement for that id exists. Pre-existing for `d=i`; 135.4 extends it
+  to re-transmit.
+- **Scope:** the placeholder representation in the handler and buffer.
+- **Approach:** keep placeholder cells as text that resolves against the virtual placement
+  at render time (part of 136's placement model).
+- **Verification:** place via placeholders, re-transmit the id, add a new `a=p,U=1`, and the
+  old placeholder cells show the new image.
+- **Scheduling:** Task 136 (not Task 135); it replaces placeholder stamping.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
