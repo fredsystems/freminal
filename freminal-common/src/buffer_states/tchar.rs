@@ -4,28 +4,48 @@
 // https://opensource.org/licenses/MIT.
 
 use core::fmt;
+use core::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use crate::buffer_states::error::TCharError;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Maximum byte length of a UTF-8 grapheme that `TChar` can store inline.
+/// Maximum byte length of a UTF-8 grapheme that `TChar` stores inline in the
+/// `Utf8` variant.
 ///
-/// 16 bytes covers all Unicode scalars (max 4 bytes) as well as Kitty
-/// placeholder graphemes (U+10EEEE plus up to 3 combining diacritics,
-/// each up to 4 bytes = 16 bytes maximum).
-pub const TCHAR_MAX_UTF8_LEN: usize = 16;
+/// 14 bytes keeps `TChar` at 16 bytes: the variant tag, 14 inline bytes and a
+/// length byte fill the 16 bytes exactly. Every Unicode scalar (at most 4
+/// bytes) and most grapheme clusters fit. A longer cluster is held in the
+/// `Cluster` variant. A kitty placeholder (U+10EEEE, 4 bytes) followed by three
+/// diacritics is up to 16 bytes, because some diacritics (`U+10A0F`, `U+10A38`,
+/// `U+1D185..U+1D244`) are 4 bytes each; such a placeholder is a `Cluster`.
+pub const TCHAR_MAX_UTF8_LEN: usize = 14;
+
+/// Longest grapheme, in bytes, that the grapheme constructors accept.
+///
+/// Applies to [`TChar::new_from_many_chars`], [`TChar::from_vec`],
+/// [`TChar::from_vec_of_graphemes`] and [`TChar::from_string`]. A longer
+/// grapheme is rejected with [`TCharError::TooLong`].
+pub const TCHAR_MAX_GRAPHEME_LEN: usize = 16;
 
 /// A single terminal character.
 ///
-/// This type is `Copy` — it stores UTF-8 bytes inline (no heap allocation)
-/// in a fixed-size `[u8; 16]` buffer with a length byte. The enum can be
-/// moved/copied via `memcpy` without any allocator interaction.
-#[derive(Debug, Clone, Copy, Eq)]
+/// Common characters are stored inline (no heap allocation): `Ascii`, `Space`,
+/// `NewLine`, and `Utf8` for a grapheme of up to [`TCHAR_MAX_UTF8_LEN`] bytes.
+/// A longer grapheme cluster is held in `Cluster`, behind a shared pointer, so
+/// the enum stays 16 bytes. Cloning a `Cluster` only bumps a reference count.
+///
+/// The variant is canonical by length: a grapheme of at most
+/// [`TCHAR_MAX_UTF8_LEN`] bytes is never a `Cluster`, and a longer one is never
+/// a `Utf8`.
+#[derive(Debug, Clone, Eq)]
 pub enum TChar {
     Ascii(u8),
-    /// Inline UTF-8 bytes: `([u8; 16], len)`. Only the first `len` bytes
+    /// Inline UTF-8 bytes: `([u8; 14], len)`. Only the first `len` bytes
     /// are meaningful; the rest are zero-filled padding.
     Utf8([u8; TCHAR_MAX_UTF8_LEN], u8),
+    /// A grapheme cluster longer than [`TCHAR_MAX_UTF8_LEN`] bytes.
+    Cluster(Arc<Box<str>>),
     Space,
     NewLine,
 }
@@ -40,13 +60,34 @@ impl TChar {
         }
     }
 
-    /// Return the active UTF-8 byte slice for the `Utf8` variant, or a
-    /// single-byte/empty slice for the other variants.
+    /// Build a `TChar` from one grapheme cluster, choosing the variant by
+    /// length: `Ascii` / `Space` / `NewLine` for one byte, `Utf8` for up to
+    /// [`TCHAR_MAX_UTF8_LEN`] bytes, `Cluster` above that. There is no upper
+    /// bound. An empty string has no character to represent and yields `Space`.
+    #[must_use]
+    pub fn from_cluster(s: &str) -> Self {
+        let bytes = s.as_bytes();
+        match bytes.len() {
+            0 => Self::Space,
+            1 => Self::new_from_single_char(bytes[0]),
+            len if len <= TCHAR_MAX_UTF8_LEN => {
+                let mut buf = [0u8; TCHAR_MAX_UTF8_LEN];
+                buf[..len].copy_from_slice(bytes);
+                // `len` is at most `TCHAR_MAX_UTF8_LEN` (14), so `u8::try_from` always succeeds.
+                Self::Utf8(buf, u8::try_from(len).unwrap_or(0))
+            }
+            _ => Self::Cluster(Arc::new(Box::from(s))),
+        }
+    }
+
+    /// Return the active UTF-8 byte slice for the `Utf8` and `Cluster`
+    /// variants, or a single-byte slice for the other variants.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Ascii(c) => core::slice::from_ref(c),
             Self::Utf8(buf, len) => &buf[..usize::from(*len)],
+            Self::Cluster(s) => s.as_bytes(),
             Self::Space => b" ",
             Self::NewLine => b"\n",
         }
@@ -65,28 +106,37 @@ impl TChar {
                 // Try to interpret as UTF-8; fallback to width 1 for invalid sequences
                 std::str::from_utf8(bytes).map_or(1, unicode_width::UnicodeWidthStr::width)
             }
+
+            Self::Cluster(s) => unicode_width::UnicodeWidthStr::width(&***s),
         }
     }
 
-    /// Create a new `TChar::Utf8` from a byte slice.
+    /// Create a new `TChar` from a byte slice: `Utf8` for up to
+    /// [`TCHAR_MAX_UTF8_LEN`] bytes, `Cluster` for the rest of the accepted
+    /// range.
     ///
-    /// No UTF-8 validation is performed. That is assumed to have happened
-    /// before this function is called.
+    /// A slice of at most [`TCHAR_MAX_UTF8_LEN`] bytes is not UTF-8 validated;
+    /// that is assumed to have happened before this function is called. A
+    /// longer slice must be held as a `str`, so it is validated here.
     ///
     /// # Errors
-    /// Returns an error if the slice is empty or longer than
-    /// [`TCHAR_MAX_UTF8_LEN`] bytes.
+    /// Returns an error if the slice is empty, is longer than
+    /// [`TCHAR_MAX_GRAPHEME_LEN`] bytes, or is longer than
+    /// [`TCHAR_MAX_UTF8_LEN`] bytes and not valid UTF-8.
     pub fn new_from_many_chars(v: &[u8]) -> Result<Self, TCharError> {
         if v.is_empty() {
             return Err(TCharError::EmptyTChar);
         }
-        if v.len() > TCHAR_MAX_UTF8_LEN {
+        if v.len() > TCHAR_MAX_GRAPHEME_LEN {
             return Err(TCharError::TooLong(v.len()));
+        }
+        if v.len() > TCHAR_MAX_UTF8_LEN {
+            return Ok(Self::Cluster(Arc::new(Box::from(std::str::from_utf8(v)?))));
         }
         let mut buf = [0u8; TCHAR_MAX_UTF8_LEN];
         buf[..v.len()].copy_from_slice(v);
         // Length already bounded by the `v.len() > TCHAR_MAX_UTF8_LEN` check above
-        // (TCHAR_MAX_UTF8_LEN = 16), so `u8::try_from` always succeeds.
+        // (TCHAR_MAX_UTF8_LEN = 14), so `u8::try_from` always succeeds.
         let len_u8 = u8::try_from(v.len()).unwrap_or(0);
         Ok(Self::Utf8(buf, len_u8))
     }
@@ -104,7 +154,7 @@ impl TChar {
     ///
     /// # Errors
     /// Returns an error if the slice is not valid UTF-8, or if any grapheme
-    /// cluster exceeds [`TCHAR_MAX_UTF8_LEN`] bytes.
+    /// cluster exceeds [`TCHAR_MAX_GRAPHEME_LEN`] bytes.
     pub fn from_vec(v: &[u8]) -> Result<Vec<Self>, TCharError> {
         // Fast path: if every byte is ASCII (< 0x80), each byte is its own
         // grapheme cluster and we can skip unicode_segmentation entirely.
@@ -121,7 +171,7 @@ impl TChar {
     /// Convert a slice of grapheme strings to a vector of `TChar`.
     ///
     /// # Errors
-    /// Returns an error if any grapheme exceeds [`TCHAR_MAX_UTF8_LEN`] bytes.
+    /// Returns an error if any grapheme exceeds [`TCHAR_MAX_GRAPHEME_LEN`] bytes.
     pub fn from_vec_of_graphemes(v: &[&str]) -> Result<Vec<Self>, TCharError> {
         v.iter()
             .map(|s| {
@@ -138,7 +188,7 @@ impl TChar {
     /// cluster boundaries.
     ///
     /// # Errors
-    /// Returns an error if any grapheme exceeds [`TCHAR_MAX_UTF8_LEN`] bytes.
+    /// Returns an error if any grapheme exceeds [`TCHAR_MAX_GRAPHEME_LEN`] bytes.
     pub fn from_string(s: &str) -> Result<Vec<Self>, TCharError> {
         // Fast path: if the string is pure ASCII, each byte is one grapheme.
         if s.is_ascii() {
@@ -198,7 +248,7 @@ impl PartialEq<u8> for TChar {
             Self::Ascii(c) => c == other,
             Self::Space => *other == 32,
             Self::NewLine => *other == 10,
-            Self::Utf8(..) => false,
+            Self::Utf8(..) | Self::Cluster(_) => false,
         }
     }
 }
@@ -206,7 +256,7 @@ impl PartialEq<u8> for TChar {
 impl PartialEq<Vec<u8>> for TChar {
     fn eq(&self, other: &Vec<u8>) -> bool {
         match self {
-            Self::Utf8(buf, len) => &buf[..usize::from(*len)] == other.as_slice(),
+            Self::Utf8(..) | Self::Cluster(_) => self.as_bytes() == other.as_slice(),
             _ => false,
         }
     }
@@ -225,8 +275,23 @@ impl PartialEq<Self> for TChar {
                 }
                 _ => false,
             },
+            Self::Cluster(s) => match other {
+                Self::Cluster(o) => s == o,
+                _ => false,
+            },
             Self::Space => matches!(other, Self::Space),
             Self::NewLine => matches!(other, Self::NewLine),
+        }
+    }
+}
+
+impl Hash for TChar {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        core::mem::discriminant(self).hash(state);
+        match self {
+            Self::Ascii(c) => c.hash(state),
+            Self::Utf8(..) | Self::Cluster(_) => self.as_bytes().hash(state),
+            Self::Space | Self::NewLine => {}
         }
     }
 }
@@ -242,18 +307,21 @@ impl fmt::Display for TChar {
                 let bytes = &buf[..usize::from(*len)];
                 write!(f, "{}", std::str::from_utf8(bytes).unwrap_or(""))
             }
+            Self::Cluster(s) => write!(f, "{s}"),
             Self::Space => write!(f, " "),
             Self::NewLine => writeln!(f),
         }
     }
 }
 
-// Compile-time assertion: TChar must remain 18 bytes (16-byte buffer + 1 length
-// byte + 1 discriminant, with alignment 1). If a code change causes the layout
-// to grow, this assertion will fail at compile time.
+// Compile-time assertion: TChar must remain 16 bytes. The `Utf8` variant fills
+// it exactly (1 discriminant + 14 inline bytes + 1 length byte) and the
+// `Cluster` pointer sits in the second 8-byte word, so the enum is 8-aligned.
+// If a code change causes the layout to grow, this assertion will fail at
+// compile time.
 const _: () = assert!(
-    core::mem::size_of::<TChar>() == 18,
-    "TChar size changed — expected 18 bytes"
+    core::mem::size_of::<TChar>() == 16,
+    "TChar size changed — expected 16 bytes"
 );
 
 #[cfg(test)]
@@ -475,14 +543,17 @@ mod tests {
 
     #[test]
     fn new_from_many_chars_too_long_returns_error() {
-        let long = vec![b'a'; TCHAR_MAX_UTF8_LEN + 1];
+        let long = vec![b'a'; TCHAR_MAX_GRAPHEME_LEN + 1];
         let result = TChar::new_from_many_chars(&long);
-        assert!(result.is_err(), "oversized slice should return error");
+        assert!(
+            matches!(result, Err(TCharError::TooLong(17))),
+            "oversized slice should return TooLong"
+        );
     }
 
     #[test]
     fn new_from_many_chars_max_len_succeeds() {
-        let data = vec![b'a'; TCHAR_MAX_UTF8_LEN];
+        let data = vec![b'a'; TCHAR_MAX_GRAPHEME_LEN];
         let result = TChar::new_from_many_chars(&data);
         assert!(result.is_ok(), "exactly max-length slice should succeed");
     }
@@ -628,5 +699,128 @@ mod tests {
         let a = TChar::new_from_many_chars("é".as_bytes()).unwrap();
         let b = TChar::new_from_many_chars("中".as_bytes()).unwrap();
         assert_ne!(a, b);
+    }
+
+    // ── Cluster ─────────────────────────────────────────────────────
+
+    /// A single grapheme cluster of exactly `len` bytes: a base character
+    /// (1-byte `a` for odd lengths, 2-byte `é` for even) followed by U+0301
+    /// combining acute accents (2 bytes each).
+    fn cluster_of_len(len: usize) -> String {
+        let mut s = String::from(if len % 2 == 1 { "a" } else { "\u{00E9}" });
+        while s.len() < len {
+            s.push('\u{0301}');
+        }
+        assert_eq!(s.len(), len);
+        s
+    }
+
+    #[test]
+    fn from_cluster_picks_variant_by_length() {
+        assert_eq!(TChar::from_cluster("a"), TChar::Ascii(b'a'));
+        assert_eq!(TChar::from_cluster(" "), TChar::Space);
+        assert_eq!(TChar::from_cluster("\n"), TChar::NewLine);
+        assert!(matches!(TChar::from_cluster("é"), TChar::Utf8(_, 2)));
+        let at_limit = cluster_of_len(TCHAR_MAX_UTF8_LEN);
+        assert!(matches!(TChar::from_cluster(&at_limit), TChar::Utf8(_, 14)));
+        let over = cluster_of_len(TCHAR_MAX_UTF8_LEN + 1);
+        assert!(matches!(TChar::from_cluster(&over), TChar::Cluster(_)));
+    }
+
+    #[test]
+    fn from_cluster_empty_is_space() {
+        assert_eq!(TChar::from_cluster(""), TChar::Space);
+    }
+
+    #[test]
+    fn cluster_round_trips_through_as_bytes_and_display() {
+        for len in [15usize, 17, 64, 256] {
+            let s = cluster_of_len(len);
+            let t = TChar::from_cluster(&s);
+            assert!(matches!(t, TChar::Cluster(_)), "len {len} must be Cluster");
+            assert_eq!(t.as_bytes(), s.as_bytes());
+            assert_eq!(format!("{t}"), s);
+            assert_eq!(t, s.as_bytes().to_vec());
+            assert_ne!(t, b'a');
+        }
+    }
+
+    #[test]
+    fn cluster_clone_equals_original() {
+        let t = TChar::from_cluster(&cluster_of_len(64));
+        let c = t.clone();
+        assert_eq!(t, c);
+    }
+
+    #[test]
+    fn cluster_display_width_matches_str_width() {
+        let s = cluster_of_len(64);
+        let t = TChar::from_cluster(&s);
+        assert_eq!(
+            t.display_width(),
+            unicode_width::UnicodeWidthStr::width(s.as_str())
+        );
+    }
+
+    #[test]
+    fn cluster_equality_is_by_content() {
+        let a = TChar::from_cluster(&cluster_of_len(17));
+        let b = TChar::from_cluster(&cluster_of_len(17));
+        let c = TChar::from_cluster(&cluster_of_len(19));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_ne!(a, TChar::Space);
+    }
+
+    #[test]
+    fn cluster_hash_agrees_with_eq() {
+        use std::collections::hash_map::DefaultHasher;
+        fn hash_of(t: &TChar) -> u64 {
+            let mut h = DefaultHasher::new();
+            t.hash(&mut h);
+            h.finish()
+        }
+        let a = TChar::from_cluster(&cluster_of_len(17));
+        let b = TChar::from_cluster(&cluster_of_len(17));
+        assert_eq!(hash_of(&a), hash_of(&b));
+        let u1 = TChar::from('é');
+        let u2 = TChar::from('é');
+        assert_eq!(hash_of(&u1), hash_of(&u2));
+    }
+
+    #[test]
+    fn grapheme_constructor_makes_cluster_for_15_and_16_bytes() {
+        for len in [15usize, 16] {
+            let s = cluster_of_len(len);
+            let t = TChar::new_from_many_chars(s.as_bytes()).unwrap();
+            assert!(matches!(t, TChar::Cluster(_)), "len {len} must be Cluster");
+            assert_eq!(t.as_bytes(), s.as_bytes());
+            let via_string = TChar::from_string(&s).unwrap();
+            assert_eq!(via_string.len(), 1);
+            assert_eq!(via_string[0], t);
+        }
+    }
+
+    #[test]
+    fn grapheme_constructor_rejects_17_bytes() {
+        let s = cluster_of_len(17);
+        assert!(matches!(
+            TChar::new_from_many_chars(s.as_bytes()),
+            Err(TCharError::TooLong(17))
+        ));
+    }
+
+    #[test]
+    fn grapheme_constructor_rejects_invalid_utf8_cluster() {
+        let bad = [0xFFu8; 15];
+        assert!(matches!(
+            TChar::new_from_many_chars(&bad),
+            Err(TCharError::InvalidUtf8(_))
+        ));
+    }
+
+    #[test]
+    fn tchar_is_sixteen_bytes() {
+        assert_eq!(core::mem::size_of::<TChar>(), 16);
     }
 }

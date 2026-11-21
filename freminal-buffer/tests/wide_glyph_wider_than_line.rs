@@ -40,7 +40,7 @@ fn glyph_at(buf: &Buffer, row: usize, col: usize) -> TChar {
     buf.rows()
         .get(row)
         .and_then(|r| r.cells().get(col))
-        .map_or(TChar::Space, |c| *c.tchar())
+        .map_or(TChar::Space, |c| c.tchar().clone())
 }
 
 fn assert_blank_row(buf: &Buffer, row: usize) {

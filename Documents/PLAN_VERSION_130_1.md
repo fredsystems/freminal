@@ -393,22 +393,35 @@ Verification: `cargo bench --no-run --all`, plus the captures.
 `mixed`) added to the seven named groups; baseline `before_134` recorded in the benchmark
 record below.
 
-#### 134.3 — `TChar::Cluster(Arc<str>)`; remove `Copy` (no behaviour change; benchmark gate)
+#### 134.3 — `TChar::Cluster(Arc<Box<str>>)`; remove `Copy` (no behaviour change; benchmark gate)
+
+Rewritten after the maintainer's ruling (option B, 2026-11-21): `Cluster(Arc<str>)` would make
+`TChar` 24 bytes and `Cell` 80 (an 8-aligned fat pointer next to a 17-byte inline variant), so
+the cluster is held behind a thin pointer and the inline capacity drops to 14 bytes.
 
 Scope: `freminal-common/src/buffer_states/tchar.rs` and every file that fails to compile
 once `Copy` is removed (mechanical `.clone()` / borrow changes only), plus
-`freminal-buffer/src/compact_row.rs` and `fuzz/fuzz_targets/compact_row.rs`.
+`freminal-buffer/src/compact_row.rs` and `fuzz/fuzz_targets/compact_row.rs`, plus every match
+on `TChar` variants in the workspace that must treat `Cluster` the way it treats `Utf8`
+(string conversion, placeholder detection, shaping, compact-row encoding) so that a 15–16-byte
+grapheme, which now becomes `Cluster`, behaves exactly as it did as `Utf8`.
 
-What: add `TChar::Cluster(Arc<str>)`; implement `as_bytes`, `Display`, `PartialEq`, `Hash`,
-`display_width` and every existing method for it; remove `Copy`. Add the constructor
-`TChar::from_cluster(&str) -> TChar` that picks `Ascii` / `Space` / `Utf8` / `Cluster` by
-length. Nothing in production constructs `Cluster` yet. `CompactRow` serialisation encodes
-the variant with an explicit tag and length and rejects malformed input in `from_bytes`.
-Prefer borrowing over cloning where a clone is not needed; do not restructure any code beyond
-what removing `Copy` forces.
+What: add `TChar::Cluster(Arc<Box<str>>)`; set `TCHAR_MAX_UTF8_LEN` to 14; implement
+`as_bytes`, `Display`, `PartialEq`, `Hash`, `display_width` and every existing method for it;
+remove `Copy`. Add the constructor `TChar::from_cluster(&str) -> TChar` that picks `Ascii` /
+`Space` / `NewLine` / `Utf8` (at most 14 bytes) / `Cluster` (above 14) by length. The existing
+grapheme constructors keep today's 16-byte acceptance limit (a longer grapheme is still an
+error until 134.9) and produce `Cluster` for 15–16 bytes, so no input changes behaviour.
+`CompactRow` serialisation encodes the variant with an explicit tag and length and rejects
+malformed input in `from_bytes`. Doc comments that justified 16 bytes are corrected: a kitty
+placeholder (U+10EEEE, 4 bytes) with three diacritics is up to 16 bytes, because some
+diacritics (`U+10A0F`, `U+10A38`, `U+1D185..U+1D244`) are 4 bytes, so such placeholders are
+now `Cluster`. Prefer borrowing over cloning where a clone is not needed; do not restructure
+any code beyond what removing `Copy` forces, and do not optimise.
 
 Deliverable: the variant, round-trip tests (`TChar`, `CompactRow`, `CompressedBlock`) for
-clusters of 17, 64 and 256 bytes, and a size assertion that `TChar` stays 18 bytes and `Cell` 72.
+clusters of 15, 17, 64 and 256 bytes, a test that a placeholder with three 4-byte diacritics
+still stamps its image, and size assertions that `TChar` is 16 bytes and `Cell` 72.
 
 Verification: the standard suite, `cargo bench --no-run --all`, then re-run the 134.2
 benchmarks and record them. **Gate:** if any benchmark regresses by more than 15% against

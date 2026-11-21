@@ -927,12 +927,12 @@ fn decanm_reset_then_vt52_cursor_up_in_one_read_moves_the_cursor() {
 // ─── RIS state reset: what survives ───────────────────────────────────
 
 /// The foreground colour of the first visible cell holding `needle`.
-fn foreground_of(state: &mut TerminalState, needle: TChar) -> TerminalColor {
+fn foreground_of(state: &mut TerminalState, needle: &TChar) -> TerminalColor {
     let (chars, tags) = state.handler.data_and_format_data_for_gui(0);
     let idx = chars
         .visible
         .iter()
-        .position(|c| *c == needle)
+        .position(|c| c == needle)
         .unwrap_or_else(|| panic!("{needle:?} not found in {:?}", chars.visible));
     tags.visible
         .iter()
@@ -954,7 +954,7 @@ fn partial_csi_after_ris_survives_the_state_reset() {
     state.handle_incoming_data(b"1mX");
 
     assert_eq!(
-        foreground_of(&mut state, TChar::Ascii(b'X')),
+        foreground_of(&mut state, &TChar::Ascii(b'X')),
         TerminalColor::Red,
         "the partial CSI that followed the RIS must complete as SGR 31"
     );

@@ -1256,7 +1256,7 @@ mod tests {
         chars
             .iter()
             .take_while(|c| !matches!(c, freminal_common::buffer_states::tchar::TChar::NewLine))
-            .copied()
+            .cloned()
             .collect()
     }
 

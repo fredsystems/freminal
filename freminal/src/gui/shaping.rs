@@ -587,9 +587,9 @@ fn hash_line(line_chars: &[TChar], tags: &[FormatTag], global_offset: usize) -> 
                 0u8.hash(&mut hasher); // discriminant
                 b.hash(&mut hasher);
             }
-            TChar::Utf8(buf, len) => {
+            TChar::Utf8(..) | TChar::Cluster(_) => {
                 1u8.hash(&mut hasher);
-                buf[..usize::from(*len)].hash(&mut hasher);
+                ch.as_bytes().hash(&mut hasher);
             }
             TChar::Space => 2u8.hash(&mut hasher),
             TChar::NewLine => 3u8.hash(&mut hasher),
@@ -768,8 +768,8 @@ fn tchar_to_char(tch: &TChar) -> char {
         TChar::Ascii(b) => char::from(*b),
         TChar::Space => ' ',
         TChar::NewLine => '\n',
-        TChar::Utf8(buf, len) => {
-            std::str::from_utf8(&buf[..usize::from(*len)])
+        TChar::Utf8(..) | TChar::Cluster(_) => {
+            std::str::from_utf8(tch.as_bytes())
                 .ok()
                 .and_then(|s| s.chars().next())
                 .unwrap_or('\u{FFFD}') // replacement character
@@ -3139,6 +3139,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A grapheme of more than 14 bytes is a `Cluster`; shaping must see its
+    /// first scalar exactly as it does for an inline `Utf8` grapheme.
+    #[test]
+    fn tchar_to_char_reads_first_scalar_of_a_cluster() {
+        let cluster =
+            TChar::from_cluster("e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}");
+        assert!(matches!(cluster, TChar::Cluster(_)));
+        assert_eq!(tchar_to_char(&cluster), 'e');
+    }
+
+    /// Line hashes are cache keys: two lines differing only in the contents of
+    /// a `Cluster` cell must not collide.
+    #[test]
+    fn hash_line_distinguishes_cluster_contents() {
+        let a = TChar::from_cluster("e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}");
+        let b = TChar::from_cluster("e\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}");
+        assert!(matches!(a, TChar::Cluster(_)) && matches!(b, TChar::Cluster(_)));
+        let same_as_a = a.clone();
+        let hash_a = hash_line(std::slice::from_ref(&a), &[], 0);
+        assert_ne!(hash_a, hash_line(std::slice::from_ref(&b), &[], 0));
+        assert_eq!(hash_a, hash_line(std::slice::from_ref(&same_as_a), &[], 0));
     }
 }
 

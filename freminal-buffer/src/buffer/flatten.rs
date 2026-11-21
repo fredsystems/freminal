@@ -1826,8 +1826,8 @@ impl Buffer {
             }
 
             let char_idx = chars.len();
-            let tc = *cell.tchar();
-            chars.push(tc);
+            let tc = cell.tchar();
+            chars.push(tc.clone());
 
             // `Cell::image_cell` always constructs with
             // `is_wide_continuation: false`, so an image cell is never

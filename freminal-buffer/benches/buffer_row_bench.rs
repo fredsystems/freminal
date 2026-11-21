@@ -821,7 +821,7 @@ fn bench_cursor_ops(c: &mut Criterion) {
             |mut buf| {
                 for row in 0..ROWS {
                     buf.set_cursor_pos(Some(0), Some(row));
-                    let line: Vec<TChar> = (0..COLS).map(|i| letters[i % 26]).collect();
+                    let line: Vec<TChar> = (0..COLS).map(|i| letters[i % 26].clone()).collect();
                     buf.insert_text(&line);
                 }
             },
@@ -858,7 +858,7 @@ fn bench_lf_heavy(c: &mut Criterion) {
             |mut buf| {
                 for i in 0..LF_COUNT {
                     // Write one character per line so rows are not empty.
-                    buf.insert_text(&[letters[i % 26]]);
+                    buf.insert_text(&[letters[i % 26].clone()]);
                     buf.handle_lf();
                 }
             },
@@ -1225,7 +1225,7 @@ fn bench_lf_heavy_bce(c: &mut Criterion) {
             },
             |mut buf| {
                 for i in 0..LF_COUNT {
-                    buf.insert_text(&[letters[i % 26]]);
+                    buf.insert_text(&[letters[i % 26].clone()]);
                     buf.handle_lf();
                 }
             },
@@ -1540,16 +1540,14 @@ fn build_non_ascii_compact_block(
         .map(|i| {
             let mut row = Row::new(width);
             let mut cols = 0usize;
-            let chars: Vec<TChar> = graphemes
-                .iter()
-                .cycle()
-                .skip(7 * i)
-                .take_while(|t| {
-                    cols += t.display_width();
-                    cols <= width
-                })
-                .copied()
-                .collect();
+            let mut chars: Vec<TChar> = Vec::new();
+            for t in graphemes.iter().cycle().skip(7 * i) {
+                cols += t.display_width();
+                if cols > width {
+                    break;
+                }
+                chars.push(t.clone());
+            }
             assert!(
                 chars.iter().any(|t| matches!(t, TChar::Utf8(..))),
                 "every non-ASCII row must hold at least one multi-byte cell"

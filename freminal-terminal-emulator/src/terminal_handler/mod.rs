@@ -917,7 +917,7 @@ impl TerminalHandler {
         // Fast path: if no virtual placements exist, no placeholder can resolve.
         if self.active_virtual_placements().is_empty() {
             if let Some(last) = text.last() {
-                self.last_graphic_char = Some(*last);
+                self.last_graphic_char = Some(last.clone());
             }
             self.prev_placeholder = None;
             self.insert_text_irm_aware(&text);
@@ -936,15 +936,16 @@ impl TerminalHandler {
         let mut batch_start: usize = 0;
 
         for (i, tch) in text.iter().enumerate() {
-            let is_ph =
-                matches!(tch, TChar::Utf8(buf, len) if is_placeholder(&buf[..usize::from(*len)]));
+            // A placeholder with several diacritics can exceed the inline
+            // `Utf8` capacity and be a `Cluster`, so test the bytes, not the variant.
+            let is_ph = is_placeholder(tch.as_bytes());
 
             if is_ph {
                 // Flush any pending normal text batch.
                 if batch_start < i {
                     let batch = &text[batch_start..i];
                     if let Some(last) = batch.last() {
-                        self.last_graphic_char = Some(*last);
+                        self.last_graphic_char = Some(last.clone());
                     }
                     self.prev_placeholder = None;
                     self.insert_text_irm_aware(batch);
@@ -952,9 +953,7 @@ impl TerminalHandler {
                 batch_start = i + 1;
 
                 // Process the placeholder character.
-                if let TChar::Utf8(buf, len) = tch {
-                    self.handle_placeholder_char(&buf[..usize::from(*len)]);
-                }
+                self.handle_placeholder_char(tch.as_bytes());
             }
         }
 
@@ -962,7 +961,7 @@ impl TerminalHandler {
         if batch_start < text.len() {
             let batch = &text[batch_start..];
             if let Some(last) = batch.last() {
-                self.last_graphic_char = Some(*last);
+                self.last_graphic_char = Some(last.clone());
             }
             self.prev_placeholder = None;
             self.insert_text_irm_aware(batch);
@@ -2789,6 +2788,7 @@ mod tests {
                 freminal_common::buffer_states::tchar::TChar::Utf8(buf, len) => {
                     String::from_utf8_lossy(&buf[..usize::from(*len)]).to_string()
                 }
+                freminal_common::buffer_states::tchar::TChar::Cluster(s) => s.to_string(),
             })
             .collect();
 
@@ -5716,7 +5716,7 @@ mod tests {
         // Build a placeholder TChar: U+10EEEE encoded as UTF-8
         // U+10EEEE = 0xF4 0x8E 0xBB 0xAE (no diacritics = rule 1)
         let placeholder_bytes: [u8; 4] = [0xF4, 0x8E, 0xBB, 0xAE];
-        let mut buf = [0u8; 16];
+        let mut buf = [0u8; 14];
         buf[..4].copy_from_slice(&placeholder_bytes);
 
         let placeholder = TChar::Utf8(buf, 4);
@@ -5929,5 +5929,95 @@ mod tests {
             .image_placement()
             .expect("placeholder cell must carry an image placement");
         assert_eq!(placement.image_id, 42);
+    }
+
+    /// A placeholder followed by three diacritics that are each four bytes in
+    /// UTF-8 is sixteen bytes, longer than a `Utf8` cell holds inline. It must
+    /// still be recognised as a placeholder and stamp its image.
+    #[test]
+    fn placeholder_with_three_four_byte_diacritics_stamps_its_image() {
+        use freminal_common::buffer_states::unicode_placeholder::{
+            VirtualPlacement, parse_placeholder_diacritics,
+        };
+
+        // U+1D242, U+1D243 and U+1D244 are in the diacritic table and encode
+        // to four bytes each.
+        let text = "\u{10EEEE}\u{1D242}\u{1D243}\u{1D244}";
+        assert_eq!(text.len(), 16);
+        let parsed = TChar::from_vec(text.as_bytes()).unwrap();
+        assert_eq!(parsed.len(), 1, "the placeholder is a single grapheme");
+        assert!(matches!(parsed[0], TChar::Cluster(_)));
+
+        let diacritics = parse_placeholder_diacritics(text.as_bytes()).unwrap();
+        assert_eq!(diacritics.diacritic_count, 3);
+        let full_image_id = 1u64 | (u64::from(diacritics.id_msb) << 24);
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.active_virtual_placements_mut().insert(
+            (full_image_id, 0),
+            VirtualPlacement {
+                image_id: full_image_id,
+                placement_id: 0,
+                rows: 2,
+                cols: 2,
+                placement_instance: 7,
+            },
+        );
+        handler.current_format.colors.color =
+            freminal_common::colors::TerminalColor::Custom(0, 0, 1);
+        handler.current_format.colors.underline_color =
+            freminal_common::colors::TerminalColor::Custom(0, 0, 0);
+
+        handler.handle_data(text.as_bytes());
+
+        let cell = &handler.buffer.rows()[0].cells()[0];
+        let placement = cell
+            .image_placement()
+            .expect("a 16-byte placeholder must stamp its image");
+        assert_eq!(placement.image_id, full_image_id);
+        assert_eq!(placement.row_in_image, usize::from(diacritics.row));
+        assert_eq!(placement.col_in_image, usize::from(diacritics.col));
+        assert_eq!(placement.placement_instance, 7);
+    }
+
+    /// A 15- and a 16-byte grapheme (both `Cluster`) is written as one cell
+    /// carrying exactly the bytes it arrived with.
+    #[test]
+    fn fifteen_and_sixteen_byte_graphemes_insert_one_cell_each() {
+        for len in [15usize, 16] {
+            let mut grapheme = String::from(if len % 2 == 1 { "a" } else { "\u{00E9}" });
+            while grapheme.len() < len {
+                grapheme.push('\u{0301}');
+            }
+            assert_eq!(grapheme.len(), len);
+
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.handle_data(format!("x{grapheme}y").as_bytes());
+
+            let cells = handler.buffer.rows()[0].cells();
+            assert_eq!(cells.len(), 3, "len {len}");
+            assert_eq!(cells[0].tchar(), &TChar::Ascii(b'x'));
+            assert!(matches!(cells[1].tchar(), TChar::Cluster(_)));
+            assert_eq!(cells[1].tchar().as_bytes(), grapheme.as_bytes());
+            assert_eq!(cells[2].tchar(), &TChar::Ascii(b'y'));
+        }
+    }
+
+    /// REP repeats a `Cluster` last character, cloning it for every repeat.
+    #[test]
+    fn repeat_character_repeats_a_cluster() {
+        let mut grapheme = String::from("a");
+        while grapheme.len() < 15 {
+            grapheme.push('\u{0301}');
+        }
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_data(grapheme.as_bytes());
+        handler.handle_repeat_character(3);
+
+        let cells = handler.buffer.rows()[0].cells();
+        assert_eq!(cells.len(), 4);
+        for cell in cells {
+            assert_eq!(cell.tchar().as_bytes(), grapheme.as_bytes());
+        }
     }
 }

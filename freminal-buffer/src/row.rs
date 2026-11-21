@@ -873,7 +873,7 @@ impl Row {
             // -----------------------------------------------------------
             // Insert head cell
             // -----------------------------------------------------------
-            self.cells_vec_mut()[col] = Cell::new(*tchar, tag.clone());
+            self.cells_vec_mut()[col] = Cell::new(tchar.clone(), tag.clone());
 
             // -----------------------------------------------------------
             // Insert continuation cells within bounds

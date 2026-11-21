@@ -83,7 +83,7 @@ fn image_rows(buf: &Buffer) -> Vec<usize> {
 }
 
 fn first_letter(buf: &Buffer, row: usize) -> TChar {
-    *buf.rows[row].cells()[0].tchar()
+    buf.rows[row].cells()[0].tchar().clone()
 }
 
 fn assert_consistent(buf: &Buffer) {

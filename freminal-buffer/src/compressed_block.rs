@@ -302,6 +302,27 @@ mod tests {
     }
 
     #[test]
+    fn round_trip_clusters_of_every_size() {
+        let tag = freminal_common::buffer_states::format_tag::FormatTag::default();
+        let rows: Vec<Row> = [15usize, 17, 64, 256]
+            .iter()
+            .map(|&len| {
+                let mut text = String::from(if len % 2 == 1 { "a" } else { "\u{00E9}" });
+                while text.len() < len {
+                    text.push('\u{0301}');
+                }
+                assert_eq!(text.len(), len);
+                let cluster = TChar::from_cluster(&text);
+                assert!(matches!(cluster, TChar::Cluster(_)), "len {len}");
+                let mut row = Row::new(20);
+                row.insert_text(0, &[TChar::Ascii(b'x'), cluster, TChar::from('é')], &tag);
+                row
+            })
+            .collect();
+        assert_block_round_trip_exact(&rows);
+    }
+
+    #[test]
     fn round_trip_wide_chars() {
         let mut row = Row::new(10);
         let tag = freminal_common::buffer_states::format_tag::FormatTag::default();

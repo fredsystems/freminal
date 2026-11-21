@@ -133,6 +133,11 @@ fn rows(snap: &TerminalSnapshot) -> Vec<String> {
                     row.push_str(&String::from_utf8_lossy(&buf[..usize::from(*len)]));
                 }
             }
+            TChar::Cluster(s) => {
+                if let Some(row) = out.last_mut() {
+                    row.push_str(s);
+                }
+            }
         }
     }
     out.iter().map(|r| r.trim_end().to_owned()).collect()

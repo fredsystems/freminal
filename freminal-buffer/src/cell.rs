@@ -124,7 +124,9 @@ impl Cell {
     pub fn into_utf8(&self) -> String {
         match self.value {
             TChar::Ascii(c) => (c as char).to_string(),
-            TChar::Utf8(_, _) => String::from_utf8_lossy(self.value.as_bytes()).to_string(),
+            TChar::Utf8(_, _) | TChar::Cluster(_) => {
+                String::from_utf8_lossy(self.value.as_bytes()).to_string()
+            }
             TChar::Space => " ".to_string(),
             TChar::NewLine => "\n".to_string(),
         }
@@ -179,7 +181,7 @@ mod cell_tests {
         assert!(!cell.is_continuation());
 
         let wide_char = TChar::from('あ');
-        let wide_cell = Cell::new(wide_char, FormatTag::default());
+        let wide_cell = Cell::new(wide_char.clone(), FormatTag::default());
         assert_eq!(wide_cell.tchar(), &wide_char);
         assert!(wide_cell.is_head());
         assert!(!wide_cell.is_continuation());

@@ -79,11 +79,11 @@ impl TerminalHandler {
     /// only state carried between calls), so the result is identical to a
     /// single call with all `count` characters.
     pub(super) fn handle_repeat_character(&mut self, count: usize) {
-        let Some(ch) = self.last_graphic_char else {
+        let Some(ch) = &self.last_graphic_char else {
             return;
         };
 
-        let chunk = [ch; REP_CHUNK_LEN];
+        let chunk = core::array::from_fn::<_, REP_CHUNK_LEN, _>(|_| ch.clone());
         let mut remaining = count.min(REP_MAX_COUNT);
         while remaining > 0 {
             let n = remaining.min(REP_CHUNK_LEN);

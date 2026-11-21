@@ -1556,7 +1556,7 @@ const fn is_word_char(tc: &TChar) -> bool {
     match tc {
         TChar::Ascii(b) => b.is_ascii_alphanumeric() || *b == b'_',
         // Non-ASCII graphemes (e.g. accented letters, CJK) are word chars.
-        TChar::Utf8(..) => true,
+        TChar::Utf8(..) | TChar::Cluster(_) => true,
         TChar::Space | TChar::NewLine => false,
     }
 }
@@ -1593,7 +1593,7 @@ fn collect_row_cells(visible_chars: &[TChar], screen_row: usize) -> Vec<(usize, 
         // Use display_width, but treat zero-width graphemes as width 1 to
         // avoid infinite loops and degenerate column offsets.
         let w = visible_chars[idx].display_width().max(1);
-        cells.push((display_col, w, visible_chars[idx]));
+        cells.push((display_col, w, visible_chars[idx].clone()));
         display_col += w;
         idx += 1;
     }
@@ -4148,5 +4148,18 @@ mod tests {
             }],
         );
         assert_eq!(a.render_epoch(), b.render_epoch());
+    }
+
+    /// A grapheme longer than the inline `Utf8` capacity is held as a
+    /// `Cluster`; it is a word constituent exactly like any other non-ASCII
+    /// grapheme.
+    #[test]
+    fn is_word_char_treats_a_cluster_as_a_word_character() {
+        let cluster =
+            TChar::from_cluster("e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}");
+        assert!(matches!(cluster, TChar::Cluster(_)));
+        assert!(is_word_char(&cluster));
+        assert!(is_word_char(&TChar::from('é')));
+        assert!(!is_word_char(&TChar::Space));
     }
 }

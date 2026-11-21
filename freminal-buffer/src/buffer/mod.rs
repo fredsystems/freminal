@@ -2796,6 +2796,7 @@ mod insert_space_tests {
                         let s = String::from_utf8_lossy(&buf[..*len as usize]);
                         s.chars().next().unwrap_or('�')
                     }
+                    TChar::Cluster(s) => s.chars().next().unwrap_or('�'),
                 }
             })
             .collect()
@@ -2920,6 +2921,7 @@ mod dch_tests {
                         .chars()
                         .next()
                         .unwrap_or('?'),
+                    TChar::Cluster(s) => s.chars().next().unwrap_or('?'),
                 }
             })
             .collect()
@@ -3032,6 +3034,7 @@ mod ech_tests {
                         .chars()
                         .next()
                         .unwrap_or('?'),
+                    TChar::Cluster(s) => s.chars().next().unwrap_or('?'),
                 }
             })
             .collect()
@@ -3872,6 +3875,7 @@ mod visible_as_tchars_and_tags_tests {
                 TChar::Space => " ".to_string(),
                 TChar::NewLine => "\n".to_string(),
                 TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize]).to_string(),
+                TChar::Cluster(s) => s.to_string(),
             })
             .collect()
     }
@@ -5752,6 +5756,7 @@ mod image_tests {
                 TChar::Ascii(b) => (*b as char).to_string(),
                 TChar::Space | TChar::NewLine => String::new(),
                 TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize]).to_string(),
+                TChar::Cluster(s) => s.to_string(),
             })
             .collect()
     }
@@ -7215,6 +7220,7 @@ mod reflow_to_width_tests {
                 TChar::Space => " ".to_string(),
                 TChar::NewLine => "\\n".to_string(),
                 TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize]).to_string(),
+                TChar::Cluster(s) => s.to_string(),
             })
             .collect()
     }
@@ -7462,6 +7468,7 @@ mod erase_operations_tests {
                         .chars()
                         .next()
                         .unwrap_or('?'),
+                    TChar::Cluster(s) => s.chars().next().unwrap_or('?'),
                 }
             })
             .collect()
@@ -7747,7 +7754,7 @@ mod lf_ri_il_dl_tests {
 
     /// Return the `TChar` at `(col, row)` in `buf.rows`.
     fn cell_char(buf: &Buffer, row: usize, col: usize) -> TChar {
-        *buf.rows[row].resolve_cell(col).tchar()
+        buf.rows[row].resolve_cell(col).tchar().clone()
     }
 
     // ─── handle_lf — primary buffer full-screen region fast path ───────────
@@ -8550,7 +8557,7 @@ mod column_scroll_and_misc_tests {
     }
 
     fn cell_char(buf: &Buffer, row: usize, col: usize) -> TChar {
-        *buf.rows[row].resolve_cell(col).tchar()
+        buf.rows[row].resolve_cell(col).tchar().clone()
     }
 
     fn ascii(c: char) -> TChar {
@@ -8887,7 +8894,7 @@ mod resize_and_insert_tests {
     }
 
     fn cell_char(buf: &Buffer, row: usize, col: usize) -> TChar {
-        *buf.rows[row].resolve_cell(col).tchar()
+        buf.rows[row].resolve_cell(col).tchar().clone()
     }
 
     fn make_placement(image_id: u64) -> ImagePlacement {
@@ -8918,7 +8925,7 @@ mod resize_and_insert_tests {
             buf.cursor.pos.x = 0;
             #[allow(clippy::cast_possible_truncation)]
             let ch = (b'A' + r as u8) as char;
-            buf.insert_text(&[TChar::Ascii(ch as u8); 10]);
+            buf.insert_text(&vec![TChar::Ascii(ch as u8); 10]);
         }
         buf.cursor.pos.y = 2;
 

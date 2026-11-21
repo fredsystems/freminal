@@ -29,7 +29,7 @@ use freminal_common::{
         cursor::{ReverseVideo, StateColors},
         fonts::{BlinkState, FontDecorationFlags, FontDecorations, FontWeight, UnderlineStyle},
         format_tag::FormatTag,
-        tchar::TChar,
+        tchar::{TCHAR_MAX_UTF8_LEN, TChar},
         url::Url,
     },
     colors::TerminalColor,
@@ -146,7 +146,7 @@ impl CompactRow {
         let mut wide_runs: Vec<(u8, u32)> = Vec::new();
 
         for cell in cells {
-            chars.push(*cell.tchar());
+            chars.push(cell.tchar().clone());
             push_run(&mut tag_runs, cell.tag().clone());
             push_run(&mut wide_runs, wide_flags_of(cell));
         }
@@ -182,7 +182,7 @@ impl CompactRow {
             .map(|((value, tag), flags)| {
                 let is_head = flags & WIDE_FLAG_HEAD != 0;
                 let is_continuation = flags & WIDE_FLAG_CONTINUATION != 0;
-                Cell::from_parts(*value, tag.clone(), is_head, is_continuation)
+                Cell::from_parts(value.clone(), tag.clone(), is_head, is_continuation)
             })
             .collect();
 
@@ -387,6 +387,9 @@ const TCHAR_TAG_ASCII: u8 = 0;
 const TCHAR_TAG_UTF8: u8 = 1;
 const TCHAR_TAG_SPACE: u8 = 2;
 const TCHAR_TAG_NEWLINE: u8 = 3;
+/// A grapheme cluster longer than [`TCHAR_MAX_UTF8_LEN`]: tag, a `u16`
+/// little-endian byte length, then that many UTF-8 bytes.
+const TCHAR_TAG_CLUSTER: u8 = 4;
 
 fn encode_tchar(value: &TChar, out: &mut Vec<u8>) {
     match value {
@@ -397,12 +400,25 @@ fn encode_tchar(value: &TChar, out: &mut Vec<u8>) {
         TChar::Utf8(_, _) => {
             let bytes = value.as_bytes();
             out.push(TCHAR_TAG_UTF8);
-            // `bytes.len()` is bounded by `TCHAR_MAX_UTF8_LEN` (16), so
+            // `bytes.len()` is bounded by `TCHAR_MAX_UTF8_LEN` (14), so
             // `u8::value_from` cannot fail in practice; degrade to an
             // (unreachable) empty-payload length rather than panicking.
             let len = u8::value_from(bytes.len()).unwrap_or(0);
             out.push(len);
             out.extend_from_slice(bytes);
+        }
+        TChar::Cluster(_) => {
+            let bytes = value.as_bytes();
+            if let Ok(len) = u16::value_from(bytes.len()) {
+                out.push(TCHAR_TAG_CLUSTER);
+                out.extend_from_slice(&len.to_le_bytes());
+                out.extend_from_slice(bytes);
+            } else {
+                // A cluster longer than the `u16` length field cannot be
+                // represented. No constructor produces one today; degrade to a
+                // blank cell rather than panicking or writing a corrupt length.
+                out.push(TCHAR_TAG_SPACE);
+            }
         }
         TChar::Space => out.push(TCHAR_TAG_SPACE),
         TChar::NewLine => out.push(TCHAR_TAG_NEWLINE),
@@ -414,12 +430,30 @@ fn decode_tchar(bytes: &[u8], pos: &mut usize) -> Option<TChar> {
         TCHAR_TAG_ASCII => Some(TChar::Ascii(read_u8(bytes, pos)?)),
         TCHAR_TAG_UTF8 => {
             let len = usize::from(read_u8(bytes, pos)?);
+            // The `Utf8` variant never holds more than `TCHAR_MAX_UTF8_LEN`
+            // bytes; a longer payload under this tag is malformed (it would
+            // otherwise decode as a `Cluster` and break variant canonicity).
+            if len > TCHAR_MAX_UTF8_LEN {
+                return None;
+            }
             let payload = read_bytes(bytes, pos, len)?;
             // Reconstruct explicitly via `new_from_many_chars`, never
             // `new_from_single_char`/`From<char>` — those would alias a
             // single-byte space/newline payload back to `Space`/`NewLine`
             // instead of the `Utf8` variant the tag byte says was stored.
             TChar::new_from_many_chars(payload).ok()
+        }
+        TCHAR_TAG_CLUSTER => {
+            let len_bytes: [u8; 2] = read_bytes(bytes, pos, 2)?.try_into().ok()?;
+            let len = usize::from(u16::from_le_bytes(len_bytes));
+            // A cluster that fits inline is `Utf8`; a short length under this
+            // tag (including zero) is malformed.
+            if len <= TCHAR_MAX_UTF8_LEN {
+                return None;
+            }
+            let payload = read_bytes(bytes, pos, len)?;
+            let text = std::str::from_utf8(payload).ok()?;
+            Some(TChar::from_cluster(text))
         }
         TCHAR_TAG_SPACE => Some(TChar::Space),
         TCHAR_TAG_NEWLINE => Some(TChar::NewLine),
@@ -847,6 +881,23 @@ mod tests {
             40,
             "FormatTag size changed — re-measure CompactRow's space savings"
         );
+        assert_eq!(
+            core::mem::size_of::<TChar>(),
+            16,
+            "TChar size changed — re-measure Cell and CompactRow's space savings"
+        );
+    }
+
+    /// A single grapheme cluster of exactly `len` bytes: a base character
+    /// (1-byte `a` for odd lengths, 2-byte `é` for even) followed by U+0301
+    /// combining acute accents (2 bytes each).
+    fn cluster_of_len(len: usize) -> String {
+        let mut s = String::from(if len % 2 == 1 { "a" } else { "\u{00E9}" });
+        while s.len() < len {
+            s.push('\u{0301}');
+        }
+        assert_eq!(s.len(), len);
+        s
     }
 
     fn ascii_row(width: usize, text: &str, tag: &FormatTag) -> Row {
@@ -1043,7 +1094,7 @@ mod tests {
         let chars: Vec<TChar> = b"soft-wrapped".iter().map(|&b| TChar::Ascii(b)).collect();
         let mut cells = Vec::new();
         for c in &chars {
-            cells.push(Cell::new(*c, tag.clone()));
+            cells.push(Cell::new(c.clone(), tag.clone()));
         }
         let mut row = Row::from_cells(40, RowOrigin::SoftWrap, RowJoin::ContinueLogicalLine, cells);
         row.line_width = LineWidth::DoubleWidth;
@@ -1446,6 +1497,103 @@ mod tests {
         // bytes must not panic or attempt an absurd allocation.
         let garbage = vec![0xFF, 0xFF, 0xFF, 0xFF, 0xAB, 0xCD, 0xEF, 0x01];
         assert!(CompactRow::from_bytes(&garbage).is_none());
+    }
+
+    #[test]
+    fn byte_round_trip_clusters_of_every_size() {
+        let tag = FormatTag::default();
+        for len in [15usize, 17, 64, 256] {
+            let cluster = TChar::from_cluster(&cluster_of_len(len));
+            assert!(matches!(cluster, TChar::Cluster(_)), "len {len}");
+            let mut row = Row::new(20);
+            row.insert_text(
+                0,
+                &[TChar::Ascii(b'x'), cluster, TChar::from('é'), TChar::Space],
+                &tag,
+            );
+            assert_byte_round_trip_exact(&row);
+            assert_round_trip_exact(&row);
+        }
+    }
+
+    #[test]
+    fn cluster_cells_survive_compaction_with_variant_intact() {
+        let tag = FormatTag::default();
+        let text = cluster_of_len(40);
+        let mut row = Row::new(10);
+        row.insert_text(0, &[TChar::from_cluster(&text)], &tag);
+        let rebuilt = CompactRow::from_row(&row).unwrap().to_row();
+        assert!(matches!(rebuilt.cells()[0].tchar(), TChar::Cluster(_)));
+        assert_eq!(rebuilt.cells()[0].tchar().as_bytes(), text.as_bytes());
+    }
+
+    #[test]
+    fn decode_tchar_cluster_round_trip_at_inline_boundary() {
+        // 14 bytes is the longest `Utf8`; 15 is the shortest `Cluster`.
+        for (len, expect_cluster) in [(14usize, false), (15, true)] {
+            let value = TChar::from_cluster(&cluster_of_len(len));
+            assert_eq!(matches!(value, TChar::Cluster(_)), expect_cluster);
+            let mut out = Vec::new();
+            encode_tchar(&value, &mut out);
+            let mut pos = 0;
+            assert_eq!(decode_tchar(&out, &mut pos), Some(value));
+            assert_eq!(pos, out.len());
+        }
+    }
+
+    #[test]
+    fn decode_tchar_cluster_rejects_zero_and_inline_length() {
+        for len in [0u16, 1, 14] {
+            let mut bytes = vec![TCHAR_TAG_CLUSTER];
+            bytes.extend_from_slice(&len.to_le_bytes());
+            bytes.extend(std::iter::repeat_n(b'a', usize::from(len)));
+            let mut pos = 0;
+            assert!(
+                decode_tchar(&bytes, &mut pos).is_none(),
+                "length {len} under the cluster tag must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_tchar_cluster_rejects_truncated_payload_and_length() {
+        let text = cluster_of_len(20);
+        let mut full = vec![TCHAR_TAG_CLUSTER];
+        full.extend_from_slice(&20u16.to_le_bytes());
+        full.extend_from_slice(text.as_bytes());
+        for cut in 0..full.len() {
+            let mut pos = 0;
+            assert!(
+                decode_tchar(&full[..cut], &mut pos).is_none(),
+                "prefix of {cut} bytes must not decode"
+            );
+        }
+        let mut pos = 0;
+        assert!(decode_tchar(&full, &mut pos).is_some());
+    }
+
+    #[test]
+    fn decode_tchar_cluster_rejects_invalid_utf8() {
+        let mut bytes = vec![TCHAR_TAG_CLUSTER];
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(&[0xFF; 16]);
+        let mut pos = 0;
+        assert!(decode_tchar(&bytes, &mut pos).is_none());
+    }
+
+    #[test]
+    fn decode_tchar_utf8_rejects_length_above_inline_capacity() {
+        let mut bytes = vec![TCHAR_TAG_UTF8, 15];
+        bytes.extend_from_slice(&[b'a'; 15]);
+        let mut pos = 0;
+        assert!(decode_tchar(&bytes, &mut pos).is_none());
+    }
+
+    #[test]
+    fn decode_tchar_utf8_rejects_zero_length() {
+        let bytes = vec![TCHAR_TAG_UTF8, 0];
+        let mut pos = 0;
+        assert!(decode_tchar(&bytes, &mut pos).is_none());
     }
 
     #[test]
