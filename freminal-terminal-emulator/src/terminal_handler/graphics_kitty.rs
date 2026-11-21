@@ -17,7 +17,8 @@
 //!   `read_kitty_file`, `require_kitty_dimensions`) — resolves transmission medium
 //!   and decodes pixel formats (RGB, RGBA, PNG)
 //! - Image placement (`place_kitty_image`) — stores `InlineImage` and places cells
-//! - Error response (`send_kitty_error`) — sends error APC to the PTY
+//! - Reply (`send_kitty_reply`) — sends the OK or error APC to the PTY and owns
+//!   the `q=` quiet policy
 //! - Delete (`handle_kitty_delete`) — removes images by various targets
 
 use std::collections::HashSet;
@@ -25,8 +26,8 @@ use std::collections::HashSet;
 use conv2::ValueFrom;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::kitty_graphics::{
-    KittyAction, KittyControlData, KittyGraphicsCommand, KittyResponseId, KittyTransmission,
-    format_kitty_response_body,
+    KittyAction, KittyControlData, KittyGraphicsCommand, KittyGraphicsError, KittyResponseId,
+    KittyTransmission, format_kitty_response_body,
 };
 use freminal_common::buffer_states::row_number::RowNumber;
 
@@ -113,14 +114,9 @@ const KITTY_CHUNK_LIMITS: ChunkLimits = ChunkLimits {
     max_total_bytes: MAX_KITTY_DATA_BYTES,
 };
 
-/// The single error response sent for every failure of a file-backed
-/// transmission (`t=f`, `t=t`, `t=s`).
-///
-/// Deliberately uniform so the response does not reveal whether a path or
-/// shared-memory object exists, is readable, how large it is, or whether it
-/// holds a valid image. It is also the reply when file-backed transmission is
-/// refused by configuration, so a client cannot tell "disabled" from
-/// "unreadable".
+/// The wire text of [`KittyGraphicsError::HostMediumUnreadable`], pinned
+/// independently of the variant so tests catch a change to the reply bytes.
+#[cfg(test)]
 const KITTY_FILE_ERROR_RESPONSE: &str = "EBADF:Failed to read image file";
 
 /// Whether `medium` makes the terminal read a host file or shared-memory
@@ -141,15 +137,20 @@ const fn medium_reads_host(medium: KittyTransmission) -> bool {
 /// image.
 ///
 /// For a host-reading medium every failure collapses to
-/// [`KITTY_FILE_ERROR_RESPONSE`], whatever the detailed `reply` is: the
-/// distinction between "missing", "wrong size", "not a PNG" and so on would let
-/// a remote party probe the host's files. Direct transmission keeps its
-/// detailed `reply`. The detailed reason belongs in the debug log.
-const fn medium_error_reply(medium: KittyTransmission, reply: &'static str) -> &'static str {
+/// [`KittyGraphicsError::HostMediumUnreadable`], whatever the detailed `error`
+/// is: the distinction between "missing", "wrong size", "not a PNG" and so on
+/// would let a remote party probe the host's files. It is also the reply when
+/// file-backed transmission is refused by configuration, so a client cannot
+/// tell "disabled" from "unreadable". Direct transmission keeps its detailed
+/// `error`. The detailed reason belongs in the debug log.
+const fn medium_error_reply(
+    medium: KittyTransmission,
+    error: KittyGraphicsError,
+) -> KittyGraphicsError {
     if medium_reads_host(medium) {
-        KITTY_FILE_ERROR_RESPONSE
+        KittyGraphicsError::HostMediumUnreadable
     } else {
-        reply
+        error
     }
 }
 
@@ -164,7 +165,7 @@ const KITTY_TEMP_FILE_MARKER: &str = "tty-graphics-protocol";
 /// Why a Kitty file transmission (`t=f` / `t=t`) was refused, or why the
 /// `t=t` cleanup of the file could not be carried out.
 ///
-/// Never sent to the client (see [`KITTY_FILE_ERROR_RESPONSE`]); it exists
+/// Never sent to the client (see [`KittyGraphicsError::HostMediumUnreadable`]); it exists
 /// for the debug log.
 #[derive(Debug, thiserror::Error)]
 enum KittyFileError {
@@ -673,6 +674,7 @@ const fn kitty_id_no_number(image_id: u32, placement_id: Option<u32>) -> KittyRe
         image_id,
         image_number: None,
         placement_id,
+        frame_number: None,
     }
 }
 
@@ -755,10 +757,10 @@ enum ShmBoundsError {
 
 impl ShmBoundsError {
     /// The error response sent to the client for this refusal.
-    const fn reply(self) -> &'static str {
+    const fn reply(self) -> KittyGraphicsError {
         match self {
-            Self::OutOfBounds => "EINVAL:shared memory read out of bounds",
-            Self::TooLarge => "EFBIG:shared memory read exceeds the size limit",
+            Self::OutOfBounds => KittyGraphicsError::ShmReadOutOfBounds,
+            Self::TooLarge => KittyGraphicsError::ShmReadTooLarge,
         }
     }
 }
@@ -863,11 +865,11 @@ enum KittyShmError {
 #[cfg(unix)]
 impl KittyShmError {
     /// The error response sent to the client for this failure.
-    const fn reply(&self) -> &'static str {
+    const fn reply(&self) -> KittyGraphicsError {
         match self {
-            Self::InvalidSize => "EINVAL:invalid shared memory object size",
+            Self::InvalidSize => KittyGraphicsError::InvalidShmSize,
             Self::Bounds(bounds) => bounds.reply(),
-            Self::Read(_) | Self::Truncated => "EIO:failed to read shared memory object",
+            Self::Read(_) | Self::Truncated => KittyGraphicsError::ShmReadFailed,
         }
     }
 }
@@ -1116,8 +1118,9 @@ impl TerminalHandler {
     /// Responds with OK for formats 24 (RGB), 32 (RGBA), and 100 (PNG).
     /// Other formats get an error response. A file-backed medium (`t=f`,
     /// `t=t`, `t=s`) while file transmission is refused gets the uniform
-    /// [`KITTY_FILE_ERROR_RESPONSE`] instead, matching what the transmission
-    /// itself would answer.
+    /// [`KittyGraphicsError::HostMediumUnreadable`] instead, matching what the
+    /// transmission itself would answer. `q=` is applied by
+    /// [`Self::send_kitty_reply`].
     fn handle_kitty_query(&self, cmd: &KittyGraphicsCommand) {
         let image_id = cmd.control.image_id.unwrap_or(0);
         let quiet = cmd.control.quiet;
@@ -1148,24 +1151,17 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id, None),
                 quiet,
-                KITTY_FILE_ERROR_RESPONSE,
+                KittyGraphicsError::HostMediumUnreadable,
             );
             return;
         }
 
-        // quiet=1 suppresses OK responses; quiet=2 suppresses all responses.
-        if quiet >= 2 || (quiet >= 1 && supported) {
-            return;
-        }
-
-        let id = kitty_id_no_number(image_id, None);
-        let response = if supported {
-            format_kitty_response_body(id, true, "")
+        let outcome = if supported {
+            Ok(())
         } else {
-            format_kitty_response_body(id, false, "ENOTSUP:unsupported format")
+            Err(KittyGraphicsError::UnsupportedFormat)
         };
-
-        self.write_apc_response(&response);
+        self.send_kitty_reply(kitty_id_no_number(image_id, None), quiet, outcome);
     }
 
     /// Start a chunked Kitty graphics transfer (first chunk, `m=1`).
@@ -1299,7 +1295,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, cmd.control.placement_id),
                 quiet,
-                "ENODATA:no payload",
+                KittyGraphicsError::NoPayload,
             );
             return;
         }
@@ -1365,9 +1361,10 @@ impl TerminalHandler {
                     image_id: 0,
                     image_number: Some(number),
                     placement_id,
+                    frame_number: None,
                 },
                 quiet,
-                "ENOENT:image not found",
+                KittyGraphicsError::ImageNotFound,
             );
             return None;
         }
@@ -1604,9 +1601,10 @@ impl TerminalHandler {
                     image_id,
                     image_number,
                     placement_id: cmd.control.placement_id,
+                    frame_number: None,
                 },
                 quiet,
-                "ENOENT:image not found",
+                KittyGraphicsError::ImageNotFound,
             );
             return;
         };
@@ -1641,18 +1639,18 @@ impl TerminalHandler {
         }
 
         // Send OK response unless suppressed.
-        if quiet < 1 && id > 0 {
+        if id > 0 {
             let response_id = u32::value_from(id).unwrap_or(0);
-            let response = format_kitty_response_body(
+            self.send_kitty_reply(
                 KittyResponseId {
                     image_id: response_id,
                     image_number,
                     placement_id: cmd.control.placement_id,
+                    frame_number: None,
                 },
-                true,
-                "",
+                quiet,
+                Ok(()),
             );
-            self.write_apc_response(&response);
         }
     }
 
@@ -1788,7 +1786,7 @@ impl TerminalHandler {
                         kitty_medium(&cmd.control),
                         kitty_id_no_number(image_id_hint, placement_id),
                         quiet,
-                        "EINVAL:payload size mismatch",
+                        KittyGraphicsError::PayloadSizeMismatch,
                     );
                     return None;
                 }
@@ -1809,7 +1807,7 @@ impl TerminalHandler {
                         kitty_medium(&cmd.control),
                         kitty_id_no_number(image_id_hint, placement_id),
                         quiet,
-                        "EINVAL:payload size mismatch",
+                        KittyGraphicsError::PayloadSizeMismatch,
                     );
                     return None;
                 }
@@ -1833,7 +1831,7 @@ impl TerminalHandler {
                             kitty_medium(&cmd.control),
                             kitty_id_no_number(image_id_hint, placement_id),
                             quiet,
-                            "EINVAL:decoded image has zero dimensions",
+                            KittyGraphicsError::DecodedZeroDimensions,
                         );
                         return None;
                     }
@@ -1846,7 +1844,7 @@ impl TerminalHandler {
                         kitty_medium(&cmd.control),
                         kitty_id_no_number(image_id_hint, placement_id),
                         quiet,
-                        "EINVAL:PNG decode failed",
+                        KittyGraphicsError::PngDecodeFailed,
                     );
                     None
                 }
@@ -1887,7 +1885,7 @@ impl TerminalHandler {
                     kitty_medium(&cmd.control),
                     kitty_id_no_number(image_id_hint, placement_id),
                     quiet,
-                    "EINVAL:zlib decompression failed",
+                    KittyGraphicsError::ZlibDecompressionFailed,
                 );
                 None
             }
@@ -1925,7 +1923,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                KITTY_FILE_ERROR_RESPONSE,
+                KittyGraphicsError::HostMediumUnreadable,
             );
             return None;
         }
@@ -1981,7 +1979,7 @@ impl TerminalHandler {
                 self.send_kitty_error(
                     kitty_id_no_number(image_id_hint, placement_id),
                     quiet,
-                    KITTY_FILE_ERROR_RESPONSE,
+                    KittyGraphicsError::HostMediumUnreadable,
                 );
                 return None;
             }
@@ -2060,7 +2058,7 @@ impl TerminalHandler {
                     KittyTransmission::SharedMemory,
                     kitty_id_no_number(image_id_hint, placement_id),
                     quiet,
-                    "EINVAL:invalid shared memory object name",
+                    KittyGraphicsError::InvalidShmName,
                 );
                 return None;
             }
@@ -2073,7 +2071,7 @@ impl TerminalHandler {
                 KittyTransmission::SharedMemory,
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "EPERM:refused shared memory object name",
+                KittyGraphicsError::ShmNameRefused,
             );
             return None;
         }
@@ -2087,7 +2085,7 @@ impl TerminalHandler {
                     KittyTransmission::SharedMemory,
                     kitty_id_no_number(image_id_hint, placement_id),
                     quiet,
-                    "ENOENT:shared memory object not found",
+                    KittyGraphicsError::ShmObjectNotFound,
                 );
                 return None;
             }
@@ -2180,7 +2178,7 @@ impl TerminalHandler {
                     KittyTransmission::SharedMemory,
                     kitty_id_no_number(image_id_hint, placement_id),
                     quiet,
-                    "EINVAL:invalid shared memory object name",
+                    KittyGraphicsError::InvalidShmName,
                 );
                 return None;
             }
@@ -2193,7 +2191,7 @@ impl TerminalHandler {
                 KittyTransmission::SharedMemory,
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "EPERM:refused shared memory object name",
+                KittyGraphicsError::ShmNameRefused,
             );
             return None;
         }
@@ -2213,7 +2211,7 @@ impl TerminalHandler {
                 KittyTransmission::SharedMemory,
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "EINVAL:shared memory read requires S= on Windows",
+                KittyGraphicsError::ShmSizeRequired,
             );
             return None;
         };
@@ -2248,7 +2246,7 @@ impl TerminalHandler {
                 KittyTransmission::SharedMemory,
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "ENOENT:shared memory object not found",
+                KittyGraphicsError::ShmObjectNotFound,
             );
             return None;
         }
@@ -2272,7 +2270,7 @@ impl TerminalHandler {
                 KittyTransmission::SharedMemory,
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "EIO:failed to map shared memory object",
+                KittyGraphicsError::ShmMapFailed,
             );
             // SAFETY: `handle` was returned by the successful
             // `OpenFileMappingW` call above and has not been closed yet.
@@ -2316,7 +2314,7 @@ impl TerminalHandler {
                 kitty_medium(&cmd.control),
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "EINVAL:missing width (s)",
+                KittyGraphicsError::MissingWidth,
             );
             return None;
         };
@@ -2325,7 +2323,7 @@ impl TerminalHandler {
                 kitty_medium(&cmd.control),
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "EINVAL:missing height (v)",
+                KittyGraphicsError::MissingHeight,
             );
             return None;
         };
@@ -2352,7 +2350,7 @@ impl TerminalHandler {
                 kitty_medium(control),
                 kitty_id_no_number(image_id_hint, control.placement_id),
                 quiet,
-                "EINVAL:zero dimension",
+                KittyGraphicsError::ZeroDimension,
             );
             return;
         }
@@ -2436,18 +2434,18 @@ impl TerminalHandler {
         }
 
         // Send OK response unless suppressed.
-        if quiet < 1 && assigned_id > 0 {
+        if assigned_id > 0 {
             let response_id = u32::value_from(assigned_id).unwrap_or(0);
-            let response = format_kitty_response_body(
+            self.send_kitty_reply(
                 KittyResponseId {
                     image_id: response_id,
                     image_number: control.image_number,
                     placement_id: control.placement_id,
+                    frame_number: None,
                 },
-                true,
-                "",
+                quiet,
+                Ok(()),
             );
-            self.write_apc_response(&response);
         }
     }
 
@@ -2577,6 +2575,7 @@ impl TerminalHandler {
             image_id: response_child_id,
             image_number: control.image_number,
             placement_id: control.placement_id,
+            frame_number: None,
         };
 
         // Rule: EINVAL — a relative placement cannot itself be virtual.
@@ -2586,7 +2585,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 response_id,
                 quiet,
-                "EINVAL:relative placement cannot be virtual",
+                KittyGraphicsError::RelativePlacementVirtual,
             );
             return;
         }
@@ -2600,7 +2599,11 @@ impl TerminalHandler {
 
         // Rule: ENOPARENT — resolve the parent (real or virtual placement).
         let Some(parent_key) = self.resolve_kitty_parent_key(parent_img, parent_pid) else {
-            self.send_kitty_error(response_id, quiet, "ENOPARENT:parent placement not found");
+            self.send_kitty_error(
+                response_id,
+                quiet,
+                KittyGraphicsError::ParentPlacementNotFound,
+            );
             return;
         };
 
@@ -2615,7 +2618,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 response_id,
                 quiet,
-                "ECYCLE:relative placement would form a cycle",
+                KittyGraphicsError::RelativePlacementCycle,
             );
             return;
         }
@@ -2633,7 +2636,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 response_id,
                 quiet,
-                "ETOODEEP:relative placement chain too deep",
+                KittyGraphicsError::RelativePlacementTooDeep,
             );
             return;
         }
@@ -2668,10 +2671,7 @@ impl TerminalHandler {
             );
         }
 
-        if quiet < 1 {
-            let response = format_kitty_response_body(response_id, true, "");
-            self.write_apc_response(&response);
-        }
+        self.send_kitty_reply(response_id, quiet, Ok(()));
     }
 
     /// Stamp a relative placement's child cells at `parent_origin + (H, V)`
@@ -3122,7 +3122,7 @@ impl TerminalHandler {
                     self.send_kitty_error(
                         kitty_id_no_number(image_id_hint, placement_id),
                         quiet,
-                        "ENOENT:base frame not found",
+                        KittyGraphicsError::BaseFrameNotFound,
                     );
                     return None;
                 };
@@ -3172,7 +3172,7 @@ impl TerminalHandler {
 
         // Compose mode: `X=` (cell_x_offset under a=f), default alpha-blend.
         let overwrite = cmd.control.cell_x_offset.unwrap_or(0) != 0;
-        if let Err(msg) = composite_rect(
+        if let Err(error) = composite_rect(
             &mut canvas,
             canvas_w,
             canvas_h,
@@ -3187,7 +3187,7 @@ impl TerminalHandler {
                 kitty_medium(&cmd.control),
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                msg,
+                error,
             );
             return None;
         }
@@ -3219,9 +3219,10 @@ impl TerminalHandler {
                     image_id: image_id_hint,
                     image_number,
                     placement_id,
+                    frame_number: None,
                 },
                 quiet,
-                "ENOENT:image not found",
+                KittyGraphicsError::ImageNotFound,
             );
             return;
         };
@@ -3230,7 +3231,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "ENODATA:no payload",
+                KittyGraphicsError::NoPayload,
             );
             return;
         }
@@ -3256,7 +3257,7 @@ impl TerminalHandler {
                 self.send_kitty_error(
                     kitty_id_no_number(image_id_hint, placement_id),
                     quiet,
-                    "ENOENT:edit frame not found",
+                    KittyGraphicsError::EditFrameNotFound,
                 );
                 return;
             }
@@ -3272,19 +3273,17 @@ impl TerminalHandler {
             .image_store_mut()
             .insert_protocol_retained(image_to_store);
 
-        if quiet < 1 {
-            let response_id = u32::value_from(id).unwrap_or(image_id_hint);
-            let response = format_kitty_response_body(
-                KittyResponseId {
-                    image_id: response_id,
-                    image_number,
-                    placement_id,
-                },
-                true,
-                "",
-            );
-            self.write_apc_response(&response);
-        }
+        let response_id = u32::value_from(id).unwrap_or(image_id_hint);
+        self.send_kitty_reply(
+            KittyResponseId {
+                image_id: response_id,
+                image_number,
+                placement_id,
+                frame_number: None,
+            },
+            quiet,
+            Ok(()),
+        );
     }
 
     /// Handle `a=a` — control animation playback.
@@ -3303,7 +3302,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "ENOENT:image not found",
+                KittyGraphicsError::ImageNotFound,
             );
             return;
         };
@@ -3359,7 +3358,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "EINVAL:missing source frame (r)",
+                KittyGraphicsError::MissingSourceFrame,
             );
             return None;
         };
@@ -3367,7 +3366,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "EINVAL:missing destination frame (c)",
+                KittyGraphicsError::MissingDestinationFrame,
             );
             return None;
         };
@@ -3388,7 +3387,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "ENOENT:frame not found",
+                KittyGraphicsError::FrameNotFound,
             );
             return None;
         };
@@ -3410,7 +3409,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "ENOENT:image not found",
+                KittyGraphicsError::ImageNotFound,
             );
             return;
         };
@@ -3450,7 +3449,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "EINVAL:overlapping same-frame rects",
+                KittyGraphicsError::OverlappingRects,
             );
             return;
         }
@@ -3467,7 +3466,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "EINVAL:source rect out of bounds",
+                KittyGraphicsError::SourceRectOutOfBounds,
             );
             return;
         };
@@ -3476,7 +3475,7 @@ impl TerminalHandler {
         let overwrite = cmd.control.no_cursor_movement;
 
         let mut dest_canvas = dest_pixels.as_ref().clone();
-        if let Err(msg) = composite_rect(
+        if let Err(error) = composite_rect(
             &mut dest_canvas,
             img_w,
             img_h,
@@ -3487,7 +3486,11 @@ impl TerminalHandler {
             rect.dest_y,
             overwrite,
         ) {
-            self.send_kitty_error(kitty_id_no_number(image_id_hint, placement_id), quiet, msg);
+            self.send_kitty_error(
+                kitty_id_no_number(image_id_hint, placement_id),
+                quiet,
+                error,
+            );
             return;
         }
 
@@ -3495,7 +3498,7 @@ impl TerminalHandler {
             self.send_kitty_error(
                 kitty_id_no_number(image_id_hint, placement_id),
                 quiet,
-                "ENOENT:destination frame not found",
+                KittyGraphicsError::DestinationFrameNotFound,
             );
             return;
         }
@@ -3504,48 +3507,70 @@ impl TerminalHandler {
             .image_store_mut()
             .insert_protocol_retained(stored_image);
 
-        if quiet < 1 {
-            let response = format_kitty_response_body(
-                kitty_id_no_number(image_id_hint, placement_id),
-                true,
-                "",
-            );
-            self.write_apc_response(&response);
-        }
+        self.send_kitty_reply(
+            kitty_id_no_number(image_id_hint, placement_id),
+            quiet,
+            Ok(()),
+        );
     }
 
     /// Send the failure reply for a transmission over `medium`, respecting
     /// quiet mode.
     ///
     /// The one place that makes file-backed media (`t=f`, `t=t`, `t=s`)
-    /// answer every failure with [`KITTY_FILE_ERROR_RESPONSE`]; see
-    /// [`medium_error_reply`]. `message` is the detailed reason a direct
+    /// answer every failure with [`KittyGraphicsError::HostMediumUnreadable`];
+    /// see [`medium_error_reply`]. `error` is the detailed reason a direct
     /// transmission would get, and is logged for the others.
     fn send_kitty_medium_error(
         &self,
         medium: KittyTransmission,
         id: KittyResponseId,
         quiet: u8,
-        message: &'static str,
+        error: KittyGraphicsError,
     ) {
-        let reply = medium_error_reply(medium, message);
-        if reply != message {
-            tracing::debug!("Kitty graphics: {medium:?} failure reported uniformly: {message}");
+        let reply = medium_error_reply(medium, error);
+        if reply != error {
+            tracing::debug!("Kitty graphics: {medium:?} failure reported uniformly: {error}");
         }
         self.send_kitty_error(id, quiet, reply);
     }
 
     /// Send a Kitty graphics error response, respecting quiet mode.
-    fn send_kitty_error(&self, id: KittyResponseId, quiet: u8, message: &str) {
-        // quiet=2 suppresses all responses (including errors).
-        if quiet >= 2 {
-            tracing::debug!(
-                "Kitty graphics: error suppressed by q=2: id={} {message}",
-                id.image_id
-            );
-            return;
-        }
-        let response = format_kitty_response_body(id, false, message);
+    fn send_kitty_error(&self, id: KittyResponseId, quiet: u8, error: KittyGraphicsError) {
+        self.send_kitty_reply(id, quiet, Err(error));
+    }
+
+    /// Send the reply to a Kitty graphics command, applying `q=`.
+    ///
+    /// The one place that decides whether a reply is sent: `q=1` suppresses
+    /// `OK`, `q=2` suppresses errors as well. `id` carries the `i`, `I`, `p`
+    /// and `r` echo fields. Callers that must not acknowledge a command
+    /// without an image id decide that before calling.
+    fn send_kitty_reply(
+        &self,
+        id: KittyResponseId,
+        quiet: u8,
+        outcome: Result<(), KittyGraphicsError>,
+    ) {
+        let response = match outcome {
+            Ok(()) => {
+                if quiet >= 1 {
+                    return;
+                }
+                format_kitty_response_body(id, true, "")
+            }
+            Err(error) => {
+                // quiet=2 suppresses all responses (including errors).
+                if quiet >= 2 {
+                    tracing::debug!(
+                        "Kitty graphics: error suppressed by q=2: id={} {error}",
+                        id.image_id
+                    );
+                    return;
+                }
+                format_kitty_response_body(id, false, &error.to_string())
+            }
+        };
         self.write_apc_response(&response);
     }
 
@@ -4192,7 +4217,8 @@ fn alpha_blend(src: &[u8], dst: &[u8]) -> [u8; 4] {
 /// onto `canvas` (`canvas_width x canvas_height` RGBA) at `(dest_left,
 /// dest_top)`, either by alpha-blending (default) or overwriting.
 ///
-/// Returns `Err(message)` if the rect does not fit within the canvas bounds.
+/// Returns [`KittyGraphicsError::RectOutOfBounds`] if the rect does not fit
+/// within the canvas bounds.
 #[allow(clippy::too_many_arguments, clippy::similar_names)]
 // Pixel-compositing geometry inherently needs all of these; grouping into a
 // struct would obscure the call sites without reducing coupling. The
@@ -4209,7 +4235,7 @@ fn composite_rect(
     dest_left: u32,
     dest_top: u32,
     overwrite: bool,
-) -> Result<(), &'static str> {
+) -> Result<(), KittyGraphicsError> {
     let canvas_width_px = usize::value_from(canvas_width).unwrap_or(0);
     let canvas_height_px = usize::value_from(canvas_height).unwrap_or(0);
     let rect_width_px = usize::value_from(rect_width).unwrap_or(0);
@@ -4220,7 +4246,7 @@ fn composite_rect(
     if dest_left_px.saturating_add(rect_width_px) > canvas_width_px
         || dest_top_px.saturating_add(rect_height_px) > canvas_height_px
     {
-        return Err("EINVAL:rect out of bounds");
+        return Err(KittyGraphicsError::RectOutOfBounds);
     }
 
     for row in 0..rect_height_px {
@@ -4377,7 +4403,9 @@ mod tests {
     use freminal_common::{
         buffer_states::{
             format_tag::FormatTag,
-            kitty_graphics::{KittyAction, KittyControlData, KittyGraphicsCommand},
+            kitty_graphics::{
+                KittyAction, KittyControlData, KittyGraphicsCommand, KittyResponseId,
+            },
         },
         colors::TerminalColor,
         pty_write::PtyWrite,
@@ -4394,7 +4422,7 @@ mod tests {
     use super::super::{
         AltScreenAction, AltScreenMode, KittyImageState, KittyTransfer, TerminalHandler,
     };
-    use super::{KITTY_FILE_ERROR_RESPONSE, medium_error_reply};
+    use super::{KITTY_FILE_ERROR_RESPONSE, KittyGraphicsError, medium_error_reply};
     use freminal_common::buffer_states::buffer_type::BufferType;
     use freminal_common::buffer_states::kitty_graphics::KittyDeleteTarget;
     use freminal_common::buffer_states::kitty_graphics::{KittyFormat, KittyTransmission};
@@ -7775,20 +7803,24 @@ mod tests {
             KittyTransmission::SharedMemory,
         ] {
             for detail in [
-                "EINVAL:payload size mismatch",
-                "EINVAL:PNG decode failed",
-                "ENOENT:shared memory object not found",
-                "EFBIG:shared memory read exceeds the size limit",
+                KittyGraphicsError::PayloadSizeMismatch,
+                KittyGraphicsError::PngDecodeFailed,
+                KittyGraphicsError::ShmObjectNotFound,
+                KittyGraphicsError::ShmReadTooLarge,
             ] {
                 assert_eq!(
-                    medium_error_reply(medium, detail),
+                    medium_error_reply(medium, detail).to_string(),
                     KITTY_FILE_ERROR_RESPONSE
                 );
             }
         }
         // Direct transmission keeps its detailed replies.
         assert_eq!(
-            medium_error_reply(KittyTransmission::Direct, "EINVAL:PNG decode failed"),
+            medium_error_reply(
+                KittyTransmission::Direct,
+                KittyGraphicsError::PngDecodeFailed
+            )
+            .to_string(),
             "EINVAL:PNG decode failed"
         );
     }
@@ -13288,12 +13320,163 @@ mod tests {
         handler.send_kitty_error(
             super::kitty_id_no_number(7, None),
             0,
-            "ENOENT:file not found",
+            KittyGraphicsError::ImageNotFound,
         );
 
         let PtyWrite::Write(bytes) = rx.try_recv().unwrap() else {
             panic!("expected PtyWrite::Write");
         };
-        assert_eq!(bytes, b"\x9fGi=7;ENOENT:file not found\x9c".to_vec());
+        assert_eq!(bytes, b"\x9fGi=7;ENOENT:image not found\x9c".to_vec());
+    }
+
+    // -----------------------------------------------------------------------
+    // Reply path: typed errors and the quiet policy
+    // -----------------------------------------------------------------------
+
+    /// Reply ids for image 7 with nothing else echoed.
+    const fn bare_reply_id() -> KittyResponseId {
+        super::kitty_id_no_number(7, None)
+    }
+
+    /// Run `outcome` through `send_kitty_reply` at `quiet`, returning every
+    /// reply written to the PTY.
+    fn reply_with(quiet: u8, outcome: Result<(), KittyGraphicsError>) -> Vec<String> {
+        let (handler, rx) = kitty_handler();
+        handler.send_kitty_reply(bare_reply_id(), quiet, outcome);
+        drain_pty_text(&rx)
+    }
+
+    #[test]
+    fn reply_ok_is_sent_only_when_quiet_is_zero() {
+        assert_eq!(reply_with(0, Ok(())), vec!["\x1b_Gi=7;OK\x1b\\".to_owned()]);
+        assert_eq!(reply_with(1, Ok(())), Vec::<String>::new(), "q=1 drops OK");
+        assert_eq!(reply_with(2, Ok(())), Vec::<String>::new(), "q=2 drops OK");
+    }
+
+    #[test]
+    fn reply_error_is_sent_unless_quiet_is_two() {
+        let error = KittyGraphicsError::NoPayload;
+        let expected = vec!["\x1b_Gi=7;ENODATA:no payload\x1b\\".to_owned()];
+        assert_eq!(reply_with(0, Err(error)), expected);
+        assert_eq!(reply_with(1, Err(error)), expected, "q=1 keeps errors");
+        assert_eq!(
+            reply_with(2, Err(error)),
+            Vec::<String>::new(),
+            "q=2 drops errors"
+        );
+    }
+
+    #[test]
+    fn reply_echoes_image_number_placement_and_frame_in_order() {
+        let (handler, rx) = kitty_handler();
+        handler.send_kitty_reply(
+            KittyResponseId {
+                image_id: 9,
+                image_number: Some(2),
+                placement_id: Some(4),
+                frame_number: Some(3),
+            },
+            0,
+            Err(KittyGraphicsError::ImageNotFound),
+        );
+        assert_eq!(
+            drain_pty_text(&rx),
+            vec!["\x1b_Gi=9,I=2,p=4,r=3;ENOENT:image not found\x1b\\".to_owned()]
+        );
+    }
+
+    #[test]
+    fn every_error_reply_body_is_the_variant_display() {
+        let (handler, rx) = kitty_handler();
+        handler.send_kitty_error(bare_reply_id(), 0, KittyGraphicsError::UnsupportedFormat);
+        handler.send_kitty_error(bare_reply_id(), 0, KittyGraphicsError::RectOutOfBounds);
+        assert_eq!(
+            drain_pty_text(&rx),
+            vec![
+                "\x1b_Gi=7;ENOTSUP:unsupported format\x1b\\".to_owned(),
+                "\x1b_Gi=7;EINVAL:rect out of bounds\x1b\\".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn medium_error_collapses_to_one_host_reply_for_host_media() {
+        let (handler, rx) = kitty_handler();
+        for medium in [
+            KittyTransmission::File,
+            KittyTransmission::TempFile,
+            KittyTransmission::SharedMemory,
+        ] {
+            handler.send_kitty_medium_error(
+                medium,
+                bare_reply_id(),
+                0,
+                KittyGraphicsError::PngDecodeFailed,
+            );
+        }
+        handler.send_kitty_medium_error(
+            KittyTransmission::Direct,
+            bare_reply_id(),
+            0,
+            KittyGraphicsError::PngDecodeFailed,
+        );
+        let uniform = format!("\x1b_Gi=7;{KITTY_FILE_ERROR_RESPONSE}\x1b\\");
+        assert_eq!(
+            drain_pty_text(&rx),
+            vec![
+                uniform.clone(),
+                uniform.clone(),
+                uniform,
+                "\x1b_Gi=7;EINVAL:PNG decode failed\x1b\\".to_owned(),
+            ]
+        );
+    }
+
+    /// An `a=q i=31` query at `quiet`, with the given transmission medium,
+    /// against a handler that refuses host files (the default).
+    fn query_replies(quiet: u8, medium: KittyTransmission) -> Vec<String> {
+        let (mut handler, rx) = kitty_handler();
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Query),
+                image_id: Some(31),
+                quiet,
+                transmission: Some(medium),
+                ..KittyControlData::default()
+            },
+            payload: Vec::new(),
+        });
+        drain_pty_text(&rx)
+    }
+
+    #[test]
+    fn query_quiet_rule_for_a_supported_format() {
+        assert_eq!(
+            query_replies(0, KittyTransmission::Direct),
+            vec!["\x1b_Gi=31;OK\x1b\\".to_owned()]
+        );
+        assert_eq!(
+            query_replies(1, KittyTransmission::Direct),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            query_replies(2, KittyTransmission::Direct),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn query_quiet_rule_for_a_refused_host_medium() {
+        let refused = vec![format!("\x1b_Gi=31;{KITTY_FILE_ERROR_RESPONSE}\x1b\\")];
+        assert_eq!(query_replies(0, KittyTransmission::File), refused);
+        assert_eq!(
+            query_replies(1, KittyTransmission::File),
+            refused,
+            "q=1 drops OK only, so the refusal is still sent"
+        );
+        assert_eq!(
+            query_replies(2, KittyTransmission::File),
+            Vec::<String>::new()
+        );
     }
 }

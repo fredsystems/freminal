@@ -800,6 +800,10 @@ the reply ids (`i`, `I`, `p`, and an `r` slot that 135.3 starts filling) and an
 `Ok`/`Err(KittyGraphicsError)` outcome, and applies `q` (`q>=1` drops `OK`, `q>=2` drops
 errors) in one place; `a=q`'s special quiet rule moves into it unchanged.
 
+**Done.** 33-variant `KittyGraphicsError` (`thiserror` Display = wire text), `send_kitty_reply`
+owns `q`; no reply byte changed. One test-only string (`ENOENT:file not found`) became the
+real `ImageNotFound` text.
+
 #### 135.3 — Response policy conformance
 
 Scope: `GK`, `freminal-terminal-emulator/src/ansi_components/` (the kitty APC parse-error

@@ -519,11 +519,128 @@ pub struct KittyResponseId {
     pub image_number: Option<u32>,
     /// The placement id (`p=`), emitted when `Some` and non-zero.
     pub placement_id: Option<u32>,
+    /// The animation frame number (`r=`), emitted when `Some`.
+    ///
+    /// Reserved for replies to frame-addressed commands; no reply sets it yet.
+    pub frame_number: Option<u32>,
+}
+
+/// A failure answered to a kitty graphics command.
+///
+/// One variant per wire error. `Display` produces the exact text placed after
+/// the `;` in the reply: an errno-style code, a colon, then a short message.
+/// The code before the colon is what clients match on; the message after it is
+/// free-form and may change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum KittyGraphicsError {
+    /// The command needs a payload and carried none.
+    #[error("ENODATA:no payload")]
+    NoPayload,
+    /// No stored image matches the `i=` / `I=` the command names.
+    #[error("ENOENT:image not found")]
+    ImageNotFound,
+    /// The query named a pixel format freminal does not decode.
+    #[error("ENOTSUP:unsupported format")]
+    UnsupportedFormat,
+    /// The decoded payload length does not match the `s=` x `v=` x channels.
+    #[error("EINVAL:payload size mismatch")]
+    PayloadSizeMismatch,
+    /// A PNG decoded to an image with a zero width or height.
+    #[error("EINVAL:decoded image has zero dimensions")]
+    DecodedZeroDimensions,
+    /// The PNG payload could not be decoded.
+    #[error("EINVAL:PNG decode failed")]
+    PngDecodeFailed,
+    /// The `o=z` payload is not a valid zlib stream, or inflates past the cap.
+    #[error("EINVAL:zlib decompression failed")]
+    ZlibDecompressionFailed,
+    /// The shared-memory object name is not valid UTF-8.
+    #[error("EINVAL:invalid shared memory object name")]
+    InvalidShmName,
+    /// The shared-memory object name was refused as unsafe.
+    #[error("EPERM:refused shared memory object name")]
+    ShmNameRefused,
+    /// The shared-memory object could not be opened.
+    #[error("ENOENT:shared memory object not found")]
+    ShmObjectNotFound,
+    /// A shared-memory read on Windows needs an explicit `S=` size.
+    #[error("EINVAL:shared memory read requires S= on Windows")]
+    ShmSizeRequired,
+    /// The shared-memory object could not be mapped.
+    #[error("EIO:failed to map shared memory object")]
+    ShmMapFailed,
+    /// The shared-memory object reports a size that cannot be read.
+    #[error("EINVAL:invalid shared memory object size")]
+    InvalidShmSize,
+    /// Reading the shared-memory object failed part-way.
+    #[error("EIO:failed to read shared memory object")]
+    ShmReadFailed,
+    /// The requested shared-memory range does not fit in the object.
+    #[error("EINVAL:shared memory read out of bounds")]
+    ShmReadOutOfBounds,
+    /// The requested shared-memory read exceeds the transfer cap.
+    #[error("EFBIG:shared memory read exceeds the size limit")]
+    ShmReadTooLarge,
+    /// A host file or shared-memory medium could not be turned into an image.
+    ///
+    /// Every host-medium failure uses this one reply, so a sender cannot probe
+    /// which paths exist, how large they are, or whether they hold an image.
+    #[error("EBADF:Failed to read image file")]
+    HostMediumUnreadable,
+    /// An `RGB`/`RGBA` transmission did not give the width (`s=`).
+    #[error("EINVAL:missing width (s)")]
+    MissingWidth,
+    /// An `RGB`/`RGBA` transmission did not give the height (`v=`).
+    #[error("EINVAL:missing height (v)")]
+    MissingHeight,
+    /// The image to place has a zero width or height.
+    #[error("EINVAL:zero dimension")]
+    ZeroDimension,
+    /// A relative placement was also marked virtual (`U=1`).
+    #[error("EINVAL:relative placement cannot be virtual")]
+    RelativePlacementVirtual,
+    /// The parent placement of a relative placement does not exist.
+    #[error("ENOPARENT:parent placement not found")]
+    ParentPlacementNotFound,
+    /// The relative placement would appear in its own ancestor chain.
+    #[error("ECYCLE:relative placement would form a cycle")]
+    RelativePlacementCycle,
+    /// The relative placement chain would exceed the maximum depth.
+    #[error("ETOODEEP:relative placement chain too deep")]
+    RelativePlacementTooDeep,
+    /// The base frame (`c=`) of an animation-frame transmission is missing.
+    #[error("ENOENT:base frame not found")]
+    BaseFrameNotFound,
+    /// The frame an animation-frame transmission edits (`r=`) is missing.
+    #[error("ENOENT:edit frame not found")]
+    EditFrameNotFound,
+    /// A frame compose did not give the source frame (`r=`).
+    #[error("EINVAL:missing source frame (r)")]
+    MissingSourceFrame,
+    /// A frame compose did not give the destination frame (`c=`).
+    #[error("EINVAL:missing destination frame (c)")]
+    MissingDestinationFrame,
+    /// A frame compose names a frame that does not exist.
+    #[error("ENOENT:frame not found")]
+    FrameNotFound,
+    /// A same-frame compose whose source and destination rectangles overlap.
+    #[error("EINVAL:overlapping same-frame rects")]
+    OverlappingRects,
+    /// The compose source rectangle does not fit in the source frame.
+    #[error("EINVAL:source rect out of bounds")]
+    SourceRectOutOfBounds,
+    /// The compose destination frame is missing at write time.
+    #[error("ENOENT:destination frame not found")]
+    DestinationFrameNotFound,
+    /// A rectangle does not fit in the canvas it is composited onto.
+    #[error("EINVAL:rect out of bounds")]
+    RectOutOfBounds,
 }
 
 /// Format the body of a Kitty graphics response to be sent back to the PTY.
 ///
-/// The body format is: `G i=<id>[,I=<number>][,p=<placement_id>] ; <message>`
+/// The body format is:
+/// `G i=<id>[,I=<number>][,p=<placement_id>][,r=<frame>] ; <message>`
 ///
 /// The result carries **no framing**: neither the APC introducer nor the
 /// string terminator is included. The caller frames it through
@@ -549,6 +666,9 @@ pub fn format_kitty_response_body(id: KittyResponseId, ok: bool, message: &str) 
         && pid != 0
     {
         let _ = write!(key, ",p={pid}");
+    }
+    if let Some(frame) = id.frame_number {
+        let _ = write!(key, ",r={frame}");
     }
     format!("G{key};{msg}")
 }
@@ -760,6 +880,7 @@ mod tests {
                 image_id: 42,
                 image_number: None,
                 placement_id: None,
+                frame_number: None,
             },
             true,
             "",
@@ -774,6 +895,7 @@ mod tests {
                 image_id: 42,
                 image_number: None,
                 placement_id: None,
+                frame_number: None,
             },
             false,
             "ENOENT:file not found",
@@ -788,6 +910,7 @@ mod tests {
                 image_id: 42,
                 image_number: None,
                 placement_id: Some(7),
+                frame_number: None,
             },
             true,
             "",
@@ -802,6 +925,7 @@ mod tests {
                 image_id: 42,
                 image_number: None,
                 placement_id: Some(0),
+                frame_number: None,
             },
             true,
             "",
@@ -816,6 +940,7 @@ mod tests {
                 image_id: 99,
                 image_number: Some(13),
                 placement_id: None,
+                frame_number: None,
             },
             true,
             "",
@@ -830,11 +955,128 @@ mod tests {
                 image_id: 99,
                 image_number: Some(13),
                 placement_id: Some(7),
+                frame_number: None,
             },
             true,
             "",
         );
         assert_eq!(resp, "Gi=99,I=13,p=7;OK");
+    }
+
+    #[test]
+    fn format_response_with_frame_number_appends_r_after_p() {
+        let resp = format_kitty_response_body(
+            KittyResponseId {
+                image_id: 99,
+                image_number: Some(13),
+                placement_id: Some(7),
+                frame_number: Some(3),
+            },
+            true,
+            "",
+        );
+        assert_eq!(resp, "Gi=99,I=13,p=7,r=3;OK");
+    }
+
+    #[test]
+    fn graphics_error_display_is_the_exact_wire_text() {
+        use KittyGraphicsError as E;
+
+        let table = [
+            (E::NoPayload, "ENODATA:no payload"),
+            (E::ImageNotFound, "ENOENT:image not found"),
+            (E::UnsupportedFormat, "ENOTSUP:unsupported format"),
+            (E::PayloadSizeMismatch, "EINVAL:payload size mismatch"),
+            (
+                E::DecodedZeroDimensions,
+                "EINVAL:decoded image has zero dimensions",
+            ),
+            (E::PngDecodeFailed, "EINVAL:PNG decode failed"),
+            (
+                E::ZlibDecompressionFailed,
+                "EINVAL:zlib decompression failed",
+            ),
+            (
+                E::InvalidShmName,
+                "EINVAL:invalid shared memory object name",
+            ),
+            (E::ShmNameRefused, "EPERM:refused shared memory object name"),
+            (
+                E::ShmObjectNotFound,
+                "ENOENT:shared memory object not found",
+            ),
+            (
+                E::ShmSizeRequired,
+                "EINVAL:shared memory read requires S= on Windows",
+            ),
+            (E::ShmMapFailed, "EIO:failed to map shared memory object"),
+            (
+                E::InvalidShmSize,
+                "EINVAL:invalid shared memory object size",
+            ),
+            (E::ShmReadFailed, "EIO:failed to read shared memory object"),
+            (
+                E::ShmReadOutOfBounds,
+                "EINVAL:shared memory read out of bounds",
+            ),
+            (
+                E::ShmReadTooLarge,
+                "EFBIG:shared memory read exceeds the size limit",
+            ),
+            (E::HostMediumUnreadable, "EBADF:Failed to read image file"),
+            (E::MissingWidth, "EINVAL:missing width (s)"),
+            (E::MissingHeight, "EINVAL:missing height (v)"),
+            (E::ZeroDimension, "EINVAL:zero dimension"),
+            (
+                E::RelativePlacementVirtual,
+                "EINVAL:relative placement cannot be virtual",
+            ),
+            (
+                E::ParentPlacementNotFound,
+                "ENOPARENT:parent placement not found",
+            ),
+            (
+                E::RelativePlacementCycle,
+                "ECYCLE:relative placement would form a cycle",
+            ),
+            (
+                E::RelativePlacementTooDeep,
+                "ETOODEEP:relative placement chain too deep",
+            ),
+            (E::BaseFrameNotFound, "ENOENT:base frame not found"),
+            (E::EditFrameNotFound, "ENOENT:edit frame not found"),
+            (E::MissingSourceFrame, "EINVAL:missing source frame (r)"),
+            (
+                E::MissingDestinationFrame,
+                "EINVAL:missing destination frame (c)",
+            ),
+            (E::FrameNotFound, "ENOENT:frame not found"),
+            (E::OverlappingRects, "EINVAL:overlapping same-frame rects"),
+            (E::SourceRectOutOfBounds, "EINVAL:source rect out of bounds"),
+            (
+                E::DestinationFrameNotFound,
+                "ENOENT:destination frame not found",
+            ),
+            (E::RectOutOfBounds, "EINVAL:rect out of bounds"),
+        ];
+        for (error, wire) in table {
+            assert_eq!(error.to_string(), wire, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn graphics_error_reply_body_carries_the_wire_text() {
+        let resp = format_kitty_response_body(
+            KittyResponseId {
+                image_id: 5,
+                image_number: None,
+                placement_id: None,
+                frame_number: None,
+            },
+            false,
+            &KittyGraphicsError::NoPayload.to_string(),
+        );
+        assert_eq!(resp, "Gi=5;ENODATA:no payload");
     }
 
     #[test]
