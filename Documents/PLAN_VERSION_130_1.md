@@ -1445,6 +1445,12 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   reproducer for each.
 - **Scheduling:** Task 135, after 135.7 and before 135.11, subject to the scope approval.
 
+- **Done.** `DcsKind` recorded at DCS overflow (bounded 4096-byte prefix, nested wrappers
+  followed); the depth drop in `process_tmux_passthrough_queue` emits `KittyGraphicsDropped`
+  for a kitty payload. Reproducer `kitty-chunk-dropped-for-tmux-nesting-depth`. The >64 MiB
+  case is covered at parser level only (the cap is a plain `const`). Follow-ups: 135.C18
+  (duplicate `undouble_esc`).
+
 #### 135.C14 — The GUI animation clock does not follow a deleted frame
 
 - **Surfaced:** 135.8 implementer report (`freminal/src/gui/view_state.rs`,
@@ -1505,6 +1511,18 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** two deletions before one tick leave the clock on the same logical frame
   as two ticks would; the overflow case resets to frame 1.
 - **Scheduling:** Task 135, executed after 135.C16.
+
+#### 135.C18 — `undouble_esc` exists twice
+
+- **Surfaced:** 135.C13 implementer report.
+- **Impact:** a private copy of the tmux ESC-undoubling helper was added in
+  `ansi_components/dcs.rs` because the handler's (`terminal_handler/dcs.rs`, `pub(super)`) was
+  out of scope; two copies of one rule can drift.
+- **Scope:** both files; the shared helper moves to `ansi_components/dcs.rs` (`pub(crate)`)
+  and the handler uses it.
+- **Approach:** delete the handler copy and import the parser one; no behaviour change.
+- **Verification:** tmux passthrough tests and `fuzz-replay` unchanged.
+- **Scheduling:** Task 135, executed with 135.C2 and 135.C3 (after 135.15).
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
