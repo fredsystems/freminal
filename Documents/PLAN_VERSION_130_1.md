@@ -981,6 +981,15 @@ different; processing order gap, `c`, `s`, `v`. Any non-zero `s` resets the loop
 
 Verification adds: the `bench_image_animation_tick` benchmark before and after (15% rule).
 
+**Rulings (orchestrator, 2026-11-21).** Catch-up: the GUI tick advances at most one gapful
+frame per tick, with no wall-clock catch-up (spec silent, kitty as tie-breaker: kitty's
+`scan_active_animations` advances one frame per scan); a test pins it. Scope extensions:
+`..AnimationControl::default()` in three test literals (`freminal/src/gui/terminal/frame_dirty.rs`
+twice, `widget.rs` once), and a setup-only rewrite of two `frame_dirty.rs` tests
+(`image_frame_change_alongside_a_row_change_still_yields_reevaluate_not_rows`,
+`image_frame_change_beats_cursor_change`) so each still tests what its name says. Runs after
+135.10 is committed (both edit `GK`).
+
 **Baseline (2026-11-21, quiet machine, `systemd-inhibit --what=sleep:idle`).** Captured at
 `bcc7d130` with the uncommitted 135.9 diff in the tree; that diff touches only window-size and
 PTY-resize files, none on the bench's path (`ViewState::tick_image_animations`,
@@ -1066,6 +1075,14 @@ the handle closes. A mismatch reads nothing and deletes nothing (collapsed `EBAD
 `ACCESS_DENIED` / `SHARING_VIOLATION` fallback to a plain read with `Keep` stays.
 
 Verification adds: `cargo xtask check-windows`.
+
+**Done.** Unix `read_opened_kitty_file` deletes a `Delete`-fate file on any failure after
+the open through the identity-checked `delete_kitty_temp_entry` (a swapped entry is not
+deleted); the read cap is a parameter so too-large is tested. Windows opens without
+`FILE_FLAG_DELETE_ON_CLOSE`, compares `GetFinalPathNameByHandleW` (exact, case-sensitive)
+with the canonical path, and marks the handle for deletion with `FILE_DISPOSITION_INFO` after
+the read. `winapi` gains `fileapi` and `minwinbase`. The Windows path is compiled and linted
+locally (`check-windows`); it first runs in the Windows CI job.
 
 #### 135.11 — Conformance suite
 
