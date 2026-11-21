@@ -640,6 +640,8 @@ transmit gets the smallest positive client id not in use in that store (kitty's
 Re-transmitting an existing client id (`a=t`/`a=T`, not `a=q`) frees the old image's
 placements (cells, real and virtual placements), frames and animation state before the new
 data is validated, so a failed re-transmit leaves the id gone (kitty, `free_image_resources`).
+(Superseded in mechanism by the revised 135.4 parameters: the spaces are separated by id
+range, not by a map, so the placeholder path needs no change.)
 
 _Item 3, `a=q`._ kitty runs the full load: path policy, open, read with `S`/`O`, inflate,
 decode, dimension and size checks; it stores nothing (the image has id 0 and cannot replace an
@@ -851,19 +853,27 @@ What: the allocator 135.1 recommends replaces `NEXT_IMAGE_ID`, so auto-assigned 
 collide with client-chosen ids; re-transmitting an existing id deletes that id's placements
 (through the current cell-level clear, which Task 136 later replaces).
 
-Parameters (from 135.1 item 2): no GUI file changes. The internal store key stays a
-process-unique `u64` from the global counter (sixel and iTerm2 use only it, and kitty's
-internal ids too). `ImageStore` gains a per-store kitty client-id map (`u32` client id to
-internal id) and `number_to_id` keeps "newest internal id for `I`". Every kitty lookup by
-`i=` goes through the client map; cells, placements and snapshots keep holding internal ids.
-An `I`-only transmit gets the smallest positive client id not in use in that store. Client
-ids are freed when their image leaves the store (delete, eviction, screen clear). A
-re-transmit of an existing client id (`a=t`/`a=T`, never `a=q`) clears that image's cells,
-real and virtual placements, frames and animation before the new data is validated (kitty's
-order; a failed re-transmit leaves the id gone). Replies echo the client id. Tests: a client
-`i=1` cannot replace a sixel or iTerm2 image; primary and alternate stores keep distinct
-internal ids for the same client id; `I`-only allocation fills gaps; re-transmit clears
-placements.
+Parameters (from 135.1 item 2; **revised by the task lead before implementation**). The
+client-id map design in the 135.1 finding needs the placeholder path to translate ids:
+`handle_placeholder_char` in `terminal_handler/mod.rs` stamps the client id it decodes from
+the foreground colour straight into the cell. That function is outside this scope and is
+rewritten by Tasks 134 and 136. The allocator therefore separates the two spaces by **range**
+instead of by map, which keeps the store key equal to the kitty client id:
+
+- Kitty client ids are the store keys `1..=u32::MAX` (`u64::from(i)`), as today.
+- The global counter (`NEXT_IMAGE_ID`, used by sixel, iTerm2 and nothing else) starts at
+  `2^32` (a named constant), so its ids can never equal a client id.
+- An `I`-only transmit gets the smallest positive `u32` not in use as a key in that
+  `ImageStore` (kitty's `get_free_client_id`), never a counter id, so the echoed `i=` is always
+  a `u32`. Freed ids are reusable. `number_to_id` keeps "newest id for `I`".
+- A re-transmit of an existing client id (`a=t`/`a=T`, never `a=q`) clears that image's cells,
+  real and virtual placements, frames and animation before the new data is validated
+  (kitty's order; a failed re-transmit leaves the id gone).
+
+No GUI or `mod.rs` change. Tests: a client `i=1` cannot replace a sixel or iTerm2 image (their
+ids are at or above `2^32`); `I`-only allocation fills gaps and reuses freed ids; re-transmit
+clears cells and placements, and a failed re-transmit leaves the id gone. The primary and
+alternate stores of one pane can still hold the same client id, as today; see 135.C1.
 
 #### 135.5 — `a=q` full load path; `a=f` continuation
 
@@ -1108,6 +1118,23 @@ reply; when it allows it, they are reported. `t=s` is gated by the same policy i
 (`freminal-kitty-protocol-work`): a value the running config always refuses is not
 supported (differs from the spec's "understood" reading and from kitty, which reports them
 unconditionally). Tests cover both policy states.
+
+### Cleanup entries (Task 135)
+
+#### 135.C1 — Same image id in a pane's primary and alternate stores
+
+- **Surfaced:** 135.1 audit and the 135.4 design (task-135/graphics-conformance).
+- **Impact:** a kitty client may use the same `i=` on both screens of one pane. The GUI
+  texture cache (`freminal/src/gui/renderer/gpu.rs`) tells the two apart only by the pixel
+  `Arc` address and dimensions (an ABA case if an allocation is reused), and the per-pane
+  animation clocks (`freminal/src/gui/view_state.rs`) are keyed by id alone, so a screen
+  switch can carry one image's current frame and loop count over to the other. Pre-existing;
+  135.4 does not make it worse.
+- **Scope of fix:** key the GUI cache and the animation clocks by screen and id, or carry a
+  per-image generation in the snapshot that the GUI compares.
+- **Verification:** a test that switches screens between two animated images with the same
+  id and checks each keeps its own frame; a texture re-upload test across the switch.
+- **Scheduling:** with Task 136, which rewrites the placement model and the image snapshot.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
