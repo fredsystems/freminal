@@ -389,6 +389,10 @@ Deliverable: the new benchmark cases, and the baseline numbers recorded under
 
 Verification: `cargo bench --no-run --all`, plus the captures.
 
+**Done (134.2).** Commit `0a934c1d`: four corpora (`cjk`, `combining`, `emoji_zwj_flags`,
+`mixed`) added to the seven named groups; baseline `before_134` recorded in the benchmark
+record below.
+
 #### 134.3 — `TChar::Cluster(Arc<str>)`; remove `Copy` (no behaviour change; benchmark gate)
 
 Scope: `freminal-common/src/buffer_states/tchar.rs` and every file that fails to compile
@@ -409,6 +413,18 @@ clusters of 17, 64 and 256 bytes, and a size assertion that `TChar` stays 18 byt
 Verification: the standard suite, `cargo bench --no-run --all`, then re-run the 134.2
 benchmarks and record them. **Gate:** if any benchmark regresses by more than 15% against
 134.2, stop and report to the maintainer before 134.4 starts.
+
+**Tightened gate (maintainer, 2026-11-21; supersedes the 15% figure for 134.3 only).** For the
+hot-path groups — parser/handler (`bench_parse_plain_text`, `bench_handle_incoming_data`,
+including the non-ASCII variants), buffer insert (`bench_insert_*`, `softwrap_heavy`),
+flatten/snapshot (`bench_visible_flatten`, `bench_build_snapshot*`,
+`bench_data_and_format_for_gui`, `render_terminal_text_snapshot`), reflow (`buffer_resize`,
+`reflow_full_depth`) and the compact/LZ4 round trip — any regression over 5% that reproduces
+on a re-run is a stop: no optimisation attempt, 134.4 does not start, report to the
+maintainer. Either way, the full before/after table (median and change per benchmark, flags
+over 5%, re-runs noted) goes to the maintainer before 134.4; if nothing exceeds 5%, 134.4 may
+start right after. Clone discipline: no restructuring to hide the cost of dropping `Copy`, and
+no premature optimisation either; 134.3 measures the pure cost.
 
 #### 134.4 — The `unicode_cells` module and width types
 
@@ -720,6 +736,159 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
 ### 134 benchmark record
 
 Filled in by 134.2, 134.3 and 134.13.
+
+Baseline `before_134` captured at `0a934c1d` (134.2) with `cargo bench -- --save-baseline`:
+`buffer_row_bench` (all groups; `reflow_full_depth_100k` is opt-in and excluded), `buffer_benches`
+(all groups), and `render_loop_bench` filtered to
+`render_terminal_text|shaping_|shape_placeholder_line|instanced_fg`. Run sequentially on a quiet
+worktree; Criterion median point estimates. Task 135 was running in another worktree on the same
+machine at the time.
+
+| Benchmark (group/id)                                                           | 134.2 baseline (median) |
+| ------------------------------------------------------------------------------ | ----------------------- |
+| bench_alt_screen_transition_e2e/alt_roundtrip_80x24                            | 18.466 us               |
+| bench_alt_screen_transition_e2e/enter_alt_80x24                                | 17.838 us               |
+| bench_alt_screen_transition_e2e/leave_alt_to_primary_80x24                     | 17.231 us               |
+| bench_alternate_screen_switch/alternate_reenter                                | 177.9 ns                |
+| bench_alternate_screen_switch/enter_alternate                                  | 875.9 ns                |
+| bench_alternate_screen_switch/leave_alternate                                  | 195.2 ns                |
+| bench_build_snapshot/build_snapshot_80x24_clean                                | 131.1 ns                |
+| bench_build_snapshot/build_snapshot_80x24_dirty                                | 31.922 us               |
+| bench_build_snapshot/build_snapshot_80x24_dirty_cjk                            | 25.024 us               |
+| bench_build_snapshot/build_snapshot_80x24_dirty_combining                      | 23.105 us               |
+| bench_build_snapshot/build_snapshot_80x24_dirty_emoji_zwj_flags                | 21.920 us               |
+| bench_build_snapshot/build_snapshot_80x24_dirty_mixed                          | 32.164 us               |
+| bench_build_snapshot/build_snapshot_80x24_partial_dirty                        | 22.173 us               |
+| bench_build_snapshot_command_blocks/clean/0                                    | 133.4 ns                |
+| bench_build_snapshot_command_blocks/clean/10000                                | 805.5 ns                |
+| bench_build_snapshot_command_blocks/clean/500                                  | 177.2 ns                |
+| bench_build_snapshot_command_blocks/text_change/0                              | 628.1 ns                |
+| bench_build_snapshot_command_blocks/text_change/10000                          | 3.191 us                |
+| bench_build_snapshot_command_blocks/text_change/500                            | 2.463 us                |
+| bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean             | 130.1 ns                |
+| bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_dirty             | 3.456 ms                |
+| bench_compressed_block_round_trip/compress/256                                 | 79.875 us               |
+| bench_compressed_block_round_trip/compress_cjk/256                             | 181.641 us              |
+| bench_compressed_block_round_trip/compress_combining/256                       | 116.618 us              |
+| bench_compressed_block_round_trip/compress_emoji_zwj_flags/256                 | 147.761 us              |
+| bench_compressed_block_round_trip/compress_mixed/256                           | 122.101 us              |
+| bench_compressed_block_round_trip/decompress/256                               | 55.837 us               |
+| bench_compressed_block_round_trip/decompress_cjk/256                           | 242.120 us              |
+| bench_compressed_block_round_trip/decompress_combining/256                     | 199.919 us              |
+| bench_compressed_block_round_trip/decompress_emoji_zwj_flags/256               | 198.136 us              |
+| bench_compressed_block_round_trip/decompress_mixed/256                         | 93.888 us               |
+| bench_cursor_ops/cup_then_data_24x80                                           | 39.876 us               |
+| bench_data_and_format_for_gui/flatten_80x24                                    | 425.5 ns                |
+| bench_erase_display/erase_to_end_of_display_80x24                              | 8.128 us                |
+| bench_erase_display_bce/erase_display_80x24_bce                                | 19.741 us               |
+| bench_erase_display_full/erase_display_200x50                                  | 40.902 us               |
+| bench_flatten_url_heavy/visible_80x50_with_urls                                | 77.518 us               |
+| bench_flatten_wrapped_url_heavy/visible_80x50_one_wrapped_url                  | 62.174 us               |
+| bench_handle_incoming_data/handle_incoming_data_4096                           | 136.040 us              |
+| bench_handle_incoming_data/handle_incoming_data_cjk/3960                       | 144.001 us              |
+| bench_handle_incoming_data/handle_incoming_data_combining/4028                 | 170.219 us              |
+| bench_handle_incoming_data/handle_incoming_data_emoji_zwj_flags/4050           | 132.190 us              |
+| bench_handle_incoming_data/handle_incoming_data_mixed/3920                     | 157.697 us              |
+| bench_handle_sgr_indexed/handle_incoming_data/4117                             | 79.179 us               |
+| bench_idle_compaction_tick/compact/1024                                        | 1.310 ms                |
+| bench_idle_compression_tick/compress/4096                                      | 2.991 ms                |
+| bench_insert_with_color_changes/color_change_every_8_chars                     | 96.262 us               |
+| bench_lf_batch_then_flatten_at_capacity/lf_batch_then_flatten_steady_state/1   | 27.899 us               |
+| bench_lf_batch_then_flatten_at_capacity/lf_batch_then_flatten_steady_state/128 | 122.905 us              |
+| bench_lf_batch_then_flatten_at_capacity/lf_batch_then_flatten_steady_state/32  | 53.268 us               |
+| bench_lf_batch_then_flatten_at_capacity/lf_batch_then_flatten_steady_state/512 | 427.136 us              |
+| bench_lf_batch_then_flatten_at_capacity/lf_batch_then_flatten_steady_state/8   | 39.025 us               |
+| bench_lf_eviction_at_capacity/compressed                                       | 161.213 us              |
+| bench_lf_eviction_at_capacity/image                                            | 289.410 us              |
+| bench_lf_eviction_at_capacity/plain                                            | 248.004 us              |
+| bench_lf_eviction_at_capacity/prompts                                          | 248.200 us              |
+| bench_lf_eviction_long_run/plain/10000                                         | 21.485 ms               |
+| bench_lf_eviction_scaling/plain/1000                                           | 166.510 us              |
+| bench_lf_eviction_scaling/plain/10000                                          | 251.736 us              |
+| bench_lf_eviction_scaling/plain/50000                                          | 273.151 us              |
+| bench_lf_flatten_at_capacity/lf_then_flatten_steady_state/100                  | 35.388 us               |
+| bench_lf_flatten_at_capacity/lf_then_flatten_steady_state/24                   | 8.989 us                |
+| bench_lf_heavy/lf_4100_times                                                   | 4.354 ms                |
+| bench_lf_heavy_bce/lf_4100_times_bce                                           | 4.481 ms                |
+| bench_move_cursor_relative/alternating_dx_dy_80x24                             | 29.016 us               |
+| bench_parse_bursty/bursty_10_small_plus_1_large                                | 136.748 us              |
+| bench_parse_cup_writes/parse_and_handle_80x24                                  | 52.133 us               |
+| bench_parse_kitty_apc_chunks/parser_push/65904                                 | 332.797 us              |
+| bench_parse_osc9/parser_push/notification                                      | 1.036 us                |
+| bench_parse_osc9/parser_push/progress                                          | 926.1 ns                |
+| bench_parse_plain_text/parser_push/4096                                        | 35.584 us               |
+| bench_parse_plain_text/parser_push_cjk/3960                                    | 34.186 us               |
+| bench_parse_plain_text/parser_push_combining/4028                              | 19.286 us               |
+| bench_parse_plain_text/parser_push_emoji_zwj_flags/4050                        | 19.393 us               |
+| bench_parse_plain_text/parser_push_mixed/3920                                  | 17.918 us               |
+| bench_parse_sgr_heavy/parser_push_sgr/4097                                     | 55.104 us               |
+| bench_parse_sgr_indexed/parser_push_sgr/4117                                   | 49.587 us               |
+| bench_parse_sixel/400x300                                                      | 213.377 us              |
+| bench_scroll_into_compressed_region/scrollback_flatten_1024_compressed_rows    | 2.248 ms                |
+| bench_scroll_into_compressed_region/visible_flatten_scrolled_into_compressed   | 130.193 us              |
+| bench_scrollback_flatten/scrollback_1024_rows                                  | 39.827 us               |
+| bench_scrollback_render/visible_at_offset/0                                    | 415.6 ns                |
+| bench_scrollback_render/visible_at_offset/1000                                 | 410.6 ns                |
+| bench_scrollback_render/visible_at_offset/4000                                 | 410.6 ns                |
+| bench_sustained_output_at_capacity/seq_200_burst                               | 142.090 us              |
+| bench_to_payload/kkp_mix                                                       | 171.2 ns                |
+| bench_to_payload/legacy_mix                                                    | 117.6 ns                |
+| bench_visible_flatten/visible_200x50                                           | 1.404 us                |
+| buffer_insert_chunks/insert_chunks_1000/500                                    | 19.362 ms               |
+| buffer_insert_chunks/insert_chunks_1000_cjk/192                                | 11.783 ms               |
+| buffer_insert_chunks/insert_chunks_1000_combining/208                          | 6.157 ms                |
+| buffer_insert_chunks/insert_chunks_1000_emoji_zwj_flags/112                    | 4.173 ms                |
+| buffer_insert_chunks/insert_chunks_1000_mixed/370                              | 14.365 ms               |
+| buffer_insert_large_line/insert_full/500000                                    | 19.197 ms               |
+| buffer_resize/grow_height/200                                                  | 1.741 ms                |
+| buffer_resize/reflow_width/40                                                  | 25.015 ms               |
+| buffer_resize/reflow_width_cjk/40                                              | 19.198 ms               |
+| buffer_resize/reflow_width_combining/40                                        | 8.539 ms                |
+| buffer_resize/reflow_width_emoji_zwj_flags/40                                  | 3.599 ms                |
+| buffer_resize/reflow_width_mixed/40                                            | 23.663 ms               |
+| buffer_resize/shrink_height/20                                                 | 2.514 ms                |
+| command_block_record_10k                                                       | 1.071 ms                |
+| image_store_insert_at_quota                                                    | 23.866 us               |
+| instanced_fg/build_fg_instances/200x50                                         | 937.251 us              |
+| instanced_fg/build_fg_instances/80x24                                          | 762.842 us              |
+| instanced_fg_atlas_rasterization/build_fg_instances_cold_atlas/200x50          | 933.234 us              |
+| instanced_fg_indexed/build_fg_instances/200x50                                 | 1.953 ms                |
+| instanced_fg_indexed/build_fg_instances/80x24                                  | 1.764 ms                |
+| instanced_fg_partial_dirty/build_fg_instances_all_rows/200x50                  | 184.950 us              |
+| instanced_fg_partial_dirty/build_fg_instances_one_row/200x50                   | 3.788 us                |
+| reflow_full_depth/compacted/narrow                                             | 22.849 ms               |
+| reflow_full_depth/compacted/one_col                                            | 21.314 ms               |
+| reflow_full_depth/compacted/widen                                              | 21.259 ms               |
+| reflow_full_depth/compressed/narrow                                            | 28.855 ms               |
+| reflow_full_depth/compressed/one_col                                           | 26.771 ms               |
+| reflow_full_depth/compressed/widen                                             | 26.085 ms               |
+| reflow_full_depth/live/narrow                                                  | 15.573 ms               |
+| reflow_full_depth/live/one_col                                                 | 11.751 ms               |
+| reflow_full_depth/live/widen                                                   | 11.979 ms               |
+| render_terminal_text/feed_data_incremental/1000_lines                          | 1.899 ms                |
+| render_terminal_text/feed_data_incremental/100_lines                           | 181.797 us              |
+| render_terminal_text_ansi_heavy/feed_data_ansi_heavy/240_lines                 | 1.757 ms                |
+| render_terminal_text_ansi_heavy/feed_data_ansi_heavy/24_lines                  | 184.482 us              |
+| render_terminal_text_arcswap/load_only                                         | 8.8 ns                  |
+| render_terminal_text_arcswap/store_and_load                                    | 40.3 ns                 |
+| render_terminal_text_bursty/feed_data_bursty_5_rounds                          | 715.093 us              |
+| render_terminal_text_snapshot/build_snapshot_after_ansi_feed                   | 35.082 us               |
+| render_terminal_text_snapshot/build_snapshot_after_feed_cjk                    | 52.539 us               |
+| render_terminal_text_snapshot/build_snapshot_after_feed_combining              | 50.828 us               |
+| render_terminal_text_snapshot/build_snapshot_after_feed_emoji_zwj_flags        | 45.529 us               |
+| render_terminal_text_snapshot/build_snapshot_after_feed_mixed                  | 63.702 us               |
+| scrollback_memory_realworld_build_output                                       | 124.283 us              |
+| scrollback_memory_realworld_ls_color                                           | 277.322 us              |
+| shape_placeholder_line/typical_w80                                             | 740.225 us              |
+| shape_placeholder_line/wide_w200                                               | 748.290 us              |
+| shaping_crossframe/shape_visible_identical_redraw                              | 15.050 us               |
+| shaping_crossframe/shape_visible_persistent_fm_cache                           | 392.991 us              |
+| shaping_crossframe/shape_visible_scroll_by_one_line                            | 197.411 us              |
+| shaping_ligatures/shape_visible/ligatures_off                                  | 738.841 us              |
+| shaping_ligatures/shape_visible/ligatures_on                                   | 1.111 ms                |
+| shaping_ligatures/shape_visible_cache_hit                                      | 5.880 us                |
+| shaping_ligatures/shape_visible_partial_dirty_200x50                           | 30.988 us               |
+| softwrap_heavy/wrap_long_line_to_width_10                                      | 173.946 us              |
 
 ## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
 
