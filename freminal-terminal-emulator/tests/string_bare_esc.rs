@@ -313,7 +313,7 @@ fn apc_kitty_query_is_answered_before_the_following_csi_runs() {
     let (mut state, rx) = make_state();
     // The kitty graphics query ends at the bare ESC; the DA1 that follows is
     // answered after it, in stream order.
-    state.handle_incoming_data(b"\x1b_Ga=q,f=24,i=31;AAAA\x1b[c");
+    state.handle_incoming_data(b"\x1b_Ga=q,f=24,s=1,v=1,i=31;AAAA\x1b[c");
     let got = replies(&rx);
 
     let (mut direct, direct_rx) = make_state();

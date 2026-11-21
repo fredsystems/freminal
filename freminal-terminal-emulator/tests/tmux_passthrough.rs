@@ -413,7 +413,7 @@ fn inner_osc_title_reaches_window_commands() {
 #[test]
 fn inner_kitty_query_reply_is_unwrapped() {
     let (mut state, rx) = make_state();
-    state.handle_incoming_data(&tmux_wrap(b"\x1b_Ga=q,f=24,i=31;AAAA\x1b\\"));
+    state.handle_incoming_data(&tmux_wrap(b"\x1b_Ga=q,f=24,s=1,v=1,i=31;AAAA\x1b\\"));
     assert_eq!(replies(&rx), vec![b"\x1b_Gi=31;OK\x1b\\".to_vec()]);
 }
 

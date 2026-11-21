@@ -1039,6 +1039,18 @@ fn is_bare_continuation(control: &KittyControlData) -> bool {
     rest == KittyControlData::default()
 }
 
+/// Whether `control` continues the chunked transfer in `state`.
+///
+/// A chunk with no `a=` continues it, and so does one repeating the action the
+/// transfer started with (an absent `a=` means transmit). A chunk naming any
+/// other action is a new command.
+fn continues_kitty_transfer(state: &KittyImageState, control: &KittyControlData) -> bool {
+    let transfer_action = state.control.action.unwrap_or(KittyAction::Transmit);
+    control
+        .action
+        .is_none_or(|action| action == transfer_action)
+}
+
 impl TerminalHandler {
     /// Dispatch a parsed Kitty graphics command.
     pub(super) fn handle_kitty_graphics(&mut self, cmd: KittyGraphicsCommand) {
@@ -1052,13 +1064,12 @@ impl TerminalHandler {
         let action = cmd.control.action.unwrap_or(KittyAction::Transmit);
 
         // If this is a continuation chunk for an in-progress chunked transfer,
-        // append the payload.  Per the Kitty protocol spec, continuation chunks
-        // carry ONLY `m` and optionally `q` — no explicit `a=` key.  If the
-        // incoming command explicitly sets `a=`, it is a new command and any
-        // stale chunked state must be discarded.
+        // append the payload.  Continuation chunks carry `m` and optionally
+        // `q`, and a client may repeat the transfer's own `a=` on them. An
+        // `a=` naming a different action is a new command, and any stale
+        // chunked state must be discarded.
         match &self.kitty_transfer {
-            KittyTransfer::Receiving(_) if cmd.control.action.is_none() => {
-                // No explicit action → this is a continuation chunk.
+            KittyTransfer::Receiving(state) if continues_kitty_transfer(state, &cmd.control) => {
                 self.handle_kitty_chunk(&cmd);
                 return;
             }
@@ -1099,7 +1110,15 @@ impl TerminalHandler {
         );
 
         match action {
-            KittyAction::Query => self.handle_kitty_query(&cmd),
+            KittyAction::Query => {
+                if cmd.control.more_data {
+                    // First chunk of a chunked query: the load runs once, on
+                    // the final chunk.
+                    self.handle_kitty_chunk_start(cmd);
+                } else {
+                    self.handle_kitty_query(&cmd);
+                }
+            }
             KittyAction::Transmit | KittyAction::TransmitAndDisplay | KittyAction::Put => {
                 if cmd.control.more_data {
                     // First chunk of a chunked transfer — start accumulating.
@@ -1138,7 +1157,7 @@ impl TerminalHandler {
     /// (`m=1`), and the transfer is over when it did not.
     fn reject_kitty_command_with_both_ids(&mut self, cmd: &KittyGraphicsCommand) {
         let quiet = match &self.kitty_transfer {
-            KittyTransfer::Receiving(state) if cmd.control.action.is_none() => {
+            KittyTransfer::Receiving(state) if continues_kitty_transfer(state, &cmd.control) => {
                 chunked_transfer_quiet(state.control.quiet, cmd.control.quiet)
             }
             _ => cmd.control.quiet,
@@ -1155,44 +1174,35 @@ impl TerminalHandler {
         };
     }
 
-    /// Handle `a=q` — query whether the terminal supports the Kitty graphics protocol.
+    /// Handle `a=q` — load an image exactly as a transmit would, store nothing.
     ///
-    /// Answers only a query that carries an image id (`i=`), and echoes only
-    /// that id: a query with `I=` alone or with neither key is silent. Every
-    /// pixel format freminal can be asked about (RGB, RGBA, PNG) is supported,
-    /// so the reply is `OK`. A file-backed medium (`t=f`, `t=t`, `t=s`) while
-    /// file transmission is refused gets the uniform
-    /// [`KittyGraphicsError::HostMediumUnreadable`] instead, matching what the
-    /// transmission itself would answer. `q=` is applied by
-    /// [`Self::send_kitty_reply`].
+    /// The query runs the same medium consent, medium read, inflate, decode
+    /// and size and dimension checks as a transmit (it goes through
+    /// [`Self::decode_kitty_payload`]), then drops the pixels: the image
+    /// store, its quota, the number map, the placements and the cursor are
+    /// untouched, and an existing image with the queried id is left alone. A
+    /// marked `t=t` file or a `t=s` object is consumed as for a transmit,
+    /// because the client handed it over for exactly one load.
+    ///
+    /// The reply is `OK` or the error the transmit would have produced, echoing
+    /// only `i=`. A query without `i=` loads but is never answered (`I=`
+    /// alone is silent too). `q=` is applied by [`Self::send_kitty_reply`].
     fn handle_kitty_query(&self, cmd: &KittyGraphicsCommand) {
-        let Some(image_id) = cmd.control.sent_image_id() else {
-            return;
-        };
         let id = KittyResponseId {
-            image_id,
+            image_id: cmd.control.sent_image_id().unwrap_or_default(),
             ..KittyResponseId::default()
         };
         let quiet = cmd.control.quiet;
 
-        // The query must agree with the consent gate in
-        // `resolve_kitty_transmission`: a medium that would be refused is
-        // answered with the same uniform file error, never with OK, so a
-        // client cannot be told a transmission works that then fails (and
-        // cannot tell "disabled" from "unreadable").
-        if medium_reads_host(kitty_medium(&cmd.control))
-            && self.host_capabilities.kitty_file_transmission == KittyFileTransmission::Refused
-        {
-            tracing::debug!(
-                "Kitty graphics: refusing {:?} query: \
-                 [security] allow_kitty_file_transfer is off",
-                kitty_medium(&cmd.control)
-            );
-            self.send_kitty_error(id, quiet, KittyGraphicsError::HostMediumUnreadable);
+        if cmd.payload.is_empty() {
+            tracing::warn!("Kitty graphics: empty payload for a=Query; ignoring");
+            self.send_kitty_error(id, quiet, KittyGraphicsError::NoPayload);
             return;
         }
 
-        self.send_kitty_reply(id, quiet, Ok(()));
+        if self.decode_kitty_payload(cmd, id, quiet).is_some() {
+            self.send_kitty_reply(id, quiet, Ok(()));
+        }
     }
 
     /// Start a chunked Kitty graphics transfer (first chunk, `m=1`).
@@ -1324,10 +1334,10 @@ impl TerminalHandler {
 
             let action = control.action.unwrap_or(KittyAction::Transmit);
             let final_cmd = KittyGraphicsCommand { control, payload };
-            if action == KittyAction::AnimationFrame {
-                self.handle_kitty_animation_frame(&final_cmd);
-            } else {
-                self.handle_kitty_single(&final_cmd, action);
+            match action {
+                KittyAction::AnimationFrame => self.handle_kitty_animation_frame(&final_cmd),
+                KittyAction::Query => self.handle_kitty_query(&final_cmd),
+                _ => self.handle_kitty_single(&final_cmd, action),
             }
         }
     }
@@ -5291,10 +5301,12 @@ mod tests {
             control: KittyControlData {
                 action: Some(KittyAction::Query),
                 format: Some(KittyFormat::Rgb),
+                src_width: Some(1),
+                src_height: Some(1),
                 image_id: Some(31),
                 ..KittyControlData::default()
             },
-            payload: vec![0, 0, 0], // minimal payload for query
+            payload: vec![0, 0, 0], // exactly one RGB pixel
         };
 
         handler.handle_kitty_graphics(cmd);
@@ -5305,7 +5317,7 @@ mod tests {
                 let s = String::from_utf8_lossy(&bytes);
                 assert!(
                     s.contains("OK"),
-                    "f=24 (RGB) query should succeed, got: {s}"
+                    "f=24 (RGB) query with matching data should succeed, got: {s}"
                 );
                 assert!(!s.contains("ENOTSUP"), "f=24 should NOT be unsupported");
             }
@@ -5313,6 +5325,43 @@ mod tests {
                 panic!("Expected PtyWrite::Write")
             }
         }
+        assert!(
+            handler.buffer().image_store().get(31).is_none(),
+            "a query must not store the image"
+        );
+    }
+
+    #[test]
+    fn kitty_query_rgb_format_with_short_payload_answers_enodata() {
+        use freminal_common::buffer_states::kitty_graphics::{
+            KittyAction, KittyControlData, KittyFormat,
+        };
+
+        let (mut handler, rx) = kitty_handler();
+
+        // Two RGB pixels declared, one pixel of data sent.
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Query),
+                format: Some(KittyFormat::Rgb),
+                src_width: Some(2),
+                src_height: Some(1),
+                image_id: Some(31),
+                ..KittyControlData::default()
+            },
+            payload: vec![0, 0, 0],
+        });
+
+        let reply = rx.try_recv().expect("a reply");
+        let PtyWrite::Write(bytes) = reply else {
+            panic!("Expected PtyWrite::Write");
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            text.contains("i=31;ENODATA:insufficient image data"),
+            "got: {text}"
+        );
+        assert!(rx.try_recv().is_err(), "exactly one reply");
     }
 
     #[test]
@@ -7866,8 +7915,14 @@ mod tests {
         assert!(sole_reply(&rx).contains(KITTY_FILE_ERROR_RESPONSE));
     }
 
-    /// Send `a=q i=31 q=quiet` with transmission medium `medium`.
-    fn query_with_medium(handler: &mut TerminalHandler, medium: KittyTransmission, quiet: u8) {
+    /// Send `a=q i=31 q=quiet` for a 1x1 RGBA image with transmission medium
+    /// `medium` and `payload` as its data (or path, or object name).
+    fn query_with_payload(
+        handler: &mut TerminalHandler,
+        medium: KittyTransmission,
+        payload: Vec<u8>,
+        quiet: u8,
+    ) {
         handler.handle_kitty_graphics(KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::Query),
@@ -7879,8 +7934,14 @@ mod tests {
                 quiet,
                 ..KittyControlData::default()
             },
-            payload: b"/nonexistent".to_vec(),
+            payload,
         });
+    }
+
+    /// Send `a=q i=31 q=quiet` with transmission medium `medium` and a path
+    /// that does not exist.
+    fn query_with_medium(handler: &mut TerminalHandler, medium: KittyTransmission, quiet: u8) {
+        query_with_payload(handler, medium, b"/nonexistent".to_vec(), quiet);
     }
 
     #[test]
@@ -7914,22 +7975,385 @@ mod tests {
     }
 
     #[test]
-    fn query_for_an_allowed_or_direct_medium_still_answers_ok() {
+    fn query_for_an_allowed_or_direct_medium_answers_by_the_load_outcome() {
+        // Direct data needs no consent: valid data answers OK even while file
+        // transmission is refused.
         let (mut refusing, rx) = kitty_handler();
-        query_with_medium(&mut refusing, KittyTransmission::Direct, 0);
-        assert!(sole_reply(&rx).contains(";OK"));
+        query_with_payload(
+            &mut refusing,
+            KittyTransmission::Direct,
+            vec![1, 2, 3, 4],
+            0,
+        );
+        assert!(sole_reply(&rx).contains("i=31;OK"));
 
+        // With files allowed, a path that does not exist fails the load
+        // exactly as a failed open does, and no medium answers OK without
+        // having read anything.
         let (mut allowing, rx) = kitty_handler_allowing_files();
         for medium in [
             KittyTransmission::File,
             KittyTransmission::TempFile,
             KittyTransmission::SharedMemory,
-            KittyTransmission::Direct,
         ] {
             query_with_medium(&mut allowing, medium, 0);
             let reply = sole_reply(&rx);
-            assert!(reply.contains(";OK"), "{medium:?}: {reply:?}");
+            assert!(
+                reply.contains(&format!("i=31;{KITTY_FILE_ERROR_RESPONSE}")),
+                "{medium:?}: {reply:?}"
+            );
         }
+
+        query_with_payload(
+            &mut allowing,
+            KittyTransmission::Direct,
+            vec![1, 2, 3, 4],
+            0,
+        );
+        assert!(sole_reply(&rx).contains("i=31;OK"));
+    }
+
+    /// Store a 1x1 RGBA image as `i=31` (transmit only) and drain its reply.
+    /// Its single pixel is `[9, 9, 9, 255]`.
+    fn store_image_31(handler: &mut TerminalHandler, rx: &crossbeam_channel::Receiver<PtyWrite>) {
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Transmit),
+                format: Some(KittyFormat::Rgba),
+                src_width: Some(1),
+                src_height: Some(1),
+                image_id: Some(31),
+                ..KittyControlData::default()
+            },
+            payload: vec![9, 9, 9, 255],
+        });
+        assert!(sole_reply(rx).contains("i=31;OK"));
+    }
+
+    /// Assert the store still holds exactly image 31 with its original pixel.
+    fn assert_only_image_31_untouched(handler: &TerminalHandler) {
+        let store = handler.buffer().image_store();
+        assert_eq!(store.len(), 1, "a query must not add or remove images");
+        let image = store.get(31).expect("image 31 survives the query");
+        assert_eq!(image.pixels.as_slice(), &[9, 9, 9, 255]);
+    }
+
+    #[test]
+    fn query_loads_rgb_rgba_and_png_without_touching_the_store() {
+        let (mut handler, rx) = kitty_handler();
+        store_image_31(&mut handler, &rx);
+        let cursor_before = handler.cursor_pos();
+
+        let png = make_test_png();
+        for (format, width, height, payload) in [
+            (KittyFormat::Rgb, 1, 1, vec![1, 2, 3]),
+            (KittyFormat::Rgba, 1, 1, vec![1, 2, 3, 4]),
+            (KittyFormat::Png, 0, 0, png),
+        ] {
+            handler.handle_kitty_graphics(KittyGraphicsCommand {
+                control: KittyControlData {
+                    action: Some(KittyAction::Query),
+                    format: Some(format),
+                    src_width: (width != 0).then_some(width),
+                    src_height: (height != 0).then_some(height),
+                    image_id: Some(31),
+                    ..KittyControlData::default()
+                },
+                payload,
+            });
+            let reply = sole_reply(&rx);
+            assert!(reply.contains("i=31;OK"), "{format:?}: {reply:?}");
+            assert_only_image_31_untouched(&handler);
+        }
+
+        assert!(!handler.buffer().has_any_image_cell(), "nothing is placed");
+        assert_eq!(handler.cursor_pos(), cursor_before, "the cursor stays put");
+    }
+
+    #[test]
+    fn query_with_an_undecodable_png_answers_ebadpng() {
+        let (mut handler, rx) = kitty_handler();
+        store_image_31(&mut handler, &rx);
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Query),
+                format: Some(KittyFormat::Png),
+                image_id: Some(31),
+                ..KittyControlData::default()
+            },
+            payload: b"definitely not a PNG".to_vec(),
+        });
+
+        assert!(sole_reply(&rx).contains("i=31;EBADPNG:PNG decode failed"));
+        assert_only_image_31_untouched(&handler);
+    }
+
+    #[test]
+    fn query_without_data_answers_enodata_like_a_transmit() {
+        let (mut handler, rx) = kitty_handler();
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Query),
+                image_id: Some(31),
+                ..KittyControlData::default()
+            },
+            payload: Vec::new(),
+        });
+
+        assert!(sole_reply(&rx).contains("i=31;ENODATA:no payload"));
+    }
+
+    #[test]
+    fn query_runs_the_dimension_checks_of_a_transmit() {
+        let (mut handler, rx) = kitty_handler();
+
+        // No `s=` / `v=` for a raw format.
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Query),
+                format: Some(KittyFormat::Rgba),
+                image_id: Some(31),
+                ..KittyControlData::default()
+            },
+            payload: vec![1, 2, 3, 4],
+        });
+        assert!(sole_reply(&rx).contains("i=31;EINVAL"));
+
+        // Too much data for the declared 1x1 image.
+        query_with_payload(&mut handler, KittyTransmission::Direct, vec![0; 8], 0);
+        assert!(sole_reply(&rx).contains("i=31;EFBIG"));
+    }
+
+    #[test]
+    fn query_without_an_image_id_loads_but_stays_silent() {
+        let (mut handler, rx) = kitty_handler();
+
+        for (image_id, image_number) in [(None, None), (None, Some(5))] {
+            handler.handle_kitty_graphics(KittyGraphicsCommand {
+                control: KittyControlData {
+                    action: Some(KittyAction::Query),
+                    format: Some(KittyFormat::Rgba),
+                    src_width: Some(1),
+                    src_height: Some(1),
+                    image_id,
+                    image_number,
+                    ..KittyControlData::default()
+                },
+                // Neither valid data nor a failure may be answered.
+                payload: vec![1, 2],
+            });
+            assert_eq!(drain_pty_text(&rx), Vec::<String>::new());
+        }
+        assert!(handler.buffer().image_store().is_empty());
+    }
+
+    #[test]
+    fn query_through_a_readable_file_answers_ok_and_stores_nothing() {
+        let (mut handler, rx) = kitty_handler_allowing_files();
+        store_image_31(&mut handler, &rx);
+
+        let path = write_unique_png("freminal_query_f_");
+        query_with_png_file(&mut handler, KittyTransmission::File, &path);
+        let reply = sole_reply(&rx);
+        let still_there = path.exists();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(reply.contains("i=31;OK"), "{reply:?}");
+        assert!(still_there, "t=f never deletes the file");
+        assert_only_image_31_untouched(&handler);
+    }
+
+    #[test]
+    fn query_through_a_marked_temp_file_consumes_it() {
+        let (mut handler, rx) = kitty_handler_allowing_files();
+        store_image_31(&mut handler, &rx);
+
+        let path = write_unique_png("tty-graphics-protocol-query-");
+        query_with_png_file(&mut handler, KittyTransmission::TempFile, &path);
+        let reply = sole_reply(&rx);
+        let survived = path.exists();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(reply.contains("i=31;OK"), "{reply:?}");
+        assert!(
+            !survived,
+            "a marked t=t file is consumed by a query as by a transmit"
+        );
+        assert_only_image_31_untouched(&handler);
+    }
+
+    #[test]
+    fn query_through_a_refused_file_does_not_delete_a_marked_temp_file() {
+        let (mut handler, rx) = kitty_handler();
+
+        let path = write_unique_png("tty-graphics-protocol-refused-query-");
+        query_with_png_file(&mut handler, KittyTransmission::TempFile, &path);
+        let reply = sole_reply(&rx);
+        let survived = path.exists();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(reply.contains(KITTY_FILE_ERROR_RESPONSE), "{reply:?}");
+        assert!(survived, "a refused query must not delete the file");
+    }
+
+    /// Send `a=q i=31 f=100` with the given file `medium` naming `path`.
+    fn query_with_png_file(
+        handler: &mut TerminalHandler,
+        medium: KittyTransmission,
+        path: &std::path::Path,
+    ) {
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Query),
+                format: Some(KittyFormat::Png),
+                transmission: Some(medium),
+                image_id: Some(31),
+                ..KittyControlData::default()
+            },
+            payload: path.to_str().expect("utf-8").as_bytes().to_vec(),
+        });
+    }
+
+    #[test]
+    fn chunked_query_loads_once_on_the_final_chunk() {
+        let (mut handler, rx) = kitty_handler();
+        store_image_31(&mut handler, &rx);
+
+        // A 2x1 RGBA query split across a first chunk and an `a=q` repeat.
+        let first = KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Query),
+                format: Some(KittyFormat::Rgba),
+                src_width: Some(2),
+                src_height: Some(1),
+                image_id: Some(31),
+                more_data: true,
+                ..KittyControlData::default()
+            },
+            payload: vec![1, 2, 3, 4],
+        };
+        handler.handle_kitty_graphics(first);
+        assert!(kitty_receiving(&handler));
+        assert_eq!(drain_pty_text(&rx), Vec::<String>::new(), "no early reply");
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Query),
+                ..KittyControlData::default()
+            },
+            payload: vec![5, 6, 7, 8],
+        });
+
+        assert!(kitty_idle(&handler));
+        assert!(sole_reply(&rx).contains("i=31;OK"));
+        assert_only_image_31_untouched(&handler);
+    }
+
+    #[test]
+    fn chunked_query_with_short_data_answers_enodata() {
+        let (mut handler, rx) = kitty_handler();
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Query),
+                format: Some(KittyFormat::Rgba),
+                src_width: Some(2),
+                src_height: Some(1),
+                image_id: Some(31),
+                more_data: true,
+                ..KittyControlData::default()
+            },
+            payload: vec![1, 2, 3, 4],
+        });
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData::default(),
+            payload: vec![5, 6],
+        });
+
+        assert!(kitty_idle(&handler));
+        assert!(sole_reply(&rx).contains("i=31;ENODATA:insufficient image data"));
+    }
+
+    /// A transmit-only first chunk of a 2x1 RGBA image `i=51`.
+    fn first_chunk_of_a_2x1_transmit() -> KittyGraphicsCommand {
+        KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Transmit),
+                format: Some(KittyFormat::Rgba),
+                src_width: Some(2),
+                src_height: Some(1),
+                image_id: Some(51),
+                more_data: true,
+                ..KittyControlData::default()
+            },
+            payload: vec![1, 2, 3, 4],
+        }
+    }
+
+    #[test]
+    fn a_continuation_repeating_the_transfer_action_continues_it() {
+        let (mut handler, rx) = kitty_handler();
+
+        handler.handle_kitty_graphics(first_chunk_of_a_2x1_transmit());
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Transmit),
+                ..KittyControlData::default()
+            },
+            payload: vec![5, 6, 7, 8],
+        });
+
+        assert!(kitty_idle(&handler));
+        assert_eq!(handler.buffer().image_store().len(), 1);
+        let image = handler
+            .buffer()
+            .image_store()
+            .get(51)
+            .expect("the transfer completed as one image");
+        assert_eq!(image.pixels.as_slice(), &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(sole_reply(&rx).contains("i=51;OK"));
+    }
+
+    #[test]
+    fn a_continuation_naming_a_different_action_discards_the_transfer() {
+        let (mut handler, _rx) = kitty_handler();
+
+        handler.handle_kitty_graphics(first_chunk_of_a_2x1_transmit());
+        assert!(kitty_receiving(&handler));
+
+        // `a=T` is a new command, not the transfer's `a=t`.
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::TransmitAndDisplay),
+                format: Some(KittyFormat::Rgba),
+                src_width: Some(1),
+                src_height: Some(1),
+                image_id: Some(52),
+                ..KittyControlData::default()
+            },
+            payload: vec![5, 6, 7, 8],
+        });
+
+        assert!(kitty_idle(&handler));
+        assert!(
+            handler.buffer().image_store().get(51).is_none(),
+            "the discarded transfer must not complete"
+        );
+        assert!(handler.buffer().image_store().get(52).is_some());
+    }
+
+    #[test]
+    fn a_query_discards_a_transmit_transfer_in_progress() {
+        let (mut handler, rx) = kitty_handler();
+
+        handler.handle_kitty_graphics(first_chunk_of_a_2x1_transmit());
+        query_with_payload(&mut handler, KittyTransmission::Direct, vec![1, 2, 3, 4], 0);
+
+        assert!(kitty_idle(&handler));
+        assert!(sole_reply(&rx).contains("i=31;OK"));
+        assert!(handler.buffer().image_store().is_empty());
     }
 
     #[test]
@@ -10036,14 +10460,16 @@ mod tests {
         let cmd = KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::Query),
-                // Every format the parser can produce is supported, so the
-                // reply would be OK and `q=1` drops it.
+                // The default format (RGBA) loads fine, so the reply would
+                // be OK and `q=1` drops it.
                 format: None,
+                src_width: Some(1),
+                src_height: Some(1),
                 image_id: Some(1),
                 quiet: 1, // suppress OK response
                 ..KittyControlData::default()
             },
-            payload: Vec::new(),
+            payload: vec![1, 2, 3, 4],
         };
         handler.handle_kitty_graphics(cmd);
 
@@ -10404,10 +10830,12 @@ mod tests {
         handler.handle_kitty_graphics(KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::Query),
+                src_width: Some(1),
+                src_height: Some(1),
                 image_id: Some(481),
                 ..KittyControlData::default()
             },
-            payload: Vec::new(),
+            payload: vec![1, 2, 3, 4],
         });
         assert!(kitty_idle(&handler));
         match rx.try_recv().expect("query must be answered") {
@@ -12056,21 +12484,44 @@ mod tests {
 
         let (mut handler, rx) = kitty_handler();
 
-        // Default format (None → supported) with quiet=1
+        // Default format with a valid 1x1 payload and quiet=1
         let cmd = KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::Query),
+                src_width: Some(1),
+                src_height: Some(1),
                 image_id: Some(1),
                 quiet: 1,
                 ..KittyControlData::default()
             },
-            payload: Vec::new(),
+            payload: vec![1, 2, 3, 4],
         };
         handler.handle_kitty_graphics(cmd);
 
         assert!(
             rx.try_recv().is_err(),
-            "quiet=1 should suppress OK for supported format"
+            "quiet=1 should suppress OK for a successful load"
+        );
+
+        // The same query with data that cannot load still reports its error.
+        let cmd = KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Query),
+                src_width: Some(1),
+                src_height: Some(1),
+                image_id: Some(1),
+                quiet: 1,
+                ..KittyControlData::default()
+            },
+            payload: vec![1, 2],
+        };
+        handler.handle_kitty_graphics(cmd);
+        let PtyWrite::Write(bytes) = rx.try_recv().expect("an error reply") else {
+            panic!("Expected PtyWrite::Write");
+        };
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("ENODATA"),
+            "q=1 must not suppress errors"
         );
     }
 
@@ -12337,12 +12788,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn kitty_animation_frame_chunked_transfer_reassembles() {
-        use freminal_common::buffer_states::kitty_graphics::{
-            KittyAction, KittyControlData, KittyFormat,
-        };
-
+    /// Send an animation frame in two chunks, the second carrying
+    /// `continuation_action`, and assert it lands as one new frame holding the
+    /// concatenated payload.
+    fn assert_animation_frame_chunks_reassemble(continuation_action: Option<KittyAction>) {
         let (mut handler, _rx) = kitty_handler_with_black_2x2_base(64);
 
         let full_payload: Vec<u8> = vec![9, 9, 9, 255, 8, 8, 8, 255, 7, 7, 7, 255, 6, 6, 6, 255];
@@ -12361,6 +12810,7 @@ mod tests {
         };
         let chunk2 = KittyGraphicsCommand {
             control: KittyControlData {
+                action: continuation_action,
                 more_data: false,
                 ..KittyControlData::default()
             },
@@ -12394,6 +12844,17 @@ mod tests {
             img.frame_pixels(2).expect("frame 2 exists").as_ref(),
             &full_payload
         );
+    }
+
+    #[test]
+    fn kitty_animation_frame_chunked_transfer_reassembles() {
+        // The continuation chunk repeats `a=f`, as the protocol examples show.
+        assert_animation_frame_chunks_reassemble(Some(KittyAction::AnimationFrame));
+    }
+
+    #[test]
+    fn kitty_animation_frame_chunked_transfer_accepts_actionless_continuation() {
+        assert_animation_frame_chunks_reassemble(None);
     }
 
     #[test]
@@ -13215,6 +13676,8 @@ mod tests {
             control: KittyControlData {
                 action: Some(KittyAction::Query),
                 format: Some(KittyFormat::Rgb),
+                src_width: Some(1),
+                src_height: Some(1),
                 image_id: Some(31),
                 ..KittyControlData::default()
             },
@@ -13394,16 +13857,13 @@ mod tests {
     /// against a handler that refuses host files (the default).
     fn query_replies(quiet: u8, medium: KittyTransmission) -> Vec<String> {
         let (mut handler, rx) = kitty_handler();
-        handler.handle_kitty_graphics(KittyGraphicsCommand {
-            control: KittyControlData {
-                action: Some(KittyAction::Query),
-                image_id: Some(31),
-                quiet,
-                transmission: Some(medium),
-                ..KittyControlData::default()
-            },
-            payload: Vec::new(),
-        });
+        // Valid 1x1 RGBA data for a direct load; a path for a host medium.
+        let payload = if super::medium_reads_host(medium) {
+            b"/nonexistent".to_vec()
+        } else {
+            vec![1, 2, 3, 4]
+        };
+        query_with_payload(&mut handler, medium, payload, quiet);
         drain_pty_text(&rx)
     }
 
@@ -13590,6 +14050,9 @@ mod tests {
     fn a_query_is_answered_only_with_an_image_id_and_echoes_only_it() {
         let mut with_id = addressed_cmd(KittyAction::Query, Some(31), None);
         with_id.control.placement_id = Some(4);
+        with_id.control.src_width = Some(1);
+        with_id.control.src_height = Some(1);
+        with_id.payload = vec![1, 2, 3, 4];
         assert_eq!(replies_to(vec![with_id]), vec![apc("i=31;OK")]);
 
         let number_only = addressed_cmd(KittyAction::Query, None, Some(3));
