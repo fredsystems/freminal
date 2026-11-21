@@ -11,6 +11,7 @@
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 
 use super::TerminalHandler;
+use super::scroll_ops::CellSizeKnowledge;
 
 impl TerminalHandler {
     /// Drain and return all queued `WindowManipulation` commands.
@@ -39,8 +40,13 @@ impl TerminalHandler {
                 self.write_csi_response(&format!("4;{height};{width}t"));
             }
             WindowManipulation::ReportCharacterSizeInPixels => {
-                let w = self.cell_pixel_width;
-                let h = self.cell_pixel_height;
+                // Until a resize carries a real cell size the stored size is a
+                // placeholder; the child is told 0 (unknown), as with the
+                // text-area report.
+                let (w, h) = match self.cell_size_knowledge {
+                    CellSizeKnowledge::Unknown => (0, 0),
+                    CellSizeKnowledge::Reported => (self.cell_pixel_width, self.cell_pixel_height),
+                };
                 self.write_csi_response(&format!("6;{h};{w}t"));
             }
             WindowManipulation::ReportTerminalSizeInCharacters => {
@@ -116,6 +122,32 @@ mod tests {
 
         rig.state.set_win_size(80, 24, 9, 17);
         assert_eq!(rig.feed(b"\x1b[14t"), b"\x1b[4;408;720t".to_vec());
+    }
+
+    #[test]
+    fn character_size_report_is_zero_before_any_cell_size_is_known() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.feed(b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+
+        rig.state.set_win_size(80, 24, 9, 17);
+        assert_eq!(rig.feed(b"\x1b[16t"), b"\x1b[6;17;9t".to_vec());
+    }
+
+    #[test]
+    fn character_size_report_stays_zero_when_a_resize_carries_no_cell_size() {
+        let mut rig = Rig::new();
+        rig.state.set_win_size(80, 24, 0, 0);
+        assert_eq!(rig.feed(b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+    }
+
+    #[test]
+    fn character_size_report_uses_c1_introducer_in_eight_bit_mode() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.feed(b"\x1b G"), b"");
+        assert_eq!(rig.feed(b"\x1b[16t"), b"\x9b6;0;0t".to_vec());
+
+        rig.state.set_win_size(80, 24, 9, 17);
+        assert_eq!(rig.feed(b"\x1b[16t"), b"\x9b6;17;9t".to_vec());
     }
 
     #[test]

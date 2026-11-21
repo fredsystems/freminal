@@ -8,7 +8,6 @@
 //! Contains DA1/DA2/DA3, DECREQTPARM, DSR, color theme report, and
 //! device name/version responses.
 
-use conv2::ValueFrom;
 use freminal_common::buffer_states::modes::decanm::Decanm;
 use freminal_common::buffer_states::sixel::{MAX_PALETTE, MAX_SIXEL_DIMENSION, MAX_SIXEL_PIXELS};
 use freminal_common::buffer_states::xtsmgraphics::{
@@ -16,6 +15,7 @@ use freminal_common::buffer_states::xtsmgraphics::{
 };
 
 use super::TerminalHandler;
+use super::scroll_ops::CellSizeKnowledge;
 
 /// XTSMGRAPHICS status: success.
 const XTSMGRAPHICS_OK: u8 = 0;
@@ -106,8 +106,8 @@ impl TerminalHandler {
     /// - `Pi=1` (colour registers): read, reset and read-maximum answer
     ///   [`MAX_PALETTE`], because the register count is fixed; set answers 3.
     /// - `Pi=2` (sixel geometry): read answers the text-area pixel size
-    ///   (grid size times cell pixel size) clamped to the decoder maximum;
-    ///   read-maximum answers that maximum; reset and set answer 3.
+    ///   (grid size times cell pixel size) clamped to the decoder maximum, or
+    ///   3 (failure) while the cell size is still unknown; read-maximum answers that maximum; reset and set answer 3.
     /// - `Pi=3` (`ReGIS`) answers 1 (error in `Pi`), as xterm does when built
     ///   without `ReGIS`: the item does not exist (`OPT_REGIS_GRAPHICS` compiled
     ///   out falls to the `default:` arm).
@@ -128,14 +128,19 @@ impl TerminalHandler {
                 Action::Unknown(_) => format!("?{pi};{XTSMGRAPHICS_BAD_ACTION}S"),
             },
             GraphicsAttributeItem::SixelGeometry => match action {
-                Action::Read => {
-                    let (cols, rows) = self.win_size();
-                    let cell_w = usize::value_from(self.cell_pixel_width).unwrap_or(usize::MAX);
-                    let cell_h = usize::value_from(self.cell_pixel_height).unwrap_or(usize::MAX);
-                    let width = cols.saturating_mul(cell_w).min(MAX_SIXEL_GEOMETRY);
-                    let height = rows.saturating_mul(cell_h).min(MAX_SIXEL_GEOMETRY);
-                    format!("?{pi};{XTSMGRAPHICS_OK};{width};{height}S")
-                }
+                // Before a resize carries a real cell size there is no pixel
+                // size to report, so the read fails rather than advertising a
+                // placeholder geometry.
+                Action::Read => match self.cell_size_knowledge {
+                    CellSizeKnowledge::Unknown => format!("?{pi};{XTSMGRAPHICS_FAILURE}S"),
+                    CellSizeKnowledge::Reported => {
+                        let (cols, rows) = self.win_size();
+                        let (px_w, px_h) = self.grid_pixel_size(cols, rows);
+                        let width = px_w.min(MAX_SIXEL_GEOMETRY);
+                        let height = px_h.min(MAX_SIXEL_GEOMETRY);
+                        format!("?{pi};{XTSMGRAPHICS_OK};{width};{height}S")
+                    }
+                },
                 Action::ReadMaximum => {
                     format!("?{pi};{XTSMGRAPHICS_OK};{MAX_SIXEL_GEOMETRY};{MAX_SIXEL_GEOMETRY}S")
                 }
@@ -178,7 +183,11 @@ impl TerminalHandler {
 
 #[cfg(test)]
 mod tests {
+    use super::MAX_SIXEL_GEOMETRY;
     use crate::terminal_handler::TerminalHandler;
+    use freminal_common::buffer_states::xtsmgraphics::{
+        GraphicsAttributeAction, GraphicsAttributeItem,
+    };
     use freminal_common::pty_write::PtyWrite;
 
     fn recv_pty_response(rx: &crossbeam_channel::Receiver<PtyWrite>) -> String {
@@ -186,6 +195,59 @@ mod tests {
             panic!("expected PtyWrite::Write response");
         };
         String::from_utf8(bytes).expect("response should be valid UTF-8")
+    }
+
+    fn sixel_geometry_reply(
+        handler: &mut TerminalHandler,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        action: GraphicsAttributeAction,
+    ) -> String {
+        handler.handle_graphics_attribute_request(GraphicsAttributeItem::SixelGeometry, action);
+        recv_pty_response(rx)
+    }
+
+    #[test]
+    fn sixel_geometry_read_fails_before_any_cell_size_is_known() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        assert_eq!(
+            sixel_geometry_reply(&mut handler, &rx, GraphicsAttributeAction::Read),
+            "\x1b[?2;3S"
+        );
+    }
+
+    #[test]
+    fn sixel_geometry_read_reports_the_text_area_after_a_resize() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        handler.handle_resize(80, 24, 9, 17);
+
+        // 80 columns x 9 px = 720; 24 rows x 17 px = 408.
+        assert_eq!(
+            sixel_geometry_reply(&mut handler, &rx, GraphicsAttributeAction::Read),
+            "\x1b[?2;0;720;408S"
+        );
+    }
+
+    #[test]
+    fn sixel_geometry_read_maximum_is_unaffected_by_cell_size_knowledge() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        let expected = format!("\x1b[?2;0;{MAX_SIXEL_GEOMETRY};{MAX_SIXEL_GEOMETRY}S");
+
+        assert_eq!(
+            sixel_geometry_reply(&mut handler, &rx, GraphicsAttributeAction::ReadMaximum),
+            expected
+        );
+        handler.handle_resize(80, 24, 9, 17);
+        assert_eq!(
+            sixel_geometry_reply(&mut handler, &rx, GraphicsAttributeAction::ReadMaximum),
+            expected
+        );
     }
 
     /// Regression guard: the XTVERSION / XTGETTCAP device-name
