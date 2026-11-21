@@ -995,6 +995,10 @@ to the last if past the end, decrement if after the deleted one, redisplay if eq
 Placements untouched. With only the root frame left, `d=F` deletes the image (through the
 existing free path) and `d=f` does nothing.
 
+**Done.** `remove_image_frame` / `frame_after_delete`; `AnimationControl` is no longer reset
+(run mode and loops survive; a forced frame shifts). With only the root, `d=F` runs the
+`d=I` clear. The GUI animation clock does not follow a deleted frame: 135.C14.
+
 #### 135.9 — `CSI 14 t` and TIOCGWINSZ pixel sizes
 
 Scope: `freminal-terminal-emulator/src/terminal_handler/window_manipulation.rs`,
@@ -1064,6 +1068,10 @@ What: refresh the graphics section to the 135.1 baseline; the `CSI 14 t` rows.
 Verification: `cargo xtask lint-markdown`.
 
 #### Execution order of the 0.50.0 subtasks
+
+**Reorder (orchestrator, 2026-11-21):** the 135.7 benchmark baseline needs a quiet machine
+while Task 134 is compiling, so 135.8, 135.9, 135.10 and 135.C13 run before 135.7; the 135.7
+baseline is the state just before 135.7's own changes.
 
 135.13 and 135.14 were added after activation (orchestrator decision 2026-11-21, under
 135.1). They run after 135.10 and **before** 135.11 and 135.12, so the conformance suite and
@@ -1378,9 +1386,8 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   parser, and a payload nested deeper than `MAX_TMUX_PASSTHROUGH_DEPTH` is dropped in
   `process_tmux_passthrough_queue`. A chunked transfer then appends the next chunk after a
   hole, as in 135.C5.
-- **Scope:** the DCS parser's overflow path (`ansi_components/dcs.rs` or wherever the DCS cap
-  lives), `process_tmux_passthrough_queue` (`state/internal.rs`), and possibly the tmux
-  unwrap; **needs orchestrator scope approval**.
+- **Scope** (approved by the orchestrator, 2026-11-21): the DCS parser's overflow path and
+  `state/internal.rs` (the dropped-wrapper path only).
 - **Approach:** when a dropped DCS is a tmux wrapper whose inner sequence starts with a kitty
   APC (`ESC ESC _ G` after `tmux;`), or a too-deep passthrough payload is a kitty APC, emit
   the same `TerminalOutput::KittyGraphicsDropped` event in stream order.
@@ -1388,6 +1395,26 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   and through over-deep nesting: one `EFBIG`, no image, the next command works; a fuzz
   reproducer for each.
 - **Scheduling:** Task 135, after 135.7 and before 135.11, subject to the scope approval.
+
+#### 135.C14 — The GUI animation clock does not follow a deleted frame
+
+- **Surfaced:** 135.8 implementer report (`freminal/src/gui/view_state.rs`,
+  `tick_image_animations`).
+- **Impact:** the displayed frame lives in the GUI's per-image clock. After `d=f` removes an
+  earlier frame, the clock keeps its frame number, so it shows the wrong logical frame (the
+  old frame N+1); after a shrink it can also sit past the new last frame (a stopped image
+  then selects a frame that no longer exists). Only a forced frame (`a=a,c=`) is corrected,
+  because the tick re-snaps to it.
+- **Scope:** `IS` (`AnimationControl`) and `view_state.rs` (animation tick only), both already
+  in 135.7's scope.
+- **Approach:** with 135.7's one-shot seek generation, also publish a one-shot "frame deleted"
+  event (generation plus the deleted frame number) that the tick applies with the same rule
+  as the PTY side (shift down if after, keep if equal, clamp to the last); and clamp the clock
+  to the frame count on every tick.
+- **Verification:** tick tests: a clock on frame 4, frame 2 deleted, shows the old frame 4
+  (now 3); a clock on the last frame, that frame deleted, clamps; a stopped image never
+  selects a missing frame.
+- **Scheduling:** Task 135, executed with 135.7.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
