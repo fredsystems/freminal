@@ -665,6 +665,13 @@ pub enum KittyGraphicsError {
     /// The image to place has a zero width or height.
     #[error("EINVAL:zero dimension")]
     ZeroDimension,
+    /// `s=` or `v=` exceeds the largest image dimension freminal accepts.
+    #[error("EINVAL:image dimensions too large")]
+    ImageDimensionsTooLarge,
+    /// A PNG's header claims dimensions (or needs a decode buffer) beyond the
+    /// limits freminal decodes, so it was refused before any pixel allocation.
+    #[error("ENOMEM:image too large to decode")]
+    ImageTooLargeToDecode,
     /// A relative placement was also marked virtual (`U=1`).
     #[error("EINVAL:relative placement cannot be virtual")]
     RelativePlacementVirtual,
@@ -1198,6 +1205,11 @@ mod tests {
             (E::MissingWidth, "EINVAL:missing width (s)"),
             (E::MissingHeight, "EINVAL:missing height (v)"),
             (E::ZeroDimension, "EINVAL:zero dimension"),
+            (
+                E::ImageDimensionsTooLarge,
+                "EINVAL:image dimensions too large",
+            ),
+            (E::ImageTooLargeToDecode, "ENOMEM:image too large to decode"),
             (
                 E::RelativePlacementVirtual,
                 "EINVAL:relative placement cannot be virtual",

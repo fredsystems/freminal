@@ -105,6 +105,23 @@ const MAX_KITTY_DATA_BYTES: usize = 400 * 1024 * 1024;
 /// rejected outright rather than truncated.
 const MAX_KITTY_FILE_BYTES: usize = MAX_KITTY_DATA_BYTES;
 
+/// The largest `s=` or `v=` (in pixels) a raw or animation-frame
+/// transmission may name, and the widest or tallest PNG freminal decodes.
+///
+/// Matches kitty's own limit (10000 pixels per side). At four bytes per pixel
+/// the largest accepted raw image is 400,000,000 bytes, which is below
+/// [`MAX_KITTY_DATA_BYTES`], so a dimension that passes this check can never
+/// ask for more data than a transfer may carry.
+const MAX_KITTY_IMAGE_DIMENSION: u32 = 10_000;
+
+/// The most memory the PNG decoder may allocate at once, in bytes (512 MiB).
+///
+/// This is the `image` crate's default, set explicitly so a change to that
+/// default cannot widen what a PNG sent by a terminal program may allocate.
+/// A 10000 x 10000 RGBA8 image (400,000,000 bytes) fits; a 16-bit RGBA image of
+/// that size does not and is refused as too large to decode.
+const MAX_KITTY_PNG_DECODE_ALLOC_BYTES: u64 = 512 * 1024 * 1024;
+
 /// The caps applied to a chunked Kitty graphics transfer.
 ///
 /// A chunk is at most one APC sequence ([`MAX_APC_BYTES`]); the assembled
@@ -190,6 +207,10 @@ enum KittyFileError {
     Read(std::io::Error),
     #[error("file exceeds the {MAX_KITTY_FILE_BYTES}-byte limit")]
     TooLarge,
+    /// The file ended before the requested range did, or the offset is at or
+    /// past its end.
+    #[error("file is shorter than the requested range")]
+    ShortRead,
     /// The path no longer resolves to the object that was opened.
     #[cfg(unix)]
     #[error("path no longer resolves to the opened file")]
@@ -484,6 +505,58 @@ fn read_capped(reader: impl std::io::Read, cap: u64) -> Result<Vec<u8>, KittyFil
     }
 }
 
+/// The part of a `t=f` / `t=t` file a transmission asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FileWindow {
+    /// Byte offset to start reading at (`O=`).
+    offset: u64,
+    /// Number of bytes to read (`S=`); `None` reads to the end of the file.
+    length: Option<u64>,
+    /// The most bytes worth reading, when the pixel format fixes it
+    /// (`s=` x `v=` x bytes per pixel for uncompressed raw data). A longer file
+    /// is read only this far, not refused.
+    format_cap: Option<u64>,
+}
+
+/// Read the [`FileWindow`] of the already-opened, already-verified `file`.
+///
+/// The read goes through [`read_capped`], so nothing is allocated from the
+/// sender's `S=`: the buffer grows only as bytes arrive, and a window past the
+/// [`MAX_KITTY_FILE_BYTES`] cap is refused. A read that comes up short of an
+/// explicit `S=`, or that finds nothing at all (an offset at or past the end
+/// of the file), is [`KittyFileError::ShortRead`].
+fn read_file_window(
+    mut file: std::fs::File,
+    window: FileWindow,
+) -> Result<Vec<u8>, KittyFileError> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    let cap = u64::value_from(MAX_KITTY_FILE_BYTES).map_err(|_| KittyFileError::TooLarge)?;
+    file.seek(SeekFrom::Start(window.offset))
+        .map_err(KittyFileError::Read)?;
+
+    let limit = match (window.length, window.format_cap) {
+        (Some(length), Some(format_cap)) => Some(length.min(format_cap)),
+        (Some(bound), None) | (None, Some(bound)) => Some(bound),
+        (None, None) => None,
+    };
+    let data = match limit {
+        Some(limit) => read_capped(file.take(limit), cap)?,
+        None => read_capped(file, cap)?,
+    };
+
+    // An explicit `S=` must be fully present; otherwise some data must be.
+    let required = if window.length.is_some() {
+        limit.unwrap_or(1).max(1)
+    } else {
+        1
+    };
+    match u64::value_from(data.len()) {
+        Ok(len) if len >= required => Ok(data),
+        _ => Err(KittyFileError::ShortRead),
+    }
+}
+
 /// Whether `path_str` may be passed to the filesystem on Windows.
 ///
 /// Only drive-letter absolute paths are allowed. A UNC or verbatim path
@@ -498,11 +571,17 @@ fn kitty_path_allowed_on_windows(path_str: &str) -> bool {
 
 /// Validate, open and read the file named by a `t=f` / `t=t` payload.
 ///
+/// `window` selects the byte range read from the opened, verified handle.
+///
 /// The result carries the canonical path and (on unix) the identity of the
 /// opened object, so a `t=t` deletion targets exactly what was read. On
 /// Windows a file whose fate is [`KittyFileFate::Delete`] is opened
 /// delete-on-close and is gone once this function returns.
-fn load_kitty_file(payload: &[u8], usage: KittyFileUse) -> Result<LoadedKittyFile, KittyFileError> {
+fn load_kitty_file(
+    payload: &[u8],
+    usage: KittyFileUse,
+    window: FileWindow,
+) -> Result<LoadedKittyFile, KittyFileError> {
     let path_str = std::str::from_utf8(payload).map_err(|_| KittyFileError::NotUtf8)?;
     // Before ANY filesystem call: `is_absolute` is true for a UNC path and
     // `canonicalize` would contact its host.
@@ -530,8 +609,7 @@ fn load_kitty_file(payload: &[u8], usage: KittyFileUse) -> Result<LoadedKittyFil
     let file = open_regular_kitty_file(&canonical)?;
     #[cfg(unix)]
     let identity = verify_opened_kitty_file(&file, path, &canonical)?;
-    let cap = u64::value_from(MAX_KITTY_FILE_BYTES).map_err(|_| KittyFileError::TooLarge)?;
-    let data = read_capped(file, cap)?;
+    let data = read_file_window(file, window)?;
     Ok(LoadedKittyFile {
         canonical,
         data,
@@ -700,6 +778,84 @@ fn log_shm_name(context: &str, name: &str) {
     );
 }
 
+/// Why a `f=100` payload was not turned into pixels.
+#[derive(Debug, thiserror::Error)]
+enum KittyPngError {
+    /// The header claims more than the dimension or allocation limits allow.
+    #[error("PNG exceeds the decode limits: {0}")]
+    OverLimit(image::ImageError),
+    /// The payload is not a PNG the decoder accepts.
+    #[error("PNG decode failed: {0}")]
+    Malformed(image::ImageError),
+}
+
+impl KittyPngError {
+    /// The reply for this failure on direct transmission. A host medium
+    /// collapses it further (see [`medium_error_reply`]).
+    const fn reply(&self) -> KittyGraphicsError {
+        match self {
+            Self::OverLimit(_) => KittyGraphicsError::ImageTooLargeToDecode,
+            Self::Malformed(_) => KittyGraphicsError::PngDecodeFailed,
+        }
+    }
+}
+
+/// Decode `data` as a PNG, and only as a PNG, into 8-bit RGBA.
+///
+/// The format is fixed rather than sniffed: `f=100` is PNG, so a GIF, JPEG or
+/// WebP sent under it is refused instead of reaching those decoders. The
+/// header is checked against [`MAX_KITTY_IMAGE_DIMENSION`] and
+/// [`MAX_KITTY_PNG_DECODE_ALLOC_BYTES`] before any pixel buffer is allocated.
+fn decode_png_limited(data: &[u8]) -> Result<image::RgbaImage, KittyPngError> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_KITTY_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_KITTY_IMAGE_DIMENSION);
+    limits.max_alloc = Some(MAX_KITTY_PNG_DECODE_ALLOC_BYTES);
+
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(data), image::ImageFormat::Png);
+    reader.limits(limits);
+    match reader.decode() {
+        Ok(decoded) => Ok(decoded.to_rgba8()),
+        Err(error @ image::ImageError::Limits(_)) => Err(KittyPngError::OverLimit(error)),
+        Err(error) => Err(KittyPngError::Malformed(error)),
+    }
+}
+
+/// What a transmission's pixel format allows it to carry, derived before the
+/// medium is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PayloadLimits {
+    /// The exact byte length uncompressed raw pixel data must have
+    /// (`s=` x `v=` x bytes per pixel); `None` for PNG.
+    raw_len: Option<usize>,
+    /// The most an `o=z` payload may inflate to.
+    max_decompressed: usize,
+}
+
+impl PayloadLimits {
+    /// Limits for raw pixel data of exactly `raw_len` bytes.
+    const fn raw(raw_len: usize) -> Self {
+        Self {
+            raw_len: Some(raw_len),
+            max_decompressed: raw_len,
+        }
+    }
+
+    /// Limits for PNG data: `S=` bounds the inflated size when given (the
+    /// spec requires it with compression), otherwise the transfer cap does.
+    fn png(data_size: Option<u32>) -> Self {
+        let max_decompressed = data_size
+            .filter(|&size| size > 0)
+            .and_then(|size| usize::value_from(size).ok())
+            .map_or(MAX_KITTY_DATA_BYTES, |size| size.min(MAX_KITTY_DATA_BYTES));
+        Self {
+            raw_len: None,
+            max_decompressed,
+        }
+    }
+}
+
 /// Inflate an RFC 1950 zlib stream (kitty `o=z`), producing at most `limit`
 /// bytes. Returns the decompressed bytes, or an error on malformed input or
 /// if the stream inflates to more than `limit` bytes.
@@ -730,27 +886,63 @@ fn inflate_zlib(data: &[u8], limit: usize) -> Result<Vec<u8>, std::io::Error> {
     Ok(out)
 }
 
-/// Is `name` a plausible, safe POSIX shared-memory object name for kitty
-/// `t=s` transmission?
+/// The longest shared-memory object name accepted, in bytes (Linux and other
+/// POSIX systems).
 ///
-/// POSIX shm names are `/name` — a single leading slash and no other
-/// slashes. This rejects anything that looks like it could escape into an
-/// arbitrary filesystem path on implementations that map shm names onto
-/// `/dev/shm/...` (or similar): a NUL byte, `..` traversal, an empty name,
-/// or an embedded slash after stripping a single leading one.
+/// Linux and glibc cap a shared-memory name at `NAME_MAX` (255) bytes, counted
+/// after the optional leading `/` (glibc's `shm_open` strips it before it
+/// builds the `/dev/shm` path; see `shm_open(3)`, `ENAMETOOLONG`).
+#[cfg(all(unix, not(target_os = "macos")))]
+const MAX_SHM_NAME_BYTES: usize = 255;
+
+/// The longest shared-memory object name accepted, in bytes (macOS).
+///
+/// XNU caps a POSIX shared-memory name at `PSHMNAMLEN` (31) bytes, and counts
+/// the leading `/` (`pshm_open` in `bsd/kern/posix_shm.c` returns
+/// `ENAMETOOLONG` beyond it).
+#[cfg(target_os = "macos")]
+const MAX_SHM_NAME_BYTES: usize = 31;
+
+/// The longest shared-memory object name accepted, in bytes (Windows).
+///
+/// `MAX_PATH` (260) is the documented limit on a named file-mapping object's
+/// name (`CreateFileMappingW`, "lpName"). It counts UTF-16 units, so counting
+/// UTF-8 bytes can only refuse a non-ASCII name slightly early, never admit
+/// one that is too long.
+#[cfg(windows)]
+const MAX_SHM_NAME_BYTES: usize = 260;
+
+/// The length of `name` as the platform's shared-memory limit counts it.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn shm_name_measured_len(name: &str) -> usize {
+    name.strip_prefix('/').unwrap_or(name).len()
+}
+
+/// The length of `name` as the platform's shared-memory limit counts it.
+#[cfg(any(target_os = "macos", windows))]
+const fn shm_name_measured_len(name: &str) -> usize {
+    name.len()
+}
+
+/// Is `name` a safe shared-memory object name for kitty `t=s` transmission?
+///
+/// The kitty spec says terminals must accept a name with or without a leading
+/// `/` (sandboxed macOS clients can only use `app-group-id/name`, and a name
+/// may hold an interior `/`) and pass it unmodified to `shm_open()` and
+/// `shm_unlink()`. So those forms are accepted. Refused, as defence in depth
+/// (no legitimate form needs any of them): an empty name, a NUL byte, a `..`
+/// path component (split on `/`), and a name longer than the platform allows
+/// ([`MAX_SHM_NAME_BYTES`]).
 ///
 /// This is a plain string check with no platform-specific API, so it is
 /// shared by both the POSIX (`shm_open`) and Windows (`OpenFileMappingW`)
 /// `read_kitty_shared_memory` implementations below — kitty clients use
-/// the same POSIX-style shm name on every platform, so this refusal is a
-/// meaningful security floor even on Windows, where named mappings
-/// otherwise use different separator conventions (`Local\...`).
+/// the same POSIX-style shm name on every platform.
 fn shm_name_is_safe(name: &str) -> bool {
-    if name.is_empty() || name.contains('\0') || name.contains("..") {
-        return false;
-    }
-    let stripped = name.strip_prefix('/').unwrap_or(name);
-    !stripped.contains('/')
+    !name.is_empty()
+        && !name.contains('\0')
+        && name.split('/').all(|component| component != "..")
+        && shm_name_measured_len(name) <= MAX_SHM_NAME_BYTES
 }
 
 /// Why a `t=s` shared-memory read range was refused by [`shm_read_bounds`].
@@ -1802,6 +1994,9 @@ impl TerminalHandler {
     /// `t=t` temp file, `t=s` shared memory) to resolve the raw image bytes,
     /// then decodes according to the pixel format (`f=24`, `f=32`, `f=100`).
     ///
+    /// For the raw formats the dimensions are validated first, because they
+    /// bound how much a file read may return and how far `o=z` may inflate.
+    ///
     /// Returns `None` if decoding fails (an error response is sent to the PTY).
     fn decode_kitty_payload(
         &self,
@@ -1811,44 +2006,36 @@ impl TerminalHandler {
     ) -> Option<(Vec<u8>, u32, u32)> {
         use freminal_common::buffer_states::kitty_graphics::KittyFormat;
 
-        // Resolve the transmission medium and apply `o=z` decompression.
-        let image_data =
-            self.resolve_and_decompress_kitty_payload(cmd, id, quiet, MAX_KITTY_DATA_BYTES)?;
-
         let format = cmd.control.format.unwrap_or(KittyFormat::Rgba);
 
         match format {
-            KittyFormat::Rgba => {
+            KittyFormat::Rgba | KittyFormat::Rgb => {
+                let bytes_per_pixel: usize = if format == KittyFormat::Rgba { 4 } else { 3 };
                 let (w, h) = self.require_kitty_dimensions(cmd, id, quiet)?;
                 // `w` and `h` are `u32`; on 32-bit platforms the multiplication
                 // could overflow, so use saturating arithmetic to avoid wrap.
                 let w_us = usize::value_from(w).unwrap_or(0);
                 let h_us = usize::value_from(h).unwrap_or(0);
-                let expected = w_us.saturating_mul(h_us).saturating_mul(4);
-                if let Some(error) = raw_pixel_length_error(image_data.len(), expected) {
-                    tracing::warn!(
-                        "Kitty RGBA: expected {expected} bytes, got {}",
-                        image_data.len()
-                    );
-                    self.send_kitty_medium_error(kitty_medium(&cmd.control), id, quiet, error);
-                    return None;
-                }
-                Some((image_data, w, h))
-            }
-            KittyFormat::Rgb => {
-                let (w, h) = self.require_kitty_dimensions(cmd, id, quiet)?;
-                let w_us = usize::value_from(w).unwrap_or(0);
-                let h_us = usize::value_from(h).unwrap_or(0);
-                let expected = w_us.saturating_mul(h_us).saturating_mul(3);
-                if let Some(error) = raw_pixel_length_error(image_data.len(), expected) {
-                    tracing::warn!(
-                        "Kitty RGB: expected {expected} bytes, got {}",
-                        image_data.len()
-                    );
-                    self.send_kitty_medium_error(kitty_medium(&cmd.control), id, quiet, error);
-                    return None;
-                }
                 let pixel_count = w_us.saturating_mul(h_us);
+                let expected = pixel_count.saturating_mul(bytes_per_pixel);
+
+                let image_data = self.resolve_and_decompress_kitty_payload(
+                    cmd,
+                    id,
+                    quiet,
+                    PayloadLimits::raw(expected),
+                )?;
+                if let Some(error) = raw_pixel_length_error(image_data.len(), expected) {
+                    tracing::warn!(
+                        "Kitty raw pixels: expected {expected} bytes, got {}",
+                        image_data.len()
+                    );
+                    self.send_kitty_medium_error(kitty_medium(&cmd.control), id, quiet, error);
+                    return None;
+                }
+                if format == KittyFormat::Rgba {
+                    return Some((image_data, w, h));
+                }
                 let mut rgba = Vec::with_capacity(pixel_count.saturating_mul(4));
                 // `as_chunks` yields fixed-size arrays rather than slices
                 // (clippy 1.98's `chunks_exact_to_as_chunks`). A trailing
@@ -1858,34 +2045,41 @@ impl TerminalHandler {
                 }
                 Some((rgba, w, h))
             }
-            KittyFormat::Png => match image::load_from_memory(&image_data) {
-                Ok(img) => {
-                    let rgba_img = img.to_rgba8();
-                    let w = rgba_img.width();
-                    let h = rgba_img.height();
-                    if w == 0 || h == 0 {
+            KittyFormat::Png => {
+                let image_data = self.resolve_and_decompress_kitty_payload(
+                    cmd,
+                    id,
+                    quiet,
+                    PayloadLimits::png(cmd.control.data_size),
+                )?;
+                match decode_png_limited(&image_data) {
+                    Ok(rgba_img) => {
+                        let w = rgba_img.width();
+                        let h = rgba_img.height();
+                        if w == 0 || h == 0 {
+                            self.send_kitty_medium_error(
+                                kitty_medium(&cmd.control),
+                                id,
+                                quiet,
+                                KittyGraphicsError::DecodedZeroDimensions,
+                            );
+                            return None;
+                        }
+                        Some((rgba_img.into_raw(), w, h))
+                    }
+                    Err(e) => {
+                        tracing::warn!("Kitty PNG decode failed");
+                        tracing::debug!("Kitty PNG decode failed: {e}");
                         self.send_kitty_medium_error(
                             kitty_medium(&cmd.control),
                             id,
                             quiet,
-                            KittyGraphicsError::DecodedZeroDimensions,
+                            e.reply(),
                         );
-                        return None;
+                        None
                     }
-                    Some((rgba_img.into_raw(), w, h))
                 }
-                Err(e) => {
-                    tracing::warn!("Kitty PNG decode failed");
-                    tracing::debug!("Kitty PNG decode failed: {e}");
-                    self.send_kitty_medium_error(
-                        kitty_medium(&cmd.control),
-                        id,
-                        quiet,
-                        KittyGraphicsError::PngDecodeFailed,
-                    );
-                    None
-                }
-            },
+            }
         }
     }
 
@@ -1893,25 +2087,30 @@ impl TerminalHandler {
     /// decompression, producing the raw bytes ready for format
     /// interpretation (`f=24`/`f=32`/`f=100`).
     ///
-    /// Decompressed output larger than `max_decompressed` is refused the same
-    /// way a corrupt zlib stream is (production passes
-    /// [`MAX_KITTY_DATA_BYTES`]).
+    /// Decompressed output larger than `limits.max_decompressed` is refused
+    /// the same way a corrupt zlib stream is. `limits.raw_len` bounds how much
+    /// of an uncompressed `t=f` / `t=t` file is read.
     fn resolve_and_decompress_kitty_payload(
         &self,
         cmd: &KittyGraphicsCommand,
         id: KittyResponseId,
         quiet: u8,
-        max_decompressed: usize,
+        limits: PayloadLimits,
     ) -> Option<Vec<u8>> {
         use freminal_common::buffer_states::kitty_graphics::KittyCompression;
 
-        let image_data = self.resolve_kitty_transmission(cmd, id, quiet)?;
+        let compressed = matches!(cmd.control.compression, Some(KittyCompression::Zlib));
+        // A compressed stream is not bounded by the pixel count (an
+        // incompressible image grows slightly), so only plain raw data caps
+        // the read.
+        let format_cap = if compressed { None } else { limits.raw_len };
+        let image_data = self.resolve_kitty_transmission(cmd, id, quiet, format_cap)?;
 
-        if !matches!(cmd.control.compression, Some(KittyCompression::Zlib)) {
+        if !compressed {
             return Some(image_data);
         }
 
-        match inflate_zlib(&image_data, max_decompressed) {
+        match inflate_zlib(&image_data, limits.max_decompressed) {
             Ok(decompressed) => Some(decompressed),
             Err(e) => {
                 tracing::warn!("Kitty graphics: zlib decompression failed");
@@ -1935,11 +2134,16 @@ impl TerminalHandler {
     /// - `SharedMemory`: payload is a POSIX shared memory object name (`t=s`).
     ///   `data_size`/`data_offset` (the `S=`/`O=` control keys) select the
     ///   byte range to read; the object is unlinked after reading per spec.
+    ///
+    /// For `t=f` / `t=t` the same keys select the range of the file, and
+    /// `format_cap` (when the pixel format fixes the data length) is the most
+    /// that is read.
     fn resolve_kitty_transmission(
         &self,
         cmd: &KittyGraphicsCommand,
         id: KittyResponseId,
         quiet: u8,
+        format_cap: Option<usize>,
     ) -> Option<Vec<u8>> {
         let payload = cmd.payload.as_slice();
         let medium = kitty_medium(&cmd.control);
@@ -1958,11 +2162,23 @@ impl TerminalHandler {
             return None;
         }
 
+        let window = FileWindow {
+            offset: u64::from(cmd.control.data_offset.unwrap_or(0)),
+            length: cmd
+                .control
+                .data_size
+                .filter(|&size| size > 0)
+                .map(u64::from),
+            format_cap: format_cap.and_then(|cap| u64::value_from(cap).ok()),
+        };
+
         match medium {
             KittyTransmission::Direct => Some(payload.to_vec()),
-            KittyTransmission::File => self.read_kitty_file(payload, id, quiet, KittyFileUse::Read),
+            KittyTransmission::File => {
+                self.read_kitty_file(payload, id, quiet, KittyFileUse::Read, window)
+            }
             KittyTransmission::TempFile => {
-                self.read_kitty_file(payload, id, quiet, KittyFileUse::Consume)
+                self.read_kitty_file(payload, id, quiet, KittyFileUse::Consume, window)
             }
             KittyTransmission::SharedMemory => self.read_kitty_shared_memory(
                 payload,
@@ -1982,6 +2198,9 @@ impl TerminalHandler {
     /// lives in a known temporary directory and carries the
     /// `tty-graphics-protocol` marker (see [`may_delete_kitty_temp_file`]).
     ///
+    /// `window` selects the byte range (`O=` / `S=`) read from the opened
+    /// file; a range the file cannot supply fails like any other read.
+    ///
     /// Every failure is answered with the single response
     /// `EBADF:Failed to read image file`, so the client cannot use the
     /// response to probe which paths exist or are readable. The detailed
@@ -1992,9 +2211,10 @@ impl TerminalHandler {
         id: KittyResponseId,
         quiet: u8,
         usage: KittyFileUse,
+        window: FileWindow,
     ) -> Option<Vec<u8>> {
         let delete_after = usage == KittyFileUse::Consume;
-        let loaded = match load_kitty_file(payload, usage) {
+        let loaded = match load_kitty_file(payload, usage, window) {
             Ok(loaded) => loaded,
             Err(e) => {
                 tracing::debug!("Kitty graphics: refusing file transmission: {e}");
@@ -2047,12 +2267,11 @@ impl TerminalHandler {
     /// after reading regardless of outcome, but only when it is owned by
     /// this process's effective user (see [`shm_unlink_decision`]).
     ///
-    /// Security: POSIX shm names are `/name` — a single leading slash and
-    /// no other slashes. Names containing a NUL byte, `..`, or an embedded
-    /// slash (which would let a malicious client reach outside the shm
-    /// namespace on implementations that map shm names onto a filesystem
-    /// path, e.g. `/dev/shm/name`) are refused before any `shm_open` call is
-    /// attempted.
+    /// Security: the name is passed to `shm_open` / `shm_unlink` unmodified,
+    /// with or without a leading slash and with interior slashes allowed, as
+    /// the spec requires. An empty name, a NUL byte, a `..` path component or
+    /// a name over the platform maximum (see [`shm_name_is_safe`]) is refused
+    /// before any `shm_open` call is attempted.
     #[cfg(unix)]
     fn read_kitty_shared_memory(
         &self,
@@ -2293,10 +2512,11 @@ impl TerminalHandler {
 
     /// Extract required `s` (width) and `v` (height) from Kitty control data.
     ///
-    /// Returns `None` and sends an error if either is missing, or if either is
-    /// zero. A zero dimension is refused here, before the caller compares the
-    /// data length against `s` x `v` x channels, so it is never reported as a
-    /// data-length error.
+    /// Returns `None` and sends an error if either is missing, if either is
+    /// zero, or if either exceeds [`MAX_KITTY_IMAGE_DIMENSION`]. A zero or
+    /// oversize dimension is refused here, before the caller compares the data
+    /// length against `s` x `v` x channels, so it is never reported as a
+    /// data-length error and never sizes an allocation.
     fn require_kitty_dimensions(
         &self,
         cmd: &KittyGraphicsCommand,
@@ -2327,6 +2547,15 @@ impl TerminalHandler {
                 id,
                 quiet,
                 KittyGraphicsError::ZeroDimension,
+            );
+            return None;
+        }
+        if w > MAX_KITTY_IMAGE_DIMENSION || h > MAX_KITTY_IMAGE_DIMENSION {
+            self.send_kitty_medium_error(
+                kitty_medium(&cmd.control),
+                id,
+                quiet,
+                KittyGraphicsError::ImageDimensionsTooLarge,
             );
             return None;
         }
@@ -3072,6 +3301,21 @@ impl TerminalHandler {
         id: KittyResponseId,
         quiet: u8,
     ) -> Option<(Vec<u8>, u32, u32)> {
+        // An animation frame names its rectangle with `s=` / `v=` whatever the
+        // pixel format, so the dimension limit applies to PNG frames too.
+        let oversize = |dimension: Option<u32>| {
+            dimension.is_some_and(|pixels| pixels > MAX_KITTY_IMAGE_DIMENSION)
+        };
+        if oversize(cmd.control.src_width) || oversize(cmd.control.src_height) {
+            self.send_kitty_medium_error(
+                kitty_medium(&cmd.control),
+                id,
+                quiet,
+                KittyGraphicsError::ImageDimensionsTooLarge,
+            );
+            return None;
+        }
+
         let mut effective_control = cmd.control.clone();
         if effective_control.src_width.is_none() {
             effective_control.src_width = Some(stored_image.width_px);
@@ -4319,13 +4563,15 @@ mod tests {
         FileIdentity, KittyFileUse, delete_kitty_temp_file, load_kitty_file,
         open_regular_kitty_file, verify_opened_kitty_file,
     };
+    use super::{
+        FileWindow, KittyFileError, MAX_KITTY_IMAGE_DIMENSION, MAX_SHM_NAME_BYTES, PayloadLimits,
+        ShmBoundsError, WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_SHARING_VIOLATION,
+        decode_png_limited, delete_open_refusal_allows_plain_read, is_refused_kitty_path,
+        is_reparse_point_attributes, kitty_path_allowed_on_windows, read_capped, read_file_window,
+        shm_name_is_safe, shm_read_bounds,
+    };
     #[cfg(all(unix, not(target_os = "macos")))]
     use super::{KITTY_SHM_READ_CHUNK, read_kitty_shm_object};
-    use super::{
-        KittyFileError, ShmBoundsError, WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_SHARING_VIOLATION,
-        delete_open_refusal_allows_plain_read, is_refused_kitty_path, is_reparse_point_attributes,
-        kitty_path_allowed_on_windows, read_capped, shm_read_bounds,
-    };
     #[cfg(unix)]
     use super::{
         KittyShmError, MAX_KITTY_DATA_BYTES, ShmUnlinkDecision, read_kitty_shm_range,
@@ -8672,6 +8918,7 @@ mod tests {
         let loaded = load_kitty_file(
             path.to_str().expect("utf-8").as_bytes(),
             KittyFileUse::Consume,
+            FileWindow::default(),
         )
         .expect("load");
         let gone = !path.exists();
@@ -8688,8 +8935,12 @@ mod tests {
     fn kitty_load_read_leaves_the_file_in_place() {
         let path = write_unique_png("tty-graphics-protocol-keep-");
 
-        let loaded = load_kitty_file(path.to_str().expect("utf-8").as_bytes(), KittyFileUse::Read)
-            .expect("load");
+        let loaded = load_kitty_file(
+            path.to_str().expect("utf-8").as_bytes(),
+            KittyFileUse::Read,
+            FileWindow::default(),
+        )
+        .expect("load");
         let survived = path.exists();
         let _ = std::fs::remove_file(&path);
 
@@ -8706,6 +8957,7 @@ mod tests {
         let loaded = load_kitty_file(
             path.to_str().expect("utf-8").as_bytes(),
             KittyFileUse::Consume,
+            FileWindow::default(),
         );
         drop(other);
         let gone = !path.exists();
@@ -8772,6 +9024,7 @@ mod tests {
         let loaded = load_kitty_file(
             path.to_str().expect("utf-8").as_bytes(),
             KittyFileUse::Consume,
+            FileWindow::default(),
         );
         drop(other);
         let survived = path.exists();
@@ -8816,7 +9069,11 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn kitty_load_refuses_unc_path_before_touching_the_filesystem() {
-        let result = load_kitty_file(b"\\\\host\\share\\x.png", KittyFileUse::Read);
+        let result = load_kitty_file(
+            b"\\\\host\\share\\x.png",
+            KittyFileUse::Read,
+            FileWindow::default(),
+        );
         assert!(
             matches!(result, Err(KittyFileError::NotLocalPath)),
             "a UNC path must be refused without resolving it"
@@ -8876,6 +9133,7 @@ mod tests {
         let loaded = load_kitty_file(
             path.to_str().expect("utf-8").as_bytes(),
             KittyFileUse::Consume,
+            FileWindow::default(),
         )
         .expect("load");
 
@@ -8905,6 +9163,7 @@ mod tests {
         let loaded = load_kitty_file(
             path.to_str().expect("utf-8").as_bytes(),
             KittyFileUse::Consume,
+            FileWindow::default(),
         )
         .expect("load");
 
@@ -9900,7 +10159,7 @@ mod tests {
                         ..KittyResponseId::default()
                     },
                     0,
-                    64 * 1024
+                    PayloadLimits::raw(64 * 1024)
                 )
                 .map(|data| data.len()),
             Some(64 * 1024)
@@ -9917,7 +10176,7 @@ mod tests {
                     ..KittyResponseId::default()
                 },
                 0,
-                64 * 1024 - 1,
+                PayloadLimits::raw(64 * 1024 - 1),
             );
         });
         assert!(result.is_none());
@@ -14732,5 +14991,622 @@ mod tests {
 
         assert_eq!(cells_showing_image(&handler, 5), cells);
         assert!(handler.buffer().image_store().contains(5));
+    }
+
+    // ------------------------------------------------------------------
+    // Transmission limits: dimensions, `S=` / `O=`, inflation, PNG, shm names
+    // ------------------------------------------------------------------
+
+    /// Send `payload` as a direct transmission of image `id` and return the
+    /// handler with the one PTY reply the command produced.
+    fn transmit_direct(control: KittyControlData, payload: Vec<u8>) -> (TerminalHandler, String) {
+        let (mut handler, rx) = kitty_handler();
+        handler.handle_kitty_graphics(KittyGraphicsCommand { control, payload });
+        let reply = sole_reply(&rx);
+        (handler, reply)
+    }
+
+    /// Control data for a transmit-and-display of image 31 in `format`.
+    fn limit_control(format: KittyFormat) -> KittyControlData {
+        KittyControlData {
+            action: Some(KittyAction::TransmitAndDisplay),
+            format: Some(format),
+            image_id: Some(31),
+            ..KittyControlData::default()
+        }
+    }
+
+    /// A PNG of `width` x `height` all-zero RGBA pixels (a few hundred bytes
+    /// for any size, because the pixel data compresses to almost nothing).
+    fn blank_png(width: u32, height: u32) -> Vec<u8> {
+        use image::ImageEncoder;
+
+        let pixels =
+            vec![0u8; usize::try_from(width).unwrap() * usize::try_from(height).unwrap() * 4];
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&pixels, width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        png
+    }
+
+    #[test]
+    fn raw_image_dimension_at_the_limit_is_accepted() {
+        let width = MAX_KITTY_IMAGE_DIMENSION;
+        let mut control = limit_control(KittyFormat::Rgba);
+        control.src_width = Some(width);
+        control.src_height = Some(1);
+        let payload = vec![7u8; usize::try_from(width).unwrap() * 4];
+
+        let (handler, reply) = transmit_direct(control, payload);
+
+        assert_eq!(reply, "\x1b_Gi=31;OK\x1b\\");
+        assert_eq!(
+            handler.buffer().image_store().get(31).unwrap().width_px,
+            width
+        );
+    }
+
+    #[test]
+    fn raw_image_dimension_past_the_limit_is_einval() {
+        for format in [KittyFormat::Rgba, KittyFormat::Rgb] {
+            for (width, height) in [
+                (MAX_KITTY_IMAGE_DIMENSION + 1, 1),
+                (1, MAX_KITTY_IMAGE_DIMENSION + 1),
+            ] {
+                let mut control = limit_control(format);
+                control.src_width = Some(width);
+                control.src_height = Some(height);
+
+                let (handler, reply) = transmit_direct(control, vec![0u8; 4]);
+
+                assert_eq!(
+                    reply, "\x1b_Gi=31;EINVAL:image dimensions too large\x1b\\",
+                    "{format:?} {width}x{height}"
+                );
+                assert!(handler.buffer().image_store().get(31).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn raw_dimension_over_the_limit_on_a_host_medium_is_the_uniform_reply() {
+        let (mut handler, rx) = kitty_handler_allowing_files();
+        let mut control = limit_control(KittyFormat::Rgba);
+        control.transmission = Some(KittyTransmission::File);
+        control.src_width = Some(MAX_KITTY_IMAGE_DIMENSION + 1);
+        control.src_height = Some(1);
+        let missing = std::env::temp_dir().join("freminal_limit_missing_file.raw");
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control,
+            payload: missing.to_str().unwrap().as_bytes().to_vec(),
+        });
+
+        assert_file_refused(&handler, &rx, 31);
+    }
+
+    #[test]
+    fn animation_frame_dimension_past_the_limit_is_einval_for_raw_and_png() {
+        for format in [KittyFormat::Rgba, KittyFormat::Png] {
+            let (mut handler, rx) = kitty_handler();
+            handler.handle_kitty_graphics(kitty_rgba_2x2_cmd(KittyAction::Transmit));
+            let _ = drain_pty_text(&rx);
+
+            let mut control = limit_control(format);
+            control.action = Some(KittyAction::AnimationFrame);
+            control.image_id = Some(42);
+            control.src_width = Some(MAX_KITTY_IMAGE_DIMENSION + 1);
+            control.src_height = Some(1);
+            handler.handle_kitty_graphics(KittyGraphicsCommand {
+                control,
+                payload: vec![0u8; 8],
+            });
+
+            assert_eq!(
+                sole_reply(&rx),
+                "\x1b_Gi=42;EINVAL:image dimensions too large\x1b\\",
+                "{format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn png_width_and_height_at_the_limit_decode() {
+        for (width, height) in [
+            (MAX_KITTY_IMAGE_DIMENSION, 1),
+            (1, MAX_KITTY_IMAGE_DIMENSION),
+        ] {
+            let decoded = decode_png_limited(&blank_png(width, height)).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (width, height));
+        }
+    }
+
+    #[test]
+    fn png_width_or_height_past_the_limit_is_refused_before_decoding() {
+        for (width, height) in [
+            (MAX_KITTY_IMAGE_DIMENSION + 1, 1),
+            (1, MAX_KITTY_IMAGE_DIMENSION + 1),
+        ] {
+            let png = blank_png(width, height);
+            assert!(matches!(
+                decode_png_limited(&png),
+                Err(super::KittyPngError::OverLimit(_))
+            ));
+
+            let (handler, reply) = transmit_direct(limit_control(KittyFormat::Png), png);
+            assert_eq!(
+                reply, "\x1b_Gi=31;ENOMEM:image too large to decode\x1b\\",
+                "{width}x{height}"
+            );
+            assert!(handler.buffer().image_store().get(31).is_none());
+        }
+    }
+
+    #[test]
+    fn png_past_the_limit_from_a_file_is_the_uniform_reply() {
+        let path = write_unique_bytes(
+            "freminal_limit_png_",
+            &blank_png(MAX_KITTY_IMAGE_DIMENSION + 1, 1),
+        );
+        let (mut handler, rx) = kitty_handler_allowing_files();
+
+        transmit_kitty_file(
+            &mut handler,
+            KittyTransmission::File,
+            31,
+            path.to_str().unwrap().as_bytes().to_vec(),
+        );
+        let _ = std::fs::remove_file(&path);
+
+        assert_file_refused(&handler, &rx, 31);
+    }
+
+    /// A 1x1 GIF, which the `image` crate can decode when asked to sniff.
+    const TINY_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+
+    /// A 2x2 JPEG.
+    fn tiny_jpeg() -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(2, 2, image::Rgb([200, 30, 30]));
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut out)
+            .encode_image(&img)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_non_png_payload_sent_as_png_is_refused() {
+        for payload in [tiny_jpeg(), TINY_GIF.to_vec()] {
+            assert!(
+                image::load_from_memory(&payload).is_ok(),
+                "precondition: a sniffing decoder would accept this payload"
+            );
+            assert!(matches!(
+                decode_png_limited(&payload),
+                Err(super::KittyPngError::Malformed(_))
+            ));
+
+            let (handler, reply) = transmit_direct(limit_control(KittyFormat::Png), payload);
+            assert_eq!(reply, "\x1b_Gi=31;EBADPNG:PNG decode failed\x1b\\");
+            assert!(handler.buffer().image_store().get(31).is_none());
+        }
+    }
+
+    #[test]
+    fn a_non_png_file_sent_as_png_is_the_uniform_reply() {
+        let path = write_unique_bytes("freminal_limit_jpeg_", &tiny_jpeg());
+        let (mut handler, rx) = kitty_handler_allowing_files();
+
+        transmit_kitty_file(
+            &mut handler,
+            KittyTransmission::File,
+            31,
+            path.to_str().unwrap().as_bytes().to_vec(),
+        );
+        let _ = std::fs::remove_file(&path);
+
+        assert_file_refused(&handler, &rx, 31);
+    }
+
+    #[test]
+    fn raw_inflation_stops_at_the_pixel_byte_count() {
+        use freminal_common::buffer_states::kitty_graphics::KittyCompression;
+
+        // 8 x 8 RGBA is 256 bytes.
+        let mut control = limit_control(KittyFormat::Rgba);
+        control.compression = Some(KittyCompression::Zlib);
+        control.src_width = Some(8);
+        control.src_height = Some(8);
+
+        let (handler, reply) = transmit_direct(control.clone(), zlib_compress(&[1u8; 256]));
+        assert_eq!(reply, "\x1b_Gi=31;OK\x1b\\", "exactly the size inflates");
+        assert!(handler.buffer().image_store().get(31).is_some());
+
+        let (handler, reply) = transmit_direct(control.clone(), zlib_compress(&[1u8; 257]));
+        assert_eq!(
+            reply, "\x1b_Gi=31;EINVAL:zlib decompression failed\x1b\\",
+            "one byte past the size is refused"
+        );
+        assert!(handler.buffer().image_store().get(31).is_none());
+
+        let (_, reply) = transmit_direct(control, zlib_compress(&[1u8; 255]));
+        assert_eq!(
+            reply, "\x1b_Gi=31;ENODATA:insufficient image data\x1b\\",
+            "a short result is the existing length error"
+        );
+    }
+
+    #[test]
+    fn png_inflation_stops_at_s_and_otherwise_at_the_transfer_cap() {
+        use freminal_common::buffer_states::kitty_graphics::KittyCompression;
+
+        let png = blank_png(4, 4);
+        let compressed = zlib_compress(&png);
+        let mut control = limit_control(KittyFormat::Png);
+        control.compression = Some(KittyCompression::Zlib);
+
+        control.data_size = Some(u32::try_from(png.len()).unwrap());
+        let (_, reply) = transmit_direct(control.clone(), compressed.clone());
+        assert_eq!(
+            reply, "\x1b_Gi=31;OK\x1b\\",
+            "S equal to the PNG size inflates"
+        );
+
+        control.data_size = Some(u32::try_from(png.len()).unwrap() - 1);
+        let (handler, reply) = transmit_direct(control.clone(), compressed.clone());
+        assert_eq!(
+            reply, "\x1b_Gi=31;EINVAL:zlib decompression failed\x1b\\",
+            "S one byte short of the PNG size is refused"
+        );
+        assert!(handler.buffer().image_store().get(31).is_none());
+
+        control.data_size = None;
+        let (_, reply) = transmit_direct(control, compressed);
+        assert_eq!(
+            reply, "\x1b_Gi=31;OK\x1b\\",
+            "no S falls back to the transfer cap"
+        );
+    }
+
+    #[test]
+    fn png_payload_limits_cap_inflation_by_s_or_the_transfer_cap() {
+        assert_eq!(PayloadLimits::png(Some(100)).max_decompressed, 100);
+        assert_eq!(
+            PayloadLimits::png(None).max_decompressed,
+            super::MAX_KITTY_DATA_BYTES
+        );
+        assert_eq!(
+            PayloadLimits::png(Some(0)).max_decompressed,
+            super::MAX_KITTY_DATA_BYTES
+        );
+        assert_eq!(
+            PayloadLimits::raw(96),
+            PayloadLimits {
+                raw_len: Some(96),
+                max_decompressed: 96,
+            }
+        );
+    }
+
+    /// Open `bytes` as a file positioned at the start, for window reads.
+    fn window_file(bytes: &[u8]) -> (std::path::PathBuf, std::fs::File) {
+        let path = write_unique_bytes("freminal_window_", bytes);
+        let file = std::fs::File::open(&path).unwrap();
+        (path, file)
+    }
+
+    #[test]
+    fn file_window_reads_from_the_offset_for_s_bytes() {
+        let (path, file) = window_file(b"0123456789");
+        let data = read_file_window(
+            file,
+            FileWindow {
+                offset: 2,
+                length: Some(5),
+                format_cap: None,
+            },
+        );
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(data.unwrap(), b"23456");
+    }
+
+    #[test]
+    fn file_window_without_s_reads_to_the_end_of_the_file() {
+        let (path, file) = window_file(b"0123456789");
+        let data = read_file_window(
+            file,
+            FileWindow {
+                offset: 7,
+                length: None,
+                format_cap: None,
+            },
+        );
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(data.unwrap(), b"789");
+    }
+
+    #[test]
+    fn file_window_exactly_to_the_end_is_accepted_and_one_more_is_a_short_read() {
+        let (path, file) = window_file(b"0123456789");
+        let exact = read_file_window(
+            file,
+            FileWindow {
+                offset: 4,
+                length: Some(6),
+                format_cap: None,
+            },
+        );
+        assert_eq!(exact.unwrap(), b"456789");
+
+        let file = std::fs::File::open(&path).unwrap();
+        let past = read_file_window(
+            file,
+            FileWindow {
+                offset: 4,
+                length: Some(7),
+                format_cap: None,
+            },
+        );
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(past, Err(KittyFileError::ShortRead)));
+    }
+
+    #[test]
+    fn file_window_offset_at_or_past_the_end_is_a_short_read() {
+        let (path, _) = window_file(b"0123456789");
+        for offset in [10, 11, u64::from(u32::MAX)] {
+            for length in [None, Some(1)] {
+                let file = std::fs::File::open(&path).unwrap();
+                let result = read_file_window(
+                    file,
+                    FileWindow {
+                        offset,
+                        length,
+                        format_cap: None,
+                    },
+                );
+                assert!(
+                    matches!(result, Err(KittyFileError::ShortRead)),
+                    "offset {offset}, length {length:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_window_huge_s_does_not_allocate_and_is_a_short_read() {
+        let (path, file) = window_file(b"0123456789");
+        let result = read_file_window(
+            file,
+            FileWindow {
+                offset: 0,
+                length: Some(u64::from(u32::MAX)),
+                format_cap: None,
+            },
+        );
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(result, Err(KittyFileError::ShortRead)));
+    }
+
+    #[test]
+    fn file_window_format_cap_reads_that_far_and_no_further() {
+        let (path, _) = window_file(b"0123456789");
+        let read =
+            |window: FileWindow| read_file_window(std::fs::File::open(&path).unwrap(), window);
+
+        // A longer file is truncated to the cap, not refused.
+        assert_eq!(
+            read(FileWindow {
+                offset: 0,
+                length: None,
+                format_cap: Some(4)
+            })
+            .unwrap(),
+            b"0123"
+        );
+        // A cap equal to the file reads all of it.
+        assert_eq!(
+            read(FileWindow {
+                offset: 0,
+                length: None,
+                format_cap: Some(10)
+            })
+            .unwrap(),
+            b"0123456789"
+        );
+        // A shorter S wins over the cap; a longer S is cut to the cap.
+        assert_eq!(
+            read(FileWindow {
+                offset: 0,
+                length: Some(2),
+                format_cap: Some(4)
+            })
+            .unwrap(),
+            b"01"
+        );
+        assert_eq!(
+            read(FileWindow {
+                offset: 0,
+                length: Some(9),
+                format_cap: Some(4)
+            })
+            .unwrap(),
+            b"0123"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Transmit the file at `path` as raw RGBA of `width` x 1 pixels with the
+    /// given `S=` / `O=`, returning the handler and the one reply.
+    fn transmit_raw_file(
+        path: &std::path::Path,
+        width: u32,
+        data_size: Option<u32>,
+        data_offset: Option<u32>,
+    ) -> (TerminalHandler, String) {
+        let (mut handler, rx) = kitty_handler_allowing_files();
+        let mut control = limit_control(KittyFormat::Rgba);
+        control.transmission = Some(KittyTransmission::File);
+        control.src_width = Some(width);
+        control.src_height = Some(1);
+        control.data_size = data_size;
+        control.data_offset = data_offset;
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control,
+            payload: path.to_str().unwrap().as_bytes().to_vec(),
+        });
+        let reply = sole_reply(&rx);
+        (handler, reply)
+    }
+
+    #[test]
+    fn file_transmission_honours_s_and_o() {
+        // 3 junk bytes, one red pixel, then trailing junk.
+        let mut bytes = vec![9u8; 3];
+        bytes.extend_from_slice(&[255, 0, 0, 255]);
+        bytes.extend_from_slice(&[9u8; 5]);
+        let path = write_unique_bytes("freminal_limit_so_", &bytes);
+
+        let (handler, reply) = transmit_raw_file(&path, 1, Some(4), Some(3));
+        assert_eq!(reply, "\x1b_Gi=31;OK\x1b\\");
+        assert_eq!(
+            *handler.buffer().image_store().get(31).unwrap().pixels,
+            [255, 0, 0, 255]
+        );
+
+        // Without S the read stops at the pixel byte count.
+        let (handler, reply) = transmit_raw_file(&path, 1, None, Some(3));
+        assert_eq!(reply, "\x1b_Gi=31;OK\x1b\\");
+        assert_eq!(
+            *handler.buffer().image_store().get(31).unwrap().pixels,
+            [255, 0, 0, 255]
+        );
+
+        // S=0 means to the end of the file, which the pixel count then trims.
+        let (_, reply) = transmit_raw_file(&path, 1, Some(0), Some(3));
+        assert_eq!(reply, "\x1b_Gi=31;OK\x1b\\");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_transmission_short_read_and_offset_past_the_end_are_the_uniform_reply() {
+        let path = write_unique_bytes("freminal_limit_short_", &[1u8; 12]);
+
+        // S asks for more than the file holds after O.
+        let (handler, reply) = transmit_raw_file(&path, 2, Some(8), Some(8));
+        assert!(reply.contains("EBADF:Failed to read image file"), "{reply}");
+        assert!(handler.buffer().image_store().get(31).is_none());
+
+        // O at the end of the file.
+        let (handler, reply) = transmit_raw_file(&path, 1, None, Some(12));
+        assert!(reply.contains("EBADF:Failed to read image file"), "{reply}");
+        assert!(handler.buffer().image_store().get(31).is_none());
+
+        // Too little data after O for the pixel count: the collapsed length error.
+        let (_, reply) = transmit_raw_file(&path, 2, None, Some(8));
+        assert!(reply.contains("EBADF:Failed to read image file"), "{reply}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn shm_names_with_and_without_a_leading_slash_and_with_interior_slashes_are_accepted() {
+        for name in [
+            "/name",
+            "name",
+            "group/name",
+            "/group/name",
+            "a..b",
+            "/.hidden",
+        ] {
+            assert!(shm_name_is_safe(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn shm_names_that_are_empty_hold_nul_or_have_a_dotdot_component_are_rejected() {
+        for name in [
+            "", "/a\0b", "\0", "..", "/..", "../a", "a/../b", "/a/..", "a/..",
+        ] {
+            assert!(!shm_name_is_safe(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn shm_name_limit_is_measured_after_the_leading_slash_on_linux() {
+        let at_limit = "a".repeat(MAX_SHM_NAME_BYTES);
+        let past_limit = "a".repeat(MAX_SHM_NAME_BYTES + 1);
+
+        assert!(shm_name_is_safe(&at_limit));
+        assert!(shm_name_is_safe(&format!("/{at_limit}")));
+        assert!(!shm_name_is_safe(&past_limit));
+        assert!(!shm_name_is_safe(&format!("/{past_limit}")));
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", windows))]
+    fn shm_name_limit_counts_the_whole_name_on_macos_and_windows() {
+        let at_limit = "a".repeat(MAX_SHM_NAME_BYTES);
+
+        assert!(shm_name_is_safe(&at_limit));
+        assert!(!shm_name_is_safe(&format!("{at_limit}a")));
+        assert!(!shm_name_is_safe(&format!("/{at_limit}")));
+    }
+
+    #[test]
+    fn shm_name_limit_constant_matches_the_platform() {
+        #[cfg(target_os = "macos")]
+        assert_eq!(MAX_SHM_NAME_BYTES, 31);
+        #[cfg(windows)]
+        assert_eq!(MAX_SHM_NAME_BYTES, 260);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(MAX_SHM_NAME_BYTES, 255);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn shm_transmission_with_a_refused_name_is_the_uniform_reply() {
+        let over_long = format!("/{}", "a".repeat(MAX_SHM_NAME_BYTES + 1));
+        for name in ["a/../b".to_owned(), "..".to_owned(), over_long] {
+            let (mut handler, rx) = kitty_handler_allowing_files();
+            let mut control = limit_control(KittyFormat::Rgba);
+            control.transmission = Some(KittyTransmission::SharedMemory);
+            control.src_width = Some(1);
+            control.src_height = Some(1);
+            handler.handle_kitty_graphics(KittyGraphicsCommand {
+                control,
+                payload: name.into_bytes(),
+            });
+
+            assert_file_refused(&handler, &rx, 31);
+        }
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn shm_transmission_accepts_a_name_without_a_leading_slash() {
+        let pixels = vec![0u8, 255, 0, 255];
+        let slashed = create_test_shm_object(&pixels);
+        let _cleanup = ShmGuard(slashed.clone());
+        let unslashed = slashed.trim_start_matches('/').to_owned();
+
+        let (mut handler, rx) = kitty_handler_allowing_files();
+        let mut control = limit_control(KittyFormat::Rgba);
+        control.transmission = Some(KittyTransmission::SharedMemory);
+        control.src_width = Some(1);
+        control.src_height = Some(1);
+        control.data_size = Some(4);
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control,
+            payload: unslashed.into_bytes(),
+        });
+
+        assert_eq!(sole_reply(&rx), "\x1b_Gi=31;OK\x1b\\");
+        assert_eq!(
+            *handler.buffer().image_store().get(31).unwrap().pixels,
+            pixels
+        );
     }
 }
