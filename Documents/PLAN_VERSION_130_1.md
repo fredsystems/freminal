@@ -1521,6 +1521,12 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   as two ticks would; the overflow case resets to frame 1.
 - **Scheduling:** Task 135, executed after 135.C16.
 
+- **Done.** `AnimationControl` stays `Copy`: `deletion` plus `earlier_deletions` (the last
+  `MAX_PENDING_FRAME_DELETIONS` = 8), `record_deletion` / `pending_deletions(seen)`; the clock
+  replays them in order with a seek at its position, and resets to frame 1 when more than 8
+  behind (a seek issued after the newest deletion is still applied then; an older one is
+  dropped as unplaceable).
+
 #### 135.C18 — `undouble_esc` exists twice
 
 - **Surfaced:** 135.C13 implementer report.
@@ -1577,12 +1583,11 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   placeholder, so a fast client can size images from invented metrics.
 - **Scope:** `terminal_handler/window_ops.rs` (`ReportCharacterSizeInPixels`) and
   `terminal_handler/reports.rs` (sixel geometry).
-- **Approach:** **needs an orchestrator decision** (terminal semantics not settled by
-  `ctlseqs`; xterm always knows its font). Options: (a) answer zeros while unknown
-  (`CSI 6;0;0 t`, as `CSI 14 t` now does; for XTSMGRAPHICS, the "failure" status); (b) stay
-  silent until known (a client waiting on DA1 order then sees no reply); (c) keep the
-  placeholder.
-- **Verification:** per the decision, a test on an unresized handler and one after a resize.
+- **Approach** (orchestrator ruling 2026-11-21, option (a)): while the cell size is unknown,
+  `CSI 16 t` replies `CSI 6;0;0 t` and the XTSMGRAPHICS sixel-geometry read returns its failure
+  status; both use real values after the first resize. (Rejected: silence until known, and the
+  placeholder.)
+- **Verification:** for both replies, a test on an unresized handler and one after a resize.
 - **Scheduling:** Task 135, executed with 135.C17 once decided.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
