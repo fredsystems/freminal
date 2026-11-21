@@ -33,8 +33,8 @@ use freminal_common::buffer_states::row_number::RowNumber;
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
 use freminal_buffer::image_store::{
-    AnimationControl, AnimationRunMode, ImageProtocol, ImageSizeMode, InlineImage, SourceCrop,
-    SubCellOffset, next_image_id, next_placement_instance_id,
+    AnimationRunMode, ImageProtocol, ImageSizeMode, InlineImage, SourceCrop, SubCellOffset,
+    next_image_id, next_placement_instance_id,
 };
 
 use freminal_common::host_capabilities::KittyFileTransmission;
@@ -3927,7 +3927,18 @@ impl TerminalHandler {
         self.delete_placements_at_cell(cursor.y, cursor.x, free_data);
     }
 
-    /// `d=f`/`d=F` — delete animation frames for the `i=`/`I=` image.
+    /// `d=f`/`d=F` — delete the single animation frame `r=` of the `i=`/`I=`
+    /// image.
+    ///
+    /// Kitty graphics spec, "Deleting images": `f`/`F` deletes animation
+    /// frames. The target is frame `r` (1-based), clamped to the last frame;
+    /// an absent or zero `r` names the root frame. Deleting the root promotes
+    /// frame 2 to be the root with its own gap, and later frames renumber
+    /// down by one. Placements are untouched, and no reply is ever sent.
+    ///
+    /// An image with no frame other than the root has nothing to delete
+    /// frame-wise: the uppercase form then removes the whole image together
+    /// with its placements, and the lowercase form does nothing.
     fn handle_kitty_delete_frames(
         &mut self,
         cmd: &KittyGraphicsCommand,
@@ -3940,17 +3951,34 @@ impl TerminalHandler {
         let Some(mut stored_image) = self.buffer.image_store().get(id).cloned() else {
             return;
         };
+
+        if !stored_image.is_animated() {
+            if free_data.frees_data() {
+                tracing::debug!(
+                    "Kitty graphics: d=F on single-frame image id={id}; deleting the image"
+                );
+                self.buffer.clear_image_placements_by_id(id);
+                self.free_image_if_unreferenced(id);
+            }
+            return;
+        }
+
+        let frame_count = u32::value_from(stored_image.frame_count()).unwrap_or(u32::MAX);
+        let target = cmd.control.display_rows.unwrap_or(0).clamp(1, frame_count);
         tracing::debug!(
-            "Kitty graphics: clearing animation frames for image id={id} (free_data={free_data:?})"
+            "Kitty graphics: deleting frame {target} of {frame_count} for image id={id}"
         );
-        stored_image.frames.clear();
-        stored_image.animation = AnimationControl::default();
+        if !remove_image_frame(&mut stored_image, target) {
+            return;
+        }
+        let current = stored_image.animation.current_frame;
+        if current != 0 {
+            stored_image.animation.current_frame =
+                frame_after_delete(current, target, frame_count - 1);
+        }
         self.buffer
             .image_store_mut()
             .insert_protocol_retained(stored_image);
-        if free_data.frees_data() {
-            self.free_image_if_unreferenced(id);
-        }
     }
 
     /// Resolve the `x=` key of a delete command to a 0-based column.
@@ -4413,6 +4441,50 @@ fn resolve_gap_ms(z: Option<i32>) -> Option<u32> {
         Some(v) if v < 0 => Some(0),
         Some(v) => u32::try_from(v).ok(),
     }
+}
+
+/// Remove frame `frame` (1-based) from `image`, renumbering later frames down.
+///
+/// Frame 1 is the root: removing it promotes frame 2, pixels and gap, to be
+/// the root. Every frame is stored as a full canvas of the image size, so no
+/// frame needs re-basing. Returns `false` and changes nothing when `frame` is
+/// not a removable frame (zero, past the end, or the only frame).
+fn remove_image_frame(image: &mut InlineImage, frame: u32) -> bool {
+    match frame {
+        0 => false,
+        1 => {
+            if image.frames.is_empty() {
+                return false;
+            }
+            let promoted = image.frames.remove(0);
+            image.pixels = promoted.pixels;
+            image.root_gap_ms = promoted.gap_ms;
+            true
+        }
+        n => {
+            let index = usize::value_from(n - 2).unwrap_or(usize::MAX);
+            if index >= image.frames.len() {
+                return false;
+            }
+            image.frames.remove(index);
+            true
+        }
+    }
+}
+
+/// The forced current frame (`a=a,c=`, non-zero) after frame `deleted` was
+/// removed, leaving `remaining` frames.
+///
+/// A frame after the deleted one moves down by one; the deleted frame's own
+/// number now names the frame that followed it (a redisplay); an earlier frame
+/// is unchanged. The result is clamped to the last remaining frame.
+fn frame_after_delete(current: u32, deleted: u32, remaining: u32) -> u32 {
+    let shifted = if current > deleted {
+        current - 1
+    } else {
+        current
+    };
+    shifted.clamp(1, remaining.max(1))
 }
 
 /// Build a fresh RGBA canvas of `width x height` pixels filled with `bg`, a
@@ -12421,108 +12493,403 @@ mod tests {
         );
     }
 
-    #[test]
-    fn kitty_delete_frames_clears_animation_keeps_image() {
-        use freminal_common::buffer_states::kitty_graphics::{
-            KittyAction, KittyControlData, KittyDeleteTarget,
-        };
-
+    /// Transmit image 42 (2x2, root pixel byte 255) and append one extra
+    /// frame per `(fill, gap_ms)` entry. Frame `k + 2` is filled with `fill`
+    /// bytes, so every frame is told apart by its first pixel byte. The
+    /// transmit reply is drained so a later `rx.try_recv()` sees only what a
+    /// delete wrote.
+    fn animated_handler(
+        action: KittyAction,
+        extra_frames: &[(u8, u32)],
+    ) -> (TerminalHandler, crossbeam_channel::Receiver<PtyWrite>) {
         let (mut handler, rx) = kitty_handler();
-
-        // Transmit a base image (id=42), then add a second animation frame.
-        let cmd = kitty_rgba_2x2_cmd(KittyAction::Transmit);
-        handler.handle_kitty_graphics(cmd);
-        let _ = rx.try_recv();
-
-        let frame_cmd = KittyGraphicsCommand {
-            control: KittyControlData {
-                action: Some(KittyAction::AnimationFrame),
-                image_id: Some(42),
-                src_width: Some(2),
-                src_height: Some(2),
-                ..KittyControlData::default()
-            },
-            payload: vec![1u8; 16],
-        };
-        handler.handle_kitty_graphics(frame_cmd);
-        let _ = rx.try_recv();
-
-        assert_eq!(
-            handler
-                .buffer()
-                .image_store()
-                .get(42)
-                .expect("image exists")
-                .frame_count(),
-            2,
-            "setup should have produced a 2-frame animated image"
-        );
-
-        // Lowercase `f` — clears frames, keeps the image in the store.
-        let delete_cmd = KittyGraphicsCommand {
-            control: KittyControlData {
-                action: Some(KittyAction::Delete),
-                delete_target: Some(KittyDeleteTarget::Frames),
-                image_id: Some(42),
-                delete_free_data: false,
-                ..KittyControlData::default()
-            },
-            payload: Vec::new(),
-        };
-        handler.handle_kitty_graphics(delete_cmd);
-
-        let img = handler
+        handler.handle_kitty_graphics(kitty_rgba_2x2_cmd(action));
+        let mut image = handler
             .buffer()
             .image_store()
             .get(42)
-            .expect("image must still be in the store after lowercase 'f'");
-        assert_eq!(img.frame_count(), 1, "frames must be cleared");
-        assert!(!img.is_animated());
+            .expect("image 42 is stored")
+            .clone();
+        for &(fill, gap_ms) in extra_frames {
+            image.push_frame(std::sync::Arc::new(vec![fill; 16]), gap_ms);
+        }
+        handler
+            .buffer_mut()
+            .image_store_mut()
+            .insert_protocol_retained(image);
+        while rx.try_recv().is_ok() {}
+        (handler, rx)
     }
 
-    #[test]
-    fn kitty_delete_frames_uppercase_also_frees_if_unreferenced() {
-        use freminal_common::buffer_states::kitty_graphics::{
-            KittyAction, KittyControlData, KittyDeleteTarget,
-        };
-
-        let (mut handler, rx) = kitty_handler();
-
-        let cmd = kitty_rgba_2x2_cmd(KittyAction::Transmit);
-        handler.handle_kitty_graphics(cmd);
-        let _ = rx.try_recv();
-
-        let frame_cmd = KittyGraphicsCommand {
-            control: KittyControlData {
-                action: Some(KittyAction::AnimationFrame),
-                image_id: Some(42),
-                src_width: Some(2),
-                src_height: Some(2),
-                ..KittyControlData::default()
-            },
-            payload: vec![1u8; 16],
-        };
-        handler.handle_kitty_graphics(frame_cmd);
-        let _ = rx.try_recv();
-
-        // The image was only ever transmitted (`a=t`), never displayed, so
-        // it has no cell references — uppercase `F` frees it entirely.
-        let delete_cmd = KittyGraphicsCommand {
+    /// Build an `a=d,d=f` / `d=F` command for image id `image_id` (`i=`),
+    /// image number `image_number` (`I=`) and frame `frame` (`r=`).
+    fn delete_frames_cmd(
+        image_id: Option<u32>,
+        image_number: Option<u32>,
+        frame: Option<u32>,
+        free_data: ImageDataDisposition,
+    ) -> KittyGraphicsCommand {
+        KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::Delete),
                 delete_target: Some(KittyDeleteTarget::Frames),
-                image_id: Some(42),
-                delete_free_data: true,
+                image_id,
+                image_number,
+                display_rows: frame,
+                delete_free_data: free_data.frees_data(),
                 ..KittyControlData::default()
             },
             payload: Vec::new(),
-        };
-        handler.handle_kitty_graphics(delete_cmd);
+        }
+    }
+
+    /// The first pixel byte of every frame of image 42, in frame order.
+    fn frame_fills(handler: &TerminalHandler) -> Vec<u8> {
+        let image = handler
+            .buffer()
+            .image_store()
+            .get(42)
+            .expect("image 42 is stored");
+        (1..=image.frame_count())
+            .map(|n| {
+                let n = u32::try_from(n).expect("small frame count");
+                image.frame_pixels(n).expect("frame exists")[0]
+            })
+            .collect()
+    }
+
+    /// Replace image 42's stored animation state / root gap through `edit`.
+    fn edit_image_42(
+        handler: &mut TerminalHandler,
+        edit: impl FnOnce(&mut freminal_buffer::image_store::InlineImage),
+    ) {
+        let mut image = handler
+            .buffer()
+            .image_store()
+            .get(42)
+            .expect("image 42 is stored")
+            .clone();
+        edit(&mut image);
+        handler
+            .buffer_mut()
+            .image_store_mut()
+            .insert_protocol_retained(image);
+    }
+
+    #[test]
+    fn kitty_delete_frames_removes_only_the_named_middle_frame_and_renumbers() {
+        // Frames 1..5: root (255), then 10, 20, 30, 40.
+        let (mut handler, rx) = animated_handler(
+            KittyAction::Transmit,
+            &[(10, 100), (20, 200), (30, 300), (40, 400)],
+        );
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            Some(3),
+            ImageDataDisposition::Keep,
+        ));
+
+        assert_eq!(
+            frame_fills(&handler),
+            vec![255, 10, 30, 40],
+            "only frame 3 is gone; old frame 4 is now frame 3"
+        );
+        let image = handler
+            .buffer()
+            .image_store()
+            .get(42)
+            .expect("image survives");
+        let gaps: Vec<u32> = image.frames.iter().map(|f| f.gap_ms).collect();
+        assert_eq!(gaps, vec![100, 300, 400], "each frame keeps its own gap");
+        assert!(rx.try_recv().is_err(), "a delete never replies");
+    }
+
+    #[test]
+    fn kitty_delete_frames_without_r_deletes_the_root_and_promotes_frame_two() {
+        let (mut handler, rx) = animated_handler(KittyAction::Transmit, &[(10, 200), (20, 300)]);
+        edit_image_42(&mut handler, |image| image.root_gap_ms = 7);
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            None,
+            ImageDataDisposition::Keep,
+        ));
+
+        assert_eq!(frame_fills(&handler), vec![10, 20]);
+        let image = handler.buffer().image_store().get(42).expect("image 42");
+        assert_eq!(
+            image.root_gap_ms, 200,
+            "the promoted frame keeps its own gap, not the old root's"
+        );
+        assert_eq!(image.frames[0].gap_ms, 300);
+        assert!(rx.try_recv().is_err(), "a delete never replies");
+    }
+
+    #[test]
+    fn kitty_delete_frames_with_r_zero_names_the_root() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 0), (20, 0)]);
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            Some(0),
+            ImageDataDisposition::Keep,
+        ));
+
+        assert_eq!(frame_fills(&handler), vec![10, 20]);
+    }
+
+    #[test]
+    fn kitty_delete_frames_with_r_past_the_end_deletes_the_last_frame() {
+        let (mut handler, _rx) =
+            animated_handler(KittyAction::Transmit, &[(10, 0), (20, 0), (30, 0)]);
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            Some(99),
+            ImageDataDisposition::Keep,
+        ));
+
+        assert_eq!(frame_fills(&handler), vec![255, 10, 20]);
+    }
+
+    #[test]
+    fn kitty_delete_frames_down_to_the_root_leaves_a_still_image() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 0)]);
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            Some(2),
+            ImageDataDisposition::Keep,
+        ));
+
+        let image = handler.buffer().image_store().get(42).expect("image 42");
+        assert!(!image.is_animated());
+        assert_eq!(frame_fills(&handler), vec![255]);
+    }
+
+    #[test]
+    fn kitty_delete_frames_adjusts_the_forced_current_frame() {
+        // (forced current, deleted r, expected current) on a 4-frame image.
+        let cases: [(u32, u32, u32); 7] = [
+            (4, 2, 3), // after the deleted frame: decrements
+            (1, 3, 1), // before the deleted frame: unchanged
+            (2, 2, 2), // the deleted frame: redisplays at the same number
+            (4, 4, 3), // the deleted last frame: clamps to the new last
+            (9, 2, 3), // already past the end: clamps to the new last
+            (3, 1, 2), // root deleted: later frames shift down
+            (0, 2, 0), // not forced: stays not forced
+        ];
+        for (current, deleted, expected) in cases {
+            let (mut handler, _rx) =
+                animated_handler(KittyAction::Transmit, &[(10, 0), (20, 0), (30, 0)]);
+            edit_image_42(&mut handler, |image| {
+                image.animation.current_frame = current;
+            });
+
+            handler.handle_kitty_graphics(delete_frames_cmd(
+                Some(42),
+                None,
+                Some(deleted),
+                ImageDataDisposition::Keep,
+            ));
+
+            let after = handler
+                .buffer()
+                .image_store()
+                .get(42)
+                .expect("image 42")
+                .animation
+                .current_frame;
+            assert_eq!(
+                after, expected,
+                "current frame {current} after deleting frame {deleted}"
+            );
+        }
+    }
+
+    #[test]
+    fn kitty_delete_frames_keeps_run_mode_and_loop_count() {
+        use freminal_buffer::image_store::AnimationRunMode;
+
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 0), (20, 0)]);
+        edit_image_42(&mut handler, |image| {
+            image.animation.run_mode = AnimationRunMode::Running;
+            image.animation.loop_count = 5;
+        });
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            Some(2),
+            ImageDataDisposition::Keep,
+        ));
+
+        let animation = handler
+            .buffer()
+            .image_store()
+            .get(42)
+            .expect("image 42")
+            .animation;
+        assert_eq!(animation.run_mode, AnimationRunMode::Running);
+        assert_eq!(animation.loop_count, 5);
+    }
+
+    #[test]
+    fn kitty_delete_frames_uppercase_with_extra_frames_keeps_image_and_placements() {
+        let (mut handler, rx) =
+            animated_handler(KittyAction::TransmitAndDisplay, &[(10, 0), (20, 0)]);
+        assert!(handler.buffer().has_any_image_cell());
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            Some(2),
+            ImageDataDisposition::Free,
+        ));
+
+        assert_eq!(
+            frame_fills(&handler),
+            vec![255, 20],
+            "case makes no difference while extra frames exist"
+        );
+        assert!(
+            handler.buffer().has_any_image_cell(),
+            "frame deletion leaves the placements alone"
+        );
+        assert!(rx.try_recv().is_err(), "a delete never replies");
+    }
+
+    #[test]
+    fn kitty_delete_frames_lowercase_leaves_placements_alone() {
+        let (mut handler, _rx) =
+            animated_handler(KittyAction::TransmitAndDisplay, &[(10, 0), (20, 0)]);
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            Some(2),
+            ImageDataDisposition::Keep,
+        ));
+
+        assert!(handler.buffer().has_any_image_cell());
+        assert!(handler.buffer().image_store().get(42).is_some());
+    }
+
+    #[test]
+    fn kitty_delete_frames_uppercase_on_a_single_frame_image_deletes_image_and_cells() {
+        let (mut handler, rx) = animated_handler(KittyAction::TransmitAndDisplay, &[]);
+        assert!(handler.buffer().has_any_image_cell());
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            None,
+            ImageDataDisposition::Free,
+        ));
 
         assert!(
             handler.buffer().image_store().get(42).is_none(),
-            "uppercase 'F' should free the unreferenced image after clearing frames"
+            "the image is freed"
         );
+        assert!(
+            !handler.buffer().has_any_image_cell(),
+            "its placements are cleared too"
+        );
+        assert!(rx.try_recv().is_err(), "a delete never replies");
+    }
+
+    #[test]
+    fn kitty_delete_frames_lowercase_on_a_single_frame_image_does_nothing() {
+        let (mut handler, rx) = animated_handler(KittyAction::TransmitAndDisplay, &[]);
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            None,
+            ImageDataDisposition::Keep,
+        ));
+
+        assert_eq!(frame_fills(&handler), vec![255], "the root frame survives");
+        assert!(handler.buffer().has_any_image_cell());
+        assert!(rx.try_recv().is_err(), "a delete never replies");
+    }
+
+    #[test]
+    fn kitty_delete_frames_addresses_the_image_by_number() {
+        let (mut handler, rx) = kitty_handler();
+        let mut transmit = kitty_rgba_2x2_cmd(KittyAction::Transmit);
+        transmit.control = KittyControlData {
+            image_id: None,
+            image_number: Some(7),
+            quiet: 2,
+            ..transmit.control
+        };
+        handler.handle_kitty_graphics(transmit);
+        let id = handler
+            .buffer()
+            .image_store()
+            .newest_id_for_number(7)
+            .expect("image number 7 resolves");
+        let mut image = handler
+            .buffer()
+            .image_store()
+            .get(id)
+            .expect("image stored")
+            .clone();
+        image.push_frame(std::sync::Arc::new(vec![10; 16]), 0);
+        image.push_frame(std::sync::Arc::new(vec![20; 16]), 0);
+        handler
+            .buffer_mut()
+            .image_store_mut()
+            .insert_protocol_retained(image);
+        while rx.try_recv().is_ok() {}
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            None,
+            Some(7),
+            Some(2),
+            ImageDataDisposition::Keep,
+        ));
+
+        let image = handler
+            .buffer()
+            .image_store()
+            .get(id)
+            .expect("image stored");
+        assert_eq!(image.frame_count(), 2);
+        assert_eq!(image.frame_pixels(2).expect("frame 2")[0], 20);
+        assert!(rx.try_recv().is_err(), "a delete never replies");
+    }
+
+    #[test]
+    fn kitty_delete_frames_unknown_or_missing_image_does_nothing_and_stays_silent() {
+        let (mut handler, rx) = animated_handler(KittyAction::Transmit, &[(10, 0), (20, 0)]);
+
+        for cmd in [
+            delete_frames_cmd(Some(999), None, Some(2), ImageDataDisposition::Free),
+            delete_frames_cmd(None, Some(55), Some(2), ImageDataDisposition::Free),
+            delete_frames_cmd(None, None, Some(2), ImageDataDisposition::Free),
+        ] {
+            handler.handle_kitty_graphics(cmd);
+        }
+
+        assert_eq!(frame_fills(&handler), vec![255, 10, 20], "nothing changed");
+        assert!(rx.try_recv().is_err(), "no reply for an unknown image");
+    }
+
+    #[test]
+    fn frame_after_delete_never_yields_zero_for_a_forced_frame() {
+        use super::frame_after_delete;
+
+        assert_eq!(frame_after_delete(1, 1, 1), 1);
+        assert_eq!(frame_after_delete(2, 1, 1), 1);
+        assert_eq!(frame_after_delete(5, 5, 4), 4);
     }
 
     #[test]
