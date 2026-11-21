@@ -1570,6 +1570,9 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** tmux passthrough tests and `fuzz-replay` unchanged.
 - **Scheduling:** Task 135, executed with 135.C19 and 135.C20, after 135.15 and before 135.C2.
 
+- **Done.** One `pub(crate) undouble_esc` in `ansi_components/dcs.rs`; the handler copy and
+  its tests moved there.
+
 #### 135.C19 — The dropped-chunk detectors miss an 8-bit C1 APC
 
 - **Surfaced:** 135.C13 implementer report; made a numbered entry by the orchestrator,
@@ -1590,6 +1593,11 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   no event where it would not.
 - **Scheduling:** Task 135, executed with 135.C18.
 
+- **Done.** Finding (accepted by the orchestrator): no 8-bit detection is needed at a payload's
+  start (the handler requires a payload to start with ESC, and `ESC 0x9F` is not an APC to the
+  replay parser); the top-level 8-bit APC and `0x90 tmux;` were already covered. Tests pin
+  both. An 8-bit APC later in a payload under S8C1T: 135.C24.
+
 #### 135.C20 — No end-to-end test of the over-cap DCS drop
 
 - **Surfaced:** 135.C13 (the `DCS tmux;` wrapper over `MAX_DCS_BYTES` is tested only at the
@@ -1605,6 +1613,10 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** exactly one `i=7;EFBIG:…` reply, no image, the next command works;
   production cap unchanged (a test asserts the default).
 - **Scheduling:** Task 135, executed with 135.C18 and 135.C19.
+
+- **Done.** `DcsParser::with_cap` and a `#[cfg(test)]` cap on `FreminalAnsiParser`
+  (`ansi.rs`, approved; production unchanged, a test asserts the 64 MiB default); end-to-end
+  test with a 256-byte cap.
 
 #### 135.C21 — `CSI 16 t` and XTSMGRAPHICS geometry answer from the placeholder cell size
 
@@ -1636,6 +1648,9 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   no kitty APC within the bound reports none.
 - **Scheduling:** Task 135, executed with 135.C18–C20.
 
+- **Done.** Both detectors scan the first `KIND_PREFIX_BYTES` (4096) for `ESC _ G` at any
+  sequence start, following nested wrappers; bound tests at and past the prefix.
+
 #### 135.C23 — The animation tick regressed 28% on `image_animation_tick`
 
 - **Surfaced:** the 135.7 after-capture (see the numbers under 135.7). Gate: 15%.
@@ -1651,6 +1666,22 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** all animation tests unchanged and green; `image_animation_tick` within 15%
   of `before_135_7` (276.71 ns) on a quiet machine.
 - **Scheduling:** Task 135, next (before 135.C18–C20); the re-capture waits for a quiet slot.
+
+#### 135.C24 — An 8-bit APC later in a dropped tmux payload is not detected under S8C1T
+
+- **Surfaced:** 135.C18–C22 implementer report.
+- **Impact:** a dropped payload such as `ESC [ m` + `0x9F G…`, replayed under S8C1T, would
+  have run the kitty chunk, but the detectors do not know the 8-bit mode, so the drop is not
+  reported and the transfer is left receiving.
+- **Scope:** `ansi_components/dcs.rs` (`passthrough_payload_is_kitty_graphics`, `DcsKind`),
+  `state/internal.rs` (pass the wire modes into the depth-drop check), and the DCS parser's
+  view of the S8C1T state for the oversize case; tests.
+- **Approach:** pass the 8-bit-controls state in force into both detectors; recognise `0x9F G`
+  at a sequence start after the first only when 8-bit controls are in force and the byte is
+  not a UTF-8 continuation, as the replay parser does.
+- **Verification:** under S8C1T a dropped `ESC [ m` + `0x9F G` payload reports one drop; in
+  7-bit mode it reports none; both detectors.
+- **Scheduling:** Task 135, executed after 135.15 and before 135.C2.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
