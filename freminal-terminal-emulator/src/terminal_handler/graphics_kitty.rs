@@ -33,8 +33,8 @@ use freminal_common::buffer_states::row_number::RowNumber;
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
 use freminal_buffer::image_store::{
-    AnimationRunMode, ImageProtocol, ImageSizeMode, InlineImage, SourceCrop, SubCellOffset,
-    next_image_id, next_placement_instance_id,
+    AnimationRunMode, FrameDeletion, FrameSeek, ImageProtocol, ImageSizeMode, InlineImage,
+    SourceCrop, SubCellOffset, next_image_id, next_placement_instance_id,
 };
 
 use freminal_common::host_capabilities::KittyFileTransmission;
@@ -47,9 +47,34 @@ use crate::ansi_components::apc::MAX_APC_BYTES;
 use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
 
 /// Default gap (ms) kitty applies to a newly-created animation frame when
-/// `z=` is absent or `0`. The root frame's default gap remains `0`
-/// (tracked separately via `InlineImage::root_gap_ms`).
+/// `z=` is absent or `0`. The root frame's default gap is `0` (gapless,
+/// tracked separately via `InlineImage::root_gap_ms`), and playback skips a
+/// gapless frame. This is the only place the default lives: the GUI clock
+/// reads the stored gaps as they are.
 const DEFAULT_ANIMATION_FRAME_GAP_MS: u32 = 40;
+
+/// Where an `a=f` frame transmission writes its pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameWrite {
+    /// Rewrite the existing frame with this 1-based number (`r=N`, N within
+    /// the frame count). The canvas is that frame itself.
+    Edit(u32),
+    /// Append a new frame (no `r=`, or `r=` past the end of the frames).
+    Append,
+}
+
+impl FrameWrite {
+    /// Resolve the `r=` key against an image's frame count: a frame that
+    /// exists is edited, anything else (absent, `0`, or past the end) appends.
+    fn resolve(r: Option<u32>, frame_count: usize) -> Self {
+        match r.filter(|&frame| frame > 0) {
+            Some(frame) if usize::value_from(frame).is_ok_and(|n| n <= frame_count) => {
+                Self::Edit(frame)
+            }
+            _ => Self::Append,
+        }
+    }
+}
 
 /// What a Kitty delete (`a=d`) does with the image *data* once the placements
 /// are gone.
@@ -3683,19 +3708,28 @@ impl TerminalHandler {
 
     /// Resolve the base canvas for an `a=f` animation-frame composite.
     ///
-    /// `c=` (`display_cols` under `a=f`) seeds the canvas from an existing
-    /// frame; otherwise a fresh background-colored (`Y=`) canvas is used.
-    /// Sends `ENOENT` and returns `None` if `c=` names a frame that doesn't
-    /// exist.
+    /// An edit (`r=N`) uses frame N itself as the canvas, whole: neither `c=`
+    /// nor `Y=` applies. A new frame seeds the canvas from the existing frame
+    /// `c=` (`display_cols` under `a=f`) if given, otherwise from a fresh
+    /// background-colored (`Y=`) canvas. Sends `ENOENT` and returns `None` if
+    /// the frame the canvas comes from doesn't exist.
     fn resolve_frame_base_canvas(
         &self,
         cmd: &KittyGraphicsCommand,
         stored_image: &InlineImage,
-        canvas_w: u32,
-        canvas_h: u32,
+        write: FrameWrite,
         id: KittyResponseId,
         quiet: u8,
     ) -> Option<Vec<u8>> {
+        let canvas_w = stored_image.width_px;
+        let canvas_h = stored_image.height_px;
+        if let FrameWrite::Edit(frame) = write {
+            let Some(frame_pixels) = stored_image.frame_pixels(frame) else {
+                self.send_kitty_error(id, quiet, KittyGraphicsError::EditFrameNotFound);
+                return None;
+            };
+            return Some(frame_pixels.as_ref().clone());
+        }
         match cmd.control.display_cols {
             Some(base_frame) if base_frame > 0 => {
                 let Some(base_pixels) = stored_image.frame_pixels(base_frame) else {
@@ -3722,6 +3756,7 @@ impl TerminalHandler {
         &self,
         cmd: &KittyGraphicsCommand,
         stored_image: &InlineImage,
+        write: FrameWrite,
         rect: &(Vec<u8>, u32, u32),
     ) -> Option<Vec<u8>> {
         let (rect_pixels, rect_w, rect_h) = rect;
@@ -3735,8 +3770,7 @@ impl TerminalHandler {
         let canvas_w = stored_image.width_px;
         let canvas_h = stored_image.height_px;
 
-        let mut canvas =
-            self.resolve_frame_base_canvas(cmd, stored_image, canvas_w, canvas_h, id, quiet)?;
+        let mut canvas = self.resolve_frame_base_canvas(cmd, stored_image, write, id, quiet)?;
 
         // Compose mode: `X=` (cell_x_offset under a=f), default alpha-blend.
         let overwrite = cmd.control.cell_x_offset.unwrap_or(0) != 0;
@@ -3759,11 +3793,16 @@ impl TerminalHandler {
 
     /// Handle `a=f` — transmit an animation frame.
     ///
-    /// The transmitted rectangle (`x`/`y`/`s`/`v`) is composited onto a base
-    /// canvas — either an existing frame (`c=`) or a fresh background-filled
-    /// canvas (`Y=`) — using alpha-blend or overwrite (`X=`). The result is
-    /// either patched into an existing frame (`r=`) or appended as a new
-    /// frame, with an optional gap (`z=`) to the next frame.
+    /// The transmitted rectangle (`x`/`y`/`s`/`v`) is composited onto a canvas
+    /// using alpha-blend or overwrite (`X=`). With `r=N` naming an existing
+    /// frame the canvas is that frame itself and the result replaces it; `c=`
+    /// and `Y=` do not apply. Otherwise (no `r=`, or `r=` past the last frame)
+    /// the canvas is the frame `c=` or a fresh background-filled (`Y=`) one
+    /// and the result is appended. `z=` sets the frame's gap to the next one.
+    ///
+    /// The animation-frame pool is a budget, not an eviction target: a frame
+    /// that would grow it past the budget is refused with `ENOSPC` and nothing
+    /// is stored or evicted.
     fn handle_kitty_animation_frame(&mut self, cmd: &KittyGraphicsCommand) {
         let image_id_hint = cmd.control.image_id.unwrap_or(0);
         let miss_id = KittyResponseId::for_command(&cmd.control, image_id_hint);
@@ -3792,75 +3831,116 @@ impl TerminalHandler {
             return; // Error already sent by decode_kitty_payload.
         };
 
-        let Some(canvas) = self.compose_kitty_frame_canvas(cmd, &stored_image, &rect) else {
+        let write = FrameWrite::resolve(cmd.control.display_rows, stored_image.frame_count());
+        let Some(canvas) = self.compose_kitty_frame_canvas(cmd, &stored_image, write, &rect) else {
             return; // Error already sent by compose_kitty_frame_canvas.
         };
 
-        // Gap-to-next-frame (`z=`).
+        // Gap-to-next-frame (`z=`): `None` means "leave it as it is".
         let gap_ms = resolve_gap_ms(cmd.control.z_index);
 
         let mut image_to_store = stored_image;
-        // Edit target: `r=` (display_rows under a=f) patches an existing
-        // frame; absent means append a new frame. Either way the reply names
-        // the 1-based number of the frame that was written.
-        let written_frame = if let Some(edit_frame) = cmd.control.display_rows.filter(|&r| r > 0) {
-            if !image_to_store.set_frame_pixels(edit_frame, std::sync::Arc::new(canvas)) {
-                self.send_kitty_error(id, quiet, KittyGraphicsError::EditFrameNotFound);
-                return;
+        // Either way the reply names the 1-based number of the frame written.
+        let written_frame = match write {
+            FrameWrite::Edit(frame) => {
+                if !image_to_store.set_frame_pixels(frame, std::sync::Arc::new(canvas)) {
+                    self.send_kitty_error(id, quiet, KittyGraphicsError::EditFrameNotFound);
+                    return;
+                }
+                if let Some(gap) = gap_ms {
+                    image_to_store.set_frame_gap(frame, gap);
+                }
+                frame
             }
-            if let Some(gap) = gap_ms {
-                image_to_store.set_frame_gap(edit_frame, gap);
+            FrameWrite::Append => {
+                let new_gap = gap_ms.unwrap_or(DEFAULT_ANIMATION_FRAME_GAP_MS);
+                image_to_store.push_frame(std::sync::Arc::new(canvas), new_gap);
+                // The root frame is number 1; `frames` holds the rest.
+                u32::value_from(image_to_store.frames.len())
+                    .map_or(u32::MAX, |extra| extra.saturating_add(1))
             }
-            edit_frame
-        } else {
-            let new_gap = gap_ms.unwrap_or(DEFAULT_ANIMATION_FRAME_GAP_MS);
-            image_to_store.push_frame(std::sync::Arc::new(canvas), new_gap);
-            // The root frame is number 1; `frames` holds the rest.
-            u32::value_from(image_to_store.frames.len())
-                .map_or(u32::MAX, |extra| extra.saturating_add(1))
         };
 
-        self.buffer
-            .image_store_mut()
-            .insert_protocol_retained(image_to_store);
+        if !self.store_animation_edit(image_to_store) {
+            self.send_kitty_error(id, quiet, KittyGraphicsError::AnimationFrameStorageFull);
+            return;
+        }
 
         self.send_kitty_reply(id.with_frame(written_frame), quiet, Ok(()));
     }
 
+    /// Store an edited animated image in place, unless that would take the
+    /// animation-frame pool past its budget. Returns `false`, having stored
+    /// and evicted nothing, when the pool refuses the change (or the image is
+    /// no longer stored).
+    fn store_animation_edit(&mut self, image: InlineImage) -> bool {
+        let store = self.buffer.image_store_mut();
+        store.admits_animation_change(&image) && store.replace_image(image)
+    }
+
     /// Handle `a=a` — control animation playback.
     ///
-    /// Sets run/stop mode (`s=`), loop count (`v=`), app-forced current frame
-    /// (`c=`), and per-frame gap (`r=`/`z=`) on the image's declarative
-    /// `AnimationControl`. Per kitty convention, `a=a` never sends an OK
-    /// response (errors are still surfaced).
+    /// Processes, in this order: the gap of frame `r=` (`z=`), the seek to
+    /// frame `c=`, the run mode `s=`, then the loop count `v=`. The seek and
+    /// the loop reset are one-shot events (a generation the GUI clock applies
+    /// once), not sticky state. `I=` names the newest image with that number.
+    /// Per kitty convention, `a=a` never sends an OK response (errors are
+    /// still surfaced).
     fn handle_kitty_animation_control(&mut self, cmd: &KittyGraphicsCommand) {
         let image_id_hint = cmd.control.image_id.unwrap_or(0);
         let quiet = cmd.control.quiet;
 
-        let Some(mut stored_image) = self
-            .buffer
-            .image_store()
-            .get(u64::from(image_id_hint))
-            .cloned()
+        // `r=` names the frame the command addressed, so a failure echoes it.
+        let miss_id = KittyResponseId::for_command(&cmd.control, image_id_hint);
+        let miss_id = cmd
+            .control
+            .display_rows
+            .map_or(miss_id, |frame| miss_id.with_frame(frame));
+
+        let Some(image_key) =
+            self.resolve_kitty_reference_id(&cmd.control, image_id_hint, miss_id, quiet)
         else {
-            // `r=` names the frame the command addressed, so the failure echoes it.
-            let id = KittyResponseId::for_command(&cmd.control, image_id_hint);
-            let id = cmd
-                .control
-                .display_rows
-                .map_or(id, |frame| id.with_frame(frame));
-            self.send_kitty_error(id, quiet, KittyGraphicsError::ImageNotFound);
+            return;
+        };
+        let Some(mut stored_image) = self.buffer.image_store().get(image_key).cloned() else {
+            self.send_kitty_error(miss_id, quiet, KittyGraphicsError::ImageNotFound);
             return;
         };
 
-        // `s` (src_width under a=a) — run mode.
-        if let Some(s) = cmd.control.src_width {
+        // `r`/`z` (display_rows/z_index under a=a) — per-frame gap. `z=0`
+        // leaves the gap alone; a negative `z` makes the frame gapless.
+        if let Some(r) = cmd.control.display_rows
+            && let Some(gap) = resolve_gap_ms(cmd.control.z_index)
+        {
+            stored_image.set_frame_gap(r, gap);
+        }
+
+        // `c` (display_cols under a=a) — seek. Only a frame that exists is
+        // sought; whether it differs from the frame on screen is the GUI
+        // clock's to judge, since only it knows the frame on screen.
+        if let Some(c) = cmd.control.display_cols
+            && c >= 1
+            && usize::value_from(c).is_ok_and(|frame| frame <= stored_image.frame_count())
+        {
+            stored_image.animation.seek = FrameSeek {
+                generation: stored_image.animation.seek.generation.wrapping_add(1),
+                frame: c,
+            };
+        }
+
+        // `s` (src_width under a=a) — run mode. Any non-zero `s` also
+        // restarts the loop count (`s=1` stops without moving the frame).
+        if let Some(s) = cmd.control.src_width
+            && s != 0
+        {
             stored_image.animation.run_mode = match s {
                 1 => AnimationRunMode::Stopped,
                 2 => AnimationRunMode::RunLoading,
                 3 => AnimationRunMode::Running,
                 _ => stored_image.animation.run_mode,
             };
+            stored_image.animation.loop_reset_generation =
+                stored_image.animation.loop_reset_generation.wrapping_add(1);
         }
 
         // `v` (src_height under a=a) — loop count; `0` ignored.
@@ -3870,21 +3950,9 @@ impl TerminalHandler {
             stored_image.animation.loop_count = v;
         }
 
-        // `c` (display_cols under a=a) — app-forced current frame.
-        if let Some(c) = cmd.control.display_cols {
-            stored_image.animation.current_frame = c;
-        }
-
-        // `r`/`z` (display_rows/z_index under a=a) — per-frame gap target.
-        if let Some(r) = cmd.control.display_rows
-            && let Some(gap) = resolve_gap_ms(cmd.control.z_index)
-        {
-            stored_image.set_frame_gap(r, gap);
-        }
-
-        self.buffer
-            .image_store_mut()
-            .insert_protocol_retained(stored_image);
+        // Animation control changes no frame data, so the pool cannot refuse
+        // it, and it must not evict anything either.
+        self.buffer.image_store_mut().replace_image(stored_image);
 
         // `a=a` is silent by kitty convention — no OK/ACK response is sent
         // even when quiet < 1.
@@ -3938,12 +4006,12 @@ impl TerminalHandler {
         let id = KittyResponseId::for_command(&cmd.control, image_id_hint);
         let quiet = cmd.control.quiet;
 
-        let Some(mut stored_image) = self
-            .buffer
-            .image_store()
-            .get(u64::from(image_id_hint))
-            .cloned()
+        let Some(image_key) =
+            self.resolve_kitty_reference_id(&cmd.control, image_id_hint, id, quiet)
         else {
+            return;
+        };
+        let Some(mut stored_image) = self.buffer.image_store().get(image_key).cloned() else {
             self.send_kitty_error(id, quiet, KittyGraphicsError::ImageNotFound);
             return;
         };
@@ -4012,9 +4080,10 @@ impl TerminalHandler {
             return;
         }
 
-        self.buffer
-            .image_store_mut()
-            .insert_protocol_retained(stored_image);
+        if !self.store_animation_edit(stored_image) {
+            self.send_kitty_error(id, quiet, KittyGraphicsError::AnimationFrameStorageFull);
+            return;
+        }
 
         self.send_kitty_reply(id, quiet, Ok(()));
     }
@@ -4254,14 +4323,15 @@ impl TerminalHandler {
         if !remove_image_frame(&mut stored_image, target) {
             return;
         }
-        let current = stored_image.animation.current_frame;
-        if current != 0 {
-            stored_image.animation.current_frame =
-                frame_after_delete(current, target, frame_count - 1);
-        }
-        self.buffer
-            .image_store_mut()
-            .insert_protocol_retained(stored_image);
+        // Tell the GUI clock which frame went, so it renumbers the frame it
+        // is showing the way the stored frames were renumbered.
+        stored_image.animation.deletion = FrameDeletion {
+            generation: stored_image.animation.deletion.generation.wrapping_add(1),
+            frame: target,
+            seek_generation: stored_image.animation.seek.generation,
+        };
+        // Removing a frame only shrinks the pool: nothing to refuse or evict.
+        self.buffer.image_store_mut().replace_image(stored_image);
     }
 
     /// Resolve the `x=` key of a delete command to a 0-based column.
@@ -4753,21 +4823,6 @@ fn remove_image_frame(image: &mut InlineImage, frame: u32) -> bool {
             true
         }
     }
-}
-
-/// The forced current frame (`a=a,c=`, non-zero) after frame `deleted` was
-/// removed, leaving `remaining` frames.
-///
-/// A frame after the deleted one moves down by one; the deleted frame's own
-/// number now names the frame that followed it (a redisplay); an earlier frame
-/// is unchanged. The result is clamped to the last remaining frame.
-fn frame_after_delete(current: u32, deleted: u32, remaining: u32) -> u32 {
-    let shifted = if current > deleted {
-        current - 1
-    } else {
-        current
-    };
-    shifted.clamp(1, remaining.max(1))
 }
 
 /// Build a fresh RGBA canvas of `width x height` pixels filled with `bg`, a
@@ -13258,43 +13313,84 @@ mod tests {
     }
 
     #[test]
-    fn kitty_delete_frames_adjusts_the_forced_current_frame() {
-        // (forced current, deleted r, expected current) on a 4-frame image.
-        let cases: [(u32, u32, u32); 7] = [
-            (4, 2, 3), // after the deleted frame: decrements
-            (1, 3, 1), // before the deleted frame: unchanged
-            (2, 2, 2), // the deleted frame: redisplays at the same number
-            (4, 4, 3), // the deleted last frame: clamps to the new last
-            (9, 2, 3), // already past the end: clamps to the new last
-            (3, 1, 2), // root deleted: later frames shift down
-            (0, 2, 0), // not forced: stays not forced
+    fn kitty_delete_frames_publishes_the_deleted_frame_for_the_gui_clock() {
+        // (r sent, deleted frame the event names) on a 4-frame image.
+        let cases: [(Option<u32>, u32); 5] = [
+            (Some(2), 2),
+            (Some(4), 4),
+            (Some(9), 4), // past the end: clamped to the last frame
+            (Some(0), 1), // zero names the root
+            (None, 1),    // absent names the root
         ];
-        for (current, deleted, expected) in cases {
+        for (sent, deleted) in cases {
             let (mut handler, _rx) =
                 animated_handler(KittyAction::Transmit, &[(10, 0), (20, 0), (30, 0)]);
             edit_image_42(&mut handler, |image| {
-                image.animation.current_frame = current;
+                image.animation.seek.generation = 6;
+                image.animation.seek.frame = 3;
             });
 
             handler.handle_kitty_graphics(delete_frames_cmd(
                 Some(42),
                 None,
-                Some(deleted),
+                sent,
                 ImageDataDisposition::Keep,
             ));
 
-            let after = handler
+            let animation = handler
+                .buffer()
+                .image_store()
+                .get(42)
+                .expect("image 42")
+                .animation;
+            assert_eq!(animation.deletion.generation, 1, "r={sent:?}");
+            assert_eq!(animation.deletion.frame, deleted, "r={sent:?}");
+            assert_eq!(
+                animation.deletion.seek_generation, 6,
+                "the event records the seek generation it followed"
+            );
+            assert_eq!(
+                animation.seek.generation, 6,
+                "a delete neither consumes nor rewrites a seek"
+            );
+        }
+    }
+
+    #[test]
+    fn kitty_delete_frames_bumps_the_deletion_generation_each_time() {
+        let (mut handler, _rx) =
+            animated_handler(KittyAction::Transmit, &[(10, 0), (20, 0), (30, 0)]);
+        for expected in 1..=2 {
+            handler.handle_kitty_graphics(delete_frames_cmd(
+                Some(42),
+                None,
+                Some(2),
+                ImageDataDisposition::Keep,
+            ));
+            let generation = handler
                 .buffer()
                 .image_store()
                 .get(42)
                 .expect("image 42")
                 .animation
-                .current_frame;
-            assert_eq!(
-                after, expected,
-                "current frame {current} after deleting frame {deleted}"
-            );
+                .deletion
+                .generation;
+            assert_eq!(generation, expected);
         }
+    }
+
+    #[test]
+    fn kitty_delete_frames_that_changes_nothing_publishes_no_event() {
+        // A lowercase d=f on a single-frame image does nothing at all.
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[]);
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            Some(1),
+            ImageDataDisposition::Keep,
+        ));
+        let image = handler.buffer().image_store().get(42).expect("image 42");
+        assert_eq!(image.animation.deletion.generation, 0);
     }
 
     #[test]
@@ -13465,15 +13561,6 @@ mod tests {
 
         assert_eq!(frame_fills(&handler), vec![255, 10, 20], "nothing changed");
         assert!(rx.try_recv().is_err(), "no reply for an unknown image");
-    }
-
-    #[test]
-    fn frame_after_delete_never_yields_zero_for_a_forced_frame() {
-        use super::frame_after_delete;
-
-        assert_eq!(frame_after_delete(1, 1, 1), 1);
-        assert_eq!(frame_after_delete(2, 1, 1), 1);
-        assert_eq!(frame_after_delete(5, 5, 4), 4);
     }
 
     #[test]
@@ -14368,11 +14455,21 @@ mod tests {
     }
 
     #[test]
-    fn kitty_animation_control_updates_run_mode_loop_count_current_frame_and_gap() {
+    fn kitty_animation_control_updates_run_mode_loop_count_seek_and_gap() {
         use freminal_buffer::image_store::AnimationRunMode;
         use freminal_common::buffer_states::kitty_graphics::{KittyAction, KittyControlData};
 
         let (mut handler, _rx) = kitty_handler_with_black_2x2_base(65);
+        // A second frame, so that `c=2` names a frame that exists.
+        handler.handle_kitty_graphics(kitty_animation_frame_cmd(
+            65,
+            vec![0u8; 16],
+            AnimationFrameCmdParams {
+                rect_width: Some(2),
+                rect_height: Some(2),
+                ..Default::default()
+            },
+        ));
 
         // v=3 sets loop_count.
         handler.handle_kitty_graphics(KittyGraphicsCommand {
@@ -14416,7 +14513,7 @@ mod tests {
             AnimationRunMode::Running
         );
 
-        // c=2 forces current_frame.
+        // c=2 requests a seek to frame 2.
         handler.handle_kitty_graphics(KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::AnimationControl),
@@ -14433,8 +14530,11 @@ mod tests {
                 .get(65)
                 .expect("image exists")
                 .animation
-                .current_frame,
-            2
+                .seek,
+            freminal_buffer::image_store::FrameSeek {
+                generation: 1,
+                frame: 2
+            }
         );
 
         // r=1,z=50 sets the root frame's gap.
@@ -14467,7 +14567,7 @@ mod tests {
             .expect("image exists");
         assert_eq!(img.animation.loop_count, 3);
         assert_eq!(img.animation.run_mode, AnimationRunMode::Running);
-        assert_eq!(img.animation.current_frame, 2);
+        assert_eq!(img.animation.seek.frame, 2);
     }
 
     #[test]
@@ -14517,6 +14617,584 @@ mod tests {
                 panic!("Expected PtyWrite::Write")
             }
         }
+    }
+
+    // ── Animation parity: frame edits, gaps, control, pool ─────────────
+
+    use freminal_buffer::image_store::AnimationRunMode;
+
+    /// An `a=a` command from `control` (the action is filled in).
+    fn animation_control_cmd(control: &KittyControlData) -> KittyGraphicsCommand {
+        KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::AnimationControl),
+                ..control.clone()
+            },
+            payload: Vec::new(),
+        }
+    }
+
+    /// An `a=c` command composing frame `src` (`r=`) onto frame `dest` (`c=`)
+    /// of the image `control` names.
+    fn animation_compose_cmd(
+        control: &KittyControlData,
+        src: u32,
+        dest: u32,
+    ) -> KittyGraphicsCommand {
+        KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::AnimationCompose),
+                display_rows: Some(src),
+                display_cols: Some(dest),
+                ..control.clone()
+            },
+            payload: Vec::new(),
+        }
+    }
+
+    /// Image 42 as the store holds it.
+    fn stored_42(handler: &TerminalHandler) -> &freminal_buffer::image_store::InlineImage {
+        handler
+            .buffer()
+            .image_store()
+            .get(42)
+            .expect("image 42 is stored")
+    }
+
+    /// An `a=f` command for image 42: a 1x1 pixel `pixel` at (`x`, 0).
+    fn pixel_frame_cmd(
+        pixel: [u8; 4],
+        x: u32,
+        edit_frame: Option<u32>,
+        overwrite: bool,
+    ) -> KittyGraphicsCommand {
+        kitty_animation_frame_cmd(
+            42,
+            pixel.to_vec(),
+            AnimationFrameCmdParams {
+                rect_width: Some(1),
+                rect_height: Some(1),
+                dest_x: Some(x),
+                dest_y: Some(0),
+                edit_frame,
+                overwrite,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn kitty_animation_frame_edit_composes_onto_the_frame_itself() {
+        let (mut handler, _rx) =
+            animated_handler(KittyAction::Transmit, &[(10, 40), (20, 40), (30, 40)]);
+        // `c=3` and `Y=` name a different base and a background: an edit uses
+        // neither, the canvas is frame 2 itself.
+        let mut cmd = pixel_frame_cmd([1, 2, 3, 255], 1, Some(2), true);
+        cmd.control.display_cols = Some(3);
+        cmd.control.cell_y_offset = Some(0xFF00_00FF);
+
+        handler.handle_kitty_graphics(cmd);
+
+        let frame = stored_42(&handler)
+            .frame_pixels(2)
+            .expect("frame 2")
+            .as_ref()
+            .clone();
+        let mut expected = vec![10u8; 16];
+        expected[4..8].copy_from_slice(&[1, 2, 3, 255]);
+        assert_eq!(frame, expected, "only the transmitted pixel changes");
+        assert_eq!(stored_42(&handler).frame_count(), 4, "no frame is added");
+    }
+
+    #[test]
+    fn kitty_animation_frame_edit_alpha_blends_over_the_frame_itself() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+
+        // A fully transparent pixel blended over frame 2 leaves frame 2 as
+        // it was; over a transparent canvas it would have blanked the pixel.
+        handler.handle_kitty_graphics(pixel_frame_cmd([0, 0, 0, 0], 0, Some(2), false));
+
+        assert_eq!(
+            stored_42(&handler)
+                .frame_pixels(2)
+                .expect("frame 2")
+                .as_ref(),
+            &vec![10u8; 16]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_frame_edit_of_one_edits_the_root() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+
+        handler.handle_kitty_graphics(pixel_frame_cmd([7, 8, 9, 255], 0, Some(1), true));
+
+        let image = stored_42(&handler);
+        assert_eq!(image.frame_count(), 2);
+        assert_eq!(&image.pixels[0..4], &[7, 8, 9, 255]);
+        assert_eq!(
+            &image.pixels[4..8],
+            &[0, 255, 0, 255],
+            "the rest of the root is its own pixels, not a blank canvas"
+        );
+    }
+
+    #[test]
+    fn kitty_animation_frame_with_r_past_the_end_appends() {
+        let (mut handler, rx) = animated_handler(KittyAction::Transmit, &[(10, 40), (20, 40)]);
+
+        // Three frames exist: r=4 (count + 1) and r=9 both append.
+        handler.handle_kitty_graphics(pixel_frame_cmd([1, 1, 1, 255], 0, Some(4), true));
+        assert_eq!(drain_pty_text(&rx), vec![apc("i=42,r=4;OK")]);
+        handler.handle_kitty_graphics(pixel_frame_cmd([2, 2, 2, 255], 0, Some(9), true));
+        assert_eq!(drain_pty_text(&rx), vec![apc("i=42,r=5;OK")]);
+
+        assert_eq!(stored_42(&handler).frame_count(), 5);
+    }
+
+    #[test]
+    fn kitty_animation_frame_new_frame_still_uses_c_as_its_base() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40), (20, 40)]);
+        let mut cmd = pixel_frame_cmd([1, 2, 3, 255], 0, None, true);
+        cmd.control.display_cols = Some(3);
+
+        handler.handle_kitty_graphics(cmd);
+
+        let frame = stored_42(&handler)
+            .frame_pixels(4)
+            .expect("new frame")
+            .as_ref()
+            .clone();
+        assert_eq!(&frame[0..4], &[1, 2, 3, 255]);
+        assert_eq!(&frame[4..8], &[20; 4], "the rest comes from frame 3");
+    }
+
+    #[test]
+    fn kitty_animation_new_frame_gap_follows_z() {
+        // (z sent, stored gap): absent and 0 take the 40 ms default, a
+        // positive z is taken as is, a negative z is gapless.
+        let cases: [(Option<i32>, u32); 5] = [
+            (None, 40),
+            (Some(0), 40),
+            (Some(25), 25),
+            (Some(-1), 0),
+            (Some(-300), 0),
+        ];
+        for (z, expected) in cases {
+            let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[]);
+            let mut cmd = pixel_frame_cmd([1, 1, 1, 255], 0, None, true);
+            cmd.control.z_index = z;
+
+            handler.handle_kitty_graphics(cmd);
+
+            assert_eq!(stored_42(&handler).frames[0].gap_ms, expected, "z={z:?}");
+        }
+    }
+
+    #[test]
+    fn kitty_animation_edit_gap_follows_z_and_zero_leaves_it_alone() {
+        // (z sent, gap afterwards) for an edit of a frame whose gap is 70.
+        let cases: [(Option<i32>, u32); 4] =
+            [(None, 70), (Some(0), 70), (Some(15), 15), (Some(-3), 0)];
+        for (z, expected) in cases {
+            let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 70)]);
+            let mut cmd = pixel_frame_cmd([1, 1, 1, 255], 0, Some(2), true);
+            cmd.control.z_index = z;
+
+            handler.handle_kitty_graphics(cmd);
+
+            assert_eq!(stored_42(&handler).frames[0].gap_ms, expected, "z={z:?}");
+        }
+    }
+
+    #[test]
+    fn kitty_transmitted_image_root_is_gapless_by_default() {
+        let (handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+
+        assert_eq!(stored_42(&handler).root_gap_ms, 0);
+    }
+
+    #[test]
+    fn kitty_animation_control_gap_follows_z_and_zero_leaves_it_alone() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 70)]);
+        let set = |handler: &mut TerminalHandler, frame: u32, z: Option<i32>| {
+            handler.handle_kitty_graphics(animation_control_cmd(&KittyControlData {
+                image_id: Some(42),
+                display_rows: Some(frame),
+                z_index: z,
+                ..KittyControlData::default()
+            }));
+        };
+
+        set(&mut handler, 1, Some(50));
+        assert_eq!(stored_42(&handler).root_gap_ms, 50);
+        set(&mut handler, 1, Some(0));
+        assert_eq!(stored_42(&handler).root_gap_ms, 50, "z=0 leaves the gap");
+        set(&mut handler, 1, None);
+        assert_eq!(stored_42(&handler).root_gap_ms, 50, "no z leaves the gap");
+        set(&mut handler, 2, Some(-1));
+        assert_eq!(stored_42(&handler).frames[0].gap_ms, 0, "z<0 is gapless");
+        set(&mut handler, 1, Some(-9));
+        assert_eq!(stored_42(&handler).root_gap_ms, 0);
+    }
+
+    #[test]
+    fn kitty_animation_control_seek_is_a_one_shot_generation() {
+        let (mut handler, rx) = animated_handler(KittyAction::Transmit, &[(10, 40), (20, 40)]);
+        let seek = |handler: &mut TerminalHandler, frame: u32| {
+            handler.handle_kitty_graphics(animation_control_cmd(&KittyControlData {
+                image_id: Some(42),
+                display_cols: Some(frame),
+                ..KittyControlData::default()
+            }));
+        };
+
+        seek(&mut handler, 3);
+        assert_eq!(
+            stored_42(&handler).animation.seek,
+            freminal_buffer::image_store::FrameSeek {
+                generation: 1,
+                frame: 3
+            }
+        );
+        seek(&mut handler, 2);
+        assert_eq!(
+            stored_42(&handler).animation.seek,
+            freminal_buffer::image_store::FrameSeek {
+                generation: 2,
+                frame: 2
+            }
+        );
+
+        // Frames that do not exist (0, past the end) are not sought.
+        seek(&mut handler, 0);
+        seek(&mut handler, 4);
+        assert_eq!(stored_42(&handler).animation.seek.generation, 2);
+        assert_eq!(stored_42(&handler).animation.seek.frame, 2);
+        assert!(rx.try_recv().is_err(), "a=a stays silent");
+    }
+
+    #[test]
+    fn kitty_animation_control_applies_the_gap_before_the_seek() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+
+        // One command: set frame 2's gap (r, z), seek to it (c), run it (s).
+        handler.handle_kitty_graphics(animation_control_cmd(&KittyControlData {
+            image_id: Some(42),
+            display_rows: Some(2),
+            z_index: Some(90),
+            display_cols: Some(2),
+            src_width: Some(3),
+            ..KittyControlData::default()
+        }));
+
+        let image = stored_42(&handler);
+        assert_eq!(image.frames[0].gap_ms, 90);
+        assert_eq!(image.animation.seek.frame, 2);
+        assert_eq!(image.animation.run_mode, AnimationRunMode::Running);
+    }
+
+    #[test]
+    fn kitty_animation_control_any_nonzero_s_resets_the_loop_counter() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        let send_s = |handler: &mut TerminalHandler, s: Option<u32>| {
+            handler.handle_kitty_graphics(animation_control_cmd(&KittyControlData {
+                image_id: Some(42),
+                src_width: s,
+                ..KittyControlData::default()
+            }));
+        };
+
+        // s=1 stops without moving the frame, and still restarts the loops.
+        send_s(&mut handler, Some(1));
+        assert_eq!(stored_42(&handler).animation.loop_reset_generation, 1);
+        assert_eq!(
+            stored_42(&handler).animation.run_mode,
+            AnimationRunMode::Stopped
+        );
+        assert_eq!(stored_42(&handler).animation.seek.generation, 0, "no seek");
+
+        send_s(&mut handler, Some(2));
+        assert_eq!(stored_42(&handler).animation.loop_reset_generation, 2);
+        assert_eq!(
+            stored_42(&handler).animation.run_mode,
+            AnimationRunMode::RunLoading
+        );
+
+        send_s(&mut handler, Some(3));
+        assert_eq!(stored_42(&handler).animation.loop_reset_generation, 3);
+        assert_eq!(
+            stored_42(&handler).animation.run_mode,
+            AnimationRunMode::Running
+        );
+
+        // s absent and s=0 are not a request.
+        send_s(&mut handler, None);
+        send_s(&mut handler, Some(0));
+        assert_eq!(stored_42(&handler).animation.loop_reset_generation, 3);
+        assert_eq!(
+            stored_42(&handler).animation.run_mode,
+            AnimationRunMode::Running
+        );
+    }
+
+    #[test]
+    fn kitty_animation_control_v_zero_is_ignored_and_one_is_infinite() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        let send_v = |handler: &mut TerminalHandler, v: u32| {
+            handler.handle_kitty_graphics(animation_control_cmd(&KittyControlData {
+                image_id: Some(42),
+                src_height: Some(v),
+                ..KittyControlData::default()
+            }));
+        };
+
+        send_v(&mut handler, 4);
+        assert_eq!(stored_42(&handler).animation.loop_count, 4);
+        send_v(&mut handler, 0);
+        assert_eq!(
+            stored_42(&handler).animation.loop_count,
+            4,
+            "v=0 is ignored"
+        );
+        send_v(&mut handler, 1);
+        assert_eq!(
+            stored_42(&handler).animation.loop_count,
+            1,
+            "v=1 is infinite"
+        );
+    }
+
+    /// Transmit a 2x2 image numbered `number` (no `i=`) and give it two more
+    /// frames. Returns the handler, the reply receiver and the id the
+    /// terminal assigned.
+    fn numbered_animated_handler(
+        number: u32,
+    ) -> (TerminalHandler, crossbeam_channel::Receiver<PtyWrite>, u64) {
+        let (mut handler, rx) = kitty_handler();
+        let mut transmit = kitty_rgba_2x2_cmd(KittyAction::Transmit);
+        transmit.control.image_id = None;
+        transmit.control.image_number = Some(number);
+        handler.handle_kitty_graphics(transmit);
+        let id = extract_assigned_id(&rx);
+        let mut image = handler
+            .buffer()
+            .image_store()
+            .get(id)
+            .expect("assigned image")
+            .clone();
+        image.push_frame(std::sync::Arc::new(vec![10; 16]), 40);
+        image.push_frame(std::sync::Arc::new(vec![20; 16]), 40);
+        assert!(handler.buffer_mut().image_store_mut().replace_image(image));
+        while rx.try_recv().is_ok() {}
+        (handler, rx, id)
+    }
+
+    #[test]
+    fn kitty_animation_control_resolves_an_image_number() {
+        let (mut handler, rx, id) = numbered_animated_handler(13);
+
+        handler.handle_kitty_graphics(animation_control_cmd(&KittyControlData {
+            image_number: Some(13),
+            src_width: Some(3),
+            display_cols: Some(2),
+            ..KittyControlData::default()
+        }));
+
+        let image = handler.buffer().image_store().get(id).expect("image");
+        assert_eq!(image.animation.run_mode, AnimationRunMode::Running);
+        assert_eq!(image.animation.seek.frame, 2);
+        assert!(rx.try_recv().is_err(), "a=a stays silent on success");
+    }
+
+    #[test]
+    fn kitty_animation_control_unknown_image_number_replies_enoent_without_i() {
+        let (mut handler, rx, _id) = numbered_animated_handler(13);
+
+        handler.handle_kitty_graphics(animation_control_cmd(&KittyControlData {
+            image_number: Some(99),
+            src_width: Some(3),
+            ..KittyControlData::default()
+        }));
+
+        assert_eq!(
+            drain_pty_text(&rx),
+            vec![apc("I=99;ENOENT:image not found")]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_compose_resolves_an_image_number() {
+        let (mut handler, rx, id) = numbered_animated_handler(13);
+
+        // Blend the opaque root over frame 2: frame 2 becomes the root.
+        handler.handle_kitty_graphics(animation_compose_cmd(
+            &KittyControlData {
+                image_number: Some(13),
+                ..KittyControlData::default()
+            },
+            1,
+            2,
+        ));
+
+        let image = handler.buffer().image_store().get(id).expect("image");
+        assert_eq!(
+            image.frame_pixels(2).expect("frame 2").as_ref(),
+            image.frame_pixels(1).expect("root").as_ref()
+        );
+        assert_eq!(drain_pty_text(&rx), vec![apc("I=13;OK")]);
+    }
+
+    #[test]
+    fn kitty_animation_compose_unknown_image_number_replies_enoent_without_i() {
+        let (mut handler, rx, _id) = numbered_animated_handler(13);
+
+        handler.handle_kitty_graphics(animation_compose_cmd(
+            &KittyControlData {
+                image_number: Some(99),
+                ..KittyControlData::default()
+            },
+            1,
+            2,
+        ));
+
+        assert_eq!(
+            drain_pty_text(&rx),
+            vec![apc("I=99;ENOENT:image not found")]
+        );
+    }
+
+    /// Give image 42 the animation pool budget `cap` bytes.
+    fn set_pool_cap(handler: &mut TerminalHandler, cap: usize) {
+        handler
+            .buffer_mut()
+            .image_store_mut()
+            .set_animation_pool_cap(cap);
+    }
+
+    /// Store a copy of image 42 under `id`, a bystander the pool must not
+    /// evict.
+    fn add_bystander(handler: &mut TerminalHandler, id: u64) {
+        let mut copy = stored_42(handler).clone();
+        copy.id = id;
+        copy.frames.clear();
+        handler
+            .buffer_mut()
+            .image_store_mut()
+            .insert_protocol_retained(copy);
+    }
+
+    #[test]
+    fn kitty_animation_frame_that_exactly_fills_the_pool_is_stored() {
+        // One 16-byte frame is stored; the pool holds exactly two.
+        let (mut handler, rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        set_pool_cap(&mut handler, 32);
+
+        handler.handle_kitty_graphics(pixel_frame_cmd([1, 1, 1, 255], 0, None, true));
+
+        assert_eq!(stored_42(&handler).frame_count(), 3);
+        assert_eq!(drain_pty_text(&rx), vec![apc("i=42,r=3;OK")]);
+    }
+
+    #[test]
+    fn kitty_animation_frame_one_byte_over_the_pool_is_enospc_and_evicts_nothing() {
+        let (mut handler, rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        add_bystander(&mut handler, 43);
+        // 16 stored + 16 new = 32 bytes against a pool of 31.
+        set_pool_cap(&mut handler, 31);
+
+        handler.handle_kitty_graphics(pixel_frame_cmd([1, 1, 1, 255], 0, None, true));
+
+        assert_eq!(stored_42(&handler).frame_count(), 2, "nothing was stored");
+        assert!(
+            handler.buffer().image_store().contains(43),
+            "another image is not evicted to make room for frame data"
+        );
+        assert_eq!(handler.buffer().image_store().len(), 2);
+        assert_eq!(
+            drain_pty_text(&rx),
+            vec![apc("i=42;ENOSPC:animation frame storage is full")]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_frame_pool_counts_every_image() {
+        let (mut handler, rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        // A second animated image holds 16 pool bytes of its own.
+        add_bystander(&mut handler, 43);
+        let mut other = handler.buffer().image_store().get(43).expect("43").clone();
+        other.push_frame(std::sync::Arc::new(vec![5; 16]), 40);
+        assert!(handler.buffer_mut().image_store_mut().replace_image(other));
+        set_pool_cap(&mut handler, 47);
+
+        // 16 + 16 stored; one more frame makes 48 > 47.
+        handler.handle_kitty_graphics(pixel_frame_cmd([1, 1, 1, 255], 0, None, true));
+
+        assert_eq!(stored_42(&handler).frame_count(), 2);
+        assert_eq!(
+            drain_pty_text(&rx),
+            vec![apc("i=42;ENOSPC:animation frame storage is full")]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_edits_in_a_full_pool_are_stored_and_evict_nothing() {
+        let (mut handler, rx) = animated_handler(KittyAction::Transmit, &[(10, 40), (20, 40)]);
+        add_bystander(&mut handler, 43);
+        // The pool is exactly full, then below what is stored: an edit and a
+        // compose replace a frame with one of the same size, so neither
+        // grows the pool, and neither may be refused.
+        for cap in [32, 1] {
+            set_pool_cap(&mut handler, cap);
+
+            handler.handle_kitty_graphics(pixel_frame_cmd([9, 9, 9, 255], 0, Some(2), true));
+            handler.handle_kitty_graphics(animation_compose_cmd(
+                &KittyControlData {
+                    image_id: Some(42),
+                    ..KittyControlData::default()
+                },
+                1,
+                3,
+            ));
+
+            assert_eq!(
+                drain_pty_text(&rx),
+                vec![apc("i=42,r=2;OK"), apc("i=42;OK")],
+                "pool cap {cap}"
+            );
+            assert!(handler.buffer().image_store().contains(43));
+            assert_eq!(stored_42(&handler).frame_count(), 3);
+        }
+        assert_eq!(
+            &stored_42(&handler).frame_pixels(2).expect("frame 2")[0..4],
+            &[9, 9, 9, 255]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_control_and_delete_never_evict_or_refuse() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40), (20, 40)]);
+        add_bystander(&mut handler, 43);
+        set_pool_cap(&mut handler, 1);
+
+        handler.handle_kitty_graphics(animation_control_cmd(&KittyControlData {
+            image_id: Some(42),
+            src_width: Some(3),
+            ..KittyControlData::default()
+        }));
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            Some(2),
+            ImageDataDisposition::Keep,
+        ));
+
+        assert_eq!(
+            stored_42(&handler).animation.run_mode,
+            AnimationRunMode::Running
+        );
+        assert_eq!(stored_42(&handler).frame_count(), 2);
+        assert!(handler.buffer().image_store().contains(43));
     }
 
     #[test]
@@ -15684,12 +16362,15 @@ mod tests {
                 rect_width: Some(2),
                 rect_height: Some(2),
                 edit_frame: Some(9),
+                base_frame: Some(9),
                 ..Default::default()
             },
         ));
+        // `r=9` is past the end, so it appends, and the missing base `c=9`
+        // fails it; the reply carries no frame number.
         assert_eq!(
             drain_pty_text(&rx),
-            vec![apc("i=65;ENOENT:edit frame not found")]
+            vec![apc("i=65;ENOENT:base frame not found")]
         );
     }
 

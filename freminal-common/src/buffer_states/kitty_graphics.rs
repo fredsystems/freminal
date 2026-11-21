@@ -711,6 +711,9 @@ pub enum KittyGraphicsError {
     /// A rectangle does not fit in the canvas it is composited onto.
     #[error("EINVAL:rect out of bounds")]
     RectOutOfBounds,
+    /// Storing the frame would take the animation-frame pool past its budget.
+    #[error("ENOSPC:animation frame storage is full")]
+    AnimationFrameStorageFull,
 }
 
 /// Format the body of a Kitty graphics response to be sent back to the PTY.
@@ -1241,6 +1244,10 @@ mod tests {
                 "ENOENT:destination frame not found",
             ),
             (E::RectOutOfBounds, "EINVAL:rect out of bounds"),
+            (
+                E::AnimationFrameStorageFull,
+                "ENOSPC:animation frame storage is full",
+            ),
         ];
         for (error, wire) in table {
             assert_eq!(error.to_string(), wire, "{error:?}");

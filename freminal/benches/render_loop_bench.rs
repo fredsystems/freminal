@@ -1735,7 +1735,7 @@ fn bench_image_animation_tick(c: &mut Criterion) {
                 animation: AnimationControl {
                     run_mode: AnimationRunMode::Running,
                     loop_count: 1,
-                    current_frame: 0,
+                    ..AnimationControl::default()
                 },
             },
         );

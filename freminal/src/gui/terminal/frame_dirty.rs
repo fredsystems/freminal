@@ -2542,7 +2542,7 @@ mod evaluate_frame_dirty_state_tests {
             animation: AnimationControl {
                 run_mode: AnimationRunMode::Running,
                 loop_count: 1,
-                current_frame: 0,
+                ..AnimationControl::default()
             },
         };
         let mut images = std::collections::HashMap::new();
@@ -2552,13 +2552,13 @@ mod evaluate_frame_dirty_state_tests {
         let mut cache = settled_cache(&snap, true, solid());
         cache
             .last_rendered_image_pixel_ptrs
-            .insert(1, Arc::as_ptr(&frame3_pixels).addr());
+            .insert(1, Arc::as_ptr(&frame2_pixels).addr());
 
         let mut changed = snap;
         bump_one_row_epoch(&mut changed);
 
         let mut view_state = ViewState::new();
-        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
+        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(50), 0);
         let render_state = render_state_with_deco_verts(true);
         let outcome = call(
             &changed,
@@ -3385,9 +3385,9 @@ mod evaluate_frame_dirty_state_tests {
     #[test]
     fn image_frame_change_beats_cursor_change() {
         // An animated image (3 frames, 40ms gap) ticks from frame 1 to
-        // frame 3 in 100ms (mirroring `tick_running_advances_by_wall_clock`
-        // in `view_state.rs`) AND the cursor blinked on the same frame.
-        // `last_rendered_image_pixel_ptrs` is pre-seeded with frame 3's
+        // frame 2 (a tick takes one step, so a clock 50ms into a 40ms gap
+        // advances exactly once) AND the cursor blinked on the same frame.
+        // `last_rendered_image_pixel_ptrs` is pre-seeded with frame 2's
         // pixel pointer so the pixel-mutation detector agrees with what
         // the tick lands on and only `image_frame_changed` fires.
         let mut snap = base_snapshot();
@@ -3415,7 +3415,7 @@ mod evaluate_frame_dirty_state_tests {
             animation: AnimationControl {
                 run_mode: AnimationRunMode::Running,
                 loop_count: 1,
-                current_frame: 0,
+                ..AnimationControl::default()
             },
         };
         let mut images = std::collections::HashMap::new();
@@ -3425,10 +3425,10 @@ mod evaluate_frame_dirty_state_tests {
         let mut cache = settled_cache(&snap, true, solid());
         cache
             .last_rendered_image_pixel_ptrs
-            .insert(1, Arc::as_ptr(&frame3_pixels).addr());
+            .insert(1, Arc::as_ptr(&frame2_pixels).addr());
 
         let mut view_state = ViewState::new();
-        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
+        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(50), 0);
         let render_state = render_state_with_deco_verts(true);
 
         let outcome = call(
