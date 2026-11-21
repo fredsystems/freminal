@@ -1486,6 +1486,12 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   sends a 0 pixel size on DECCOLM; after a resize both carry real values.
 - **Scheduling:** Task 135, executed after 135.10.
 
+- **Done.** `CellSizeKnowledge { Unknown, Reported }` (set when one resize carries both
+  dimensions non-zero; survives RIS/DECSTR like the metrics); `grid_pixel_size` is `(0, 0)`
+  while unknown, so `CSI 14 t`, DECCOLM and the in-band report send 0; image layout keeps the
+  8 × 16 fallback. `mod.rs`: the field and its initialiser only. `CSI 16 t` and the
+  XTSMGRAPHICS sixel geometry still use the placeholder: 135.C21.
+
 #### 135.C16 — `send_in_band_resize` multiplies without saturating
 
 - **Surfaced:** 135.9 implementer report (`terminal_handler/scroll_ops.rs`).
@@ -1497,6 +1503,9 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** a unit test with values whose product exceeds `u32::MAX` reports a
   saturated value and does not panic.
 - **Scheduling:** Task 135, executed with 135.C15.
+
+- **Done** with 135.C15 (`send_in_band_resize` uses `grid_pixel_size`, saturating to
+  `u32::MAX`).
 
 #### 135.C17 — Two frame deletions between GUI ticks lose the first renumbering
 
@@ -1522,7 +1531,59 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   and the handler uses it.
 - **Approach:** delete the handler copy and import the parser one; no behaviour change.
 - **Verification:** tmux passthrough tests and `fuzz-replay` unchanged.
-- **Scheduling:** Task 135, executed with 135.C2 and 135.C3 (after 135.15).
+- **Scheduling:** Task 135, executed with 135.C19 and 135.C20, after 135.15 and before 135.C2.
+
+#### 135.C19 — The dropped-chunk detectors miss an 8-bit C1 APC
+
+- **Surfaced:** 135.C13 implementer report; made a numbered entry by the orchestrator,
+  2026-11-21 (trust-boundary detector gap of the same class as 135.C13).
+- **Impact:** the APC overflow kind (`ApcKind`), the DCS overflow kind (`DcsKind`) and
+  `passthrough_payload_is_kitty_graphics` recognise a kitty command only as `ESC _ G`. A kitty
+  chunk introduced by the 8-bit C1 APC (`0x9F G`, accepted when 8-bit controls are in force)
+  inside a tmux payload or an oversize wrapper is dropped silently, leaving the transfer
+  receiving.
+- **Scope:** `ansi_components/dcs.rs` (`DcsKind`, `passthrough_payload_is_kitty_graphics`),
+  `ansi_components/apc.rs` if its kind detection is affected, and tests.
+- **Approach:** recognise both introducers wherever the parser itself would accept them as an
+  APC in that context (check how the re-parsed tmux payload handles C1: if the payload parser
+  does not accept `0x9F` as APC, a `0x9F G` payload is not a kitty command and must not be
+  reported; document the result).
+- **Verification:** tests for the 7-bit and 8-bit forms in both detectors (oversize wrapper and
+  depth drop), each asserting exactly one `EFBIG` where the parser would have run the chunk and
+  no event where it would not.
+- **Scheduling:** Task 135, executed with 135.C18.
+
+#### 135.C20 — No end-to-end test of the over-cap DCS drop
+
+- **Surfaced:** 135.C13 (the `DCS tmux;` wrapper over `MAX_DCS_BYTES` is tested only at the
+  parser level, because the 64 MiB cap is a plain `const`); made a numbered entry by the
+  orchestrator, 2026-11-21.
+- **Impact:** the handler's reaction to a wrapper dropped for size is untested end to end.
+- **Scope:** `ansi_components/dcs.rs` (the cap becomes injectable: a parameter or a test-only
+  constructor, production unchanged), the code that constructs the DCS parser if needed, and
+  a new end-to-end test (`tests/tmux_passthrough.rs` or `state/internal.rs` tests).
+- **Approach:** as 135.10 did for the file-read cap: production passes `MAX_DCS_BYTES`; a test
+  builds the parser chain with a small cap and runs chunk 1, an over-cap tmux-wrapped chunk, and
+  the final chunk through the handler.
+- **Verification:** exactly one `i=7;EFBIG:…` reply, no image, the next command works;
+  production cap unchanged (a test asserts the default).
+- **Scheduling:** Task 135, executed with 135.C18 and 135.C19.
+
+#### 135.C21 — `CSI 16 t` and XTSMGRAPHICS geometry answer from the placeholder cell size
+
+- **Surfaced:** 135.C15 implementer report.
+- **Impact:** before the GUI's first resize, `CSI 16 t` answers `6;16;8` and the
+  XTSMGRAPHICS sixel-geometry read (`reports.rs`) answers a text-area size from the 8 × 16
+  placeholder, so a fast client can size images from invented metrics.
+- **Scope:** `terminal_handler/window_ops.rs` (`ReportCharacterSizeInPixels`) and
+  `terminal_handler/reports.rs` (sixel geometry).
+- **Approach:** **needs an orchestrator decision** (terminal semantics not settled by
+  `ctlseqs`; xterm always knows its font). Options: (a) answer zeros while unknown
+  (`CSI 6;0;0 t`, as `CSI 14 t` now does; for XTSMGRAPHICS, the "failure" status); (b) stay
+  silent until known (a client waiting on DA1 order then sees no reply); (c) keep the
+  placeholder.
+- **Verification:** per the decision, a test on an unresized handler and one after a resize.
+- **Scheduling:** Task 135, executed with 135.C17 once decided.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
