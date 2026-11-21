@@ -18,13 +18,13 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 
 ## Tasks
 
-| #   | Task                                     | Milestone | Scope | Status  | Depends on                     |
-| --- | ---------------------------------------- | --------- | ----- | ------- | ------------------------------ |
-| 134 | Unicode Width & Segmentation Conformance | v0.13.1   | XL    | Planned | None                           |
-| 135 | Graphics Protocol Conformance            | v0.13.1   | L     | Planned | 126.2, 129, 130, 131           |
-| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Planned | 134, 135 part A                |
-| 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | Planned | 128, 131; option (b) (decided) |
-| 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Planned | 147; 137.3–137.4 (the seam)    |
+| #   | Task                                     | Milestone | Scope | Status      | Depends on                     |
+| --- | ---------------------------------------- | --------- | ----- | ----------- | ------------------------------ |
+| 134 | Unicode Width & Segmentation Conformance | v0.13.1   | XL    | In progress | None                           |
+| 135 | Graphics Protocol Conformance            | v0.13.1   | L     | In progress | 126.2, 129, 130, 131           |
+| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Planned     | 134, 135 part A                |
+| 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | Planned     | 128, 131; option (b) (decided) |
+| 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Planned     | 147; 137.3–137.4 (the seam)    |
 
 ## Activation record (2026-11-21)
 
