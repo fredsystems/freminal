@@ -30,19 +30,21 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 
 ### Maintainer decisions
 
-| Question                                   | Decision                                                                                                                                    |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| Execution order                            | Three tracks (below). 135 is split into part A (before 136) and part B (deletes, folded into 136).                                          |
-| Branch topology                            | Integration branch `v0.13.1-conformance`; task branches cut from it and merged back after orchestrator review; one PR to `main` at the end. |
-| 137 architecture                           | Option (b), widened: windowing emits a plain-data per-key record alongside egui; the GUI correlates. The Task 114 decision stands.          |
-| 134 width implementation                   | Wrap `unicode-width` / `unicode-segmentation` with overrides, in one replaceable module, verified by vendored Unicode test data.            |
-| 134 D12                                    | Fixed in 134: with DECAWM off, text overwrites the last column.                                                                             |
-| 134 Unicode version                        | Unicode 17 (the version the kitty algorithm names, and `unicode-segmentation` 1.13.3's version).                                            |
-| 134 cluster storage                        | Exact bytes: `TChar::Cluster(Arc<str>)` for clusters over 16 bytes. `Cell` stays 72 bytes. 256-byte per-cell trust-boundary cap.            |
-| 134 Copy removal gate                      | Lands alone (134.3) and is benchmarked against 134.2's baseline before any behaviour change. Over 15% regression = stop and report.         |
-| 134 snapshot width channel                 | `TerminalSnapshot::visible_widths: Arc<Vec<u8>>`, parallel to `visible_chars`; every GUI-side width recompute is deleted.                   |
-| 135 `c` + `r` together                     | Stretch (kitty's code; freminal's current behaviour).                                                                                       |
-| 135 `t=t` file whose read fails after open | Deleted on both platforms (matches Windows delete-on-close). 135.1 verifies against kitty; a disagreement is a stop.                        |
+| Question                                   | Decision                                                                                                                                                                           |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Execution order                            | Three tracks (below). 135 is split into part A (before 136) and part B (deletes, folded into 136).                                                                                 |
+| Branch topology                            | Integration branch `v0.13.1-conformance`; task branches cut from it and merged back after orchestrator review; one PR to `main` at the end.                                        |
+| 137 architecture                           | Option (b), widened: windowing emits a plain-data per-key record alongside egui; the GUI correlates. The Task 114 decision stands.                                                 |
+| 134 width implementation                   | Revised 2026-11-21 after 134.1 (O1): a generated Unicode 17 width table (`cargo xtask` generator over vendored UCD files), not a `unicode-width` wrap; `unicode-width` is dropped. |
+| 134 D12                                    | Fixed in 134: with DECAWM off, text overwrites the last column.                                                                                                                    |
+| 134 Unicode version                        | Unicode 17 (the version the kitty algorithm names, and `unicode-segmentation` 1.13.3's version).                                                                                   |
+| 134 erased cell before a mark (O3)         | Only cells past the row's stored text count as "no previous cell"; a mark after an erased cell attaches. Recorded divergence from kitty.                                           |
+| 134 `U+1160` / `U+FFA0` (O4)               | Width 1, per the spec text (spec first). Recorded divergence from kitty, which gives 0.                                                                                            |
+| 134 cluster storage                        | Exact bytes: `TChar::Cluster(Arc<str>)` for clusters over 16 bytes. `Cell` stays 72 bytes. 256-byte per-cell trust-boundary cap.                                                   |
+| 134 Copy removal gate                      | Lands alone (134.3) and is benchmarked against 134.2's baseline before any behaviour change. Over 15% regression = stop and report.                                                |
+| 134 snapshot width channel                 | `TerminalSnapshot::visible_widths: Arc<Vec<u8>>`, parallel to `visible_chars`; every GUI-side width recompute is deleted.                                                          |
+| 135 `c` + `r` together                     | Stretch (kitty's code; freminal's current behaviour).                                                                                                                              |
+| 135 `t=t` file whose read fails after open | Deleted on both platforms (matches Windows delete-on-close). 135.1 verifies against kitty; a disagreement is a stop.                                                               |
 
 ### Corrections to the stubs found by activation recon
 
