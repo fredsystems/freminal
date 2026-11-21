@@ -220,6 +220,31 @@ pub struct KittyControlData {
     pub unicode_placeholder: bool,
 }
 
+impl KittyControlData {
+    /// The image id (`i=`) the client sent, or `None` when it is absent or `0`.
+    ///
+    /// `0` means "not given" in the protocol, so it is never a usable id.
+    #[must_use]
+    pub fn sent_image_id(&self) -> Option<u32> {
+        self.image_id.filter(|&id| id != 0)
+    }
+
+    /// The image number (`I=`) the client sent, or `None` when it is absent
+    /// or `0`.
+    #[must_use]
+    pub fn sent_image_number(&self) -> Option<u32> {
+        self.image_number.filter(|&number| number != 0)
+    }
+
+    /// Whether the command names an image by both id (`i=`) and number (`I=`).
+    ///
+    /// The protocol forbids that combination on every action.
+    #[must_use]
+    pub fn names_both_image_id_and_number(&self) -> bool {
+        self.sent_image_id().is_some() && self.sent_image_number().is_some()
+    }
+}
+
 /// A fully parsed Kitty graphics command (control data + payload).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KittyGraphicsCommand {
@@ -508,21 +533,68 @@ pub fn parse_kitty_graphics(apc: &[u8]) -> Result<KittyGraphicsCommand, KittyPar
 
 /// The image-identity fields echoed in a kitty graphics response.
 ///
-/// Per the kitty spec the response echoes `i=<id>`, plus `I=<number>` when the
-/// request used an image number, plus `p=<placement>` when the request used a
-/// non-zero placement id. Field order in the wire form is `i`, then `I`, then `p`.
+/// A response is addressed to the command's own `i=` / `I=`: a command that
+/// sent neither gets no response at all (see [`Self::is_addressed`]). The wire
+/// form is `i=<id>`, `,I=<number>`, `,p=<placement>`, `,r=<frame>`, each key
+/// only when non-zero.
+///
+/// Build one with [`Self::for_command`] so the "client sent nothing" case is
+/// represented by the all-zero default rather than by an id the terminal
+/// assigned itself.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KittyResponseId {
-    /// The image id (always emitted).
+    /// The image id echoed as `i=`; `0` omits the key.
+    ///
+    /// For a command that sent only `I=` this is the id the terminal resolved
+    /// or assigned.
     pub image_id: u32,
-    /// The image number (`I=`), emitted when `Some`.
+    /// The image number (`I=`), emitted when `Some` and non-zero.
     pub image_number: Option<u32>,
     /// The placement id (`p=`), emitted when `Some` and non-zero.
     pub placement_id: Option<u32>,
-    /// The animation frame number (`r=`), emitted when `Some`.
+    /// The animation frame number (`r=`), emitted when `Some` and non-zero.
     ///
-    /// Reserved for replies to frame-addressed commands; no reply sets it yet.
+    /// Set only for replies to frame-addressed commands.
     pub frame_number: Option<u32>,
+}
+
+impl KittyResponseId {
+    /// The response ids for `control`, echoing `resolved_image_id` as `i=`.
+    ///
+    /// `resolved_image_id` is the id the command ended up addressing: the
+    /// client's own `i=`, or the id resolved from `I=` or assigned to a new
+    /// image. It is echoed only when the command sent `i=` or `I=`; with
+    /// neither, the result is the all-zero default, which is never answered.
+    #[must_use]
+    pub fn for_command(control: &KittyControlData, resolved_image_id: u32) -> Self {
+        let number = control.sent_image_number();
+        if control.sent_image_id().is_none() && number.is_none() {
+            return Self::default();
+        }
+        Self {
+            image_id: resolved_image_id,
+            image_number: number,
+            placement_id: control.placement_id.filter(|&pid| pid != 0),
+            frame_number: None,
+        }
+    }
+
+    /// These ids with the frame number (`r=`) added.
+    #[must_use]
+    pub const fn with_frame(self, frame_number: u32) -> Self {
+        Self {
+            frame_number: Some(frame_number),
+            ..self
+        }
+    }
+
+    /// Whether the command sent an image id or number, so that it is answered.
+    ///
+    /// A command that sent neither is never answered, success or error.
+    #[must_use]
+    pub fn is_addressed(&self) -> bool {
+        self.image_id != 0 || self.image_number.is_some_and(|number| number != 0)
+    }
 }
 
 /// A failure answered to a kitty graphics command.
@@ -539,17 +611,23 @@ pub enum KittyGraphicsError {
     /// No stored image matches the `i=` / `I=` the command names.
     #[error("ENOENT:image not found")]
     ImageNotFound,
-    /// The query named a pixel format freminal does not decode.
-    #[error("ENOTSUP:unsupported format")]
-    UnsupportedFormat,
-    /// The decoded payload length does not match the `s=` x `v=` x channels.
-    #[error("EINVAL:payload size mismatch")]
-    PayloadSizeMismatch,
+    /// The command named an image by both `i=` and `I=`.
+    #[error("EINVAL:image id and image number both given")]
+    BothIdAndNumber,
+    /// The raw pixel data is shorter than `s=` x `v=` x channels.
+    #[error("ENODATA:insufficient image data")]
+    InsufficientData,
+    /// The raw pixel data is longer than `s=` x `v=` x channels.
+    #[error("EFBIG:too much image data")]
+    TooMuchData,
+    /// A chunked transfer grew past the size limit.
+    #[error("EFBIG:chunked transfer exceeds the size limit")]
+    ChunkTransferTooLarge,
     /// A PNG decoded to an image with a zero width or height.
     #[error("EINVAL:decoded image has zero dimensions")]
     DecodedZeroDimensions,
     /// The PNG payload could not be decoded.
-    #[error("EINVAL:PNG decode failed")]
+    #[error("EBADPNG:PNG decode failed")]
     PngDecodeFailed,
     /// The `o=z` payload is not a valid zlib stream, or inflates past the cap.
     #[error("EINVAL:zlib decompression failed")]
@@ -557,24 +635,15 @@ pub enum KittyGraphicsError {
     /// The shared-memory object name is not valid UTF-8.
     #[error("EINVAL:invalid shared memory object name")]
     InvalidShmName,
-    /// The shared-memory object name was refused as unsafe.
-    #[error("EPERM:refused shared memory object name")]
-    ShmNameRefused,
     /// The shared-memory object could not be opened.
     #[error("ENOENT:shared memory object not found")]
     ShmObjectNotFound,
     /// A shared-memory read on Windows needs an explicit `S=` size.
     #[error("EINVAL:shared memory read requires S= on Windows")]
     ShmSizeRequired,
-    /// The shared-memory object could not be mapped.
-    #[error("EIO:failed to map shared memory object")]
-    ShmMapFailed,
     /// The shared-memory object reports a size that cannot be read.
     #[error("EINVAL:invalid shared memory object size")]
     InvalidShmSize,
-    /// Reading the shared-memory object failed part-way.
-    #[error("EIO:failed to read shared memory object")]
-    ShmReadFailed,
     /// The requested shared-memory range does not fit in the object.
     #[error("EINVAL:shared memory read out of bounds")]
     ShmReadOutOfBounds,
@@ -648,29 +717,27 @@ pub enum KittyGraphicsError {
 ///
 /// If `ok` is true, the message is `OK`. Otherwise it is the provided error string.
 ///
-/// Per the kitty spec, `I=<number>` is echoed only when the originating
-/// request specified an image number, and `p=<placement_id>` only when the
-/// originating request specified a non-zero placement id; `None` and
-/// `Some(0)` (for the placement id) both omit it.
+/// Each key appears only when its value is non-zero, in the fixed order `i`,
+/// `I`, `p`, `r`, joined by commas with no leading comma: a reply to a command
+/// that sent only `I=` is `GI=<number>;...` (kitty emits a stray `G,I=...`
+/// there).
 #[must_use]
 pub fn format_kitty_response_body(id: KittyResponseId, ok: bool, message: &str) -> String {
-    use std::fmt::Write as _;
-
     let msg = if ok { "OK" } else { message };
-    let mut key = format!("i={}", id.image_id);
-    if let Some(number) = id.image_number {
-        // `write!` into a `String` never fails.
-        let _ = write!(key, ",I={number}");
-    }
-    if let Some(pid) = id.placement_id
-        && pid != 0
-    {
-        let _ = write!(key, ",p={pid}");
-    }
-    if let Some(frame) = id.frame_number {
-        let _ = write!(key, ",r={frame}");
-    }
-    format!("G{key};{msg}")
+    let keys: Vec<String> = [
+        ("i", Some(id.image_id)),
+        ("I", id.image_number),
+        ("p", id.placement_id),
+        ("r", id.frame_number),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| {
+        value
+            .filter(|&value| value != 0)
+            .map(|value| format!("{key}={value}"))
+    })
+    .collect();
+    format!("G{};{msg}", keys.join(","))
 }
 
 #[cfg(test)]
@@ -979,19 +1046,126 @@ mod tests {
     }
 
     #[test]
+    fn format_response_with_only_an_image_number_has_no_leading_comma() {
+        let resp = format_kitty_response_body(
+            KittyResponseId {
+                image_id: 0,
+                image_number: Some(94),
+                placement_id: None,
+                frame_number: None,
+            },
+            false,
+            "ENOENT:image not found",
+        );
+        assert_eq!(resp, "GI=94;ENOENT:image not found");
+    }
+
+    #[test]
+    fn format_response_omits_every_zero_key() {
+        let resp = format_kitty_response_body(
+            KittyResponseId {
+                image_id: 5,
+                image_number: Some(0),
+                placement_id: Some(3),
+                frame_number: Some(0),
+            },
+            true,
+            "",
+        );
+        assert_eq!(resp, "Gi=5,p=3;OK");
+    }
+
+    #[test]
+    fn response_id_for_command_echoes_what_the_client_sent() {
+        let control = KittyControlData {
+            image_id: Some(5),
+            placement_id: Some(3),
+            ..KittyControlData::default()
+        };
+        let id = KittyResponseId::for_command(&control, 5);
+        assert!(id.is_addressed());
+        assert_eq!(format_kitty_response_body(id, true, ""), "Gi=5,p=3;OK");
+    }
+
+    #[test]
+    fn response_id_for_number_only_command_echoes_the_resolved_id() {
+        let control = KittyControlData {
+            image_number: Some(7),
+            ..KittyControlData::default()
+        };
+        let id = KittyResponseId::for_command(&control, 12);
+        assert!(id.is_addressed());
+        assert_eq!(format_kitty_response_body(id, true, ""), "Gi=12,I=7;OK");
+    }
+
+    #[test]
+    fn response_id_for_command_without_ids_is_never_addressed() {
+        let control = KittyControlData {
+            placement_id: Some(3),
+            ..KittyControlData::default()
+        };
+        // The terminal may have assigned id 40 itself; the client sent none.
+        let id = KittyResponseId::for_command(&control, 40);
+        assert!(!id.is_addressed());
+
+        let zeros = KittyControlData {
+            image_id: Some(0),
+            image_number: Some(0),
+            ..KittyControlData::default()
+        };
+        assert!(!KittyResponseId::for_command(&zeros, 40).is_addressed());
+    }
+
+    #[test]
+    fn response_id_with_frame_appends_r() {
+        let control = KittyControlData {
+            image_id: Some(5),
+            ..KittyControlData::default()
+        };
+        let id = KittyResponseId::for_command(&control, 5).with_frame(2);
+        assert_eq!(format_kitty_response_body(id, true, ""), "Gi=5,r=2;OK");
+    }
+
+    #[test]
+    fn both_id_and_number_is_detected_only_for_non_zero_values() {
+        let both = KittyControlData {
+            image_id: Some(1),
+            image_number: Some(2),
+            ..KittyControlData::default()
+        };
+        assert!(both.names_both_image_id_and_number());
+
+        let zero_number = KittyControlData {
+            image_id: Some(1),
+            image_number: Some(0),
+            ..KittyControlData::default()
+        };
+        assert!(!zero_number.names_both_image_id_and_number());
+        assert!(!KittyControlData::default().names_both_image_id_and_number());
+    }
+
+    #[test]
     fn graphics_error_display_is_the_exact_wire_text() {
         use KittyGraphicsError as E;
 
         let table = [
             (E::NoPayload, "ENODATA:no payload"),
             (E::ImageNotFound, "ENOENT:image not found"),
-            (E::UnsupportedFormat, "ENOTSUP:unsupported format"),
-            (E::PayloadSizeMismatch, "EINVAL:payload size mismatch"),
+            (
+                E::BothIdAndNumber,
+                "EINVAL:image id and image number both given",
+            ),
+            (E::InsufficientData, "ENODATA:insufficient image data"),
+            (E::TooMuchData, "EFBIG:too much image data"),
+            (
+                E::ChunkTransferTooLarge,
+                "EFBIG:chunked transfer exceeds the size limit",
+            ),
             (
                 E::DecodedZeroDimensions,
                 "EINVAL:decoded image has zero dimensions",
             ),
-            (E::PngDecodeFailed, "EINVAL:PNG decode failed"),
+            (E::PngDecodeFailed, "EBADPNG:PNG decode failed"),
             (
                 E::ZlibDecompressionFailed,
                 "EINVAL:zlib decompression failed",
@@ -1000,7 +1174,6 @@ mod tests {
                 E::InvalidShmName,
                 "EINVAL:invalid shared memory object name",
             ),
-            (E::ShmNameRefused, "EPERM:refused shared memory object name"),
             (
                 E::ShmObjectNotFound,
                 "ENOENT:shared memory object not found",
@@ -1009,12 +1182,10 @@ mod tests {
                 E::ShmSizeRequired,
                 "EINVAL:shared memory read requires S= on Windows",
             ),
-            (E::ShmMapFailed, "EIO:failed to map shared memory object"),
             (
                 E::InvalidShmSize,
                 "EINVAL:invalid shared memory object size",
             ),
-            (E::ShmReadFailed, "EIO:failed to read shared memory object"),
             (
                 E::ShmReadOutOfBounds,
                 "EINVAL:shared memory read out of bounds",

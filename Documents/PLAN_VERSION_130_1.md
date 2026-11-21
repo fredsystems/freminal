@@ -835,6 +835,12 @@ Parameters (from 135.1, item 1 table and bullets):
   failures too (differs from kitty, trust boundary).
 - Parse errors stay silent; the `ansi_components/` part of the scope is not needed.
 
+**Done.** Reply gate on client-sent ids (`KittyResponseId::for_command`), both-ids `EINVAL`
+first on every action, `r=` on `a=f`, chunk `q` rule, `EFBIG` on chunk overflow, codes
+corrected (`ENODATA`/`EFBIG` raw length, `EBADPNG`; `EPERM`/`EIO`/`ENOTSUP` removed). Zero
+`s`/`v` is `EINVAL` before the length check. `EILSEQ` not added: no reachable site (a
+transfer's target cannot vanish between chunks in freminal's model).
+
 #### 135.4 — Image id model
 
 Scope: `IS`, `GK`, `freminal-terminal-emulator/src/terminal_handler/graphics_sixel.rs`,
