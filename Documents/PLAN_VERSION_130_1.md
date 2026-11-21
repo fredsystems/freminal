@@ -1776,6 +1776,10 @@ Phase 2 against the seam as built, on `task-137/keyboard-encoder`.
 
 Verification, prohibitions and stop condition are as for Task 134's subtasks.
 
+- **Done.** `CSI 16 t` answers `6;0;0` and the XTSMGRAPHICS geometry read `?2;3S` while
+  `CellSizeKnowledge::Unknown`; real values after the first resize (the geometry read now
+  uses `grid_pixel_size`).
+
 #### 137.1 — Audit: golden vectors, egui-winit emission, side modifiers (READ-ONLY)
 
 Scope: read-only. `freminal-terminal-emulator/src/input.rs`, `freminal/src/gui/terminal/`,
