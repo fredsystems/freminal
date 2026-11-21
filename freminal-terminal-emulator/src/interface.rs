@@ -1018,9 +1018,15 @@ impl TerminalEmulator {
                 .visible_row_epochs(scroll_offset, extra_rows),
         );
 
+        // An `Arc` clone of the cluster table's entries. The table is
+        // append-only, so a fresh view resolves every id in `visible_chars`,
+        // including ids carried over unchanged from the previous snapshot.
+        let clusters = self.internal.handler.buffer().clusters().view();
+
         TerminalSnapshot {
             visible_chars,
             visible_tags,
+            clusters,
             scroll_offset,
             max_scroll_offset,
             window_extra_rows: extra_rows,
@@ -1256,7 +1262,7 @@ mod tests {
         chars
             .iter()
             .take_while(|c| !matches!(c, freminal_common::buffer_states::tchar::TChar::NewLine))
-            .cloned()
+            .copied()
             .collect()
     }
 
@@ -2519,5 +2525,90 @@ mod tests {
             snap.command_blocks.is_empty(),
             "plain FTCS markers without freminal=1 must not produce command blocks"
         );
+    }
+
+    /// A grapheme of 15 or 16 bytes is a `Cluster` cell; the snapshot carries
+    /// a view that resolves it, on the dirty and the clean path alike, and an
+    /// older snapshot's view never sees entries added after it was taken.
+    #[test]
+    fn build_snapshot_view_resolves_cluster_cells() {
+        use freminal_common::buffer_states::{cluster_table::ClusterLookup, tchar::TChar};
+
+        let first = "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let second = "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        assert_eq!(first.len(), 15);
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(format!("x{first}y").as_bytes());
+
+        let snap = emu.build_snapshot();
+        let ids: Vec<_> = snap
+            .visible_chars
+            .iter()
+            .filter_map(|c| match c {
+                TChar::Cluster(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 1, "one Cluster cell in the window");
+        assert_eq!(snap.clusters.cluster_str(ids[0]), Some(first));
+
+        // Nothing changed: the clean path reuses the chars and still resolves.
+        let idle = emu.build_snapshot();
+        assert!(Arc::ptr_eq(&snap.visible_chars, &idle.visible_chars));
+        assert_eq!(idle.clusters.cluster_str(ids[0]), Some(first));
+
+        // A later cluster is not visible through the older snapshot's view.
+        emu.handle_incoming_data(format!("\r\n{second}").as_bytes());
+        let later = emu.build_snapshot();
+        let new_id = later
+            .visible_chars
+            .iter()
+            .find_map(|c| match c {
+                TChar::Cluster(id) if *id != ids[0] => Some(*id),
+                _ => None,
+            })
+            .expect("the second cluster is in the window");
+        assert_eq!(later.clusters.cluster_str(new_id), Some(second));
+        assert_eq!(later.clusters.cluster_str(ids[0]), Some(first));
+        assert_eq!(snap.clusters.cluster_str(new_id), None);
+    }
+
+    /// RIS clears the screen but not the cluster table: a cluster written
+    /// afterwards gets a new id, so no id from before the reset can alias it,
+    /// and a snapshot taken before the reset keeps resolving its own cells.
+    #[test]
+    fn ris_does_not_let_a_new_cluster_alias_an_old_id() {
+        use freminal_common::buffer_states::{cluster_table::ClusterLookup, tchar::TChar};
+
+        let before = "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let after = "o\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(before.as_bytes());
+        let old = emu.build_snapshot();
+        let old_id = old
+            .visible_chars
+            .iter()
+            .find_map(|c| match c {
+                TChar::Cluster(id) => Some(*id),
+                _ => None,
+            })
+            .expect("a Cluster cell before RIS");
+
+        emu.handle_incoming_data(b"\x1bc");
+        emu.handle_incoming_data(after.as_bytes());
+        let new = emu.build_snapshot();
+        let new_id = new
+            .visible_chars
+            .iter()
+            .find_map(|c| match c {
+                TChar::Cluster(id) => Some(*id),
+                _ => None,
+            })
+            .expect("a Cluster cell after RIS");
+
+        assert_ne!(old_id, new_id);
+        assert_eq!(new.clusters.cluster_str(new_id), Some(after));
+        assert_eq!(new.clusters.cluster_str(old_id), Some(before));
+        assert_eq!(old.clusters.cluster_str(old_id), Some(before));
     }
 }

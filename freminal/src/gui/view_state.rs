@@ -21,7 +21,8 @@ use std::{
 use conv2::ConvUtil;
 use egui;
 use freminal_common::buffer_states::{
-    command_block::CommandBlockId, row_number::RowNumber, tchar::TChar,
+    cluster_table::ClusterTableView, command_block::CommandBlockId, row_number::RowNumber,
+    tchar::TChar,
 };
 use freminal_terminal_emulator::{
     AnimationRunMode, InlineImage,
@@ -517,6 +518,11 @@ pub struct SearchState {
     /// `matches` list.  When a new corpus is fetched from the PTY thread
     /// (because `total_rows` changed), the search is stale and must be re-run.
     pub cached_full_buffer: Option<Arc<Vec<TChar>>>,
+    /// Resolves the `Cluster` cells of [`Self::cached_full_buffer`] to text.
+    ///
+    /// Comes with the same reply as the corpus, so it covers every id in it.
+    /// Empty (and unused) while there is no corpus.
+    pub cached_full_buffer_clusters: ClusterTableView,
     /// The buffer extent the cached corpus was cut from; `None` until one has
     /// been accepted.
     ///
@@ -603,6 +609,7 @@ impl SearchState {
     ) -> CorpusRequest {
         if let Some(reply) = reply {
             self.cached_full_buffer = Some(Arc::new(reply.chars));
+            self.cached_full_buffer_clusters = reply.clusters;
             self.last_known_extent = Some(reply.extent);
             self.buffer_request_state = BufferRequestState::Idle;
         }
@@ -735,6 +742,7 @@ impl SearchState {
         self.last_searched_regex = false;
         self.last_searched_case_sensitive = false;
         self.cached_full_buffer = None;
+        self.cached_full_buffer_clusters = ClusterTableView::default();
         self.last_known_extent = None;
         self.searched_extent = None;
         self.last_corpus_request_at = None;
@@ -1593,7 +1601,7 @@ fn collect_row_cells(visible_chars: &[TChar], screen_row: usize) -> Vec<(usize, 
         // Use display_width, but treat zero-width graphemes as width 1 to
         // avoid infinite loops and degenerate column offsets.
         let w = visible_chars[idx].display_width().max(1);
-        cells.push((display_col, w, visible_chars[idx].clone()));
+        cells.push((display_col, w, visible_chars[idx]));
         display_col += w;
         idx += 1;
     }
@@ -1692,6 +1700,7 @@ pub(crate) fn line_boundaries(visible_chars: &[TChar], screen_row: usize) -> (us
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::cluster_table::ClusterTable;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::row_number::RowNumber;
 
@@ -3431,6 +3440,7 @@ mod tests {
         SearchCorpus {
             extent,
             chars: Vec::new(),
+            clusters: ClusterTableView::default(),
         }
     }
 
@@ -4155,8 +4165,10 @@ mod tests {
     /// grapheme.
     #[test]
     fn is_word_char_treats_a_cluster_as_a_word_character() {
-        let cluster =
-            TChar::from_cluster("e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}");
+        let cluster = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut ClusterTable::new(),
+        );
         assert!(matches!(cluster, TChar::Cluster(_)));
         assert!(is_word_char(&cluster));
         assert!(is_word_char(&TChar::from('é')));

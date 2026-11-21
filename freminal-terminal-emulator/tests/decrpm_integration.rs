@@ -628,7 +628,7 @@ fn first_row_text(state: &TerminalState) -> String {
     let text: String = rows[0]
         .characters()
         .iter()
-        .map(freminal_buffer::cell::Cell::into_utf8)
+        .map(|cell| cell.into_utf8(state.handler.buffer().clusters()))
         .collect();
     text.trim_end().to_string()
 }

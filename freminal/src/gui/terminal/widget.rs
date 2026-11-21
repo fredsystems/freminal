@@ -3398,8 +3398,14 @@ impl FreminalTerminalWidget {
                     let regex_mode = view_state.search_state.regex_mode;
                     let case_sensitive = view_state.search_state.case_sensitive;
                     // Corpus row `i` is buffer row `extent.row_base + i`.
-                    let (found, err) =
-                        run_search(&query, regex_mode, case_sensitive, buffer, extent.row_base);
+                    let (found, err) = run_search(
+                        &query,
+                        regex_mode,
+                        case_sensitive,
+                        buffer,
+                        &view_state.search_state.cached_full_buffer_clusters,
+                        extent.row_base,
+                    );
                     view_state.search_state.replace_matches(found);
                     err
                 } else {
@@ -3723,6 +3729,7 @@ impl FreminalTerminalWidget {
                     let shaped_lines = cache.shaping_cache.shape_visible(
                         &snap.visible_chars,
                         &snap.visible_tags,
+                        &snap.clusters,
                         snap.term_width,
                         &mut self.font_manager,
                         cell_w_f,

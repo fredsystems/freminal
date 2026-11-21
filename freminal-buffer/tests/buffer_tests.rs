@@ -6,6 +6,7 @@
 // https://opensource.org/licenses/MIT.
 
 use freminal_buffer::buffer::Buffer;
+use freminal_common::buffer_states::cluster_table::ClusterTable;
 use freminal_common::buffer_states::cursor::StateColors;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::tchar::TChar;
@@ -18,7 +19,7 @@ const fn ascii(c: char) -> TChar {
 // Test helper; not a #[test] fn, so clippy.toml's allow-*-in-tests does not cover it.
 #[allow(clippy::unwrap_used)]
 fn emoji(s: &str) -> TChar {
-    TChar::new_from_many_chars(s.as_bytes()).unwrap()
+    TChar::new_from_many_chars(s.as_bytes(), &mut ClusterTable::new()).unwrap()
 }
 
 #[test]
@@ -321,7 +322,7 @@ fn bce_default_tag_leaves_rows_sparse() {
 fn row_text(buf: &Buffer, row: usize, width: usize) -> String {
     let row = &buf.rows()[row];
     (0..width)
-        .map(|col| row.resolve_cell(col).tchar().to_string())
+        .map(|col| row.resolve_cell(col).into_utf8(buf.clusters()))
         .collect()
 }
 
@@ -337,8 +338,8 @@ fn autowrap_onto_existing_row_preserves_unwritten_cells() {
 
     // Row 0 = AAAAA (fills the row, leaving the cursor in pending wrap),
     // row 1 = BBBBB.
-    buf.insert_text(&vec![ascii('A'); 5]);
-    buf.insert_text(&vec![ascii('B'); 5]);
+    buf.insert_text(&[ascii('A'); 5]);
+    buf.insert_text(&[ascii('B'); 5]);
     assert_eq!(row_text(&buf, 0, 5), "AAAAA");
     assert_eq!(row_text(&buf, 1, 5), "BBBBB");
 
@@ -374,10 +375,10 @@ fn autowrap_onto_existing_row_still_marks_it_a_continuation() {
 
     // Fill row 0, then reach row 1 with a line feed rather than a wrap, so
     // the destination row genuinely starts its own logical line.
-    buf.insert_text(&vec![ascii('A'); 5]);
+    buf.insert_text(&[ascii('A'); 5]);
     buf.handle_lf();
     buf.set_cursor_pos(Some(0), Some(1));
-    buf.insert_text(&vec![ascii('B'); 5]);
+    buf.insert_text(&[ascii('B'); 5]);
 
     assert_eq!(
         buf.rows()[1].origin,
@@ -415,12 +416,12 @@ fn autowrap_onto_existing_row_still_marks_it_a_continuation() {
 #[test]
 fn autowrap_still_overwrites_cells_the_text_covers() {
     let mut buf = Buffer::new(5, 10);
-    buf.insert_text(&vec![ascii('A'); 5]);
-    buf.insert_text(&vec![ascii('B'); 5]);
+    buf.insert_text(&[ascii('A'); 5]);
+    buf.insert_text(&[ascii('B'); 5]);
 
     buf.set_cursor_pos(Some(0), Some(0));
     // 8 characters: 5 fill row 0, the remaining 3 wrap onto row 1.
-    buf.insert_text(&vec![ascii('C'); 8]);
+    buf.insert_text(&[ascii('C'); 8]);
 
     assert_eq!(row_text(&buf, 0, 5), "CCCCC");
     assert_eq!(

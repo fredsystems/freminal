@@ -22,7 +22,7 @@
 
 use freminal_common::buffer_states::{buffer_type::BufferType, tchar::TChar};
 
-use crate::{buffer::Buffer, cell::Cell};
+use crate::buffer::Buffer;
 
 fn text(s: &str) -> Vec<TChar> {
     s.chars().map(|c| TChar::Ascii(c as u8)).collect()
@@ -32,7 +32,7 @@ fn row_text(buf: &Buffer, index: usize) -> String {
     buf.rows()[index]
         .cells()
         .iter()
-        .map(Cell::into_utf8)
+        .map(|cell| cell.into_utf8(buf.clusters()))
         .collect::<String>()
         .trim_end()
         .to_owned()

@@ -12,7 +12,6 @@ use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 
 use crate::{
     buffer::{Buffer, RowStore},
-    cell::Cell,
     row::Row,
 };
 
@@ -24,7 +23,7 @@ fn row_text(buf: &Buffer, index: usize) -> String {
     let text: String = buf.rows()[index]
         .cells()
         .iter()
-        .map(Cell::into_utf8)
+        .map(|cell| cell.into_utf8(buf.clusters()))
         .collect();
     text.trim_end().to_owned()
 }

@@ -1827,6 +1827,7 @@ pub(super) fn extract_atlas_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::cluster_table::ClusterTableView;
     use freminal_common::buffer_states::cursor::CursorPos;
     use freminal_common::buffer_states::fonts::FontDecorationFlags;
     use freminal_common::config::Config;
@@ -2734,6 +2735,7 @@ mod tests {
         let lines = cache.shape_visible(
             &chars,
             &tags,
+            &ClusterTableView::default(),
             80,
             &mut fm,
             cell_w,
@@ -2895,6 +2897,7 @@ mod tests {
         let lines = cache.shape_visible(
             &chars,
             &tags,
+            &ClusterTableView::default(),
             80,
             &mut fm,
             cell_w,

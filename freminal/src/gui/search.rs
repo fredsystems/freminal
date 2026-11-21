@@ -29,7 +29,9 @@
 
 use crossbeam_channel::Sender;
 use egui::{self, Align2, Area, Color32, Frame, Key, Order, Pos2, Rect, Shadow, Ui};
-use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
+use freminal_common::buffer_states::{
+    cluster_table::ClusterLookup, row_number::RowNumber, tchar::TChar,
+};
 use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
 use regex::Regex;
 
@@ -137,7 +139,10 @@ fn expand_by_shadow_margin(area_rect: Rect, shadow: Shadow) -> Rect {
 ///
 /// The map has one entry per byte in the returned string.  `byte_to_col[i]`
 /// gives the 0-indexed display column at which byte `i` starts.
-fn extract_row_string(chars: &[TChar]) -> (String, usize, Vec<usize>) {
+fn extract_row_string(
+    chars: &[TChar],
+    clusters: &impl ClusterLookup,
+) -> (String, usize, Vec<usize>) {
     let mut s = String::new();
     let mut byte_to_col: Vec<usize> = Vec::new();
     let mut display_col = 0usize;
@@ -147,7 +152,7 @@ fn extract_row_string(chars: &[TChar]) -> (String, usize, Vec<usize>) {
         if matches!(tc, TChar::NewLine) {
             break;
         }
-        if let Ok(text) = std::str::from_utf8(tc.as_bytes()) {
+        if let Ok(text) = std::str::from_utf8(tc.as_bytes_with(clusters)) {
             let width = tc.display_width();
             for _ in 0..text.len() {
                 byte_to_col.push(display_col);
@@ -204,6 +209,7 @@ pub fn run_search(
     regex_mode: bool,
     case_sensitive: bool,
     visible_chars: &[TChar],
+    clusters: &impl ClusterLookup,
     first_row: RowNumber,
 ) -> (Vec<MatchSpan>, Option<String>) {
     if query.is_empty() {
@@ -238,7 +244,7 @@ pub fn run_search(
     let mut remaining = visible_chars;
 
     while !remaining.is_empty() {
-        let (row_str, consumed, byte_to_col) = extract_row_string(remaining);
+        let (row_str, consumed, byte_to_col) = extract_row_string(remaining, clusters);
         remaining = &remaining[consumed..];
 
         if regex_mode {
@@ -683,6 +689,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::tchar::TChar;
     use freminal_terminal_emulator::snapshot::BufferExtent;
@@ -725,7 +732,14 @@ mod tests {
     #[test]
     fn search_empty_query_returns_no_matches() {
         let chars = make_chars(&["hello world"]);
-        let (matches, err) = run_search("", false, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "",
+            false,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert_eq!(matches, []);
         assert!(err.is_none());
     }
@@ -733,7 +747,14 @@ mod tests {
     #[test]
     fn search_single_match_on_first_row() {
         let chars = make_chars(&["hello world"]);
-        let (matches, err) = run_search("hello", false, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "hello",
+            false,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].row, RowNumber::new(0));
@@ -744,7 +765,14 @@ mod tests {
     #[test]
     fn search_match_in_middle_of_row() {
         let chars = make_chars(&["abc foo bar"]);
-        let (matches, err) = run_search("foo", false, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "foo",
+            false,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].col_start, 4);
@@ -754,7 +782,14 @@ mod tests {
     #[test]
     fn search_multiple_matches_same_row() {
         let chars = make_chars(&["abcabc"]);
-        let (matches, err) = run_search("abc", false, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "abc",
+            false,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].col_start, 0);
@@ -764,7 +799,14 @@ mod tests {
     #[test]
     fn search_matches_across_rows() {
         let chars = make_chars(&["foo bar", "baz foo"]);
-        let (matches, err) = run_search("foo", false, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "foo",
+            false,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].row, RowNumber::new(0));
@@ -774,7 +816,14 @@ mod tests {
     #[test]
     fn search_case_insensitive() {
         let chars = make_chars(&["Hello WORLD"]);
-        let (matches, err) = run_search("hello", false, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "hello",
+            false,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].col_end, 4);
@@ -783,7 +832,14 @@ mod tests {
     #[test]
     fn search_no_match_returns_empty() {
         let chars = make_chars(&["hello world"]);
-        let (matches, err) = run_search("xyz", false, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "xyz",
+            false,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches, []);
     }
@@ -793,7 +849,14 @@ mod tests {
         // U+4E16 (世) and U+754C (界) are each 2 display columns wide.
         // "世界hi" → display columns: 世=0-1, 界=2-3, h=4, i=5
         let chars = make_chars(&["世界hi"]);
-        let (matches, err) = run_search("hi", false, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "hi",
+            false,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].col_start, 4);
@@ -805,7 +868,14 @@ mod tests {
     #[test]
     fn search_regex_basic_match() {
         let chars = make_chars(&["foo123bar"]);
-        let (matches, err) = run_search(r"\d+", true, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            r"\d+",
+            true,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].col_start, 3);
@@ -815,7 +885,14 @@ mod tests {
     #[test]
     fn search_invalid_regex_returns_error() {
         let chars = make_chars(&["hello"]);
-        let (matches, err) = run_search(r"[invalid", true, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            r"[invalid",
+            true,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert_eq!(matches, []);
         assert!(err.is_some());
     }
@@ -823,7 +900,14 @@ mod tests {
     #[test]
     fn search_regex_no_match_returns_empty() {
         let chars = make_chars(&["hello"]);
-        let (matches, err) = run_search(r"\d+", true, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            r"\d+",
+            true,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches, []);
     }
@@ -833,7 +917,14 @@ mod tests {
     #[test]
     fn search_case_sensitive_substring_rejects_different_case() {
         let chars = make_chars(&["Hello WORLD"]);
-        let (matches, err) = run_search("hello", false, true, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "hello",
+            false,
+            true,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert!(
             matches.is_empty(),
@@ -844,7 +935,14 @@ mod tests {
     #[test]
     fn search_case_sensitive_substring_matches_exact_case() {
         let chars = make_chars(&["Hello hello HELLO"]);
-        let (matches, err) = run_search("hello", false, true, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "hello",
+            false,
+            true,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches.len(), 1, "exactly one case-sensitive match");
         assert_eq!(matches[0].col_start, 6);
@@ -853,7 +951,14 @@ mod tests {
     #[test]
     fn search_case_insensitive_regex_matches_mixed_case() {
         let chars = make_chars(&["FOO bar Baz"]);
-        let (matches, err) = run_search("foo", true, false, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "foo",
+            true,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].col_start, 0);
@@ -862,7 +967,14 @@ mod tests {
     #[test]
     fn search_case_sensitive_regex_rejects_different_case() {
         let chars = make_chars(&["FOO bar"]);
-        let (matches, err) = run_search("foo", true, true, &chars, RowNumber::ZERO);
+        let (matches, err) = run_search(
+            "foo",
+            true,
+            true,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::ZERO,
+        );
         assert!(err.is_none());
         assert!(
             matches.is_empty(),
@@ -981,6 +1093,7 @@ mod tests {
             last_searched_regex: true,
             last_searched_case_sensitive: false,
             cached_full_buffer: Some(visible),
+            cached_full_buffer_clusters: ClusterTableView::default(),
             last_known_extent: Some(BufferExtent {
                 row_base: RowNumber::new(3),
                 total_rows: 10,
@@ -1098,10 +1211,51 @@ mod tests {
     #[test]
     fn run_search_numbers_rows_from_the_corpus_base() {
         let chars = make_chars(&["alpha", "needle", "beta", "needle"]);
-        let (matches, err) = run_search("needle", false, false, &chars, RowNumber::new(40));
+        let (matches, err) = run_search(
+            "needle",
+            false,
+            false,
+            &chars,
+            &ClusterTable::new(),
+            RowNumber::new(40),
+        );
         assert!(err.is_none());
         let rows: Vec<RowNumber> = matches.iter().map(|m| m.row).collect();
         assert_eq!(rows, vec![RowNumber::new(41), RowNumber::new(43)]);
+    }
+
+    /// A grapheme held in the cluster table is searched by its text, resolved
+    /// through the corpus's table, and keeps the column its recorded width
+    /// gives it. Without the table the cell is only U+FFFD.
+    #[test]
+    fn run_search_resolves_cluster_cells_through_the_corpus_table() {
+        let mut table = ClusterTable::new();
+        let text = "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let chars = vec![
+            TChar::Ascii(b'a'),
+            TChar::from_cluster(text, &mut table),
+            TChar::Ascii(b'b'),
+        ];
+        let view: ClusterTableView = table.view();
+
+        let (found, err) = run_search("b", false, false, &chars, &view, RowNumber::ZERO);
+        assert!(err.is_none());
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].col_start, found[0].col_end), (2, 2));
+
+        let (found, _) = run_search(text, false, true, &chars, &view, RowNumber::ZERO);
+        assert_eq!(found.len(), 1, "the cluster's own text is searchable");
+        assert_eq!((found[0].col_start, found[0].col_end), (1, 1));
+
+        let (found, _) = run_search(
+            text,
+            false,
+            true,
+            &chars,
+            &ClusterTableView::default(),
+            RowNumber::ZERO,
+        );
+        assert!(found.is_empty(), "an unresolvable cluster is not its text");
     }
 
     /// A match is stored by stable row number, so converting it for a window
@@ -1206,6 +1360,7 @@ mod tests {
             false,
             false,
             &corpus_a.chars,
+            &corpus_a.clusters,
             corpus_a.extent.row_base,
         );
         assert_eq!(found_a.len(), 1);
@@ -1238,6 +1393,7 @@ mod tests {
             false,
             false,
             &corpus_b.chars,
+            &corpus_b.clusters,
             corpus_b.extent.row_base,
         );
         assert_eq!(found_b.len(), 1);

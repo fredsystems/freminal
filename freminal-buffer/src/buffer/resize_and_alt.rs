@@ -12,6 +12,7 @@
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
+    cluster_table::ClusterTable,
     cursor::CursorState,
     format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
@@ -412,6 +413,10 @@ impl Buffer {
             blocks: parked.blocks,
             next_block_id: parked.next_block_id,
             decompress_scratch: Vec::new(),
+            // Resizing moves and re-wraps cells without ever reading their
+            // text, so this throwaway buffer needs no cluster table; the real
+            // buffer's table is untouched.
+            clusters: ClusterTable::new(),
         };
 
         // A parked screen has no scroll offset: the view is not tied to it.

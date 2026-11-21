@@ -9,6 +9,7 @@ use std::sync::Arc;
 use conv2::ValueFrom;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
+    cluster_table::ClusterTable,
     cursor::CursorState,
     format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
@@ -47,6 +48,8 @@ use freminal_common::buffer_states::{
 
 #[cfg(test)]
 mod alt_wrap_below_margin_tests;
+#[cfg(test)]
+mod cluster_table_tests;
 mod command_block_log;
 mod compression;
 mod cursor;
@@ -473,6 +476,22 @@ pub struct Buffer {
     /// parking (`ParkedScreen` has no equivalent field) — each
     /// side just uses (and regrows) its own.
     pub(in crate::buffer) decompress_scratch: Vec<u8>,
+
+    /// The grapheme clusters too long to store inline in a cell, shared by the
+    /// primary and the alternate screen.
+    ///
+    /// A `TChar::Cluster` cell holds only an id into this table, so every
+    /// place that turns a cell into text resolves through it. It is one table
+    /// for the whole buffer, never parked or swapped with a screen: a cell
+    /// that moves between screens (or into compacted scrollback and back)
+    /// keeps its id, and the id stays valid.
+    ///
+    /// It is append-only and is deliberately *not* reset by
+    /// [`Buffer::full_reset`]: ids are also held outside the rows (the
+    /// snapshot-level flatten caches, published snapshots), which a reset
+    /// could not reach, and a reused index would then resolve to the wrong
+    /// text. The table is capped, so it cannot grow without bound.
+    pub(in crate::buffer) clusters: ClusterTable,
 }
 
 /// One screen's state, parked while the other screen is active.
@@ -2796,7 +2815,11 @@ mod insert_space_tests {
                         let s = String::from_utf8_lossy(&buf[..*len as usize]);
                         s.chars().next().unwrap_or('�')
                     }
-                    TChar::Cluster(s) => s.chars().next().unwrap_or('�'),
+                    TChar::Cluster(id) => buf
+                        .clusters
+                        .get(*id)
+                        .and_then(|s| s.chars().next())
+                        .unwrap_or('�'),
                 }
             })
             .collect()
@@ -2921,7 +2944,11 @@ mod dch_tests {
                         .chars()
                         .next()
                         .unwrap_or('?'),
-                    TChar::Cluster(s) => s.chars().next().unwrap_or('?'),
+                    TChar::Cluster(id) => buf
+                        .clusters
+                        .get(*id)
+                        .and_then(|s| s.chars().next())
+                        .unwrap_or('?'),
                 }
             })
             .collect()
@@ -3034,7 +3061,11 @@ mod ech_tests {
                         .chars()
                         .next()
                         .unwrap_or('?'),
-                    TChar::Cluster(s) => s.chars().next().unwrap_or('?'),
+                    TChar::Cluster(id) => buf
+                        .clusters
+                        .get(*id)
+                        .and_then(|s| s.chars().next())
+                        .unwrap_or('?'),
                 }
             })
             .collect()
@@ -3875,7 +3906,7 @@ mod visible_as_tchars_and_tags_tests {
                 TChar::Space => " ".to_string(),
                 TChar::NewLine => "\n".to_string(),
                 TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize]).to_string(),
-                TChar::Cluster(s) => s.to_string(),
+                TChar::Cluster(_) => "\u{FFFD}".to_string(),
             })
             .collect()
     }
@@ -5756,7 +5787,7 @@ mod image_tests {
                 TChar::Ascii(b) => (*b as char).to_string(),
                 TChar::Space | TChar::NewLine => String::new(),
                 TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize]).to_string(),
-                TChar::Cluster(s) => s.to_string(),
+                TChar::Cluster(_) => "\u{FFFD}".to_string(),
             })
             .collect()
     }
@@ -7116,10 +7147,14 @@ mod softwrap_scrollback_tests {
         let vis_start_at_max_scroll = buf.visible_window_start(max_off);
         for i in 0..5 {
             let row = &buf.rows[vis_start_at_max_scroll + i];
-            let first_char = row.cells().first().map(Cell::into_utf8);
+            let first_char = row.cells().first().map(|c| c.into_utf8(&buf.clusters));
             let expected_prefix = format!("R{i}");
             // The row should start with "Ri" (R0, R1, ...).
-            let row_text: String = row.cells().iter().map(Cell::into_utf8).collect();
+            let row_text: String = row
+                .cells()
+                .iter()
+                .map(|c| c.into_utf8(&buf.clusters))
+                .collect();
             assert!(
                 row_text.starts_with(&expected_prefix),
                 "scrollback row {i} should start with {expected_prefix:?}, got {row_text:?} (first_char={first_char:?})"
@@ -7220,7 +7255,7 @@ mod reflow_to_width_tests {
                 TChar::Space => " ".to_string(),
                 TChar::NewLine => "\\n".to_string(),
                 TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize]).to_string(),
-                TChar::Cluster(s) => s.to_string(),
+                TChar::Cluster(_) => "\u{FFFD}".to_string(),
             })
             .collect()
     }
@@ -7468,7 +7503,11 @@ mod erase_operations_tests {
                         .chars()
                         .next()
                         .unwrap_or('?'),
-                    TChar::Cluster(s) => s.chars().next().unwrap_or('?'),
+                    TChar::Cluster(id) => buf
+                        .clusters
+                        .get(*id)
+                        .and_then(|s| s.chars().next())
+                        .unwrap_or('?'),
                 }
             })
             .collect()
@@ -7754,7 +7793,7 @@ mod lf_ri_il_dl_tests {
 
     /// Return the `TChar` at `(col, row)` in `buf.rows`.
     fn cell_char(buf: &Buffer, row: usize, col: usize) -> TChar {
-        buf.rows[row].resolve_cell(col).tchar().clone()
+        *buf.rows[row].resolve_cell(col).tchar()
     }
 
     // ─── handle_lf — primary buffer full-screen region fast path ───────────
@@ -8557,7 +8596,7 @@ mod column_scroll_and_misc_tests {
     }
 
     fn cell_char(buf: &Buffer, row: usize, col: usize) -> TChar {
-        buf.rows[row].resolve_cell(col).tchar().clone()
+        *buf.rows[row].resolve_cell(col).tchar()
     }
 
     fn ascii(c: char) -> TChar {
@@ -8894,7 +8933,7 @@ mod resize_and_insert_tests {
     }
 
     fn cell_char(buf: &Buffer, row: usize, col: usize) -> TChar {
-        buf.rows[row].resolve_cell(col).tchar().clone()
+        *buf.rows[row].resolve_cell(col).tchar()
     }
 
     fn make_placement(image_id: u64) -> ImagePlacement {
@@ -8925,7 +8964,7 @@ mod resize_and_insert_tests {
             buf.cursor.pos.x = 0;
             #[allow(clippy::cast_possible_truncation)]
             let ch = (b'A' + r as u8) as char;
-            buf.insert_text(&vec![TChar::Ascii(ch as u8); 10]);
+            buf.insert_text(&[TChar::Ascii(ch as u8); 10]);
         }
         buf.cursor.pos.y = 2;
 

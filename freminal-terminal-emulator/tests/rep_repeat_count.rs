@@ -39,7 +39,7 @@ fn window(buffer: &Buffer, scroll_offset: usize) -> Vec<(String, String)> {
             let text: String = row
                 .characters()
                 .iter()
-                .map(freminal_buffer::cell::Cell::into_utf8)
+                .map(|cell| cell.into_utf8(buffer.clusters()))
                 .collect();
             (
                 text.trim_end().to_string(),

@@ -16,6 +16,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use freminal_buffer::image_store::{ImagePlacement, InlineImage};
 use freminal_common::{
     buffer_states::{
+        cluster_table::ClusterTableView,
         command_block::CommandBlock,
         cursor::CursorPos,
         format_tag::FormatTag,
@@ -88,6 +89,14 @@ pub struct TerminalSnapshot {
     ///
     /// Wrapped in `Arc` for the same reason as `visible_chars`.
     pub visible_tags: Arc<Vec<FormatTag>>,
+
+    /// Resolves the `TChar::Cluster` cells in `visible_chars` to text.
+    ///
+    /// A cheap `Arc` clone of the pane's cluster table taken when the snapshot
+    /// was assembled. The table is append-only, so this view resolves every
+    /// id in `visible_chars` (including ones carried over from an earlier
+    /// snapshot on the clean path) and never changes under the GUI.
+    pub clusters: ClusterTableView,
 
     /// Current scroll offset (rows from the bottom, 0 = live view).
     ///
@@ -475,6 +484,7 @@ impl TerminalSnapshot {
         Self {
             visible_chars: Arc::new(Vec::new()),
             visible_tags: Arc::new(Vec::new()),
+            clusters: ClusterTableView::default(),
             scroll_offset: 0,
             max_scroll_offset: 0,
             window_extra_rows: 0,

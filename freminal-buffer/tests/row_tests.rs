@@ -8,6 +8,7 @@
 use freminal_buffer::cell::Cell;
 use freminal_buffer::response::InsertResponse;
 use freminal_buffer::row::Row;
+use freminal_common::buffer_states::cluster_table::ClusterTable;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::tchar::TChar;
 
@@ -28,7 +29,7 @@ const fn ascii(c: char) -> TChar {
 // Test helper; not a #[test] fn, so clippy.toml's allow-*-in-tests does not cover it.
 #[allow(clippy::unwrap_used)]
 fn emoji(s: &str) -> TChar {
-    TChar::new_from_many_chars(s.as_bytes()).unwrap()
+    TChar::new_from_many_chars(s.as_bytes(), &mut ClusterTable::new()).unwrap()
 }
 
 //

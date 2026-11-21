@@ -18,6 +18,7 @@ use rustc_hash::FxHasher;
 use conv2::{ConvUtil, ValueFrom};
 
 use freminal_common::buffer_states::{
+    cluster_table::ClusterLookup,
     fonts::{BlinkState, FontDecorationFlags, FontWeight},
     format_tag::FormatTag,
     tchar::TChar,
@@ -382,6 +383,7 @@ impl ShapingCache {
         &mut self,
         visible_chars: &[TChar],
         visible_tags: &[FormatTag],
+        clusters: &impl ClusterLookup,
         term_width: usize,
         font_manager: &mut FontManager,
         cell_width: f32,
@@ -416,7 +418,7 @@ impl ShapingCache {
                 .unwrap_or_default();
 
             // Include line_width in hash so cache invalidates when DECDWL/DECDHL changes.
-            let mut line_hash = hash_line(line_chars, visible_tags, global_offset);
+            let mut line_hash = hash_line(line_chars, visible_tags, clusters, global_offset);
             {
                 let mut h = FxHasher::default();
                 line_hash.hash(&mut h);
@@ -443,6 +445,7 @@ impl ShapingCache {
                 let runs = segment_line(
                     line_chars,
                     visible_tags,
+                    clusters,
                     global_offset,
                     term_width,
                     font_manager,
@@ -577,7 +580,12 @@ fn split_into_lines(chars: &[TChar]) -> Vec<&[TChar]> {
 ///
 /// Uses `FxHasher` (non-cryptographic) for speed — these hashes are cache keys,
 /// not security-sensitive.
-fn hash_line(line_chars: &[TChar], tags: &[FormatTag], global_offset: usize) -> u64 {
+fn hash_line(
+    line_chars: &[TChar],
+    tags: &[FormatTag],
+    clusters: &impl ClusterLookup,
+    global_offset: usize,
+) -> u64 {
     let mut hasher = FxHasher::default();
 
     // Hash character content.
@@ -589,7 +597,9 @@ fn hash_line(line_chars: &[TChar], tags: &[FormatTag], global_offset: usize) -> 
             }
             TChar::Utf8(..) | TChar::Cluster(_) => {
                 1u8.hash(&mut hasher);
-                ch.as_bytes().hash(&mut hasher);
+                // Hash the text, not a cluster's id: an id only means something
+                // relative to its table.
+                ch.as_bytes_with(clusters).hash(&mut hasher);
             }
             TChar::Space => 2u8.hash(&mut hasher),
             TChar::NewLine => 3u8.hash(&mut hasher),
@@ -672,6 +682,7 @@ fn same_format(a: &FormatTag, b: &FormatTag) -> bool {
 fn segment_line(
     line_chars: &[TChar],
     tags: &[FormatTag],
+    clusters: &impl ClusterLookup,
     global_offset: usize,
     _term_width: usize,
     font_manager: &mut FontManager,
@@ -687,7 +698,7 @@ fn segment_line(
     let mut run_char_widths: Vec<usize> = Vec::new();
 
     // Resolve first character.
-    let first_char = tchar_to_char(&line_chars[0]);
+    let first_char = tchar_to_char(&line_chars[0], clusters);
     let first_tag = tag_at_position(tags, global_offset);
     let first_style = GlyphStyle::from_format(&first_tag.font_weight, first_tag.font_decorations);
     let (first_face, _) = font_manager.resolve_glyph(first_char, first_style);
@@ -703,7 +714,7 @@ fn segment_line(
     run_col_count += first_width;
 
     for (i, tch) in line_chars.iter().enumerate().skip(1) {
-        let ch = tchar_to_char(tch);
+        let ch = tchar_to_char(tch, clusters);
         let gpos = global_offset + i;
         let tag = tag_at_position(tags, gpos);
         let style = GlyphStyle::from_format(&tag.font_weight, tag.font_decorations);
@@ -763,13 +774,13 @@ fn segment_line(
 }
 
 /// Convert a `TChar` to a `char` for shaping.
-fn tchar_to_char(tch: &TChar) -> char {
+fn tchar_to_char(tch: &TChar, clusters: &impl ClusterLookup) -> char {
     match tch {
         TChar::Ascii(b) => char::from(*b),
         TChar::Space => ' ',
         TChar::NewLine => '\n',
         TChar::Utf8(..) | TChar::Cluster(_) => {
-            std::str::from_utf8(tch.as_bytes())
+            std::str::from_utf8(tch.as_bytes_with(clusters))
                 .ok()
                 .and_then(|s| s.chars().next())
                 .unwrap_or('\u{FFFD}') // replacement character
@@ -1164,6 +1175,7 @@ fn build_tofu_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
     use freminal_common::config::Config;
 
     /// Helper: create a default `FontManager` for tests.
@@ -1261,7 +1273,7 @@ mod tests {
         let chars = vec![TChar::Ascii(b'H'), TChar::Ascii(b'i')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].text, "Hi");
         assert_eq!(runs[0].col_start, 0);
@@ -1276,7 +1288,7 @@ mod tests {
         let chars = vec![TChar::Ascii(b'A'), TChar::Ascii(b'B')];
         let tags = vec![make_tag(0, 1), make_bold_tag(1, 2)];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].text, "A");
         assert_eq!(runs[0].font_weight, FontWeight::Normal);
@@ -1295,7 +1307,7 @@ mod tests {
         let chars = vec![TChar::Ascii(b'A'), TChar::Ascii(b'B'), TChar::Ascii(b'C')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         let shaped = shape_runs(&runs, &fm, cell_w, LigatureShaping::Disabled);
 
         assert_eq!(shaped.len(), 1);
@@ -1327,7 +1339,7 @@ mod tests {
         let chars = vec![TChar::from('中')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         let shaped = shape_runs(&runs, &fm, cell_w, LigatureShaping::Disabled);
 
         assert_eq!(shaped.len(), 1);
@@ -1349,7 +1361,7 @@ mod tests {
         let chars = vec![TChar::from('😀')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         assert!(
             runs.iter().any(|r| r.face_id == FaceId::Emoji),
             "emoji must resolve to FaceId::Emoji (bundled Noto floor guarantees one)"
@@ -1371,7 +1383,7 @@ mod tests {
         let chars = vec![TChar::Ascii(b'A'), TChar::from('😀'), TChar::Ascii(b'B')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         // At minimum, ASCII and emoji should be in different runs if emoji face differs.
         // On systems without emoji font, they may all fall back to the same face.
         assert!(!runs.is_empty());
@@ -1393,6 +1405,7 @@ mod tests {
         let r1 = cache.shape_visible(
             &chars,
             &tags,
+            &ClusterTableView::default(),
             80,
             &mut fm,
             cell_w,
@@ -1405,6 +1418,7 @@ mod tests {
         let r2 = cache.shape_visible(
             &chars,
             &tags,
+            &ClusterTableView::default(),
             80,
             &mut fm,
             cell_w,
@@ -1430,6 +1444,7 @@ mod tests {
         let _ = cache.shape_visible(
             &chars1,
             &tags,
+            &ClusterTableView::default(),
             80,
             &mut fm,
             cell_w,
@@ -1442,6 +1457,7 @@ mod tests {
         let r2 = cache.shape_visible(
             &chars2,
             &tags,
+            &ClusterTableView::default(),
             80,
             &mut fm,
             cell_w,
@@ -1948,7 +1964,7 @@ mod tests {
             make_tag(1, 2),
         ];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         assert_eq!(runs.len(), 2, "color change must break the run");
         assert_eq!(runs[0].text, "-");
         assert_eq!(runs[1].text, ">");
@@ -1961,7 +1977,7 @@ mod tests {
         let chars = vec![TChar::Ascii(b'-'), TChar::Ascii(b'>')];
         let tags = vec![make_bold_tag(0, 1), make_tag(1, 2)];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         assert_eq!(runs.len(), 2, "style change must break the run");
         assert_eq!(runs[0].text, "-");
         assert_eq!(runs[1].text, ">");
@@ -1985,7 +2001,7 @@ mod tests {
         let chars = vec![TChar::Ascii(b'-'), TChar::Ascii(b'>')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         assert_eq!(runs.len(), 1, "same-format run should not be broken");
         assert_eq!(runs[0].text, "->");
     }
@@ -2008,7 +2024,7 @@ mod tests {
             make_tag(1, 2),
         ];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         assert_eq!(runs.len(), 2, "background color change must break the run");
     }
 
@@ -2233,7 +2249,7 @@ mod tests {
         let chars: Vec<TChar> = text.bytes().map(TChar::Ascii).collect();
         let tags = vec![make_tag(0, text.len())];
 
-        let runs = segment_line(&chars, &tags, 0, 80, &mut fm);
+        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
         // A same-format ASCII run must stay a single run so a ligature can form.
         assert_eq!(runs.len(), 1, "`{text}` should be one run");
 
@@ -3145,23 +3161,62 @@ mod tests {
     /// first scalar exactly as it does for an inline `Utf8` grapheme.
     #[test]
     fn tchar_to_char_reads_first_scalar_of_a_cluster() {
-        let cluster =
-            TChar::from_cluster("e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}");
+        let mut table = ClusterTable::new();
+        let cluster = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut table,
+        );
         assert!(matches!(cluster, TChar::Cluster(_)));
-        assert_eq!(tchar_to_char(&cluster), 'e');
+        assert_eq!(tchar_to_char(&cluster, &table), 'e');
+        assert_eq!(
+            tchar_to_char(&cluster, &ClusterTableView::default()),
+            '\u{FFFD}',
+            "an unresolvable cluster shapes as the replacement character"
+        );
     }
 
     /// Line hashes are cache keys: two lines differing only in the contents of
     /// a `Cluster` cell must not collide.
     #[test]
     fn hash_line_distinguishes_cluster_contents() {
-        let a = TChar::from_cluster("e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}");
-        let b = TChar::from_cluster("e\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}");
+        let mut table = ClusterTable::new();
+        let a = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut table,
+        );
+        let b = TChar::from_cluster(
+            "e\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}",
+            &mut table,
+        );
         assert!(matches!(a, TChar::Cluster(_)) && matches!(b, TChar::Cluster(_)));
-        let same_as_a = a.clone();
-        let hash_a = hash_line(std::slice::from_ref(&a), &[], 0);
-        assert_ne!(hash_a, hash_line(std::slice::from_ref(&b), &[], 0));
-        assert_eq!(hash_a, hash_line(std::slice::from_ref(&same_as_a), &[], 0));
+        let same_as_a = a;
+        let hash_a = hash_line(std::slice::from_ref(&a), &[], &table, 0);
+        assert_ne!(hash_a, hash_line(std::slice::from_ref(&b), &[], &table, 0));
+        assert_eq!(
+            hash_a,
+            hash_line(std::slice::from_ref(&same_as_a), &[], &table, 0)
+        );
+    }
+
+    /// The same id naming different text in two tables must hash differently:
+    /// the hash covers the text, never the id.
+    #[test]
+    fn hash_line_hashes_cluster_text_not_the_id() {
+        let mut first = ClusterTable::new();
+        let mut second = ClusterTable::new();
+        let in_first = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut first,
+        );
+        let in_second = TChar::from_cluster(
+            "e\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}\u{0302}",
+            &mut second,
+        );
+        assert_eq!(in_first, in_second, "both are id 0 of their own table");
+        assert_ne!(
+            hash_line(std::slice::from_ref(&in_first), &[], &first, 0),
+            hash_line(std::slice::from_ref(&in_second), &[], &second, 0)
+        );
     }
 }
 
@@ -3180,6 +3235,7 @@ mod shaping_cache_hit_rate {
     use super::{FormatTag, ShapingCache, ShapingCacheStats};
     use crate::gui::font_manager::FontManager;
     use crate::gui::ligature_shaping::LigatureShaping;
+    use freminal_common::buffer_states::cluster_table::ClusterTableView;
     use freminal_common::buffer_states::tchar::TChar;
     use freminal_common::config::Config;
 
@@ -3222,6 +3278,7 @@ mod shaping_cache_hit_rate {
         let _ = cache.shape_visible(
             chars,
             &tags,
+            &ClusterTableView::default(),
             width,
             fm,
             cell_w,

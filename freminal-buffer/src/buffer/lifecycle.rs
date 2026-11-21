@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
+    cluster_table::ClusterTable,
     command_block::{CommandBlock, CommandBlockId},
     cursor::CursorState,
     format_tag::FormatTag,
@@ -82,6 +83,7 @@ impl Buffer {
             blocks: HashMap::new(),
             next_block_id: 0,
             decompress_scratch: Vec::new(),
+            clusters: ClusterTable::new(),
         }
     }
 
@@ -97,6 +99,13 @@ impl Buffer {
     ///
     /// Preserves `width`, `height`, and `scrollback_limit` (terminal geometry
     /// and user configuration).
+    ///
+    /// Also preserves the cluster table ([`Buffer::clusters`]). RIS discards
+    /// every row of both screens, but a `TChar::Cluster` id can still be held
+    /// outside the rows (the snapshot-level flatten caches, published
+    /// snapshots), which a reset cannot reach; resetting the table would let a
+    /// reused index resolve such a stale id to the wrong text. The table is
+    /// capped, so keeping it is bounded.
     ///
     /// Row numbers are never reset: the fresh screen is numbered from past the
     /// last row number issued on the screen being discarded, so a stale

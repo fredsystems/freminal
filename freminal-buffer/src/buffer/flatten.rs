@@ -36,7 +36,8 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
-    buffer_type::BufferType, format_tag::FormatTag, row_number::RowNumber, tchar::TChar, url::Url,
+    buffer_type::BufferType, cluster_table::ClusterTable, format_tag::FormatTag,
+    row_number::RowNumber, tchar::TChar, url::Url,
 };
 
 use crate::image_store::ImagePlacement;
@@ -649,6 +650,7 @@ impl Buffer {
         Self::rows_as_tchars_and_tags_incremental(
             rows_slice,
             cache_slice,
+            &self.clusters,
             auto_detect,
             fp,
             merge_cache,
@@ -722,6 +724,7 @@ impl Buffer {
         Self::rows_as_tchars_and_tags_cached(
             &mut rows[visible_start..visible_end],
             &mut cache[visible_start..visible_end],
+            &self.clusters,
             auto_detect,
         )
     }
@@ -951,6 +954,7 @@ impl Buffer {
     fn rows_as_tchars_and_tags_incremental(
         rows: &mut [Row],
         cache: &mut [Option<RowCacheEntry>],
+        clusters: &ClusterTable,
         auto_detect: bool,
         fp: MergeWindowFp,
         merge_cache: &mut Option<MergeCache>,
@@ -968,11 +972,15 @@ impl Buffer {
             .map(MergedWindow::from_cache);
         let reuse_available = previous.is_some();
 
-        let (refined_auto_urls, merge_floor) =
-            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, auto_detect, previous);
+        let (refined_auto_urls, merge_floor) = Self::refresh_row_cache_and_refine_wrapped_urls(
+            rows,
+            cache,
+            clusters,
+            auto_detect,
+            previous,
+        );
 
-        let refined_min_row = refined_auto_urls.first().map(|(idx, _)| *idx);
-        let boundary = match (merge_floor, refined_min_row) {
+        let boundary = match (merge_floor, refined_auto_urls.first().map(|(idx, _)| *idx)) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) | (None, Some(a)) => Some(a),
             (None, None) => None,
@@ -992,6 +1000,7 @@ impl Buffer {
             Self::debug_verify_against_oracle(
                 rows,
                 cache,
+                clusters,
                 auto_detect,
                 (
                     &cached.chars,
@@ -1054,6 +1063,7 @@ impl Buffer {
             Self::debug_verify_against_oracle(
                 rows,
                 cache,
+                clusters,
                 auto_detect,
                 (&chars, &tags, &row_offsets, &url_tag_indices),
                 "incremental fast-path merge",
@@ -1086,7 +1096,14 @@ impl Buffer {
         // `reuse_available` was already `false`, `refined_auto_urls` is
         // already fully (ungated) correct and reused as-is.
         let full_refined_auto_urls = if reuse_available {
-            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, auto_detect, None).0
+            Self::refresh_row_cache_and_refine_wrapped_urls(
+                rows,
+                cache,
+                clusters,
+                auto_detect,
+                None,
+            )
+            .0
         } else {
             refined_auto_urls
         };
@@ -1207,12 +1224,18 @@ impl Buffer {
     fn debug_verify_against_oracle(
         rows: &mut [Row],
         cache: &mut [Option<RowCacheEntry>],
+        clusters: &ClusterTable,
         auto_detect: bool,
         actual: (&[TChar], &[FormatTag], &[usize], &[usize]),
         context: &str,
     ) {
-        let (oracle_refined, _) =
-            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, auto_detect, None);
+        let (oracle_refined, _) = Self::refresh_row_cache_and_refine_wrapped_urls(
+            rows,
+            cache,
+            clusters,
+            auto_detect,
+            None,
+        );
         let oracle = Self::merge_row_caches_full(cache, &oracle_refined);
         assert_eq!(
             actual,
@@ -1231,6 +1254,7 @@ impl Buffer {
     fn debug_verify_against_oracle(
         _rows: &mut [Row],
         _cache: &mut [Option<RowCacheEntry>],
+        _clusters: &ClusterTable,
         _auto_detect: bool,
         _actual: (&[TChar], &[FormatTag], &[usize], &[usize]),
         _context: &str,
@@ -1272,6 +1296,7 @@ impl Buffer {
         let result = Self::rows_as_tchars_and_tags_cached(
             &mut rows[..visible_start],
             &mut cache[..visible_start],
+            &self.clusters,
             auto_detect,
         );
 
@@ -1338,6 +1363,7 @@ impl Buffer {
     fn rows_as_tchars_and_tags_cached(
         rows: &mut [Row],
         cache: &mut [Option<RowCacheEntry>],
+        clusters: &ClusterTable,
         auto_detect: bool,
     ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
         // ── Step 1 (+ 1.5): ensure every row has an up-to-date cache entry,
@@ -1349,8 +1375,13 @@ impl Buffer {
         // reused from (see that parameter's doc comment), so
         // redetection gating must stay disabled — every group with URL
         // signal is always redetected, matching the pre-Part-C behavior.
-        let (refined_auto_urls, _merge_floor) =
-            Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, auto_detect, None);
+        let (refined_auto_urls, _merge_floor) = Self::refresh_row_cache_and_refine_wrapped_urls(
+            rows,
+            cache,
+            clusters,
+            auto_detect,
+            None,
+        );
 
         // ── Step 2: merge per-row results into the global flat vectors. This
         // is a pure function of `(cache, refined_auto_urls)` — see
@@ -1681,6 +1712,7 @@ impl Buffer {
     fn refresh_row_cache_and_refine_wrapped_urls(
         rows: &mut [Row],
         cache: &mut [Option<RowCacheEntry>],
+        clusters: &ClusterTable,
         auto_detect: bool,
         previous: Option<MergedWindow<'_>>,
     ) -> (Vec<(usize, Vec<AutoUrlRange>)>, Option<usize>) {
@@ -1714,7 +1746,7 @@ impl Buffer {
                             .as_ref()
                             .is_some_and(|e| e.bytes.is_empty() && !e.chars.is_empty()));
                 if needs_rebuild {
-                    cache[row_idx] = Some(Self::flatten_row(row, auto_detect));
+                    cache[row_idx] = Some(Self::flatten_row(row, clusters, auto_detect));
                     row.mark_clean();
                 }
                 needs_rebuild
@@ -1812,7 +1844,7 @@ impl Buffer {
     /// When `auto_detect` is `true`, also builds the UTF-8 byte buffer and
     /// the byte→char map in the same cell loop, and runs
     /// [`url_detect::find_urls_bytes`] to populate `auto_urls`.
-    fn flatten_row(row: &Row, auto_detect: bool) -> RowCacheEntry {
+    fn flatten_row(row: &Row, clusters: &ClusterTable, auto_detect: bool) -> RowCacheEntry {
         let mut chars: Vec<TChar> = Vec::new();
         let mut tags: Vec<FormatTag> = Vec::new();
         let mut bytes: Vec<u8> = Vec::new();
@@ -1826,8 +1858,8 @@ impl Buffer {
             }
 
             let char_idx = chars.len();
-            let tc = cell.tchar();
-            chars.push(tc.clone());
+            let tc = *cell.tchar();
+            chars.push(tc);
 
             // `Cell::image_cell` always constructs with
             // `is_wide_continuation: false`, so an image cell is never
@@ -1842,7 +1874,7 @@ impl Buffer {
 
             // Build the byte mirror in the same pass when auto-detect is on.
             if auto_detect {
-                let tc_bytes = tc.as_bytes();
+                let tc_bytes = tc.as_bytes_with(clusters);
                 // `char_idx` fits in u32 for any reasonable row width; saturate
                 // defensively. Rows never exceed a few thousand cells.
                 let char_idx_u32 = u32::try_from(char_idx).unwrap_or(u32::MAX);
@@ -1926,6 +1958,18 @@ impl Buffer {
     #[must_use]
     pub const fn has_saved_cursor(&self) -> bool {
         self.saved_cursor.is_some()
+    }
+
+    /// The table that resolves this buffer's `TChar::Cluster` cells to text.
+    #[must_use]
+    pub const fn clusters(&self) -> &ClusterTable {
+        &self.clusters
+    }
+
+    /// Mutable access to the cluster table, for interning the clusters of
+    /// text about to be written.
+    pub const fn clusters_mut(&mut self) -> &mut ClusterTable {
+        &mut self.clusters
     }
 
     /// Return the terminal width (columns).
@@ -2057,7 +2101,7 @@ impl Buffer {
                 if matches!(tc, TChar::NewLine) {
                     break;
                 }
-                write!(&mut row_text, "{tc}").unwrap_or_default();
+                write!(&mut row_text, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
             }
 
             let trimmed = row_text.trim_end();
@@ -2122,7 +2166,7 @@ impl Buffer {
                 if matches!(tc, TChar::NewLine) {
                     break;
                 }
-                write!(&mut row_text, "{tc}").unwrap_or_default();
+                write!(&mut row_text, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
             }
 
             let trimmed = row_text.trim_end();
@@ -3113,6 +3157,7 @@ mod incremental_merge_equivalence_tests {
         let (refined, _merge_floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
             &mut rows[visible_start..visible_end],
             &mut cache[visible_start..visible_end],
+            &buf.clusters,
             auto_detect,
             None,
         );
@@ -3332,6 +3377,7 @@ mod incremental_merge_tests {
         let (refined, _merge_floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
             &mut rows[visible_start..visible_end],
             &mut cache[visible_start..visible_end],
+            &buf.clusters,
             auto_detect,
             None,
         );
@@ -5168,6 +5214,7 @@ mod incremental_url_refinement_tests {
         let (refined, floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
             &mut rows[..8],
             &mut cache[..8],
+            &buf.clusters,
             auto_detect,
             previous,
         );
@@ -5186,8 +5233,13 @@ mod incremental_url_refinement_tests {
         let auto_detect = buf.auto_detect_urls;
         let previous = buf.merge_cache.as_ref().map(MergedWindow::from_cache);
         let (rows, cache, _) = buf.rows.split_mut();
-        let (_refined, floor) =
-            Buffer::refresh_row_cache_and_refine_wrapped_urls(rows, cache, auto_detect, previous);
+        let (_refined, floor) = Buffer::refresh_row_cache_and_refine_wrapped_urls(
+            rows,
+            cache,
+            &buf.clusters,
+            auto_detect,
+            previous,
+        );
         assert_eq!(floor, None);
     }
 }

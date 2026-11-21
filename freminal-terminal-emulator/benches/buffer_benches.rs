@@ -24,6 +24,7 @@
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use freminal_common::buffer_states::{
+    cluster_table::ClusterTable,
     modes::{
         application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm, lnm::Lnm,
         s8c1t::S8c1t,
@@ -214,12 +215,13 @@ impl NonAsciiCorpus {
 
 /// `kind`'s seed repeated as many whole times as fit in `target_bytes` (at
 /// least once), as UTF-8 bytes ending on a line boundary. Setup code: panics
-/// if a grapheme is longer than `TChar` can store inline, because the handler
-/// would silently drop that text and shorten the workload.
+/// if a grapheme is longer than `TChar` accepts, because the handler would
+/// silently drop that text and shorten the workload.
 fn non_ascii_payload(kind: NonAsciiCorpus, target_bytes: usize) -> Vec<u8> {
     let seed = kind.seed();
     let text = seed.repeat((target_bytes / seed.len()).max(1));
-    TChar::from_string(&text).expect("non-ASCII corpus graphemes must fit TChar's inline capacity");
+    TChar::from_string(&text, &mut ClusterTable::new())
+        .expect("non-ASCII corpus graphemes must fit TChar's grapheme limit");
     text.into_bytes()
 }
 

@@ -12,6 +12,8 @@
 /// Which of the two terminal buffers is currently active.
 pub mod buffer_type;
 pub mod charset;
+/// `ClusterTable` — the per-pane store of grapheme clusters too long to hold inline.
+pub mod cluster_table;
 /// `CommandBlock` — a single shell command's full lifecycle from OSC 133 markers.
 pub mod command_block;
 /// Cursor state types: position, colors, decorations, and reverse-video.

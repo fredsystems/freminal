@@ -39,7 +39,7 @@ fn screen(emulator: &TerminalEmulator) -> Vec<String> {
             (0..buffer.terminal_width())
                 .map(|col| row.resolve_cell(col))
                 .filter(|cell| !cell.is_continuation())
-                .map(|cell| cell.tchar().to_string())
+                .map(|cell| cell.tchar().display_with(buffer.clusters()).to_string())
                 .collect::<String>()
                 .trim_end()
                 .to_owned()

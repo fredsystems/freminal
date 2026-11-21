@@ -3,7 +3,9 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+use freminal_common::buffer_states::{
+    cluster_table::ClusterLookup, format_tag::FormatTag, tchar::TChar,
+};
 
 use crate::image_store::ImagePlacement;
 
@@ -119,13 +121,14 @@ impl Cell {
         self.value.display_width()
     }
 
-    /// Converts the cell's character value to a UTF-8 `String`.
+    /// Converts the cell's character value to a UTF-8 `String`, resolving a
+    /// `Cluster` through `clusters`.
     #[must_use]
-    pub fn into_utf8(&self) -> String {
+    pub fn into_utf8(&self, clusters: &impl ClusterLookup) -> String {
         match self.value {
             TChar::Ascii(c) => (c as char).to_string(),
             TChar::Utf8(_, _) | TChar::Cluster(_) => {
-                String::from_utf8_lossy(self.value.as_bytes()).to_string()
+                String::from_utf8_lossy(self.value.as_bytes_with(clusters)).to_string()
             }
             TChar::Space => " ".to_string(),
             TChar::NewLine => "\n".to_string(),
@@ -171,7 +174,7 @@ impl Cell {
 #[cfg(test)]
 mod cell_tests {
     use super::*;
-    use freminal_common::buffer_states::tchar::TChar;
+    use freminal_common::buffer_states::{cluster_table::ClusterTable, tchar::TChar};
 
     #[test]
     fn test_cell_creation() {
@@ -181,7 +184,7 @@ mod cell_tests {
         assert!(!cell.is_continuation());
 
         let wide_char = TChar::from('あ');
-        let wide_cell = Cell::new(wide_char.clone(), FormatTag::default());
+        let wide_cell = Cell::new(wide_char, FormatTag::default());
         assert_eq!(wide_cell.tchar(), &wide_char);
         assert!(wide_cell.is_head());
         assert!(!wide_cell.is_continuation());
@@ -231,16 +234,26 @@ mod cell_tests {
 
     #[test]
     fn test_cell_into_utf8() {
+        let table = ClusterTable::new();
         let ascii_cell = Cell::new(TChar::Ascii(b'A'), FormatTag::default());
-        assert_eq!(ascii_cell.into_utf8(), "A");
+        assert_eq!(ascii_cell.into_utf8(&table), "A");
 
         let wide_cell = Cell::new(TChar::from('あ'), FormatTag::default());
-        assert_eq!(wide_cell.into_utf8(), "あ");
+        assert_eq!(wide_cell.into_utf8(&table), "あ");
 
         let space_cell = Cell::new(TChar::Space, FormatTag::default());
-        assert_eq!(space_cell.into_utf8(), " ");
+        assert_eq!(space_cell.into_utf8(&table), " ");
 
         let newline_cell = Cell::new(TChar::NewLine, FormatTag::default());
-        assert_eq!(newline_cell.into_utf8(), "\n");
+        assert_eq!(newline_cell.into_utf8(&table), "\n");
+    }
+
+    #[test]
+    fn test_cell_into_utf8_resolves_a_cluster_through_the_table() {
+        let mut table = ClusterTable::new();
+        let text = "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let cell = Cell::new(TChar::from_cluster(text, &mut table), FormatTag::default());
+        assert_eq!(cell.into_utf8(&table), text);
+        assert_eq!(cell.into_utf8(&ClusterTable::new()), "\u{FFFD}");
     }
 }

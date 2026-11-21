@@ -40,6 +40,7 @@ use freminal::gui::renderer::{
 };
 use freminal::gui::shaping::ShapingCache;
 use freminal::gui::terminal::cursor_appearance::CursorAppearance;
+use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
 use freminal_common::buffer_states::cursor::StateColors;
 use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations, UnderlineStyle};
 use freminal_common::buffer_states::format_tag::FormatTag;
@@ -173,7 +174,7 @@ fn bursty_payload(rounds: usize) -> Vec<Vec<u8>> {
 
 /// The non-ASCII text families the snapshot benchmark exercises alongside the
 /// ASCII and SGR payloads. Every grapheme cluster in every family is at most
-/// 16 UTF-8 bytes (the inline capacity of `TChar::Utf8`); a longer cluster would
+/// 16 UTF-8 bytes (the longest grapheme `TChar` accepts); a longer cluster would
 /// make the handler drop the whole chunk and the workload would measure
 /// nothing. `non_ascii_screen_payload` checks that.
 #[derive(Clone, Copy)]
@@ -239,11 +240,12 @@ impl NonAsciiCorpus {
 /// About a screen's worth (~4 KB) of `kind`'s seed, repeated as many whole
 /// times as fit, with CR LF line ends so each line starts at column 0 and the
 /// visible window fills the way a real program's output does. Setup code:
-/// panics if a grapheme is longer than `TChar` can store inline.
+/// panics if a grapheme is longer than `TChar` accepts.
 fn non_ascii_screen_payload(kind: NonAsciiCorpus) -> Vec<u8> {
     let seed = kind.seed();
     let text = seed.repeat((4096 / seed.len()).max(1));
-    TChar::from_string(&text).expect("non-ASCII corpus graphemes must fit TChar's inline capacity");
+    TChar::from_string(&text, &mut ClusterTable::new())
+        .expect("non-ASCII corpus graphemes must fit TChar's grapheme limit");
     text.replace('\n', "\r\n").into_bytes()
 }
 
@@ -530,6 +532,7 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
                 let _ = cache.shape_visible(
                     &base_chars,
                     &base_tags,
+                    &ClusterTableView::default(),
                     width,
                     &mut fm,
                     cell_w,
@@ -563,6 +566,7 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
                 std::hint::black_box(cache.shape_visible(
                     edited,
                     &base_tags,
+                    &ClusterTableView::default(),
                     width,
                     fm,
                     *cell_w,
@@ -601,6 +605,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
                     std::hint::black_box(cache.shape_visible(
                         &chars,
                         &tags,
+                        &ClusterTableView::default(),
                         width,
                         &mut fm,
                         cell_w,
@@ -623,6 +628,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
         let _ = cache.shape_visible(
             &chars,
             &tags,
+            &ClusterTableView::default(),
             width,
             &mut fm,
             cell_w,
@@ -634,6 +640,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
             std::hint::black_box(cache.shape_visible(
                 &chars,
                 &tags,
+                &ClusterTableView::default(),
                 width,
                 &mut fm,
                 cell_w,
@@ -741,6 +748,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
             std::hint::black_box(cache.shape_visible(
                 frame_chars,
                 frame_tags,
+                &ClusterTableView::default(),
                 width,
                 &mut fm,
                 cell_w,
@@ -777,6 +785,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
             let _ = cache.shape_visible(
                 &chars,
                 &tags,
+                &ClusterTableView::default(),
                 width,
                 &mut fm,
                 cell_w,
@@ -788,6 +797,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
                 std::hint::black_box(cache.shape_visible(
                     &chars,
                     &tags,
+                    &ClusterTableView::default(),
                     width,
                     &mut fm,
                     cell_w,
@@ -808,7 +818,6 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
     // roughly the reciprocal of `shape_visible_identical_redraw`. That gap
     // is the prize.
     {
-        use freminal_common::buffer_states::tchar::TChar;
         let (tall_chars, tags) = ligature_heavy_visible_chars(width, height + 32);
         let lines: Vec<Vec<TChar>> = tall_chars
             .split(|c| matches!(c, TChar::NewLine))
@@ -840,6 +849,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
                 std::hint::black_box(cache.shape_visible(
                     w,
                     &tags,
+                    &ClusterTableView::default(),
                     width,
                     &mut fm,
                     cell_w,
@@ -876,6 +886,7 @@ fn build_shaped_lines_for_size(
     let lines = cache.shape_visible(
         &chars,
         &tags,
+        &ClusterTableView::default(),
         width,
         &mut fm,
         cell_w,
@@ -958,6 +969,7 @@ fn build_shaped_lines_for_background_corpus(
     let lines = cache.shape_visible(
         &chars,
         &tags,
+        &ClusterTableView::default(),
         width,
         &mut fm,
         cell_w,
@@ -1064,6 +1076,7 @@ fn build_shaped_lines_for_decorated_size(
     let lines = cache.shape_visible(
         &chars,
         &tags,
+        &ClusterTableView::default(),
         width,
         &mut fm,
         cell_w,
@@ -1100,6 +1113,7 @@ fn build_shaped_lines_for_indexed_size(
     let lines = cache.shape_visible(
         &snap.visible_chars,
         &snap.visible_tags,
+        &snap.clusters,
         width,
         &mut fm,
         cell_w,

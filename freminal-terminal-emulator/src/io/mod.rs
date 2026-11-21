@@ -158,6 +158,11 @@ pub struct SearchCorpus {
     /// Scrollback followed by the visible window, rows separated by
     /// [`TChar::NewLine`].
     pub chars: Vec<TChar>,
+    /// Resolves the `TChar::Cluster` cells in `chars` to text.
+    ///
+    /// Taken in the same call that cut `chars`, so it resolves every id in the
+    /// corpus however far the live table has since moved on.
+    pub clusters: freminal_common::buffer_states::cluster_table::ClusterTableView,
 }
 
 /// Commands sent from the PTY processing thread to the GUI thread.

@@ -20,6 +20,7 @@ use freminal_buffer::image_store::{
 };
 use freminal_buffer::row::Row;
 use freminal_common::buffer_states::{
+    cluster_table::ClusterTable,
     cursor::StateColors,
     fonts::{FontDecorationFlags, FontWeight},
     format_tag::FormatTag,
@@ -170,11 +171,15 @@ fn non_ascii_corpus(kind: NonAsciiCorpus, target_bytes: usize) -> String {
 
 /// `non_ascii_corpus` converted to `TChar`s on grapheme boundaries, the way the
 /// buffer-level benchmarks take their input. Setup code: a grapheme longer than
-/// `TChar` can store inline is a corpus bug, so it panics rather than silently
-/// shortening the workload.
+/// `TChar` accepts is a corpus bug, so it panics rather than silently
+/// shortening the workload. The cluster table is local to this helper: the
+/// workload is the text and its cell count, not the cluster storage.
 fn non_ascii_tchars(kind: NonAsciiCorpus, target_bytes: usize) -> Vec<TChar> {
-    TChar::from_string(&non_ascii_corpus(kind, target_bytes))
-        .expect("non-ASCII corpus graphemes must fit TChar's inline capacity")
+    TChar::from_string(
+        &non_ascii_corpus(kind, target_bytes),
+        &mut ClusterTable::new(),
+    )
+    .expect("non-ASCII corpus graphemes must fit TChar's grapheme limit")
 }
 
 // ---------------------------------------------------------------
@@ -821,7 +826,7 @@ fn bench_cursor_ops(c: &mut Criterion) {
             |mut buf| {
                 for row in 0..ROWS {
                     buf.set_cursor_pos(Some(0), Some(row));
-                    let line: Vec<TChar> = (0..COLS).map(|i| letters[i % 26].clone()).collect();
+                    let line: Vec<TChar> = (0..COLS).map(|i| letters[i % 26]).collect();
                     buf.insert_text(&line);
                 }
             },
@@ -858,7 +863,7 @@ fn bench_lf_heavy(c: &mut Criterion) {
             |mut buf| {
                 for i in 0..LF_COUNT {
                     // Write one character per line so rows are not empty.
-                    buf.insert_text(&[letters[i % 26].clone()]);
+                    buf.insert_text(&[letters[i % 26]]);
                     buf.handle_lf();
                 }
             },
@@ -1225,7 +1230,7 @@ fn bench_lf_heavy_bce(c: &mut Criterion) {
             },
             |mut buf| {
                 for i in 0..LF_COUNT {
-                    buf.insert_text(&[letters[i % 26].clone()]);
+                    buf.insert_text(&[letters[i % 26]]);
                     buf.handle_lf();
                 }
             },
@@ -1540,14 +1545,16 @@ fn build_non_ascii_compact_block(
         .map(|i| {
             let mut row = Row::new(width);
             let mut cols = 0usize;
-            let mut chars: Vec<TChar> = Vec::new();
-            for t in graphemes.iter().cycle().skip(7 * i) {
-                cols += t.display_width();
-                if cols > width {
-                    break;
-                }
-                chars.push(t.clone());
-            }
+            let chars: Vec<TChar> = graphemes
+                .iter()
+                .cycle()
+                .skip(7 * i)
+                .take_while(|t| {
+                    cols += t.display_width();
+                    cols <= width
+                })
+                .copied()
+                .collect();
             assert!(
                 chars.iter().any(|t| matches!(t, TChar::Utf8(..))),
                 "every non-ASCII row must hold at least one multi-byte cell"

@@ -51,6 +51,7 @@ use crate::gui::font_manager::FontManager;
 use crate::gui::ligature_shaping::LigatureShaping;
 use crate::gui::shaping::ShapingCache;
 use crate::gui::terminal::cursor_appearance::CursorAppearance;
+use freminal_common::buffer_states::cluster_table::ClusterTableView;
 use freminal_common::buffer_states::cursor::{ReverseVideo, StateColors};
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
@@ -466,6 +467,7 @@ impl HeadlessRenderer {
         let lines = shaping.shape_visible(
             &chars,
             &tags,
+            &ClusterTableView::default(),
             frame.cols,
             font_manager,
             cell_width_f32,

@@ -20,11 +20,13 @@
 //! encodings, which the module does not promise to preserve.
 //!
 //! The decoder also yields `TChar::Cluster` cells whenever the input carries
-//! the cluster tag. Because random bytes reach that tag only rarely, the target
-//! additionally builds a row from the input read as text, with grapheme
-//! clusters of every length (inline `Utf8` and heap `Cluster`), and asserts
-//! that the row survives `from_row` / `to_bytes` / `from_bytes` / `to_row`
-//! cell for cell.
+//! the cluster tag, with any id; such a cell resolves to U+FFFD against a table
+//! that does not hold it. Because random bytes reach that tag only rarely, the
+//! target additionally builds a row from the input read as text, with grapheme
+//! clusters of every length (inline `Utf8` and table-held `Cluster`) interned
+//! in a local `ClusterTable`, and asserts that the row survives `from_row` /
+//! `to_bytes` / `from_bytes` / `to_row` cell for cell and that every decoded
+//! cell resolves to the same text through that table.
 
 #![no_main]
 
@@ -33,21 +35,23 @@ use freminal_buffer::{
     compact_row::CompactRow,
     row::{Row, RowJoin, RowOrigin},
 };
-use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+use freminal_common::buffer_states::{
+    cluster_table::ClusterTable, format_tag::FormatTag, tchar::TChar,
+};
 use libfuzzer_sys::fuzz_target;
 
 /// Build a row whose cells are clusters of varying byte length cut from `text`.
 ///
 /// The cut points are derived from the cell index, so the same input always
 /// gives the same row, and cluster sizes sweep across the inline capacity.
-fn row_of_clusters(text: &str) -> Row {
+fn row_of_clusters(text: &str, table: &mut ClusterTable) -> Row {
     let mut cells = Vec::new();
     let mut cluster = String::new();
     for (index, ch) in text.chars().enumerate() {
         cluster.push(ch);
         if cluster.len() > index % 48 {
             cells.push(Cell::new(
-                TChar::from_cluster(&cluster),
+                TChar::from_cluster(&cluster, table),
                 FormatTag::default(),
             ));
             cluster.clear();
@@ -55,7 +59,7 @@ fn row_of_clusters(text: &str) -> Row {
     }
     if !cluster.is_empty() {
         cells.push(Cell::new(
-            TChar::from_cluster(&cluster),
+            TChar::from_cluster(&cluster, table),
             FormatTag::default(),
         ));
     }
@@ -68,7 +72,8 @@ fn row_of_clusters(text: &str) -> Row {
 }
 
 fn assert_cluster_row_round_trips(text: &str) {
-    let row = row_of_clusters(text);
+    let mut table = ClusterTable::new();
+    let row = row_of_clusters(text, &mut table);
     let Some(compact) = CompactRow::from_row(&row) else {
         panic!("a row without images must be compactable");
     };
@@ -81,11 +86,19 @@ fn assert_cluster_row_round_trips(text: &str) {
         encoded.len(),
         "from_bytes must consume every byte"
     );
+    let decoded_row = decoded.to_row();
     assert_eq!(
-        decoded.to_row().cells(),
+        decoded_row.cells(),
         row.cells(),
         "cluster cells changed across the byte round trip"
     );
+    for (original, rebuilt) in row.cells().iter().zip(decoded_row.cells()) {
+        assert_eq!(
+            rebuilt.tchar().as_bytes_with(&table),
+            original.tchar().as_bytes_with(&table),
+            "a decoded cell resolved to different text"
+        );
+    }
 }
 
 fuzz_target!(|data: &[u8]| {
