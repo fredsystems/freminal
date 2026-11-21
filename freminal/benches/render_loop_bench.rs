@@ -171,6 +171,82 @@ fn bursty_payload(rounds: usize) -> Vec<Vec<u8>> {
     chunks
 }
 
+/// The non-ASCII text families the snapshot benchmark exercises alongside the
+/// ASCII and SGR payloads. Every grapheme cluster in every family is at most
+/// 16 UTF-8 bytes (the inline capacity of `TChar::Utf8`); a longer cluster would
+/// make the handler drop the whole chunk and the workload would measure
+/// nothing. `non_ascii_screen_payload` checks that.
+#[derive(Clone, Copy)]
+enum NonAsciiCorpus {
+    /// Wide (two-column) Han, Hiragana, Katakana and Hangul text: every
+    /// grapheme is a single wide scalar.
+    Cjk,
+    /// Latin letters followed by one or more combining marks: multi-scalar
+    /// grapheme clusters that occupy a single column.
+    Combining,
+    /// Single emoji, emoji with a variation selector, skin-tone modifiers,
+    /// ZWJ sequences, flag pairs and a keycap: wide multi-scalar clusters.
+    EmojiZwjFlags,
+    /// ASCII words interleaved with the other three families.
+    Mixed,
+}
+
+impl NonAsciiCorpus {
+    const ALL: [Self; 4] = [Self::Cjk, Self::Combining, Self::EmojiZwjFlags, Self::Mixed];
+
+    /// Benchmark-id suffix for this family.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Cjk => "cjk",
+            Self::Combining => "combining",
+            Self::EmojiZwjFlags => "emoji_zwj_flags",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    /// The fixed text a payload repeats: lines of ASCII spaces and `\n`
+    /// between non-ASCII words.
+    const fn seed(self) -> &'static str {
+        match self {
+            Self::Cjk => {
+                "日本語のテキストを表示します 漢字かなカナ\n\
+                 한국어 텍스트 렌더링 시험 입니다\n\
+                 中文字符宽度测试 全角文字混合\n\
+                 東京 大阪 京都 名古屋 札幌 福岡\n"
+            }
+            Self::Combining => {
+                "cafe\u{301} re\u{301}sume\u{301} nai\u{308}ve a\u{308}\u{304} o\u{302}\u{323} n\u{303}\n\
+                 u\u{308}\u{301}\u{300} a\u{300}\u{301}\u{302}\u{303}\u{304} e\u{301} i\u{308} o\u{308}\n\
+                 t\u{300}\u{301}h\u{302}\u{303}e\u{304}\u{305} q\u{306}u\u{307}i\u{308}c\u{309}k\u{30a}\n"
+            }
+            Self::EmojiZwjFlags => {
+                "\u{1F600} \u{1F680} \u{1F389} \u{2764}\u{FE0F} \u{2600}\u{FE0F} \u{2714}\u{FE0F}\n\
+                 \u{1F44D}\u{1F3FD} \u{1F44B}\u{1F3FB} \u{1F9D1}\u{1F3FF}\n\
+                 \u{1F468}\u{200D}\u{1F4BB} \u{1F469}\u{200D}\u{1F680} \
+                 \u{1F469}\u{1F3FD}\u{200D}\u{1F4BB} \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}\n\
+                 \u{1F1FA}\u{1F1F8} \u{1F1EF}\u{1F1F5} \u{1F1E9}\u{1F1EA} \u{1F1EB}\u{1F1F7} 1\u{FE0F}\u{20E3}\n"
+            }
+            Self::Mixed => {
+                "Build \u{2714}\u{FE0F} finished in 日本語 mode for na\u{ef}ve and nai\u{308}ve\n\
+                 deploy \u{1F680} to \u{1F1FA}\u{1F1F8} region \u{1F468}\u{200D}\u{1F4BB} on-call: 山田 さん\n\
+                 n\u{303}o\u{308} warning \u{26A0}\u{FE0F} disk 92% 한국어 ok \u{1F44D}\u{1F3FD}\n\
+                 plain ascii line with no special characters at all, only words\n"
+            }
+        }
+    }
+}
+
+/// About a screen's worth (~4 KB) of `kind`'s seed, repeated as many whole
+/// times as fit, with CR LF line ends so each line starts at column 0 and the
+/// visible window fills the way a real program's output does. Setup code:
+/// panics if a grapheme is longer than `TChar` can store inline.
+fn non_ascii_screen_payload(kind: NonAsciiCorpus) -> Vec<u8> {
+    let seed = kind.seed();
+    let text = seed.repeat((4096 / seed.len()).max(1));
+    TChar::from_string(&text).expect("non-ASCII corpus graphemes must fit TChar's inline capacity");
+    text.replace('\n', "\r\n").into_bytes()
+}
+
 // ---------------------------------------------------------------
 // Helper: make a fresh DummyIo terminal
 // ---------------------------------------------------------------
@@ -292,6 +368,39 @@ fn bench_build_snapshot_after_feed(c: &mut Criterion) {
             BatchSize::SmallInput,
         );
     });
+
+    // Non-ASCII workloads: the same fill-then-snapshot over each corpus. Each
+    // payload is checked once, outside timing, to leave multi-byte cells in
+    // the visible window.
+    for kind in NonAsciiCorpus::ALL {
+        let screen = non_ascii_screen_payload(kind);
+        {
+            let mut terminal = make_terminal();
+            terminal.internal.handle_incoming_data(&screen);
+            let snapshot = terminal.build_snapshot();
+            assert!(
+                snapshot
+                    .visible_chars
+                    .iter()
+                    .any(|t| matches!(t, TChar::Utf8(..))),
+                "non-ASCII payload must produce multi-byte cells in the snapshot"
+            );
+        }
+
+        group.bench_function(format!("build_snapshot_after_feed_{}", kind.label()), |b| {
+            b.iter_batched(
+                || {
+                    let mut terminal = make_terminal();
+                    terminal.internal.handle_incoming_data(&screen);
+                    terminal
+                },
+                |mut terminal| {
+                    std::hint::black_box(terminal.build_snapshot());
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
 
     group.finish();
 }
