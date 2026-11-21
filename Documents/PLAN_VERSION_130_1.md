@@ -1246,7 +1246,12 @@ numerics.
 - **Scope extension approved** (orchestrator, 2026-11-21): `freminal-terminal-emulator/src/ansi_components/apc.rs`,
   only for this change. A fuzz reproducer goes in `fuzz/regressions/` if the stuck state is
   reachable from raw bytes (`freminal-trust-boundary`).
-- **Scheduling:** Task 135, executed after 135.6 (it uses the same limits) and before 135.7.
+- **Wider scope approved** (orchestrator, 2026-11-21): `freminal-common/src/buffer_states/terminal_output.rs`
+  (one payload-free variant), `apc.rs` (remember the `G` introducer across overflow),
+  `terminal_handler/mod.rs` (one arm in `process_outputs` only), `GK`, and a mechanical arm in
+  any exhaustive `TerminalOutput` match that stops compiling. Fuzz reproducer for the
+  oversize-mid-transfer case.
+- **Scheduling:** Task 135, executed after 135.C10 and before 135.7.
 
 #### 135.C6 — A pixel size over 65535 drops the whole PTY resize
 
@@ -1321,6 +1326,9 @@ numerics.
 - **Verification:** after an over-cap `a=f` transfer (one `EFBIG`), tail chunks `a=f,m=1` and
   `a=f,m=0` give no reply and no frame, and the next command works; the same for `a=t`.
 - **Scheduling:** Task 135, executed together with 135.C5 (same abandonment path), after 135.6.
+- **Done.** `KittyTransfer::Discarding(KittyAction)`; `continues_discarded_transfer` swallows a
+  chunk that is bare apart from a repeated `a=` of the abandoned action. `mod.rs`: the import
+  and the enum only.
 
 #### 135.C11 — Host-medium limits are not reachable from the fuzz targets
 
@@ -1334,8 +1342,10 @@ numerics.
   temporary directory and shm namespace created by the harness), never the real filesystem.
 - **Verification:** the two reproducers reach `read_file_window` / `shm_name_is_safe` under
   coverage; `fuzz-replay` green.
-- **Scheduling:** proposed for a later version's fuzz-infrastructure work (it needs a
-  harness design, not a protocol change); the orchestrator confirms the target version.
+- **Scope** (orchestrator, 2026-11-21): `fuzz/fuzz_targets/`, `fuzz/Cargo.toml`, the fuzz
+  target registry in xtask if one exists, `fuzz/README.md`. A sandboxing design choice (for
+  example how to isolate shm names in CI) is a stop-and-propose.
+- **Scheduling:** Task 135 (orchestrator ruling 2026-11-21), executed before the final review.
 
 #### 135.C12 — `fuzz/Cargo.lock` still names version 0.13.0
 
@@ -1349,6 +1359,9 @@ numerics.
 - **Scheduling:** the integration branch `v0.13.1-conformance`, by the orchestrator (it
   belongs with the version bump, not with a task branch); Task 135 restores the file after
   each fuzz run meanwhile.
+- **Resolved** on the integration branch in `047ef8c3` (lock refreshed; `cargo xtask
+bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz runs until the
+  integration branch is merged into it.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
