@@ -1491,6 +1491,43 @@ impl TerminalHandler {
         };
     }
 
+    /// React to a kitty graphics APC the parser dropped for being over its
+    /// size cap.
+    ///
+    /// The dropped command is unknown, so it cannot be answered or run. If a
+    /// chunked transfer is in progress it is assumed to have lost a chunk, and
+    /// carrying on would assemble the image around a hole: the transfer is
+    /// abandoned with `EFBIG` under its own ids and the first chunk's `q`
+    /// (the dropped chunk's `q` is unknowable). Whether the dropped chunk was
+    /// the final one is unknowable too, so the rest of the transfer is
+    /// swallowed (`Discarding`) up to a chunk with `m=0`; any new command ends
+    /// that early.
+    ///
+    /// With no transfer in progress there is nothing to abandon and no ids to
+    /// answer under: the state is left as it is (`Discarding` stays
+    /// `Discarding`, `Idle` stays `Idle`) and nothing is written.
+    pub(super) fn handle_kitty_graphics_dropped(&mut self) {
+        let KittyTransfer::Receiving(state) = &self.kitty_transfer else {
+            tracing::debug!("Kitty graphics: oversize command dropped; no transfer in progress");
+            return;
+        };
+
+        let id = KittyResponseId::for_command(
+            &state.control,
+            state.control.sent_image_id().unwrap_or_default(),
+        );
+        let quiet = state.control.quiet;
+        let action = state.control.action.unwrap_or(KittyAction::Transmit);
+
+        tracing::warn!(
+            "Kitty graphics: chunked transfer abandoned: a chunk was over the APC size cap \
+             and dropped ({} bytes received so far)",
+            state.data.len(),
+        );
+        self.send_kitty_error(id, quiet, KittyGraphicsError::ChunkTransferTooLarge);
+        self.kitty_transfer = KittyTransfer::Discarding(action);
+    }
+
     /// Append a chunk to the in-progress Kitty graphics transfer.
     ///
     /// If `m=0` (final chunk), finalise the transfer and dispatch.
@@ -15870,6 +15907,152 @@ mod tests {
         assert_eq!(
             *handler.buffer().image_store().get(31).unwrap().pixels,
             pixels
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Oversize kitty graphics APC dropped by the parser
+    // ------------------------------------------------------------------
+
+    /// First chunk (`m=1`) of a 2x2 RGB transmit as image 7, with `quiet`.
+    fn wire_chunk_one(quiet: u8) -> Vec<u8> {
+        format!("\x1b_Ga=t,f=24,s=2,v=2,i=7,m=1,q={quiet};AAAAAAAA\x1b\\").into_bytes()
+    }
+
+    /// A chunk over the APC cap, as it arrives on the wire.
+    fn wire_oversize_chunk(more: More) -> Vec<u8> {
+        let m = u8::from(matches!(more, More::Yes));
+        let mut bytes = format!("\x1b_Gm={m};").into_bytes();
+        bytes.extend(std::iter::repeat_n(
+            b'A',
+            crate::ansi_components::apc::MAX_APC_BYTES + 16,
+        ));
+        bytes.extend_from_slice(b"\x1b\\");
+        bytes
+    }
+
+    /// The final chunk (`m=0`) of the transfer started by [`wire_chunk_one`].
+    fn wire_final_chunk() -> Vec<u8> {
+        b"\x1b_Gm=0;AAAA\x1b\\".to_vec()
+    }
+
+    /// A complete single-chunk 1x1 RGB transmit as image 8.
+    fn wire_valid_transmit() -> Vec<u8> {
+        b"\x1b_Ga=t,f=24,s=1,v=1,i=8;AAAA\x1b\\".to_vec()
+    }
+
+    /// Run `bytes` through the real parser and the handler, as a PTY read does.
+    fn feed_wire(
+        handler: &mut TerminalHandler,
+        parser: &mut crate::ansi::FreminalAnsiParser,
+        bytes: &[u8],
+    ) {
+        let outputs = parser.push(bytes);
+        handler.process_outputs(&outputs);
+    }
+
+    #[test]
+    fn dropped_chunk_mid_transfer_replies_efbig_once_and_swallows_the_tail() {
+        let (mut handler, rx) = kitty_handler();
+        let mut parser = crate::ansi::FreminalAnsiParser::new();
+
+        feed_wire(&mut handler, &mut parser, &wire_chunk_one(0));
+        assert!(kitty_receiving(&handler));
+        assert!(rx.try_recv().is_err(), "a first chunk is not answered");
+
+        feed_wire(&mut handler, &mut parser, &wire_oversize_chunk(More::Yes));
+        assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(7)]);
+        assert!(kitty_discarding(&handler));
+
+        feed_wire(&mut handler, &mut parser, &wire_final_chunk());
+        assert!(kitty_idle(&handler));
+        assert!(rx.try_recv().is_err(), "the tail is swallowed silently");
+        assert!(handler.buffer().image_store().get(7).is_none());
+        assert!(!handler.buffer().has_any_image_cell());
+
+        feed_wire(&mut handler, &mut parser, &wire_valid_transmit());
+        assert_eq!(drain_pty_text(&rx), vec!["\x1b_Gi=8;OK\x1b\\".to_string()]);
+        assert!(handler.buffer().image_store().get(8).is_some());
+    }
+
+    #[test]
+    fn dropped_chunk_mid_transfer_is_silent_under_the_first_chunks_q2() {
+        let (mut handler, rx) = kitty_handler();
+        let mut parser = crate::ansi::FreminalAnsiParser::new();
+
+        feed_wire(&mut handler, &mut parser, &wire_chunk_one(2));
+        feed_wire(&mut handler, &mut parser, &wire_oversize_chunk(More::Yes));
+        assert!(kitty_discarding(&handler));
+        feed_wire(&mut handler, &mut parser, &wire_final_chunk());
+
+        assert!(kitty_idle(&handler));
+        assert!(rx.try_recv().is_err(), "q=2 silences the EFBIG reply");
+        assert!(handler.buffer().image_store().get(7).is_none());
+
+        feed_wire(&mut handler, &mut parser, &wire_valid_transmit());
+        assert!(handler.buffer().image_store().get(8).is_some());
+    }
+
+    #[test]
+    fn dropped_final_chunk_ends_the_discard_at_the_next_command() {
+        let (mut handler, rx) = kitty_handler();
+        let mut parser = crate::ansi::FreminalAnsiParser::new();
+
+        feed_wire(&mut handler, &mut parser, &wire_chunk_one(0));
+        // The dropped chunk was the final one, but that cannot be known.
+        feed_wire(&mut handler, &mut parser, &wire_oversize_chunk(More::No));
+        assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(7)]);
+        assert!(kitty_discarding(&handler));
+
+        // A new command is not a continuation chunk: it ends the discard.
+        feed_wire(&mut handler, &mut parser, &wire_valid_transmit());
+        assert!(kitty_idle(&handler));
+        assert!(handler.buffer().image_store().get(8).is_some());
+    }
+
+    #[test]
+    fn dropped_kitty_command_while_idle_changes_nothing_and_replies_nothing() {
+        let (mut handler, rx) = kitty_handler();
+        let mut parser = crate::ansi::FreminalAnsiParser::new();
+
+        feed_wire(&mut handler, &mut parser, &wire_oversize_chunk(More::Yes));
+
+        assert!(kitty_idle(&handler));
+        assert!(rx.try_recv().is_err());
+        assert!(!handler.buffer().has_any_image_cell());
+    }
+
+    #[test]
+    fn dropped_kitty_command_while_discarding_keeps_discarding_silently() {
+        let (mut handler, rx) = kitty_handler();
+        kitty_start_discarding(&mut handler, 530);
+        assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(530)]);
+        let mut parser = crate::ansi::FreminalAnsiParser::new();
+
+        feed_wire(&mut handler, &mut parser, &wire_oversize_chunk(More::Yes));
+
+        assert!(kitty_discarding(&handler));
+        assert_eq!(
+            kitty_discarded_action(&handler),
+            Some(KittyAction::TransmitAndDisplay)
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn dropped_animation_frame_chunk_keeps_the_transfers_action_while_discarding() {
+        let (mut handler, rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_chunk_first(540, vec![0; 8]));
+        kitty_receiving_mut(&mut handler).control.action = Some(KittyAction::AnimationFrame);
+
+        handler.process_outputs(&[
+            freminal_common::buffer_states::terminal_output::TerminalOutput::KittyGraphicsDropped,
+        ]);
+
+        assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(540)]);
+        assert_eq!(
+            kitty_discarded_action(&handler),
+            Some(KittyAction::AnimationFrame)
         );
     }
 }

@@ -2315,6 +2315,9 @@ impl TerminalHandler {
             TerminalOutput::ApplicationProgramCommand(apc) => {
                 self.handle_application_program_command(apc);
             }
+            TerminalOutput::KittyGraphicsDropped => {
+                self.handle_kitty_graphics_dropped();
+            }
             TerminalOutput::RequestTertiaryDeviceAttributes => {
                 self.handle_tertiary_device_attributes();
             }
