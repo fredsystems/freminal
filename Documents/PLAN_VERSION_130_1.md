@@ -900,8 +900,10 @@ action (`a=f` here, and likewise `a=t`/`a=T`) continues the transfer; a differen
 action still discards it.
 
 **Done.** `a=q` (including chunked) goes through `decode_kitty_payload` and stores nothing;
-`continues_kitty_transfer` accepts an actionless or same-action chunk (a same-action chunk
-with other keys is absorbed, as kitty appends a mid-load direct transmit). Two integration
+`continues_kitty_transfer` accepts an actionless or same-action chunk. Decision (spec
+silent, kitty as tie-breaker): a mid-transfer chunk repeating the transfer's action is
+appended to it even when it carries other keys, including a different `i=`; kitty's
+`handle_add_command` likewise appends a direct transmit that arrives mid-load. Two integration
 tests (`string_bare_esc.rs`, `tmux_passthrough.rs`) now send a valid query. The
 `Discarding` tail gap found in review is 135.C10.
 
@@ -939,6 +941,19 @@ Parameters (from 135.1 item 4 and 6):
   `PSHMNAMLEN` 31, Windows `MAX_PATH` 260), cited in its doc comment. Tests: `/name`,
   `name`, `group/name` accepted by the check; empty, NUL, `..` component, at the limit and
   one past it rejected. A rejected name answers the collapsed `EBADF`.
+
+**Done (with 135.C7).** `MAX_KITTY_IMAGE_DIMENSION = 10_000` (`EINVAL:image dimensions too
+large`, raw and `a=f`); PNG decoded as PNG only (`ImageReader::with_format`) with `Limits`
+(10000 per side, `max_alloc` 512 MiB, the `image` default made explicit), over-limit
+`ENOMEM:image too large to decode`; `o=z` inflates to at most `s × v × bpp` (raw) or `S`
+(PNG); `t=f`/`t=t` honour `S`/`O` through `Read::take` on the verified handle; shm names per
+the orchestrator decision (`MAX_SHM_NAME_BYTES` 255 / 31 / 260). Decisions: raw dimensions
+are now checked before the medium is read (they bound the read); for `o=z` the file read is
+bounded by `S` and the file cap only (a compressed stream is not bounded by the pixel count);
+for PNG + `o=z` from a file, `S` is both the read length and the inflate bound, as in kitty
+(the spec defines `S` as the PNG size under compression and as the read size for files,
+without reconciling them). Five reproducers in `fuzz/regressions/terminal_state/`; see
+135.C11 and 135.C12.
 
 Verification adds: `nix develop .#fuzz --command cargo xtask fuzz-replay`.
 
@@ -1297,14 +1312,43 @@ numerics.
   last can store a partial frame or image.
 - **Scope:** `freminal-terminal-emulator/src/terminal_handler/mod.rs` (the `KittyTransfer`
   enum: `Discarding` carries the abandoned `KittyAction`) and `GK` (the four abandon sites and
-  the dispatch). `mod.rs` is outside 135.5's scope; **needs orchestrator approval** of the
-  `mod.rs` edit (the enum only, far from the text path Task 134 edits).
+  the dispatch). `mod.rs` is outside 135.5's scope; **approved by the orchestrator (2026-11-21)**, limited to
+  the `KittyTransfer` enum definition and any direct construction/match sites in `mod.rs`;
+  nothing else in `mod.rs` (Task 134 edits its text path concurrently).
 - **Approach:** `Discarding(KittyAction)`; swallow a chunk `continues_kitty_transfer` would
   accept for that action, through its `m=0` chunk; a different explicit action is processed
   normally.
 - **Verification:** after an over-cap `a=f` transfer (one `EFBIG`), tail chunks `a=f,m=1` and
   `a=f,m=0` give no reply and no frame, and the next command works; the same for `a=t`.
 - **Scheduling:** Task 135, executed together with 135.C5 (same abandonment path), after 135.6.
+
+#### 135.C11 — Host-medium limits are not reachable from the fuzz targets
+
+- **Surfaced:** 135.6 (two of its five reproducers, `kitty-shm-name-over-max` and
+  `kitty-file-window-past-end`, replay only the refusal path, because `terminal_state` runs
+  with the default capabilities, which refuse `t=f`/`t=t`/`t=s`).
+- **Impact:** the shm-name and file-window limits are covered by unit tests only, not by
+  fuzzing.
+- **Scope:** the `terminal_state` fuzz target (or a new target) and its corpus.
+- **Approach:** a fuzz target that allows host media against a sandboxed fixture (a private
+  temporary directory and shm namespace created by the harness), never the real filesystem.
+- **Verification:** the two reproducers reach `read_file_window` / `shm_name_is_safe` under
+  coverage; `fuzz-replay` green.
+- **Scheduling:** proposed for a later version's fuzz-infrastructure work (it needs a
+  harness design, not a protocol change); the orchestrator confirms the target version.
+
+#### 135.C12 — `fuzz/Cargo.lock` still names version 0.13.0
+
+- **Surfaced:** 135.6 verification: `cargo xtask fuzz-replay` rewrites `fuzz/Cargo.lock`
+  (the `freminal-*` package versions) from `0.13.0` to `0.13.1-beta.1`.
+- **Impact:** every fuzz run leaves a modified tracked file; the version bump on the
+  integration branch did not refresh the fuzz lock file. Not caused by Task 135.
+- **Scope:** `fuzz/Cargo.lock`.
+- **Approach:** commit the regenerated lock file with the version bump.
+- **Verification:** `fuzz-replay` leaves the tree clean.
+- **Scheduling:** the integration branch `v0.13.1-conformance`, by the orchestrator (it
+  belongs with the version bump, not with a task branch); Task 135 restores the file after
+  each fuzz run meanwhile.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
