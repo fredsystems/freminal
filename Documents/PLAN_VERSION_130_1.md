@@ -1000,6 +1000,16 @@ image_animation_tick --sample-size 200 --measurement-time 20 --save-baseline bef
 | ---------------------------------------------- | -------------------------- | ---------------------------- |
 | `image_animation_tick/tick_8_images_10_frames` | 276.71 ns [273.73, 279.51] | 273.41 ns (−0.44%, p = 0.34) |
 
+**Done (with 135.C8, 135.C14); benchmark after-capture pending a quiet slot.**
+`FrameWrite::{Edit, Append}` for `a=f`; gaps per the parameters (40 ms only in `GK`); the GUI
+tick takes at most one step to the next gapful frame (no catch-up, all-gapless holds);
+`AnimationControl` carries one-shot `seek`, `loop_reset_generation` and `deletion`
+(`FrameDeletion::renumber` shared by both sides) instead of the sticky `current_frame`;
+`a=a`/`a=c` resolve `I=`; frame data no longer evicts other images and a growing change past
+the frame pool answers `ENOSPC:animation frame storage is full`. Mechanical literal fixes in
+`frame_dirty.rs`, `widget.rs` and the bench; the two `frame_dirty.rs` tests changed setup only
+(50 ms back-date, frame-2 pointer). Only the latest deletion is carried to the GUI: 135.C17.
+
 #### 135.8 — `d=f` / `d=F` delete frame `r`
 
 Scope: `GK` (the `d=f/F` arm) and tests.
@@ -1481,6 +1491,20 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** a unit test with values whose product exceeds `u32::MAX` reports a
   saturated value and does not panic.
 - **Scheduling:** Task 135, executed with 135.C15.
+
+#### 135.C17 — Two frame deletions between GUI ticks lose the first renumbering
+
+- **Surfaced:** 135.7 implementer report.
+- **Impact:** `AnimationControl.deletion` holds only the latest `d=f`. If two arrive before
+  the GUI ticks, the clock applies only the second renumbering; the per-tick clamp keeps it in
+  range, but it can show the wrong logical frame until the next seek or loop.
+- **Scope:** `IS` (`AnimationControl`) and `view_state.rs` (the tick).
+- **Approach:** carry a small bounded list of pending deletions (generation and frame each,
+  capped with a named constant; on overflow fall back to a reset to frame 1), applied in
+  order by the tick.
+- **Verification:** two deletions before one tick leave the clock on the same logical frame
+  as two ticks would; the overflow case resets to frame 1.
+- **Scheduling:** Task 135, executed after 135.C16.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
