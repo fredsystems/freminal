@@ -159,12 +159,43 @@ impl FrameDeletion {
     }
 }
 
+/// How many frame deletions an [`AnimationControl`] remembers for a playback
+/// clock that has not looked at it since they happened.
+///
+/// The GUI clock only looks once per tick, and a program can delete several
+/// frames in between. Each deletion renumbers the frames after it, so the
+/// clock has to replay all of them, in order, to land on the same logical
+/// frame; a clock that is further behind than this gives up and starts over
+/// from the root frame rather than guess. Eight is far more than a program
+/// issues within one frame interval, and keeps the control a small `Copy`
+/// value that travels in the snapshot.
+pub const MAX_PENDING_FRAME_DELETIONS: usize = 8;
+
+/// The frame deletions a playback clock has not applied yet, oldest first.
+///
+/// Produced by [`AnimationControl::pending_deletions`]; holds at most
+/// [`MAX_PENDING_FRAME_DELETIONS`] entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingDeletions {
+    entries: [FrameDeletion; MAX_PENDING_FRAME_DELETIONS],
+    len: usize,
+}
+
+impl PendingDeletions {
+    /// The pending deletions in the order they happened. Empty when the
+    /// clock is up to date.
+    #[must_use]
+    pub fn as_slice(&self) -> &[FrameDeletion] {
+        self.entries.get(..self.len).unwrap_or(&[])
+    }
+}
+
 /// Declarative animation-playback state carried on an animated image.
 ///
 /// Set by kitty `a=a` control commands on the PTY thread; shipped in the
 /// snapshot; consumed by the GUI's wall-clock frame selector. Holds
 /// only *declared* parameters — NOT the wall-clock playback cursor (that is
-/// GUI-side, ephemeral, and never in the buffer or snapshot). The three
+/// GUI-side, ephemeral, and never in the buffer or snapshot). The
 /// generation-carrying fields are one-shot events, not sticky state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnimationControl {
@@ -180,6 +211,11 @@ pub struct AnimationControl {
     pub loop_reset_generation: u32,
     /// The most recent frame deletion.
     pub deletion: FrameDeletion,
+    /// The deletions before [`Self::deletion`], newest first, so that a
+    /// clock which missed several can replay them (see
+    /// [`MAX_PENDING_FRAME_DELETIONS`]). Entry `n` has generation
+    /// `deletion.generation - (n + 1)`.
+    pub earlier_deletions: [FrameDeletion; MAX_PENDING_FRAME_DELETIONS - 1],
 }
 
 impl Default for AnimationControl {
@@ -190,7 +226,61 @@ impl Default for AnimationControl {
             seek: FrameSeek::default(),
             loop_reset_generation: 0,
             deletion: FrameDeletion::default(),
+            earlier_deletions: [FrameDeletion::default(); MAX_PENDING_FRAME_DELETIONS - 1],
         }
+    }
+}
+
+impl AnimationControl {
+    /// Record that frame `frame` (1-based, in the numbering before the
+    /// deletion) was deleted, remembering the deletions that came before it.
+    pub const fn record_deletion(&mut self, frame: u32) {
+        let previous = self.deletion;
+        self.earlier_deletions.rotate_right(1);
+        if let Some(newest) = self.earlier_deletions.first_mut() {
+            *newest = previous;
+        }
+        self.deletion = FrameDeletion {
+            generation: previous.generation.wrapping_add(1),
+            frame,
+            seek_generation: self.seek.generation,
+        };
+    }
+
+    /// The deletions made since a clock last applied generation `seen`,
+    /// oldest first.
+    ///
+    /// `None` means the clock cannot be brought up to date: it is more than
+    /// [`MAX_PENDING_FRAME_DELETIONS`] deletions behind, or its `seen`
+    /// generation does not belong to this control's history at all (the image
+    /// was replaced). The caller then restarts from the root frame.
+    #[must_use]
+    pub fn pending_deletions(&self, seen: u32) -> Option<PendingDeletions> {
+        let mut newest_first = [FrameDeletion::default(); MAX_PENDING_FRAME_DELETIONS];
+        let mut len = 0;
+        let mut expected = self.deletion.generation;
+        let history = std::iter::once(&self.deletion).chain(self.earlier_deletions.iter());
+        for entry in history {
+            if expected == seen {
+                break;
+            }
+            // An entry out of sequence means the history was not recorded
+            // through `record_deletion`; refuse to replay it.
+            if entry.generation != expected {
+                return None;
+            }
+            *newest_first.get_mut(len)? = *entry;
+            len += 1;
+            expected = expected.wrapping_sub(1);
+        }
+        if expected != seen {
+            return None;
+        }
+        newest_first.get_mut(..len)?.reverse();
+        Some(PendingDeletions {
+            entries: newest_first,
+            len,
+        })
     }
 }
 
@@ -1940,6 +2030,125 @@ mod tests {
         assert_eq!(deleted_root.renumber(1, 1), 1);
         assert_eq!(deleted_root.renumber(2, 1), 1);
         assert_eq!(deleted_root.renumber(1, 0), 1);
+    }
+
+    /// The `(generation, frame)` pairs of a pending list, oldest first.
+    fn pending_pairs(pending: PendingDeletions) -> Vec<(u32, u32)> {
+        pending
+            .as_slice()
+            .iter()
+            .map(|deletion| (deletion.generation, deletion.frame))
+            .collect()
+    }
+
+    #[test]
+    fn record_deletion_numbers_each_deletion_and_notes_the_seek_it_followed() {
+        let mut control = AnimationControl::default();
+        control.record_deletion(3);
+        control.seek.generation = 7;
+        control.record_deletion(2);
+
+        assert_eq!(
+            control.deletion,
+            FrameDeletion {
+                generation: 2,
+                frame: 2,
+                seek_generation: 7,
+            }
+        );
+        assert_eq!(
+            control.earlier_deletions.first().copied(),
+            Some(FrameDeletion {
+                generation: 1,
+                frame: 3,
+                seek_generation: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn pending_deletions_is_empty_for_a_clock_that_is_up_to_date() {
+        let mut control = AnimationControl::default();
+        assert_eq!(
+            control.pending_deletions(0).map(pending_pairs),
+            Some(vec![])
+        );
+
+        control.record_deletion(2);
+        assert_eq!(
+            control.pending_deletions(1).map(pending_pairs),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn pending_deletions_lists_the_unseen_ones_oldest_first() {
+        let mut control = AnimationControl::default();
+        control.record_deletion(4);
+        control.record_deletion(2);
+        control.record_deletion(1);
+
+        assert_eq!(
+            control.pending_deletions(0).map(pending_pairs),
+            Some(vec![(1, 4), (2, 2), (3, 1)])
+        );
+        assert_eq!(
+            control.pending_deletions(1).map(pending_pairs),
+            Some(vec![(2, 2), (3, 1)]),
+            "a clock that applied the first one only needs the rest"
+        );
+    }
+
+    #[test]
+    fn pending_deletions_covers_exactly_the_window_and_no_more() {
+        let mut control = AnimationControl::default();
+        for frame in 1..=9 {
+            control.record_deletion(frame);
+        }
+
+        let in_window = control
+            .pending_deletions(1)
+            .expect("eight behind is within the window");
+        assert_eq!(in_window.as_slice().len(), MAX_PENDING_FRAME_DELETIONS);
+        assert_eq!(
+            in_window.as_slice().first().map(|d| d.generation),
+            Some(2),
+            "oldest first"
+        );
+        assert_eq!(
+            control.pending_deletions(0),
+            None,
+            "nine behind cannot be replayed"
+        );
+    }
+
+    #[test]
+    fn pending_deletions_survives_generation_wraparound() {
+        let mut control = AnimationControl::default();
+        control.deletion.generation = u32::MAX - 1;
+        control.record_deletion(5);
+        control.record_deletion(3);
+
+        assert_eq!(control.deletion.generation, 0, "the counter wrapped");
+        assert_eq!(
+            control.pending_deletions(u32::MAX - 1).map(pending_pairs),
+            Some(vec![(u32::MAX, 5), (0, 3)])
+        );
+    }
+
+    #[test]
+    fn pending_deletions_refuses_a_generation_outside_its_history() {
+        let mut control = AnimationControl::default();
+        control.record_deletion(2);
+
+        // A clock that saw a later generation than this control has (the
+        // image was replaced by a fresh one).
+        assert_eq!(control.pending_deletions(5), None);
+
+        // A history that was not recorded in sequence is not replayed.
+        let mut forged = AnimationControl::default();
+        forged.deletion.generation = 3;
+        assert_eq!(forged.pending_deletions(0), None);
     }
 
     #[test]

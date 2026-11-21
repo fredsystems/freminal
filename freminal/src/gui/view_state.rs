@@ -216,9 +216,13 @@ impl ImageAnimationClock {
     /// keep the clock inside the frame count. Returns whether the displayed
     /// frame number changed.
     ///
-    /// A seek and a deletion that arrive together are applied in the order
-    /// they happened (the deletion records the seek generation it followed),
-    /// because the seek names a frame in the numbering of its own time.
+    /// Every deletion the clock has not seen is applied, oldest first, each
+    /// renumbering the frame the way the stored frames were renumbered; the
+    /// result is the same as if the clock had been told of them one at a
+    /// time. A seek that arrives with them is applied at its place among
+    /// them (each deletion records the seek generation it followed), because
+    /// the seek names a frame in the numbering of its own time. A clock too
+    /// far behind to replay the deletions starts over from the root frame.
     fn apply_control_events(
         &mut self,
         control: &AnimationControl,
@@ -233,26 +237,45 @@ impl ImageAnimationClock {
         }
 
         let seek_new = control.seek.generation != self.seen_seek;
-        let deletion_new = control.deletion.generation != self.seen_deletion;
-        let deletion_first =
-            seek_new && deletion_new && control.deletion.seek_generation != control.seek.generation;
 
-        if deletion_new && deletion_first {
-            moved |= self.apply_deletion(control, frame_count, now);
-        }
-        if seek_new {
-            // Sought before the deletion happened: the frame is in the old
-            // numbering, one frame wider than the count that is left.
-            let limit = if deletion_new && !deletion_first {
-                frame_count.saturating_add(1)
+        if let Some(pending) = control.pending_deletions(self.seen_deletion) {
+            let deletions = pending.as_slice();
+            // The deletions issued before the seek come first; the ones
+            // after it (which recorded its generation) come after.
+            let before_seek = if seek_new {
+                deletions
+                    .iter()
+                    .take_while(|deletion| deletion.seek_generation != control.seek.generation)
+                    .count()
             } else {
-                frame_count
+                deletions.len()
             };
-            moved |= self.apply_seek(control, limit, now);
+            // The frame count at each step: `frame_count` once all of them
+            // are applied, one more for each that is still to come.
+            let mut count_now =
+                frame_count.saturating_add(deletions.len().value_as::<u32>().unwrap_or(u32::MAX));
+            for step in 0..=deletions.len() {
+                if seek_new && step == before_seek {
+                    moved |= self.apply_seek(control, count_now, now);
+                }
+                if let Some(deletion) = deletions.get(step) {
+                    count_now = count_now.saturating_sub(1);
+                    let renumbered = deletion.renumber(self.current_frame, count_now);
+                    moved |= self.apply_deletion(deletion.frame, renumbered, now);
+                }
+            }
+        } else {
+            // Too many deletions to replay: back to the root frame. A seek
+            // issued after the newest deletion is still in the current
+            // numbering and is honoured; an earlier one cannot be placed.
+            moved |= self.restart_from_root(now);
+            if seek_new && control.deletion.seek_generation != control.seek.generation {
+                moved |= self.apply_seek(control, frame_count, now);
+            } else {
+                self.seen_seek = control.seek.generation;
+            }
         }
-        if deletion_new && !deletion_first {
-            moved |= self.apply_deletion(control, frame_count, now);
-        }
+        self.seen_deletion = control.deletion.generation;
 
         // Whatever the events did, the clock never names a frame that does
         // not exist (a stopped animation would otherwise select it).
@@ -324,25 +347,28 @@ impl ImageAnimationClock {
         }
     }
 
-    /// Renumber the displayed frame for a deleted frame, the way the stored
-    /// frames were renumbered. The timer restarts only if the frame on screen
-    /// is the one that went (a different picture takes its place); a frame
-    /// that merely moved down keeps its place in its gap.
-    fn apply_deletion(
-        &mut self,
-        control: &AnimationControl,
-        frame_count: u32,
-        now: Instant,
-    ) -> bool {
-        self.seen_deletion = control.deletion.generation;
+    /// Move the displayed frame to `renumbered`, its number after frame
+    /// `deleted` was removed, the way the stored frames were renumbered. The
+    /// timer restarts only if the frame on screen is the one that went (a
+    /// different picture takes its place); a frame that merely moved down
+    /// keeps its place in its gap.
+    const fn apply_deletion(&mut self, deleted: u32, renumbered: u32, now: Instant) -> bool {
         let was = self.current_frame;
-        let renumbered = control.deletion.renumber(was, frame_count);
-        let replaced = was == control.deletion.frame;
+        let replaced = was == deleted;
         if replaced {
             self.frame_started = now;
         }
         self.current_frame = renumbered;
         replaced || renumbered != was
+    }
+
+    /// Show the root frame with a fresh gap, for a clock that lost track of
+    /// the deletions it missed. Returns whether the displayed frame changed.
+    const fn restart_from_root(&mut self, now: Instant) -> bool {
+        let moved = self.current_frame != 1;
+        self.current_frame = 1;
+        self.frame_started = now;
+        moved
     }
 }
 
@@ -4519,6 +4545,223 @@ mod tests {
         vs.tick_image_animations(&images);
 
         assert_eq!(vs.selected_frame(1), 4);
+    }
+
+    /// A stopped animation of `frame_count` frames carrying `control`.
+    fn image_with_control(frame_count: u32, control: AnimationControl) -> InlineImage {
+        let extra = usize::try_from(frame_count - 1).expect("frame count fits");
+        let mut img = anim_image(1, extra, 40, AnimationRunMode::Stopped, 1);
+        img.animation = AnimationControl {
+            run_mode: AnimationRunMode::Stopped,
+            loop_count: 1,
+            ..control
+        };
+        img
+    }
+
+    /// How many deletions a control remembers for a clock that missed them:
+    /// the newest one plus the earlier ones it keeps.
+    fn pending_window() -> usize {
+        AnimationControl::default().earlier_deletions.len() + 1
+    }
+
+    /// A control that has had `deleted` frames removed, in that order.
+    fn control_after_deletions(deleted: &[u32]) -> AnimationControl {
+        let mut control = AnimationControl::default();
+        for frame in deleted {
+            control.record_deletion(*frame);
+        }
+        control
+    }
+
+    /// Where a clock starting on `start` ends up for an animation of `total`
+    /// frames from which `deleted` were removed in order: told of them all in
+    /// one tick, and told of them one per tick.
+    fn replay_deletions(total: u32, start: u32, deleted: &[u32]) -> (u32, u32) {
+        let after_all = u32::try_from(deleted.len()).expect("few deletions");
+
+        let mut batched = ViewState::new();
+        batched.seed_anim_clock_for_test(1, start, Duration::ZERO, 0);
+        let images = single(image_with_control(
+            total - after_all,
+            control_after_deletions(deleted),
+        ));
+        batched.tick_image_animations(&images);
+
+        let mut stepped = ViewState::new();
+        stepped.seed_anim_clock_for_test(1, start, Duration::ZERO, 0);
+        for done in 1..=deleted.len() {
+            let remaining = total - u32::try_from(done).expect("few deletions");
+            let images = single(image_with_control(
+                remaining,
+                control_after_deletions(&deleted[..done]),
+            ));
+            stepped.tick_image_animations(&images);
+        }
+
+        (batched.selected_frame(1), stepped.selected_frame(1))
+    }
+
+    #[test]
+    fn tick_two_deletions_before_one_tick_land_where_one_per_tick_does() {
+        // Six frames, frames 2 and 4 deleted in turn, clock on the last.
+        let (batched, stepped) = replay_deletions(6, 6, &[2, 4]);
+        assert_eq!(stepped, 4, "6 -> 5 -> 4 applying them one at a time");
+        assert_eq!(batched, stepped, "the first deletion is not dropped");
+
+        for start in 1..=6 {
+            for deleted in [[2, 4], [4, 2], [1, 1], [3, 3]] {
+                let (batched, stepped) = replay_deletions(6, start, &deleted);
+                assert_eq!(
+                    batched, stepped,
+                    "start {start}, deleted {deleted:?}: batching changes the result"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tick_three_deletions_before_one_tick_land_where_one_per_tick_does() {
+        // Seven frames, then 1, 3 and 2 deleted, clock on frame 6.
+        let (batched, stepped) = replay_deletions(7, 6, &[1, 3, 2]);
+        assert_eq!(stepped, 3, "6 -> 5 -> 4 -> 3 applying them one at a time");
+        assert_eq!(batched, stepped);
+
+        for start in 1..=7 {
+            for deleted in [[1, 3, 2], [7, 6, 5], [2, 2, 2], [5, 1, 4]] {
+                let (batched, stepped) = replay_deletions(7, start, &deleted);
+                assert_eq!(
+                    batched, stepped,
+                    "start {start}, deleted {deleted:?}: batching changes the result"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tick_deletions_applied_in_one_tick_consume_every_one_of_them() {
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 5, Duration::ZERO, 0);
+        let images = single(image_with_control(4, control_after_deletions(&[1, 1])));
+
+        vs.tick_image_animations(&images);
+        assert_eq!(vs.selected_frame(1), 3, "5 -> 4 -> 3");
+
+        // Consumed: a second tick must not replay any of them.
+        vs.tick_image_animations(&images);
+        assert_eq!(vs.selected_frame(1), 3);
+    }
+
+    #[test]
+    fn tick_more_deletions_than_the_window_restart_from_the_root_frame() {
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 5, Duration::from_secs(5), 0);
+        // Twelve frames, the last one deleted nine times: three remain.
+        let deleted: Vec<u32> = (4..=12).rev().collect();
+        assert_eq!(deleted.len(), pending_window() + 1);
+        let images = single(image_with_control(3, control_after_deletions(&deleted)));
+
+        let tick = vs.tick_image_animations(&images);
+
+        assert_eq!(tick.changed, vec![1]);
+        assert_eq!(vs.selected_frame(1), 1, "too far behind to replay");
+        assert!(
+            vs.image_anim_clocks[&1].frame_started.elapsed() < Duration::from_secs(1),
+            "the root frame gets a fresh gap"
+        );
+
+        // Consumed: it stays on the root frame afterwards.
+        vs.tick_image_animations(&images);
+        assert_eq!(vs.selected_frame(1), 1);
+    }
+
+    #[test]
+    fn tick_exactly_the_window_of_deletions_is_still_replayed() {
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 2, Duration::ZERO, 0);
+        // Eleven frames, the last one deleted eight times: three remain, and
+        // frame 2 was never touched.
+        let deleted: Vec<u32> = (4..=11).rev().collect();
+        assert_eq!(deleted.len(), pending_window());
+        let images = single(image_with_control(3, control_after_deletions(&deleted)));
+
+        let tick = vs.tick_image_animations(&images);
+
+        assert!(tick.changed.is_empty(), "nothing on screen moved");
+        assert_eq!(vs.selected_frame(1), 2);
+    }
+
+    #[test]
+    fn tick_applies_a_seek_between_two_deletions_in_the_numbering_of_its_time() {
+        // Six frames. Frame 2 is deleted (five left), the app seeks to frame 5
+        // of those five, then frame 1 is deleted (four left). One at a time:
+        // 1 -> 1 (deleted 2), -> 5 (seek), -> 4 (deleted 1).
+        let mut control = AnimationControl::default();
+        control.record_deletion(2);
+        let mut steps = vec![image_with_control(5, control)];
+        control.seek.generation = 1;
+        control.seek.frame = 5;
+        steps.push(image_with_control(5, control));
+        control.record_deletion(1);
+        steps.push(image_with_control(4, control));
+
+        let mut stepped = ViewState::new();
+        stepped.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
+        for img in &steps {
+            stepped.tick_image_animations(&single(img.clone()));
+        }
+        assert_eq!(stepped.selected_frame(1), 4);
+
+        let mut batched = ViewState::new();
+        batched.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
+        let last = steps.last().expect("three steps").clone();
+        batched.tick_image_animations(&single(last));
+        assert_eq!(
+            batched.selected_frame(1),
+            4,
+            "the seek is applied after the first deletion and before the second"
+        );
+    }
+
+    #[test]
+    fn tick_after_overflow_honours_a_seek_issued_after_the_last_deletion() {
+        let deleted: Vec<u32> = (4..=12).rev().collect();
+        let mut control = control_after_deletions(&deleted);
+        control.seek.generation = 1;
+        control.seek.frame = 2;
+        let images = single(image_with_control(3, control));
+
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 0);
+        vs.tick_image_animations(&images);
+
+        assert_eq!(
+            vs.selected_frame(1),
+            2,
+            "the seek followed every deletion, so it is in the current numbering"
+        );
+    }
+
+    #[test]
+    fn tick_after_overflow_drops_a_seek_that_preceded_a_deletion() {
+        let mut control = AnimationControl::default();
+        control.seek.generation = 1;
+        control.seek.frame = 2;
+        for frame in (4..=12).rev() {
+            control.record_deletion(frame);
+        }
+        let images = single(image_with_control(3, control));
+
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 0);
+        vs.tick_image_animations(&images);
+
+        assert_eq!(
+            vs.selected_frame(1),
+            1,
+            "the seek's numbering is unknown, so it is not applied"
+        );
+        assert_eq!(vs.image_anim_clocks[&1].seen_seek, 1, "and it is consumed");
     }
 
     // ─── SearchState::render_epoch ──────────────────────────────

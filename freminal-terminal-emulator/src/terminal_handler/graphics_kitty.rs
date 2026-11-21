@@ -33,8 +33,8 @@ use freminal_common::buffer_states::row_number::RowNumber;
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
 use freminal_buffer::image_store::{
-    AnimationRunMode, FrameDeletion, FrameSeek, ImageProtocol, ImageSizeMode, InlineImage,
-    SourceCrop, SubCellOffset, next_image_id, next_placement_instance_id,
+    AnimationRunMode, FrameSeek, ImageProtocol, ImageSizeMode, InlineImage, SourceCrop,
+    SubCellOffset, next_image_id, next_placement_instance_id,
 };
 
 use freminal_common::host_capabilities::KittyFileTransmission;
@@ -4324,12 +4324,9 @@ impl TerminalHandler {
             return;
         }
         // Tell the GUI clock which frame went, so it renumbers the frame it
-        // is showing the way the stored frames were renumbered.
-        stored_image.animation.deletion = FrameDeletion {
-            generation: stored_image.animation.deletion.generation.wrapping_add(1),
-            frame: target,
-            seek_generation: stored_image.animation.seek.generation,
-        };
+        // is showing the way the stored frames were renumbered. The control
+        // keeps the recent deletions, so several between two ticks all count.
+        stored_image.animation.record_deletion(target);
         // Removing a frame only shrinks the pool: nothing to refuse or evict.
         self.buffer.image_store_mut().replace_image(stored_image);
     }
@@ -13377,6 +13374,42 @@ mod tests {
                 .generation;
             assert_eq!(generation, expected);
         }
+    }
+
+    #[test]
+    fn kitty_delete_frames_keeps_the_recent_deletions_for_a_slow_clock() {
+        let (mut handler, _rx) = animated_handler(
+            KittyAction::Transmit,
+            &[(10, 0), (20, 0), (30, 0), (40, 0), (50, 0)],
+        );
+        for frame in [4, 2, 1] {
+            handler.handle_kitty_graphics(delete_frames_cmd(
+                Some(42),
+                None,
+                Some(frame),
+                ImageDataDisposition::Keep,
+            ));
+        }
+
+        let animation = handler
+            .buffer()
+            .image_store()
+            .get(42)
+            .expect("image 42")
+            .animation;
+        let pending = animation
+            .pending_deletions(0)
+            .expect("three deletions are within the window");
+        let seen: Vec<(u32, u32)> = pending
+            .as_slice()
+            .iter()
+            .map(|deletion| (deletion.generation, deletion.frame))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![(1, 4), (2, 2), (3, 1)],
+            "every deletion is kept, in the order it happened"
+        );
     }
 
     #[test]
