@@ -1002,3 +1002,41 @@ fn non_kitty_payload_dropped_for_nesting_depth_does_not_disturb_a_transfer() {
     assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
     assert_eq!(cells, vec![(0, 0)]);
 }
+
+// ─── an oversize kitty APC, 7-bit or 8-bit introducer ───────────────────────
+
+/// A middle chunk longer than the APC cap, introduced by `introducer`
+/// (`ESC _` or the 8-bit C1 APC `0x9F`), then the ST.
+fn oversize_middle_chunk(introducer: &[u8]) -> Vec<u8> {
+    let mut chunk = introducer.to_vec();
+    chunk.extend_from_slice(b"Gm=1;");
+    chunk.extend(std::iter::repeat_n(
+        b'A',
+        freminal_terminal_emulator::ansi_components::apc::MAX_APC_BYTES + 16,
+    ));
+    chunk.extend_from_slice(b"\x1b\\");
+    chunk
+}
+
+#[test]
+fn oversize_kitty_apc_abandons_the_transfer_once_with_either_introducer() {
+    for (introducer, set_s8c1t) in [(&b"\x1b_"[..], &b""[..]), (b"\x9f", b"\x1b G")] {
+        let (mut state, rx) = make_state();
+        state.handle_incoming_data(set_s8c1t);
+        state.handle_incoming_data(KITTY_FIRST_CHUNK);
+        state.handle_incoming_data(&oversize_middle_chunk(introducer));
+        state.handle_incoming_data(KITTY_FINAL_CHUNK);
+
+        let replies = replies(&rx);
+        assert_eq!(replies.len(), 1, "{introducer:?}: {replies:?}");
+        assert!(
+            replies[0].windows(10).any(|w| w == b"i=7;EFBIG:"),
+            "{introducer:?}: {replies:?}"
+        );
+        assert_eq!(
+            image_cells(&state),
+            vec![],
+            "no image may be stored ({introducer:?})"
+        );
+    }
+}

@@ -27,15 +27,18 @@ pub const MAX_DCS_BYTES: usize = 64 * 1024 * 1024;
 /// A dropped sequence's buffer is released, so its kind is decided from this
 /// bounded prefix of what was stored. Each tmux wrapper level costs seven bytes
 /// and doubles every ESC inside it, so the prefix reaches several levels of
-/// nesting; a sequence wrapped deeper than that is classified [`DcsKind::Other`].
+/// nesting; a kitty graphics command that starts after the prefix, or sits
+/// deeper than it reaches, is not found and the sequence is classified
+/// [`DcsKind::Other`].
 const KIND_PREFIX_BYTES: usize = 4096;
 
 /// What a DCS sequence carries, as far as the parser needs to know once it has
 /// released the body.
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 enum DcsKind {
-    /// A `DCS tmux;` wrapper whose inner sequence is a kitty graphics APC
-    /// (`ESC _ G`, with the ESC doubled on the wire).
+    /// A `DCS tmux;` wrapper whose payload contains a kitty graphics APC
+    /// (`ESC _ G`, with the ESC doubled on the wire) within the examined
+    /// prefix.
     TmuxWrappedKittyGraphics,
     /// Anything else.
     Other,
@@ -44,7 +47,10 @@ enum DcsKind {
 impl DcsKind {
     /// The kind of the sequence stored so far (`P` followed by the body).
     fn of(sequence: &[u8]) -> Self {
-        if dcs_wraps_kitty_graphics(bounded_prefix(sequence)) {
+        let Some(body) = bounded_prefix(sequence).strip_prefix(b"Ptmux;") else {
+            return Self::Other;
+        };
+        if passthrough_payload_is_kitty_graphics(&undouble_esc(body)) {
             Self::TmuxWrappedKittyGraphics
         } else {
             Self::Other
@@ -59,7 +65,7 @@ fn bounded_prefix(bytes: &[u8]) -> &[u8] {
 
 /// Collapse each `ESC ESC` pair in `data` to one ESC, as the handler does when
 /// it unwraps a tmux payload.
-fn undouble_esc(data: &[u8]) -> Vec<u8> {
+pub(crate) fn undouble_esc(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len());
     let mut i = 0;
     while let Some(&b) = data.get(i) {
@@ -73,41 +79,90 @@ fn undouble_esc(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Whether `dcs` (a DCS sequence starting with its `P`, possibly truncated) is
-/// a `DCS tmux;` wrapper whose inner sequence is a kitty graphics APC, at any
-/// nesting depth the prefix reaches.
-///
-/// Each iteration removes the `Ptmux;` header from a buffer that is bounded to
-/// [`KIND_PREFIX_BYTES`], so the loop ends.
-fn dcs_wraps_kitty_graphics(dcs: &[u8]) -> bool {
-    let mut current = dcs.to_vec();
-    loop {
-        let Some(body) = current.strip_prefix(b"Ptmux;") else {
-            return false;
-        };
-        let inner = undouble_esc(body);
-        if inner.starts_with(b"\x1b_G") {
-            return true;
-        }
-        match inner.strip_prefix(b"\x1bP") {
-            Some(next) => current = [b"P", next].concat(),
-            None => return false,
-        }
-    }
-}
-
 /// Whether a tmux passthrough payload (the inner sequence of a `DCS tmux;`
-/// wrapper, ESC bytes already un-doubled, starting with ESC) is a kitty
-/// graphics APC, or a further `DCS tmux;` wrapper around one.
+/// wrapper, ESC bytes already un-doubled) would run a kitty graphics command:
+/// it passes the handler's checks (at least two bytes, starting with ESC) and
+/// a kitty graphics APC (`ESC _ G`) starts anywhere in its first
+/// [`KIND_PREFIX_BYTES`] bytes, directly or inside a further `DCS tmux;`
+/// wrapper at any depth the prefix reaches.
 ///
-/// Only a bounded prefix of the payload is examined.
+/// Only a bounded prefix of the payload is examined. Only the 7-bit `ESC _`
+/// introducer counts. A payload starts with ESC and `ESC 0x9F` is not an APC in
+/// the parser that replays the payload, so an 8-bit `0x9F G` can never be the
+/// first sequence. A `0x9F` after an earlier sequence is an APC only while
+/// 8-bit C1 controls are in force and it does not continue a UTF-8 character:
+/// state this classification does not have, so that form is not reported.
 #[must_use]
 pub(crate) fn passthrough_payload_is_kitty_graphics(payload: &[u8]) -> bool {
     let prefix = bounded_prefix(payload);
-    prefix.starts_with(b"\x1b_G")
-        || prefix
-            .strip_prefix(b"\x1b")
-            .is_some_and(dcs_wraps_kitty_graphics)
+    prefix.len() >= 2 && prefix.first() == Some(&0x1b) && stream_starts_kitty_graphics(prefix)
+}
+
+/// Whether a kitty graphics APC (`ESC _ G`) starts anywhere in `stream`, a
+/// parsed byte stream whose ESC bytes are not doubled.
+///
+/// Every ESC starts (or restarts) an escape sequence, so a run of ESC bytes
+/// introduces whatever follows its last byte. The one place ESC is data is the
+/// body of a `DCS tmux;` wrapper, where it is doubled: that body is skipped as
+/// a stream of its own (un-doubled one level, and replayed only when it starts
+/// with ESC, as the handler requires) and scanning resumes at the ESC that ends
+/// it. Every step moves forward and every nested stream is shorter than the
+/// one that holds it, so the scan terminates.
+fn stream_starts_kitty_graphics(stream: &[u8]) -> bool {
+    const ESC: u8 = 0x1b;
+    let mut i = 0;
+    while let Some(offset) = stream
+        .get(i..)
+        .and_then(|rest| rest.iter().position(|&b| b == ESC))
+    {
+        let run_start = i + offset;
+        let run = stream
+            .get(run_start..)
+            .map_or(0, |rest| rest.iter().take_while(|&&b| b == ESC).count());
+        let introduced = run_start + run;
+        let after = stream.get(introduced..).unwrap_or_default();
+        if after.starts_with(b"_G") {
+            return true;
+        }
+        if let Some(body) = after.strip_prefix(b"Ptmux;") {
+            let body_len = tmux_body_len(body);
+            let nested = undouble_esc(body.get(..body_len).unwrap_or(body));
+            if nested.len() >= 2
+                && nested.first() == Some(&ESC)
+                && stream_starts_kitty_graphics(&nested)
+            {
+                return true;
+            }
+            // The ESC that ends the body starts the next sequence: it is the
+            // last byte before `\` or before whatever follows a bare ESC.
+            i = introduced + b"Ptmux;".len() + body_len;
+        } else {
+            i = introduced;
+        }
+    }
+    false
+}
+
+/// The length of the body of a `DCS tmux;` wrapper that starts `body`, a
+/// stream whose ESC bytes are doubled inside the wrapper: the offset of the
+/// first unpaired ESC (the last byte of an odd run of ESC bytes), which
+/// ends the string, or all of `body` when none does.
+fn tmux_body_len(body: &[u8]) -> usize {
+    let mut i = 0;
+    while let Some(&b) = body.get(i) {
+        if b != 0x1b {
+            i += 1;
+            continue;
+        }
+        let run = body
+            .get(i..)
+            .map_or(0, |rest| rest.iter().take_while(|&&c| c == 0x1b).count());
+        if run % 2 == 1 {
+            return i + run - 1;
+        }
+        i += run;
+    }
+    body.len()
 }
 
 /// How an overflowed DCS finds its terminator.
@@ -158,6 +213,11 @@ pub struct DcsParser {
     /// Accumulated sequence bytes, starting with `P`.
     pub sequence: Vec<u8>,
     state: DcsState,
+    /// The cap in force, which tests lower so that the over-cap path can be
+    /// driven without 64 MiB of input. Production always uses
+    /// [`MAX_DCS_BYTES`], so the field does not exist outside tests.
+    #[cfg(test)]
+    max_bytes: usize,
 }
 
 impl Default for DcsParser {
@@ -172,6 +232,31 @@ impl DcsParser {
         Self {
             sequence: vec![b'P'],
             state: DcsState::Accumulating,
+            #[cfg(test)]
+            max_bytes: MAX_DCS_BYTES,
+        }
+    }
+
+    /// A parser whose cap is `max_bytes` instead of [`MAX_DCS_BYTES`].
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_cap(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            ..Self::new()
+        }
+    }
+
+    /// The cap on the stored sequence, before its terminator.
+    const fn cap(&self) -> usize {
+        #[cfg(test)]
+        {
+            self.max_bytes
+        }
+        #[cfg(not(test))]
+        {
+            let _ = self;
+            MAX_DCS_BYTES
         }
     }
 
@@ -313,6 +398,7 @@ impl DcsParser {
             return self.cancel(b);
         }
 
+        let cap = self.cap();
         if let DcsState::Overflow {
             total,
             terminator,
@@ -341,7 +427,7 @@ impl DcsParser {
                 *total = total.saturating_add(1);
             }
             if terminated || bare_esc {
-                report_dropped(*total, *kind, output);
+                report_dropped(cap, *total, *kind, output);
                 return if bare_esc {
                     ParserOutcome::FinishedAtEsc
                 } else {
@@ -369,7 +455,7 @@ impl DcsParser {
             return ParserOutcome::Finished;
         }
 
-        if self.sequence.len() > MAX_DCS_BYTES {
+        if self.sequence.len() > cap {
             self.overflow_if_over_cap();
         }
 
@@ -394,8 +480,9 @@ impl DcsParser {
     /// the canonical `ESC \` terminator appended. An overflowed sequence is
     /// dropped, as at any other terminator.
     pub fn terminate_c1_st(&mut self, output: &mut Vec<TerminalOutput>) -> ParserOutcome {
+        let cap = self.cap();
         if let DcsState::Overflow { total, kind, .. } = &self.state {
-            report_dropped(*total, *kind, output);
+            report_dropped(cap, *total, *kind, output);
             return ParserOutcome::Finished;
         }
 
@@ -405,10 +492,15 @@ impl DcsParser {
         if self.sequence.last() == Some(&0x1b) && self.trailing_esc_is_unpaired() {
             self.sequence.pop();
         }
-        if self.sequence.len() > MAX_DCS_BYTES {
+        if self.sequence.len() > cap {
             // A trailing ESC was not counted while it might start the
             // terminator; as data it is, and the body is over the cap.
-            report_dropped(self.sequence.len(), DcsKind::of(&self.sequence), output);
+            report_dropped(
+                cap,
+                self.sequence.len(),
+                DcsKind::of(&self.sequence),
+                output,
+            );
             self.sequence = Vec::new();
             return ParserOutcome::Finished;
         }
@@ -425,7 +517,7 @@ impl DcsParser {
     fn overflow_if_over_cap(&mut self) {
         let last = self.sequence.last().copied().unwrap_or_default();
         let uncounted = usize::from(last == 0x1b);
-        if self.sequence.len().saturating_sub(uncounted) <= MAX_DCS_BYTES {
+        if self.sequence.len().saturating_sub(uncounted) <= self.cap() {
             return;
         }
 
@@ -456,10 +548,8 @@ impl DcsParser {
 ///
 /// The event goes out at the terminator, where the sequence would have been
 /// dispatched, so it stays in byte-stream order with the commands around it.
-fn report_dropped(total: usize, kind: DcsKind, output: &mut Vec<TerminalOutput>) {
-    tracing::warn!(
-        "DCS sequence over the {MAX_DCS_BYTES}-byte cap dropped: total length {total} bytes"
-    );
+fn report_dropped(cap: usize, total: usize, kind: DcsKind, output: &mut Vec<TerminalOutput>) {
+    tracing::warn!("DCS sequence over the {cap}-byte cap dropped: total length {total} bytes");
     match kind {
         DcsKind::TmuxWrappedKittyGraphics => output.push(TerminalOutput::KittyGraphicsDropped),
         DcsKind::Other => {}
@@ -468,7 +558,7 @@ fn report_dropped(total: usize, kind: DcsKind, output: &mut Vec<TerminalOutput>)
 
 #[cfg(test)]
 mod tests {
-    use super::{DcsKind, DcsParser, MAX_DCS_BYTES};
+    use super::{DcsKind, DcsParser, KIND_PREFIX_BYTES, MAX_DCS_BYTES, undouble_esc};
     use crate::ansi::{FreminalAnsiParser, ParserOutcome};
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
@@ -557,6 +647,54 @@ mod tests {
         parser.sequence.push(0x1b);
         parser.sequence.push(b'\\');
         assert!(parser.contains_string_terminator());
+    }
+
+    // ── undouble_esc tests ────────────────────────────────────────────────
+
+    #[test]
+    fn undouble_esc_no_esc_bytes() {
+        let data = b"hello world";
+        let result = undouble_esc(data);
+        assert_eq!(result, b"hello world");
+    }
+
+    #[test]
+    fn undouble_esc_single_pair() {
+        // ESC ESC → ESC
+        let data = b"\x1b\x1b";
+        let result = undouble_esc(data);
+        assert_eq!(result, b"\x1b");
+    }
+
+    #[test]
+    fn undouble_esc_multiple_pairs() {
+        // Two doubled pairs with content between
+        let data = b"\x1b\x1b_G\x1b\x1b\\";
+        let result = undouble_esc(data);
+        assert_eq!(result, b"\x1b_G\x1b\\");
+    }
+
+    #[test]
+    fn undouble_esc_lone_esc_at_end() {
+        // A single ESC at the end (not doubled) stays as-is
+        let data = b"abc\x1b";
+        let result = undouble_esc(data);
+        assert_eq!(result, b"abc\x1b");
+    }
+
+    #[test]
+    fn undouble_esc_empty() {
+        let result = undouble_esc(b"");
+        assert_eq!(result, []);
+    }
+
+    #[test]
+    fn undouble_esc_triple_esc() {
+        // Three consecutive ESC bytes: first two form a pair → ESC, the third
+        // remains as a lone ESC.
+        let data = b"\x1b\x1b\x1b";
+        let result = undouble_esc(data);
+        assert_eq!(result, b"\x1b\x1b");
     }
 
     // ------------------------------------------------------------------
@@ -1019,13 +1157,13 @@ mod tests {
         // the APC introducer past the examined prefix: classified `Other`,
         // not an unbounded scan.
         let deep = nested_stored(b"\x1b_Gi=7,m=1;", 14);
-        assert!(deep.len() > super::KIND_PREFIX_BYTES);
+        assert!(deep.len() > KIND_PREFIX_BYTES);
         assert_eq!(DcsKind::of(&deep), DcsKind::Other);
 
         // The prefix is cut at the cap, so a long body after a kitty
         // introducer does not change the answer.
         let mut long = TMUX_KITTY.to_vec();
-        long.resize(super::KIND_PREFIX_BYTES * 4, b'x');
+        long.resize(KIND_PREFIX_BYTES * 4, b'x');
         assert_eq!(DcsKind::of(&long), DcsKind::TmuxWrappedKittyGraphics);
     }
 
@@ -1159,5 +1297,265 @@ mod tests {
                 TerminalOutput::Data(b"after".to_vec()),
             ]
         );
+    }
+
+    // ------------------------------------------------------------------
+    // A kitty graphics command that does not start the payload
+    // ------------------------------------------------------------------
+
+    /// A tmux wrapper's start (stored form, ESC doubled) around a CSI SGR and
+    /// then a kitty graphics chunk: the chunk is the payload's second sequence.
+    const TMUX_SGR_THEN_KITTY: &[u8] = b"Ptmux;\x1b\x1b[m\x1b\x1b_Gi=7,m=1;";
+
+    #[test]
+    fn kind_finds_a_kitty_command_after_another_sequence_in_the_payload() {
+        assert_eq!(
+            DcsKind::of(TMUX_SGR_THEN_KITTY),
+            DcsKind::TmuxWrappedKittyGraphics
+        );
+        // After an OSC that a bare ESC ended, and after text.
+        assert_eq!(
+            DcsKind::of(b"Ptmux;\x1b\x1b]0;t\x1b\x1b_Gi=7,m=1;"),
+            DcsKind::TmuxWrappedKittyGraphics
+        );
+        assert_eq!(
+            DcsKind::of(b"Ptmux;\x1b\x1b[mhello\x1b\x1b_Gi=7,m=1;"),
+            DcsKind::TmuxWrappedKittyGraphics
+        );
+        // After a nested wrapper that ended, still at this level.
+        assert_eq!(
+            DcsKind::of(b"Ptmux;\x1b\x1bPtmux;\x1b\x1b\x1b\x1b[m\x1b\x1b\\\x1b\x1b_Gi=7,m=1;"),
+            DcsKind::TmuxWrappedKittyGraphics
+        );
+
+        // The other command after the SGR is not kitty graphics.
+        assert_eq!(
+            DcsKind::of(b"Ptmux;\x1b\x1b[m\x1b\x1b_Aa=q;"),
+            DcsKind::Other
+        );
+        assert_eq!(DcsKind::of(b"Ptmux;\x1b\x1b[m\x1b\x1b]0;t"), DcsKind::Other);
+        // A single ESC cannot occur in a tmux body, and `_G` without one is
+        // text.
+        assert_eq!(DcsKind::of(b"Ptmux;\x1b\x1b[m_Gi=7"), DcsKind::Other);
+    }
+
+    #[test]
+    fn kind_does_not_report_a_kitty_command_the_handler_would_not_replay() {
+        // The handler drops a payload that does not start with ESC, so the
+        // chunk behind it never runs and is not reported.
+        assert_eq!(DcsKind::of(b"Ptmux;text\x1b\x1b_Gi=7,m=1;"), DcsKind::Other);
+        // The same holds for a nested wrapper's payload.
+        assert_eq!(
+            DcsKind::of(b"Ptmux;\x1b\x1bPtmux;text\x1b\x1b\x1b\x1b_Gi=7,m=1;"),
+            DcsKind::Other
+        );
+        // And a nested wrapper's data does not leak into the outer scan: the
+        // doubled `ESC ESC _ G` inside it is data of the wrapper, and the
+        // wrapper's own payload (`text ESC _ G`) does not start with ESC.
+        assert_eq!(
+            DcsKind::of(b"Ptmux;\x1b\x1b[m\x1b\x1bPtmux;text\x1b\x1b\x1b\x1b_Gi=7;"),
+            DcsKind::Other
+        );
+    }
+
+    /// `Ptmux;` + a doubled SGR + `x` padding + a doubled kitty APC whose ESC
+    /// pair starts at stored offset `at`.
+    fn stored_with_kitty_at(at: usize) -> Vec<u8> {
+        let mut bytes = b"Ptmux;\x1b\x1b[m".to_vec();
+        bytes.resize(at, b'x');
+        bytes.extend_from_slice(b"\x1b\x1b_Gi=7,m=1;");
+        bytes
+    }
+
+    #[test]
+    fn kind_scans_the_kitty_command_up_to_the_prefix_bound_and_no_further() {
+        // The command's last examined byte is `G`: it must lie inside the
+        // prefix. The ESC pair is four bytes (ESC ESC _ G) from the bound.
+        let last_inside = KIND_PREFIX_BYTES - 4;
+        assert_eq!(
+            DcsKind::of(&stored_with_kitty_at(last_inside)),
+            DcsKind::TmuxWrappedKittyGraphics,
+            "`G` is the last byte of the prefix"
+        );
+        assert_eq!(
+            DcsKind::of(&stored_with_kitty_at(last_inside + 1)),
+            DcsKind::Other,
+            "`G` is one byte past the prefix"
+        );
+        assert_eq!(
+            DcsKind::of(&stored_with_kitty_at(KIND_PREFIX_BYTES * 3)),
+            DcsKind::Other
+        );
+    }
+
+    #[test]
+    fn passthrough_payload_finds_a_kitty_command_after_another_sequence() {
+        use super::passthrough_payload_is_kitty_graphics as is_kitty;
+
+        assert!(is_kitty(b"\x1b[m\x1b_Gi=7,m=1;AAAA\x1b\\"));
+        assert!(is_kitty(b"\x1b]0;t\x07\x1b_Gi=7,m=1;"));
+        assert!(is_kitty(b"\x1b[mtext\x1b_Gi=7,m=1;"));
+        // ESC ESC introduces what follows the second ESC.
+        assert!(is_kitty(b"\x1b[m\x1b\x1b_Gi=7,m=1;"));
+        // Inside a nested wrapper that follows another sequence.
+        assert!(is_kitty(b"\x1b[m\x1bPtmux;\x1b\x1b_Gi=7,m=1;"));
+        // A nested wrapper, ended by its ST, then the chunk.
+        assert!(is_kitty(b"\x1bPtmux;\x1b\x1b[m\x1b\\\x1b_Gi=7,m=1;"));
+
+        assert!(!is_kitty(b"\x1b[m\x1b_Aa=q;"));
+        assert!(!is_kitty(b"\x1b[mtext_Gi=7"));
+        assert!(!is_kitty(b"\x1b[m"));
+        // A nested wrapper whose payload does not start with ESC is dropped by
+        // the handler, so the kitty-looking bytes inside it never run.
+        assert!(!is_kitty(b"\x1b[m\x1bPtmux;text\x1b\x1b_Gi=7;"));
+        // A payload that does not start with ESC is not replayed at all.
+        assert!(!is_kitty(b"text\x1b_Gi=7,m=1;"));
+    }
+
+    /// A payload of an SGR, `x` padding, then a kitty command whose `ESC`
+    /// is at offset `at`.
+    fn payload_with_kitty_at(at: usize) -> Vec<u8> {
+        let mut bytes = b"\x1b[m".to_vec();
+        bytes.resize(at, b'x');
+        bytes.extend_from_slice(b"\x1b_Gi=7,m=1;");
+        bytes
+    }
+
+    #[test]
+    fn passthrough_payload_scans_the_kitty_command_up_to_the_prefix_bound_and_no_further() {
+        use super::passthrough_payload_is_kitty_graphics as is_kitty;
+
+        // `ESC _ G` is three bytes: it fits when its ESC is at bound - 3.
+        assert!(is_kitty(&payload_with_kitty_at(KIND_PREFIX_BYTES - 3)));
+        assert!(!is_kitty(&payload_with_kitty_at(KIND_PREFIX_BYTES - 2)));
+        assert!(!is_kitty(&payload_with_kitty_at(KIND_PREFIX_BYTES)));
+        assert!(!is_kitty(&payload_with_kitty_at(KIND_PREFIX_BYTES * 4)));
+    }
+
+    // ------------------------------------------------------------------
+    // The 8-bit APC introducer is not a kitty command inside a payload
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn eight_bit_apc_is_not_a_kitty_command_inside_a_tmux_payload() {
+        use super::passthrough_payload_is_kitty_graphics as is_kitty;
+
+        // A payload starts with ESC, and `ESC 0x9F` is not an APC: the replay
+        // parser reads it as an unrecognised escape.
+        assert!(!is_kitty(b"\x1b\x9fGi=7,m=1;AAAA\x1b\\"));
+        // Same through a wrapper (ESC doubled), as stored and as nested.
+        assert_eq!(DcsKind::of(b"Ptmux;\x1b\x1b\x9fGi=7,m=1;"), DcsKind::Other);
+        assert_eq!(DcsKind::of(b"Ptmux;\x9fGi=7,m=1;"), DcsKind::Other);
+        assert!(!is_kitty(b"\x1bPtmux;\x1b\x1b\x9fGi=7,m=1;"));
+        // The 7-bit form of each does count.
+        assert!(is_kitty(b"\x1b_Gi=7,m=1;"));
+        assert_eq!(
+            DcsKind::of(b"Ptmux;\x1b\x1b_Gi=7,m=1;"),
+            DcsKind::TmuxWrappedKittyGraphics
+        );
+    }
+
+    /// A parser that reads 8-bit C1 controls, capped at `cap` bytes per DCS.
+    fn eight_bit_parser_with_cap(cap: usize) -> FreminalAnsiParser {
+        let mut parser = FreminalAnsiParser::with_dcs_cap(cap);
+        parser.s8c1t_mode = freminal_common::buffer_states::modes::s8c1t::S8c1t::EightBit;
+        parser
+    }
+
+    #[test]
+    fn dropped_wrapper_reports_one_drop_for_each_introducer_form_of_the_wrapper() {
+        let body = b"tmux;\x1b\x1b_Gi=7,m=1;";
+        let mut seven = b"\x1bP".to_vec();
+        seven.extend_from_slice(body);
+        seven.extend(std::iter::repeat_n(b'x', 100));
+        seven.extend_from_slice(b"\x1b\\");
+        let mut eight = b"\x90".to_vec();
+        eight.extend_from_slice(body);
+        eight.extend(std::iter::repeat_n(b'x', 100));
+        eight.extend_from_slice(b"\x1b\\");
+
+        assert_eq!(
+            FreminalAnsiParser::with_dcs_cap(64).push(&seven),
+            vec![TerminalOutput::KittyGraphicsDropped]
+        );
+        assert_eq!(
+            eight_bit_parser_with_cap(64).push(&eight),
+            vec![TerminalOutput::KittyGraphicsDropped]
+        );
+    }
+
+    #[test]
+    fn dropped_wrapper_around_an_eight_bit_apc_reports_nothing() {
+        for body in [
+            &b"tmux;\x1b\x1b\x9fGi=7,m=1;"[..],
+            b"tmux;\x9fGi=7,m=1;",
+            b"tmux;\x1b\x1b[m\x1b\x1b\x9fGi=7,m=1;",
+        ] {
+            let mut wire = b"\x1bP".to_vec();
+            wire.extend_from_slice(body);
+            wire.extend(std::iter::repeat_n(b'x', 100));
+            wire.extend_from_slice(b"\x1b\\");
+            assert_eq!(
+                eight_bit_parser_with_cap(64).push(&wire),
+                vec![],
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dropped_wrapper_reports_a_kitty_command_after_another_sequence() {
+        let mut wire = b"\x1bPtmux;\x1b\x1b[m\x1b\x1b_Gi=7,m=1;".to_vec();
+        wire.extend(std::iter::repeat_n(b'x', 100));
+        wire.extend_from_slice(b"\x1b\\after");
+        assert_eq!(
+            FreminalAnsiParser::with_dcs_cap(64).push(&wire),
+            vec![
+                TerminalOutput::KittyGraphicsDropped,
+                TerminalOutput::Data(b"after".to_vec()),
+            ]
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // The cap is injectable for tests and is `MAX_DCS_BYTES` otherwise
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn the_default_cap_is_sixty_four_mebibytes() {
+        assert_eq!(MAX_DCS_BYTES, 64 * 1024 * 1024);
+        assert_eq!(DcsParser::new().cap(), MAX_DCS_BYTES);
+        assert_eq!(DcsParser::default().cap(), MAX_DCS_BYTES);
+    }
+
+    #[test]
+    fn a_lowered_cap_governs_dispatch_and_the_drop() {
+        assert_eq!(DcsParser::with_cap(8).cap(), 8);
+
+        // `P` + 7 body bytes is exactly the cap: dispatched.
+        let at_cap = FreminalAnsiParser::with_dcs_cap(8).push(b"\x1bP1234567\x1b\\");
+        assert_eq!(
+            at_cap,
+            vec![TerminalOutput::DeviceControlString(
+                b"P1234567\x1b\\".to_vec()
+            )]
+        );
+        // One more byte: dropped.
+        assert_eq!(
+            FreminalAnsiParser::with_dcs_cap(8).push(b"\x1bP12345678\x1b\\"),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn the_drop_warning_names_the_cap_in_force_and_not_the_payload() {
+        let mut parser = FreminalAnsiParser::with_dcs_cap(8);
+        let events = crate::log_capture::capture(|| {
+            let _ = parser.push(b"\x1bPSECRETMARK123\x1b\\");
+        });
+        let warns = crate::log_capture::warnings(&events);
+        assert_eq!(warns.len(), 1, "{events:?}");
+        assert!(warns[0].1.contains("8-byte cap"), "{warns:?}");
+        assert!(!warns[0].1.contains("SECRETMARK"), "{warns:?}");
     }
 }

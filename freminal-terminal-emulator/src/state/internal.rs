@@ -1364,6 +1364,126 @@ mod tests {
     }
 
     #[test]
+    fn kitty_chunk_after_another_sequence_in_a_payload_dropped_for_depth_is_reported() {
+        // The dropped payload is an SGR followed by the chunk, not the chunk
+        // alone: the hole in the transfer is the same.
+        let mut inner = b"\x1b[m".to_vec();
+        inner.extend_from_slice(KITTY_MIDDLE_CHUNK);
+        let mut wire = KITTY_FIRST_CHUNK.to_vec();
+        wire.extend_from_slice(&tmux_nest(&inner, MAX_TMUX_PASSTHROUGH_DEPTH + 1));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(
+            pty_replies(&wire),
+            vec![KITTY_EFBIG_REPLY.to_vec(), b"\x1b[1;1R".to_vec()]
+        );
+    }
+
+    #[test]
+    fn kitty_chunk_beyond_the_examined_prefix_of_a_dropped_payload_is_not_reported() {
+        // The chunk starts after the bounded prefix that classifies a dropped
+        // payload, so the payload is treated as not carrying graphics.
+        let mut inner = b"\x1b[m".to_vec();
+        inner.resize(4096, b'x');
+        inner.extend_from_slice(KITTY_MIDDLE_CHUNK);
+        let mut wire = KITTY_FIRST_CHUNK.to_vec();
+        wire.extend_from_slice(&tmux_nest(&inner, MAX_TMUX_PASSTHROUGH_DEPTH + 1));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(pty_replies(&wire), vec![b"\x1b[1;1R".to_vec()]);
+    }
+
+    #[test]
+    fn eight_bit_apc_in_a_payload_dropped_for_depth_reports_nothing() {
+        // `ESC 0x9F` is not an APC to the parser that replays a payload, so
+        // there is no kitty command to be missing, with 8-bit controls in
+        // force or not.
+        let mut inner = b"\x1b\x9f".to_vec();
+        inner.extend_from_slice(&KITTY_MIDDLE_CHUNK[2..]);
+        for s8c1t in [&b""[..], b"\x1b G"] {
+            let mut wire = s8c1t.to_vec();
+            wire.extend_from_slice(KITTY_FIRST_CHUNK);
+            wire.extend_from_slice(&tmux_nest(&inner, MAX_TMUX_PASSTHROUGH_DEPTH + 1));
+            let replies = pty_replies(&wire);
+            assert!(
+                replies.iter().all(|r| !r.windows(5).any(|w| w == b"EFBIG")),
+                "{s8c1t:?}: {replies:?}"
+            );
+        }
+    }
+
+    /// First chunk of a displayed 2x2 transfer of image 7, expecting more data.
+    const KITTY_DISPLAY_FIRST_CHUNK: &[u8] =
+        b"\x1b_Ga=T,f=24,s=2,v=2,c=1,r=1,i=7,m=1;AAAAAAAA\x1b\\";
+
+    #[test]
+    fn tmux_wrapped_kitty_chunk_over_the_dcs_cap_abandons_the_transfer_once() {
+        const CAP: usize = 256;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = TerminalState::new(tx, None);
+        state.set_win_size(80, 24, 8, 16);
+        state.parser = FreminalAnsiParser::with_dcs_cap(CAP);
+        let replies = |rx: &crossbeam_channel::Receiver<PtyWrite>| -> Vec<Vec<u8>> {
+            rx.try_iter()
+                .filter_map(|msg| match msg {
+                    PtyWrite::Write(bytes) => Some(bytes),
+                    PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+                })
+                .collect()
+        };
+
+        // Chunk 1, then a middle chunk whose wrapper is over the cap, then the
+        // final chunk.
+        let mut middle = b"\x1b_Gm=1;".to_vec();
+        middle.extend(std::iter::repeat_n(b'A', CAP * 2));
+        middle.extend_from_slice(b"\x1b\\");
+        state.handle_incoming_data(KITTY_DISPLAY_FIRST_CHUNK);
+        state.handle_incoming_data(&tmux_nest(&middle, 1));
+        state.handle_incoming_data(b"\x1b_Gm=0;AAAAAAAA\x1b\\");
+
+        assert_eq!(replies(&rx), vec![KITTY_EFBIG_REPLY.to_vec()]);
+        assert!(
+            state
+                .handler
+                .visible_image_placements(0)
+                .iter()
+                .all(Option::is_none),
+            "an abandoned transfer must not place an image"
+        );
+
+        // The final chunk ended the transfer: the next command is accepted.
+        state.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,i=7,q=2;AAAA\x1b\\");
+        assert!(
+            state
+                .handler
+                .visible_image_placements(0)
+                .iter()
+                .any(Option::is_some),
+            "the command after the dropped chunk must work"
+        );
+        assert_eq!(replies(&rx), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn tmux_wrapped_kitty_chunk_at_the_dcs_cap_is_processed() {
+        // The same transfer with a wrapper at the cap completes: the cap, not
+        // the wrapper, decides.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = TerminalState::new(tx, None);
+        state.set_win_size(80, 24, 8, 16);
+        state.parser = FreminalAnsiParser::with_dcs_cap(4096);
+        state.handle_incoming_data(KITTY_DISPLAY_FIRST_CHUNK);
+        state.handle_incoming_data(&tmux_nest(b"\x1b_Gm=1;\x1b\\", 1));
+        state.handle_incoming_data(b"\x1b_Gm=0;AAAAAAAA\x1b\\");
+        let replies: Vec<Vec<u8>> = rx
+            .try_iter()
+            .filter_map(|msg| match msg {
+                PtyWrite::Write(bytes) => Some(bytes),
+                PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+            })
+            .collect();
+        assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    }
+
+    #[test]
     fn tmux_passthrough_at_the_depth_cap_is_processed() {
         let mut state = TerminalState::default();
         state.handle_incoming_data(&tmux_nest(b"\x1b]0;hello\x07", MAX_TMUX_PASSTHROUGH_DEPTH));
