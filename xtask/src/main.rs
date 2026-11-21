@@ -982,6 +982,15 @@ fn bump_version(new_version: &str) -> Result<()> {
 
     tracing::info!("version bump complete: {old_version} -> {new_version}");
     tracing::info!("  rpm Version override: {new_rpm_version}");
+    // 4. Refresh the workspace members' versions in the fuzz crate's own
+    // lockfile. `fuzz/` is a separate workspace, so `cargo check` at the root
+    // never touches `fuzz/Cargo.lock`; left stale, every fuzz run rewrites it.
+    cmd!("cargo", "update", "--workspace", "--offline")
+        .dir("fuzz")
+        .run()
+        .wrap_err("failed to refresh fuzz/Cargo.lock")?;
+    tracing::info!("  updated fuzz/Cargo.lock");
+
     tracing::info!("remember to run `cargo check` to update Cargo.lock");
 
     Ok(())
