@@ -770,6 +770,19 @@ binding).**
   rewritten to match. Its "leading `/` rejected" clause is withdrawn and kept struck through,
   with the reason.
 
+**Maintainer decision 2026-11-21 (binding) on the questions raised while writing 135.13 and
+135.14, and on the recorded divergences.**
+
+- **135.13, index 254:** ANSI blue, `palette[4]` of the pane's active palette (follows theme
+  and OSC 4). Divergence from kitty (its `url_color` config).
+- **135.14, host media in a feature-query reply:** `t=f`/`t=t` are omitted while the
+  `[security]` policy refuses kitty file transmission and reported when it allows it, tested
+  in both states. Divergence from the spec and kitty, for the truthful-capability rule.
+- **Every divergence recorded above is accepted as written:** no stray comma on an `I`-only
+  reply; the uniform `EBADF` for host-medium failures including decode errors; the 400 MiB
+  data cap; the `MAX_KITTY_DATA_BYTES` inflate cap for PNG without `S`; default-valued keys
+  omitted from feature-query replies; a `..` path component rejected in shm names.
+
 #### 135.2 — `KittyGraphicsError` (refactor, no behaviour change)
 
 Scope: `GK`, `freminal-common/src/buffer_states/kitty_graphics.rs`, and tests.
@@ -1034,7 +1047,7 @@ formats (an `a=q` with valid `f=8` data answers `OK`). The image is drawn with t
 | 251   | selection foreground                                       |
 | 252   | cursor colour (OSC 12 override, else the theme's cursor)   |
 | 253   | the theme's cursor text colour                             |
-| 254   | **open, see below**                                        |
+| 254   | ANSI blue, `palette[4]` (see below)                        |
 | 255   | default foreground (reserved)                              |
 
 Freminal has no "none" setting for the selection or cursor colours, so the spec's
@@ -1047,12 +1060,11 @@ or with `f=8`/`f=16` data is `EINVAL`; `a=c` on an indexed image is `EINVAL` aft
 replaces it normally. Tests: byte-exact length checks, each medium, recolour on a palette and
 a default-colour change, refusal codes, quota accounting.
 
-Open (blocks 135.13; routed to the orchestrator): index 254, "the color used to highlight
-URLs on mouse hover". Freminal shows a hovered URL with a tooltip and pointer only, and has
-no URL colour. Options: (a) the default foreground, as for 255; (b) ANSI blue
-(`palette[4]`), the colour freminal's chrome already uses for hyperlinks; (c) add a
-`url_color` theme/config value (a new option, wired per `freminal-config-options`, and
-arguably its own task).
+Index 254 (maintainer decision 2026-11-21): ANSI blue, `palette[4]` of the pane's active
+palette, so it follows theme and OSC 4 changes like any palette entry. The spec names "the
+color used to highlight URLs on mouse hover"; freminal has no such colour (a hovered URL
+gets a tooltip and pointer only), and blue is the colour its chrome already uses for
+hyperlinks (differs from kitty, which uses its `url_color` config).
 
 #### 135.14 — `e=` feature query
 
@@ -1079,11 +1091,13 @@ freminal supports for action X with that value, the other keys interpreted as fo
   behaviour Task 136 has not yet delivered (for example placement `z` layering, if still
   approximate) is not reported.
 
-Open (blocks 135.14; routed to the orchestrator): `t=f`/`t=t` (and `t=s` where the platform
-has it) when `[security]` refuses kitty file transmission. Options: (a) report them, as kitty
-and the spec do (the query asks whether a value is understood, and the spec notes a supported
-`t=f` may still fail to read a file); (b) omit them while the policy refuses, following the
-`freminal-kitty-protocol-work` rule never to advertise a feature behind a disabled option.
+Host media under the `[security]` policy (maintainer decision 2026-11-21): while the policy
+refuses kitty file transmission, `t=f` and `t=t` are omitted from an `e=t`/`e=T`/`e=q`/`e=f`
+reply; when it allows it, they are reported. `t=s` is gated by the same policy in freminal
+(`medium_reads_host`), so it follows the same rule. Reason: the truthful-capability rule
+(`freminal-kitty-protocol-work`): a value the running config always refuses is not
+supported (differs from the spec's "understood" reading and from kitty, which reports them
+unconditionally). Tests cover both policy states.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
