@@ -41,7 +41,7 @@ use std::{fmt::Write as _, time::Instant};
 
 use crate::{
     ansi::{FreminalAnsiParser, Utf8Tracker, apply_parser_mode_change},
-    ansi_components::tracer::BoundedDisplay,
+    ansi_components::{dcs::passthrough_payload_is_kitty_graphics, tracer::BoundedDisplay},
     input::{KeyEventMeta, TerminalInput, TerminalInputPayload},
     io::PtyWrite,
 };
@@ -545,7 +545,8 @@ impl TerminalState {
     /// Top-level PTY outputs are depth 0.  The payload of a tmux DCS found at
     /// depth `d` is processed at depth `d + 1`.  A payload that would be
     /// processed at a depth above [`MAX_TMUX_PASSTHROUGH_DEPTH`] is dropped
-    /// with a payload-free debug line.
+    /// with a payload-free debug line, and a dropped kitty graphics payload is
+    /// reported to the handler as a dropped command.
     ///
     /// For each output: (a) the handler applies it, (b) the `TerminalState`
     /// mode flags are synced, (c) `ResetDevice` applies the `TerminalState`
@@ -598,6 +599,13 @@ impl TerminalState {
                     "tmux passthrough payload dropped: nesting depth {payload_depth} exceeds {MAX_TMUX_PASSTHROUGH_DEPTH} ({} bytes)",
                     payload.len()
                 );
+                // The payload is never parsed, so a kitty graphics chunk in it
+                // is missing from the stream: tell the handler, at the point
+                // the payload would have run, so an open transfer is abandoned.
+                if passthrough_payload_is_kitty_graphics(&payload) {
+                    self.handler
+                        .process_output_in_batch(&TerminalOutput::KittyGraphicsDropped);
+                }
                 continue;
             }
             let mut parser = FreminalAnsiParser::new();
@@ -1305,6 +1313,54 @@ mod tests {
             text.contains("depth 5"),
             "drop line must carry the depth: {text}"
         );
+    }
+
+    /// First chunk of a 2x2 transfer of image 7, still expecting more data.
+    const KITTY_FIRST_CHUNK: &[u8] = b"\x1b_Ga=t,f=24,s=2,v=2,i=7,m=1;AAAAAAAA\x1b\\";
+    /// A middle chunk of that transfer.
+    const KITTY_MIDDLE_CHUNK: &[u8] = b"\x1b_Gm=1;AAAA\x1b\\";
+    /// The reply to a transfer abandoned after a chunk of it was lost.
+    const KITTY_EFBIG_REPLY: &[u8] =
+        b"\x1b_Gi=7;EFBIG:chunked transfer exceeds the size limit\x1b\\";
+
+    #[test]
+    fn dropped_kitty_chunk_is_reported_at_its_position_in_the_stream() {
+        // The abandon reply for the lost chunk must precede the reply to the
+        // CPR that follows it in the same read.
+        let mut wire = KITTY_FIRST_CHUNK.to_vec();
+        wire.extend_from_slice(&tmux_nest(
+            KITTY_MIDDLE_CHUNK,
+            MAX_TMUX_PASSTHROUGH_DEPTH + 1,
+        ));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(
+            pty_replies(&wire),
+            vec![KITTY_EFBIG_REPLY.to_vec(), b"\x1b[1;1R".to_vec()]
+        );
+    }
+
+    #[test]
+    fn kitty_chunk_wrapped_far_beyond_the_depth_cap_is_still_reported() {
+        // The payload dropped at the cap is itself a tmux wrapper (ESC doubled
+        // once more inside it) around the kitty chunk.
+        let mut wire = KITTY_FIRST_CHUNK.to_vec();
+        wire.extend_from_slice(&tmux_nest(
+            KITTY_MIDDLE_CHUNK,
+            MAX_TMUX_PASSTHROUGH_DEPTH + 3,
+        ));
+        assert_eq!(pty_replies(&wire), vec![KITTY_EFBIG_REPLY.to_vec()]);
+    }
+
+    #[test]
+    fn non_kitty_payloads_dropped_for_depth_report_nothing() {
+        // An OSC and a non-graphics APC in the middle of a transfer leave it
+        // intact, so the next chunk is appended without a reply.
+        for inner in [&b"\x1b]0;title\x07"[..], b"\x1b_Aignored\x1b\\"] {
+            let mut wire = KITTY_FIRST_CHUNK.to_vec();
+            wire.extend_from_slice(&tmux_nest(inner, MAX_TMUX_PASSTHROUGH_DEPTH + 1));
+            wire.extend_from_slice(b"\x1b[6n");
+            assert_eq!(pty_replies(&wire), vec![b"\x1b[1;1R".to_vec()]);
+        }
     }
 
     #[test]

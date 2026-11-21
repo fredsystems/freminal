@@ -22,6 +22,94 @@ use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
 /// Freminal is deliberately more generous because it also implements sixel.
 pub const MAX_DCS_BYTES: usize = 64 * 1024 * 1024;
 
+/// How many bytes from the start of a sequence are examined to classify it.
+///
+/// A dropped sequence's buffer is released, so its kind is decided from this
+/// bounded prefix of what was stored. Each tmux wrapper level costs seven bytes
+/// and doubles every ESC inside it, so the prefix reaches several levels of
+/// nesting; a sequence wrapped deeper than that is classified [`DcsKind::Other`].
+const KIND_PREFIX_BYTES: usize = 4096;
+
+/// What a DCS sequence carries, as far as the parser needs to know once it has
+/// released the body.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+enum DcsKind {
+    /// A `DCS tmux;` wrapper whose inner sequence is a kitty graphics APC
+    /// (`ESC _ G`, with the ESC doubled on the wire).
+    TmuxWrappedKittyGraphics,
+    /// Anything else.
+    Other,
+}
+
+impl DcsKind {
+    /// The kind of the sequence stored so far (`P` followed by the body).
+    fn of(sequence: &[u8]) -> Self {
+        if dcs_wraps_kitty_graphics(bounded_prefix(sequence)) {
+            Self::TmuxWrappedKittyGraphics
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// The first [`KIND_PREFIX_BYTES`] bytes of `bytes`.
+fn bounded_prefix(bytes: &[u8]) -> &[u8] {
+    bytes.get(..KIND_PREFIX_BYTES).unwrap_or(bytes)
+}
+
+/// Collapse each `ESC ESC` pair in `data` to one ESC, as the handler does when
+/// it unwraps a tmux payload.
+fn undouble_esc(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while let Some(&b) = data.get(i) {
+        out.push(b);
+        i += if b == 0x1b && data.get(i + 1) == Some(&0x1b) {
+            2
+        } else {
+            1
+        };
+    }
+    out
+}
+
+/// Whether `dcs` (a DCS sequence starting with its `P`, possibly truncated) is
+/// a `DCS tmux;` wrapper whose inner sequence is a kitty graphics APC, at any
+/// nesting depth the prefix reaches.
+///
+/// Each iteration removes the `Ptmux;` header from a buffer that is bounded to
+/// [`KIND_PREFIX_BYTES`], so the loop ends.
+fn dcs_wraps_kitty_graphics(dcs: &[u8]) -> bool {
+    let mut current = dcs.to_vec();
+    loop {
+        let Some(body) = current.strip_prefix(b"Ptmux;") else {
+            return false;
+        };
+        let inner = undouble_esc(body);
+        if inner.starts_with(b"\x1b_G") {
+            return true;
+        }
+        match inner.strip_prefix(b"\x1bP") {
+            Some(next) => current = [b"P", next].concat(),
+            None => return false,
+        }
+    }
+}
+
+/// Whether a tmux passthrough payload (the inner sequence of a `DCS tmux;`
+/// wrapper, ESC bytes already un-doubled, starting with ESC) is a kitty
+/// graphics APC, or a further `DCS tmux;` wrapper around one.
+///
+/// Only a bounded prefix of the payload is examined.
+#[must_use]
+pub(crate) fn passthrough_payload_is_kitty_graphics(payload: &[u8]) -> bool {
+    let prefix = bounded_prefix(payload);
+    prefix.starts_with(b"\x1b_G")
+        || prefix
+            .strip_prefix(b"\x1b")
+            .is_some_and(dcs_wraps_kitty_graphics)
+}
+
 /// How an overflowed DCS finds its terminator.
 #[derive(Eq, PartialEq, Debug)]
 enum DcsOverflowTerminator {
@@ -39,10 +127,12 @@ enum DcsState {
     /// Bytes are accumulated in [`DcsParser::sequence`].
     Accumulating,
     /// The sequence went over [`MAX_DCS_BYTES`]; its buffer was released and
-    /// only what terminator detection needs is kept.
+    /// only what terminator detection needs is kept, plus its [`DcsKind`] so
+    /// a dropped tmux-wrapped kitty graphics command can still be reported.
     Overflow {
         total: usize,
         terminator: DcsOverflowTerminator,
+        kind: DcsKind,
     },
 }
 
@@ -58,9 +148,11 @@ enum DcsState {
 /// real ST from doubled inner content.
 ///
 /// A sequence larger than [`MAX_DCS_BYTES`] is dropped: its buffer is freed,
-/// it is consumed through its (real) terminator, it produces no output, and
-/// one warning (introducer, cap and total length, never the payload) is
-/// logged.
+/// it is consumed through its (real) terminator, and one warning (introducer,
+/// cap and total length, never the payload) is logged. It produces no output,
+/// except that a dropped `DCS tmux;` wrapper around a kitty graphics command
+/// produces [`TerminalOutput::KittyGraphicsDropped`], so the handler learns
+/// that a chunk of a transfer is missing.
 #[derive(Eq, PartialEq, Debug)]
 pub struct DcsParser {
     /// Accumulated sequence bytes, starting with `P`.
@@ -198,8 +290,9 @@ impl DcsParser {
     /// Accumulates bytes until a String Terminator is detected, at which
     /// point it emits `TerminalOutput::DeviceControlString` and returns
     /// `ParserOutcome::Finished`. A sequence over [`MAX_DCS_BYTES`] is
-    /// consumed through its terminator and returns `Finished` without
-    /// emitting anything.
+    /// consumed through its terminator and returns `Finished`; it emits
+    /// nothing, except `TerminalOutput::KittyGraphicsDropped` when it was a
+    /// tmux-wrapped kitty graphics sequence.
     ///
     /// A bare ESC (one not followed by `\`) also ends the sequence: it is
     /// dispatched (or dropped, if over the cap) as if ST had arrived, and the
@@ -209,17 +302,23 @@ impl DcsParser {
     /// `ESC ESC` is data and does not end the sequence.
     ///
     /// CAN and SUB cancel the sequence, as in xterm's `sos_table` (`CASE_CAN` /
-    /// `CASE_SUB`) and the DEC VT500 state machine: nothing is dispatched, and
-    /// the parser returns `ParserOutcome::Finished` so the top-level parser
-    /// returns to ground. This holds in tmux passthrough too: tmux's own parser
-    /// is cancelled by these bytes, so none can be inner payload.
+    /// `CASE_SUB`) and the DEC VT500 state machine: nothing is dispatched, no
+    /// drop is reported (the sequence was cancelled, not lost), and the parser
+    /// returns `ParserOutcome::Finished` so the top-level parser returns to
+    /// ground. This holds in tmux passthrough too: tmux's own parser is
+    /// cancelled by these bytes, so none can be inner payload.
     pub fn dcs_parser_inner(&mut self, b: u8, output: &mut Vec<TerminalOutput>) -> ParserOutcome {
         // The range test keeps the common (printable) byte to one comparison.
         if b < 0x1b && matches!(b, 0x18 | 0x1a) {
             return self.cancel(b);
         }
 
-        if let DcsState::Overflow { total, terminator } = &mut self.state {
+        if let DcsState::Overflow {
+            total,
+            terminator,
+            kind,
+        } = &mut self.state
+        {
             let (terminated, bare_esc) = match terminator {
                 DcsOverflowTerminator::Plain { prev } => {
                     let after_esc = *prev == PrevByte::Esc;
@@ -242,9 +341,7 @@ impl DcsParser {
                 *total = total.saturating_add(1);
             }
             if terminated || bare_esc {
-                tracing::warn!(
-                    "DCS sequence over the {MAX_DCS_BYTES}-byte cap dropped: total length {total} bytes"
-                );
+                report_dropped(*total, *kind, output);
                 return if bare_esc {
                     ParserOutcome::FinishedAtEsc
                 } else {
@@ -297,10 +394,8 @@ impl DcsParser {
     /// the canonical `ESC \` terminator appended. An overflowed sequence is
     /// dropped, as at any other terminator.
     pub fn terminate_c1_st(&mut self, output: &mut Vec<TerminalOutput>) -> ParserOutcome {
-        if let DcsState::Overflow { total, .. } = &self.state {
-            tracing::warn!(
-                "DCS sequence over the {MAX_DCS_BYTES}-byte cap dropped: total length {total} bytes"
-            );
+        if let DcsState::Overflow { total, kind, .. } = &self.state {
+            report_dropped(*total, *kind, output);
             return ParserOutcome::Finished;
         }
 
@@ -313,10 +408,7 @@ impl DcsParser {
         if self.sequence.len() > MAX_DCS_BYTES {
             // A trailing ESC was not counted while it might start the
             // terminator; as data it is, and the body is over the cap.
-            tracing::warn!(
-                "DCS sequence over the {MAX_DCS_BYTES}-byte cap dropped: total length {} bytes",
-                self.sequence.len()
-            );
+            report_dropped(self.sequence.len(), DcsKind::of(&self.sequence), output);
             self.sequence = Vec::new();
             return ParserOutcome::Finished;
         }
@@ -353,14 +445,30 @@ impl DcsParser {
         self.state = DcsState::Overflow {
             total: self.sequence.len(),
             terminator,
+            kind: DcsKind::of(&self.sequence),
         };
         self.sequence = Vec::new();
     }
 }
 
+/// Log the drop of an over-cap sequence (introducer, cap and length, never the
+/// payload) and, for a tmux-wrapped kitty graphics command, tell the handler.
+///
+/// The event goes out at the terminator, where the sequence would have been
+/// dispatched, so it stays in byte-stream order with the commands around it.
+fn report_dropped(total: usize, kind: DcsKind, output: &mut Vec<TerminalOutput>) {
+    tracing::warn!(
+        "DCS sequence over the {MAX_DCS_BYTES}-byte cap dropped: total length {total} bytes"
+    );
+    match kind {
+        DcsKind::TmuxWrappedKittyGraphics => output.push(TerminalOutput::KittyGraphicsDropped),
+        DcsKind::Other => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DcsParser, MAX_DCS_BYTES};
+    use super::{DcsKind, DcsParser, MAX_DCS_BYTES};
     use crate::ansi::{FreminalAnsiParser, ParserOutcome};
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
@@ -839,5 +947,217 @@ mod tests {
         let outcome = parser.terminate_c1_st(&mut output);
         assert!(matches!(outcome, ParserOutcome::Finished), "{outcome:?}");
         assert_eq!(output, []);
+    }
+
+    // ------------------------------------------------------------------
+    // A dropped tmux-wrapped kitty graphics command is reported
+    // ------------------------------------------------------------------
+
+    /// A tmux wrapper's start around a kitty graphics chunk, ESC doubled.
+    const TMUX_KITTY: &[u8] = b"Ptmux;\x1b\x1b_Gi=7,m=1;";
+
+    /// Wrap `inner` in `levels` nested `DCS tmux;` envelopes, as the stored
+    /// sequence of the outermost one (`P` first, no terminator).
+    fn nested_stored(inner: &[u8], levels: usize) -> Vec<u8> {
+        let mut bytes = inner.to_vec();
+        for _ in 0..levels {
+            let mut wrapped = b"Ptmux;".to_vec();
+            for &b in &bytes {
+                if b == 0x1b {
+                    wrapped.push(0x1b);
+                }
+                wrapped.push(b);
+            }
+            // The next level's inner sequence starts with ESC, not `P`.
+            bytes = [b"\x1b".as_slice(), &wrapped].concat();
+        }
+        bytes.remove(0);
+        bytes
+    }
+
+    #[test]
+    fn kind_is_kitty_only_for_a_tmux_wrapper_around_a_kitty_apc() {
+        assert_eq!(DcsKind::of(TMUX_KITTY), DcsKind::TmuxWrappedKittyGraphics);
+        assert_eq!(
+            DcsKind::of(b"Ptmux;\x1b\x1b_Ga=q,i=1;\x1b\x1b\\"),
+            DcsKind::TmuxWrappedKittyGraphics
+        );
+
+        for other in [
+            &b"Ptmux;\x1b\x1b_Aa=q"[..], // another APC command
+            b"Ptmux;\x1b\x1b]0;title",   // an OSC
+            b"Ptmux;\x1b\x1b[31m",       // a CSI
+            b"Ptmux;_G",                 // no ESC before the APC introducer
+            b"Ptmux;",                   // empty wrapper
+            b"Ptmux;\x1b",               // truncated mid-escape
+            b"P$qm",                     // DECRQSS
+            b"Pq~~~~",                   // sixel
+            b"P",                        // nothing stored yet
+            b"P\x1b_Gi=7,m=1;",          // plain DCS: not a tmux wrapper
+            b"Pxtmux;\x1b\x1b_Gi=7",     // `tmux;` is not the introducer
+        ] {
+            assert_eq!(DcsKind::of(other), DcsKind::Other, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn kind_looks_through_nested_tmux_wrappers() {
+        // `Ptmux;` + (ESC doubled) `ESC P tmux;` + (doubled again) `ESC _ G`.
+        let two = nested_stored(b"\x1b_Gi=7,m=1;", 2);
+        assert_eq!(DcsKind::of(&two), DcsKind::TmuxWrappedKittyGraphics);
+        let three = nested_stored(b"\x1b_Gi=7,m=1;", 3);
+        assert_eq!(DcsKind::of(&three), DcsKind::TmuxWrappedKittyGraphics);
+
+        // A non-kitty command at the bottom of the nest is not reported.
+        let osc = nested_stored(b"\x1b]0;title\x07", 3);
+        assert_eq!(DcsKind::of(&osc), DcsKind::Other);
+    }
+
+    #[test]
+    fn kind_examines_only_a_bounded_prefix() {
+        // Every level doubles the ESC bytes below it, so a deep nest pushes
+        // the APC introducer past the examined prefix: classified `Other`,
+        // not an unbounded scan.
+        let deep = nested_stored(b"\x1b_Gi=7,m=1;", 14);
+        assert!(deep.len() > super::KIND_PREFIX_BYTES);
+        assert_eq!(DcsKind::of(&deep), DcsKind::Other);
+
+        // The prefix is cut at the cap, so a long body after a kitty
+        // introducer does not change the answer.
+        let mut long = TMUX_KITTY.to_vec();
+        long.resize(super::KIND_PREFIX_BYTES * 4, b'x');
+        assert_eq!(DcsKind::of(&long), DcsKind::TmuxWrappedKittyGraphics);
+    }
+
+    #[test]
+    fn passthrough_payload_kind_is_a_kitty_apc_or_a_wrapper_around_one() {
+        use super::passthrough_payload_is_kitty_graphics as is_kitty;
+
+        assert!(is_kitty(b"\x1b_Gi=7,m=1;AAAA\x1b\\"));
+        // One level deeper: the payload is itself a tmux wrapper (ESC still
+        // doubled inside it) around a kitty APC.
+        assert!(is_kitty(b"\x1bPtmux;\x1b\x1b_Gi=7,m=1;"));
+
+        assert!(!is_kitty(b"\x1b_Aa=q;\x1b\\"));
+        assert!(!is_kitty(b"\x1b]0;title\x07"));
+        assert!(!is_kitty(b"\x1bPtmux;\x1b\x1b]0;title"));
+        assert!(!is_kitty(b"\x1bP$qm\x1b\\"));
+        assert!(!is_kitty(b"_Gi=7"));
+        assert!(!is_kitty(b""));
+        assert!(!is_kitty(b"\x1b"));
+    }
+
+    /// Drive `parser` (already at the cap) over it, then through `terminator`,
+    /// returning what the terminator produced.
+    fn drop_through(
+        mut parser: DcsParser,
+        terminator: &[u8],
+    ) -> (ParserOutcome, Vec<TerminalOutput>) {
+        let mut output = Vec::new();
+        push_all(&mut parser, b"x", &mut output);
+        assert_eq!(output, [], "nothing is emitted before the terminator");
+        let (&last, rest) = terminator.split_last().expect("a terminator");
+        push_all(&mut parser, rest, &mut output);
+        assert_eq!(output, [], "nothing is emitted before the final byte");
+        let outcome = parser.dcs_parser_inner(last, &mut output);
+        (outcome, output)
+    }
+
+    #[test]
+    fn overflowed_tmux_kitty_wrapper_reports_the_drop_at_its_terminator() {
+        let (outcome, output) =
+            drop_through(parser_with_stored_len(TMUX_KITTY, MAX_DCS_BYTES), b"\x1b\\");
+        assert!(matches!(outcome, ParserOutcome::Finished), "{outcome:?}");
+        assert_eq!(output, [TerminalOutput::KittyGraphicsDropped]);
+    }
+
+    #[test]
+    fn overflowed_tmux_kitty_wrapper_reports_the_drop_at_a_bare_esc() {
+        // An unpaired ESC followed by a non-`\` byte ends the string; the
+        // byte is left for the top-level parser.
+        let (outcome, output) =
+            drop_through(parser_with_stored_len(TMUX_KITTY, MAX_DCS_BYTES), b"\x1b[");
+        assert!(
+            matches!(outcome, ParserOutcome::FinishedAtEsc),
+            "{outcome:?}"
+        );
+        assert_eq!(output, [TerminalOutput::KittyGraphicsDropped]);
+    }
+
+    #[test]
+    fn overflowed_tmux_kitty_wrapper_reports_the_drop_at_a_c1_st() {
+        let mut parser = parser_with_stored_len(TMUX_KITTY, MAX_DCS_BYTES);
+        let mut output = Vec::new();
+        push_all(&mut parser, b"x", &mut output);
+        let outcome = parser.terminate_c1_st(&mut output);
+        assert!(matches!(outcome, ParserOutcome::Finished), "{outcome:?}");
+        assert_eq!(output, [TerminalOutput::KittyGraphicsDropped]);
+    }
+
+    #[test]
+    fn tmux_kitty_wrapper_made_oversize_by_a_trailing_doubled_esc_reports_the_drop() {
+        // `MAX - 1` stored bytes plus a doubled pair is over the cap once the
+        // last ESC is data; the drop happens at the C1 ST, not at overflow.
+        let mut parser = parser_with_stored_len(TMUX_KITTY, MAX_DCS_BYTES - 1);
+        let mut output = Vec::new();
+        push_all(&mut parser, b"\x1b\x1b", &mut output);
+        let outcome = parser.terminate_c1_st(&mut output);
+        assert!(matches!(outcome, ParserOutcome::Finished), "{outcome:?}");
+        assert_eq!(output, [TerminalOutput::KittyGraphicsDropped]);
+    }
+
+    #[test]
+    fn cancelled_overflowed_tmux_kitty_wrapper_reports_nothing() {
+        for cancel in [0x18_u8, 0x1a] {
+            let mut parser = parser_with_stored_len(TMUX_KITTY, MAX_DCS_BYTES);
+            let mut output = Vec::new();
+            push_all(&mut parser, b"x", &mut output);
+            let outcome = parser.dcs_parser_inner(cancel, &mut output);
+            assert!(matches!(outcome, ParserOutcome::Finished), "{outcome:?}");
+            assert_eq!(output, [], "{cancel:#x}");
+        }
+    }
+
+    #[test]
+    fn overflowed_dcs_that_is_not_a_tmux_kitty_wrapper_reports_nothing() {
+        for prefix in [
+            &b"Ptmux;\x1b\x1b]0;title"[..],
+            b"Ptmux;\x1b\x1b_Aa=q;",
+            b"P\x1b_Gi=7,m=1;",
+            b"Pq",
+        ] {
+            let (outcome, output) =
+                drop_through(parser_with_stored_len(prefix, MAX_DCS_BYTES), b"\x1b\\");
+            assert!(matches!(outcome, ParserOutcome::Finished), "{prefix:?}");
+            assert_eq!(output, [], "{prefix:?}");
+        }
+    }
+
+    #[test]
+    fn tmux_kitty_wrapper_at_the_cap_is_dispatched_not_reported() {
+        let mut parser = parser_with_stored_len(TMUX_KITTY, MAX_DCS_BYTES);
+        let mut output = Vec::new();
+        push_all(&mut parser, b"\x1b", &mut output);
+        let outcome = parser.dcs_parser_inner(b'\\', &mut output);
+        assert!(matches!(outcome, ParserOutcome::Finished), "{outcome:?}");
+        assert_eq!(dcs_of(&output).len(), MAX_DCS_BYTES + 2);
+    }
+
+    #[test]
+    fn dropped_tmux_kitty_wrapper_keeps_stream_order_with_surrounding_output() {
+        let mut bytes = b"before\x1bPtmux;\x1b\x1b_Gi=7,m=1;".to_vec();
+        bytes.extend(std::iter::repeat_n(b'x', MAX_DCS_BYTES));
+        bytes.extend_from_slice(b"\x1b\\after");
+
+        let mut parser = FreminalAnsiParser::new();
+        let output = parser.push(&bytes);
+        assert_eq!(
+            output,
+            vec![
+                TerminalOutput::Data(b"before".to_vec()),
+                TerminalOutput::KittyGraphicsDropped,
+                TerminalOutput::Data(b"after".to_vec()),
+            ]
+        );
     }
 }

@@ -919,3 +919,86 @@ fn a_bare_esc_after_a_vt52_payload_starts_a_vt52_escape_across_a_split() {
         "VT52 ESC A is cursor up"
     );
 }
+
+// ─── dropped kitty chunks inside a chunked transfer ─────────────────────────
+
+/// Deepest nesting `TerminalState` processes (see `MAX_TMUX_PASSTHROUGH_DEPTH`).
+const MAX_NEST: usize = 4;
+
+/// First chunk of a 2x2 RGB transfer-and-display of image 7 (6 of 12 bytes).
+const KITTY_FIRST_CHUNK: &[u8] = b"\x1b_Ga=T,f=24,s=2,v=2,c=1,r=1,i=7,m=1;AAAAAAAA\x1b\\";
+/// A middle chunk: more data follows, and it carries no pixels the image
+/// needs, so completing the transfer without it still yields a full image.
+const KITTY_MIDDLE_CHUNK: &[u8] = b"\x1b_Gm=1;\x1b\\";
+/// The final chunk (the other 6 bytes).
+const KITTY_FINAL_CHUNK: &[u8] = b"\x1b_Gm=0;AAAAAAAA\x1b\\";
+/// The reply to a chunked transfer abandoned after a lost chunk.
+const KITTY_EFBIG_REPLY_7: &[u8] = b"\x1b_Gi=7;EFBIG:chunked transfer exceeds the size limit\x1b\\";
+
+/// A chunked transfer whose middle chunk arrives wrapped in `levels` tmux
+/// envelopes, then the replies and image placements it leaves behind.
+fn run_transfer_with_wrapped_middle(
+    middle: &[u8],
+    levels: usize,
+) -> (Vec<Vec<u8>>, Vec<(usize, usize)>) {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(KITTY_FIRST_CHUNK);
+    state.handle_incoming_data(&tmux_nest(middle, levels));
+    state.handle_incoming_data(KITTY_FINAL_CHUNK);
+    (replies(&rx), image_cells(&state))
+}
+
+#[test]
+fn kitty_chunk_dropped_for_nesting_depth_abandons_the_transfer() {
+    // Without a report, the transfer would be assembled around the hole and
+    // the image placed. With it, exactly one EFBIG is written and nothing is
+    // stored.
+    for levels in [MAX_NEST + 1, MAX_NEST + 2] {
+        let (replies, cells) = run_transfer_with_wrapped_middle(KITTY_MIDDLE_CHUNK, levels);
+        assert_eq!(
+            replies,
+            vec![KITTY_EFBIG_REPLY_7.to_vec()],
+            "{levels} levels"
+        );
+        assert_eq!(cells, vec![], "no image may be stored ({levels} levels)");
+    }
+}
+
+#[test]
+fn kitty_chunk_dropped_for_nesting_depth_leaves_the_next_command_working() {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(KITTY_FIRST_CHUNK);
+    state.handle_incoming_data(&tmux_nest(KITTY_MIDDLE_CHUNK, MAX_NEST + 1));
+    state.handle_incoming_data(KITTY_FINAL_CHUNK);
+    assert_eq!(replies(&rx), vec![KITTY_EFBIG_REPLY_7.to_vec()]);
+
+    // The swallowed final chunk ended the transfer: a fresh one is accepted.
+    state.handle_incoming_data(KITTY_TRANSMIT_AND_PLACE);
+    assert_eq!(image_cells(&state), vec![(0, 0)]);
+    assert_eq!(
+        replies(&rx),
+        Vec::<Vec<u8>>::new(),
+        "q=2 silences the reply"
+    );
+}
+
+#[test]
+fn kitty_chunk_at_the_nesting_cap_is_processed_and_completes_the_transfer() {
+    let (replies, cells) = run_transfer_with_wrapped_middle(KITTY_MIDDLE_CHUNK, MAX_NEST);
+    assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    assert_eq!(cells, vec![(0, 0)]);
+}
+
+#[test]
+fn non_kitty_payload_dropped_for_nesting_depth_does_not_disturb_a_transfer() {
+    // An OSC title nested too deep is dropped silently; the transfer around
+    // it is untouched and completes.
+    let (replies, cells) = run_transfer_with_wrapped_middle(b"\x1b]0;title\x07", MAX_NEST + 1);
+    assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    assert_eq!(cells, vec![(0, 0)]);
+
+    // So is another APC that is not a kitty graphics command.
+    let (replies, cells) = run_transfer_with_wrapped_middle(b"\x1b_Aignored\x1b\\", MAX_NEST + 1);
+    assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    assert_eq!(cells, vec![(0, 0)]);
+}
