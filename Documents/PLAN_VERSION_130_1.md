@@ -542,6 +542,37 @@ with `after_134_3c` for all benchmarks. A confirmed hot-path regression over 5% 
 reported with the profile evidence; otherwise the table goes to the maintainer and 134.4
 starts.
 
+**Findings (134.3c).** Profiled with `perf record` / `annotate` / `stat` on release builds of
+the base (`f171cf67`), 134.3b (`0797c336`) and the fix; wall times were noisy (Task 135 active),
+so causes rest on symbol profiles and counters.
+
+- `handle_incoming_data_{cjk,combining,mixed}`: a store-forwarding stall. Building a `Utf8`
+  `TChar` on the stack (narrow stores) and moving it into the vector (wide loads) stalls; 76%
+  of the hot `from_vec_of_graphemes` closure's samples sat on that load. Fix:
+  `TChar::push_inline_bytes` / `push_grapheme` write the value in the vector's storage.
+- `decompress/256`: the same stall in `CompactRow::from_bytes` (54.7% of its samples on one
+  load). Fix: `decode_tchar_into` pushes per arm.
+- `text_change/0` (and the clean rows): the extra atomic increment for the snapshot's
+  `clusters` view (`build_snapshot` self time 6.88% base, 8.31% 134.3b). Fix: a view of an
+  empty table holds no `Arc` (`ClusterTableView(Option<Arc<…>>)`); 6.95% after.
+- `shape_visible_scroll_by_one_line`: three small helpers stopped being inlined once the shaping
+  functions became generic over `ClusterLookup` (6.2% combined); `#[inline]` restores them. The
+  rest of the row is SipHash in `FontManager::resolve_glyph`, untouched by 134.
+- `alternate_reenter`: `size_of::<Buffer>()` grew 2064 -> 2128 bytes (inline `ClusterTable`);
+  left as is, re-measured in the quiet gate capture.
+- `insert_chunks_1000_combining`: not a code regression. In isolation 134.3b is faster and page
+  faults per instruction are equal (4.13M / 113G base, 4.52M / 126G 134.3b). Run after the
+  `cjk` row in the same process, glibc's dynamic trim threshold makes each iteration's
+  `Buffer` drop trim and re-fault the heap: `perf stat -e page-faults:u` over
+  `'insert_chunks_1000_cjk|insert_chunks_1000_combining' --profile-time 8` gives 4,155,381
+  (base) / 8,322,393 (134.3b) / 7,392,667 (fix) faults with default malloc, and 124,039 /
+  123,463 / 123,453 with `MALLOC_TRIM_THRESHOLD_=2147483648`; `brk` calls (`strace -c`) 41,174
+  (102,574 in another run) / 168,912 / 168,961 default, 3,339 for all three pinned. **Ruling
+  (maintainer):** the gate capture pins `MALLOC_TRIM_THRESHOLD_=2147483648` on both sides, and
+  runs the `buffer_insert_chunks` group on both sides with and without the pin; if the pin
+  shifts any other row's comparison by more than 5%, that is a stop. Real-use effect:
+  134.C1.
+
 #### 134.4 — The `unicode_cells` module and width types
 
 Split into 134.4a (generator, vendored data, generated tables) and 134.4b (the module), each
@@ -872,6 +903,24 @@ What:
 
 Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit hooks
 (`actionlint`) on commit. The workflow itself cannot be run locally.
+
+### Cleanup entries (Task 134)
+
+#### 134.C1 — Does the 18 -> 16-byte `TChar` change affect freminal's own heap trimming?
+
+- **Surface point:** 134.3c (profiling `insert_chunks_1000_combining`); glibc's dynamic trim
+  threshold shifted with the smaller `TChar`, doubling page faults in a benchmark sequence.
+- **Impact:** unknown for real use. freminal runs its own `malloc_trim` discipline (idle-tick
+  compaction, see `DESIGN_DECISIONS.md` on compact cell representation); if real workloads
+  drop and regrow buffers the way the benchmark does, RSS churn or page-fault cost could rise.
+- **Scope:** read-only investigation: where freminal calls `malloc_trim` and whether it sets
+  `M_TRIM_THRESHOLD` / `M_MMAP_THRESHOLD`; whether any steady-state path frees and reallocates
+  large `Vec<TChar>`s per frame or per batch (flatten caches, snapshot vectors, compaction).
+- **Approach:** code reading plus, if needed, `perf stat -e page-faults` on
+  `bench_sustained_output_at_capacity` and `render_terminal_text_bursty` at base and HEAD.
+- **Verification:** findings recorded here. No code change; a real effect is a stop and report
+  to the maintainer.
+- **Schedule:** Task 134, immediately after the 134.3c gate capture and before 134.4.
 
 ### 134 benchmark record
 

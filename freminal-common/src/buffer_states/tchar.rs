@@ -281,6 +281,59 @@ impl TChar {
         Ok(Self::Utf8(buf, len_u8))
     }
 
+    /// Append a `Utf8` `TChar` for at most [`TCHAR_MAX_UTF8_LEN`] bytes to
+    /// `out`, with no table.
+    ///
+    /// Equivalent to `out.push(TChar::from_inline_bytes(v)?)`, but the inline
+    /// buffer is filled in the vector's own storage. Building the value on the
+    /// stack first and then moving it in reads the 16-byte value back with wide
+    /// loads right after the bytes were written with narrow stores, which the
+    /// CPU cannot forward; that stall dominated converting text to `TChar`s.
+    ///
+    /// # Errors
+    /// Returns an error, leaving `out` unchanged, if the slice is empty or
+    /// longer than [`TCHAR_MAX_UTF8_LEN`] bytes.
+    pub fn push_inline_bytes(out: &mut Vec<Self>, v: &[u8]) -> Result<(), TCharError> {
+        if v.is_empty() {
+            return Err(TCharError::EmptyTChar);
+        }
+        if v.len() > TCHAR_MAX_UTF8_LEN {
+            return Err(TCharError::TooLong(v.len()));
+        }
+        // Length already bounded by the check above
+        // (TCHAR_MAX_UTF8_LEN = 14), so `u8::try_from` always succeeds.
+        let len_u8 = u8::try_from(v.len()).unwrap_or(0);
+        out.push(Self::Utf8([0u8; TCHAR_MAX_UTF8_LEN], len_u8));
+        if let Some(Self::Utf8(buf, _)) = out.last_mut() {
+            buf[..v.len()].copy_from_slice(v);
+        }
+        Ok(())
+    }
+
+    /// Append the `TChar` for one grapheme cluster to `out`, choosing the
+    /// variant as [`Self::from_cluster`] does but enforcing the
+    /// [`TCHAR_MAX_GRAPHEME_LEN`] acceptance limit and writing a `Utf8`
+    /// character in place (see [`Self::push_inline_bytes`]).
+    fn push_grapheme(
+        out: &mut Vec<Self>,
+        g: &str,
+        table: &mut ClusterTable,
+    ) -> Result<(), TCharError> {
+        let bytes = g.as_bytes();
+        if let [b] = bytes {
+            out.push(Self::new_from_single_char(*b));
+            return Ok(());
+        }
+        if bytes.len() > TCHAR_MAX_GRAPHEME_LEN {
+            return Err(TCharError::TooLong(bytes.len()));
+        }
+        if bytes.len() > TCHAR_MAX_UTF8_LEN {
+            out.push(Self::from_cluster(g, table));
+            return Ok(());
+        }
+        Self::push_inline_bytes(out, bytes)
+    }
+
     #[must_use]
     pub const fn to_u8(&self) -> u8 {
         match self {
@@ -317,15 +370,11 @@ impl TChar {
         v: &[&str],
         table: &mut ClusterTable,
     ) -> Result<Vec<Self>, TCharError> {
-        v.iter()
-            .map(|s| {
-                Ok(if s.len() == 1 {
-                    Self::new_from_single_char(s.as_bytes()[0])
-                } else {
-                    Self::new_from_many_chars(s.as_bytes(), table)?
-                })
-            })
-            .collect::<Result<Vec<Self>, TCharError>>()
+        let mut out = Vec::with_capacity(v.len());
+        for g in v {
+            Self::push_grapheme(&mut out, g, table)?;
+        }
+        Ok(out)
     }
 
     /// Convert a string to a vector of `TChar` by splitting on grapheme
@@ -341,16 +390,7 @@ impl TChar {
 
         let graphemes = s.graphemes(true).collect::<Vec<&str>>();
 
-        graphemes
-            .iter()
-            .map(|s| {
-                Ok(if s.len() == 1 {
-                    Self::new_from_single_char(s.as_bytes()[0])
-                } else {
-                    Self::new_from_many_chars(s.as_bytes(), table)?
-                })
-            })
-            .collect::<Result<Vec<Self>, TCharError>>()
+        Self::from_vec_of_graphemes(&graphemes, table)
     }
 }
 
@@ -1057,5 +1097,85 @@ mod tests {
     fn tchar_is_copy() {
         fn assert_copy<T: Copy>() {}
         assert_copy::<TChar>();
+    }
+
+    #[test]
+    fn push_inline_bytes_matches_from_inline_bytes() {
+        for text in ["é", "あ", "e\u{0301}", "\u{1F600}", "a", " ", "\n"] {
+            let mut out = vec![TChar::Ascii(b'x')];
+            TChar::push_inline_bytes(&mut out, text.as_bytes()).unwrap();
+            assert_eq!(out.len(), 2, "{text:?}");
+            assert_eq!(out[0], TChar::Ascii(b'x'));
+            assert_eq!(
+                out[1],
+                TChar::from_inline_bytes(text.as_bytes()).unwrap(),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn push_inline_bytes_keeps_a_single_byte_payload_as_utf8() {
+        let mut out = Vec::new();
+        TChar::push_inline_bytes(&mut out, b" ").unwrap();
+        assert!(matches!(out[0], TChar::Utf8(_, 1)));
+    }
+
+    #[test]
+    fn push_inline_bytes_rejects_bad_lengths_and_leaves_the_vector_unchanged() {
+        let mut out = vec![TChar::Space];
+        assert!(matches!(
+            TChar::push_inline_bytes(&mut out, &[]),
+            Err(TCharError::EmptyTChar)
+        ));
+        assert!(matches!(
+            TChar::push_inline_bytes(&mut out, &[b'a'; TCHAR_MAX_UTF8_LEN + 1]),
+            Err(TCharError::TooLong(n)) if n == TCHAR_MAX_UTF8_LEN + 1
+        ));
+        assert_eq!(out, vec![TChar::Space]);
+        // The longest inline payload is accepted.
+        TChar::push_inline_bytes(&mut out, &[b'a'; TCHAR_MAX_UTF8_LEN]).unwrap();
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn push_inline_bytes_zero_pads_the_unused_tail() {
+        let mut out = Vec::new();
+        TChar::push_inline_bytes(&mut out, "é".as_bytes()).unwrap();
+        let TChar::Utf8(buf, len) = out[0] else {
+            panic!("expected Utf8");
+        };
+        assert_eq!(len, 2);
+        assert!(buf[2..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn grapheme_conversion_agrees_with_per_grapheme_constructors() {
+        // One of every variant the grapheme path can produce: single bytes,
+        // a wide scalar, a combining cluster, a 14-byte `Utf8`, and 15- and
+        // 16-byte `Cluster`s.
+        let c14 = format!("\u{00E9}{}", "\u{0301}".repeat(6));
+        let c15 = format!("a{}", "\u{0301}".repeat(7));
+        let c16 = format!("\u{00E9}{}", "\u{0301}".repeat(7));
+        assert_eq!((c14.len(), c15.len(), c16.len()), (14, 15, 16));
+        let text = format!("a b\nあ{c14}{c15}{c16}e\u{0301}");
+
+        let mut table = ClusterTable::new();
+        let converted = TChar::from_string(&text, &mut table).unwrap();
+
+        let mut reference_table = ClusterTable::new();
+        let reference: Vec<TChar> = text
+            .graphemes(true)
+            .map(|g| TChar::from_cluster(g, &mut reference_table))
+            .collect();
+        assert_eq!(converted, reference);
+        assert!(matches!(converted[5], TChar::Utf8(_, 14)));
+        assert!(matches!(converted[6], TChar::Cluster(_)));
+        assert!(matches!(converted[7], TChar::Cluster(_)));
+        assert_eq!(table.len(), 2);
+
+        // `from_vec` takes the same path for bytes.
+        let from_bytes = TChar::from_vec(text.as_bytes(), &mut ClusterTable::new()).unwrap();
+        assert_eq!(from_bytes, reference);
     }
 }

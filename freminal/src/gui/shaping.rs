@@ -552,6 +552,7 @@ impl ShapingCache {
 ///
 /// Lines are delimited by `TChar::NewLine`.  The `NewLine` characters themselves
 /// are NOT included in the returned slices.
+#[inline]
 fn split_into_lines(chars: &[TChar]) -> Vec<&[TChar]> {
     let mut lines = Vec::new();
     let mut start = 0;
@@ -670,6 +671,7 @@ fn tag_at_position(tags: &[FormatTag], global_pos: usize) -> &FormatTag {
 }
 
 /// Check if two tags have the same visual format (ignoring position).
+#[inline]
 fn same_format(a: &FormatTag, b: &FormatTag) -> bool {
     a.font_weight == b.font_weight
         && a.font_decorations == b.font_decorations
@@ -789,6 +791,7 @@ fn tchar_to_char(tch: &TChar, clusters: &impl ClusterLookup) -> char {
 }
 
 /// Push a char onto the run text buffer.
+#[inline]
 fn push_char_to_run(text: &mut String, ch: char) {
     text.push(ch);
 }

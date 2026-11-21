@@ -111,10 +111,19 @@ impl ClusterTable {
 
     /// A read-only handle that resolves every id interned so far.
     ///
-    /// Cheap: it clones one `Arc`. The view is unaffected by later interning.
+    /// Cheap: it clones at most one `Arc` (none for an empty table). The view
+    /// is unaffected by later interning.
     #[must_use]
     pub fn view(&self) -> ClusterTableView {
-        ClusterTableView(Arc::clone(&self.entries))
+        // A table that has never interned anything has nothing to resolve, so
+        // its view holds no handle at all. Most terminals never see a cluster
+        // long enough to need the table, and this keeps a snapshot from paying
+        // an atomic reference-count increment (and the matching decrement on
+        // drop) for a view that can never resolve an id.
+        if self.entries.is_empty() {
+            return ClusterTableView(None);
+        }
+        ClusterTableView(Some(Arc::clone(&self.entries)))
     }
 
     /// Number of entries.
@@ -145,27 +154,28 @@ impl ClusterLookup for ClusterTable {
 /// A read-only, cheaply cloneable view of a [`ClusterTable`]'s entries.
 ///
 /// Carried by a terminal snapshot so the GUI can resolve the `Cluster` cells in
-/// it. Clones share the same entries.
+/// it. Clones share the same entries. A view of an empty table holds no entries
+/// handle (`None`) and resolves nothing.
 #[derive(Debug, Clone, Default)]
-pub struct ClusterTableView(Arc<Vec<Arc<str>>>);
+pub struct ClusterTableView(Option<Arc<Vec<Arc<str>>>>);
 
 impl ClusterTableView {
     /// Number of entries visible through this view.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.0.as_ref().map_or(0, |entries| entries.len())
     }
 
     /// `true` when the view has no entries.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.len() == 0
     }
 }
 
 impl ClusterLookup for ClusterTableView {
     fn cluster_str(&self, id: ClusterId) -> Option<&str> {
-        self.0.get(id.index()).map(AsRef::as_ref)
+        self.0.as_ref()?.get(id.index()).map(AsRef::as_ref)
     }
 }
 
@@ -298,6 +308,23 @@ mod tests {
         let b = a.clone();
         assert_eq!(a.cluster_str(id), b.cluster_str(id));
         assert!(ClusterTableView::default().is_empty());
+    }
+
+    #[test]
+    fn view_of_an_empty_table_resolves_nothing_and_stays_empty_after_interning() {
+        let mut t = ClusterTable::new();
+        let early = t.view();
+        assert!(early.is_empty());
+        assert_eq!(early.len(), 0);
+        assert_eq!(early.cluster_str(ClusterId::from_raw(0)), None);
+
+        let id = t.intern(&distinct(1, 30)).unwrap();
+        // A view never sees later entries, including one taken while empty.
+        assert_eq!(early.cluster_str(id), None);
+        assert!(early.is_empty());
+        let later = t.view();
+        assert_eq!(later.len(), 1);
+        assert_eq!(later.cluster_str(id), Some(distinct(1, 30).as_str()));
     }
 
     #[test]

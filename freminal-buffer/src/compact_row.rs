@@ -296,7 +296,7 @@ impl CompactRow {
         let char_count = usize::value_from(read_u32(bytes, &mut pos)?).unwrap_or(0);
         let mut chars = Vec::with_capacity(char_count.min(bytes.len()));
         for _ in 0..char_count {
-            chars.push(decode_tchar(bytes, &mut pos)?);
+            decode_tchar_into(bytes, &mut pos, &mut chars)?;
         }
 
         let tag_run_count = usize::value_from(read_u32(bytes, &mut pos)?).unwrap_or(0);
@@ -417,9 +417,16 @@ fn encode_tchar(value: &TChar, out: &mut Vec<u8>) {
     }
 }
 
-fn decode_tchar(bytes: &[u8], pos: &mut usize) -> Option<TChar> {
+/// Decode one `TChar` at the cursor and append it to `out`.
+///
+/// Each variant is pushed from its own arm so the value is written straight
+/// into the vector's storage. Returning the `TChar` instead would assemble it
+/// in a stack temporary that the caller then reads back as one 16-byte value
+/// right after narrow stores wrote only its tag and payload, a store-forwarding
+/// stall on every character of every decoded row.
+fn decode_tchar_into(bytes: &[u8], pos: &mut usize, out: &mut Vec<TChar>) -> Option<()> {
     match read_u8(bytes, pos)? {
-        TCHAR_TAG_ASCII => Some(TChar::Ascii(read_u8(bytes, pos)?)),
+        TCHAR_TAG_ASCII => out.push(TChar::Ascii(read_u8(bytes, pos)?)),
         TCHAR_TAG_UTF8 => {
             let len = usize::from(read_u8(bytes, pos)?);
             // The `Utf8` variant never holds more than `TCHAR_MAX_UTF8_LEN`
@@ -428,19 +435,20 @@ fn decode_tchar(bytes: &[u8], pos: &mut usize) -> Option<TChar> {
                 return None;
             }
             let payload = read_bytes(bytes, pos, len)?;
-            // Reconstruct explicitly via `from_inline_bytes`, never
+            // Reconstruct explicitly as `Utf8`, never via
             // `new_from_single_char`/`From<char>` — those would alias a
             // single-byte space/newline payload back to `Space`/`NewLine`
             // instead of the `Utf8` variant the tag byte says was stored.
-            TChar::from_inline_bytes(payload).ok()
+            TChar::push_inline_bytes(out, payload).ok()?;
         }
         // Any `u32` is accepted: an id that names no entry of the table it is
         // resolved against yields U+FFFD, it does not fail the decode.
-        TCHAR_TAG_CLUSTER => Some(TChar::Cluster(ClusterId::from_raw(read_u32(bytes, pos)?))),
-        TCHAR_TAG_SPACE => Some(TChar::Space),
-        TCHAR_TAG_NEWLINE => Some(TChar::NewLine),
-        _ => None,
+        TCHAR_TAG_CLUSTER => out.push(TChar::Cluster(ClusterId::from_raw(read_u32(bytes, pos)?))),
+        TCHAR_TAG_SPACE => out.push(TChar::Space),
+        TCHAR_TAG_NEWLINE => out.push(TChar::NewLine),
+        _ => return None,
     }
+    Some(())
 }
 
 // ===========================================================================
@@ -868,6 +876,14 @@ mod tests {
             16,
             "TChar size changed — re-measure Cell and CompactRow's space savings"
         );
+    }
+
+    /// Decode one `TChar` at the cursor, as [`decode_tchar_into`] does into a
+    /// vector, returning it by value.
+    fn decode_tchar(bytes: &[u8], pos: &mut usize) -> Option<TChar> {
+        let mut out = Vec::with_capacity(1);
+        decode_tchar_into(bytes, pos, &mut out)?;
+        out.pop()
     }
 
     /// A single grapheme cluster of exactly `len` bytes: a base character
