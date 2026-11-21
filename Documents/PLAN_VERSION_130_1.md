@@ -567,6 +567,209 @@ Deliverable, a report that fixes every remaining parameter of 135.2–135.11:
 
 Stop after reporting. The orchestrator writes the findings into 135.2–135.11.
 
+**Done (2026-11-21).** Findings below; their parameters are folded into 135.2–135.10, and
+135.13–135.14 were added by orchestrator decision.
+
+**Findings (2026-11-21, against kitty master after 0.51.0 and the code at `6e02968a`).**
+kitty was read for behaviour only; everything below is prose. kitty functions are cited by
+name (`graphics.c` unless noted). Every kitty choice below is a tie-breaker where the spec is
+silent, so it is binding for 135.2–135.11 unless marked "(differs from kitty)".
+
+_Item 1, the response matrix._
+
+- **Reply gate.** A reply is built only when `i` or `I` is non-zero. With neither, every
+  action is silent, errors included. Freminal today replies `i=0;…` everywhere and
+  `i=<auto id>;OK` on an id-less `a=t`.
+- **Quiet.** `q=1` suppresses `OK` only; `q>=2` suppresses errors too (freminal already does
+  this). For a chunked command the first chunk's `q` applies, replaced by the last chunk's
+  `q` when that is non-zero. The reply ids (`i`, `I`, `p`) come from the first chunk.
+- **Wire form.** `G` + `i=<i>` + `,I=<I>` + `,p=<p>` + `,r=<r>` + `;` + `OK` or
+  `CODE:text`. Each key appears only when non-zero. kitty emits a stray leading comma when
+  only `I` is set (`G,I=94;…`); freminal emits `GI=94;…` (differs from kitty). `r=` appears
+  only on `a=f` (the resolved 1-based frame number) and on `a=a` errors.
+- **`i` and `I` together**, on any action (including `a=d` and a continuation chunk):
+  `EINVAL:…`, echoing `i`, `I` and `p`, subject to `q=2`. It is checked first.
+- **Parse errors in the control data** (unknown key, bad value, bad flag letter, bad base64)
+  drop the command silently in kitty (`parse_graphics_code`). Freminal is already silent; no
+  change. 135.3's "parse errors replied where the matrix says so" is therefore empty.
+- **Intermediate chunks** get no reply on success; they reply on an error (`EFBIG` overflow,
+  `EILSEQ` when the continuation's target is gone). Freminal abandons an over-cap transfer
+  silently; it replies `EFBIG` instead (subject to the first chunk's `q`).
+
+| Action  | Success reply                                 | Failure codes (kitty)                                                                    |
+| ------- | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `t`/`T` | `OK` once fully loaded; ids `i`,`I`,`p`       | `EINVAL`, `EFBIG`, `ENOMEM`, `ENODATA`, `EILSEQ`, `EBADF`, `EBADPNG`, `ENOSPC`           |
+| `q`     | `OK`; only when `i` is given; echoes `i` only | as `t`, without `ENOSPC`; with `I` only or neither id, silent                            |
+| `p`     | `OK`; ids `i`,`I`,`p`                         | `ENOENT`, `ENOPARENT`, `EINVAL` (virtual with parent, self parent), `ECYCLE`, `ETOODEEP` |
+| `f`     | `OK` with `r=<frame>`                         | `ENOENT`, `EINVAL`, `ENODATA`, `ENOSPC`, `ENOMEM`, plus the file codes                   |
+| `a`     | none, ever                                    | `ENOENT` (echoes `i`,`I`,`p`,`r`); bad `r`/`c`/`s` ignored silently                      |
+| `c`     | `OK`; echoes `I` if given, never `r`          | `ENOENT` (image, source `r`, destination `c`; 0 counts as missing), `EINVAL`             |
+| `d`     | none, ever                                    | none (only the both-ids `EINVAL`)                                                        |
+
+- `a=T` replies with the transmit result; a placement failure after a successful transmit is
+  not reported.
+- **Codes.** Freminal sends `EBADF`, `ENODATA`, `ENOENT`, `EINVAL`, `EFBIG`, `ENOPARENT`,
+  `ECYCLE`, `ETOODEEP` (kept); `EPERM`, `EIO` and `ENOTSUP` (removed: kitty never sends them;
+  `ENOTSUP` is unreachable, `EPERM`/`EIO` only arise in shm paths that the `EBADF` collapse
+  already hides). To add: `EFBIG` for chunk overflow, `ENOMEM` for a PNG over the dimension
+  limit, `EILSEQ` for a continuation whose target is gone, `EBADPNG` for an image decode
+  failure on direct transmission, `ENODATA` for too little raw data (kitty; freminal sends
+  `EINVAL:payload size mismatch`) with `EFBIG` for too much.
+- **The host-medium collapse stays.** kitty collapses only read failures to
+  `EBADF:Failed to read image file` and reports a decode failure of a file it read as
+  `EBADPNG`/`EINVAL`. Freminal keeps collapsing every `t=f`/`t=t`/`t=s` failure, decode
+  included, so a remote party cannot tell "exists and readable" from "missing" (differs from
+  kitty; trust boundary).
+- Message text after the colon is free-form; only the code, `OK`, and the exact
+  `EBADF:Failed to read image file` are contract.
+
+_Item 2, ids._ The GUI texture cache (`freminal/src/gui/renderer/gpu.rs`,
+`image_textures: HashMap<u64, ImageTexture>`) and the animation clocks (`view_state.rs`) are
+per pane and keyed by the image id alone. A per-store numeric allocator would therefore not
+collide across panes, but it would let the primary and alternate stores of one pane hold the
+same id, which the cache can only tell apart by `Arc` address (an ABA hazard) and the
+animation clocks cannot tell apart at all. **Decision: separate the two id spaces instead of
+moving the counter.** The store's internal key stays a process-unique `u64` from the global
+counter (never reused, never client-chosen; sixel and iTerm2 use only this). Kitty's
+client-visible id becomes a separate `u32` mapped to the internal id per `ImageStore`
+(`client_id -> internal id`). A client `i=` can then never overwrite a sixel, iTerm2 or other
+store's image, and the GUI keying is unchanged (no GUI file is touched). An `I=`-only
+transmit gets the smallest positive client id not in use in that store (kitty's
+`get_free_client_id`), never a value from the global counter, so the echoed `i=` is always a
+`u32`. "Newest image with number N" is the greatest internal id associated with N.
+Re-transmitting an existing client id (`a=t`/`a=T`, not `a=q`) frees the old image's
+placements (cells, real and virtual placements), frames and animation state before the new
+data is validated, so a failed re-transmit leaves the id gone (kitty, `free_image_resources`).
+
+_Item 3, `a=q`._ kitty runs the full load: path policy, open, read with `S`/`O`, inflate,
+decode, dimension and size checks; it stores nothing (the image has id 0 and cannot replace an
+existing one). A marked `t=t` file and a `t=s` object are consumed exactly as for a transmit.
+The reply is `i=N;OK` or `i=N;<code>`, silent without `i`. An ordinary load query arriving
+mid-transfer keeps freminal's current behaviour (it discards the transfer); a feature query
+(`e=`, 135.14) must not touch it (spec).
+
+_Item 4, limits._
+
+- **Dimensions:** `s` or `v` over 10000 is `EINVAL` for raw formats and for `a=f`; exactly
+  10000 is allowed. A PNG whose header exceeds 10000 in either dimension is `ENOMEM` (use
+  `image::ImageReader` with `Limits { max_image_width: Some(10000), max_image_height:
+Some(10000), .. }`, which rejects before allocation).
+- **Data size:** kitty's single-image cap is 400,000,000 bytes; freminal's
+  `MAX_KITTY_DATA_BYTES` is 400 MiB (419,430,400). Kept (differs from kitty; the difference
+  is under 5% and only loosens nothing that matters).
+- **`o=z`:** inflate into at most the expected size: `s × v × bpp` for raw data, `S` (if
+  given, else `MAX_KITTY_DATA_BYTES`) for PNG. Overflow or a size that differs from the
+  expected raw size is `EINVAL`. (kitty assumes 100 KB for PNG without `S`; freminal keeps
+  the larger cap, differs from kitty.)
+- **`S`/`O` for `t=f`/`t=t`:** read from offset `O`; `S=0` means to end of file; raw reads
+  are clamped to the expected size. A short read, or `O` at or past end of file, fails with
+  the collapsed `EBADF`.
+- **Shared memory names without a leading `/`:** kitty **accepts** them (0.50.0 restored this
+  deliberately for sandboxed macOS clients), and so does the spec. Freminal accepts them but
+  rejects an interior `/` (`shm_name_is_safe`), which the spec allows. See Q2 below.
+- Storage quota: kitty's is 320 MiB per screen, evicting, as freminal's already is. The frame
+  pool (5× quota) is a rejection in kitty (`ENOSPC` for a new frame); freminal evicts.
+  Unchanged in part A.
+
+_Item 5, animation._
+
+1. **`a=f,r=N` (edit):** the canvas is frame N itself, fully composed; `c=` and `Y=` are not
+   used. The edited frame becomes a standalone full frame. A non-zero `z` changes its gap.
+   `r` beyond frame count + 1 is clamped (creates a new frame); `r=1` edits the root. A new
+   frame (no `r`) uses frame `c` as base, else a `Y` canvas, else transparent black (freminal
+   already does this).
+2. **`I=` on `a=a` and `a=c`:** resolves to the newest image with that number, as for `a=f`.
+3. **`a=a,c=N`:** a one-shot seek. It sets the current frame and restarts its timer only when
+   `N` is in range and differs from the current frame. A running animation continues from N
+   after N's gap; a stopped one stays on N. Order within one command: gap (`r`+`z`), then
+   `c`, then `s`, then `v`. Freminal's sticky `AnimationControl.current_frame` makes the GUI
+   tick snap back to N on every tick; the fix conveys the seek as a one-shot (a seek
+   generation the tick compares, not a sticky frame).
+4. **Gaps:** a new frame gets 40 ms when `z` is absent or 0, `z>0` ms, and 0 (gapless) for
+   `z<0`. On an edit or `a=a`, `z=0` leaves the gap unchanged. **Gapless frames are skipped
+   during playback** (still reachable by `a=a,c=`); freminal plays them for 40 ms. Playback
+   advances one gapful frame per tick (no catch-up). The root frame's default gap: see the
+   follow-up note below.
+5. **`s` and `v`:** any non-zero `s` resets the loop counter (so `s=1` stops and resets
+   loops without moving the frame). `s=2` stops at the last frame and resumes when frames
+   arrive; `s=3` loops. `v=0` is ignored; `v=1` is infinite, `v=N` plays N−1 loops (freminal's
+   `loop_count` arithmetic already matches).
+
+`d=f`/`d=F` (`handle_delete_frame_command`): needs `i` or `I` and an existing image,
+otherwise nothing happens and nothing is replied. The target is frame `r`, clamped to the last
+frame; `r` absent or 0 means frame 1 (the root). Deleting the root promotes frame 2. Later
+frames renumber down by one; a frame composed on the deleted one is first made standalone. The
+gap total shrinks. The current frame clamps to the last frame if past the end, decrements if
+after the deleted one, and redisplays if equal. Placements are untouched. With only the root
+frame, `d=F` deletes the whole image and its placements and `d=f` does nothing; otherwise case
+makes no difference.
+
+_Item 6, window size._ xterm `ctlseqs`: `CSI 14 t` is the **text area** in pixels;
+`CSI 14 ; 2 t` is the whole window. Both reply `CSI 4 ; height ; width t`. kitty
+(`screen_report_size`): `14` = cell height × rows by cell width × columns of the pane, `14;2`
+= the OS window framebuffer size. TIOCGWINSZ (`window.py` `set_geometry`): pixel size =
+columns × cell width by rows × cell height, the same as `CSI 14 t`. Freminal today:
+
+- `freminal-common/src/buffer_states/window_manipulation.rs:199` maps `14`/`14;0`/`14;1` to
+  `ReportWindowSizeInPixels` and `14;2` to `ReportWindowTextAreaSizeInPixels`: reversed.
+- `freminal/src/gui/rendering.rs:669-704` answers `14` from the OS outer rectangle in egui
+  points (not physical pixels, not per pane) and `14;2` from `content_rect().max`.
+- Paths sending a zero pixel size: DECCOLM via `send_pty_resize`
+  (`terminal_handler/scroll_ops.rs:319-326`, called from `terminal_handler/mod.rs` at the
+  132-column switch, its restore and `full_reset`); first spawn in
+  `freminal/src/gui/tab_spawning.rs` (no `last_sent_size`), `layout_ops.rs:530`, and
+  `compute_initial_size` (`gui/mod.rs:848-875`, which uses the window size rather than
+  columns × cell); the fallback in `freminal-terminal-emulator/src/io/pty.rs:792-796`.
+
+_Item 7, `t=t` read failure._ kitty (`load_image_data`) deletes a marked temp file whenever
+`open()` succeeded, whatever the read's outcome: short read, size cap, read error, recheck
+denial, offset past end, and later decode errors. It does not delete when the path policy
+refuses before the open or the open fails. **This matches the maintainer decision**; no stop.
+Freminal unix keeps the file on any failure after the open (`read_kitty_file`); Windows
+deletes it (delete-on-close).
+
+_Item 8, Windows file identity._ No new dependency is needed. `winapi` 0.3.9 is already a
+dependency of `freminal-terminal-emulator` (features `handleapi`, `memoryapi`, `winbase`,
+`winnt`); `GetFileInformationByHandle` and `GetFinalPathNameByHandleW` are in its `fileapi`
+feature, `SetFileInformationByHandle` / `FILE_DISPOSITION_INFO` in `winbase`, and
+`FileDispositionInfo` in `minwinbase`. `windows-sys` is not a direct dependency of any crate.
+**The minimal safe check:** open with `DELETE | GENERIC_READ` and
+`FILE_FLAG_OPEN_REPARSE_POINT` but **without** `FILE_FLAG_DELETE_ON_CLOSE` (a delete-on-close
+flag cannot be withdrawn once the open succeeded). Require a regular, non-reparse-point file,
+then compare `GetFinalPathNameByHandleW` on the handle with the canonicalised path. Only when
+they match, and the read has run (whatever its outcome), mark the handle for deletion with
+`SetFileInformationByHandle(FileDispositionInfo, DeleteFile = TRUE)` before it is closed. The
+object deleted is then by construction the object read, which is what unix's `(dev, ino)` check
+guarantees.
+
+_Item 9, kitty changelog since 0.49.2._ 0.51.0 changes no graphics semantics (rendering fixes,
+RIS clearing the alternate screen). **0.50.0 changes the protocol:** two new indexed-colour
+formats `f=8` and `f=16` (palette indices that recolour with the colour scheme), a new `e=`
+key on `a=q` for querying which keys an action supports, and shared-memory names without a
+leading `/` accepted again. Neither new feature exists in freminal. See the open questions.
+
+The spec agrees with kitty on the root frame: it "has no gap" until `a=a,r=1,z=…` sets one,
+so in a running animation the root is gapless and skipped (spec, "Controlling animations";
+the `z` row of the key table). After `a=a,c=N` onto a gapless frame of a running animation,
+the next tick advances past it at once.
+
+**Questions raised by 135.1, and the orchestrator decision 2026-11-21 (maintainer-approved,
+binding).**
+
+- **Q1, the 0.50.0 additions.** `f=8`/`f=16` and `a=q,e=` were in neither part A nor any
+  other task. Today freminal's parser drops `f=8`/`f=16` as an unknown format and treats
+  `a=q,e=…` as an ordinary load query. **Decision: in scope for part A**, as new subtasks
+  135.13 (indexed pixel formats) and 135.14 (`e=` feature query), written from the current
+  spec. They run **before** 135.11 and 135.12, so the conformance suite and the docs cover
+  them. Execution order: 135.2–135.10, 135.13, 135.14, 135.11, 135.12.
+- **Q2, shared-memory names (135.6).** 135.6 said to reject a name without a leading `/`.
+  kitty 0.50.0 deliberately accepts one, and freminal already does. **Decision: follow the
+  spec.** Its `t=s` row requires terminals to accept names with or without a leading `/`
+  (for example the macOS sandbox form `app-group-id/name`) and to pass the name unmodified
+  to `shm_open()` and `shm_unlink()`. Names must be no longer than the OS maximum. 135.6 is
+  rewritten to match. Its "leading `/` rejected" clause is withdrawn and kept struck through,
+  with the reason.
+
 #### 135.2 — `KittyGraphicsError` (refactor, no behaviour change)
 
 Scope: `GK`, `freminal-common/src/buffer_states/kitty_graphics.rs`, and tests.
@@ -576,6 +779,13 @@ What: a typed `KittyGraphicsError` enum, one variant per wire code currently sen
 `quiet` policy. Every string literal call site moves to it. The host-medium collapse to one
 `EBADF` reply is a single variant used by every host-medium failure. Byte-for-byte identical
 replies; existing tests pass unchanged.
+
+Parameters (from 135.1): the variants cover today's wire strings, including the ones 135.3
+removes (`EPERM`, `EIO`, `ENOTSUP`), so this subtask changes no byte. Message text stays
+free-form per variant; the code before the colon is the contract. `send_kitty_reply` takes
+the reply ids (`i`, `I`, `p`, and an `r` slot that 135.3 starts filling) and an
+`Ok`/`Err(KittyGraphicsError)` outcome, and applies `q` (`q>=1` drops `OK`, `q>=2` drops
+errors) in one place; `a=q`'s special quiet rule moves into it unchanged.
 
 #### 135.3 — Response policy conformance
 
@@ -587,6 +797,27 @@ for `i`+`I`, `r=` echoed on `a=f` / `a=a`, the final chunk's `q` governs, parse 
 replied where the matrix says so, and the code set corrected (invented codes removed, missing
 ones added as variants). Tests that pinned the old replies are rewritten to the matrix.
 
+Parameters (from 135.1, item 1 table and bullets):
+
+- No reply at all when both `i` and `I` are zero (every action, success and error).
+- `i` and `I` both non-zero: `EINVAL`, checked before anything else on every action
+  (including `a=d` and a continuation chunk), echoing `i`, `I`, `p`, subject to `q=2`.
+- Key order `i`, `I`, `p`, `r`; each only when non-zero; no stray leading comma when `i` is
+  zero (differs from kitty).
+- `a=f` `OK` carries `r=<resolved 1-based frame number>`; `a=a` never replies `OK`, its
+  `ENOENT` echoes `r` when given; `a=c` `OK` echoes `I` but not `r`; `a=d` never replies
+  (except the both-ids `EINVAL`); `a=q` replies only when `i` is given and echoes `i` only;
+  `a=T` replies with the transmit result only.
+- Chunked: reply ids from the first chunk; `q` from the first chunk, replaced by the last
+  chunk's when that is non-zero. An over-cap transfer replies `EFBIG` (once, subject to
+  `q`) instead of abandoning silently.
+- Codes: remove `EPERM`, `EIO`, `ENOTSUP`; add `ENODATA` (too little raw data), `EFBIG` (too
+  much raw data, chunk overflow), `EBADPNG` (image decode failure, direct medium only),
+  `ENOMEM` (used by 135.6 for the PNG dimension limit), `EILSEQ` (continuation whose target
+  is gone). The host-medium collapse to `EBADF:Failed to read image file` covers decode
+  failures too (differs from kitty, trust boundary).
+- Parse errors stay silent; the `ansi_components/` part of the scope is not needed.
+
 #### 135.4 — Image id model
 
 Scope: `IS`, `GK`, `freminal-terminal-emulator/src/terminal_handler/graphics_sixel.rs`,
@@ -597,6 +828,20 @@ What: the allocator 135.1 recommends replaces `NEXT_IMAGE_ID`, so auto-assigned 
 collide with client-chosen ids; re-transmitting an existing id deletes that id's placements
 (through the current cell-level clear, which Task 136 later replaces).
 
+Parameters (from 135.1 item 2): no GUI file changes. The internal store key stays a
+process-unique `u64` from the global counter (sixel and iTerm2 use only it, and kitty's
+internal ids too). `ImageStore` gains a per-store kitty client-id map (`u32` client id to
+internal id) and `number_to_id` keeps "newest internal id for `I`". Every kitty lookup by
+`i=` goes through the client map; cells, placements and snapshots keep holding internal ids.
+An `I`-only transmit gets the smallest positive client id not in use in that store. Client
+ids are freed when their image leaves the store (delete, eviction, screen clear). A
+re-transmit of an existing client id (`a=t`/`a=T`, never `a=q`) clears that image's cells,
+real and virtual placements, frames and animation before the new data is validated (kitty's
+order; a failed re-transmit leaves the id gone). Replies echo the client id. Tests: a client
+`i=1` cannot replace a sixel or iTerm2 image; primary and alternate stores keep distinct
+internal ids for the same client id; `I`-only allocation fills gaps; re-transmit clears
+placements.
+
 #### 135.5 — `a=q` full load path; `a=f` continuation
 
 Scope: `GK` and tests (including `kitty_query_*` and
@@ -606,14 +851,50 @@ What: `a=q` runs the medium, decode and limits of 135.1 item 3 without storing. 
 `a=f` continuation chunk that carries `a=f` continues the transfer instead of restarting it
 (the dispatch at `GK` ~1036–1060). The two enshrining tests are rewritten to the spec shape.
 
+Parameters (from 135.1 item 3): `a=q` runs consent, the medium read (with `S`/`O` once
+135.6 lands), inflate, decode, and the size and dimension checks, then drops the result
+without touching the store, the quota or any existing image with that id. A marked `t=t`
+file and a `t=s` object are consumed as for a transmit. Reply per 135.3 (only with `i`).
+`query_for_an_allowed_or_direct_medium_still_answers_ok` and `kitty_query_rgb_format_*`
+are rewritten: a missing file answers the collapsed `EBADF`, a short raw payload answers
+`ENODATA`. Continuation: while `Receiving`, a chunk whose action equals the transfer's
+action (`a=f` here, and likewise `a=t`/`a=T`) continues the transfer; a different explicit
+action still discards it.
+
 #### 135.6 — Transmission limits
 
 Scope: `GK`, `kitty_graphics.rs`, and tests; `fuzz/regressions/` for each new limit.
 
-What: `S` / `O` honoured for `t=f` / `t=t`; a shm name without a leading `/` rejected; the
-10000-pixel dimension limit for raw and PNG data (PNG through `image` `Limits`); `o=z`
-inflation capped at the size implied by `s`, `v` and `f`. Each with a regression test and a
-fuzz reproducer.
+What: `S` / `O` honoured for `t=f` / `t=t`; ~~a shm name without a leading `/`
+rejected~~ (**withdrawn** by the orchestrator decision of 2026-11-21: the spec requires
+terminals to accept names without a leading `/` and kitty 0.50.0 does; replaced by the
+shm-name item below); the 10000-pixel dimension limit for raw and PNG data (PNG through
+`image` `Limits`); `o=z` inflation capped at the size implied by `s`, `v` and `f`. Each with
+a regression test and a fuzz reproducer.
+
+Parameters (from 135.1 item 4 and 6):
+
+- `S`/`O` for `t=f`/`t=t`: read from offset `O`; `S=0` (or absent) reads to end of file;
+  raw formats read at most `s × v × bpp`; everything stays under `MAX_KITTY_FILE_BYTES`. A
+  short read or `O` at or past end of file fails with the collapsed `EBADF`. No allocation
+  sized from `S` before the read confirms the bytes exist.
+- Dimensions: `MAX_KITTY_IMAGE_DIMENSION = 10000` (kitty's value); `s` or `v` above it is
+  `EINVAL` for raw formats and for `a=f`; exactly 10000 is accepted. PNG (and the other
+  `f=100` decoders) decode through `image::ImageReader` with `Limits` setting
+  `max_image_width` and `max_image_height` to 10000, so the header is rejected before
+  allocation, with `ENOMEM` (kitty's code) on direct transmission and the collapsed `EBADF`
+  on a host medium.
+- `o=z`: the inflate limit is `s × v × bpp` for raw formats (a result of any other length is
+  `EINVAL`), and `S` when given (else `MAX_KITTY_DATA_BYTES`) for PNG.
+- Shared-memory names (`shm_name_is_safe`): accept a name with or without a leading `/`,
+  including an interior `/` (the macOS sandbox form `app-group-id/name`), and pass it to
+  `shm_open()` / `shm_unlink()` (and the Windows mapping open) unmodified. Keep rejecting an
+  empty name, a name containing NUL, a name with a `..` path component (defence in depth;
+  no sandbox form needs one), and a name longer than the platform maximum: a named constant
+  per platform (Linux `NAME_MAX` 255 bytes after the optional leading `/`, macOS
+  `PSHMNAMLEN` 31, Windows `MAX_PATH` 260), cited in its doc comment. Tests: `/name`,
+  `name`, `group/name` accepted by the check; empty, NUL, `..` component, at the limit and
+  one past it rejected. A rejected name answers the collapsed `EBADF`.
 
 Verification adds: `nix develop .#fuzz --command cargo xtask fuzz-replay`.
 
@@ -627,6 +908,18 @@ the existing frame as canvas; `a=a` / `a=c` honour `I=`; a forced current frame 
 re-snap each tick; gapless frames are skipped rather than shown for 40 ms; `s=1` resets
 loops.
 
+Parameters (from 135.1 item 5): an edit (`r=N`, N ≤ frame count) composes onto frame N
+itself and stores the result as a full frame; `r` beyond count + 1 appends; `z=0` on an edit
+or `a=a` leaves the gap unchanged. A stored gap of 0 means gapless (the root's default, and
+`z<0`); the tick skips gapless frames (bounded by the frame count, so an all-gapless image
+does not spin) and advances one gapful frame per tick; the 40 ms default applies only when a
+new frame is created without `z`, so the GUI's `0 → 40 ms` mapping and the duplicate
+constant in `view_state.rs` go. `a=a,c=N` is a one-shot seek (a seek generation on
+`AnimationControl` that the tick consumes once), applied only when N is in range and
+different; processing order gap, `c`, `s`, `v`. Any non-zero `s` resets the loop counter
+(the GUI clock's `loops_done` too, through the same generation or an equivalent one-shot).
+`I=` on `a=a`/`a=c` resolves to the newest image with that number.
+
 Verification adds: the `bench_image_animation_tick` benchmark before and after (15% rule).
 
 #### 135.8 — `d=f` / `d=F` delete frame `r`
@@ -634,6 +927,14 @@ Verification adds: the `bench_image_animation_tick` benchmark before and after (
 Scope: `GK` (the `d=f/F` arm) and tests.
 
 What: delete only frame `r` (and renumber per 135.1), instead of every frame.
+
+Parameters (from 135.1, `d=f`/`d=F`): needs `i` or `I` and an existing image, else nothing
+(no reply). Frame `r`, clamped to the last frame; `r` absent or 0 is frame 1. Deleting the
+root promotes frame 2 to root (keeping its own gap). Later frames renumber down; frames are
+already stored as full canvases in freminal, so no re-basing is needed. Current frame: clamp
+to the last if past the end, decrement if after the deleted one, redisplay if equal.
+Placements untouched. With only the root frame left, `d=F` deletes the image (through the
+existing free path) and `d=f` does nothing.
 
 #### 135.9 — `CSI 14 t` and TIOCGWINSZ pixel sizes
 
@@ -644,6 +945,24 @@ Scope: `freminal-terminal-emulator/src/terminal_handler/window_manipulation.rs`,
 What: `CSI 14 t` reports the pane's text area; `CSI 14;2 t` the window; TIOCGWINSZ carries
 real pixel sizes at first spawn and after DECCOLM.
 
+Parameters (from 135.1 item 6). Scope correction: the parse table is
+`freminal-common/src/buffer_states/window_manipulation.rs` and the PTY-side answers are in
+`freminal-terminal-emulator/src/terminal_handler/window_ops.rs` (the path above does not
+exist); the zero-pixel paths are `terminal_handler/scroll_ops.rs` (`send_pty_resize`) with
+its callers in `terminal_handler/mod.rs`, `freminal/src/gui/tab_spawning.rs`,
+`freminal/src/gui/layout_ops.rs`, `compute_initial_size` in `freminal/src/gui/mod.rs`, and
+the fallback in `freminal-terminal-emulator/src/io/pty.rs`. All are in scope.
+
+- `CSI 14 t`, `CSI 14;0 t`, `CSI 14;1 t`: the pane's text area, `CSI 4 ; rows × cell height ;
+columns × cell width t`, answered on the PTY thread from the handler's cell pixel size and
+  grid (like `CSI 16 t`), so it is ordered before a following DA1.
+- `CSI 14;2 t`: the OS window's inner (framebuffer) size in physical pixels, answered by the
+  GUI as today but from the physical inner size, not egui points or the outer rectangle.
+- TIOCGWINSZ pixel size is always columns × cell width by rows × cell height (the same as
+  `CSI 14 t`): at first spawn, on splits and new tabs, and after DECCOLM (the handler
+  computes it from its cell size; zero only when the cell size is genuinely unknown).
+- `CSI 15 t` is out of scope (record only if it is wrong, as a cleanup entry).
+
 #### 135.10 — `t=t` deletion on read failure; Windows file identity
 
 Scope: `GK` (`load_kitty_file`, `read_kitty_file`, the Windows open), `Cargo.toml` /
@@ -651,6 +970,19 @@ Scope: `GK` (`load_kitty_file`, `read_kitty_file`, the Windows open), `Cargo.tom
 
 What: unix deletes a marked `t=t` file when the read fails after the open, matching Windows.
 The Windows delete-on-close open verifies the opened file's identity as 135.1 item 8 fixes.
+
+Parameters (from 135.1 items 7 and 8): unix deletes a marked file (fate `Delete`) on every
+failure after a successful open (too large, read error, `ChangedDuringOpen`), through the
+existing identity-checked `delete_kitty_temp_file`; nothing is deleted when the policy
+refuses before the open or the open fails. Windows: no new crate; add the `fileapi` and
+`minwinbase` features to the existing `winapi` dependency in
+`freminal-terminal-emulator/Cargo.toml`. Open with `GENERIC_READ | DELETE` and
+`FILE_FLAG_OPEN_REPARSE_POINT`, **without** `FILE_FLAG_DELETE_ON_CLOSE`; require a regular,
+non-reparse-point file; compare `GetFinalPathNameByHandleW` on the handle with the
+canonicalised path; after the read has run (any outcome), and only if the paths matched,
+set `FILE_DISPOSITION_INFO { DeleteFile: TRUE }` with `SetFileInformationByHandle` before
+the handle closes. A mismatch reads nothing and deletes nothing (collapsed `EBADF`). The
+`ACCESS_DENIED` / `SHARING_VIOLATION` fallback to a plain read with `Keep` stays.
 
 Verification adds: `cargo xtask check-windows`.
 
@@ -671,6 +1003,87 @@ Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md`, `Documents/ESCAPE_SEQUENCE_COVER
 What: refresh the graphics section to the 135.1 baseline; the `CSI 14 t` rows.
 
 Verification: `cargo xtask lint-markdown`.
+
+#### Execution order of the 0.50.0 subtasks
+
+135.13 and 135.14 were added after activation (orchestrator decision 2026-11-21, under
+135.1). They run after 135.10 and **before** 135.11 and 135.12, so the conformance suite and
+the documentation cover them: 135.2–135.10, 135.13, 135.14, 135.11, 135.12. 135.11's suite
+and 135.12's docs include indexed formats and feature queries.
+
+#### 135.13 — Indexed pixel formats `f=8` / `f=16`
+
+Scope: `kitty_graphics.rs` (the format enum), `GK`, `IS` (pixel storage and quota), the
+snapshot image hand-off (`freminal-terminal-emulator/src/interface.rs`
+`collect_visible_images`, `snapshot.rs`), the GUI image texture upload
+(`freminal/src/gui/renderer/gpu.rs` `sync_image_textures` and its caller), and tests.
+
+What (spec, "Indexed color data"): `f=8` is one byte per pixel, a palette index, fully
+opaque; `f=16` is two bytes per pixel, index then straight alpha. `s` and `v` are required
+and data must be exactly `s × v × 1` or `× 2` bytes (`ENODATA` short, `EFBIG` long, as for
+raw formats). Every medium, `o=z`, `S`/`O`, the dimension limit and `a=q` work as for raw
+formats (an `a=q` with valid `f=8` data answers `OK`). The image is drawn with the pane's
+**current** colours and redrawn when they change (theme switch, OSC 4/10/11/12/17/19):
+
+| Index | Colour                                                     |
+| ----- | ---------------------------------------------------------- |
+| 0–247 | `ResolvedColors.palette[index]` (OSC 4 overrides apply)    |
+| 248   | default background (always opaque, ignores window opacity) |
+| 249   | default foreground                                         |
+| 250   | selection background                                       |
+| 251   | selection foreground                                       |
+| 252   | cursor colour (OSC 12 override, else the theme's cursor)   |
+| 253   | the theme's cursor text colour                             |
+| 254   | **open, see below**                                        |
+| 255   | default foreground (reserved)                              |
+
+Freminal has no "none" setting for the selection or cursor colours, so the spec's
+taken-from-the-cell fallback never applies. Design: the store keeps the indices (quota
+counts 1 or 2 bytes per pixel); the snapshot carries them unchanged; the GUI resolves them to
+RGBA at texture upload from the pane's colours and re-uploads when the resolved colour set
+changes. Animation and composition are refused (kitty's codes): `a=f` onto an indexed image
+or with `f=8`/`f=16` data is `EINVAL`; `a=c` on an indexed image is `EINVAL` after the
+`ENOENT` check. Re-transmitting an indexed id with a non-indexed format (and the reverse)
+replaces it normally. Tests: byte-exact length checks, each medium, recolour on a palette and
+a default-colour change, refusal codes, quota accounting.
+
+Open (blocks 135.13; routed to the orchestrator): index 254, "the color used to highlight
+URLs on mouse hover". Freminal shows a hovered URL with a tooltip and pointer only, and has
+no URL colour. Options: (a) the default foreground, as for 255; (b) ANSI blue
+(`palette[4]`), the colour freminal's chrome already uses for hyperlinks; (c) add a
+`url_color` theme/config value (a new option, wired per `freminal-config-options`, and
+arguably its own task).
+
+#### 135.14 — `e=` feature query
+
+Scope: `kitty_graphics.rs` (the `e` key), `GK` (the query branch), and tests.
+
+What (spec, "Querying support for protocol features"): `a=q` with `e=<action letter>` is a
+feature query. It requires `i` (with `I` only, or neither, it is silent; `i` and `I` both is
+the 135.3 `EINVAL`), honours `q`, ignores the payload and `m`, performs no action, and leaves
+the store and any in-progress chunked transfer untouched. The reply is `i=N,e=X,<keys>;OK`:
+`e` itself plus every other key of the query whose value is not the default and that
+freminal supports for action X with that value, the other keys interpreted as for action X.
+`a`, `i`, `I`, `m`, `q` and default-valued keys are never echoed. Decisions:
+
+- Default-valued keys are omitted even when sent explicitly (`t=d`, `f=32`, `x=0`): the spec
+  says so; kitty echoes an explicit `t=d`/`f=32` (differs from kitty).
+- `e` with an ASCII letter that is not an action freminal supports: `i=N;OK` without `e`
+  (kitty; consistent with the spec's "missing `e` means unsupported"). A non-letter value is
+  a parse error and the command is dropped silently (kitty's parser).
+- `e` on any action other than `q` is ignored and the command runs normally (kitty; the spec
+  only says `e` is allowed in queries).
+- The supported-key table is truthful to the code at the time 135.14 starts: before the
+  implementer is launched, the task lead audits each action's keys and values against the
+  implementation (after 135.2–135.13) and writes the table into this subtask. A key whose
+  behaviour Task 136 has not yet delivered (for example placement `z` layering, if still
+  approximate) is not reported.
+
+Open (blocks 135.14; routed to the orchestrator): `t=f`/`t=t` (and `t=s` where the platform
+has it) when `[security]` refuses kitty file transmission. Options: (a) report them, as kitty
+and the spec do (the query asks whether a value is understood, and the spec notes a supported
+`t=f` may still fail to read a file); (b) omit them while the policy refuses, following the
+`freminal-kitty-protocol-work` rule never to advertise a feature behind a disabled option.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
