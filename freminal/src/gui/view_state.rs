@@ -189,8 +189,8 @@ enum FrameStep {
 /// What one playback step did to a running animation's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlaybackOutcome {
-    /// The current frame's gap has not elapsed yet.
-    Waiting,
+    /// The current frame's gap has not elapsed yet; this much of it is left.
+    Waiting(Duration),
     /// The clock moved to another frame.
     Advanced,
     /// The animation is at its end (loading, loops spent) or has no frame
@@ -229,6 +229,12 @@ impl ImageAnimationClock {
         frame_count: u32,
         now: Instant,
     ) -> bool {
+        // The common tick has nothing new to apply: skip the event replay
+        // (and the deletion history it would assemble) entirely.
+        if !self.has_unseen_events(control) {
+            return self.clamp_to_frames(frame_count, now);
+        }
+
         let mut moved = false;
 
         if control.loop_reset_generation != self.seen_loop_reset {
@@ -277,15 +283,31 @@ impl ImageAnimationClock {
         }
         self.seen_deletion = control.deletion.generation;
 
-        // Whatever the events did, the clock never names a frame that does
-        // not exist (a stopped animation would otherwise select it).
+        moved | self.clamp_to_frames(frame_count, now)
+    }
+
+    /// Whether any of the control's one-shot generations differs from the
+    /// one this clock last applied. Three integer comparisons, so the tick can
+    /// decide the common "nothing happened" case without touching the
+    /// deletion history.
+    const fn has_unseen_events(&self, control: &AnimationControl) -> bool {
+        control.loop_reset_generation != self.seen_loop_reset
+            || control.seek.generation != self.seen_seek
+            || control.deletion.generation != self.seen_deletion
+    }
+
+    /// Whatever the events did, the clock never names a frame that does not
+    /// exist (a stopped animation would otherwise select it). Returns whether
+    /// the displayed frame changed.
+    fn clamp_to_frames(&mut self, frame_count: u32, now: Instant) -> bool {
         let clamped = self.current_frame.clamp(1, frame_count.max(1));
-        if clamped != self.current_frame {
+        if clamped == self.current_frame {
+            false
+        } else {
             self.current_frame = clamped;
             self.frame_started = now;
-            moved = true;
+            true
         }
-        moved
     }
 
     /// Take at most one playback step if the current frame's gap has elapsed.
@@ -296,17 +318,20 @@ impl ImageAnimationClock {
     /// `loop_count` refuse. The timer then carries the old frame's gap
     /// forward, so the cadence does not drift, unless the clock is already a
     /// whole gap behind: there is no catch-up, so it starts over from `now`.
+    ///
+    /// `gap` is the gap of the clock's current frame, which the caller has
+    /// already looked up; nothing is scanned unless that gap has elapsed.
     fn advance(
         &mut self,
         img: &InlineImage,
         control: &AnimationControl,
         frame_count: u32,
+        gap: Duration,
         now: Instant,
     ) -> PlaybackOutcome {
-        let gap = frame_gap(img, self.current_frame);
         let elapsed = now.saturating_duration_since(self.frame_started);
         if elapsed < gap {
-            return PlaybackOutcome::Waiting;
+            return PlaybackOutcome::Waiting(gap.saturating_sub(elapsed));
         }
 
         let target = match next_gapful_frame(img, self.current_frame, frame_count) {
@@ -1627,7 +1652,9 @@ impl ViewState {
             if !img.is_animated() {
                 continue;
             }
-            let control = img.animation;
+            // Borrowed, not copied: the control carries the deletion history
+            // and is far larger than the few fields a tick reads.
+            let control = &img.animation;
             // `frame_count()` is always >= 2 here (is_animated() is true).
             let frame_count = img.frame_count().value_as::<u32>().unwrap_or(u32::MAX);
 
@@ -1636,16 +1663,24 @@ impl ViewState {
                 .entry(*id)
                 .or_insert_with(|| ImageAnimationClock::new(now));
 
-            let mut moved = clock.apply_control_events(&control, frame_count, now);
+            let mut moved = clock.apply_control_events(control, frame_count, now);
 
             if !matches!(control.run_mode, AnimationRunMode::Stopped) {
-                let outcome = clock.advance(img, &control, frame_count, now);
+                let gap = frame_gap(img, clock.current_frame);
+                let outcome = clock.advance(img, control, frame_count, gap, now);
                 moved |= outcome == PlaybackOutcome::Advanced;
-                if outcome != PlaybackOutcome::Holding {
-                    let remaining = frame_gap(img, clock.current_frame)
-                        .saturating_sub(now.saturating_duration_since(clock.frame_started))
-                        .max(Duration::from_millis(1));
-                    next_due = Some(next_due.map_or(remaining, |d| d.min(remaining)));
+                let remaining = match outcome {
+                    // The frame did not change, so the time left is already known.
+                    PlaybackOutcome::Waiting(left) => Some(left),
+                    PlaybackOutcome::Advanced => Some(
+                        frame_gap(img, clock.current_frame)
+                            .saturating_sub(now.saturating_duration_since(clock.frame_started)),
+                    ),
+                    PlaybackOutcome::Holding => None,
+                };
+                if let Some(left) = remaining {
+                    let left = left.max(Duration::from_millis(1));
+                    next_due = Some(next_due.map_or(left, |d| d.min(left)));
                 }
             }
 
@@ -4168,6 +4203,83 @@ mod tests {
             due > Duration::from_millis(0),
             "next_due must be positive, got {due:?}"
         );
+    }
+
+    #[test]
+    fn clock_sees_unseen_events_only_when_a_generation_differs() {
+        let now = Instant::now();
+        let clock = ImageAnimationClock::new(now);
+        let mut control = AnimationControl::default();
+        assert!(
+            !clock.has_unseen_events(&control),
+            "a fresh clock and a fresh control agree"
+        );
+
+        control.loop_reset_generation = 1;
+        assert!(clock.has_unseen_events(&control), "loop reset is an event");
+
+        control = AnimationControl::default();
+        control.seek.generation = 1;
+        assert!(clock.has_unseen_events(&control), "a seek is an event");
+
+        control = AnimationControl::default();
+        control.record_deletion(2);
+        assert!(clock.has_unseen_events(&control), "a deletion is an event");
+    }
+
+    #[test]
+    fn advance_reports_the_time_left_when_the_gap_has_not_elapsed() {
+        let img = anim_image(1, 2, 40, AnimationRunMode::Running, 1);
+        let now = Instant::now();
+        let mut clock = ImageAnimationClock::new(now);
+        clock.frame_started = now.checked_sub(Duration::from_millis(10)).unwrap();
+
+        let outcome = clock.advance(&img, &img.animation, 3, Duration::from_millis(40), now);
+
+        assert_eq!(
+            outcome,
+            PlaybackOutcome::Waiting(Duration::from_millis(30)),
+            "10 ms into a 40 ms gap leaves 30 ms"
+        );
+        assert_eq!(clock.current_frame, 1, "waiting does not move the clock");
+    }
+
+    #[test]
+    fn tick_next_due_after_a_step_is_the_new_frames_gap() {
+        let mut vs = ViewState::new();
+        // Frame 2 has a 25 ms gap, so right after stepping onto it that is
+        // the time to the next step.
+        let images = single(with_gaps(
+            anim_image(1, 2, 40, AnimationRunMode::Running, 1),
+            40,
+            &[25, 40],
+        ));
+        vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(40), 0);
+
+        let tick = vs.tick_image_animations(&images);
+
+        assert_eq!(tick.changed, vec![1]);
+        let due = tick.next_due.unwrap();
+        assert!(
+            due <= Duration::from_millis(25) && due > Duration::ZERO,
+            "next_due is bounded by the new frame's gap, got {due:?}"
+        );
+    }
+
+    #[test]
+    fn tick_with_unchanged_generations_still_applies_the_gap_change_of_a_stored_frame() {
+        let mut vs = ViewState::new();
+        let mut images = single(anim_image(1, 2, 40, AnimationRunMode::Running, 1));
+        vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(10), 0);
+        vs.tick_image_animations(&images);
+
+        // The stored gap shrinks while no control generation changes: the
+        // tick must read the stored gap, not a remembered one.
+        images.get_mut(&1).unwrap().root_gap_ms = 5;
+        let tick = vs.tick_image_animations(&images);
+
+        assert_eq!(tick.changed, vec![1], "10 ms exceeds the new 5 ms gap");
+        assert_eq!(vs.selected_frame(1), 2);
     }
 
     /// Give `img` the stated gaps: the root's, then one per extra frame.
