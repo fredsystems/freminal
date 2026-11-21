@@ -4,22 +4,99 @@ Part of v0.13.x "Kitty: Full Protocol Compliance". The compliance audit, common-
 analysis, reference specs and cross-milestone design decisions live in the overview,
 `PLAN_VERSION_130.md`. This document holds the v0.13.1 tasks only.
 
-**Status:** Planned.
+**Status:** In progress (activated 2026-11-21 on integration branch `v0.13.1-conformance`,
+version `0.13.1-beta.1`).
 
 The heavy conformance work on protocols freminal already ships: Unicode width and
-segmentation, graphics, the graphics placement model, keyboard, and macOS Option as Alt. Each
-task is an enriched stub (goal, audit findings, durable decisions, open questions) and is
-decomposed at activation against the code as it then exists.
+segmentation, graphics, the graphics placement model, keyboard, and macOS Option as Alt.
+
+**Tiering inside this milestone.** The Phase 1 work (Task 134, Task 135 part A, and the
+keyboard seam: 137.1–137.4 and Task 152) is fully decomposed below, against the code at
+`d44588e0`. Task 136, Task 135 part B and the Task 137 encoder work (K2–K14) are decomposed
+when Phase 2 starts, because Phase 1 rewrites the code they touch (`Buffer::insert_text`,
+the `Cell` struct, the key-identity path). Their stubs keep every decision made so far.
 
 ## Tasks
 
-| #   | Task                                     | Milestone | Scope | Status  | Depends on                      |
-| --- | ---------------------------------------- | --------- | ----- | ------- | ------------------------------- |
-| 134 | Unicode Width & Segmentation Conformance | v0.13.1   | XL    | Planned | None                            |
-| 135 | Graphics Protocol Conformance            | v0.13.1   | L     | Planned | 126.2, 129, 130, 131            |
-| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Planned | 135                             |
-| 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | Planned | 128, 131; architecture sign-off |
-| 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Planned | 147; 137 coordination           |
+| #   | Task                                     | Milestone | Scope | Status  | Depends on                     |
+| --- | ---------------------------------------- | --------- | ----- | ------- | ------------------------------ |
+| 134 | Unicode Width & Segmentation Conformance | v0.13.1   | XL    | Planned | None                           |
+| 135 | Graphics Protocol Conformance            | v0.13.1   | L     | Planned | 126.2, 129, 130, 131           |
+| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Planned | 134, 135 part A                |
+| 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | Planned | 128, 131; option (b) (decided) |
+| 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Planned | 147; 137.3–137.4 (the seam)    |
+
+## Activation record (2026-11-21)
+
+### Maintainer decisions
+
+| Question                                   | Decision                                                                                                                                    |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Execution order                            | Three tracks (below). 135 is split into part A (before 136) and part B (deletes, folded into 136).                                          |
+| Branch topology                            | Integration branch `v0.13.1-conformance`; task branches cut from it and merged back after orchestrator review; one PR to `main` at the end. |
+| 137 architecture                           | Option (b), widened: windowing emits a plain-data per-key record alongside egui; the GUI correlates. The Task 114 decision stands.          |
+| 134 width implementation                   | Wrap `unicode-width` / `unicode-segmentation` with overrides, in one replaceable module, verified by vendored Unicode test data.            |
+| 134 D12                                    | Fixed in 134: with DECAWM off, text overwrites the last column.                                                                             |
+| 134 Unicode version                        | Unicode 17 (the version the kitty algorithm names, and `unicode-segmentation` 1.13.3's version).                                            |
+| 134 cluster storage                        | Exact bytes: `TChar::Cluster(Arc<str>)` for clusters over 16 bytes. `Cell` stays 72 bytes. 256-byte per-cell trust-boundary cap.            |
+| 134 Copy removal gate                      | Lands alone (134.3) and is benchmarked against 134.2's baseline before any behaviour change. Over 15% regression = stop and report.         |
+| 134 snapshot width channel                 | `TerminalSnapshot::visible_widths: Arc<Vec<u8>>`, parallel to `visible_chars`; every GUI-side width recompute is deleted.                   |
+| 135 `c` + `r` together                     | Stretch (kitty's code; freminal's current behaviour).                                                                                       |
+| 135 `t=t` file whose read fails after open | Deleted on both platforms (matches Windows delete-on-close). 135.1 verifies against kitty; a disagreement is a stop.                        |
+
+### Corrections to the stubs found by activation recon
+
+- egui is pinned at **0.37.0** (`Cargo.toml`), not 0.36. Its `Event::Key.physical_key` is a
+  lossy `egui::Key`: numpad folded onto the main row, no location, no key-without-modifiers,
+  no text-with-all-modifiers. Option (b) therefore needs the windowing record to carry winit's
+  own identity; `physical_key` alone is insufficient.
+- winit 0.30.13's `KeyEventExtModifierSupplement` (`text_with_all_modifiers`,
+  `key_without_modifiers`) is available on Windows, macOS, X11 and Wayland, not only macOS.
+- B12 (F13–F35 unreachable): egui-winit 0.37 already delivers F13–F35; freminal's GUI only
+  matches F1–F12.
+- `unicode-segmentation` 1.13.3 is Unicode 17; `unicode-width` 0.2.3 is Unicode 18.
+- Several 135 transmission findings are already fixed by Tasks 129/147: bounded chunk
+  accumulation, the `MAX_KITTY_DATA_BYTES` inflate cap, shm `S`/`O` bounds.
+- No benchmark feeds non-ASCII text to the parser or buffer, and none covers image vertex
+  build or image-bearing snapshots. 134 and 136 each add one before their captures.
+- kitty has released 0.50.0 and 0.51.0 since the 0.49.2 baseline. Each Phase 1 audit subtask
+  checks the changelog for changes to its protocol.
+
+### Execution model
+
+```text
+Phase 1                                   Phase 2                          Phase 3
+Lane A: 134 ─────────────────────────┐
+Lane B: 135 part A ─► 137.1–137.4 ─► 152 ─► 137 K2–K14 ──────────────────► release
+                                      └──► 136 + 135 part B (after 134 merges)
+```
+
+- At most two implementation agents run at once, each in its own worktree
+  (`../freminal-<task>`, own `target/`). READ-ONLY audits may run at any time.
+- 134 and 136 are strictly sequential: both rewrite `Buffer::insert_text`, the `Cell`
+  struct and the handler's text and placeholder functions.
+- 135 part A shares no files with 134 that either task edits behaviourally. The keyboard track
+  shares no files with the Unicode or graphics tracks beyond `app_impl.rs` / `widget.rs`
+  churn.
+- Every subtask is implemented by a sub-agent, then reviewed in full by the orchestrator
+  (whole diff against the subtask contract) before it is committed. Sub-agents never commit or
+  merge. Task branches merge into `v0.13.1-conformance` one at a time, with the full
+  verification suite run after each merge.
+- Every subtask leaves `cargo xtask test` and
+  `cargo clippy --all-targets --all-features -- -D warnings` green. Every task branch runs
+  `cargo machete` and `cargo xtask check-windows` before it merges.
+
+### Branches
+
+| Branch                          | Holds                        |
+| ------------------------------- | ---------------------------- |
+| `v0.13.1-conformance`           | Integration; version bump    |
+| `task-134/unicode-width`        | 134.1–134.15                 |
+| `task-135/graphics-conformance` | 135.1–135.12 (part A)        |
+| `task-137/keyboard-seam`        | 137.1–137.4                  |
+| `task-152/macos-option-as-alt`  | 152.1–152.4                  |
+| `task-136/placement-model`      | 136 and 135 part B (Phase 2) |
+| `task-137/keyboard-encoder`     | 137 K2–K14 (Phase 2)         |
 
 ---
 
@@ -73,6 +150,293 @@ single authority. This fixes ordinary-text bugs, and it is the foundation Task 1
 - Fix D12 (DECAWM-off overwrite) in this task: it changes ordinary-text behaviour and a test
   pins the current behaviour.
 - The Unicode version pin.
+
+All three were resolved at activation (see "Activation record").
+
+### Design (decided at activation)
+
+- **The algorithm is per code point and positional** (spec steps 1–9). The "previous cell" is
+  the cell at `x-1` on the cursor's row, or the last cell of the previous row when the cursor
+  is at `x = 0` and that row soft-wrapped into this one. In the pending-wrap state the
+  previous cell is the last column. It is not "the last cell written", so no anchor state is
+  kept and no cursor-motion reset is needed.
+- **One replaceable module**, `freminal-common/src/buffer_states/unicode_cells.rs`, owns every
+  Unicode decision: code point width, invalid and discarded code points, UAX29 boundary
+  between a cell and a code point, the VS15 / VS16 / SpacingMark width effects, the 256-byte
+  cell cap, and a pure `Segmenter`. Nothing else in the workspace calls `unicode-width` or
+  `unicode-segmentation`.
+- **New common types** in `freminal-common/src/buffer_states/cell_width.rs`:
+  `CellWidth { Single, Double }` (kitty never exceeds two) and
+  `WidthSource { Natural, Explicit }`. `Explicit` has no producer until Task 104 (OSC 66
+  `w=`); the rules that check "not set explicitly" are implemented and tested against it now.
+- **Cell storage.** `TChar` gains `Cluster(Arc<str>)` for clusters longer than
+  `TCHAR_MAX_UTF8_LEN` (16) bytes and loses `Copy`. `Cell` replaces `is_wide_head` /
+  `is_wide_continuation` with `role: CellRole { Narrow, WideHead, WideContinuation }` and adds
+  `width_source: WidthSource`. `size_of::<Cell>() == 72` stays pinned.
+- **Segmenter output.** `Segmenter::segment(prev: Option<PrevCell<'_>>, chars) -> Segmented`
+  where `Segmented { attach: Option<Attach>, clusters: Vec<Cluster> }`,
+  `Attach { text: TChar, width: CellWidth }` is the previous cell's new full value and width,
+  and `Cluster { text: TChar, width: CellWidth }` is a new cell. In-chunk width effects
+  (VS15/VS16 on a cluster created in the same chunk) are applied inside the segmenter.
+- **Buffer API.** `Buffer::previous_cell_for_attach() -> Option<PrevCellRef>` (positional,
+  per above); `Buffer::apply_attach(Attach)` (rewrites the previous cell, applies a width
+  change per 134.1's edge rules); `Buffer::insert_clusters(&[Cluster])` (the existing insert
+  path, taking stored widths). `Buffer::insert_text(&[TChar])` stays as a convenience wrapper
+  that computes natural widths through `unicode_cells`, for REP, placeholders and tests.
+- **Snapshot.** `TerminalSnapshot::visible_widths: Arc<Vec<u8>>`, one column span per
+  `visible_chars` entry (0 for the `NewLine` sentinel), produced in the same flatten loop and
+  row cache as `visible_chars`.
+- **Unicode placeholders.** 134 keeps today's placeholder behaviour for a placeholder whose
+  diacritics arrive in the same cluster. A diacritic that arrives later attaches to the
+  placeholder cell's text (per the algorithm) but does not re-stamp the image; re-stamping and
+  inheritance belong to Task 136.
+
+### Subtasks (Task 134)
+
+Every implementation subtask's verification is:
+
+```bash
+cargo xtask test
+cargo clippy --all-targets --all-features -- -D warnings
+```
+
+plus any subtask-specific command named below. Every subtask's prohibitions include: do not
+touch files outside scope, do not commit, do not update plan documents, do not proceed to the
+next subtask. Every subtask stops by reporting files changed and verification results.
+
+#### 134.1 — Audit: width tables, edge semantics, data files (READ-ONLY)
+
+Scope: read-only. `freminal-common`, `freminal-buffer`, `freminal-terminal-emulator`,
+the `unicode-width` 0.2.3 and `unicode-segmentation` 1.13.3 sources in `~/.cargo/registry`,
+the kitty text-sizing spec, the Unicode 17 UCD files, and kitty's source as tie-breaker only
+(GPLv3: record behaviour in prose, copy no code).
+
+Deliverable, a report that fixes every remaining parameter of 134.4–134.11:
+
+1. For each kitty width rule (regional indicators, doublewidth incl. the CJK ranges unless
+   `A`, wide emoji from `emoji-sequences.txt`, marks = `M*` + `Cf` + emoji modifiers, default
+   1): which existing crate API provides it at Unicode 17, and the exact override set needed
+   on top of `unicode_width::UnicodeWidthChar::width` (non-CJK). State whether a General
+   Category source is required (`M*`, `Cf`) and recommend one: a dependency (name, version,
+   Unicode version) or a generated table (size). Include U+17D8, lone RI, emoji modifiers,
+   U+00AD, U+0600, U+200B.
+2. The Basic_Emoji "followed by FE0F" set needed for the VS15/VS16 rules, and how to obtain it
+   at Unicode 17 (generated const table from `emoji-sequences.txt` is the default).
+3. Kitty tie-breaker behaviour, where the spec is silent, for: VS16 widening a cell in the
+   last column; VS16 widening when the next column holds text; VS15 narrowing (what happens to
+   the continuation cell, and to the cursor); the previous cell being a wide continuation (is
+   the head the target?); the previous cell being an unwritten blank; the previous cell being
+   an image cell; and the cursor after an attach that widens.
+4. DECAWM-off semantics (D12) per xterm and kitty: a narrow character at the last column, a
+   wide character when one column remains, and the pending-wrap flag.
+5. Which C0 controls reach `TerminalOutput::Data` today (`ansi.rs`) and what each must do
+   (rule 1: handle or ignore; NUL discarded); DEL; C1 handling unchanged.
+6. Whether `String::from_utf8_lossy` / `Utf8Chunks` implement maximal-subpart substitution
+   as the spec requires, with the test vectors that prove it.
+7. kitty 0.50.0 and 0.51.0 changelog: any change to the splitting algorithm.
+8. Licence and attribution requirements for vendoring `GraphemeBreakTest.txt` and
+   `emoji-sequences.txt`, and where `ATTRIBUTIONS.md` records them.
+
+Stop after reporting. The orchestrator writes the findings into 134.4–134.11 before spawning
+them.
+
+#### 134.2 — Non-ASCII benchmark workloads and baseline capture
+
+Scope: `freminal-buffer/benches/buffer_row_bench.rs`,
+`freminal-terminal-emulator/benches/buffer_benches.rs`,
+`freminal/benches/render_loop_bench.rs`.
+
+What: add workloads that exercise non-ASCII text: CJK (wide), Latin with combining marks,
+emoji including ZWJ and flag sequences, and mixed. Add them to the insert benchmark
+(`bench_insert_chunks` family), the parser/handler benchmarks (`bench_parse_plain_text`,
+`bench_handle_incoming_data`), the snapshot benchmarks (`bench_build_snapshot`,
+`bench_build_snapshot_after_feed`), reflow (`bench_resize`), and compact-row round trip
+(`bench_compressed_block_round_trip`). Then capture the baseline for every benchmark the
+`freminal-bench-table` skill lists for buffer, parser and `build_snapshot` on this commit,
+per the `performance-benchmarks` procedure.
+
+Deliverable: the new benchmark cases, and the baseline numbers recorded under
+"134 benchmark record" at the end of this task section.
+
+Verification: `cargo bench --no-run --all`, plus the captures.
+
+#### 134.3 — `TChar::Cluster(Arc<str>)`; remove `Copy` (no behaviour change; benchmark gate)
+
+Scope: `freminal-common/src/buffer_states/tchar.rs` and every file that fails to compile
+once `Copy` is removed (mechanical `.clone()` / borrow changes only), plus
+`freminal-buffer/src/compact_row.rs` and `fuzz/fuzz_targets/compact_row.rs`.
+
+What: add `TChar::Cluster(Arc<str>)`; implement `as_bytes`, `Display`, `PartialEq`, `Hash`,
+`display_width` and every existing method for it; remove `Copy`. Add the constructor
+`TChar::from_cluster(&str) -> TChar` that picks `Ascii` / `Space` / `Utf8` / `Cluster` by
+length. Nothing in production constructs `Cluster` yet. `CompactRow` serialisation encodes
+the variant with an explicit tag and length and rejects malformed input in `from_bytes`.
+Prefer borrowing over cloning where a clone is not needed; do not restructure any code beyond
+what removing `Copy` forces.
+
+Deliverable: the variant, round-trip tests (`TChar`, `CompactRow`, `CompressedBlock`) for
+clusters of 17, 64 and 256 bytes, and a size assertion that `TChar` stays 18 bytes and `Cell` 72.
+
+Verification: the standard suite, `cargo bench --no-run --all`, then re-run the 134.2
+benchmarks and record them. **Gate:** if any benchmark regresses by more than 15% against
+134.2, stop and report to the maintainer before 134.4 starts.
+
+#### 134.4 — The `unicode_cells` module and width types
+
+Scope: new `freminal-common/src/buffer_states/unicode_cells.rs`, new
+`freminal-common/src/buffer_states/cell_width.rs`, `freminal-common/src/buffer_states/mod.rs`,
+`freminal-common/Cargo.toml` (only for a dependency 134.1 recommends), vendored data under
+`freminal-common/tests/data/unicode-17/`, new `freminal-common/tests/unicode_cells_conformance.rs`,
+`ATTRIBUTIONS.md`, `Cargo.lock`.
+
+What: the types and pure functions from "Design": `CellWidth`, `WidthSource`,
+`codepoint_width(char) -> CodepointWidth { Zero, One, Two }`, `is_discarded(char) -> bool`
+(rule 2 plus NUL), `continues_cluster(cell_text: &str, c: char) -> bool` (UAX29 C1-1 via
+`unicode-segmentation`), the VS15 / VS16 / SpacingMark effects, `MAX_CELL_BYTES = 256`, and
+`Segmenter::segment` with `PrevCell`, `Attach`, `Cluster`, `Segmented`. The width override set
+and data sources are exactly those 134.1 found. Nothing outside `freminal-common` uses the
+module yet; it is exercised by tests only.
+
+Deliverable: unit tests for every rule class and every D4–D9 case; a conformance test that
+feeds every line of the vendored `GraphemeBreakTest.txt` through `Segmenter` (with rule 8's
+zero-width attach disabled by a test-only entry point) and compares boundaries; tests for the
+VS15/VS16/SARA AM rules with `WidthSource::Natural` and `Explicit`; the 256-byte cap.
+
+#### 134.5 — `CellRole` and `WidthSource` on `Cell` (refactor)
+
+Scope: `freminal-buffer/src/cell.rs`, `freminal-buffer/src/compact_row.rs`,
+`freminal-buffer/src/row.rs`, every `freminal-buffer` file using `is_head()` /
+`is_continuation()` / `Cell::from_parts`, `freminal-buffer/tests/*`, and
+`fuzz/fuzz_targets/compact_row.rs`.
+
+What: replace the two bools with `role: CellRole` and add `width_source: WidthSource`.
+`is_head()` / `is_continuation()` become methods over the role; add `Cell::columns() -> usize`
+(Narrow 1, WideHead 2, WideContinuation 0). `Cell::new` still derives the role from
+`TChar::display_width` in this subtask. `CompactRow`'s run byte encodes role and source and
+`from_bytes` rejects unknown values. Delete the impossible-state test (`cell.rs:208`) and
+rewrite the flag tests for the enum. No behaviour change.
+
+#### 134.6 — The buffer reads stored widths
+
+Scope: `freminal-buffer/src/cell.rs`, `freminal-buffer/src/row.rs`,
+`freminal-buffer/src/buffer/mod.rs`, `freminal-buffer/src/buffer/resize_and_alt.rs`,
+`freminal-terminal-emulator/src/terminal_handler/mod.rs` (`insert_text_irm_aware` only),
+and their tests.
+
+What: `Cell::new(value, format, width: CellWidth, source: WidthSource)`; add
+`Buffer::insert_clusters(&[Cluster])`; keep `Buffer::insert_text(&[TChar])` as the wrapper
+from "Design". Every width recompute site in `freminal-buffer` and `insert_text_irm_aware`
+(`row.rs` `row_width`, `insert_text_with_limit`, erase range, delete-cell boundaries;
+`buffer/mod.rs` `skip_unplaceable_glyphs`, `text_col_span`; reflow in `resize_and_alt.rs`)
+reads `Cell::columns()` or the cluster's stored width. Natural widths still come from
+`TChar::display_width` via the wrapper, so output is unchanged in this subtask.
+
+#### 134.7 — `TerminalSnapshot::visible_widths`
+
+Scope: `freminal-buffer/src/buffer/flatten.rs`, `freminal-terminal-emulator/src/snapshot.rs`,
+`freminal-terminal-emulator/src/interface.rs` (snapshot assembly only), and tests.
+
+What: add `widths: Vec<u8>` to the row cache entry built by `flatten_row` alongside `chars`,
+merged and cached exactly like `chars`; add `visible_widths: Arc<Vec<u8>>` to
+`TerminalSnapshot`, shared on the clean path like `visible_chars`. Tests prove
+`visible_widths.len() == visible_chars.len()` for mixed-width content, scrollback views and
+the clean path.
+
+#### 134.8 — The GUI uses `visible_widths`
+
+Scope: `freminal/src/gui/terminal/coords.rs`, `freminal/src/gui/view_state.rs`,
+`freminal/src/gui/search.rs`, `freminal/src/gui/shaping.rs`, their callers' signatures, their
+tests, `freminal/Cargo.toml`.
+
+What: every width computation in the GUI crate reads `visible_widths` (`flat_index_for_cell`,
+`collect_row_cells`, `extract_row_string`, `byte_range_to_display_cols`, the shaping run
+builder). `shape_placeholder_line` (chrome text, not terminal cells) calls
+`unicode_cells::codepoint_width`. `unicode-width` is removed from `freminal/Cargo.toml`.
+
+Verification adds: `cargo machete`.
+
+#### 134.9 — Lossy decode and code point filtering (D3, D11)
+
+Scope: `freminal-terminal-emulator/src/terminal_handler/mod.rs` (`handle_data`),
+`freminal-terminal-emulator/src/ansi.rs` (only the C0 routing 134.1 names),
+`freminal-common/src/buffer_states/unicode_cells.rs` (decode helper), and tests.
+
+What: invalid UTF-8 is replaced per maximal subpart with U+FFFD instead of dropping the chunk;
+a grapheme over 16 bytes no longer drops the chunk (it becomes `Cluster`, bounded by the
+256-byte cap); NUL, invalid code points and the C0 controls 134.1 lists are discarded rather
+than becoming cells. The held-back partial UTF-8 sequence at a chunk boundary
+(`state/internal.rs`) keeps working. Each fixed input gets a regression test and a reproducer
+under `fuzz/regressions/` per `freminal-trust-boundary`.
+
+#### 134.10 — Per-code-point attach in the insert path (D1, D2, D4–D9)
+
+Scope: `freminal-terminal-emulator/src/terminal_handler/mod.rs` (`handle_data`,
+`handle_data_with_placeholders`, `last_graphic_char`), `freminal-terminal-emulator/src/terminal_handler/edit_ops.rs`
+(REP), `freminal-buffer/src/buffer/mod.rs`, `freminal-buffer/src/row.rs`, new
+`freminal-terminal-emulator/tests/unicode_cells_split_chunks.rs`, and tests.
+
+What: `handle_data` runs `Segmenter` with `Buffer::previous_cell_for_attach()`, applies the
+`Attach` with `Buffer::apply_attach`, then `Buffer::insert_clusters`. The ASCII fast path is
+kept: an all-printable-ASCII chunk only consults the segmenter for its first byte (the
+previous cell may end in a Prepend code point). `last_graphic_char` stores the cluster with
+its width. Zero-width code points with no previous cell are discarded; a zero-width cell
+never takes a column (D2). Edge semantics are 134.1 item 3's.
+
+Deliverable: integration tests that split each of these across two `Data` chunks and across
+an SGR: combining mark, VS16, VS15, ZWJ emoji, RI pair, SARA AM, Prepend + letter; plus a
+soft-wrap previous-cell case, a CUP-then-combining-mark case and a DECAWM case.
+
+#### 134.11 — DECAWM off overwrites the last column (D12)
+
+Scope: `freminal-buffer/src/buffer/mod.rs` (`insert_text` / `insert_clusters` pre-wrap and
+leftover paths) and tests.
+
+What: with DECAWM off, each cluster that does not fit overwrites the last column(s) per
+134.1 item 4, instead of the remaining text being discarded. Rewrite
+`insert_text_no_auto_wrap_discards_excess` to pin the new behaviour under a new name.
+
+#### 134.12 — Delete the remaining width recomputes
+
+Scope: `freminal-common/src/buffer_states/tchar.rs` and any remaining caller found by
+`grep -rn "display_width\|unicode_width\|unicode_segmentation"` outside `unicode_cells.rs`.
+
+What: `TChar::display_width` and `TChar::from_vec` / `from_vec_of_graphemes` are removed or
+reduced to calls into `unicode_cells`; no crate other than `freminal-common` depends on
+`unicode-width` or `unicode-segmentation`.
+
+Verification adds: `cargo machete`; the grep above returns only `unicode_cells.rs`.
+
+#### 134.13 — After-capture and comparison
+
+Scope: none edited except this plan's benchmark record (by the orchestrator).
+
+What: re-run every benchmark captured in 134.2 and compare. Any regression over 15% is a
+stop and is reported with the numbers before the task merges.
+
+#### 134.14 — Fuzz targets and corpus
+
+Scope: `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/fuzz_targets/compact_row.rs`,
+`fuzz/regressions/`, `fuzz/seeds/` (if present).
+
+What: seeds for split clusters, invalid UTF-8, long clusters at the 256-byte cap and
+`Cluster` round trips; a short fuzz run of both targets.
+
+Verification adds: `nix develop .#fuzz --command cargo xtask fuzz-replay`, and
+`nix develop .#fuzz --command cargo xtask fuzz <target> --time 300` for both targets.
+
+#### 134.15 — Documentation
+
+Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md`, `Documents/ESCAPE_SEQUENCE_COVERAGE.md`,
+`Documents/ESCAPE_SEQUENCE_GAPS.md` (only rows for C0 handling and DECAWM that 134 changes).
+
+What: the width algorithm's status (Unicode 17, kitty-conformant, the cap), and the changed
+C0 / DECAWM rows per `freminal-escape-sequence-docs`.
+
+Verification: `cargo xtask lint-markdown`.
+
+### 134 benchmark record
+
+Filled in by 134.2, 134.3 and 134.13.
 
 ## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
 
@@ -143,6 +507,171 @@ has no check that the opened object is the canonicalised file (unix binds `(dev,
 path swapped for a reparse point between `canonicalize` and the open could be deleted. The
 std file-ID accessors are unstable; decide together with the read-failure question above.
 
+### Split (decided at activation)
+
+- **Part A (Phase 1, below):** responses and the typed error, ids, transmission and limits,
+  animation, `d=f/F`, `CSI 14 t` / TIOCGWINSZ, the `t=t` decisions, conformance tests.
+  None of it depends on the placement model.
+- **Part B (Phase 2, folded into Task 136):** `d=a/A` (virtual placements and relative
+  records), `d=n/N` (`p` and newest-only), the remaining `d=i`/`d=p` details, and the rewrite
+  of `kitty_delete_all_clears_virtual_placements`. These operate on placements, which 136
+  replaces; doing them first would be done twice.
+
+Recon facts that fix the part A scope (code at `d44588e0`; `GK` is
+`freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs`, `IS` is
+`freminal-buffer/src/image_store.rs`):
+
+- Replies are `&'static str` literals (`"ECODE:text"`) sent through `send_kitty_error`,
+  `send_kitty_medium_error` and `medium_error_reply`, with the `quiet` policy duplicated at
+  each call site. `medium_error_reply` deliberately collapses every host-medium failure to one
+  `EBADF` reply (trust-boundary rule from Tasks 129/147); the typed error keeps that collapse.
+- `NEXT_IMAGE_ID` (`IS:21,49`) is one process-global counter used by kitty, sixel and iTerm2
+  in every pane. `ImageStore` is per buffer and swaps with the alternate screen.
+- Already fixed by 129/147: bounded chunk accumulation (`BoundedChunkAssembler`), the inflate
+  cap at `MAX_KITTY_DATA_BYTES`, shm `S`/`O` bounds via `shm_read_bounds`, store quotas.
+- `c` + `r` together: stretch (maintainer decision). `t=t` whose read fails after open:
+  deleted on both platforms (maintainer decision; 135.1 verifies against kitty).
+
+### Subtasks (part A)
+
+Verification, prohibitions and stop condition are as for Task 134's subtasks.
+
+#### 135.1 — Audit: the response matrix and remaining semantics (READ-ONLY)
+
+Scope: read-only. `GK`, `IS`, `freminal-common/src/buffer_states/kitty_graphics.rs`,
+`window_manipulation.rs`, `rendering.rs`, the PTY resize paths, the GUI texture cache, the
+kitty graphics spec, and kitty's source as tie-breaker only (GPLv3: prose, no code).
+
+Deliverable, a report that fixes every remaining parameter of 135.2–135.11:
+
+1. The response matrix: for every action (`t`, `T`, `q`, `p`, `f`, `a`, `c`, `d`) and every
+   outcome (success, each failure), whether a reply is sent, which code, which ids are
+   echoed (`i`, `I`, `p`, `r`), how `q=1` / `q=2` apply, and which chunk's `q` governs a
+   chunked command. Include parse-error replies and `i`+`I` together (`EINVAL`). Map every
+   code freminal sends today to the matrix and list the codes to add and remove.
+2. How the GUI texture cache keys images (by id alone, or by pane and id), and therefore
+   whether a per-store id allocator can collide across panes. Recommend the allocator
+   design: scope, and how it avoids client-chosen ids.
+3. `a=q` semantics: which parts of the load path run (medium, decode, limits) and what is
+   stored (nothing).
+4. Limits: the 10000-pixel dimension limit and the 400 MB total, where kitty applies them,
+   and the `image` crate `Limits` API for PNG.
+5. Animation: the expected behaviour for each of the five animation findings.
+6. `CSI 14 t`, `CSI 14;2 t` and TIOCGWINSZ pixel sizes per xterm `ctlseqs` and kitty, and the
+   first-spawn and DECCOLM paths that send 0.
+7. Kitty's `t=t` deletion when the read fails after open. If kitty keeps the file, stop: the
+   maintainer decision assumed deletion.
+8. Windows file identity for the delete-on-close open: whether `windows-sys` (already in the
+   tree or not) offers `GetFileInformationByHandle`, and the minimal safe check.
+9. kitty 0.50.0 and 0.51.0 changelog: any graphics protocol change.
+
+Stop after reporting. The orchestrator writes the findings into 135.2–135.11.
+
+#### 135.2 — `KittyGraphicsError` (refactor, no behaviour change)
+
+Scope: `GK`, `freminal-common/src/buffer_states/kitty_graphics.rs`, and tests.
+
+What: a typed `KittyGraphicsError` enum, one variant per wire code currently sent, with a
+`Display` that produces today's exact wire text, and one `send_kitty_reply` path that owns the
+`quiet` policy. Every string literal call site moves to it. The host-medium collapse to one
+`EBADF` reply is a single variant used by every host-medium failure. Byte-for-byte identical
+replies; existing tests pass unchanged.
+
+#### 135.3 — Response policy conformance
+
+Scope: `GK`, `freminal-terminal-emulator/src/ansi_components/` (the kitty APC parse-error
+path only), `kitty_graphics.rs`, and tests.
+
+What: the matrix from 135.1 item 1: silence for commands with neither `i` nor `I`, `EINVAL`
+for `i`+`I`, `r=` echoed on `a=f` / `a=a`, the final chunk's `q` governs, parse errors
+replied where the matrix says so, and the code set corrected (invented codes removed, missing
+ones added as variants). Tests that pinned the old replies are rewritten to the matrix.
+
+#### 135.4 — Image id model
+
+Scope: `IS`, `GK`, `freminal-terminal-emulator/src/terminal_handler/graphics_sixel.rs`,
+`freminal-terminal-emulator/src/terminal_handler/graphics_iterm2.rs`, the GUI texture cache
+file(s) 135.1 names (only if the allocator design requires a key change), and tests.
+
+What: the allocator 135.1 recommends replaces `NEXT_IMAGE_ID`, so auto-assigned ids never
+collide with client-chosen ids; re-transmitting an existing id deletes that id's placements
+(through the current cell-level clear, which Task 136 later replaces).
+
+#### 135.5 — `a=q` full load path; `a=f` continuation
+
+Scope: `GK` and tests (including `kitty_query_*` and
+`kitty_animation_frame_chunked_transfer_reassembles`).
+
+What: `a=q` runs the medium, decode and limits of 135.1 item 3 without storing. A chunked
+`a=f` continuation chunk that carries `a=f` continues the transfer instead of restarting it
+(the dispatch at `GK` ~1036–1060). The two enshrining tests are rewritten to the spec shape.
+
+#### 135.6 — Transmission limits
+
+Scope: `GK`, `kitty_graphics.rs`, and tests; `fuzz/regressions/` for each new limit.
+
+What: `S` / `O` honoured for `t=f` / `t=t`; a shm name without a leading `/` rejected; the
+10000-pixel dimension limit for raw and PNG data (PNG through `image` `Limits`); `o=z`
+inflation capped at the size implied by `s`, `v` and `f`. Each with a regression test and a
+fuzz reproducer.
+
+Verification adds: `nix develop .#fuzz --command cargo xtask fuzz-replay`.
+
+#### 135.7 — Animation parity
+
+Scope: `GK`, `IS` (animation state only), `freminal/src/gui/view_state.rs` (animation tick
+only), and tests.
+
+What: the five animation behaviours exactly as 135.1 item 5 fixes them: `a=f,r=N` edits use
+the existing frame as canvas; `a=a` / `a=c` honour `I=`; a forced current frame does not
+re-snap each tick; gapless frames are skipped rather than shown for 40 ms; `s=1` resets
+loops.
+
+Verification adds: the `bench_image_animation_tick` benchmark before and after (15% rule).
+
+#### 135.8 — `d=f` / `d=F` delete frame `r`
+
+Scope: `GK` (the `d=f/F` arm) and tests.
+
+What: delete only frame `r` (and renumber per 135.1), instead of every frame.
+
+#### 135.9 — `CSI 14 t` and TIOCGWINSZ pixel sizes
+
+Scope: `freminal-terminal-emulator/src/terminal_handler/window_manipulation.rs`,
+`freminal/src/gui/rendering.rs`, the spawn and DECCOLM resize paths 135.1 names
+(`tab_spawning.rs`, `layout_ops.rs`, `scroll_ops.rs`), and tests.
+
+What: `CSI 14 t` reports the pane's text area; `CSI 14;2 t` the window; TIOCGWINSZ carries
+real pixel sizes at first spawn and after DECCOLM.
+
+#### 135.10 — `t=t` deletion on read failure; Windows file identity
+
+Scope: `GK` (`load_kitty_file`, `read_kitty_file`, the Windows open), `Cargo.toml` /
+`freminal-terminal-emulator/Cargo.toml` only if 135.1 item 8 requires a dependency, and tests.
+
+What: unix deletes a marked `t=t` file when the read fails after the open, matching Windows.
+The Windows delete-on-close open verifies the opened file's identity as 135.1 item 8 fixes.
+
+Verification adds: `cargo xtask check-windows`.
+
+#### 135.11 — Conformance suite
+
+Scope: new `freminal-terminal-emulator/tests/kitty_graphics_conformance.rs`.
+
+What: an integration suite written from the spec (clean room: kitty's
+`kitty_tests/graphics.py` may be read for expected behaviour, never copied) covering the
+response matrix, ids, transmission, limits, animation and `d=f`. Part B adds its delete cases
+later.
+
+#### 135.12 — Documentation
+
+Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md`, `Documents/ESCAPE_SEQUENCE_COVERAGE.md`,
+`Documents/ESCAPE_SEQUENCE_GAPS.md`.
+
+What: refresh the graphics section to the 135.1 baseline; the `CSI 14 t` rows.
+
+Verification: `cargo xtask lint-markdown`.
+
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
 **Goal.** Give kitty placements a first-class model, independent of text cells, so that
@@ -210,6 +739,20 @@ since 147.27, under an OSC 11 override since 132.11), so they are tinted and the
 too high; characterisation tests in `pixel_harness.rs` (`translucent_base_fill_pixel_tests`)
 pin today's values. Also: an `Inline` image placement clears same-column image cells below
 the new image's own rows when the cursor is mid-screen.
+
+**Activation note (2026-11-21).** Decomposed when Phase 2 starts, after Task 134 merges: both
+rewrite `Buffer::insert_text` (the text-over-image sweep at `buffer/mod.rs` ~1039–1052), the
+`Cell` struct (`image` field) and the handler's placeholder path. 136 absorbs Task 135 part B
+(the delete family). Recon facts to carry into the decomposition:
+
+- A partial handler-side placement store already exists: `RealPlacement` and
+  `VirtualPlacement` in `real_placements` / `virtual_placements`
+  (`ScreenScoped<HashMap<(u64, u32), …>>`), keyed so that two `p=0` placements of one image
+  overwrite each other.
+- `RowRenderBasis` already folds per-row image cells into the row epoch (`flatten.rs`); a
+  placement store must keep bumping covered rows or feed an equivalent basis.
+- Nothing benchmarks `build_image_verts`, `collect_visible_images` with images, or
+  `place_image`; 136's first subtask adds those benchmarks.
 
 ## Task 137 — Keyboard Protocol Conformance (stub, v0.13.1)
 
@@ -294,6 +837,88 @@ without the Alt modifier (`;3`). Under flags 8 and 16, `associated_text` is the 
 (`gui/terminal/input.rs`), so a multi-character commit (`ab`, an IME string) repeats the full
 text on every per-character `CSI u`.
 
+### Architecture (decided at activation: option (b), widened)
+
+`freminal-windowing` builds a plain-data `KeyRecord` for every `WindowEvent::KeyboardInput`
+it forwards to egui-winit, and hands it to the app through a new `App::on_key_record` hook
+(default no-op). The record carries winit's identity: physical key code, location, logical
+key, key without modifiers, text, text with all modifiers, press/release, repeat, and
+per-side modifier state. Windowing makes no input-policy decision. The GUI queues records on
+`PerWindowState` and correlates them with the frame's egui `Event::Key` / `Event::Text`.
+egui stays the translator for the binding map, overlays, IME and text widgets; the Task 114
+raw intercept for egui-blocked keys is unchanged and those keys get no record.
+
+Broadcast input (R33) is fixed in Phase 2 by encoding per destination pane on the GUI thread,
+from each pane's own snapshot modes. No new PTY channel is needed.
+
+Phase 1 covers 137.1–137.4 below. K2–K14 (the encoder and GUI fixes) are decomposed in
+Phase 2 against the seam as built, on `task-137/keyboard-encoder`.
+
+### Subtasks (Phase 1: harness and seam)
+
+Verification, prohibitions and stop condition are as for Task 134's subtasks.
+
+#### 137.1 — Audit: golden vectors, egui-winit emission, side modifiers (READ-ONLY)
+
+Scope: read-only. `freminal-terminal-emulator/src/input.rs`, `freminal/src/gui/terminal/`,
+`freminal-windowing/src/`, the `egui-winit` 0.37.0 and `winit` 0.30.13 sources, the kitty
+keyboard spec, xterm `ctlseqs`, and kitty's `key_encoding.c` as tie-breaker only (GPLv3:
+record expected bytes as data, copy no code).
+
+Deliverable:
+
+1. A golden-vector table: key × modifiers × event type × kitty flags (0, 1, 2, 4, 8, 16 and
+   the combinations kitty tests) × relevant legacy modes (DECCKM, DECKPAM, `?1036`) →
+   expected bytes. Cover text keys (ASCII, shifted symbols, non-ASCII), Enter / Tab /
+   Backspace / Escape, F1–F35, arrows, keypad, modifier keys, media keys and the Ctrl
+   mapping table. Each row cites its source (spec section, or kitty code as tie-breaker).
+2. egui-winit 0.37's emission rules per `KeyboardInput`: when it emits `Event::Key`,
+   `Event::Text`, both or neither (IME, Ctrl/Command text suppression, copy/cut/paste
+   events), their order, and whether its winit-key-to-`egui::Key` translation is public.
+   From this, the exact correlation rule between a `KeyRecord` and egui's events.
+3. The per-side modifier source: tracking AltLeft/AltRight (and Shift, Control, Super) from
+   physical key events, versus winit's `Modifiers::lalt_state()` etc., per platform; and the
+   reset rules (focus loss, `ModifiersChanged` clearing an aggregate modifier).
+4. kitty 0.50.0 and 0.51.0 changelog: any keyboard protocol change.
+
+Stop after reporting. The orchestrator writes the findings into 137.2–137.4.
+
+#### 137.2 — K0: golden-vector harness with a deviation ratchet
+
+Scope: new `freminal-terminal-emulator/tests/kitty_keyboard_vectors.rs` (and a data module
+beside it if the table is large).
+
+What: a table-driven test that feeds every 137.1 vector to `TerminalInput::to_payload` with
+the stated `InputModes`. Vectors freminal fails today are listed in `KNOWN_DEVIATIONS`, each
+tagged with its audit item (B1–B16 or a routed item). The test asserts that every vector not
+in the list matches, and that every vector in the list still mismatches, so a fix must remove
+its entry. No encoder change.
+
+#### 137.3 — The windowing `KeyRecord` seam
+
+Scope: new `freminal-windowing/src/key_record.rs`, `freminal-windowing/src/lib.rs`,
+`freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/modifier_tracker.rs`, and
+windowing tests.
+
+What: `KeyRecord` (plain data; `KeyTransition { Press, Release }`,
+`KeyRepeat { First, Repeat }`, `SideModifiers` holding a `ModifierSide { None, Left, Right,
+Both }` per modifier; no bools), the per-side tracker per 137.1 item 3, and
+`App::on_key_record(window_id, KeyRecord)` called for exactly the `KeyboardInput` events
+forwarded to egui-winit. No GUI code consumes it yet except a no-op default.
+
+#### 137.4 — GUI correlation; per-side state from records
+
+Scope: new `freminal/src/gui/terminal/key_identity.rs`, `freminal/src/gui/window.rs`
+(`pending_key_records`), `freminal/src/gui/app_impl.rs` (the hook impl and drain),
+`freminal/src/gui/terminal/input.rs`, `freminal/src/gui/terminal/widget.rs`
+(`InputCarryState` / `PaneRenderCache` plumbing only), and tests.
+
+What: queue records per window; correlate them with the frame's egui events per 137.1
+item 2, exposing a `KeyIdentity` for each matched `Event::Key` / `Event::Text`. Its first
+consumer replaces `SuperKeyState`'s egui-derived left/right tracking with the records'
+`SideModifiers`, with identical behaviour. Unmatched records are dropped at the end of the
+frame.
+
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
 **Goal.** On macOS, Option can act as Alt for terminal input, so Option+b sends `ESC b`
@@ -339,3 +964,54 @@ the maintainer; `freminal-architecture` applies (windowing must not grow GUI pol
 - Dead keys and IME composition on macOS while Option is Alt (they must not be broken for the
   side that is not Alt).
 - Whether other platforms get a per-side Alt choice too (today Alt is always the prefix there).
+
+All three were decided at activation:
+
+- The base key is the **logical key without modifiers** (layout-aware), as kitty and Ghostty
+  do. It comes from 137.3's `KeyRecord`.
+- Dead keys and IME are untouched on the side that is not Alt, by construction: the record's
+  base key replaces `Event::Text` only when the configured side is held.
+- Per-side Alt is **macOS only** in this task. Other platforms keep Alt as the prefix.
+
+### Subtasks (Task 152)
+
+Verification, prohibitions and stop condition are as for Task 134's subtasks. Starts after
+137.3–137.4 merge into `v0.13.1-conformance`.
+
+#### 152.1 — `[keyboard] macos_option_as_alt` config option
+
+Scope: the files the `freminal-config-options` checklist names
+(`freminal-common/src/config.rs` and its partial/apply path, `config_example.toml`, the
+settings modal and the Nix module if the checklist requires them), and tests.
+
+What: a new `[keyboard]` section with `macos_option_as_alt`, typed
+`MacosOptionAsAlt { None, Left, Right, Both }`, default `None`, wired through every step of
+the checklist. No input behaviour yet.
+
+#### 152.2 — The per-side decision in `alt_text`
+
+Scope: `freminal/src/gui/terminal/alt_text.rs` and its tests.
+
+What: `text_modifier` takes the `MacosOptionAsAlt` policy and the held Alt side from
+`SideModifiers`. On macOS, when the held side matches the policy, the decision is
+`AltPrefix` with the base text taken from the key without modifiers. Ctrl+Alt is never a
+prefix (147.24's AltGr rule). Every policy × side × platform combination is unit-tested.
+
+#### 152.3 — Wiring into the input path
+
+Scope: `freminal/src/gui/terminal/input.rs` (text arm only),
+`freminal/src/gui/terminal/widget.rs` (`WriteInputParams` only), the config hot-reload path,
+and tests.
+
+What: `write_input_to_terminal` passes the configured policy, the held side and the
+correlated `KeyIdentity` to `alt_text::text_inputs`; config hot-reload updates the policy.
+Kitty-flag encodings are unchanged (Task 137).
+
+#### 152.4 — Documentation and macOS manual test
+
+Scope: `config_example.toml` comment text if 152.1 left it minimal, and the user-facing
+config documentation.
+
+What: document the option. The maintainer runs the manual macOS checklist (left, right, both,
+none; a dead key on the non-Alt side; AltGr-style Ctrl+Option) before the branch merges,
+because CI cannot exercise macOS key composition.
