@@ -297,10 +297,22 @@ impl TerminalHandler {
         self.write_csi_response(&format!("48;{height_u32};{width_u32};{px_h};{px_w}t"));
     }
 
+    /// The pixel size of a `cols` x `rows` grid at the handler's cell size:
+    /// `(cols x cell width, rows x cell height)`, saturating.
+    ///
+    /// This is the size `CSI 14 t` reports and the pixel size the kernel's
+    /// window size (`TIOCGWINSZ`) carries. The cell size is the one the GUI
+    /// last reported; until its first resize it is the construction default.
+    pub(super) fn grid_pixel_size(&self, cols: usize, rows: usize) -> (usize, usize) {
+        let cell_w = usize::value_from(self.cell_pixel_width).unwrap_or(usize::MAX);
+        let cell_h = usize::value_from(self.cell_pixel_height).unwrap_or(usize::MAX);
+        (cols.saturating_mul(cell_w), rows.saturating_mul(cell_h))
+    }
+
     /// Notify the PTY of a column-mode resize (DECCOLM).
     ///
-    /// Pixel dimensions are set to 0 -- the PTY thread will use the character
-    /// dimensions to compute the actual pixel size.
+    /// The pixel size is the new grid at the handler's cell size (see
+    /// [`Self::grid_pixel_size`]), matching what every other resize path sends.
     ///
     /// With a shared pending-resize slot the size is coalesced to the latest
     /// value: the slot is overwritten and a `PtyWrite::ApplyPendingResize`
@@ -318,11 +330,12 @@ impl TerminalHandler {
     /// that lands after finds the slot empty and queues a fresh marker.
     pub(super) fn send_pty_resize(&self, new_width: usize) {
         let height = self.buffer.terminal_height();
+        let (pixel_width, pixel_height) = self.grid_pixel_size(new_width, height);
         let size = FreminalTerminalSize {
             width: new_width,
             height,
-            pixel_width: 0,
-            pixel_height: 0,
+            pixel_width,
+            pixel_height,
         };
         // Not a reply: prefer the unbounded control channel so a full reply
         // queue cannot stall the PTY thread on this blocking send.
@@ -375,6 +388,7 @@ mod tests {
     use super::{AltScreenAction, AltScreenMode, TerminalHandler};
     use crate::terminal_handler::PrevPlaceholder;
     use freminal_common::colors::TerminalColor;
+    use freminal_common::pty_write::PtyWrite;
 
     fn placeholder() -> PrevPlaceholder {
         PrevPlaceholder {
@@ -428,5 +442,31 @@ mod tests {
         // Already on the alternate screen: entering again is not a switch.
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         assert!(handler.prev_placeholder.is_some());
+    }
+
+    #[test]
+    fn grid_pixel_size_is_cells_times_cell_size() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_resize(80, 24, 9, 17);
+        assert_eq!(handler.grid_pixel_size(132, 24), (132 * 9, 24 * 17));
+        assert_eq!(handler.grid_pixel_size(0, 0), (0, 0));
+    }
+
+    #[test]
+    fn column_mode_resize_carries_the_grid_pixel_size() {
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.set_write_tx(tx);
+        handler.handle_resize(80, 24, 9, 17);
+
+        handler.send_pty_resize(132);
+
+        let Ok(PtyWrite::Resize(size)) = rx.try_recv() else {
+            panic!("DECCOLM must send a PtyWrite::Resize");
+        };
+        assert_eq!(size.width, 132);
+        assert_eq!(size.height, 24);
+        assert_eq!(size.pixel_width, 132 * 9, "columns x cell width");
+        assert_eq!(size.pixel_height, 24 * 17, "rows x cell height");
     }
 }

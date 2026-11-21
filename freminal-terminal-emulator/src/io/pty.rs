@@ -32,15 +32,40 @@ use thiserror::Error;
 /// `freminal-common`) so that `freminal-common` does not depend on
 /// `portable-pty` — keeping it free of platform-specific dependencies.
 ///
+/// A pixel dimension that does not fit `u16` is sent as `0` ("unknown", the
+/// `TIOCGWINSZ` convention) rather than failing the conversion, so a very large
+/// pixel size never costs the child its new rows and columns.
+///
 /// # Errors
-/// Returns an error if any dimension value exceeds `u16::MAX`.
+/// Returns an error if the row or column count exceeds `u16::MAX`.
 fn pty_size_from_terminal_size(value: &FreminalTerminalSize) -> Result<PtySize, PtyInitError> {
     Ok(PtySize {
         rows: u16::value_from(value.height).map_err(PtyInitError::SizeConversion)?,
         cols: u16::value_from(value.width).map_err(PtyInitError::SizeConversion)?,
-        pixel_width: u16::value_from(value.pixel_width).map_err(PtyInitError::SizeConversion)?,
-        pixel_height: u16::value_from(value.pixel_height).map_err(PtyInitError::SizeConversion)?,
+        pixel_width: u16::value_from(value.pixel_width).unwrap_or(0),
+        pixel_height: u16::value_from(value.pixel_height).unwrap_or(0),
     })
+}
+
+/// The size to open the PTY with when `initial` cannot be converted (its
+/// rows or columns exceed `u16::MAX`): the default grid, with a pixel size
+/// derived from the cell size `initial` implies.
+///
+/// The pixel size is `0` (unknown) when `initial` carries no usable cell size.
+fn default_grid_pty_size(initial: &FreminalTerminalSize) -> PtySize {
+    let cell_width = initial.pixel_width.checked_div(initial.width).unwrap_or(0);
+    let cell_height = initial
+        .pixel_height
+        .checked_div(initial.height)
+        .unwrap_or(0);
+    PtySize {
+        rows: DEFAULT_HEIGHT,
+        cols: DEFAULT_WIDTH,
+        pixel_width: u16::value_from(cell_width.saturating_mul(usize::from(DEFAULT_WIDTH)))
+            .unwrap_or(0),
+        pixel_height: u16::value_from(cell_height.saturating_mul(usize::from(DEFAULT_HEIGHT)))
+            .unwrap_or(0),
+    }
 }
 
 pub struct FreminalPtyInputOutput {
@@ -789,12 +814,8 @@ pub fn run_terminal(
 
     let pair = pty_system
         .openpty(
-            pty_size_from_terminal_size(initial_size).unwrap_or(PtySize {
-                rows: DEFAULT_HEIGHT,
-                cols: DEFAULT_WIDTH,
-                pixel_width: 0,
-                pixel_height: 0,
-            }),
+            pty_size_from_terminal_size(initial_size)
+                .unwrap_or_else(|_| default_grid_pty_size(initial_size)),
         )
         .map_err(|e| {
             error!("Failed to open pty: {e}");
@@ -2569,5 +2590,73 @@ mod writer_loop_tests {
         assert_eq!(queued_bytes.load(Ordering::Relaxed), 0);
         handler.write_csi_response("accepted again");
         assert_eq!(handler.dropped_replies(), 1);
+    }
+}
+
+#[cfg(test)]
+mod pty_size_tests {
+    use super::{
+        DEFAULT_HEIGHT, DEFAULT_WIDTH, default_grid_pty_size, pty_size_from_terminal_size,
+    };
+    use freminal_common::pty_write::FreminalTerminalSize;
+
+    const fn size(
+        width: usize,
+        height: usize,
+        pixel_width: usize,
+        pixel_height: usize,
+    ) -> FreminalTerminalSize {
+        FreminalTerminalSize {
+            width,
+            height,
+            pixel_width,
+            pixel_height,
+        }
+    }
+
+    #[test]
+    fn a_fitting_size_converts_exactly() {
+        let pty = pty_size_from_terminal_size(&size(80, 24, 720, 408)).unwrap();
+        assert_eq!(
+            (pty.cols, pty.rows, pty.pixel_width, pty.pixel_height),
+            (80, 24, 720, 408)
+        );
+    }
+
+    #[test]
+    fn an_oversize_pixel_width_is_sent_as_unknown_and_keeps_the_grid() {
+        let pty = pty_size_from_terminal_size(&size(80, 24, 70_000, 408)).unwrap();
+        assert_eq!((pty.cols, pty.rows), (80, 24), "rows and cols still apply");
+        assert_eq!(pty.pixel_width, 0, "an unrepresentable width is unknown");
+        assert_eq!(pty.pixel_height, 408, "the other axis is unaffected");
+    }
+
+    #[test]
+    fn an_oversize_pixel_height_is_sent_as_unknown_and_keeps_the_grid() {
+        let pty = pty_size_from_terminal_size(&size(80, 24, 720, 70_000)).unwrap();
+        assert_eq!((pty.cols, pty.rows), (80, 24));
+        assert_eq!((pty.pixel_width, pty.pixel_height), (720, 0));
+    }
+
+    #[test]
+    fn an_oversize_grid_is_still_refused() {
+        assert!(pty_size_from_terminal_size(&size(70_000, 24, 0, 0)).is_err());
+        assert!(pty_size_from_terminal_size(&size(80, 70_000, 0, 0)).is_err());
+    }
+
+    #[test]
+    fn the_default_grid_fallback_keeps_the_implied_cell_size() {
+        // 9x17 pixel cells: the fallback is the default grid of cells that size.
+        let pty = default_grid_pty_size(&size(70_000, 24, 70_000 * 9, 24 * 17));
+        assert_eq!((pty.cols, pty.rows), (DEFAULT_WIDTH, DEFAULT_HEIGHT));
+        assert_eq!(pty.pixel_width, 9 * DEFAULT_WIDTH);
+        assert_eq!(pty.pixel_height, 17 * DEFAULT_HEIGHT);
+    }
+
+    #[test]
+    fn the_default_grid_fallback_without_a_cell_size_is_unknown() {
+        let pty = default_grid_pty_size(&size(70_000, 24, 0, 0));
+        assert_eq!((pty.cols, pty.rows), (DEFAULT_WIDTH, DEFAULT_HEIGHT));
+        assert_eq!((pty.pixel_width, pty.pixel_height), (0, 0));
     }
 }

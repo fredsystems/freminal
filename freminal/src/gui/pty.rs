@@ -1045,7 +1045,6 @@ fn spawn_pty_consumer_thread(
                             | WindowManipulation::ReportWindowPositionWholeWindow
                             | WindowManipulation::ReportWindowPositionTextArea
                             | WindowManipulation::ReportWindowSizeInPixels
-                            | WindowManipulation::ReportWindowTextAreaSizeInPixels
                             | WindowManipulation::ReportRootWindowSizeInPixels
                             | WindowManipulation::ReportIconLabel
                             | WindowManipulation::ReportTitle
@@ -2500,8 +2499,9 @@ mod tests {
         const FLOOD: usize = 1000;
         const VIEWPORT: usize = 5;
 
-        // `CSI 14 t` is a Report; `CSI 22 ; 0 t` (title stack push) is Viewport.
-        let mut bytes = b"\x1b[14t".repeat(FLOOD);
+        // `CSI 14 ; 2 t` is a Report (the GUI answers the window size);
+        // `CSI 22 ; 0 t` (title stack push) is Viewport.
+        let mut bytes = b"\x1b[14;2t".repeat(FLOOD);
         bytes.extend(b"\x1b[22;0t".repeat(VIEWPORT));
         let (reports, viewport, budget) = flood_undrained_consumer(bytes);
 

@@ -840,10 +840,15 @@ impl FreminalGui {
         }
     }
 
-    /// Compute the initial PTY terminal size from pixel dimensions and cell size.
+    /// Compute the initial PTY terminal size from the window's pixel
+    /// dimensions and the cell size.
     ///
-    /// Falls back to [`DEFAULT_WIDTH`]x[`DEFAULT_HEIGHT`] if the cell size is zero
-    /// (font not yet measured) or the pixel dimensions are zero.
+    /// The grid is as many whole cells as fit the window. The pixel size sent
+    /// to the PTY is that grid at the cell size (columns x cell width by rows
+    /// x cell height), not the window's own size, so it matches `CSI 14 t` and
+    /// every later resize. Falls back to [`DEFAULT_WIDTH`]x[`DEFAULT_HEIGHT`]
+    /// cells if the cell size is zero (font not yet measured) or the window
+    /// size is zero; the pixel size is then `0` on an axis with no cell size.
     fn compute_initial_size(
         pixel_width: u32,
         pixel_height: u32,
@@ -855,20 +860,12 @@ impl FreminalGui {
         let cw = cell_width.value_as::<usize>().unwrap_or(0);
         let ch = cell_height.value_as::<usize>().unwrap_or(0);
 
-        if cw == 0 || ch == 0 || pw == 0 || ph == 0 {
-            return FreminalTerminalSize {
-                width: usize::from(DEFAULT_WIDTH),
-                height: usize::from(DEFAULT_HEIGHT),
-                pixel_width: pw,
-                pixel_height: ph,
-            };
-        }
-        FreminalTerminalSize {
-            width: (pw / cw).max(1),
-            height: (ph / ch).max(1),
-            pixel_width: pw,
-            pixel_height: ph,
-        }
+        let (cols, rows) = if cw == 0 || ch == 0 || pw == 0 || ph == 0 {
+            (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
+        } else {
+            ((pw / cw).max(1), (ph / ch).max(1))
+        };
+        tab_spawning::terminal_size_for_grid(cols, rows, cell_width, cell_height)
     }
 }
 
@@ -961,5 +958,41 @@ mod multi_window_tests {
         let cloned = args.clone();
         assert_eq!(cloned.show_all_debug, args.show_all_debug);
         // If Args does not derive Clone this file will not compile.
+    }
+}
+
+#[cfg(test)]
+mod initial_size_tests {
+    use super::FreminalGui;
+    use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
+
+    #[test]
+    fn initial_size_is_the_fitting_grid_at_cell_size() {
+        // 1000x700 window, 9x17 cells: 111 columns (999 px), 41 rows (697 px).
+        let size = FreminalGui::compute_initial_size(1000, 700, 9, 17);
+        assert_eq!((size.width, size.height), (111, 41));
+        assert_eq!(size.pixel_width, 111 * 9, "columns x cell width");
+        assert_eq!(size.pixel_height, 41 * 17, "rows x cell height");
+    }
+
+    #[test]
+    fn initial_size_without_a_window_size_uses_the_default_grid_at_cell_size() {
+        let size = FreminalGui::compute_initial_size(0, 0, 9, 17);
+        assert_eq!(
+            (size.width, size.height),
+            (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
+        );
+        assert_eq!(size.pixel_width, usize::from(DEFAULT_WIDTH) * 9);
+        assert_eq!(size.pixel_height, usize::from(DEFAULT_HEIGHT) * 17);
+    }
+
+    #[test]
+    fn initial_size_without_a_cell_size_has_unknown_pixels() {
+        let size = FreminalGui::compute_initial_size(1000, 700, 0, 0);
+        assert_eq!(
+            (size.width, size.height),
+            (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
+        );
+        assert_eq!((size.pixel_width, size.pixel_height), (0, 0));
     }
 }

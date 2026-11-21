@@ -31,6 +31,13 @@ impl TerminalHandler {
     /// thread to handle asynchronously.
     pub(super) fn handle_window_manipulation(&mut self, wm: &WindowManipulation) {
         match wm {
+            WindowManipulation::ReportWindowTextAreaSizeInPixels => {
+                // The pane's text area: the grid at the cell size, the same
+                // size the kernel's window size carries.
+                let (cols, rows) = self.win_size();
+                let (width, height) = self.grid_pixel_size(cols, rows);
+                self.write_csi_response(&format!("4;{height};{width}t"));
+            }
             WindowManipulation::ReportCharacterSizeInPixels => {
                 let w = self.cell_pixel_width;
                 let h = self.cell_pixel_height;
@@ -48,5 +55,103 @@ impl TerminalHandler {
                 self.window_commands.push(other.clone());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::state::internal::TerminalState;
+    use freminal_common::pty_write::PtyWrite;
+
+    /// A full terminal state and the receiver of everything it writes to the PTY.
+    struct Rig {
+        state: TerminalState,
+        rx: crossbeam_channel::Receiver<PtyWrite>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+            Self {
+                state: TerminalState::new(tx, None),
+                rx,
+            }
+        }
+
+        /// Feed `bytes` and return everything written to the PTY meanwhile.
+        fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+            self.state.handle_incoming_data(bytes);
+            self.rx
+                .try_iter()
+                .filter_map(|msg| match msg {
+                    PtyWrite::Write(bytes) => Some(bytes),
+                    PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+                })
+                .flatten()
+                .collect()
+        }
+    }
+
+    /// A rig whose grid is 80x24 and whose cell size is 9x17 pixels.
+    fn rig_with_cell_size() -> Rig {
+        let mut rig = Rig::new();
+        rig.state.set_win_size(80, 24, 9, 17);
+        rig
+    }
+
+    #[test]
+    fn text_area_report_is_grid_times_cell_size() {
+        let mut rig = rig_with_cell_size();
+        // 24 rows x 17 px = 408; 80 columns x 9 px = 720.
+        let expected = b"\x1b[4;408;720t".to_vec();
+        for request in [&b"\x1b[14t"[..], b"\x1b[14;0t", b"\x1b[14;1t"] {
+            assert_eq!(rig.feed(request), expected, "{request:?}");
+        }
+    }
+
+    #[test]
+    fn text_area_report_follows_a_resized_grid() {
+        let mut rig = rig_with_cell_size();
+        rig.state.set_win_size(132, 30, 9, 17);
+        assert_eq!(rig.feed(b"\x1b[14t"), b"\x1b[4;510;1188t".to_vec());
+    }
+
+    #[test]
+    fn text_area_report_uses_c1_introducer_in_eight_bit_mode() {
+        let mut rig = rig_with_cell_size();
+        assert_eq!(rig.feed(b"\x1b G"), b"");
+        assert_eq!(rig.feed(b"\x1b[14t"), b"\x9b4;408;720t".to_vec());
+    }
+
+    #[test]
+    fn text_area_report_precedes_a_following_da1() {
+        let mut rig = rig_with_cell_size();
+        let out = rig.feed(b"\x1b[14t\x1b[c");
+        let expected = b"\x1b[4;408;720t";
+        assert!(
+            out.starts_with(expected),
+            "the text-area reply must come first: {out:?}"
+        );
+        assert!(
+            out[expected.len()..].starts_with(b"\x1b[?"),
+            "the DA1 reply must follow it: {out:?}"
+        );
+    }
+
+    #[test]
+    fn text_area_report_is_not_deferred_to_the_gui() {
+        let mut rig = rig_with_cell_size();
+        rig.feed(b"\x1b[14t");
+        assert_eq!(rig.state.window_commands, vec![]);
+    }
+
+    #[test]
+    fn window_report_is_still_deferred_to_the_gui() {
+        let mut rig = rig_with_cell_size();
+        assert_eq!(rig.feed(b"\x1b[14;2t"), b"");
+        assert_eq!(
+            rig.state.window_commands,
+            vec![freminal_common::buffer_states::window_manipulation::WindowManipulation::ReportWindowSizeInPixels]
+        );
     }
 }

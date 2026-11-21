@@ -17,6 +17,28 @@ use tracing::{error, warn};
 use super::window::PerWindowState;
 use super::{FreminalGui, panes, pty, renderer, tabs};
 
+/// The PTY size of a `cols` x `rows` grid of `cell_width` x `cell_height`
+/// pixel cells.
+///
+/// The pixel size is columns x cell width by rows x cell height, the same as
+/// `CSI 14 t` reports and every later resize sends. It is `0` (unknown) on an
+/// axis whose cell size is zero, that is, before the font has been measured.
+pub(super) fn terminal_size_for_grid(
+    cols: usize,
+    rows: usize,
+    cell_width: u32,
+    cell_height: u32,
+) -> FreminalTerminalSize {
+    let cell_width = cell_width.value_as::<usize>().unwrap_or(0);
+    let cell_height = cell_height.value_as::<usize>().unwrap_or(0);
+    FreminalTerminalSize {
+        width: cols,
+        height: rows,
+        pixel_width: cols.saturating_mul(cell_width),
+        pixel_height: rows.saturating_mul(cell_height),
+    }
+}
+
 impl FreminalGui {
     /// Spawn a new PTY-backed tab and add it to the tab manager.
     ///
@@ -28,27 +50,20 @@ impl FreminalGui {
                 .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
 
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
-        let cw = cell_w.value_as::<usize>().unwrap_or(0);
-        let ch = cell_h.value_as::<usize>().unwrap_or(0);
         let (last_cols, last_rows) = win
             .tabs
             .active_tab()
             .active_pane()
             .map_or((0, 0), |p| p.view_state.last_sent_size);
         let initial_size = if last_cols > 0 && last_rows > 0 {
-            FreminalTerminalSize {
-                width: last_cols,
-                height: last_rows,
-                pixel_width: cw * last_cols,
-                pixel_height: ch * last_rows,
-            }
+            terminal_size_for_grid(last_cols, last_rows, cell_w, cell_h)
         } else {
-            FreminalTerminalSize {
-                width: usize::from(DEFAULT_WIDTH),
-                height: usize::from(DEFAULT_HEIGHT),
-                pixel_width: 0,
-                pixel_height: 0,
-            }
+            terminal_size_for_grid(
+                usize::from(DEFAULT_WIDTH),
+                usize::from(DEFAULT_HEIGHT),
+                cell_w,
+                cell_h,
+            )
         };
 
         let pane_id = self
@@ -130,8 +145,6 @@ impl FreminalGui {
         direction: panes::SplitDirection,
     ) -> FreminalTerminalSize {
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
-        let cw = cell_w.value_as::<usize>().unwrap_or(0);
-        let ch = cell_h.value_as::<usize>().unwrap_or(0);
         let (last_cols, last_rows) = win
             .tabs
             .active_tab()
@@ -146,19 +159,14 @@ impl FreminalGui {
                 panes::SplitDirection::Horizontal => last_rows,
                 panes::SplitDirection::Vertical => last_rows / 2,
             };
-            FreminalTerminalSize {
-                width: cols.max(1),
-                height: rows.max(1),
-                pixel_width: cw * cols.max(1),
-                pixel_height: ch * rows.max(1),
-            }
+            terminal_size_for_grid(cols.max(1), rows.max(1), cell_w, cell_h)
         } else {
-            FreminalTerminalSize {
-                width: usize::from(DEFAULT_WIDTH),
-                height: usize::from(DEFAULT_HEIGHT),
-                pixel_width: 0,
-                pixel_height: 0,
-            }
+            terminal_size_for_grid(
+                usize::from(DEFAULT_WIDTH),
+                usize::from(DEFAULT_HEIGHT),
+                cell_w,
+                cell_h,
+            )
         }
     }
 
@@ -407,5 +415,35 @@ impl FreminalGui {
             Arc::clone(window_post),
             leaf.title.clone().unwrap_or_else(|| "Terminal".to_owned()),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_size_for_grid;
+
+    #[test]
+    fn grid_size_is_cells_times_cell_size() {
+        let size = terminal_size_for_grid(100, 40, 9, 17);
+        assert_eq!((size.width, size.height), (100, 40));
+        assert_eq!(size.pixel_width, 900, "columns x cell width");
+        assert_eq!(size.pixel_height, 680, "rows x cell height");
+    }
+
+    #[test]
+    fn grid_pixel_size_is_unknown_without_a_cell_size() {
+        let size = terminal_size_for_grid(100, 40, 0, 0);
+        assert_eq!((size.width, size.height), (100, 40));
+        assert_eq!((size.pixel_width, size.pixel_height), (0, 0));
+
+        // Each axis is judged on its own cell dimension.
+        let size = terminal_size_for_grid(100, 40, 9, 0);
+        assert_eq!((size.pixel_width, size.pixel_height), (900, 0));
+    }
+
+    #[test]
+    fn grid_pixel_size_saturates_instead_of_overflowing() {
+        let size = terminal_size_for_grid(usize::MAX, 1, 2, 1);
+        assert_eq!(size.pixel_width, usize::MAX);
     }
 }
