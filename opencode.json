@@ -1,16 +1,17 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "instructions": ["agents.md", "Documents/MASTER_PLAN.md"],
-  "skills": {
-    "paths": [".opencode/skills"]
-  },
+  "skills": [".opencode/skills"],
   "formatter": {
     "rustfmt": {
       "command": ["rustfmt", "--edition", "2024", "$FILE"],
       "extensions": [".rs"]
     }
   },
-  "command": {
+  "experimental": {
+    "subagent_depth": 2
+  },
+  "commands": {
     "ci": {
       "template": "Run the full CI suite with `cargo xtask ci`. Fix any errors that arise. Report the final pass/fail status.",
       "description": "Run full CI and fix errors"
@@ -33,11 +34,7 @@
       "agent": "plan"
     }
   },
-  "agent": {
-    "general": {
-      "description": "General-purpose sub-agent for focused implementation tasks. Uses Sonnet for cost-efficient parallel execution.",
-      "model": "opencode/claude-sonnet-5-5"
-    },
+  "agents": {
     "explore": {
       "description": "Fast read-only agent for codebase exploration and analysis.",
       "model": "opencode/claude-sonnet-5-5"
