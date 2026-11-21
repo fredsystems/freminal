@@ -899,6 +899,12 @@ are rewritten: a missing file answers the collapsed `EBADF`, a short raw payload
 action (`a=f` here, and likewise `a=t`/`a=T`) continues the transfer; a different explicit
 action still discards it.
 
+**Done.** `a=q` (including chunked) goes through `decode_kitty_payload` and stores nothing;
+`continues_kitty_transfer` accepts an actionless or same-action chunk (a same-action chunk
+with other keys is absorbed, as kitty appends a mid-load direct transmit). Two integration
+tests (`string_bare_esc.rs`, `tmux_passthrough.rs`) now send a valid query. The
+`Discarding` tail gap found in review is 135.C10.
+
 #### 135.6 — Transmission limits
 
 Scope: `GK`, `kitty_graphics.rs`, and tests; `fuzz/regressions/` for each new limit.
@@ -1281,6 +1287,24 @@ numerics.
 - **Verification:** place via placeholders, re-transmit the id, add a new `a=p,U=1`, and the
   old placeholder cells show the new image.
 - **Scheduling:** Task 136 (not Task 135); it replaces placeholder stamping.
+
+#### 135.C10 — An abandoned transfer's spec-shaped tail chunks are not swallowed
+
+- **Surfaced:** 135.5 review.
+- **Impact:** `KittyTransfer::Discarding` swallows only actionless continuations. After an
+  abandoned transfer (chunk overflow, both-ids `EINVAL`), tail chunks that repeat the action
+  (`a=f,m=1` ... `a=f,m=0`, the spec's shape for frames) are taken as new commands, and the
+  last can store a partial frame or image.
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/mod.rs` (the `KittyTransfer`
+  enum: `Discarding` carries the abandoned `KittyAction`) and `GK` (the four abandon sites and
+  the dispatch). `mod.rs` is outside 135.5's scope; **needs orchestrator approval** of the
+  `mod.rs` edit (the enum only, far from the text path Task 134 edits).
+- **Approach:** `Discarding(KittyAction)`; swallow a chunk `continues_kitty_transfer` would
+  accept for that action, through its `m=0` chunk; a different explicit action is processed
+  normally.
+- **Verification:** after an over-cap `a=f` transfer (one `EFBIG`), tail chunks `a=f,m=1` and
+  `a=f,m=0` give no reply and no frame, and the next command works; the same for `a=t`.
+- **Scheduling:** Task 135, executed together with 135.C5 (same abandonment path), after 135.6.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
