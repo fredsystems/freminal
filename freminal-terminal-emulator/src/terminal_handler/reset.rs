@@ -160,6 +160,7 @@ impl TerminalHandler {
             prev_placeholder,
             cell_pixel_width: _, // font metrics, not terminal state: survives both
             cell_pixel_height: _, // font metrics, not terminal state: survives both
+            cell_size_knowledge: _, // describes the font metrics above: survives both
             tmux_passthrough_queue: _, // payloads awaiting the parser: survives both
             modify_other_keys_level,
             application_escape_key,
@@ -278,6 +279,27 @@ mod tests {
             handler.sixel_shared_palette.is_some(),
             "DECSTR keeps the sixel state: the reset table has no row for it"
         );
+    }
+
+    #[test]
+    fn both_resets_keep_the_cell_size_knowledge() {
+        for kind in [ResetKind::Hard, ResetKind::Soft] {
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.reset(kind);
+            assert_eq!(
+                handler.grid_pixel_size(80, 24),
+                (0, 0),
+                "{kind:?} must not invent a cell size"
+            );
+
+            handler.handle_resize(80, 24, 9, 17);
+            handler.reset(kind);
+            assert_eq!(
+                handler.grid_pixel_size(80, 24),
+                (80 * 9, 24 * 17),
+                "{kind:?} must keep the reported font metrics"
+            );
+        }
     }
 
     /// A handler holding an accumulating identified transfer, an

@@ -110,6 +110,15 @@ mod tests {
     }
 
     #[test]
+    fn text_area_report_is_zero_before_any_cell_size_is_known() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.feed(b"\x1b[14t"), b"\x1b[4;0;0t".to_vec());
+
+        rig.state.set_win_size(80, 24, 9, 17);
+        assert_eq!(rig.feed(b"\x1b[14t"), b"\x1b[4;408;720t".to_vec());
+    }
+
+    #[test]
     fn text_area_report_follows_a_resized_grid() {
         let mut rig = rig_with_cell_size();
         rig.state.set_win_size(132, 30, 9, 17);

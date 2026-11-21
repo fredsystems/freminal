@@ -420,6 +420,9 @@ pub struct TerminalHandler {
     /// dimensions to cell counts.  Defaults to 16 until the first resize
     /// event provides real font metrics.
     cell_pixel_height: u32,
+    /// Whether the cell size above came from the GUI or is the construction
+    /// placeholder.  Pixel sizes sent to the child are 0 while unknown.
+    cell_size_knowledge: scroll_ops::CellSizeKnowledge,
     /// Un-doubled inner payloads from tmux DCS passthrough, awaiting the
     /// real parser.
     ///
@@ -564,6 +567,7 @@ impl TerminalHandler {
             prev_placeholder: None,
             cell_pixel_width: 8,
             cell_pixel_height: 16,
+            cell_size_knowledge: scroll_ops::CellSizeKnowledge::Unknown,
             tmux_passthrough_queue: Vec::new(),
             modify_other_keys_level: 0,
             application_escape_key: ApplicationEscapeKey::Reset,
