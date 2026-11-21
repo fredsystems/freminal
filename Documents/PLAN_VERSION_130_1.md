@@ -427,6 +427,9 @@ Verification: the standard suite, `cargo bench --no-run --all`, then re-run the 
 benchmarks and record them. **Gate:** if any benchmark regresses by more than 15% against
 134.2, stop and report to the maintainer before 134.4 starts.
 
+**Superseded by 134.3b** (the gate fired; see the benchmark record): the `Arc` storage is
+replaced by a `Copy` cluster table.
+
 **Tightened gate (maintainer, 2026-11-21; supersedes the 15% figure for 134.3 only).** For the
 hot-path groups — parser/handler (`bench_parse_plain_text`, `bench_handle_incoming_data`,
 including the non-ASCII variants), buffer insert (`bench_insert_*`, `softwrap_heavy`),
@@ -438,6 +441,75 @@ maintainer. Either way, the full before/after table (median and change per bench
 over 5%, re-runs noted) goes to the maintainer before 134.4; if nothing exceeds 5%, 134.4 may
 start right after. Clone discipline: no restructuring to hide the cost of dropping `Copy`, and
 no premature optimisation either; 134.3 measures the pure cost.
+
+#### 134.3b — `Copy` cluster table (supersedes 134.3's `Arc` storage)
+
+Added by the maintainer after the 134.3 gate fired (2026-11-21; the Activation record holds the
+ruling). 134.3 stays committed as the measured `Arc` step; 134.3b replaces its storage.
+
+Scope: `freminal-common/src/buffer_states/tchar.rs`, new
+`freminal-common/src/buffer_states/cluster_table.rs`, `freminal-common/src/buffer_states/mod.rs`,
+`freminal-common/src/buffer_states/error.rs`; `freminal-buffer` (the `Buffer` owning the table,
+`compact_row.rs`, `compressed_block.rs`, every text-extraction / selection / search / URL site
+that resolves cluster text, RIS in `buffer/lifecycle.rs`); `freminal-terminal-emulator`
+(`handle_data` and the grapheme constructors' callers, `snapshot.rs`, `interface.rs` snapshot
+assembly, `last_graphic_char` / REP); `freminal` GUI sites that read cell text (`shaping.rs`,
+`view_state.rs`, `search.rs`, `coords.rs`, and any other found by the compiler); the three bench
+files; `fuzz/fuzz_targets/compact_row.rs`; and the tests of all of these. Not
+`graphics_kitty.rs` or `image_store.rs`.
+
+What:
+
+- `TChar` is `Copy` again. `TChar::Cluster(ClusterId)`; `ClusterId(u32)` is a newtype in
+  `tchar.rs`. The inline `Utf8` limit stays 14 bytes; `size_of::<TChar>() == 16` and
+  `size_of::<Cell>() == 72` are asserted. The `Arc<Box<str>>` variant is removed, and the
+  `.clone()` calls 134.3 added for it revert to copies.
+- New `cluster_table.rs`: `ClusterTable`, append-only and deduplicated. It holds a dedup map
+  (string -> id) and `entries: Arc<Vec<Arc<str>>>`. `intern(&mut self, &str) ->
+  Option<ClusterId>` (`None` when full, with `Arc::make_mut` on `entries` so an older view stays
+  valid); `get(&self, ClusterId) -> Option<&str>`; `view(&self) -> ClusterTableView` (an `Arc`
+  clone of `entries`, read-only). Caps: `MAX_CLUSTER_BYTES = 256` per entry and
+  `MAX_CLUSTER_TABLE_BYTES = 1 MiB` per table, named constants with boundary tests. When
+  `intern` returns `None` the caller stores U+FFFD as an inline `Utf8` and logs payload-free at
+  debug.
+- **Width without the table.** So that `TChar::display_width` (and every width site 134.6 later
+  replaces) stays table-free, the natural width computed at intern time (the same
+  `UnicodeWidthStr::width` rule `Utf8` uses today, saturated at 7) is packed into the top three
+  bits of the `ClusterId`'s `u32`, the low 29 bits being the table index. This is internal to
+  `ClusterId` (accessors `index()` and `width()`); the type stays `ClusterId(u32)`.
+- Ownership: one `ClusterTable` per pane, owned by `Buffer`, shared by the primary and alternate
+  screens (not parked or swapped on an alternate-screen switch). It never shrinks. RIS
+  (`Buffer::full_reset`) resets it only if RIS discards every row on both screens including
+  scrollback and every holder of a `ClusterId` outside the rows (`last_graphic_char`, saved
+  cursors, any cache); otherwise never. The implementer verifies which and implements and tests
+  accordingly.
+- Resolution: a `ClusterLookup` trait (`fn cluster_str(&self, id: ClusterId) -> Option<&str>`)
+  implemented by `ClusterTable` and `ClusterTableView`. `TChar::as_bytes_with(&self, &impl
+  ClusterLookup) -> &[u8]` and a `display_with(&self, &impl ClusterLookup) -> impl Display`
+  replace `as_bytes()` and `Display`, which are removed (a `Cluster` must never print its id).
+  An unknown id resolves to U+FFFD. Buffer-side callers use the buffer's table; GUI callers use
+  the snapshot's view.
+- Snapshot: `TerminalSnapshot::clusters: ClusterTableView`, set from the buffer's table on every
+  snapshot (an `Arc` clone; the clean path keeps the same `Arc`).
+- `CompactRow` / LZ4: a `Cluster` serialises as its `u32` with an explicit tag; `from_bytes`
+  validates the tag; an out-of-range id decodes, and resolving it yields U+FFFD (tested).
+- The grapheme constructors (`from_vec`, `from_string`, `from_vec_of_graphemes`,
+  `new_from_many_chars`, `from_cluster`) take `&mut ClusterTable` where they can produce a
+  `Cluster`; their 16-byte acceptance limit (`TCHAR_MAX_GRAPHEME_LEN`) is unchanged until 134.9.
+
+Deliverable: 15 / 17 / 64 / 256-byte clusters round-trip through the table; dedup (the same
+cluster twice gives the same id); cap exhaustion (entry and table) gives U+FFFD; a view stays
+valid after further interning; compact and LZ4 round trips; the alternate screen shares the
+table; the RIS behaviour test; size assertions. No behaviour change for text of 14 bytes or
+less; nothing from 134.4 onward.
+
+Benchmarks (quiet-machine rule): when 134.3b is committed, the task-lead reports "ready for
+capture" and waits for the maintainer to pause Task 135. Then the baseline is re-captured in
+`/home/fred/GitHub/freminal-134-base` (detached at `f171cf67`) as `before_134_quiet`,
+`after_134_3b` is captured here, and all benchmarks are compared (median, change, over 5%
+flagged and re-run), with `size_of`s and compacted-scrollback memory. A hot-path regression over
+5% confirmed on re-run is a stop; otherwise the table goes to the maintainer, who gives the go
+for 134.4.
 
 #### 134.4 — The `unicode_cells` module and width types
 
@@ -515,6 +587,10 @@ by tests only. Parameters from 134.1:
 - A cluster whose bytes would exceed `MAX_CELL_BYTES` does not grow: further code points that
   would attach are discarded (kitty drops combining characters past its per-cell limit).
 - `TChar` construction for clusters uses `TChar::from_cluster` (134.3).
+- Cluster table (134.3b): `Segmenter::segment` takes `&mut ClusterTable` and builds every
+  `Attach` / `Cluster` text with `TChar::from_cluster(&str, &mut ClusterTable)`; a full table
+  yields U+FFFD. `PrevCell` carries the previous cell's text already resolved to `&str` by the
+  caller. `MAX_CELL_BYTES` is `cluster_table::MAX_CLUSTER_BYTES` (one constant, not two).
 
 Deliverable: unit tests for every rule class and every D4–D9 case; a conformance test that
 feeds every line of the vendored `freminal-common/data/unicode-17/GraphemeBreakTest.txt`
@@ -551,6 +627,9 @@ from "Design". Every width recompute site in `freminal-buffer` and `insert_text_
 `buffer/mod.rs` `skip_unplaceable_glyphs`, `text_col_span`; reflow in `resize_and_alt.rs`)
 reads `Cell::columns()` or the cluster's stored width. Natural widths still come from
 `TChar::display_width` via the wrapper, so output is unchanged in this subtask.
+Cluster table (134.3b): `insert_text`'s natural widths for a `Cluster` come from the width
+packed in its `ClusterId`, so the wrapper needs no table; `insert_clusters` takes widths from
+the clusters.
 
 #### 134.7 — `TerminalSnapshot::visible_widths`
 
@@ -562,6 +641,8 @@ merged and cached exactly like `chars`; add `visible_widths: Arc<Vec<u8>>` to
 `TerminalSnapshot`, shared on the clean path like `visible_chars`. Tests prove
 `visible_widths.len() == visible_chars.len()` for mixed-width content, scrollback views and
 the clean path.
+Cluster table (134.3b): `TerminalSnapshot::clusters` already exists; `visible_widths` is
+built beside it and needs no table.
 
 #### 134.8 — The GUI uses `visible_widths`
 
@@ -575,6 +656,8 @@ builder). `shape_placeholder_line` (chrome text, not terminal cells) calls
 `unicode_cells::codepoint_width`. `unicode-width` is removed from `freminal/Cargo.toml`
 (134.1 ruling O1: the dependency is dropped from the workspace; `freminal-common` follows in
 134.12).
+Cluster table (134.3b): every GUI read of cell text resolves through `snapshot.clusters`
+(`as_bytes_with` / `display_with`); widths never consult the table.
 
 Verification adds: `cargo machete`.
 
@@ -605,6 +688,10 @@ under `fuzz/regressions/` per `freminal-trust-boundary`. Parameters from 134.1:
   U+0080..U+009F), surrogates (cannot occur in a `str`), the 66 noncharacters and NUL. Raw
   8-bit C1 bytes that the parser passes as `Data` under S7C1T become U+FFFD via the lossy
   decode. Parser-level tests that pin `Data(b"\x9b6n")` stay as they are.
+- Cluster table (134.3b): decoded clusters of 15–256 bytes are interned in the buffer's table;
+  `TCHAR_MAX_GRAPHEME_LEN` (16) is removed and the 256-byte `MAX_CLUSTER_BYTES` is the only
+  per-cell cap; a cluster over the cap, or a full table, stores U+FFFD (payload-free debug log).
+  `fuzz/regressions/` reproducers cover a 257-byte cluster and table exhaustion.
 
 #### 134.10 — Per-code-point attach in the insert path (D1, D2, D4–D9)
 
@@ -640,6 +727,10 @@ never takes a column (D2). Edge semantics are 134.1 item 3's, fixed as:
 - **Non-widening attach**: the cursor does not move.
 - **Image / placeholder cells**: no special case; a later diacritic attaches to U+10EEEE's text
   without re-stamping the image (Design, "Unicode placeholders").
+- **Cluster table (134.3b):** `previous_cell_for_attach` resolves the previous cell's text
+  through the buffer's table; `apply_attach` interns the new text (so attaching to a 14-byte
+  `Utf8` that grows past 14 bytes becomes a `Cluster`); `last_graphic_char` stores the `TChar`
+  (a `Copy` id into the same table).
 
 Deliverable: integration tests that split each of these across two `Data` chunks and across
 an SGR: combining mark, VS16, VS15, ZWJ emoji, RI pair, SARA AM, Prepend + letter; plus a
@@ -679,6 +770,9 @@ the workspace dependency table (ruling O1). It may remain in `Cargo.lock` only a
 dependency of a third-party crate.
 
 Verification adds: `cargo machete`; the grep above returns only `unicode_cells/`.
+Cluster table (134.3b): once every cell carries its stored width (134.6), the width bits packed
+into `ClusterId` are removed if nothing reads them, or kept and documented if `insert_text`'s
+wrapper still does.
 
 #### 134.13 — After-capture and comparison
 
@@ -694,6 +788,8 @@ Scope: `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/fuzz_targets/compact_row.rs`
 
 What: seeds for split clusters, invalid UTF-8, long clusters at the 256-byte cap and
 `Cluster` round trips; a short fuzz run of both targets.
+Cluster table (134.3b): `Cluster` round trips mean `u32` ids through `CompactRow`; seeds include
+out-of-range ids and table exhaustion.
 
 Verification adds: `nix develop .#fuzz --command cargo xtask fuzz-replay`, and
 `nix develop .#fuzz --command cargo xtask fuzz <target> --time 300` for both targets.
