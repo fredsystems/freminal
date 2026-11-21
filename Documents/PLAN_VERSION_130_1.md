@@ -981,6 +981,16 @@ different; processing order gap, `c`, `s`, `v`. Any non-zero `s` resets the loop
 
 Verification adds: the `bench_image_animation_tick` benchmark before and after (15% rule).
 
+**Baseline (2026-11-21, quiet machine, `systemd-inhibit --what=sleep:idle`).** Captured at
+`bcc7d130` with the uncommitted 135.9 diff in the tree; that diff touches only window-size and
+PTY-resize files, none on the bench's path (`ViewState::tick_image_animations`,
+`image_store.rs`). Command: `cargo bench -p freminal --bench render_loop_bench --
+image_animation_tick --sample-size 200 --measurement-time 20 --save-baseline before_135_7`.
+
+| Benchmark                                      | Baseline (mean, 95% CI)    | No-op re-run                 |
+| ---------------------------------------------- | -------------------------- | ---------------------------- |
+| `image_animation_tick/tick_8_images_10_frames` | 276.71 ns [273.73, 279.51] | 273.41 ns (−0.44%, p = 0.34) |
+
 #### 135.8 — `d=f` / `d=F` delete frame `r`
 
 Scope: `GK` (the `d=f/F` arm) and tests.
@@ -1025,6 +1035,14 @@ columns × cell width t`, answered on the PTY thread from the handler's cell pix
   `CSI 14 t`): at first spawn, on splits and new tabs, and after DECCOLM (the handler
   computes it from its cell size; zero only when the cell size is genuinely unknown).
 - `CSI 15 t` is out of scope (record only if it is wrong, as a cleanup entry).
+
+**Done (with 135.C4, 135.C6).** Parse table corrected (`14`/`14;0`/`14;1` text area,
+`14;2` window); the text area is answered on the PTY thread (`grid_pixel_size`), `14;2` and
+`15` by the GUI in physical pixels (`window_inner_physical_size`, `screen_physical_size`);
+`send_pty_resize`, the spawn paths and `compute_initial_size` send columns × cell by rows ×
+cell; an over-`u16` pixel size is sent as 0. No change to `terminal_handler/mod.rs`; one
+test and one classification entry in `freminal/src/gui/pty.rs`. Placeholder cell size:
+135.C15; in-band resize overflow: 135.C16.
 
 #### 135.10 — `t=t` deletion on read failure; Windows file identity
 
@@ -1238,6 +1256,8 @@ numerics.
 - **Verification:** a unit test of the size computation; manual check.
 - **Scheduling:** Task 135, executed with 135.9 (same file and reply path).
 
+- **Done** with 135.9.
+
 #### 135.C5 — An oversize kitty APC mid-transfer leaves the transfer receiving
 
 - **Surfaced:** 135.1 audit (`ansi_components/apc.rs` ~101-153, `GK` chunk state).
@@ -1278,6 +1298,8 @@ numerics.
   resize; rows and columns keep their checked conversion.
 - **Verification:** unit test with a 70000-pixel width: rows/cols set, pixel width 0.
 - **Scheduling:** Task 135, executed with 135.9 (same file).
+
+- **Done** with 135.9.
 
 #### 135.C7 — `f=100` decodes any format the `image` crate sniffs
 
@@ -1415,6 +1437,33 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   (now 3); a clock on the last frame, that frame deleted, clamps; a stopped image never
   selects a missing frame.
 - **Scheduling:** Task 135, executed with 135.7.
+
+#### 135.C15 — The handler's cell size is a placeholder until the GUI's first resize
+
+- **Surfaced:** 135.9 implementer report.
+- **Impact:** `cell_pixel_width` / `cell_pixel_height` start at 8 × 16 and are replaced by
+  the GUI's first resize. A `CSI 14 t`, `CSI 16 t` or DECCOLM handled before that frame
+  reports pixel sizes computed from the placeholder instead of 0 (unknown).
+- **Scope** (approved by the orchestrator, 2026-11-21): one typed field on the handler struct
+  in `terminal_handler/mod.rs` (an enum, cell size known or unknown; no `bool`) and its uses
+  (`window_ops.rs`, `scroll_ops.rs`, the resize handler); nothing else in `mod.rs`.
+- **Approach:** the cell size is unknown until the first resize carries one; while unknown,
+  pixel sizes in replies and in the PTY size are 0.
+- **Verification:** a handler that has not been resized answers `CSI 14 t` with `4;0;0` and
+  sends a 0 pixel size on DECCOLM; after a resize both carry real values.
+- **Scheduling:** Task 135, executed after 135.10.
+
+#### 135.C16 — `send_in_band_resize` multiplies without saturating
+
+- **Surfaced:** 135.9 implementer report (`terminal_handler/scroll_ops.rs`).
+- **Impact:** the in-band resize report (`CSI 48 ; …`) computes pixel sizes with unchecked
+  `u32` multiplication; a large grid times a large cell size could overflow (a panic in debug
+  builds, a wrapped value in release).
+- **Scope:** `send_in_band_resize` in `scroll_ops.rs`.
+- **Approach:** reuse the saturating `grid_pixel_size` helper 135.9 added.
+- **Verification:** a unit test with values whose product exceeds `u32::MAX` reports a
+  saturated value and does not panic.
+- **Scheduling:** Task 135, executed with 135.C15.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
