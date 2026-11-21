@@ -1010,6 +1010,13 @@ the frame pool answers `ENOSPC:animation frame storage is full`. Mechanical lite
 `frame_dirty.rs`, `widget.rs` and the bench; the two `frame_dirty.rs` tests changed setup only
 (50 ms back-date, frame-2 pointer). Only the latest deletion is carried to the GUI: 135.C17.
 
+**After-capture (2026-11-21, quiet machine, at `1d55c292`, which includes 135.C17):**
+`image_animation_tick/tick_8_images_10_frames` 342.55 ns [341.90, 343.23], +28.3% against
+`before_135_7`; re-run 342.31 ns, +28.9%. **Over the 15% gate: stopped and reported.** Attribution
+(detached worktree at `0ed1625f`, 135.7 without 135.C17, same flags): 311.39 ns and 317.79 ns
+(+12.5% and +14.8% on the baseline mean). So 135.7 alone costs about 35-40 ns and 135.C17
+adds about 25-30 ns more. Remediation: 135.C23.
+
 #### 135.8 — `d=f` / `d=F` delete frame `r`
 
 Scope: `GK` (the `d=f/F` arm) and tests.
@@ -1129,6 +1136,30 @@ Scope: `kitty_graphics.rs` (the format enum), `GK`, `IS` (pixel storage and quot
 snapshot image hand-off (`freminal-terminal-emulator/src/interface.rs`
 `collect_visible_images`, `snapshot.rs`), the GUI image texture upload
 (`freminal/src/gui/renderer/gpu.rs` `sync_image_textures` and its caller), and tests.
+
+**Scope and design (orchestrator rulings 2026-11-21, after the scope audit).** Committed as two
+commits: storage and protocol, then GUI.
+
+- **File list W.** Core: `IS`, `kitty_graphics.rs`, `GK`, the re-export in
+  `freminal-terminal-emulator/src/lib.rs`. Struct literals (a typed pixel-format field on
+  `InlineImage`, which has no `Default`): `graphics_sixel.rs`, `graphics_iterm2.rs`, the test
+  literal in `terminal_handler/mod.rs` (only that), the `freminal-buffer` test and source files
+  holding literals, `freminal/benches/render_loop_bench.rs`,
+  `freminal-buffer/benches/buffer_row_bench.rs`, and the test literals in `view_state.rs`,
+  `renderer/vertex.rs` and `renderer/gpu.rs`. GUI: `renderer/gpu.rs`, `renderer/headless.rs`,
+  `terminal/widget.rs` (render-state colours, cache baseline, `decide_full_rebuild`, the two
+  draw call sites), `terminal/frame_dirty.rs` (one new signal), and a new
+  `freminal/src/gui/renderer/image_palette.rs` (index to RGBA).
+- **D1:** the colours reach the renderer as a bundle struct next to `PaneBackground`
+  (`ImagePaletteColors`); headless and pixel-harness callers pass a trivial value. The texture
+  cache keeps a colour fingerprint and re-uploads indexed images when it changes.
+- **D2:** a new `frame_dirty` signal fires only when a visible indexed image exists and the
+  cursor or cursor-text colour changed since the last full rebuild; it forces a whole-pane
+  rebuild, vetoing the cursor-only and bounded paths. `freminal-damage-model` classification:
+  BOUNDABLE-WITH-WORK (could be bounded to the image quads); whole-pane chosen on cost (OSC 12
+  is rare, and the signal is gated on indexed images being present). A test pins that panes
+  without indexed images keep the cursor-only path.
+- Index 248 needs no shader change (images draw last and are not scaled by window opacity).
 
 What (spec, "Indexed color data"): `f=8` is one byte per pixel, a palette index, fully
 opaque; `f=16` is two bytes per pixel, index then straight alpha. `s` and `v` are required
@@ -1589,6 +1620,37 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   placeholder.)
 - **Verification:** for both replies, a test on an unresized handler and one after a resize.
 - **Scheduling:** Task 135, executed with 135.C17 once decided.
+
+#### 135.C22 — Dropped-chunk detection looks only at the start of a tmux payload
+
+- **Surfaced:** 135.C18–C20 implementer analysis.
+- **Impact:** `passthrough_payload_is_kitty_graphics` and `DcsKind` test only the payload's
+  first sequence. A kitty chunk that follows another sequence in the same tmux payload
+  (`ESC [ m ESC _ G…`) is not reported when that payload is dropped (depth or size), so the
+  transfer is left receiving with a hole.
+- **Scope:** `ansi_components/dcs.rs` (both detectors) and tests.
+- **Approach:** scan a bounded prefix of the payload for an `ESC _ G` (as the un-doubling for
+  its depth leaves it) at any sequence start, not only at offset 0; the bound is a named
+  constant.
+- **Verification:** a dropped payload `ESC [ m` + kitty chunk reports one drop; a payload with
+  no kitty APC within the bound reports none.
+- **Scheduling:** Task 135, executed with 135.C18–C20.
+
+#### 135.C23 — The animation tick regressed 28% on `image_animation_tick`
+
+- **Surfaced:** the 135.7 after-capture (see the numbers under 135.7). Gate: 15%.
+- **Impact:** about +13% from 135.7 (per-tick one-shot event checks and the gapful-frame
+  scan) and about +9% from 135.C17 (`AnimationControl` grew by the 7-entry deletion history
+  and is copied per image per tick).
+- **Scope:** `IS` (`AnimationControl` layout) and `freminal/src/gui/view_state.rs` (the tick),
+  plus `GK` if the deletion history moves.
+- **Approach:** borrow `AnimationControl` instead of copying it; short-circuit the event
+  checks when no generation changed (the common case); compute gaps only when a frame is due;
+  keep the deletion history out of the per-tick hot data if borrowing alone is not enough. Any
+  approach that changes ruled behaviour is proposed first.
+- **Verification:** all animation tests unchanged and green; `image_animation_tick` within 15%
+  of `before_135_7` (276.71 ns) on a quiet machine.
+- **Scheduling:** Task 135, next (before 135.C18–C20); the re-capture waits for a quiet slot.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
