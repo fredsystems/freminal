@@ -709,6 +709,71 @@ mod tests {
         assert!(has_image_cell, "Expected at least one image cell in buffer");
     }
 
+    /// Display a 2x2 PNG inline and return the id the image store gave it.
+    fn display_inline_png(handler: &mut TerminalHandler) -> u64 {
+        let png = make_test_png();
+        handler.handle_iterm2_inline_image(&ITerm2InlineImageData {
+            name: Some("red.png".to_string()),
+            size: Some(png.len()),
+            width: Some(ImageDimension::Cells(4)),
+            height: Some(ImageDimension::Cells(2)),
+            preserve_aspect_ratio: false,
+            inline: true,
+            do_not_move_cursor: false,
+            data: png,
+        });
+        let (&id, _) = handler
+            .buffer()
+            .image_store()
+            .iter()
+            .next()
+            .expect("image store should contain the inline image");
+        id
+    }
+
+    #[test]
+    fn iterm2_image_id_lies_above_the_kitty_client_id_range() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        let id = display_inline_png(&mut handler);
+        assert!(
+            id >= freminal_buffer::image_store::FIRST_AUTO_IMAGE_ID,
+            "iTerm2 image id {id} is too low"
+        );
+    }
+
+    #[test]
+    fn kitty_transmit_of_id_one_leaves_an_iterm2_image_intact() {
+        use freminal_common::buffer_states::kitty_graphics::{
+            KittyAction, KittyControlData, KittyFormat, KittyGraphicsCommand,
+        };
+
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        let iterm2_id = display_inline_png(&mut handler);
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Transmit),
+                format: Some(KittyFormat::Rgba),
+                src_width: Some(1),
+                src_height: Some(1),
+                image_id: Some(1),
+                ..KittyControlData::default()
+            },
+            payload: vec![1, 2, 3, 255],
+        });
+
+        let store = handler.buffer().image_store();
+        assert!(store.contains(iterm2_id), "the iTerm2 image must survive");
+        assert!(store.contains(1), "the kitty image is a separate entry");
+        assert_eq!(store.len(), 2);
+        assert!(handler.buffer().has_any_image_cell());
+    }
+
     #[test]
     fn handle_iterm2_inline_image_non_inline_ignored() {
         let mut handler = TerminalHandler::new(80, 24);

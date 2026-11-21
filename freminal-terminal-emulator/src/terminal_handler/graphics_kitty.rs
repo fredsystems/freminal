@@ -1349,6 +1349,19 @@ impl TerminalHandler {
             return;
         }
 
+        // Transmitting an id that is already stored replaces that image. The
+        // old image, its placements and its frames go first, before the new
+        // data is read or validated, so a transmit that then fails leaves the
+        // id gone rather than holding stale data. Chunked transfers arrive
+        // here once, with the final chunk.
+        if matches!(
+            action,
+            KittyAction::Transmit | KittyAction::TransmitAndDisplay
+        ) && let Some(client_id) = cmd.control.sent_image_id()
+        {
+            self.discard_kitty_image_for_retransmit(u64::from(client_id));
+        }
+
         let id = KittyResponseId::for_command(&cmd.control, image_id_hint);
 
         if cmd.payload.is_empty() {
@@ -2340,7 +2353,22 @@ impl TerminalHandler {
 
         let assigned_id = if image_id_hint > 0 {
             u64::from(image_id_hint)
+        } else if control.sent_image_number().is_some() {
+            // An image numbered with `I=` but not given an `i=` gets the
+            // smallest client id not in use, so the id echoed in the reply is
+            // always a valid `u32` and ids freed by a delete are reused.
+            let Some(free_id) = self.buffer.image_store().smallest_free_client_id() else {
+                tracing::debug!(
+                    "Kitty graphics: every client image id is in use; dropping the transmit"
+                );
+                return;
+            };
+            u64::from(free_id)
         } else {
+            // A transmit that names its image by neither `i=` nor `I=` cannot
+            // be addressed later and is never answered. It takes a counter id,
+            // which lies above the client id range, so a client-chosen id can
+            // neither replace it nor delete it.
             next_image_id()
         };
 
@@ -3842,6 +3870,22 @@ impl TerminalHandler {
             // references the image anywhere.
             self.cascade_delete_real_placements_for_image(id);
         }
+    }
+
+    /// Remove image `id` completely ahead of a transmit that replaces it.
+    ///
+    /// Does the work of `d=I` for one id: clears the image's cells, drops its
+    /// virtual placements, and frees its data together with its real
+    /// placements and their relative children (frames and animation state live
+    /// in the stored image and go with it). Does nothing when the id is not
+    /// stored, so a first transmit pays no cell scan.
+    fn discard_kitty_image_for_retransmit(&mut self, id: u64) {
+        if !self.buffer.image_store().contains(id) {
+            return;
+        }
+        tracing::debug!("Kitty graphics: transmit replaces stored image id={id}");
+        self.buffer.clear_image_placements_by_id(id);
+        self.free_image_if_unreferenced(id);
     }
 
     /// Collect the image id at a single cell, if any (Kitty `d=p`/`d=P`).
@@ -5513,8 +5557,15 @@ mod tests {
 
         // Second, independent registration of the SAME (image_id,
         // placement_id) key — overwrites the `virtual_placements` entry
-        // with a fresh `placement_instance`.
-        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        // with a fresh `placement_instance`. It is a put of the stored
+        // image: transmitting image 42 again would replace the image and
+        // clear the first registration's placeholder cells.
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(42),
+            placement_id: Some(0),
+            unicode_placeholder: true,
+            ..KittyControlData::default()
+        }));
         handler.set_format(fmt);
 
         // Stamp a second placeholder cell — this one resolves against the
@@ -13922,5 +13973,301 @@ mod tests {
             drain_pty_text(&rx),
             vec![apc(&format!("i=42;{KITTY_FILE_ERROR_RESPONSE}"))]
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Image id allocation and re-transmission
+    // -----------------------------------------------------------------------
+
+    /// A command that numbers its image with `I=` and gives no `i=`.
+    fn number_only_cmd(action: KittyAction, number: u32) -> KittyGraphicsCommand {
+        let mut cmd = kitty_rgba_2x2_cmd(action);
+        cmd.control.image_id = None;
+        cmd.control.image_number = Some(number);
+        cmd
+    }
+
+    /// Delete image `id` and free its data (`d=I`).
+    fn delete_image_and_data(handler: &mut TerminalHandler, id: u32) {
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Delete),
+                delete_target: Some(KittyDeleteTarget::ById),
+                image_id: Some(id),
+                delete_free_data: true,
+                ..KittyControlData::default()
+            },
+            payload: Vec::new(),
+        });
+    }
+
+    /// Number of cells anywhere in the buffer that show image `id`.
+    fn cells_showing_image(handler: &TerminalHandler, id: u64) -> usize {
+        handler
+            .buffer()
+            .rows()
+            .iter()
+            .flat_map(Row::cells)
+            .filter(|c| c.image_placement().is_some_and(|p| p.image_id == id))
+            .count()
+    }
+
+    /// Transmit and display a 2x2 image as client id `id` at the home cell.
+    fn display_image(handler: &mut TerminalHandler, id: u32) {
+        display_image_at_row(handler, id, 0);
+    }
+
+    /// Transmit and display a 2x2 image as client id `id` at column 0 of `row`.
+    fn display_image_at_row(handler: &mut TerminalHandler, id: u32, row: usize) {
+        handler.buffer_mut().set_cursor_pos(Some(0), Some(row));
+        let mut cmd = kitty_rgba_2x2_cmd(KittyAction::TransmitAndDisplay);
+        cmd.control.image_id = Some(id);
+        handler.handle_kitty_graphics(cmd);
+    }
+
+    #[test]
+    fn a_number_only_transmit_takes_the_smallest_free_client_id() {
+        let (mut handler, rx) = kitty_handler();
+        for id in [1, 2, 4] {
+            transmit_only(&mut handler, id);
+        }
+        let _ = drain_pty_text(&rx);
+
+        handler.handle_kitty_graphics(number_only_cmd(KittyAction::Transmit, 7));
+        assert_eq!(drain_pty_text(&rx), vec![apc("i=3,I=7;OK")]);
+        assert!(handler.buffer().image_store().contains(3));
+        assert_eq!(
+            handler.buffer().image_store().newest_id_for_number(7),
+            Some(3)
+        );
+
+        // 1..=4 are now all in use.
+        handler.handle_kitty_graphics(number_only_cmd(KittyAction::Transmit, 8));
+        assert_eq!(drain_pty_text(&rx), vec![apc("i=5,I=8;OK")]);
+    }
+
+    #[test]
+    fn a_number_only_transmit_reuses_a_freed_id() {
+        let (mut handler, rx) = kitty_handler();
+        for id in [1, 2, 3] {
+            transmit_only(&mut handler, id);
+        }
+        delete_image_and_data(&mut handler, 1);
+        let _ = drain_pty_text(&rx);
+
+        handler.handle_kitty_graphics(number_only_cmd(KittyAction::Transmit, 9));
+        assert_eq!(drain_pty_text(&rx), vec![apc("i=1,I=9;OK")]);
+    }
+
+    #[test]
+    fn a_number_only_transmit_never_replaces_an_existing_image() {
+        let (mut handler, rx) = kitty_handler();
+        display_image(&mut handler, 1);
+        let before = cells_showing_image(&handler, 1);
+        assert!(before > 0);
+        let _ = drain_pty_text(&rx);
+
+        handler.handle_kitty_graphics(number_only_cmd(KittyAction::TransmitAndDisplay, 5));
+
+        assert_eq!(drain_pty_text(&rx), vec![apc("i=2,I=5;OK")]);
+        assert_eq!(
+            cells_showing_image(&handler, 1),
+            before,
+            "image 1 and its cells must be untouched by a transmit that was not given i=1"
+        );
+        assert!(handler.buffer().image_store().contains(2));
+    }
+
+    #[test]
+    fn an_unnamed_transmit_gets_an_id_no_client_can_address() {
+        use freminal_buffer::image_store::FIRST_AUTO_IMAGE_ID;
+
+        let (mut handler, rx) = kitty_handler();
+        handler.handle_kitty_graphics(idless_cmd(KittyAction::TransmitAndDisplay));
+        assert_eq!(drain_pty_text(&rx), Vec::<String>::new());
+
+        let ids: Vec<u64> = handler
+            .buffer()
+            .image_store()
+            .iter()
+            .map(|(&id, _)| id)
+            .collect();
+        assert_eq!(ids.len(), 1);
+        assert!(ids[0] >= FIRST_AUTO_IMAGE_ID);
+        let cells = cells_showing_image(&handler, ids[0]);
+        assert!(cells > 0);
+
+        // A client id transmit and a client delete leave it alone.
+        display_image_at_row(&mut handler, 1, 10);
+        delete_image_and_data(&mut handler, 1);
+        assert_eq!(cells_showing_image(&handler, ids[0]), cells);
+        assert!(handler.buffer().image_store().contains(ids[0]));
+    }
+
+    #[test]
+    fn a_client_id_cannot_replace_or_delete_a_sixel_image() {
+        use freminal_buffer::image_store::FIRST_AUTO_IMAGE_ID;
+
+        let (mut handler, rx) = kitty_handler();
+        handler.handle_device_control_string(b"P0;0;0q#1;2;100;0;0#1~\x1b\\");
+        let sixel_id = handler
+            .buffer()
+            .image_store()
+            .iter()
+            .map(|(&id, _)| id)
+            .next()
+            .expect("sixel image stored");
+        assert!(sixel_id >= FIRST_AUTO_IMAGE_ID);
+        let cells = cells_showing_image(&handler, sixel_id);
+        assert!(cells > 0);
+
+        display_image_at_row(&mut handler, 1, 10);
+        delete_image_and_data(&mut handler, 1);
+        delete_image_and_data(&mut handler, u32::MAX);
+        let _ = drain_pty_text(&rx);
+
+        assert!(handler.buffer().image_store().contains(sixel_id));
+        assert_eq!(cells_showing_image(&handler, sixel_id), cells);
+    }
+
+    #[test]
+    fn a_retransmit_clears_the_old_image_cells_and_placements() {
+        let (mut handler, rx) = kitty_handler();
+        display_image(&mut handler, 5);
+        handler.register_virtual_placement(5, 3, 2, 2);
+        let mut with_frame = handler
+            .buffer()
+            .image_store()
+            .get(5)
+            .expect("image 5 stored")
+            .clone();
+        with_frame.push_frame(std::sync::Arc::new(vec![0; 16]), 40);
+        handler
+            .buffer_mut()
+            .image_store_mut()
+            .insert_protocol_retained(with_frame);
+        assert!(cells_showing_image(&handler, 5) > 0);
+        assert!(handler.active_real_placements().contains_key(&(5, 0)));
+        assert!(handler.active_virtual_placements().contains_key(&(5, 3)));
+        let _ = drain_pty_text(&rx);
+
+        // Store only (`a=t`) as a 1x1 image: nothing is displayed afterwards, so
+        // every trace of the old image has to come from the clear.
+        let mut cmd = kitty_rgba_2x2_cmd(KittyAction::Transmit);
+        cmd.control.image_id = Some(5);
+        cmd.control.src_width = Some(1);
+        cmd.control.src_height = Some(1);
+        cmd.payload = vec![1, 2, 3, 255];
+        handler.handle_kitty_graphics(cmd);
+
+        assert_eq!(drain_pty_text(&rx), vec![apc("i=5;OK")]);
+        assert_eq!(cells_showing_image(&handler, 5), 0);
+        assert!(!handler.active_real_placements().contains_key(&(5, 0)));
+        assert!(!handler.active_virtual_placements().contains_key(&(5, 3)));
+        let stored = handler.buffer().image_store().get(5).expect("new image");
+        assert_eq!((stored.width_px, stored.height_px), (1, 1));
+        assert!(stored.frames.is_empty(), "the old frames must not survive");
+    }
+
+    #[test]
+    fn a_retransmit_clears_the_relative_children_of_the_old_image() {
+        let (mut handler, rx) = kitty_handler();
+        display_image(&mut handler, 5);
+        transmit_only(&mut handler, 99);
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(99),
+            parent_image_id: Some(5),
+            h_offset: Some(1),
+            v_offset: Some(1),
+            ..KittyControlData::default()
+        }));
+        let _ = drain_pty_text(&rx);
+        assert!(cells_showing_image(&handler, 99) > 0);
+        assert!(handler.active_real_placements().contains_key(&(99, 0)));
+
+        let mut cmd = kitty_rgba_2x2_cmd(KittyAction::Transmit);
+        cmd.control.image_id = Some(5);
+        handler.handle_kitty_graphics(cmd);
+
+        assert_eq!(cells_showing_image(&handler, 99), 0);
+        assert!(!handler.active_real_placements().contains_key(&(99, 0)));
+        assert!(
+            handler.buffer().image_store().contains(99),
+            "the child image's data stays; only its placement hangs off the parent"
+        );
+    }
+
+    #[test]
+    fn a_failed_retransmit_leaves_the_id_gone() {
+        let (mut handler, rx) = kitty_handler();
+        display_image(&mut handler, 5);
+        assert!(cells_showing_image(&handler, 5) > 0);
+        let _ = drain_pty_text(&rx);
+
+        let mut cmd = kitty_rgba_2x2_cmd(KittyAction::TransmitAndDisplay);
+        cmd.control.image_id = Some(5);
+        cmd.payload = vec![0; 15];
+        handler.handle_kitty_graphics(cmd);
+
+        assert_eq!(
+            drain_pty_text(&rx),
+            vec![apc("i=5;ENODATA:insufficient image data")]
+        );
+        assert!(!handler.buffer().image_store().contains(5));
+        assert_eq!(cells_showing_image(&handler, 5), 0);
+        assert!(!handler.active_real_placements().contains_key(&(5, 0)));
+    }
+
+    #[test]
+    fn a_first_transmit_of_an_id_does_not_touch_other_images() {
+        let (mut handler, rx) = kitty_handler();
+        display_image(&mut handler, 6);
+        let cells = cells_showing_image(&handler, 6);
+        let _ = drain_pty_text(&rx);
+
+        transmit_only(&mut handler, 5);
+        assert_eq!(drain_pty_text(&rx), vec![apc("i=5;OK")]);
+        assert_eq!(cells_showing_image(&handler, 6), cells);
+    }
+
+    #[test]
+    fn a_chunked_retransmit_replaces_the_image_when_the_final_chunk_arrives() {
+        let (mut handler, rx) = kitty_handler();
+        display_image(&mut handler, 5);
+        assert!(cells_showing_image(&handler, 5) > 0);
+        let _ = drain_pty_text(&rx);
+
+        let mut first = kitty_rgba_2x2_cmd(KittyAction::Transmit);
+        first.control.image_id = Some(5);
+        first.control.more_data = true;
+        first.payload = vec![255; 8];
+        handler.handle_kitty_graphics(first);
+        assert!(
+            cells_showing_image(&handler, 5) > 0,
+            "an unfinished transfer must not touch the stored image"
+        );
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData::default(),
+            payload: vec![255; 8],
+        });
+        assert_eq!(drain_pty_text(&rx), vec![apc("i=5;OK")]);
+        assert_eq!(cells_showing_image(&handler, 5), 0);
+        assert!(handler.buffer().image_store().contains(5));
+    }
+
+    #[test]
+    fn a_query_does_not_replace_a_stored_image() {
+        let (mut handler, rx) = kitty_handler();
+        display_image(&mut handler, 5);
+        let cells = cells_showing_image(&handler, 5);
+        let _ = drain_pty_text(&rx);
+
+        let mut cmd = kitty_rgba_2x2_cmd(KittyAction::Query);
+        cmd.control.image_id = Some(5);
+        handler.handle_kitty_graphics(cmd);
+
+        assert_eq!(cells_showing_image(&handler, 5), cells);
+        assert!(handler.buffer().image_store().contains(5));
     }
 }

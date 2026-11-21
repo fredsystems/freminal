@@ -19,10 +19,22 @@ use std::{
     },
 };
 
+use conv2::ValueFrom;
 use freminal_common::buffer_states::row_number::RowNumber;
 
+/// The first id the global image counter hands out.
+///
+/// Kitty client image ids are `u32` values and are the `ImageStore` keys
+/// unchanged, so they occupy `1..=u32::MAX`. Images the terminal numbers
+/// itself (sixel, iTerm2, and kitty images sent without an id or number)
+/// start above that range, so an id a client chooses can never collide with
+/// one of them, and a kitty command can never address one of them.
+pub const FIRST_AUTO_IMAGE_ID: u64 = 1 << 32;
+
 /// Global monotonic counter for generating unique image IDs.
-static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
+///
+/// Starts at [`FIRST_AUTO_IMAGE_ID`], above every kitty client image id.
+static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(FIRST_AUTO_IMAGE_ID);
 
 /// Global monotonic counter for generating unique placement INSTANCE ids.
 ///
@@ -43,9 +55,11 @@ pub const KITTY_IMAGE_BASE_QUOTA_BYTES: usize = 320 * 1024 * 1024;
 /// charged against this separate pool.
 pub const KITTY_IMAGE_ANIM_QUOTA_BYTES: usize = 5 * KITTY_IMAGE_BASE_QUOTA_BYTES;
 
-/// Generate a unique image ID.
+/// Generate a unique image ID outside the kitty client id range.
 ///
-/// IDs are monotonically increasing and never reused within a process.
+/// IDs are monotonically increasing, never reused within a process, and
+/// always at or above [`FIRST_AUTO_IMAGE_ID`]. For an id the client chose or
+/// that must be a `u32`, see [`ImageStore::smallest_free_client_id`].
 pub fn next_image_id() -> u64 {
     NEXT_IMAGE_ID.fetch_add(1, Ordering::Relaxed)
 }
@@ -624,6 +638,37 @@ impl ImageStore {
         }
     }
 
+    /// The smallest positive `u32` that is not the key of a stored image.
+    ///
+    /// This is the id the terminal assigns to a kitty image the client
+    /// numbered with `I=` but gave no `i=`: kitty hands out the smallest id not
+    /// currently in use, so ids freed by a delete are reused and the echoed
+    /// `i=` is always a valid client id. Keys at or above
+    /// [`FIRST_AUTO_IMAGE_ID`] are not client ids and are ignored.
+    ///
+    /// Cost is bounded by the number of stored images (quota-limited), never by
+    /// a client-supplied number. Returns `None` only if every `u32` id is in
+    /// use, which the storage quota makes unreachable.
+    #[must_use]
+    pub fn smallest_free_client_id(&self) -> Option<u32> {
+        let mut used: Vec<u32> = self
+            .images
+            .keys()
+            .filter_map(|&key| u32::value_from(key).ok())
+            .collect();
+        used.sort_unstable();
+
+        let mut candidate: u32 = 1;
+        for key in used {
+            match key.cmp(&candidate) {
+                std::cmp::Ordering::Less => {}
+                std::cmp::Ordering::Equal => candidate = candidate.checked_add(1)?,
+                std::cmp::Ordering::Greater => break,
+            }
+        }
+        Some(candidate)
+    }
+
     /// Returns `true` if the store contains an image with the given ID.
     #[must_use]
     pub fn contains(&self, id: u64) -> bool {
@@ -947,6 +992,50 @@ mod tests {
 
         assert!(id2 > id1);
         assert!(id3 > id2);
+    }
+
+    #[test]
+    fn counter_ids_are_above_every_kitty_client_id() {
+        assert!(next_image_id() >= FIRST_AUTO_IMAGE_ID);
+        assert!(FIRST_AUTO_IMAGE_ID > u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn smallest_free_client_id_of_an_empty_store_is_one() {
+        assert_eq!(ImageStore::new().smallest_free_client_id(), Some(1));
+    }
+
+    #[test]
+    fn smallest_free_client_id_fills_gaps_and_reuses_freed_ids() {
+        let mut store = ImageStore::new();
+        for id in [4, 1, 2] {
+            store.insert_protocol_retained(make_test_image(id, 1, 1));
+        }
+        assert_eq!(store.smallest_free_client_id(), Some(3));
+
+        store.insert_protocol_retained(make_test_image(3, 1, 1));
+        assert_eq!(store.smallest_free_client_id(), Some(5));
+
+        store.remove(1);
+        assert_eq!(store.smallest_free_client_id(), Some(1));
+    }
+
+    #[test]
+    fn smallest_free_client_id_ignores_counter_ids() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image(FIRST_AUTO_IMAGE_ID, 1, 1));
+        store.insert(make_test_image(FIRST_AUTO_IMAGE_ID + 1, 1, 1));
+        assert_eq!(store.smallest_free_client_id(), Some(1));
+    }
+
+    #[test]
+    fn smallest_free_client_id_at_the_top_of_the_range() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image(u64::from(u32::MAX), 1, 1));
+        assert_eq!(store.smallest_free_client_id(), Some(1));
+
+        store.insert(make_test_image(1, 1, 1));
+        assert_eq!(store.smallest_free_client_id(), Some(2));
     }
 
     #[test]
