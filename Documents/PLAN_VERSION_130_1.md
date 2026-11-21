@@ -511,6 +511,37 @@ flagged and re-run), with `size_of`s and compacted-scrollback memory. A hot-path
 5% confirmed on re-run is a stop; otherwise the table goes to the maintainer, who gives the go
 for 134.4.
 
+#### 134.3c — Profile and fix the 134.3b regressions
+
+Added by the maintainer after the 134.3b quiet-machine gate fired (2026-11-21). Runs before
+134.4.
+
+Target rows (confirmed on re-run): `buffer_insert_chunks/insert_chunks_1000_combining/208`
+(+26%), `bench_handle_incoming_data/handle_incoming_data_{cjk,combining,mixed}` (+11 / +6 /
++6%), `bench_compressed_block_round_trip/decompress/256` (+7%),
+`bench_build_snapshot_command_blocks/text_change/0` (+5%); plus
+`bench_alternate_screen_switch/alternate_reenter` and
+`shaping_crossframe/shape_visible_scroll_by_one_line` (investigated, not gating).
+
+Method: profile the base (`/home/fred/GitHub/freminal-134-base`, `f171cf67`) against 134.3b on
+those benchmarks with `perf` (`perf record` / `report`, or `perf stat` plus a flamegraph if
+available in the dev shell; a missing tool is a stop per `flake-dev-shell-discipline`). Identify
+the cause or causes with evidence. Candidates: `TChar` alignment 1 -> 4 from `ClusterId(u32)`,
+the hand-written `PartialEq` / `Hash`, the extra table argument and branch in `from_vec` /
+`new_from_many_chars`, and anything else the profile shows. Findings are recorded here.
+
+Fix within the ruled design: `TChar` stays `Copy` and 16 bytes, `Cell` 72, the cluster table
+unchanged in behaviour. Allowed: layout changes (for example `ClusterId` stored as `[u8; 4]` to
+restore alignment 1, if alignment is the cause), derived instead of hand-written impls, fast
+paths, inlining. A fix that changes the ruled design is a stop with a proposal.
+
+Gate: a quiet-machine capture (Task 135 paused on the task-lead's "ready for capture"), with
+higher sample counts for the gated groups (for example `--sample-size 200` and a longer
+`--measurement-time`, applied identically to base and after), comparing `before_134_quiet`
+with `after_134_3c` for all benchmarks. A confirmed hot-path regression over 5% is a stop,
+reported with the profile evidence; otherwise the table goes to the maintainer and 134.4
+starts.
+
 #### 134.4 — The `unicode_cells` module and width types
 
 Split into 134.4a (generator, vendored data, generated tables) and 134.4b (the module), each
