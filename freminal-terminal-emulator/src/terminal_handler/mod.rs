@@ -19,7 +19,7 @@ use freminal_common::{
         cursor::CursorPos,
         format_tag::FormatTag,
         ftcs::FtcsState,
-        kitty_graphics::KittyControlData,
+        kitty_graphics::{KittyAction, KittyControlData},
         mode::{Mode, SetMode},
         modes::ReportMode,
         modes::allow_alt_screen::AllowAltScreen,
@@ -145,9 +145,12 @@ struct KittyImageState {
 /// produce an error reply for a transfer the terminal already dropped.
 ///
 /// Only a *bare continuation* is swallowed: per the kitty graphics spec a
-/// continuation chunk carries nothing but `m` and optionally `q`.  An actionless
-/// command carrying any other key (`i=`, `f=`, `s=`, `v=`, ...) is a new
-/// command (`a=t` is the default action) and ends the discard.
+/// continuation chunk carries nothing but `m` and optionally `q`.  A client may
+/// also repeat the transfer's own `a=` on each continuation chunk (the shape
+/// the spec shows for animation frames), so a chunk that is bare apart from an
+/// explicit `a=` equal to the abandoned transfer's action is swallowed too.
+/// Any other command (a different `a=`, or any key such as `i=`, `f=`, `s=`,
+/// `v=`; `a=t` is the default action) ends the discard and is processed.
 #[derive(Debug, Default)]
 enum KittyTransfer {
     /// No chunked transfer in progress.
@@ -157,10 +160,12 @@ enum KittyTransfer {
     ///
     /// Boxed: the state is much larger than the other variants.
     Receiving(Box<KittyImageState>),
-    /// The transfer was abandoned; bare continuation chunks (no explicit `a=`
-    /// and no key besides `m` and `q`) are dropped silently until the final
-    /// `m=0` chunk.  Any other command ends the discard and is processed.
-    Discarding,
+    /// The transfer was abandoned; carries the abandoned transfer's action.
+    ///
+    /// Chunks with no key besides `m` and `q`, optionally with an explicit `a=`
+    /// equal to that action, are dropped silently until the final `m=0` chunk.
+    /// Any other command ends the discard and is processed.
+    Discarding(KittyAction),
 }
 
 /// Tracked state for diacritic inheritance between consecutive placeholder cells.

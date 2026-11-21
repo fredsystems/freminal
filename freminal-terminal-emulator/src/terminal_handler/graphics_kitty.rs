@@ -1243,6 +1243,22 @@ fn continues_kitty_transfer(state: &KittyImageState, control: &KittyControlData)
         .is_none_or(|action| action == transfer_action)
 }
 
+/// Whether `control` is a chunk of the tail of an abandoned transfer whose
+/// action was `discarded`, and so is swallowed rather than run as a command.
+///
+/// That is a bare continuation, optionally repeating the abandoned transfer's
+/// own `a=`: a client sending `a=f,m=1` ... `a=f,m=0` repeats the action on
+/// every chunk. A different `a=`, or any key beyond `m`, `q` and that `a=`,
+/// makes the chunk a new command.
+fn continues_discarded_transfer(discarded: KittyAction, control: &KittyControlData) -> bool {
+    if control.action.is_some_and(|action| action != discarded) {
+        return false;
+    }
+    let mut rest = control.clone();
+    rest.action = None;
+    is_bare_continuation(&rest)
+}
+
 impl TerminalHandler {
     /// Dispatch a parsed Kitty graphics command.
     pub(super) fn handle_kitty_graphics(&mut self, cmd: KittyGraphicsCommand) {
@@ -1265,8 +1281,8 @@ impl TerminalHandler {
                 self.handle_kitty_chunk(&cmd);
                 return;
             }
-            KittyTransfer::Discarding
-                if cmd.control.action.is_none() && is_bare_continuation(&cmd.control) =>
+            KittyTransfer::Discarding(discarded)
+                if continues_discarded_transfer(*discarded, &cmd.control) =>
             {
                 // Tail of a transfer that was already abandoned: drop it.
                 self.handle_kitty_discarded_chunk(&cmd);
@@ -1282,10 +1298,11 @@ impl TerminalHandler {
                 );
                 self.kitty_transfer = KittyTransfer::Idle;
             }
-            KittyTransfer::Discarding => {
+            KittyTransfer::Discarding(_) => {
                 // A new command ends the abandoned transfer's silent tail. This
-                // includes an actionless command that carries more than a
-                // continuation chunk may (`a=t` is the default action).
+                // includes a command naming another action, and one that
+                // carries more than a continuation chunk may (`a=t` is the
+                // default action).
                 tracing::debug!(
                     "Kitty graphics: new command (a={action:?}) ends discarded transfer"
                 );
@@ -1348,11 +1365,17 @@ impl TerminalHandler {
     /// continuation chunks are swallowed when this one announced more data
     /// (`m=1`), and the transfer is over when it did not.
     fn reject_kitty_command_with_both_ids(&mut self, cmd: &KittyGraphicsCommand) {
-        let quiet = match &self.kitty_transfer {
-            KittyTransfer::Receiving(state) if continues_kitty_transfer(state, &cmd.control) => {
-                chunked_transfer_quiet(state.control.quiet, cmd.control.quiet)
-            }
-            _ => cmd.control.quiet,
+        // The action of the transfer the rejected chunk belongs to: the live
+        // transfer's when this chunk continues it, otherwise its own.
+        let (quiet, action) = match &self.kitty_transfer {
+            KittyTransfer::Receiving(state) if continues_kitty_transfer(state, &cmd.control) => (
+                chunked_transfer_quiet(state.control.quiet, cmd.control.quiet),
+                state.control.action.unwrap_or(KittyAction::Transmit),
+            ),
+            _ => (
+                cmd.control.quiet,
+                cmd.control.action.unwrap_or(KittyAction::Transmit),
+            ),
         };
         let id = KittyResponseId::for_command(
             &cmd.control,
@@ -1360,7 +1383,7 @@ impl TerminalHandler {
         );
         self.send_kitty_error(id, quiet, KittyGraphicsError::BothIdAndNumber);
         self.kitty_transfer = if cmd.control.more_data {
-            KittyTransfer::Discarding
+            KittyTransfer::Discarding(action)
         } else {
             KittyTransfer::Idle
         };
@@ -1420,7 +1443,8 @@ impl TerminalHandler {
                 cmd.control.quiet,
                 KittyGraphicsError::ChunkTransferTooLarge,
             );
-            self.kitty_transfer = KittyTransfer::Discarding;
+            self.kitty_transfer =
+                KittyTransfer::Discarding(cmd.control.action.unwrap_or(KittyAction::Transmit));
             return;
         }
 
@@ -1451,11 +1475,17 @@ impl TerminalHandler {
     /// Abandon the in-progress transfer after a chunk error.
     ///
     /// The caller has already sent the error reply. If the offending chunk was
-    /// not the final one, the remaining chunks are swallowed (`Discarding`); if
-    /// it was the final chunk the transfer is over.
+    /// not the final one, the remaining chunks are swallowed (`Discarding`,
+    /// carrying the transfer's action); if it was the final chunk the transfer
+    /// is over.
     fn abandon_kitty_transfer(&mut self, cmd: &KittyGraphicsCommand) {
+        let action = match &self.kitty_transfer {
+            KittyTransfer::Receiving(state) => state.control.action,
+            KittyTransfer::Idle | KittyTransfer::Discarding(_) => cmd.control.action,
+        }
+        .unwrap_or(KittyAction::Transmit);
         self.kitty_transfer = if cmd.control.more_data {
-            KittyTransfer::Discarding
+            KittyTransfer::Discarding(action)
         } else {
             KittyTransfer::Idle
         };
@@ -10877,7 +10907,15 @@ mod tests {
 
     /// True while the tail of an abandoned transfer is being swallowed.
     fn kitty_discarding(handler: &TerminalHandler) -> bool {
-        matches!(handler.kitty_transfer, KittyTransfer::Discarding)
+        matches!(handler.kitty_transfer, KittyTransfer::Discarding(_))
+    }
+
+    /// The action of the abandoned transfer being swallowed, if any.
+    fn kitty_discarded_action(handler: &TerminalHandler) -> Option<KittyAction> {
+        match handler.kitty_transfer {
+            KittyTransfer::Discarding(action) => Some(action),
+            KittyTransfer::Idle | KittyTransfer::Receiving(_) => None,
+        }
     }
 
     /// The live transfer state; panics if no transfer is being received.
@@ -11224,6 +11262,231 @@ mod tests {
             src_width: Some(2),
             ..KittyControlData::default()
         }));
+    }
+
+    /// A first chunk (`m=1`) of `action` whose payload overflows the APC cap.
+    fn kitty_overflowing_first_chunk(action: KittyAction, id: u32) -> KittyGraphicsCommand {
+        let mut chunk =
+            kitty_chunk_first(id, vec![0; crate::ansi_components::apc::MAX_APC_BYTES + 1]);
+        chunk.control.action = Some(action);
+        chunk
+    }
+
+    /// A continuation chunk that repeats the transfer's `a=` on top of `m`.
+    fn kitty_chunk_repeating_action(
+        action: KittyAction,
+        more: More,
+        payload: Vec<u8>,
+    ) -> KittyGraphicsCommand {
+        let mut chunk = kitty_chunk_next(more, payload);
+        chunk.control.action = Some(action);
+        chunk
+    }
+
+    #[test]
+    fn kitty_abandoned_transfer_remembers_its_action() {
+        let (mut handler, _rx) = kitty_handler();
+
+        // An actionless first chunk is a transmit.
+        let mut actionless = kitty_overflowing_first_chunk(KittyAction::Transmit, 600);
+        actionless.control.action = None;
+        handler.handle_kitty_graphics(actionless);
+        assert_eq!(
+            kitty_discarded_action(&handler),
+            Some(KittyAction::Transmit)
+        );
+
+        // An abandonment of a live transfer keeps that transfer's action, even
+        // when the offending chunk does not repeat it.
+        handler.handle_kitty_graphics(kitty_chunk_first(601, vec![0; 8]));
+        shrink_kitty_limits(&mut handler);
+        handler.handle_kitty_graphics(kitty_chunk_next(More::Yes, vec![0; 8]));
+        assert_eq!(
+            kitty_discarded_action(&handler),
+            Some(KittyAction::TransmitAndDisplay)
+        );
+
+        // A command naming both `i=` and `I=` is rejected and, when it announces
+        // more data, its tail is swallowed as that command's action.
+        let mut both = kitty_chunk_first(602, vec![0; 8]);
+        both.control.action = Some(KittyAction::AnimationFrame);
+        both.control.image_number = Some(3);
+        handler.handle_kitty_graphics(both);
+        assert_eq!(
+            kitty_discarded_action(&handler),
+            Some(KittyAction::AnimationFrame)
+        );
+    }
+
+    #[test]
+    fn kitty_frame_tail_chunks_repeating_the_action_are_dropped_after_abandonment() {
+        let (mut handler, rx) = kitty_handler_with_black_2x2_base(610);
+
+        handler.handle_kitty_graphics(kitty_overflowing_first_chunk(
+            KittyAction::AnimationFrame,
+            610,
+        ));
+        assert_eq!(
+            kitty_discarded_action(&handler),
+            Some(KittyAction::AnimationFrame)
+        );
+        assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(610)]);
+
+        // The tail repeats `a=f` on every chunk, as the spec shows for frames.
+        handler.handle_kitty_graphics(kitty_chunk_repeating_action(
+            KittyAction::AnimationFrame,
+            More::Yes,
+            vec![1; 16],
+        ));
+        assert!(kitty_discarding(&handler));
+        handler.handle_kitty_graphics(kitty_chunk_repeating_action(
+            KittyAction::AnimationFrame,
+            More::No,
+            vec![2; 16],
+        ));
+
+        assert!(kitty_idle(&handler), "the final tail chunk returns to Idle");
+        assert!(rx.try_recv().is_err(), "no reply may be written");
+        assert_eq!(
+            handler
+                .buffer()
+                .image_store()
+                .get(610)
+                .expect("base image exists")
+                .frame_count(),
+            1,
+            "a partial frame must not be stored"
+        );
+
+        assert_chunked_transfer_works(&mut handler, 611);
+    }
+
+    #[test]
+    fn kitty_transmit_tail_chunks_repeating_the_action_are_dropped_after_abandonment() {
+        let (mut handler, rx) = kitty_handler();
+
+        handler.handle_kitty_graphics(kitty_overflowing_first_chunk(KittyAction::Transmit, 620));
+        assert_eq!(
+            kitty_discarded_action(&handler),
+            Some(KittyAction::Transmit)
+        );
+        assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(620)]);
+
+        handler.handle_kitty_graphics(kitty_chunk_repeating_action(
+            KittyAction::Transmit,
+            More::Yes,
+            vec![1; 16],
+        ));
+        assert!(kitty_discarding(&handler));
+        handler.handle_kitty_graphics(kitty_chunk_repeating_action(
+            KittyAction::Transmit,
+            More::No,
+            vec![2; 16],
+        ));
+
+        assert!(kitty_idle(&handler));
+        assert!(rx.try_recv().is_err(), "no reply may be written");
+        assert_eq!(
+            handler.buffer().image_store().len(),
+            0,
+            "a partial image must not be stored"
+        );
+
+        assert_chunked_transfer_works(&mut handler, 621);
+    }
+
+    #[test]
+    fn kitty_other_action_tail_chunk_ends_the_discard_and_is_processed() {
+        let (mut handler, rx) = kitty_handler();
+
+        handler.handle_kitty_graphics(kitty_overflowing_first_chunk(
+            KittyAction::AnimationFrame,
+            630,
+        ));
+        assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(630)]);
+
+        // `a=t` is not the abandoned transfer's `a=f`: a new command, so it
+        // starts a transfer of its own instead of being swallowed.
+        handler.handle_kitty_graphics(kitty_chunk_repeating_action(
+            KittyAction::Transmit,
+            More::Yes,
+            vec![1; 16],
+        ));
+
+        assert!(
+            kitty_receiving(&handler),
+            "the transmit must be processed as a new command"
+        );
+        assert!(rx.try_recv().is_err(), "starting a transfer sends no reply");
+    }
+
+    #[test]
+    fn kitty_tail_chunk_with_extra_keys_ends_the_discard_and_is_processed() {
+        use freminal_common::buffer_states::kitty_graphics::KittyFormat;
+
+        let (mut handler, rx) = kitty_handler_with_black_2x2_base(640);
+
+        handler.handle_kitty_graphics(kitty_overflowing_first_chunk(
+            KittyAction::AnimationFrame,
+            640,
+        ));
+        assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(640)]);
+
+        // Same action, but it names an image and its geometry: a complete frame
+        // command, not a continuation.
+        let mut frame = kitty_chunk_repeating_action(
+            KittyAction::AnimationFrame,
+            More::No,
+            [9, 9, 9, 255].repeat(4),
+        );
+        frame.control.image_id = Some(640);
+        frame.control.format = Some(KittyFormat::Rgba);
+        frame.control.src_width = Some(2);
+        frame.control.src_height = Some(2);
+        handler.handle_kitty_graphics(frame);
+
+        assert!(kitty_idle(&handler));
+        assert_eq!(
+            handler
+                .buffer()
+                .image_store()
+                .get(640)
+                .expect("base image exists")
+                .frame_count(),
+            2,
+            "the keyed frame command must be processed"
+        );
+    }
+
+    #[test]
+    fn continues_discarded_transfer_matches_bare_or_same_action_chunks_only() {
+        use super::continues_discarded_transfer;
+
+        let bare = KittyControlData {
+            more_data: true,
+            quiet: 2,
+            ..KittyControlData::default()
+        };
+        assert!(continues_discarded_transfer(KittyAction::Put, &bare));
+
+        let same = KittyControlData {
+            action: Some(KittyAction::AnimationFrame),
+            ..bare
+        };
+        assert!(continues_discarded_transfer(
+            KittyAction::AnimationFrame,
+            &same
+        ));
+        assert!(!continues_discarded_transfer(KittyAction::Transmit, &same));
+
+        let keyed = KittyControlData {
+            image_id: Some(5),
+            ..same
+        };
+        assert!(!continues_discarded_transfer(
+            KittyAction::AnimationFrame,
+            &keyed
+        ));
     }
 
     #[test]
