@@ -240,6 +240,119 @@ Deliverable, a report that fixes every remaining parameter of 134.4–134.11:
 Stop after reporting. The orchestrator writes the findings into 134.4–134.11 before spawning
 them.
 
+**Findings (134.1, 2026-11-21).** Sources: the spec page (Unicode 17); kitty v0.51.0 and master
+`screen.c` / `gen/wcwidth.py` read for behaviour only; xterm `charproc.c` / `util.c`; Unicode
+17.0.0 and 18.0.0 UCD files; measurements by a scratch program over every code point.
+
+1. **Widths against `unicode-width` 0.2.3** (`UnicodeWidthChar::width`, non-CJK, Unicode 18
+   tables). Of 1,111,933 valid code points, 5,531 disagree with the spec's rules at Unicode 17:
+   - Regional indicators `1F1E6..1F1FF`: uw 1, spec 2 (D4). No crate provides this.
+   - 438 marks uw gives 1, spec 0: 410 `Mc`, 27 `Cf` (`0600..0604`, `06DD`, `FFF9..FFFB`,
+     `110BD`, `110CD`, `13430..1343F`), and `2D7F`.
+   - 12 code points uw gives 0, spec 2 (East Asian `W` marks and fillers): `302A..302F`,
+     `3099..309A`, `3164`, `16FE4`, `16FF0..16FF1`.
+   - 9 text-default emoji modifier bases uw gives 1, spec 2 (the modifier-sequence lead
+     clause): `261D`, `26F9`, `270C..270D`, `1F3CB..1F3CC`, `1F574..1F575`, `1F590`.
+   - 4,054 code points uw gives 0 that are not marks, spec 1: Hangul jamo V/T `1160..11FF`,
+     `D7B0..D7FB`; `FFA0`; Prepend `Lo` such as `0D4E`, `111C2..111C3`; unassigned
+     Default_Ignorable code points.
+   - `17A4` (uw 2) and `17D8` (uw 3, D7): spec 1.
+   - 1,027 code points in 26 ranges unassigned at Unicode 17 that Unicode 18 makes 2 (990) or
+     0 (37). Pinning to Unicode 17 needs them forced to 1. No assigned code point changes
+     between 17 and 18.
+   - Agree, no override needed: `00AD`, `0605`, `200B..200D`, `FE0E`, `FE0F`, `20E3`, tags
+     `E0020..E007F` (all 0); `115F` (2); emoji modifiers `1F3FB..1F3FF` (2, by the spec's
+     priority order, which kitty's generator also follows; D5's zero-width treatment comes from
+     the modifier being `Extend`, so it attaches); `0E33`, `0EB3` (1).
+   - The spec's CJK range clause adds no code point at Unicode 17 (all already `W`, none `A`).
+   - `UnicodeWidthStr::width` must not be used: it applies ligature rules (`"#\u{FE0F}"` 2,
+     Lam-Alef 1). The invalid set (rule 2) is 65 `Cc` plus 66 noncharacters; uw returns `None`
+     only for the `Cc`.
+   - A General Category source is required for marks (`M*` + `Cf`). Candidates:
+     `unicode-properties` 0.1.5 (already in `Cargo.lock` via epaint, Unicode 18, 37 extra
+     marks covered by the 26-range pin) or a generated table from `DerivedGeneralCategory.txt`
+     17 (340 ranges). `unicode-general-category` 1.1.0 is Unicode 16 and misses 42 marks:
+     rejected. The auditor recommended a standalone generated width table instead of wrapping
+     uw (462 ranges, ~3.7 KB). See open decisions O1 and O2.
+2. **VS15 / VS16 sets** come from `emoji-sequences.txt` `Basic_Emoji` (lines 41–542): 1,193
+   code points (80 ranges) are width 2 and eligible for VS15 narrowing; 207 code points
+   (116 ranges, the `XXXX FE0F ; Basic_Emoji` lines) are width 1 and widened by VS16. Not
+   `emoji-variation-sequences.txt`: that would widen the keycap bases (`#` + FE0F stays 1 per
+   the spec). The modifier leads (133, 41 ranges) come from `RGI_Emoji_Modifier_Sequence`.
+   Generated const tables from the vendored file (about 1.5 KB). `unicode-segmentation` exposes
+   no Grapheme_Cluster_Break property; the SpacingMark-with-width set is exactly
+   `{0E33, 0EB3}` and is hard-coded.
+3. **kitty tie-breakers** (spec silent; kitty v0.51.0 `screen.c`):
+   - (a) VS16 widening a cell in the last column: the cell is cleared and the widened
+     character is written at `x = 0` of the next row via a soft wrap (DECAWM on, a line feed
+     possible; may scroll), cursor at `x = 2`; with DECAWM off, or on the last line below the
+     bottom margin, it is written over `columns-2..columns-1` (losing the cell at
+     `columns-2`) and the cursor is left pending-wrap.
+   - (b) VS16 when the next column holds text: that cell is overwritten (a wide character
+     there is erased whole). The new continuation takes the current SGR.
+   - (c) VS15 narrowing (only a natural-width, width-2 emoji-presentation base): the
+     continuation becomes a blank keeping its attributes and the row's soft-wrap marker; the
+     cursor moves back one column only if it is on the same row at or after the old end.
+   - (d) The previous cell is a wide continuation: the head is the attach target.
+   - (e) The previous cell has no text (erased or never written): a zero-width code point is
+     discarded; a code point with width starts its own cell. A cell holding a written space
+     accepts marks. See open decision O3.
+   - (f) Image / placeholder cells: no special case; U+10EEEE is an ordinary width-1 character
+     and diacritics attach normally.
+   - (g) Cursor after a widening attach: `+1` (the previous cell is adjacent); in case (a) as
+     stated there. A non-widening attach does not move the cursor.
+   - (h) A zero-width code point with no previous cell is discarded (spec step 5).
+   - kitty also carries the segmentation state across a wrap (fixed in 0.50.0), which the
+     positional previous-cell rule already gives freminal.
+4. **DECAWM off** (D12). kitty (and the spec): a character that does not fit moves the cursor
+   back to `columns - width` and is drawn there; the cursor ends pending-wrap. A narrow stream
+   overwrites the last column, so the last character wins; a wide character with one column
+   left is drawn over the last two columns. xterm agrees on narrow text but drops a wide
+   character that does not fit; freminal follows kitty (the spec states it). Turning DECAWM off
+   while pending-wrap leaves the pending state; the next character overwrites the last column
+   (both terminals). freminal today discards all of these (`buffer/mod.rs:991-999`,
+   `1064-1079`; `row.rs:803`, `828`).
+5. **C0 routing** (`ansi.rs` ground state `ansi_parser_inner_empty`): 19 C0 bytes fall through
+   to `TerminalOutput::Data` and become cells: `01..04`, `06`, `10..1F` except `1B`
+   (including CAN `18` and SUB `1A`, which cancel sequences elsewhere but are data in ground).
+   They must be ignored in ground state (rule 1). NUL and DEL are already ignored; BEL, BS, HT,
+   LF/VT/FF, CR, SO, SI, ENQ and ESC are handled. Inside CSI/OSC/DCS/APC/VT52 no C0 reaches
+   Data. C1 routing in the parser stays unchanged; U+0080..U+009F decoded as text are `Cc` and
+   are discarded by rule 2, and raw 8-bit C1 bytes under S7C1T become U+FFFD under 134.9.
+6. **Lossy decode.** `String::from_utf8_lossy` and `<[u8]>::utf8_chunks` implement U+FFFD per
+   maximal subpart (verified on Unicode Table 3-8: `61 F1 80 80 E1 80 C2 62 80 63 80 BF 64` ->
+   `a FFFD FFFD FFFD b FFFD c FFFD FFFD d`; `F0 80 80` -> 3; `ED A0 80` -> 3; `F4 90 80 80` ->
+   4; `C0 AF` -> 2). Truncated tails at a chunk end are already held back by
+   `state/internal.rs` (`leftover_data`, 723-767) before the handler sees them.
+7. **kitty 0.50.0 / 0.51.0**: no change to the algorithm; robustness fixes only (segmentation
+   preserved across wraps, VS15 cursor adjustment clamped, crash fixes). kitty uses Unicode
+   17.0.0.
+8. **Licences.** Unicode data files are Unicode License v3 (`Unicode-3.0`, already allowed in
+   `deny.toml`); the notice must accompany copies. Vendored files keep their headers
+   byte-exact; generated tables carry a header naming source files, version and licence. One
+   `ATTRIBUTIONS.md` entry under "Data tables", "Unicode character data (Unicode 17.0.0)",
+   following the X11 entry's pattern with the licence text in a `text` block.
+   `GraphemeBreakTest.txt` (766 test lines) has trailing whitespace in its header, so it must
+   be protected from the pre-commit fixers (`.gitattributes` or the flake excludes).
+
+**Open decisions found by 134.1** (reported to the orchestrator; 134.2 does not start until
+they are settled):
+
+- **O1, width source.** Wrap `unicode-width` as decided, with an override set plus a mark
+  table, or replace it with a generated Unicode 17 width table (the auditor's
+  recommendation).
+- **O2, mark table.** If wrapping: `unicode-properties` as a new direct dependency (Unicode 18,
+  needs the 26-range pin anyway) or a generated mark table from `DerivedGeneralCategory.txt`
+  17 (no new dependency).
+- **O3, erased versus written space.** freminal stores erased, gap-filled and never-written
+  cells as `TChar::Space`, indistinguishable from a written space; kitty discards a mark after
+  a cell with no text but attaches it to a written space. Either treat only cells beyond the
+  row's stored length as "no text" (differs from kitty for erased cells), or add an
+  unwritten-cell representation.
+- **O4, `Other_Default_Ignorable_Code_Point`.** kitty's generator gives these width 0 (for
+  assigned code points only `1160` and `FFA0` are affected, plus unassigned ones); the spec
+  text gives them 1. Spec first would mean 1, listed as a difference from kitty.
+
 #### 134.2 — Non-ASCII benchmark workloads and baseline capture
 
 Scope: `freminal-buffer/benches/buffer_row_bench.rs`,
