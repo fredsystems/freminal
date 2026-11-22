@@ -1,5 +1,22 @@
 # Escape Sequence Gaps
 
+Last updated: 2026-11-22 — Task 135 (kitty graphics conformance, v0.13.1). Closed
+and removed from "DCS / Graphics Gaps": the "Kitty graphics conformance" row
+(replies to id-less commands and the reply gate, both-ids `EINVAL`, the code set,
+client and assigned id ranges, re-transmit deleting placements, `a=q` as a full
+load, `S=` / `O=` for files, shared-memory names, the 10000 px and 400 MiB limits
+and bounded inflate, animation edits, gaps, seek and loop reset, `d=f` / `d=F`,
+`t=t` deletion on a failed read and the Windows identity check, dropped oversize
+chunks) and the `CSI 14 t` item (`CSI 14 t` is now the pane's text area,
+`CSI 14 ; 2 t` the window, `CSI 15 t` the monitor, `TIOCGWINSZ` carries real
+pixels). New in the same task and not gaps: feature queries (`a=q,e=`), indexed
+colour (`f=8` / `f=16`) and the usage hint (`N`). The "Kitty graphics placement
+model and z-layers" row stays open and is reworded to list what remains (z layering,
+text and erase destroying tiles, `c` / `r` aspect, cursor after placement,
+relative-placement follow and cascade, placeholder aspect and inheritance, `d=a` /
+`d=n`, self-parent `EINVAL`, the same id on both screens), Planned v0.13.1
+Task 136.
+
 Last updated: 2026-11-20 — Task 147 (v0.13.0 correctness cleanup). Added: the
 multi-byte designators (`ESC ( % 5`) as not planned (Task 147 review). Closed and
 removed: the DECRC scroll-region clamp row (a decision, not a gap: DECRC with
@@ -380,8 +397,10 @@ visual + audible.
 Blinking text renders. IRM is implemented. DCS sub-commands (DECRQSS, XTGETTCAP) and the
 APC parser (dispatching `_G…` to Kitty graphics) are implemented. Sixel and iTerm2 inline
 images (OSC 1337) are fully implemented (Task 13). The Kitty graphics protocol is
-implemented (Tasks 13, 100) but **not conformant**: the 2026-10-08 audit found about
-30 deviations, tracked by Tasks 135 and 136 (v0.13.1). The Kitty keyboard protocol
+conformant with kitty 0.51.0 apart from the placement model (Task 135, v0.13.1):
+text and erase commands still destroy image tiles, z-index does not layer against
+text, and the relative-placement, placeholder and cursor rules have gaps, tracked
+by Task 136 (v0.13.1). The Kitty keyboard protocol
 (Task 35, the Task 101 encoding-only wins, and Task 114's raw-winit delivery of
 keypad/media/print/pause/menu keys) has a sound encoder, but the GUI layer feeding it
 drops Super on text keys, Alt on text keys while a kitty flag is active (legacy Alt+text sends ESC since Task 147.24) and modified Enter; that is Task 137 (v0.13.1). The
@@ -391,8 +410,8 @@ lock-key half of Task 114 was reverted (see below). OSC 99 is conformant with ki
 remaining gaps are:
 
 - **Kitty protocol compliance (v0.13.x):** see the 2026-10-08 audit in
-  `PLAN_VERSION_130.md` and the "Kitty Protocol Gaps" tables below. Graphics (Tasks 135,
-  136), keyboard (Task 137), misc extensions (Task 141), unscroll (Task 142), DECCARA/DECSACE
+  `PLAN_VERSION_130.md` and the "Kitty Protocol Gaps" tables below. Graphics (the
+  placement model, Task 136), keyboard (Task 137), misc extensions (Task 141), unscroll (Task 142), DECCARA/DECSACE
   (Task 143), colour control (Task 144), multiple cursors (Task 103), text sizing
   (Task 104), file transfer (Task 102), clipboard (Task 146), drag and drop (Task 105)
 - **OSC gaps:** OSC 66 (kitty text sizing; a vestigial no-op, Task 104)
@@ -591,25 +610,26 @@ Fully implemented and removed from prior gap lists during v0.3.0–v0.7.0:
 
 The table below lists the remaining DCS and graphics gaps. Sixel (DCS) and iTerm2
 inline images (OSC 1337 `File=` / `MultipartFile=`) are otherwise fully implemented. The Kitty graphics
-protocol (APC `_G`, Tasks 13, 100) is implemented but **not conformant**: the
-2026-10-08 audit found about 30 deviations, five of them high-severity (replies to
-id-less commands, `t=t` deleting arbitrary files — closed by 126.2 —, text and erase
-destroying image tiles, an image placement pre-clearing others below it, no
-negative-z layering, and the wrong cursor-after-placement rule). They are tracked
-by Task 135 (conformance) and Task 136 (placement model and z-layers), both
-v0.13.1.
+protocol (APC `_G`) conforms to kitty 0.51.0 apart from the placement model: the
+2026-10-08 audit's protocol-level deviations (replies to id-less commands, `t=t`
+deleting arbitrary files, the limits, animation and delete semantics, the window
+size reports) are closed, and what remains is text and erase commands destroying
+image tiles, an image placement pre-clearing others below it, no negative-z
+layering, the wrong cursor-after-placement rule, and the relative-placement and
+placeholder gaps. They are tracked by Task 136 (placement model and z-layers),
+v0.13.1. The accepted differences from kitty are listed in
+`KITTY_PROTOCOL_REFERENCE.md` ("Documented differences from kitty (graphics)").
 
-| Behaviour                                   | Importance | Type            | Planned          | Notes                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------- | ---------- | --------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kitty graphics conformance                  | high       | partial         | v0.13.1 Task 135 | About 30 deviations: replies to id-less commands, text and erase destroy image tiles, `S=`/`O=` ignored for files, `CSI 14 t` reports the OS window rectangle for every pane                                                                                                                                                                                                  |
-| Kitty graphics placement model and z-layers | high       | partial         | v0.13.1 Task 136 | Placing an image pre-clears others below; no negative-z layering; cursor-after-placement rule wrong                                                                                                                                                                                                                                                                           |
-| Kitty kitten transport (`DCS @kitty-…`)     | low        | not implemented | —                | Not implemented and not planned: private kitten plumbing (`@kitty-print`, `echo`, `ssh`, `ask`, `clone`, `edit`) and the `@kitty-cmd` remote-control API are out of scope (`PLAN_VERSION_130.md` Out of scope). Consumed silently since Task 129.14: no warn, and a dedicated debug line with the length only (the generic, bounded `DCS received` debug line still applies). |
+| Behaviour                                   | Importance | Type            | Planned          | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------- | ---------- | --------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kitty graphics placement model and z-layers | high       | partial         | v0.13.1 Task 136 | Images always draw over text (no negative-z layering, nothing under cell backgrounds); text and EL / ED 0 / ED 1 / ECH / ICH / DCH destroy image tiles; a placement pre-clears unrelated images below it; overlapping placements cannot coexist and size is shared per image; `c` or `r` alone does not derive the other axis, and `c` with `r` stretches where the spec letterboxes; the cursor after a placement goes to column 0 of the next row, and the screen scrolls past DECSTBM margins; relative children do not follow a moved parent, lowercase deletes do not cascade, re-putting a child leaves stale cells, a self-parent answers `ECYCLE` not `EINVAL`; Unicode placeholders stretch rather than aspect-fit, ignore an unset placement id, refuse 16-colour ids and inherit from the last placeholder processed, and a delete or re-transmit erases the placeholder cells; `d=a` / `d=A` wipes virtual placements, `d=n` / `d=N` ignores `p`; the same id on both screens of a pane shares a texture and animation clock |
+| Kitty kitten transport (`DCS @kitty-…`)     | low        | not implemented | —                | Not implemented and not planned: private kitten plumbing (`@kitty-print`, `echo`, `ssh`, `ask`, `clone`, `edit`) and the `@kitty-cmd` remote-control API are out of scope (`PLAN_VERSION_130.md` Out of scope). Consumed silently since Task 129.14: no warn, and a dedicated debug line with the length only (the generic, bounded `DCS received` debug line still applies).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
-Task 100 added the Kitty graphics feature surface — animation,
-image-number references, relative placements, storage quotas + eviction,
-shared memory (`t=s`, POSIX and Windows), zlib (`o=z`), source-rect crop,
-delete-target correctness, and z-index render ordering — but did not make it
-conformant (Tasks 135, 136; see above). The APC parser dispatches `_G…` to the
+The Kitty graphics feature surface — animation, image-number references,
+relative placements, storage quotas + eviction, shared memory (`t=s`, POSIX and
+Windows), zlib (`o=z`), source-rect crop, delete targets, indexed colour, feature
+queries, the usage hint and z-index ordering among images — is conformant apart
+from the placement-model rows above. The APC parser dispatches `_G…` to the
 Kitty handler; non-Kitty APCs are logged and ignored, which is spec-compliant.
 
 ---
