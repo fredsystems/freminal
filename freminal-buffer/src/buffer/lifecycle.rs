@@ -857,11 +857,15 @@ impl Buffer {
     // In release builds this is a no-op, so we can call it freely.
     #[cfg(not(debug_assertions))]
     #[inline]
-    pub(in crate::buffer) fn debug_assert_invariants(&self) {}
+    pub(in crate::buffer) const fn debug_assert_invariants(&self) {
+        let _ = self;
+    }
 
     #[cfg(not(debug_assertions))]
     #[inline]
-    pub(in crate::buffer) fn debug_assert_screen_parking(&self) {}
+    pub(in crate::buffer) const fn debug_assert_screen_parking(&self) {
+        let _ = self;
+    }
 
     pub(in crate::buffer) fn push_row(&mut self, origin: RowOrigin, join: RowJoin) {
         let row = Row::new_with_origin(self.width, origin, join);

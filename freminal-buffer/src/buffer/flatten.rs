@@ -976,7 +976,7 @@ impl Buffer {
 
     #[cfg(not(debug_assertions))]
     #[inline]
-    fn debug_verify_epochs(
+    const fn debug_verify_epochs(
         _previous: Option<(RowRenderBasis<'_>, &[u64])>,
         _next: RowRenderBasis<'_>,
         _epochs: &[u64],
@@ -1317,7 +1317,7 @@ impl Buffer {
 
     #[cfg(not(debug_assertions))]
     #[inline]
-    fn debug_verify_against_oracle(
+    const fn debug_verify_against_oracle(
         _rows: &mut [Row],
         _cache: &mut [Option<RowCacheEntry>],
         _clusters: &ClusterTable,

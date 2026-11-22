@@ -1118,6 +1118,8 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
   sites so no release stub exists).
 - **Verification:** the release clippy command above is clean; the standard suite.
 - **Schedule:** Task 134, after 134.12 and before 134.13.
+- **Done.** The four release stubs are `const fn`; the two lifecycle stubs keep `&self` (called
+  as methods from about 150 sites) with `let _ = self;`. Release clippy is clean workspace-wide.
 
 #### 134.C6 — Fuzz reproducers for an over-cap cluster and a full cluster table
 
