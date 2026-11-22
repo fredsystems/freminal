@@ -39,6 +39,7 @@ use conv2::ConvUtil;
 use super::gl_facade::Gl;
 use super::gl_facade::recording::GlCall;
 use super::gpu::{PaneBackground, TerminalRenderer};
+use super::image_palette::ImagePalette;
 use super::toast_pass::{ToastQuad, ToastRenderer};
 use super::toast_text_pass::{ToastTextRenderer, ToastTextRun};
 use super::vertex::{
@@ -529,6 +530,7 @@ impl HeadlessRenderer {
             cell_width_f32,
             cell_height_f32,
             frame.pane_background(),
+            &ImagePalette::default(),
             1.0,
             BackgroundImageMode::default(),
             None,

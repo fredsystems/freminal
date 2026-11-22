@@ -15,6 +15,8 @@
 //! The CPU-side instance/vertex builders live in [`super::vertex`] and are pure
 //! functions that are fully testable without a GL context.
 
+use std::borrow::Cow;
+
 use conv2::{ApproxFrom, ConvUtil, ValueFrom};
 use tracing::{debug, error};
 
@@ -22,6 +24,7 @@ use super::super::atlas::GlyphAtlas;
 use super::errors::{BufferAllocError, GpuInitError, ShaderCompileError, TextureUploadError};
 use super::gl_facade::Gl;
 use super::gl_init_state::GlInitState;
+use super::image_palette::{ImagePalette, ImagePaletteGeneration, resolve_indexed};
 use super::retire::GlRetireQueue;
 use super::shaders::{
     BG_IMG_FRAG_SRC, BG_IMG_VERT_SRC, BG_INST_FRAG_SRC, BG_INST_VERT_SRC, DECO_FRAG_SRC,
@@ -208,6 +211,31 @@ const UNIT_QUAD: [f32; 12] = [
     1.0, 0.0, 1.0, 1.0, 0.0, 1.0, // triangle 2
 ];
 
+/// Which colours the pixels in an image's GL texture were resolved under.
+///
+/// A direct-colour (RGBA) image never depends on the pane's colours. A
+/// palette-indexed image is resolved to RGBA at upload, so its texture is
+/// stale the moment any colour it can resolve through changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextureColors {
+    /// RGBA pixels uploaded as they are.
+    Direct,
+    /// Palette indices resolved under this generation of the pane's colours.
+    Resolved(ImagePaletteGeneration),
+}
+
+impl TextureColors {
+    /// The colours a texture for an image in `format` must have been
+    /// uploaded under to be current against `palette`.
+    const fn wanted(format: ImagePixelFormat, palette: &ImagePalette) -> Self {
+        if format.is_indexed() {
+            Self::Resolved(palette.generation())
+        } else {
+            Self::Direct
+        }
+    }
+}
+
 /// A GL texture uploaded for one `InlineImage`, plus enough bookkeeping to
 /// detect an animation frame swap without re-uploading on
 /// every frame.
@@ -219,10 +247,58 @@ struct ImageTexture {
     /// to detect when the GUI's frame selector has swapped in a different
     /// frame's pixels for the same image id.
     uploaded_pixels_ptr: usize,
+    /// The colours the uploaded pixels were resolved under; a palette-indexed
+    /// image is re-uploaded when this no longer matches the pane's colours.
+    uploaded_colors: TextureColors,
     /// Width of the uploaded texture, in pixels.
     width_px: u32,
     /// Height of the uploaded texture, in pixels.
     height_px: u32,
+}
+
+/// The RGBA bytes to upload for one image, with what they were resolved from.
+struct ImageUpload<'a> {
+    /// The bytes handed to the texture upload: the image's own pixels
+    /// (borrowed, no copy) when it is direct-colour, or the resolved indices
+    /// (an owned buffer of exactly `width * height * 4` bytes) when it is
+    /// palette-indexed.
+    rgba: Cow<'a, [u8]>,
+    /// Pointer identity of the pixel `Arc` these bytes came from.
+    pixels_ptr: usize,
+    /// The colours `rgba` was resolved under.
+    colors: TextureColors,
+}
+
+/// The bytes to upload for `img`, or `None` for a palette-indexed image
+/// whose resolved size is not `width * height * 4` (it would make the upload
+/// read past the buffer).
+///
+/// A direct-colour image borrows its own pixels: no allocation, no copy, and
+/// unchanged behaviour. Only a palette-indexed image allocates, and only on
+/// the frames its texture is actually (re)uploaded.
+fn prepare_image_upload<'a>(
+    img: &'a InlineImage,
+    pixels_ptr: usize,
+    palette: &ImagePalette,
+) -> Option<ImageUpload<'a>> {
+    if !img.pixel_format.is_indexed() {
+        return Some(ImageUpload {
+            rgba: Cow::Borrowed(img.pixels.as_slice()),
+            pixels_ptr,
+            colors: TextureColors::Direct,
+        });
+    }
+
+    let resolved = resolve_indexed(&img.pixels, img.pixel_format, palette.colors());
+    let expected = usize::value_from(img.width_px)
+        .ok()?
+        .checked_mul(usize::value_from(img.height_px).ok()?)?
+        .checked_mul(4)?;
+    (resolved.len() == expected).then(|| ImageUpload {
+        rgba: Cow::Owned(resolved),
+        pixels_ptr,
+        colors: TextureColors::wanted(img.pixel_format, palette),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -760,6 +836,10 @@ impl TerminalRenderer {
     /// `PaintCallback` closure, which must be `Send + Sync` and therefore
     /// cannot capture a `FontManager`.
     ///
+    /// `image_colors` are the pane's colours that palette-indexed images
+    /// resolve through (see [`ImagePalette`]); direct-colour images
+    /// ignore them.
+    ///
     /// # Safety
     ///
     /// This method calls `glow` functions which are marked `unsafe`.  The
@@ -782,6 +862,7 @@ impl TerminalRenderer {
         cell_width: f32,
         cell_height: f32,
         background: PaneBackground,
+        image_colors: &ImagePalette,
         bg_image_opacity: f32,
         bg_image_mode: freminal_common::config::BackgroundImageMode,
         intermediate_fbo: Option<glow::Framebuffer>,
@@ -820,9 +901,9 @@ impl TerminalRenderer {
 
         // 1b. Sync image textures (upload new, evict stale).
         #[cfg(feature = "frame-profiling")]
-        let image_texture_bytes = self.sync_image_textures(gl, snap_images);
+        let image_texture_bytes = self.sync_image_textures(gl, snap_images, image_colors);
         #[cfg(not(feature = "frame-profiling"))]
-        self.sync_image_textures(gl, snap_images);
+        self.sync_image_textures(gl, snap_images, image_colors);
 
         // 2. Upload pre-built vertex data using orphan-then-write.
         //
@@ -1199,8 +1280,10 @@ impl TerminalRenderer {
     /// - New images (ID not yet in `self.image_textures`) are uploaded.
     /// - Stale images (ID in `self.image_textures` but not in `snap_images`)
     ///   are deleted.
-    /// - Images whose pixels are not RGBA (palette-indexed) are never
-    ///   uploaded, and any texture held for one is deleted.
+    /// - Palette-indexed images are resolved to RGBA under `palette` before
+    ///   upload, and re-uploaded when the palette's generation changes even
+    ///   though their pixels did not (a theme switch, an OSC 4/10/11/12/17/19
+    ///   change). Direct-colour images are unaffected by `palette`.
     /// - Animated images whose GUI-selected frame changed are
     ///   detected via `Arc` pointer identity on `img.pixels` and re-uploaded:
     ///   via `tex_sub_image_2d` when the frame's dimensions are unchanged
@@ -1209,22 +1292,20 @@ impl TerminalRenderer {
     ///
     /// Returns the total bytes transferred to image textures this call
     /// -- the sum of every [`Self::reupload_image_texture`]
-    /// and [`Self::create_image_texture`] invoked, `0` if every image was
-    /// already up to date or `snap_images` was empty. Deleting a stale
-    /// texture (the `retain` above) transfers no bytes and is never
-    /// counted.
+    /// and [`Self::create_image_texture`] invoked (the RGBA bytes actually
+    /// handed to the driver, so a resolved indexed image counts four bytes
+    /// per pixel), `0` if every image was already up to date or
+    /// `snap_images` was empty. Deleting a stale texture (the `retain`
+    /// below) transfers no bytes and is never counted.
     fn sync_image_textures(
         &mut self,
         gl: &Gl<'_>,
         snap_images: &std::collections::HashMap<u64, InlineImage>,
+        palette: &ImagePalette,
     ) -> u64 {
-        // Delete textures for images no longer in the visible snapshot, and
-        // for images whose pixels cannot be uploaded (see below).
+        // Delete textures for images no longer in the visible snapshot.
         self.image_textures.retain(|id, tex| {
-            if snap_images
-                .get(id)
-                .is_some_and(|img| img.pixel_format == ImagePixelFormat::Rgba8)
-            {
+            if snap_images.contains_key(id) {
                 true
             } else {
                 unsafe { gl.delete_texture(tex.texture) };
@@ -1234,25 +1315,15 @@ impl TerminalRenderer {
 
         let mut bytes: u64 = 0;
         for (id, img) in snap_images {
-            // The texture is RGBA. A palette-indexed buffer is a quarter or a
-            // half of that size, so handing it to the uploader would make the
-            // driver read past its end. Such an image gets no texture, and is
-            // therefore not drawn, until its indices are resolved to colours.
-            if img.pixel_format != ImagePixelFormat::Rgba8 {
-                debug!(
-                    "skipping texture upload for image {id}: {:?} pixels are not RGBA",
-                    img.pixel_format
-                );
-                continue;
-            }
-
             // Pointer identity of the currently-selected frame's pixel
             // buffer. Used only for equality comparison — never
             // dereferenced.
             let cur_ptr = std::sync::Arc::as_ptr(&img.pixels).addr();
+            let wanted_colors = TextureColors::wanted(img.pixel_format, palette);
 
             let up_to_date = self.image_textures.get(id).is_some_and(|existing| {
                 existing.uploaded_pixels_ptr == cur_ptr
+                    && existing.uploaded_colors == wanted_colors
                     && existing.width_px == img.width_px
                     && existing.height_px == img.height_px
             });
@@ -1260,28 +1331,41 @@ impl TerminalRenderer {
                 continue;
             }
 
+            // A palette-indexed buffer is a quarter or a half of the texture's
+            // size, so it can never be handed to the uploader as it is (the
+            // driver would read past its end). It is resolved first, and an
+            // image whose resolved size is not `width * height * 4` is not
+            // uploaded at all.
+            let Some(upload) = prepare_image_upload(img, cur_ptr, palette) else {
+                debug!(
+                    "skipping texture upload for image {id}: {:?} pixels do not match {}x{}",
+                    img.pixel_format, img.width_px, img.height_px
+                );
+                continue;
+            };
+
             let dims_match = self.image_textures.get(id).is_some_and(|existing| {
                 existing.width_px == img.width_px && existing.height_px == img.height_px
             });
 
             bytes = bytes.saturating_add(if dims_match {
-                // Same id, same dimensions, different pixel `Arc`: this is an
-                // animation frame swap. Re-upload in place via a sub-image
-                // update instead of recreating the texture.
-                self.reupload_image_texture(gl, *id, img, cur_ptr)
+                // Same id, same dimensions, different pixel `Arc` or palette:
+                // an animation frame swap or a recolour. Re-upload in place
+                // via a sub-image update instead of recreating the texture.
+                self.reupload_image_texture(gl, *id, img, &upload)
             } else {
                 // No existing texture, or dimensions changed: delete any stale
                 // texture and create a fresh one.
-                self.create_image_texture(gl, *id, img, cur_ptr)
+                self.create_image_texture(gl, *id, img, &upload)
             });
         }
         bytes
     }
 
-    /// Re-upload a changed frame's pixels into an existing, same-dimensioned
-    /// texture via `tex_sub_image_2d` (animation frame swap).
+    /// Re-upload a changed frame's or recoloured image's pixels into an
+    /// existing, same-dimensioned texture via `tex_sub_image_2d`.
     ///
-    /// Returns the exact bytes transferred: `img.pixels.len()`,
+    /// Returns the exact bytes transferred: `upload.rgba.len()`,
     /// the slice actually handed to `tex_sub_image_2d`, or `0` if `id` no
     /// longer has an existing texture to re-upload into.
     fn reupload_image_texture(
@@ -1289,7 +1373,7 @@ impl TerminalRenderer {
         gl: &Gl<'_>,
         id: u64,
         img: &InlineImage,
-        cur_ptr: usize,
+        upload: &ImageUpload<'_>,
     ) -> u64 {
         let w = gl_i32_u32(img.width_px);
         let h = gl_i32_u32(img.height_px);
@@ -1308,18 +1392,20 @@ impl TerminalRenderer {
                 h,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&img.pixels)),
+                glow::PixelUnpackData::Slice(Some(&upload.rgba)),
             );
             gl.bind_texture(glow::TEXTURE_2D, None);
         }
-        existing.uploaded_pixels_ptr = cur_ptr;
-        img.pixels.len().value_as::<u64>().unwrap_or(0)
+        existing.uploaded_pixels_ptr = upload.pixels_ptr;
+        existing.uploaded_colors = upload.colors;
+        upload.rgba.len().value_as::<u64>().unwrap_or(0)
     }
 
     /// Delete any stale texture for `id`, then create and upload a fresh GL
-    /// texture for `img`, recording its pixel-`Arc` identity and dimensions.
+    /// texture for `img`, recording its pixel-`Arc` identity, colours and
+    /// dimensions.
     ///
-    /// Returns the exact bytes transferred: `img.pixels.len()`,
+    /// Returns the exact bytes transferred: `upload.rgba.len()`,
     /// the slice actually handed to `tex_image_2d`, or `0` if texture
     /// creation itself failed (no upload was ever issued).
     fn create_image_texture(
@@ -1327,7 +1413,7 @@ impl TerminalRenderer {
         gl: &Gl<'_>,
         id: u64,
         img: &InlineImage,
-        cur_ptr: usize,
+        upload: &ImageUpload<'_>,
     ) -> u64 {
         let w = gl_i32_u32(img.width_px);
         let h = gl_i32_u32(img.height_px);
@@ -1378,7 +1464,7 @@ impl TerminalRenderer {
                 0,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&img.pixels)),
+                glow::PixelUnpackData::Slice(Some(&upload.rgba)),
             );
             gl.bind_texture(glow::TEXTURE_2D, None);
         }
@@ -1387,13 +1473,14 @@ impl TerminalRenderer {
             id,
             ImageTexture {
                 texture: tex,
-                uploaded_pixels_ptr: cur_ptr,
+                uploaded_pixels_ptr: upload.pixels_ptr,
+                uploaded_colors: upload.colors,
                 width_px: img.width_px,
                 height_px: img.height_px,
             },
         );
 
-        img.pixels.len().value_as::<u64>().unwrap_or(0)
+        upload.rgba.len().value_as::<u64>().unwrap_or(0)
     }
 
     /// Execute the image draw call.
@@ -3315,9 +3402,12 @@ mod upload_byte_attribution_tests {
     // Clippy's allow-*-in-tests only recognises a bare `#[cfg(test)]`, not this `cfg(all(test, ...))` gate.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{GlyphAtlas, ImageDrawEntry, InlineImage, PaneBackground, TerminalRenderer};
+    use super::{
+        GlyphAtlas, ImageDrawEntry, ImagePalette, InlineImage, PaneBackground, TerminalRenderer,
+    };
     use crate::gui::renderer::gl_facade::Gl;
     use crate::gui::renderer::gl_facade::recording::GlCallPayload;
+    use crate::gui::renderer::image_palette::{CursorImageColors, ImagePaletteColors};
     use conv2::ConvUtil;
     use freminal_common::config::BackgroundImageMode;
     use freminal_terminal_emulator::{AnimationControl, ImageSizeMode};
@@ -3374,7 +3464,8 @@ mod upload_byte_attribution_tests {
 
     /// All the fixed, non-attribution-relevant `draw_with_verts`
     /// arguments this module's tests share, so each test only has to
-    /// spell out the inputs it actually varies.
+    /// spell out the inputs it actually varies. Indexed images resolve
+    /// through all-black colours; use [`draw_with_colors`] to choose them.
     #[allow(clippy::too_many_arguments)]
     fn draw(
         renderer: &mut TerminalRenderer,
@@ -3386,6 +3477,34 @@ mod upload_byte_attribution_tests {
         image_verts: &[f32],
         image_draw_order: &[ImageDrawEntry],
         snap_images: &HashMap<u64, InlineImage>,
+    ) -> super::UploadByteCounts {
+        draw_with_colors(
+            renderer,
+            gl,
+            atlas,
+            bg_instances,
+            deco_verts,
+            fg_instances,
+            image_verts,
+            image_draw_order,
+            snap_images,
+            &ImagePalette::default(),
+        )
+    }
+
+    /// [`draw`] with the colours indexed images resolve through.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_with_colors(
+        renderer: &mut TerminalRenderer,
+        gl: &Gl<'_>,
+        atlas: &mut GlyphAtlas,
+        bg_instances: &[f32],
+        deco_verts: &[f32],
+        fg_instances: &[f32],
+        image_verts: &[f32],
+        image_draw_order: &[ImageDrawEntry],
+        snap_images: &HashMap<u64, InlineImage>,
+        image_colors: &ImagePalette,
     ) -> super::UploadByteCounts {
         renderer.draw_with_verts(
             gl,
@@ -3401,6 +3520,7 @@ mod upload_byte_attribution_tests {
             10.0,
             20.0,
             opaque_without_base_fill(),
+            image_colors,
             1.0,
             BackgroundImageMode::default(),
             None,
@@ -3513,14 +3633,16 @@ mod upload_byte_attribution_tests {
         }
     }
 
-    /// Draw `snap_images` once with an image quad for each, after a priming
-    /// draw that consumes the atlas upload and an emptied call log, so that
-    /// the returned counts and the recorded calls are the images' alone.
+    /// Draw `snap_images` once with an image quad for each, under `colors`,
+    /// after a priming draw that consumes the atlas upload and an emptied
+    /// call log, so that the returned counts and the recorded calls are the
+    /// images' alone.
     fn draw_images_after_priming(
         gl: &Gl<'_>,
         renderer: &mut TerminalRenderer,
         atlas: &mut GlyphAtlas,
         snap_images: &HashMap<u64, InlineImage>,
+        colors: &ImagePalette,
     ) -> super::UploadByteCounts {
         let empty: Vec<f32> = Vec::new();
         let no_draw_order: Vec<ImageDrawEntry> = Vec::new();
@@ -3538,7 +3660,19 @@ mod upload_byte_attribution_tests {
         if let Some(state) = gl.recorded() {
             state.clear();
         }
+        draw_images_again(gl, renderer, atlas, snap_images, colors)
+    }
 
+    /// Draw `snap_images` once more under `colors`, without priming: the
+    /// renderer keeps its textures from the previous call.
+    fn draw_images_again(
+        gl: &Gl<'_>,
+        renderer: &mut TerminalRenderer,
+        atlas: &mut GlyphAtlas,
+        snap_images: &HashMap<u64, InlineImage>,
+        colors: &ImagePalette,
+    ) -> super::UploadByteCounts {
+        let empty: Vec<f32> = Vec::new();
         let mut ids: Vec<u64> = snap_images.keys().copied().collect();
         ids.sort_unstable();
         let image_verts = vec![9.0_f32; 24 * ids.len()];
@@ -3550,7 +3684,7 @@ mod upload_byte_attribution_tests {
                 image_id,
             })
             .collect();
-        draw(
+        draw_with_colors(
             renderer,
             gl,
             atlas,
@@ -3560,14 +3694,62 @@ mod upload_byte_attribution_tests {
             &image_verts,
             &image_draw_order,
             snap_images,
+            colors,
         )
     }
 
+    /// Colours whose indices resolve to recognisable values: palette entry
+    /// `i` is `(i, 0, 0)` (so `(4, 0, 0)` for index 254), the default
+    /// background is `(200, 0, 0)`, and the cursor is `cursor`.
+    fn marker_colors(cursor: (u8, u8, u8)) -> ImagePaletteColors {
+        let mut palette = [(0, 0, 0); 256];
+        for (index, entry) in (0..=u8::MAX).zip(palette.iter_mut()) {
+            *entry = (index, 0, 0);
+        }
+        ImagePaletteColors::new(
+            &freminal_common::colors::ResolvedColors {
+                palette,
+                foreground: (201, 0, 0),
+                background: (200, 0, 0),
+                selection_background: (202, 0, 0),
+                selection_foreground: (203, 0, 0),
+            },
+            CursorImageColors {
+                cursor,
+                cursor_text: (204, 0, 0),
+            },
+        )
+    }
+
+    /// A pane palette holding [`marker_colors`] for `cursor`, as the
+    /// renderer's first rebuild would make it.
+    fn marker_palette(cursor: (u8, u8, u8)) -> ImagePalette {
+        let mut palette = ImagePalette::default();
+        palette.replace_if_changed(marker_colors(cursor));
+        palette
+    }
+
+    /// The bytes of the most recent `tex_image_2d` / `tex_sub_image_2d`
+    /// upload recorded by `gl`, as the facade logged them (a length only).
+    fn recorded_texture_upload_bytes(gl: &Gl<'_>, method: &str) -> Vec<u64> {
+        gl.recorded()
+            .expect("recording facade")
+            .calls()
+            .iter()
+            .filter(|call| call.method == method)
+            .filter_map(|call| match call.payload {
+                GlCallPayload::Upload { bytes } => Some(bytes),
+                GlCallPayload::None | GlCallPayload::Draw { .. } => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn an_indexed_image_is_never_uploaded_while_an_rgba_image_beside_it_is() {
+    fn an_indexed_image_uploads_its_resolved_rgba_alongside_a_direct_rgba_image() {
         use freminal_terminal_emulator::ImagePixelFormat;
 
         let (gl, mut renderer) = init_renderer();
+        let palette = marker_palette((9, 9, 9));
         let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
         snap_images.insert(
             1,
@@ -3577,58 +3759,168 @@ mod upload_byte_attribution_tests {
             2,
             make_indexed_test_image(2, 4, 4, ImagePixelFormat::IndexedAlpha16),
         );
-        snap_images.insert(3, make_test_image(3, 4, 4)); // 4*4*4 = 64 bytes
+        snap_images.insert(3, make_test_image(3, 4, 4));
 
         let mut atlas = GlyphAtlas::new(32, 128);
-        let uploads = draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images);
+        let uploads =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
 
-        assert_eq!(
-            uploads.image_texture_bytes, 64,
-            "only the RGBA image's 64 bytes may reach the texture upload"
-        );
+        // Three 4x4 images, each uploaded as 4*4*4 = 64 RGBA bytes, whatever
+        // their stored format: the byte accounting reports what reached the
+        // driver, not the size of the stored indices.
+        assert_eq!(uploads.image_texture_bytes, 3 * 64);
         let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("create_texture"), 3);
+        assert_eq!(state.count_of("tex_image_2d"), 3);
         assert_eq!(
-            state.count_of("tex_image_2d"),
-            1,
-            "exactly one texture upload: the RGBA image"
+            recorded_texture_upload_bytes(&gl, "tex_image_2d"),
+            vec![64, 64, 64],
+            "every texture upload is exactly width x height x 4 bytes"
         );
-        assert_eq!(state.count_of("create_texture"), 1);
     }
 
     #[test]
-    fn an_indexed_image_alone_creates_no_texture_and_no_upload() {
+    fn a_large_indexed_image_uploads_four_bytes_per_pixel_not_its_stored_size() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let palette = marker_palette((9, 9, 9));
+        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        snap_images.insert(
+            1,
+            make_indexed_test_image(1, 8, 6, ImagePixelFormat::Indexed8),
+        );
+        assert_eq!(snap_images[&1].pixels.len(), 8 * 6, "stored as 1 byte/px");
+
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let uploads =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+
+        assert_eq!(uploads.image_texture_bytes, 8 * 6 * 4);
+        assert_eq!(
+            recorded_texture_upload_bytes(&gl, "tex_image_2d"),
+            vec![8 * 6 * 4]
+        );
+    }
+
+    #[test]
+    fn an_indexed_image_whose_size_does_not_match_its_pixels_is_not_uploaded() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let palette = marker_palette((9, 9, 9));
+        let mut malformed = make_indexed_test_image(1, 8, 8, ImagePixelFormat::Indexed8);
+        // 8x8 declared, but only 10 index bytes: resolving would give 40
+        // bytes where the texture upload reads 256.
+        malformed.pixels = Arc::new(vec![0u8; 10]);
+        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        snap_images.insert(1, malformed);
+
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let uploads =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+
+        assert_eq!(uploads.image_texture_bytes, 0);
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("create_texture"), 0);
+        assert_eq!(state.count_of("tex_image_2d"), 0);
+    }
+
+    #[test]
+    fn a_palette_change_reuploads_an_indexed_image_in_place_with_unchanged_pixels() {
         use freminal_terminal_emulator::ImagePixelFormat;
 
         let (gl, mut renderer) = init_renderer();
         let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
         snap_images.insert(
             1,
-            make_indexed_test_image(1, 8, 8, ImagePixelFormat::Indexed8),
+            make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
+        );
+        let mut atlas = GlyphAtlas::new(32, 128);
+
+        let mut palette = marker_palette((9, 9, 9));
+        let first =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(first.image_texture_bytes, 64);
+
+        // A rebuild that leaves every colour alone does not bump the
+        // generation: same colours, same pixel `Arc`, nothing to upload.
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        let before = palette.generation();
+        palette.replace_if_changed(marker_colors((9, 9, 9)));
+        assert_eq!(palette.generation(), before);
+        let steady = draw_images_again(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(steady.image_texture_bytes, 0);
+        assert_eq!(
+            gl.recorded()
+                .expect("recording facade")
+                .count_of("tex_sub_image_2d"),
+            0
         );
 
-        let mut atlas = GlyphAtlas::new(32, 128);
-        let uploads = draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images);
-
-        assert_eq!(uploads.image_texture_bytes, 0);
+        // A different cursor colour bumps the generation: the same pixel
+        // `Arc` and the same size must be re-uploaded, in place.
+        palette.replace_if_changed(marker_colors((10, 10, 10)));
+        assert_ne!(palette.generation(), before);
+        let recoloured = draw_images_again(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(recoloured.image_texture_bytes, 64);
         let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("tex_sub_image_2d"), 1);
         assert_eq!(state.count_of("create_texture"), 0);
+        assert_eq!(state.count_of("delete_texture"), 0);
+        assert_eq!(
+            recorded_texture_upload_bytes(&gl, "tex_sub_image_2d"),
+            vec![64]
+        );
+
+        // The same generation again is current.
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        let settled = draw_images_again(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(settled.image_texture_bytes, 0);
+    }
+
+    #[test]
+    fn a_direct_rgba_image_is_not_reuploaded_when_the_palette_changes() {
+        let (gl, mut renderer) = init_renderer();
+        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        snap_images.insert(1, make_test_image(1, 4, 4));
+        let mut atlas = GlyphAtlas::new(32, 128);
+
+        let mut palette = marker_palette((9, 9, 9));
+        let first =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(first.image_texture_bytes, 64);
+
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        palette.replace_if_changed(marker_colors((10, 10, 10)));
+        let after = draw_images_again(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+        assert_eq!(after.image_texture_bytes, 0);
+        let state = gl.recorded().expect("recording facade");
         assert_eq!(state.count_of("tex_image_2d"), 0);
         assert_eq!(state.count_of("tex_sub_image_2d"), 0);
     }
 
     #[test]
-    fn replacing_an_rgba_image_with_an_indexed_one_deletes_its_texture() {
+    fn replacing_an_rgba_image_with_an_indexed_one_reuploads_in_place() {
         use freminal_terminal_emulator::ImagePixelFormat;
 
         let (gl, mut renderer) = init_renderer();
+        let palette = marker_palette((9, 9, 9));
         let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
         snap_images.insert(1, make_test_image(1, 4, 4));
         let mut atlas = GlyphAtlas::new(32, 128);
-        let first = draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images);
+        let first =
+            draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
         assert_eq!(first.image_texture_bytes, 64);
 
-        // Same id, same size, now indexed: the stale RGBA texture must go
-        // and nothing may be uploaded in its place.
+        // Same id, same size, now indexed (a re-transmit): a new pixel `Arc`
+        // and a resolved colour source, so the texture is refreshed in place.
         if let Some(state) = gl.recorded() {
             state.clear();
         }
@@ -3636,29 +3928,38 @@ mod upload_byte_attribution_tests {
             1,
             make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
         );
-        let mut atlas = GlyphAtlas::new(32, 128);
-        let empty: Vec<f32> = Vec::new();
-        let image_verts = vec![9.0_f32; 24];
-        let image_draw_order = vec![ImageDrawEntry {
-            instance_id: 0,
-            image_id: 1,
-        }];
-        let second = draw(
-            &mut renderer,
-            &gl,
-            &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &image_verts,
-            &image_draw_order,
-            &snap_images,
-        );
+        let second = draw_images_again(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
 
-        assert_eq!(second.image_texture_bytes, 0);
+        assert_eq!(second.image_texture_bytes, 64);
         let state = gl.recorded().expect("recording facade");
-        assert_eq!(state.count_of("delete_texture"), 1);
-        assert_eq!(state.count_of("tex_sub_image_2d"), 0);
+        assert_eq!(state.count_of("tex_sub_image_2d"), 1);
+        assert_eq!(state.count_of("delete_texture"), 0);
+    }
+
+    #[test]
+    fn an_indexed_image_that_leaves_the_snapshot_has_its_texture_deleted() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let palette = marker_palette((9, 9, 9));
+        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        snap_images.insert(
+            1,
+            make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
+        );
+        let mut atlas = GlyphAtlas::new(32, 128);
+        draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
+
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        draw_images_again(&gl, &mut renderer, &mut atlas, &HashMap::new(), &palette);
+        assert_eq!(
+            gl.recorded()
+                .expect("recording facade")
+                .count_of("delete_texture"),
+            1
+        );
     }
 
     #[test]
@@ -3898,6 +4199,7 @@ mod upload_byte_attribution_tests {
             10.0,
             20.0,
             background,
+            &ImagePalette::default(),
             1.0,
             BackgroundImageMode::default(),
             None,
@@ -4014,5 +4316,138 @@ mod upload_byte_attribution_tests {
         // Both quads on the same frame sum.
         let both = cursor_only_with_background(&mut renderer, &gl, &mut atlas, base_filled());
         assert_eq!(both.background_quad_vbo_bytes, 96 + 144);
+    }
+}
+
+/// What bytes an image's texture is uploaded with, and when that upload is
+/// current, with no GL context involved.
+#[cfg(test)]
+mod image_upload_tests {
+    use super::{
+        Cow, ImagePalette, ImagePixelFormat, InlineImage, TextureColors, prepare_image_upload,
+    };
+    use crate::gui::renderer::image_palette::{CursorImageColors, ImagePaletteColors};
+    use freminal_common::colors::ResolvedColors;
+    use freminal_terminal_emulator::{AnimationControl, ImageSizeMode};
+    use std::sync::Arc;
+
+    /// Palette entry `i` is `(i, 1, 2)`; background `(200, 1, 2)`; cursor
+    /// `cursor`.
+    fn colors(cursor: (u8, u8, u8)) -> ImagePaletteColors {
+        let mut table = [(0, 0, 0); 256];
+        for (index, entry) in (0..=u8::MAX).zip(table.iter_mut()) {
+            *entry = (index, 1, 2);
+        }
+        ImagePaletteColors::new(
+            &ResolvedColors {
+                palette: table,
+                foreground: (201, 1, 2),
+                background: (200, 1, 2),
+                selection_background: (202, 1, 2),
+                selection_foreground: (203, 1, 2),
+            },
+            CursorImageColors {
+                cursor,
+                cursor_text: (204, 1, 2),
+            },
+        )
+    }
+
+    /// A pane palette holding [`colors`] for `cursor`.
+    fn palette(cursor: (u8, u8, u8)) -> ImagePalette {
+        let mut palette = ImagePalette::default();
+        palette.replace_if_changed(colors(cursor));
+        palette
+    }
+
+    fn image(
+        width_px: u32,
+        height_px: u32,
+        format: ImagePixelFormat,
+        pixels: Vec<u8>,
+    ) -> InlineImage {
+        InlineImage {
+            id: 1,
+            pixels: Arc::new(pixels),
+            pixel_format: format,
+            width_px,
+            height_px,
+            display_cols: 1,
+            display_rows: 1,
+            size_mode: ImageSizeMode::NativePixels,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+        }
+    }
+
+    #[test]
+    fn an_indexed8_image_resolves_each_index_through_the_palette() {
+        let img = image(2, 2, ImagePixelFormat::Indexed8, vec![0, 248, 252, 254]);
+        let upload = prepare_image_upload(&img, 0, &palette((9, 8, 7))).unwrap();
+        assert_eq!(
+            upload.rgba.as_ref(),
+            [
+                0, 1, 2, 255, // palette[0]
+                200, 1, 2, 255, // default background
+                9, 8, 7, 255, // cursor
+                4, 1, 2, 255, // ANSI blue
+            ]
+        );
+        assert!(matches!(upload.rgba, Cow::Owned(_)));
+    }
+
+    #[test]
+    fn an_indexed_alpha16_image_keeps_the_stored_alpha() {
+        let img = image(2, 1, ImagePixelFormat::IndexedAlpha16, vec![5, 10, 248, 0]);
+        let upload = prepare_image_upload(&img, 0, &palette((9, 8, 7))).unwrap();
+        assert_eq!(upload.rgba.as_ref(), [5, 1, 2, 10, 200, 1, 2, 0]);
+    }
+
+    #[test]
+    fn a_direct_image_borrows_its_pixels_without_copying() {
+        let img = image(1, 1, ImagePixelFormat::Rgba8, vec![1, 2, 3, 4]);
+        let upload = prepare_image_upload(&img, 0, &palette((9, 8, 7))).unwrap();
+        assert!(matches!(upload.rgba, Cow::Borrowed(_)));
+        assert!(std::ptr::eq(upload.rgba.as_ref(), img.pixels.as_slice()));
+        assert_eq!(upload.colors, TextureColors::Direct);
+    }
+
+    #[test]
+    fn an_indexed_image_with_the_wrong_pixel_count_has_no_upload() {
+        let short = image(4, 4, ImagePixelFormat::Indexed8, vec![0; 15]);
+        assert!(prepare_image_upload(&short, 0, &palette((9, 8, 7))).is_none());
+        let long = image(4, 4, ImagePixelFormat::IndexedAlpha16, vec![0; 34]);
+        assert!(prepare_image_upload(&long, 0, &palette((9, 8, 7))).is_none());
+    }
+
+    #[test]
+    fn indexed_textures_are_current_until_the_palette_generation_moves() {
+        let indexed = ImagePixelFormat::Indexed8;
+        let mut pane = palette((9, 8, 7));
+        let uploaded_under = TextureColors::wanted(indexed, &pane);
+
+        // Equal colours replacing equal colours: the texture stays current.
+        pane.replace_if_changed(colors((9, 8, 7)));
+        assert_eq!(TextureColors::wanted(indexed, &pane), uploaded_under);
+
+        // Any colour change makes it stale, even if the colours later
+        // return to what the texture was resolved under.
+        pane.replace_if_changed(colors((1, 2, 3)));
+        assert_ne!(TextureColors::wanted(indexed, &pane), uploaded_under);
+        pane.replace_if_changed(colors((9, 8, 7)));
+        assert_ne!(TextureColors::wanted(indexed, &pane), uploaded_under);
+    }
+
+    #[test]
+    fn a_direct_texture_never_depends_on_the_palette_generation() {
+        let mut pane = palette((9, 8, 7));
+        let before = TextureColors::wanted(ImagePixelFormat::Rgba8, &pane);
+        pane.replace_if_changed(colors((1, 2, 3)));
+        assert_eq!(
+            TextureColors::wanted(ImagePixelFormat::Rgba8, &pane),
+            before
+        );
+        assert_eq!(before, TextureColors::Direct);
     }
 }

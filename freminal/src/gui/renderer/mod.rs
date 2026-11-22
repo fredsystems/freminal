@@ -20,6 +20,8 @@
 //!   toast passes without a GUI event loop, for use with the GL recording
 //!   facade; see its module docs for what it does and does not
 //!   represent.
+//! - [`image_palette`] — resolution of palette-indexed inline images to RGBA
+//!   from the pane's current colours ([`image_palette::ImagePalette`]).
 //! - `shaders` — GLSL source string constants for the four shader passes
 //!   (decoration, background, foreground, image).
 //! - [`vertex`] — CPU-side vertex/instance builders, `FgRenderOptions`, and helpers.
@@ -57,6 +59,7 @@ pub mod gpu_profiling;
 pub mod headless;
 #[cfg(all(test, feature = "gl-recording"))]
 mod headless_workloads;
+pub mod image_palette;
 #[cfg(all(test, feature = "gl-recording"))]
 mod init_failure_tests;
 // Phase 2 is Linux-only, and the `target_os` gate is load-bearing rather
@@ -81,6 +84,7 @@ pub mod vertex;
 
 pub use gl_init_state::GlInitState;
 pub use gpu::{PaneBackground, TerminalRenderer, WindowPostRenderer};
+pub use image_palette::{CursorImageColors, ImagePalette, ImagePaletteColors};
 pub use retire::{GlRetireQueue, WindowGlTeardown};
 pub use toast_pass::{ToastQuad, ToastRenderer};
 pub use toast_text_pass::{ToastTextMetrics, ToastTextRenderer, ToastTextRun};

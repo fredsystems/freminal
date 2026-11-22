@@ -42,8 +42,9 @@ use super::{
         frame_drain::WindowFocus,
         ligature_shaping::LigatureShaping,
         renderer::{
-            BackgroundFrame, CursorBlinkPhase, CursorDrawParams, CursorVertRange, FgRenderOptions,
-            GlRetireQueue, ImageDrawEntry, MatchHighlight, PaneBackground, TerminalRenderer,
+            BackgroundFrame, CursorBlinkPhase, CursorDrawParams, CursorImageColors,
+            CursorVertRange, FgRenderOptions, GlRetireQueue, ImageDrawEntry, ImagePalette,
+            ImagePaletteColors, MatchHighlight, PaneBackground, TerminalRenderer,
             WindowPostRenderer, build_background_instances, build_cursor_verts_only,
             build_foreground_instances, build_image_verts, gl_facade::Gl,
         },
@@ -1282,6 +1283,21 @@ pub struct RenderState {
     /// Snapshot image map from the last full rebuild, cloned into `RenderState`
     /// so the `PaintCallback` closure (`Send`+`Sync`) can pass it to `draw_with_verts`.
     pub(super) snap_images: std::collections::HashMap<u64, InlineImage>,
+    /// The pane's colours as of the last full rebuild, which palette-indexed
+    /// images in [`Self::snap_images`] resolve through at texture upload,
+    /// with a generation that advances exactly when they change (see
+    /// [`ImagePalette`]).
+    ///
+    /// Updated by the full-rebuild block alongside `snap_images` and, like
+    /// it, retained for cursor-only frames (which never upload image
+    /// textures). The block compares the new colours with the current ones
+    /// exactly, so a rebuild that changed no colour leaves every indexed
+    /// texture current.
+    /// A colour change that reaches an indexed image therefore always arrives
+    /// through a full rebuild: theme and resolved-colour changes already force
+    /// one, and a cursor-colour change does too whenever an indexed image is
+    /// visible (`indexed_image_colors_changed`).
+    pub(super) image_palette: ImagePalette,
     /// The exact float range (not byte range) the cursor occupies in
     /// `deco_verts`; always the buffer's final region.  Set after every full
     /// vertex rebuild from [`build_background_instances`]'s return value, and
@@ -1408,6 +1424,7 @@ pub fn new_render_state(window_post: Arc<Mutex<WindowPostRenderer>>) -> Arc<Mute
         image_verts: Vec::new(),
         image_draw_order: Vec::new(),
         snap_images: std::collections::HashMap::new(),
+        image_palette: ImagePalette::default(),
         cursor_vert_range: None,
         cell_width_px: 0.0,
         cell_height_px: 0.0,
@@ -1767,6 +1784,17 @@ pub struct PaneRenderCache {
     /// detects the change and forces a full rebuild + texture re-upload even
     /// though `content_changed`/`image_frame_changed` stay false.
     pub(super) last_rendered_image_pixel_ptrs: std::collections::HashMap<u64, usize>,
+    /// The cursor and cursor-text colours that the last full rebuild resolved
+    /// palette-indexed images against, or `None` before the first rebuild (and
+    /// after [`Self::invalidate_content`]).
+    ///
+    /// Recorded only by the full-rebuild block, never by the cursor-only path:
+    /// the cursor-only path advances `previous_cursor_color_override` every
+    /// frame, so comparing against that would lose the difference between the
+    /// colours the image texture was last uploaded under and the colours now.
+    /// Compared in `evaluate_frame_dirty_state` to decide whether a visible
+    /// indexed image has gone stale.
+    pub(super) last_rebuild_cursor_colors: Option<CursorImageColors>,
     /// Damage report for the frame just rendered.
     ///
     /// Records which render path this pane took, so the per-window
@@ -1879,6 +1907,7 @@ impl PaneRenderCache {
             previous_fold_epoch: 0,
             placeholder_hit_rects: Vec::new(),
             last_rendered_image_pixel_ptrs: std::collections::HashMap::new(),
+            last_rebuild_cursor_colors: None,
             last_frame_cursor_damage: crate::gui::renderer::PaneFrameDamage::Unchanged,
             pending_repaint_delay: None,
             pointer_report_inputs: PanePointerReportInputs::default(),
@@ -1973,6 +2002,7 @@ impl PaneRenderCache {
         self.last_rendered_row_epochs = None;
         self.shaping_cache.clear();
         self.last_rendered_image_pixel_ptrs.clear();
+        self.last_rebuild_cursor_colors = None;
     }
 
     /// Record that some in-frame animation (bell flash, cursor trail,
@@ -2407,6 +2437,7 @@ pub(super) const fn decide_full_rebuild(
                 || observations.hover_changed
                 || observations.image_frame_changed
                 || observations.image_pixels_changed
+                || observations.indexed_image_colors_changed
                 || matches!(prior, PriorVertexState::NeverBuilt)
             {
                 Some(FullRebuildDamage::Full)
@@ -3970,6 +4001,19 @@ impl FreminalTerminalWidget {
                     // Clone the image map into RenderState so the PaintCallback
                     // (which must be Send+Sync+'static) can pass it to the renderer.
                     rs_ref.snap_images.clone_from(snap.images.as_ref());
+                    // The colours palette-indexed images resolve through at
+                    // upload. Built here, once per full rebuild, so a
+                    // direct-colour pane pays one small copy and compare per
+                    // rebuild and nothing per frame. Replaced (and the
+                    // generation bumped) only when they differ exactly.
+                    let cursor_colors =
+                        CursorImageColors::of(snap.theme, snap.cursor_color_override);
+                    rs_ref
+                        .image_palette
+                        .replace_if_changed(ImagePaletteColors::new(
+                            &snap.resolved_colors,
+                            cursor_colors,
+                        ));
                     // Overwrite each animated image's pixels with the frame
                     // currently selected by the GUI-side wall-clock playback
                     // clock. `build_image_verts` above only reads
@@ -4049,6 +4093,10 @@ impl FreminalTerminalWidget {
                     // the full-rebuild path forever.
                     cache.last_rendered_image_pixel_ptrs =
                         build_image_pixel_ptrs(&snap.images, |id| view_state.selected_frame(id));
+                    // The cursor colours the indexed-image textures resolve
+                    // under as of this rebuild; see the field's doc for why
+                    // only this block records it.
+                    cache.last_rebuild_cursor_colors = Some(cursor_colors);
 
                     cache.last_frame_cursor_damage = match full_rebuild_damage {
                         // Report this pane's OWN rect
@@ -4405,6 +4453,7 @@ impl FreminalTerminalWidget {
                                 cw,
                                 ch,
                                 background,
+                                &rs_ref.image_palette,
                                 bg_image_opacity,
                                 bg_image_mode,
                                 restore_fbo,
@@ -4427,6 +4476,7 @@ impl FreminalTerminalWidget {
                             cw,
                             ch,
                             background,
+                            &rs_ref.image_palette,
                             bg_image_opacity,
                             bg_image_mode,
                             restore_fbo,
@@ -6357,6 +6407,7 @@ mod render_state_tests {
             image_verts: Vec::new(),
             image_draw_order: Vec::new(),
             snap_images: std::collections::HashMap::new(),
+            image_palette: ImagePalette::default(),
             cell_width_px: 0.0,
             cell_height_px: 0.0,
             bg_opacity: 1.0,
@@ -7510,6 +7561,7 @@ mod full_rebuild_decision_tests {
             hover_changed: false,
             image_frame_changed: false,
             image_pixels_changed: false,
+            indexed_image_colors_changed: false,
             text_blink_changed: false,
         }
     }
@@ -7573,6 +7625,7 @@ mod full_rebuild_decision_tests {
             hover_changed: true,
             image_frame_changed: true,
             image_pixels_changed: true,
+            indexed_image_colors_changed: true,
             text_blink_changed: true,
         };
         assert_eq!(
@@ -7615,7 +7668,7 @@ mod full_rebuild_decision_tests {
 
     #[test]
     fn reevaluate_rebuilds_in_full_for_each_trigger_individually() {
-        let triggers: [(&str, FrameDirtyObservations); 7] = [
+        let triggers: [(&str, FrameDirtyObservations); 8] = [
             (
                 "content_changed",
                 FrameDirtyObservations {
@@ -7655,6 +7708,13 @@ mod full_rebuild_decision_tests {
                 "image_pixels_changed",
                 FrameDirtyObservations {
                     image_pixels_changed: true,
+                    ..quiet()
+                },
+            ),
+            (
+                "indexed_image_colors_changed",
+                FrameDirtyObservations {
+                    indexed_image_colors_changed: true,
                     ..quiet()
                 },
             ),
