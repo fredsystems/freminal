@@ -1300,6 +1300,13 @@ the only defined bit is transient (`N == 1`). Freminal:
 Storage (orchestrator ruling 2026-11-21, option (a)): a typed hint field on `InlineImage` and
 on `ImageFrame`; the scope extends to their struct-literal sites, field addition only.
 
+**Done** (`e=` reporting left to 135.14). `ImageUsageHint { Persistent, Transient }` (bit 0 of
+`N`; other bits ignored); `EvictionTier` orders unplaced transient, unplaced persistent, then
+placed, oldest first in each; `a=f` merges `N` with the base or edited frame's hint, `a=c`
+merges source and destination; `a=p` ignores `N`; deleting the root carries the promoted
+frame's hint. (A report that `cargo clippy --workspace --all-targets --all-features` fails was
+checked and does not reproduce; 135.C3 stays closed.)
+
 Tests: `N=1` on a transmit still stores the image; under base-quota pressure a transient
 unplaced image is evicted before an older non-transient unplaced one, and a placed transient
 image is not preferred; a composited frame inherits the hint (both `a=f`-with-base and
