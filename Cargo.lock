@@ -1531,7 +1531,6 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "unicode-width",
  "winit",
 ]
 

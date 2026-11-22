@@ -22,6 +22,7 @@ use freminal_common::buffer_states::{
     fonts::{BlinkState, FontDecorationFlags, FontWeight},
     format_tag::FormatTag,
     tchar::TChar,
+    unicode_cells::{CodepointWidth, codepoint_width},
 };
 use freminal_terminal_emulator::LineWidth;
 
@@ -159,7 +160,7 @@ pub struct ShapingCache {
 /// base character combined with different combining marks, or a base
 /// character alone versus the same base character plus a variation
 /// selector — can therefore produce byte-identical `text` while
-/// `TChar::display_width()` reports different total widths for the two
+/// the stored cell widths differ between the two
 /// clusters. Without `char_widths` in the key, the second run's cache
 /// lookup would hit the first run's entry and reuse its `cell_width`s,
 /// corrupting the second run's cell-grid layout (glyphs would occupy the
@@ -370,9 +371,11 @@ impl ShapingCache {
 
     /// Shape all visible lines, using cached results where possible.
     ///
-    /// `visible_chars` and `visible_tags` come directly from the
-    /// `TerminalSnapshot`.  The function splits them into per-line segments,
-    /// hashes each line, and only re-shapes lines whose hash changed.
+    /// `visible_chars`, `visible_widths` and `visible_tags` come directly
+    /// from the `TerminalSnapshot`; `visible_widths` is the column span of
+    /// each `visible_chars` entry and must be the same length.  The function
+    /// splits them into per-line segments, hashes each line, and only
+    /// re-shapes lines whose hash changed.
     ///
     /// Returns a `Vec<Arc<ShapedLine>>` with one entry per visible line.
     /// Cache hits are cheap `Arc` refcount bumps — no deep clone.
@@ -382,6 +385,7 @@ impl ShapingCache {
     pub fn shape_visible(
         &mut self,
         visible_chars: &[TChar],
+        visible_widths: &[u8],
         visible_tags: &[FormatTag],
         clusters: &impl ClusterLookup,
         term_width: usize,
@@ -390,7 +394,7 @@ impl ShapingCache {
         ligatures: LigatureShaping,
         visible_line_widths: &[LineWidth],
     ) -> Vec<Arc<ShapedLine>> {
-        let lines = split_into_lines(visible_chars);
+        let lines = split_into_lines(visible_chars, visible_widths);
         let line_count = lines.len();
 
         // Resize cache to match line count.
@@ -411,14 +415,20 @@ impl ShapingCache {
         // survives across any number of quiet calls.
         let mut run_cache_rotated = false;
 
-        for (line_idx, line_chars) in lines.iter().enumerate() {
+        for (line_idx, &(line_chars, line_widths)) in lines.iter().enumerate() {
             let lw = visible_line_widths
                 .get(line_idx)
                 .copied()
                 .unwrap_or_default();
 
             // Include line_width in hash so cache invalidates when DECDWL/DECDHL changes.
-            let mut line_hash = hash_line(line_chars, visible_tags, clusters, global_offset);
+            let mut line_hash = hash_line(
+                line_chars,
+                line_widths,
+                visible_tags,
+                clusters,
+                global_offset,
+            );
             {
                 let mut h = FxHasher::default();
                 line_hash.hash(&mut h);
@@ -444,6 +454,7 @@ impl ShapingCache {
                 }
                 let runs = segment_line(
                     line_chars,
+                    line_widths,
                     visible_tags,
                     clusters,
                     global_offset,
@@ -548,25 +559,39 @@ impl ShapingCache {
 //  Line splitting
 // ---------------------------------------------------------------------------
 
-/// Split a flat `TChar` array into per-line segments.
+/// One line of the flat arrays: its characters and their column spans.
+type LineSlices<'a> = (&'a [TChar], &'a [u8]);
+
+/// Split a flat `TChar` array and its parallel column spans into per-line
+/// segments.
 ///
-/// Lines are delimited by `TChar::NewLine`.  The `NewLine` characters themselves
-/// are NOT included in the returned slices.
+/// Lines are delimited by `TChar::NewLine`.  The `NewLine` characters (and
+/// their span entries) are NOT included in the returned slices.  Each
+/// line's span slice covers the same index range as its character slice, so
+/// the two stay aligned across every line.  `widths` shorter than `chars` is
+/// a caller bug (debug assertion); in release the affected lines get a short
+/// or empty span slice and the run builder falls back to one column per
+/// missing entry.
 #[inline]
-fn split_into_lines(chars: &[TChar]) -> Vec<&[TChar]> {
+fn split_into_lines<'a>(chars: &'a [TChar], widths: &'a [u8]) -> Vec<LineSlices<'a>> {
+    debug_assert_eq!(
+        chars.len(),
+        widths.len(),
+        "visible_widths must be parallel to visible_chars"
+    );
     let mut lines = Vec::new();
     let mut start = 0;
 
     for (i, ch) in chars.iter().enumerate() {
         if matches!(ch, TChar::NewLine) {
-            lines.push(&chars[start..i]);
+            lines.push((&chars[start..i], widths.get(start..i).unwrap_or_default()));
             start = i + 1;
         }
     }
 
     // Trailing content after the last NewLine (or the entire array if no NewLine).
     if start <= chars.len() {
-        lines.push(&chars[start..]);
+        lines.push((&chars[start..], widths.get(start..).unwrap_or_default()));
     }
 
     lines
@@ -583,6 +608,7 @@ fn split_into_lines(chars: &[TChar]) -> Vec<&[TChar]> {
 /// not security-sensitive.
 fn hash_line(
     line_chars: &[TChar],
+    line_widths: &[u8],
     tags: &[FormatTag],
     clusters: &impl ClusterLookup,
     global_offset: usize,
@@ -606,6 +632,10 @@ fn hash_line(
             TChar::NewLine => 3u8.hash(&mut hasher),
         }
     }
+
+    // Hash the column spans: the same text at a different width lays out
+    // differently, so it must not hit the same cache entry.
+    line_widths.hash(&mut hasher);
 
     // Hash overlapping tags.
     let line_end = global_offset + line_chars.len();
@@ -681,8 +711,14 @@ fn same_format(a: &FormatTag, b: &FormatTag) -> bool {
 }
 
 /// Segment a single line into `TextRun`s based on format and face boundaries.
+///
+/// `line_widths` is the column span of each `line_chars` entry (one slice
+/// element per character); the runs' column positions and per-character
+/// widths come from it.  A span missing from a short slice counts as one
+/// column.
 fn segment_line(
     line_chars: &[TChar],
+    line_widths: &[u8],
     tags: &[FormatTag],
     clusters: &impl ClusterLookup,
     global_offset: usize,
@@ -692,6 +728,12 @@ fn segment_line(
     if line_chars.is_empty() {
         return Vec::new();
     }
+    debug_assert_eq!(
+        line_chars.len(),
+        line_widths.len(),
+        "line widths must be parallel to line chars"
+    );
+    let span_at = |i: usize| line_widths.get(i).copied().map_or(1, usize::from);
 
     let mut runs = Vec::new();
     let mut run_col_start: usize = 0;
@@ -704,7 +746,7 @@ fn segment_line(
     let first_tag = tag_at_position(tags, global_offset);
     let first_style = GlyphStyle::from_format(&first_tag.font_weight, first_tag.font_decorations);
     let (first_face, _) = font_manager.resolve_glyph(first_char, first_style);
-    let first_width = line_chars[0].display_width();
+    let first_width = span_at(0);
 
     let mut current_tag = first_tag;
     let mut current_face = first_face;
@@ -721,7 +763,7 @@ fn segment_line(
         let tag = tag_at_position(tags, gpos);
         let style = GlyphStyle::from_format(&tag.font_weight, tag.font_decorations);
         let (face, _) = font_manager.resolve_glyph(ch, style);
-        let width = tch.display_width();
+        let width = span_at(i);
 
         let format_changed = !same_format(current_tag, tag);
         let face_changed = face != current_face;
@@ -820,8 +862,11 @@ fn shape_runs(
 /// rasterisation, font fallback, and ligature features behave identically.
 ///
 /// `text` is treated as a single contiguous run with the given foreground
-/// color, normal weight, and no decorations.  Per-character cell widths are
-/// computed via `char::width_cjk` semantics (ASCII = 1, wide = 2).  Face
+/// color, normal weight, and no decorations.  Per-character cell widths come
+/// from the shared code point width table (narrow = 1, wide = 2); a
+/// zero-width code point is given one column, because this is chrome text
+/// with no cell to attach a mark to and a collapsed column would overlap its
+/// neighbour.  Face
 /// resolution falls back to the primary face for any character whose
 /// natural face cannot be determined — sufficient for the ASCII +
 /// triangle (`▶`) + ellipsis (`…`) glyphs used by the placeholder UI.
@@ -860,9 +905,9 @@ pub fn shape_placeholder_line(
     let chars: Vec<char> = text.chars().collect();
     let char_widths: Vec<usize> = chars
         .iter()
-        .map(|c| {
-            use unicode_width::UnicodeWidthChar;
-            UnicodeWidthChar::width(*c).unwrap_or(1).max(1)
+        .map(|&c| match codepoint_width(c) {
+            CodepointWidth::Zero | CodepointWidth::One => 1,
+            CodepointWidth::Two => 2,
         })
         .collect();
 
@@ -1178,6 +1223,7 @@ fn build_tofu_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::test_support::natural_widths;
     use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
     use freminal_common::config::Config;
 
@@ -1246,29 +1292,163 @@ mod tests {
     #[test]
     fn split_empty() {
         let chars: Vec<TChar> = vec![];
-        let lines = split_into_lines(&chars);
+        let widths = natural_widths(&chars);
+        let lines = split_into_lines(&chars, &widths);
         assert_eq!(lines.len(), 1); // One empty trailing line.
-        assert_eq!(lines[0], [] as [TChar; 0]);
+        assert_eq!(lines[0].0, [] as [TChar; 0]);
+        assert_eq!(lines[0].1, [] as [u8; 0]);
     }
 
     #[test]
     fn split_single_line() {
         let chars = vec![TChar::Ascii(b'A'), TChar::Ascii(b'B')];
-        let lines = split_into_lines(&chars);
+        let widths = natural_widths(&chars);
+        let lines = split_into_lines(&chars, &widths);
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].len(), 2);
+        assert_eq!(lines[0].0.len(), 2);
     }
 
     #[test]
     fn split_two_lines() {
         let chars = vec![TChar::Ascii(b'A'), TChar::NewLine, TChar::Ascii(b'B')];
-        let lines = split_into_lines(&chars);
+        let widths = natural_widths(&chars);
+        let lines = split_into_lines(&chars, &widths);
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].len(), 1);
-        assert_eq!(lines[1].len(), 1);
+        assert_eq!(lines[0].0.len(), 1);
+        assert_eq!(lines[1].0.len(), 1);
+    }
+
+    #[test]
+    fn split_keeps_widths_aligned_with_chars() {
+        let chars = vec![
+            TChar::Ascii(b'a'),
+            TChar::from('中'),
+            TChar::NewLine,
+            TChar::NewLine,
+            TChar::Ascii(b'b'),
+        ];
+        let widths: Vec<u8> = vec![1, 2, 0, 0, 1];
+        let lines = split_into_lines(&chars, &widths);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].1, [1, 2]);
+        assert!(lines[1].0.is_empty() && lines[1].1.is_empty());
+        assert_eq!(lines[2].1, [1]);
+        for (line_chars, line_widths) in &lines {
+            assert_eq!(line_chars.len(), line_widths.len());
+        }
     }
 
     // -- Run segmentation --
+
+    #[test]
+    fn segment_run_columns_follow_stored_widths() {
+        // Both characters are narrow ASCII, but the first has a stored span
+        // of 2. The format boundary starts the second run at column 2, and
+        // the first run's per-character widths are the stored ones.
+        let mut fm = test_font_manager();
+        let chars = vec![TChar::Ascii(b'a'), TChar::Ascii(b'b')];
+        let widths: Vec<u8> = vec![2, 1];
+        let tags = vec![make_tag(0, 1), make_bold_tag(1, 2)];
+        let runs = segment_line(
+            &chars,
+            &widths,
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].col_start, 0);
+        assert_eq!(runs[0].col_count, 2);
+        assert_eq!(runs[0].char_widths, vec![2]);
+        assert_eq!(runs[1].col_start, 2);
+        assert_eq!(runs[1].col_count, 1);
+    }
+
+    #[test]
+    fn shape_visible_run_columns_follow_stored_widths_on_later_lines() {
+        let mut fm = test_font_manager();
+        #[allow(clippy::cast_precision_loss)]
+        let cell_w = fm.cell_width() as f32;
+        let mut cache = ShapingCache::new();
+        let chars = vec![
+            TChar::Ascii(b'z'),
+            TChar::NewLine,
+            TChar::Ascii(b'a'),
+            TChar::Ascii(b'b'),
+        ];
+        let widths: Vec<u8> = vec![1, 0, 2, 1];
+        let tags = vec![make_tag(0, 3), make_bold_tag(3, 4)];
+        let lines = cache.shape_visible(
+            &chars,
+            &widths,
+            &tags,
+            &ClusterTableView::default(),
+            80,
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+            &[],
+        );
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1].runs.len(), 2);
+        assert_eq!(lines[1].runs[1].col_start, 2);
+    }
+
+    #[test]
+    fn changed_width_with_same_text_is_a_cache_miss() {
+        let mut fm = test_font_manager();
+        #[allow(clippy::cast_precision_loss)]
+        let cell_w = fm.cell_width() as f32;
+        let mut cache = ShapingCache::new();
+        let chars = vec![TChar::Ascii(b'a'), TChar::Ascii(b'b')];
+        let tags = vec![make_tag(0, 2)];
+        for widths in [[1u8, 1], [2, 1]] {
+            let _ = cache.shape_visible(
+                &chars,
+                &widths,
+                &tags,
+                &ClusterTableView::default(),
+                80,
+                &mut fm,
+                cell_w,
+                LigatureShaping::Disabled,
+                &[],
+            );
+        }
+        assert_eq!(cache.stats().misses, 2, "a width change must re-shape");
+        assert_eq!(cache.stats().hits, 0);
+    }
+
+    #[test]
+    fn placeholder_line_widths_wide_is_two_and_mark_is_one() {
+        let mut fm = test_font_manager();
+        #[allow(clippy::cast_precision_loss)]
+        let cell_w = fm.cell_width() as f32;
+        let fg = freminal_common::colors::TerminalColor::Default;
+
+        // The text may split across faces, so sum over every run's glyphs.
+        let columns = |line: &ShapedLine| {
+            line.runs
+                .iter()
+                .flat_map(|r| r.glyphs.iter())
+                .map(|g| g.cell_width)
+                .sum::<usize>()
+        };
+
+        let wide = shape_placeholder_line("中", fg, &mut fm, cell_w, LigatureShaping::Disabled);
+        assert_eq!(columns(&wide), 2, "a wide CJK character takes two columns");
+
+        // A combining mark is zero-width in the table but chrome text keeps
+        // one column for it.
+        let mark =
+            shape_placeholder_line("\u{301}", fg, &mut fm, cell_w, LigatureShaping::Disabled);
+        assert_eq!(columns(&mark), 1, "a combining mark keeps one column");
+
+        let narrow = shape_placeholder_line("a", fg, &mut fm, cell_w, LigatureShaping::Disabled);
+        assert_eq!(columns(&narrow), 1);
+    }
 
     #[test]
     fn segment_ascii_single_run() {
@@ -1276,7 +1456,15 @@ mod tests {
         let chars = vec![TChar::Ascii(b'H'), TChar::Ascii(b'i')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].text, "Hi");
         assert_eq!(runs[0].col_start, 0);
@@ -1291,7 +1479,15 @@ mod tests {
         let chars = vec![TChar::Ascii(b'A'), TChar::Ascii(b'B')];
         let tags = vec![make_tag(0, 1), make_bold_tag(1, 2)];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0].text, "A");
         assert_eq!(runs[0].font_weight, FontWeight::Normal);
@@ -1310,7 +1506,15 @@ mod tests {
         let chars = vec![TChar::Ascii(b'A'), TChar::Ascii(b'B'), TChar::Ascii(b'C')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         let shaped = shape_runs(&runs, &fm, cell_w, LigatureShaping::Disabled);
 
         assert_eq!(shaped.len(), 1);
@@ -1342,7 +1546,15 @@ mod tests {
         let chars = vec![TChar::from('中')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         let shaped = shape_runs(&runs, &fm, cell_w, LigatureShaping::Disabled);
 
         assert_eq!(shaped.len(), 1);
@@ -1364,7 +1576,15 @@ mod tests {
         let chars = vec![TChar::from('😀')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         assert!(
             runs.iter().any(|r| r.face_id == FaceId::Emoji),
             "emoji must resolve to FaceId::Emoji (bundled Noto floor guarantees one)"
@@ -1386,7 +1606,15 @@ mod tests {
         let chars = vec![TChar::Ascii(b'A'), TChar::from('😀'), TChar::Ascii(b'B')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         // At minimum, ASCII and emoji should be in different runs if emoji face differs.
         // On systems without emoji font, they may all fall back to the same face.
         assert!(!runs.is_empty());
@@ -1407,6 +1635,7 @@ mod tests {
         // First call — cache miss.
         let r1 = cache.shape_visible(
             &chars,
+            &natural_widths(&chars),
             &tags,
             &ClusterTableView::default(),
             80,
@@ -1420,6 +1649,7 @@ mod tests {
         // Second call with identical input — cache hit.
         let r2 = cache.shape_visible(
             &chars,
+            &natural_widths(&chars),
             &tags,
             &ClusterTableView::default(),
             80,
@@ -1446,6 +1676,7 @@ mod tests {
 
         let _ = cache.shape_visible(
             &chars1,
+            &natural_widths(&chars1),
             &tags,
             &ClusterTableView::default(),
             80,
@@ -1459,6 +1690,7 @@ mod tests {
         let chars2 = vec![TChar::Ascii(b'Y')];
         let r2 = cache.shape_visible(
             &chars2,
+            &natural_widths(&chars2),
             &tags,
             &ClusterTableView::default(),
             80,
@@ -1560,7 +1792,7 @@ mod tests {
     /// FIRST Unicode scalar of a `TChar::Utf8` grapheme cluster (see that
     /// function's doc). Two different grapheme clusters that happen to
     /// share a first scalar therefore produce byte-identical `text` while
-    /// `TChar::display_width()` reports different total widths for the two
+    /// the stored cell widths differ between the two
     /// clusters — e.g. a base character alone versus the same base
     /// character combined with a wide combining mark. `run_a`/`run_b` below
     /// stand in for exactly that: identical `(face_id, ligatures, text)` but
@@ -1967,7 +2199,15 @@ mod tests {
             make_tag(1, 2),
         ];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         assert_eq!(runs.len(), 2, "color change must break the run");
         assert_eq!(runs[0].text, "-");
         assert_eq!(runs[1].text, ">");
@@ -1980,7 +2220,15 @@ mod tests {
         let chars = vec![TChar::Ascii(b'-'), TChar::Ascii(b'>')];
         let tags = vec![make_bold_tag(0, 1), make_tag(1, 2)];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         assert_eq!(runs.len(), 2, "style change must break the run");
         assert_eq!(runs[0].text, "-");
         assert_eq!(runs[1].text, ">");
@@ -1990,10 +2238,11 @@ mod tests {
     fn line_boundary_prevents_cross_line_ligature() {
         // "-\n>" — the '-' and '>' are on different lines so they cannot ligate.
         let chars = vec![TChar::Ascii(b'-'), TChar::NewLine, TChar::Ascii(b'>')];
-        let lines = split_into_lines(&chars);
+        let widths = natural_widths(&chars);
+        let lines = split_into_lines(&chars, &widths);
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].len(), 1, "first line has just '-'");
-        assert_eq!(lines[1].len(), 1, "second line has just '>'");
+        assert_eq!(lines[0].0.len(), 1, "first line has just '-'");
+        assert_eq!(lines[1].0.len(), 1, "second line has just '>'");
         // Each line is shaped independently, so no ligature can span them.
     }
 
@@ -2004,7 +2253,15 @@ mod tests {
         let chars = vec![TChar::Ascii(b'-'), TChar::Ascii(b'>')];
         let tags = vec![make_tag(0, 10)];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         assert_eq!(runs.len(), 1, "same-format run should not be broken");
         assert_eq!(runs[0].text, "->");
     }
@@ -2027,7 +2284,15 @@ mod tests {
             make_tag(1, 2),
         ];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         assert_eq!(runs.len(), 2, "background color change must break the run");
     }
 
@@ -2252,7 +2517,15 @@ mod tests {
         let chars: Vec<TChar> = text.bytes().map(TChar::Ascii).collect();
         let tags = vec![make_tag(0, text.len())];
 
-        let runs = segment_line(&chars, &tags, &ClusterTableView::default(), 0, 80, &mut fm);
+        let runs = segment_line(
+            &chars,
+            &natural_widths(&chars),
+            &tags,
+            &ClusterTableView::default(),
+            0,
+            80,
+            &mut fm,
+        );
         // A same-format ASCII run must stay a single run so a ligature can form.
         assert_eq!(runs.len(), 1, "`{text}` should be one run");
 
@@ -3193,11 +3466,14 @@ mod tests {
         );
         assert!(matches!(a, TChar::Cluster(_)) && matches!(b, TChar::Cluster(_)));
         let same_as_a = a;
-        let hash_a = hash_line(std::slice::from_ref(&a), &[], &table, 0);
-        assert_ne!(hash_a, hash_line(std::slice::from_ref(&b), &[], &table, 0));
+        let hash_a = hash_line(std::slice::from_ref(&a), &[1], &[], &table, 0);
+        assert_ne!(
+            hash_a,
+            hash_line(std::slice::from_ref(&b), &[1], &[], &table, 0)
+        );
         assert_eq!(
             hash_a,
-            hash_line(std::slice::from_ref(&same_as_a), &[], &table, 0)
+            hash_line(std::slice::from_ref(&same_as_a), &[1], &[], &table, 0)
         );
     }
 
@@ -3217,8 +3493,8 @@ mod tests {
         );
         assert_eq!(in_first, in_second, "both are id 0 of their own table");
         assert_ne!(
-            hash_line(std::slice::from_ref(&in_first), &[], &first, 0),
-            hash_line(std::slice::from_ref(&in_second), &[], &second, 0)
+            hash_line(std::slice::from_ref(&in_first), &[1], &[], &first, 0),
+            hash_line(std::slice::from_ref(&in_second), &[1], &[], &second, 0)
         );
     }
 }
@@ -3238,6 +3514,7 @@ mod shaping_cache_hit_rate {
     use super::{FormatTag, ShapingCache, ShapingCacheStats};
     use crate::gui::font_manager::FontManager;
     use crate::gui::ligature_shaping::LigatureShaping;
+    use crate::gui::test_support::natural_widths;
     use freminal_common::buffer_states::cluster_table::ClusterTableView;
     use freminal_common::buffer_states::tchar::TChar;
     use freminal_common::config::Config;
@@ -3280,6 +3557,7 @@ mod shaping_cache_hit_rate {
         let cell_w = fm.cell_width() as f32;
         let _ = cache.shape_visible(
             chars,
+            &natural_widths(chars),
             &tags,
             &ClusterTableView::default(),
             width,

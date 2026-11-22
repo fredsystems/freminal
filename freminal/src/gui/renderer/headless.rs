@@ -85,14 +85,19 @@ fn synthetic_grid(
     rows: usize,
     reversed_cell: Option<(usize, usize)>,
     explicit_background_cell: Option<(usize, usize)>,
-) -> (Vec<TChar>, Vec<FormatTag>) {
+) -> (Vec<TChar>, Vec<u8>, Vec<FormatTag>) {
     let mut chars = Vec::with_capacity(rows * (cols + 1));
+    // The column span of each entry: one column per ASCII cell, none for the
+    // row separator.
+    let mut widths = Vec::with_capacity(rows * (cols + 1));
     for row in 0..rows {
         for col in 0..cols {
             let offset = u8::try_from((col + row) % 26).unwrap_or(0);
             chars.push(TChar::Ascii(b'a' + offset));
+            widths.push(1);
         }
         chars.push(TChar::NewLine);
+        widths.push(0);
     }
     let total = chars.len();
     let span = |start: usize, end: usize, colors: StateColors| FormatTag {
@@ -132,7 +137,7 @@ fn synthetic_grid(
     if next < total {
         tags.push(span(next, total, plain));
     }
-    (chars, tags)
+    (chars, widths, tags)
 }
 
 /// The colours every synthetic frame resolves against: the Mocha theme with
@@ -438,7 +443,7 @@ impl HeadlessRenderer {
     /// afterwards when `frame.toast` is [`ToastPresence::Present`].
     pub fn draw_frame(&mut self, gl: &Gl<'_>, frame: &SyntheticFrame) {
         let (vp_w, vp_h) = self.viewport_px(frame);
-        let (chars, tags) = synthetic_grid(
+        let (chars, widths, tags) = synthetic_grid(
             frame.cols,
             frame.rows,
             frame.reversed_cell,
@@ -466,6 +471,7 @@ impl HeadlessRenderer {
 
         let lines = shaping.shape_visible(
             &chars,
+            &widths,
             &tags,
             &ClusterTableView::default(),
             frame.cols,

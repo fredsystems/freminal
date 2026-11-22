@@ -803,7 +803,24 @@ builder). `shape_placeholder_line` (chrome text, not terminal cells) calls
 Cluster table (134.3b): every GUI read of cell text resolves through `snapshot.clusters`
 (`as_bytes_with` / `display_with`); widths never consult the table.
 
+Scope extension (maintainer ruling, 2026-11-22): search runs over the `SearchCorpus`, not the
+snapshot, so `SearchCorpus` gains `widths: Vec<u8>` (`freminal-terminal-emulator/src/io/mod.rs`;
+one per `chars` entry, 0 at `NewLine`), filled from `Cell::columns()` in
+`TerminalHandler::search_corpus()` (`terminal_handler/mod.rs`, that function only).
+`search.rs` uses the corpus widths, `byte_range_to_display_cols` sums the matched cells' stored
+widths, and a test shows a match after a wide cell and after a zero-width-attached cell
+highlights the right columns.
+Second extension (same day): `freminal-buffer/src/buffer/flatten.rs`, limited to two new `pub`
+methods returning widths with chars and tags (`scrollback_as_tchars_tags_widths`,
+`visible_as_tchars_tags_widths_full_merge`), the existing four-element methods delegating to
+them. The shaping line cache now hashes widths: 134.13 calls out the shaping groups.
+
 Verification adds: `cargo machete`.
+
+**Done (134.8).** Every GUI width read uses `visible_widths` or the corpus widths;
+`shape_placeholder_line` uses `codepoint_width` (Zero maps to 1 for chrome text); the shaping line
+cache hashes widths; search columns come from stored widths (an undecodable cell advances its
+columns and reads as U+FFFD); `unicode-width` removed from `freminal/Cargo.toml`.
 
 #### 134.9 — Lossy decode and code point filtering (D3, D11)
 
@@ -923,6 +940,9 @@ wrapper still does.
 #### 134.13 — After-capture and comparison
 
 Scope: none edited except this plan's benchmark record (by the orchestrator).
+
+Shaping groups (`shaping_ligatures`, `shaping_crossframe`, `shape_placeholder_line`) are called
+out explicitly in the comparison: 134.8 added widths to the shaping line-cache hash.
 
 What: re-run every benchmark captured in 134.2 and compare. Any regression over 15% is a
 stop and is reported with the numbers before the task merges.

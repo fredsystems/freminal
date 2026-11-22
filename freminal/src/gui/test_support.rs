@@ -29,6 +29,16 @@ use super::title_stack::TitleStack;
 use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
 
+/// The natural column spans for `chars`, as the snapshot's `visible_widths`
+/// would carry them for plain content: 0 at `NewLine`, otherwise the
+/// character's own width (2 for wide characters, 1 for the rest).
+pub(super) fn natural_widths(chars: &[freminal_common::buffer_states::tchar::TChar]) -> Vec<u8> {
+    chars
+        .iter()
+        .map(|c| u8::try_from(c.display_width()).unwrap_or(1))
+        .collect()
+}
+
 /// A tab with one pane whose input receiver is returned.
 pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<InputEvent>) {
     let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));

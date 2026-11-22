@@ -760,6 +760,22 @@ impl Buffer {
         &mut self,
         scroll_offset: usize,
     ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
+        let (chars, tags, row_offsets, url_tag_indices, _widths) =
+            self.visible_as_tchars_tags_widths_full_merge(scroll_offset);
+        (chars, tags, row_offsets, url_tag_indices)
+    }
+
+    /// Like [`Self::visible_as_tchars_and_tags_full_merge`] but also returns
+    /// the per-entry column spans: `widths[i]` is the number of columns
+    /// `chars[i]` occupies (1 or 2), and `0` at each `TChar::NewLine`.
+    ///
+    /// The returned vectors are plain owned copies of a full merge, parallel
+    /// to one another exactly as the cached flatten's are.
+    #[must_use]
+    pub fn visible_as_tchars_tags_widths_full_merge(
+        &mut self,
+        scroll_offset: usize,
+    ) -> FlattenVectors {
         let (visible_start, visible_end) = self.visible_window_bounds(scroll_offset, 0);
         // Mirrors the decompress-before-read step in
         // `visible_as_tchars_and_tags_extended_arc` — a nonzero
@@ -768,14 +784,14 @@ impl Buffer {
         self.ensure_decompressed(visible_start..visible_end);
         let auto_detect = self.auto_detect_urls;
         let (rows, cache, _) = self.rows.split_mut();
-        let (chars, tags, row_offsets, url_tag_indices, _widths) =
+        let (chars, tags, row_offsets, url_tag_indices, widths) =
             Self::rows_as_tchars_and_tags_cached(
                 &mut rows[visible_start..visible_end],
                 &mut cache[visible_start..visible_end],
                 &self.clusters,
                 auto_detect,
             );
-        (chars, tags, row_offsets, url_tag_indices)
+        (chars, tags, row_offsets, url_tag_indices, widths)
     }
 
     /// The per-row content epoch for each row in the visible
@@ -1323,16 +1339,28 @@ impl Buffer {
         &mut self,
         scroll_offset: usize,
     ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
+        let (chars, tags, row_offsets, url_tag_indices, _widths) =
+            self.scrollback_as_tchars_tags_widths(scroll_offset);
+        (chars, tags, row_offsets, url_tag_indices)
+    }
+
+    /// Like [`Self::scrollback_as_tchars_and_tags`] but also returns the
+    /// per-entry column spans: `widths[i]` is the number of columns
+    /// `chars[i]` occupies (1 or 2), and `0` at each `TChar::NewLine`.
+    ///
+    /// Returns five empty vectors for the alternate screen buffer and when no
+    /// scrollback exists.
+    pub fn scrollback_as_tchars_tags_widths(&mut self, scroll_offset: usize) -> FlattenVectors {
         // Alternate buffer has no scrollback.
         if self.kind == BufferType::Alternate {
-            return (vec![], vec![], vec![], vec![]);
+            return (vec![], vec![], vec![], vec![], vec![]);
         }
 
         let visible_start = self.visible_window_start(scroll_offset);
 
         if visible_start == 0 {
             // No scrollback rows exist yet.
-            return (vec![], vec![], vec![], vec![]);
+            return (vec![], vec![], vec![], vec![], vec![]);
         }
 
         // Restore any deep-cold compressed rows in this range
@@ -1343,7 +1371,7 @@ impl Buffer {
 
         let auto_detect = self.auto_detect_urls;
         let (rows, cache, _) = self.rows.split_mut();
-        let (chars, tags, row_offsets, url_tag_indices, _widths) =
+        let (chars, tags, row_offsets, url_tag_indices, widths) =
             Self::rows_as_tchars_and_tags_cached(
                 &mut rows[..visible_start],
                 &mut cache[..visible_start],
@@ -1379,7 +1407,7 @@ impl Buffer {
             }
         }
 
-        (chars, tags, row_offsets, url_tag_indices)
+        (chars, tags, row_offsets, url_tag_indices, widths)
     }
 
     /// Shared helper: flatten a slice of [`Row`]s into `(Vec<TChar>,

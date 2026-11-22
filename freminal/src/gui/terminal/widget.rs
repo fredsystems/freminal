@@ -1017,6 +1017,7 @@ fn render_context_menu_area(
             cell.row,
             cell.col,
             &snap.visible_chars,
+            &snap.visible_widths,
             &snap.visible_tags,
             super::coords::visible_window_start(snap),
             &snap.row_offsets,
@@ -3403,6 +3404,7 @@ impl FreminalTerminalWidget {
                         regex_mode,
                         case_sensitive,
                         buffer,
+                        &view_state.search_state.cached_full_buffer_widths,
                         &view_state.search_state.cached_full_buffer_clusters,
                         extent.row_base,
                     );
@@ -3728,6 +3730,7 @@ impl FreminalTerminalWidget {
                 {
                     let shaped_lines = cache.shaping_cache.shape_visible(
                         &snap.visible_chars,
+                        &snap.visible_widths,
                         &snap.visible_tags,
                         &snap.clusters,
                         snap.term_width,
@@ -4934,6 +4937,7 @@ impl FreminalTerminalWidget {
                         // `visible_chars`, using the O(1) row-offset table.
                         let flat_idx = flat_index_for_cell(
                             &snap.visible_chars,
+                            &snap.visible_widths,
                             snap_row,
                             col,
                             &snap.row_offsets,

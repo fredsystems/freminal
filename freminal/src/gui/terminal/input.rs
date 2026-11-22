@@ -2558,8 +2558,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                         let snap_y = abs_row.saturating_sub(
                             visible_window_start(snap).saturating_sub(snap.window_extra_rows),
                         );
-                        let (line_start, line_end) =
-                            crate::gui::view_state::line_boundaries(&snap.visible_chars, snap_y);
+                        let (line_start, line_end) = crate::gui::view_state::line_boundaries(
+                            &snap.visible_chars,
+                            &snap.visible_widths,
+                            snap_y,
+                        );
                         if end_row >= anchor_row {
                             line_end
                         } else {
@@ -2569,8 +2572,12 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                         // Double-click drag — snap end to word boundaries.
                         let anchor_row = view_state.selection.anchor.map_or(end_row, |a| a.row);
                         let anchor_col = view_state.selection.anchor.map_or(x, |a| a.col);
-                        let (word_start, word_end) =
-                            crate::gui::view_state::word_boundaries(&snap.visible_chars, y, x);
+                        let (word_start, word_end) = crate::gui::view_state::word_boundaries(
+                            &snap.visible_chars,
+                            &snap.visible_widths,
+                            y,
+                            x,
+                        );
                         if end_row > anchor_row || (end_row == anchor_row && word_end >= anchor_col)
                         {
                             word_end
@@ -2758,6 +2765,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 // Triple-click — select the entire visual line.
                                 let (start_col, end_col) = crate::gui::view_state::line_boundaries(
                                     &snap.visible_chars,
+                                    &snap.visible_widths,
                                     snap_y,
                                 );
                                 view_state.selection.anchor = Some(LogicalCell {
@@ -2769,6 +2777,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 // Double-click — select the word under the cursor.
                                 let (start_col, end_col) = crate::gui::view_state::word_boundaries(
                                     &snap.visible_chars,
+                                    &snap.visible_widths,
                                     snap_y,
                                     x,
                                 );

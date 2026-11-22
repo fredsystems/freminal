@@ -158,6 +158,12 @@ pub struct SearchCorpus {
     /// Scrollback followed by the visible window, rows separated by
     /// [`TChar::NewLine`].
     pub chars: Vec<TChar>,
+    /// One column span per entry of `chars`: 1 for a narrow cell, 2 for a
+    /// wide cell head, and 0 at each [`TChar::NewLine`].
+    ///
+    /// Continuation cells are not entries of `chars`, so they have no entry
+    /// here either.
+    pub widths: Vec<u8>,
     /// Resolves the `TChar::Cluster` cells in `chars` to text.
     ///
     /// Taken in the same call that cut `chars`, so it resolves every id in the

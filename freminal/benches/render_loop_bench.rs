@@ -447,6 +447,21 @@ fn bench_arcswap_roundtrip(c: &mut Criterion) {
 // bench_shaping_ligatures
 // ---------------------------------------------------------------
 
+/// The column span of each entry of an ASCII-and-`NewLine` payload, as the
+/// snapshot's `visible_widths` carries it: one column per character, none for
+/// the row separator.
+fn ascii_widths(chars: &[freminal_common::buffer_states::tchar::TChar]) -> Vec<u8> {
+    chars
+        .iter()
+        .map(|c| {
+            u8::from(!matches!(
+                c,
+                freminal_common::buffer_states::tchar::TChar::NewLine
+            ))
+        })
+        .collect()
+}
+
 /// Build a ligature-heavy payload: lines containing `->`, `=>`, `!=`, `==`,
 /// `<=`, `>=`, `::`, `//`, `&&`, `||` interspersed with regular text.
 fn ligature_heavy_visible_chars(
@@ -513,6 +528,9 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
     let width = 200usize;
     let height = 50usize;
     let (base_chars, base_tags) = ligature_heavy_visible_chars(width, height);
+    // The edited variant only replaces a character in place, so the base
+    // spans stay parallel to it.
+    let base_widths = ascii_widths(&base_chars);
     group.bench_function("shape_visible_partial_dirty_200x50", |b| {
         // `iter_batched_ref` (not `iter_batched`): the routine takes the
         // primed `FontManager`/`ShapingCache` by `&mut`, so their teardown
@@ -531,6 +549,7 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
                 // Prime the cache with the base content.
                 let _ = cache.shape_visible(
                     &base_chars,
+                    &base_widths,
                     &base_tags,
                     &ClusterTableView::default(),
                     width,
@@ -565,6 +584,7 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
             |(fm, cache, cell_w, edited)| {
                 std::hint::black_box(cache.shape_visible(
                     edited,
+                    &base_widths,
                     &base_tags,
                     &ClusterTableView::default(),
                     width,
@@ -583,6 +603,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
     let width = 80;
     let height = 50;
     let (chars, tags) = ligature_heavy_visible_chars(width, height);
+    let widths = ascii_widths(&chars);
     let total_chars = (width * height) as u64;
 
     let mut group = c.benchmark_group("shaping_ligatures");
@@ -604,6 +625,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
                     let cell_w = fm.cell_width() as f32;
                     std::hint::black_box(cache.shape_visible(
                         &chars,
+                        &widths,
                         &tags,
                         &ClusterTableView::default(),
                         width,
@@ -627,6 +649,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
         // Prime the cache.
         let _ = cache.shape_visible(
             &chars,
+            &widths,
             &tags,
             &ClusterTableView::default(),
             width,
@@ -639,6 +662,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
         b.iter(|| {
             std::hint::black_box(cache.shape_visible(
                 &chars,
+                &widths,
                 &tags,
                 &ClusterTableView::default(),
                 width,
@@ -710,6 +734,68 @@ fn crossframe_shaping_frames(
     frames
 }
 
+/// Cost of shaping a screen scrolled by one line each frame.
+///
+/// `ShapingCache` is keyed by **line index**,
+/// so every line lands in a different slot and the whole cache misses,
+/// even though all but one line is byte-identical to a line shaped on
+/// the previous frame. This is the measured case for the
+/// content-addressed run-level cache.
+///
+/// Expect this to cost about the same as a cold full-screen shape, and
+/// roughly the reciprocal of `shape_visible_identical_redraw`. That gap
+/// is the prize.
+fn bench_shape_scroll_by_one_line(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    width: usize,
+    height: usize,
+) {
+    let (tall_chars, tags) = ligature_heavy_visible_chars(width, height + 32);
+    let lines: Vec<Vec<TChar>> = tall_chars
+        .split(|c| matches!(c, TChar::NewLine))
+        .map(<[TChar]>::to_vec)
+        .collect();
+    let windows: Vec<Vec<TChar>> = (0..32)
+        .map(|top| {
+            let mut out = Vec::new();
+            for (i, line) in lines.iter().skip(top).take(height).enumerate() {
+                if i > 0 {
+                    out.push(TChar::NewLine);
+                }
+                out.extend_from_slice(line);
+            }
+            out
+        })
+        .collect();
+
+    let window_widths: Vec<Vec<u8>> = windows.iter().map(|w| ascii_widths(w)).collect();
+
+    group.bench_function("shape_visible_scroll_by_one_line", |b| {
+        let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        let mut cache = ShapingCache::new();
+        #[allow(clippy::cast_precision_loss)]
+        let cell_w = fm.cell_width() as f32;
+        let mut idx = 0usize;
+
+        b.iter(|| {
+            let w = &windows[idx % windows.len()];
+            let w_widths = &window_widths[idx % windows.len()];
+            idx += 1;
+            std::hint::black_box(cache.shape_visible(
+                w,
+                w_widths,
+                &tags,
+                &ClusterTableView::default(),
+                width,
+                &mut fm,
+                cell_w,
+                LigatureShaping::Disabled,
+                &[],
+            ));
+        });
+    });
+}
+
 /// Measures cross-frame text-shaping cost when the `FontManager` and
 /// `ShapingCache` are reused across "frames" (like the real render loop,
 /// which keeps one of each for the whole session) but the visible content
@@ -731,6 +817,11 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
     let num_frames = 30usize;
 
     let frames = crossframe_shaping_frames(width, height, num_frames);
+    // Every frame mutates characters in place, so the spans never change.
+    let frame_widths = frames
+        .first()
+        .map(|(chars, _)| ascii_widths(chars))
+        .unwrap_or_default();
 
     let mut group = c.benchmark_group("shaping_crossframe");
     group.throughput(Throughput::Elements(total_chars));
@@ -747,6 +838,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
             idx += 1;
             std::hint::black_box(cache.shape_visible(
                 frame_chars,
+                &frame_widths,
                 frame_tags,
                 &ClusterTableView::default(),
                 width,
@@ -777,6 +869,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
     // be justified by it.
     {
         let (chars, tags) = ligature_heavy_visible_chars(width, height);
+        let widths = ascii_widths(&chars);
         group.bench_function("shape_visible_identical_redraw", |b| {
             let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
             let mut cache = ShapingCache::new();
@@ -784,6 +877,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
             let cell_w = fm.cell_width() as f32;
             let _ = cache.shape_visible(
                 &chars,
+                &widths,
                 &tags,
                 &ClusterTableView::default(),
                 width,
@@ -796,6 +890,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
             b.iter(|| {
                 std::hint::black_box(cache.shape_visible(
                     &chars,
+                    &widths,
                     &tags,
                     &ClusterTableView::default(),
                     width,
@@ -808,57 +903,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
         });
     }
 
-    // (2) A scroll by one line. `ShapingCache` is keyed by **line index**,
-    // so every line lands in a different slot and the whole cache misses,
-    // even though all but one line is byte-identical to a line shaped on
-    // the previous frame. This is the measured case for the
-    // content-addressed run-level cache.
-    //
-    // Expect this to cost about the same as a cold full-screen shape, and
-    // roughly the reciprocal of `shape_visible_identical_redraw`. That gap
-    // is the prize.
-    {
-        let (tall_chars, tags) = ligature_heavy_visible_chars(width, height + 32);
-        let lines: Vec<Vec<TChar>> = tall_chars
-            .split(|c| matches!(c, TChar::NewLine))
-            .map(<[TChar]>::to_vec)
-            .collect();
-        let windows: Vec<Vec<TChar>> = (0..32)
-            .map(|top| {
-                let mut out = Vec::new();
-                for (i, line) in lines.iter().skip(top).take(height).enumerate() {
-                    if i > 0 {
-                        out.push(TChar::NewLine);
-                    }
-                    out.extend_from_slice(line);
-                }
-                out
-            })
-            .collect();
-
-        group.bench_function("shape_visible_scroll_by_one_line", |b| {
-            let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
-            let mut cache = ShapingCache::new();
-            #[allow(clippy::cast_precision_loss)]
-            let cell_w = fm.cell_width() as f32;
-            let mut idx = 0usize;
-
-            b.iter(|| {
-                let w = &windows[idx % windows.len()];
-                idx += 1;
-                std::hint::black_box(cache.shape_visible(
-                    w,
-                    &tags,
-                    &ClusterTableView::default(),
-                    width,
-                    &mut fm,
-                    cell_w,
-                    LigatureShaping::Disabled,
-                    &[],
-                ));
-            });
-        });
-    }
+    bench_shape_scroll_by_one_line(&mut group, width, height);
 
     group.finish();
 }
@@ -885,6 +930,7 @@ fn build_shaped_lines_for_size(
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
         &chars,
+        &ascii_widths(&chars),
         &tags,
         &ClusterTableView::default(),
         width,
@@ -968,6 +1014,7 @@ fn build_shaped_lines_for_background_corpus(
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
         &chars,
+        &ascii_widths(&chars),
         &tags,
         &ClusterTableView::default(),
         width,
@@ -1075,6 +1122,7 @@ fn build_shaped_lines_for_decorated_size(
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
         &chars,
+        &ascii_widths(&chars),
         &tags,
         &ClusterTableView::default(),
         width,
@@ -1112,6 +1160,7 @@ fn build_shaped_lines_for_indexed_size(
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
         &snap.visible_chars,
+        &snap.visible_widths,
         &snap.visible_tags,
         &snap.clusters,
         width,

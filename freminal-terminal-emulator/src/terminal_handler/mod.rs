@@ -1330,23 +1330,33 @@ impl TerminalHandler {
     /// disagree.
     #[must_use]
     pub fn search_corpus(&mut self, scroll_offset: usize) -> SearchCorpus {
-        let (visible_chars, _, _, _) = self
+        let (visible_chars, _, _, _, visible_widths) = self
             .buffer
-            .visible_as_tchars_and_tags_full_merge(scroll_offset);
-        let (scrollback_chars, _, scrollback_row_offsets, _) =
-            self.buffer.scrollback_as_tchars_and_tags(scroll_offset);
+            .visible_as_tchars_tags_widths_full_merge(scroll_offset);
+        let (scrollback_chars, _, scrollback_row_offsets, _, scrollback_widths) =
+            self.buffer.scrollback_as_tchars_tags_widths(scroll_offset);
 
         let mut corpus = scrollback_chars;
+        let mut widths = scrollback_widths;
         if !scrollback_row_offsets.is_empty() {
             corpus.push(TChar::NewLine);
+            // The separator is a `NewLine` entry, which spans no column.
+            widths.push(0);
         }
         corpus.extend(visible_chars);
+        widths.extend(visible_widths);
+        debug_assert_eq!(
+            corpus.len(),
+            widths.len(),
+            "corpus widths must be parallel to corpus chars"
+        );
         SearchCorpus {
             extent: BufferExtent {
                 row_base: self.buffer.row_base(),
                 total_rows: self.buffer.rows().len(),
             },
             chars: corpus,
+            widths,
             clusters: self.buffer.clusters().view(),
         }
     }
@@ -2469,6 +2479,66 @@ mod tests {
 
         assert_eq!(handler.buffer().cursor().pos.x, 5);
         assert_eq!(handler.buffer().cursor().pos.y, 0);
+    }
+
+    /// The column span of every non-continuation cell of `rows`, rows joined
+    /// by a `0` entry -- what the corpus widths must equal if they came from
+    /// the cells themselves.
+    fn cell_spans(rows: &[freminal_buffer::row::Row]) -> Vec<u8> {
+        let mut spans = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 {
+                spans.push(0);
+            }
+            for cell in row.characters().iter().filter(|c| !c.is_continuation()) {
+                spans.push(u8::try_from(cell.columns()).unwrap_or(u8::MAX));
+            }
+        }
+        spans
+    }
+
+    #[test]
+    fn search_corpus_widths_are_parallel_to_chars_and_equal_cell_columns() {
+        // Three visible rows and more lines than fit, so scrollback exists
+        // and the corpus has a scrollback/visible seam.
+        let mut handler = TerminalHandler::new(10, 3);
+        for line in ["中x", "e\u{301}y", "plain", "tail", "last"] {
+            handler.handle_data(line.as_bytes());
+            handler.handle_newline();
+            handler.handle_carriage_return();
+        }
+
+        let corpus = handler.search_corpus(0);
+        assert_eq!(corpus.widths.len(), corpus.chars.len());
+        for (tc, width) in corpus.chars.iter().zip(&corpus.widths) {
+            assert_eq!(
+                matches!(tc, TChar::NewLine),
+                *width == 0,
+                "a width of 0 marks exactly the NewLine entries"
+            );
+        }
+        assert!(
+            corpus.widths.contains(&2),
+            "the wide cell must carry a span of 2"
+        );
+        assert_eq!(corpus.widths, cell_spans(handler.buffer().rows()));
+    }
+
+    #[test]
+    fn search_corpus_widths_without_scrollback_have_no_leading_separator() {
+        let mut handler = TerminalHandler::new(10, 5);
+        handler.handle_data("中a".as_bytes());
+        handler.handle_newline();
+        handler.handle_carriage_return();
+        handler.handle_data(b"b");
+
+        let corpus = handler.search_corpus(0);
+        assert_eq!(corpus.widths.len(), corpus.chars.len());
+        assert_eq!(
+            corpus.widths.first(),
+            Some(&2),
+            "no leading separator entry"
+        );
     }
 
     #[test]

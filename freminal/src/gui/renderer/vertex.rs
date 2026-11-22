@@ -2734,6 +2734,7 @@ mod tests {
         let tags = vec![freminal_common::buffer_states::format_tag::FormatTag::default()];
         let lines = cache.shape_visible(
             &chars,
+            &crate::gui::test_support::natural_widths(&chars),
             &tags,
             &ClusterTableView::default(),
             80,
@@ -2896,6 +2897,7 @@ mod tests {
         }];
         let lines = cache.shape_visible(
             &chars,
+            &crate::gui::test_support::natural_widths(&chars),
             &tags,
             &ClusterTableView::default(),
             80,
