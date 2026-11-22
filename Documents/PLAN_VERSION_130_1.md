@@ -1133,6 +1133,11 @@ What: refresh the graphics section to the 135.1 baseline; the `CSI 14 t` rows.
 
 Verification: `cargo xtask lint-markdown`.
 
+**Done.** The graphics section of `KITTY_PROTOCOL_REFERENCE.md` rewritten against kitty 0.51.0
+(as-built behaviour, "Documented differences from kitty (graphics)", "Known gaps (placement
+model)"); the APC `_G`, CSI `t` and XTSMGRAPHICS rows and the gaps table updated. No plan/code
+contradiction found; one wrong source comment: 135.C33.
+
 #### Execution order of the 0.50.0 subtasks
 
 **Reorder (orchestrator, 2026-11-21):** the 135.7 benchmark baseline needs a quiet machine
