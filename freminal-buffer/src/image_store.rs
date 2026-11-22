@@ -81,15 +81,15 @@ pub fn next_placement_instance_id() -> u64 {
 ///
 /// Frame 1 (the root frame) is the base image's `InlineImage.pixels`; these
 /// are the frames added by kitty `a=f` animation-frame commands. Frame pixels
-/// are RGBA (4 bytes/pixel), the same width/height as the root image, behind
-/// an `Arc` so snapshots clone by refcount, not deep copy.
+/// use the root image's pixel format and the same width/height, behind an
+/// `Arc` so snapshots clone by refcount, not deep copy.
 ///
 /// This type carries NO wall-clock timing — only the per-frame gap in
 /// milliseconds. Frame *selection* by elapsed time is a GUI-side concern
 /// (`freminal`'s `ViewState`), never the buffer's.
 #[derive(Debug, Clone)]
 pub struct ImageFrame {
-    /// Decoded pixel data for this frame (RGBA, 4 bytes per pixel).
+    /// Decoded pixel data for this frame, in the owning image's pixel format.
     pub pixels: Arc<Vec<u8>>,
     /// Gap to the next frame, in milliseconds (kitty `z=`). `0` means
     /// gapless: playback skips the frame.
@@ -300,6 +300,41 @@ pub enum ImageSizeMode {
     ExplicitCells,
 }
 
+/// How the bytes of an image's pixel buffers are laid out.
+///
+/// Every frame of one image shares a format. `Rgba8` buffers are ready to
+/// upload; the indexed formats hold palette indices that the renderer resolves
+/// against the pane's current colours, so the stored image keeps following
+/// theme and palette changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImagePixelFormat {
+    /// Four bytes per pixel: straight (non-premultiplied) R, G, B, A.
+    #[default]
+    Rgba8,
+    /// One byte per pixel: a palette index. Fully opaque.
+    Indexed8,
+    /// Two bytes per pixel: a palette index, then straight alpha.
+    IndexedAlpha16,
+}
+
+impl ImagePixelFormat {
+    /// Number of bytes one pixel occupies in a pixel buffer of this format.
+    #[must_use]
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgba8 => 4,
+            Self::Indexed8 => 1,
+            Self::IndexedAlpha16 => 2,
+        }
+    }
+
+    /// `true` when the buffer holds palette indices rather than colours.
+    #[must_use]
+    pub const fn is_indexed(self) -> bool {
+        matches!(self, Self::Indexed8 | Self::IndexedAlpha16)
+    }
+}
+
 /// An inline image stored in the terminal buffer.
 ///
 /// The pixel data is behind an `Arc` so that snapshots can reference it without
@@ -309,8 +344,12 @@ pub struct InlineImage {
     /// Unique image ID (auto-assigned or from Kitty protocol).
     pub id: u64,
 
-    /// Decoded pixel data (RGBA, 4 bytes per pixel).
+    /// Decoded pixel data, laid out as `pixel_format` says (4 bytes per
+    /// pixel for RGBA, 1 or 2 for the indexed formats).
     pub pixels: Arc<Vec<u8>>,
+
+    /// Layout of `pixels` and of every frame's pixel buffer.
+    pub pixel_format: ImagePixelFormat,
 
     /// Image width in pixels.
     pub width_px: u32,
@@ -376,13 +415,14 @@ impl InlineImage {
         }
     }
 
-    /// Number of RGBA bytes one full frame occupies
-    /// (`width_px * height_px * 4`).
+    /// Number of bytes one full frame occupies
+    /// (`width_px * height_px * bytes_per_pixel`).
     #[must_use]
     pub fn frame_byte_len(&self) -> usize {
         let w = usize::try_from(self.width_px).unwrap_or(0);
         let h = usize::try_from(self.height_px).unwrap_or(0);
-        w.saturating_mul(h).saturating_mul(4)
+        w.saturating_mul(h)
+            .saturating_mul(self.pixel_format.bytes_per_pixel())
     }
 
     /// Bytes of pixel data held by frames 2..N (the root frame is not
@@ -1107,6 +1147,7 @@ mod tests {
         InlineImage {
             id,
             pixels: Arc::new(pixels),
+            pixel_format: ImagePixelFormat::Rgba8,
             width_px: u32::try_from(cols * 8).unwrap(),
             height_px: u32::try_from(rows * 16).unwrap(),
             display_cols: cols,
@@ -1688,6 +1729,66 @@ mod tests {
     fn frame_byte_len_computes_width_times_height_times_4() {
         let img = make_test_image(1, 4, 3); // width_px = 32, height_px = 48
         assert_eq!(img.frame_byte_len(), 32 * 48 * 4);
+    }
+
+    #[test]
+    fn bytes_per_pixel_follows_the_pixel_format() {
+        assert_eq!(ImagePixelFormat::Rgba8.bytes_per_pixel(), 4);
+        assert_eq!(ImagePixelFormat::Indexed8.bytes_per_pixel(), 1);
+        assert_eq!(ImagePixelFormat::IndexedAlpha16.bytes_per_pixel(), 2);
+        assert_eq!(ImagePixelFormat::default(), ImagePixelFormat::Rgba8);
+    }
+
+    #[test]
+    fn only_the_palette_index_formats_are_indexed() {
+        assert!(!ImagePixelFormat::Rgba8.is_indexed());
+        assert!(ImagePixelFormat::Indexed8.is_indexed());
+        assert!(ImagePixelFormat::IndexedAlpha16.is_indexed());
+    }
+
+    #[test]
+    fn frame_byte_len_uses_the_formats_bytes_per_pixel() {
+        for (format, bytes_per_pixel) in [
+            (ImagePixelFormat::Rgba8, 4),
+            (ImagePixelFormat::Indexed8, 1),
+            (ImagePixelFormat::IndexedAlpha16, 2),
+        ] {
+            let mut img = make_test_image(1, 4, 3); // 32 x 48 pixels
+            img.pixel_format = format;
+            assert_eq!(
+                img.frame_byte_len(),
+                32 * 48 * bytes_per_pixel,
+                "{format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn base_quota_counts_the_stored_bytes_of_indexed_images() {
+        // Two indexed images of 100 stored bytes each: the quota sees 200
+        // bytes, whatever the pixel format, and evicts the older one.
+        let mut store = ImageStore::new();
+        for (id, format) in [
+            (1, ImagePixelFormat::Indexed8),
+            (2, ImagePixelFormat::IndexedAlpha16),
+        ] {
+            let mut img = make_test_image_with_pixel_bytes(id, 100);
+            img.pixel_format = format;
+            store.insert(img);
+        }
+
+        store.enforce_base_quota(199, None);
+        assert!(!store.contains(1), "200 stored bytes exceed a cap of 199");
+        assert!(store.contains(2));
+
+        let mut store = ImageStore::new();
+        for id in [1, 2] {
+            let mut img = make_test_image_with_pixel_bytes(id, 100);
+            img.pixel_format = ImagePixelFormat::Indexed8;
+            store.insert(img);
+        }
+        store.enforce_base_quota(200, None);
+        assert_eq!(store.len(), 2, "200 stored bytes fit a cap of 200");
     }
 
     #[test]

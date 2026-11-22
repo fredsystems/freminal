@@ -16,7 +16,7 @@
 //! functions that are fully testable without a GL context.
 
 use conv2::{ApproxFrom, ConvUtil, ValueFrom};
-use tracing::error;
+use tracing::{debug, error};
 
 use super::super::atlas::GlyphAtlas;
 use super::errors::{BufferAllocError, GpuInitError, ShaderCompileError, TextureUploadError};
@@ -34,7 +34,7 @@ use super::vertex::{
 };
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::colors::ResolvedColors;
-use freminal_terminal_emulator::InlineImage;
+use freminal_terminal_emulator::{ImagePixelFormat, InlineImage};
 
 // Real per-buffer upload-byte attribution, feature-gated the
 // same way `gui::renderer::profiling` itself is -- see `DrawUploadCounts`'s
@@ -1199,6 +1199,8 @@ impl TerminalRenderer {
     /// - New images (ID not yet in `self.image_textures`) are uploaded.
     /// - Stale images (ID in `self.image_textures` but not in `snap_images`)
     ///   are deleted.
+    /// - Images whose pixels are not RGBA (palette-indexed) are never
+    ///   uploaded, and any texture held for one is deleted.
     /// - Animated images whose GUI-selected frame changed are
     ///   detected via `Arc` pointer identity on `img.pixels` and re-uploaded:
     ///   via `tex_sub_image_2d` when the frame's dimensions are unchanged
@@ -1216,9 +1218,13 @@ impl TerminalRenderer {
         gl: &Gl<'_>,
         snap_images: &std::collections::HashMap<u64, InlineImage>,
     ) -> u64 {
-        // Delete textures for images no longer in the visible snapshot.
+        // Delete textures for images no longer in the visible snapshot, and
+        // for images whose pixels cannot be uploaded (see below).
         self.image_textures.retain(|id, tex| {
-            if snap_images.contains_key(id) {
+            if snap_images
+                .get(id)
+                .is_some_and(|img| img.pixel_format == ImagePixelFormat::Rgba8)
+            {
                 true
             } else {
                 unsafe { gl.delete_texture(tex.texture) };
@@ -1228,6 +1234,18 @@ impl TerminalRenderer {
 
         let mut bytes: u64 = 0;
         for (id, img) in snap_images {
+            // The texture is RGBA. A palette-indexed buffer is a quarter or a
+            // half of that size, so handing it to the uploader would make the
+            // driver read past its end. Such an image gets no texture, and is
+            // therefore not drawn, until its indices are resolved to colours.
+            if img.pixel_format != ImagePixelFormat::Rgba8 {
+                debug!(
+                    "skipping texture upload for image {id}: {:?} pixels are not RGBA",
+                    img.pixel_format
+                );
+                continue;
+            }
+
             // Pointer identity of the currently-selected frame's pixel
             // buffer. Used only for equality comparison — never
             // dereferenced.
@@ -3342,6 +3360,7 @@ mod upload_byte_attribution_tests {
         InlineImage {
             id,
             pixels: Arc::new(vec![0u8; byte_len]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px,
             height_px,
             display_cols: 1,
@@ -3471,6 +3490,175 @@ mod upload_byte_attribution_tests {
         assert_eq!(uploads.background_instance_vbo_bytes, 0);
         assert_eq!(uploads.foreground_instance_vbo_bytes, 0);
         assert_eq!(uploads.decoration_vbo_bytes, 0);
+    }
+
+    /// A still image of `width_px` x `height_px` whose buffer holds palette
+    /// indices in `format`, sized exactly as the protocol sends them.
+    fn make_indexed_test_image(
+        id: u64,
+        width_px: u32,
+        height_px: u32,
+        format: freminal_terminal_emulator::ImagePixelFormat,
+    ) -> InlineImage {
+        let pixel_count = usize::try_from(width_px)
+            .unwrap_or(0)
+            .saturating_mul(usize::try_from(height_px).unwrap_or(0));
+        InlineImage {
+            pixels: Arc::new(vec![
+                0u8;
+                pixel_count.saturating_mul(format.bytes_per_pixel())
+            ]),
+            pixel_format: format,
+            ..make_test_image(id, width_px, height_px)
+        }
+    }
+
+    /// Draw `snap_images` once with an image quad for each, after a priming
+    /// draw that consumes the atlas upload and an emptied call log, so that
+    /// the returned counts and the recorded calls are the images' alone.
+    fn draw_images_after_priming(
+        gl: &Gl<'_>,
+        renderer: &mut TerminalRenderer,
+        atlas: &mut GlyphAtlas,
+        snap_images: &HashMap<u64, InlineImage>,
+    ) -> super::UploadByteCounts {
+        let empty: Vec<f32> = Vec::new();
+        let no_draw_order: Vec<ImageDrawEntry> = Vec::new();
+        draw(
+            renderer,
+            gl,
+            atlas,
+            &empty,
+            &empty,
+            &empty,
+            &empty,
+            &no_draw_order,
+            &HashMap::new(),
+        );
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+
+        let mut ids: Vec<u64> = snap_images.keys().copied().collect();
+        ids.sort_unstable();
+        let image_verts = vec![9.0_f32; 24 * ids.len()];
+        let image_draw_order: Vec<ImageDrawEntry> = ids
+            .iter()
+            .enumerate()
+            .map(|(instance_id, &image_id)| ImageDrawEntry {
+                instance_id: u64::try_from(instance_id).unwrap_or(0),
+                image_id,
+            })
+            .collect();
+        draw(
+            renderer,
+            gl,
+            atlas,
+            &empty,
+            &empty,
+            &empty,
+            &image_verts,
+            &image_draw_order,
+            snap_images,
+        )
+    }
+
+    #[test]
+    fn an_indexed_image_is_never_uploaded_while_an_rgba_image_beside_it_is() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        snap_images.insert(
+            1,
+            make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
+        );
+        snap_images.insert(
+            2,
+            make_indexed_test_image(2, 4, 4, ImagePixelFormat::IndexedAlpha16),
+        );
+        snap_images.insert(3, make_test_image(3, 4, 4)); // 4*4*4 = 64 bytes
+
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let uploads = draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images);
+
+        assert_eq!(
+            uploads.image_texture_bytes, 64,
+            "only the RGBA image's 64 bytes may reach the texture upload"
+        );
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(
+            state.count_of("tex_image_2d"),
+            1,
+            "exactly one texture upload: the RGBA image"
+        );
+        assert_eq!(state.count_of("create_texture"), 1);
+    }
+
+    #[test]
+    fn an_indexed_image_alone_creates_no_texture_and_no_upload() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        snap_images.insert(
+            1,
+            make_indexed_test_image(1, 8, 8, ImagePixelFormat::Indexed8),
+        );
+
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let uploads = draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images);
+
+        assert_eq!(uploads.image_texture_bytes, 0);
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("create_texture"), 0);
+        assert_eq!(state.count_of("tex_image_2d"), 0);
+        assert_eq!(state.count_of("tex_sub_image_2d"), 0);
+    }
+
+    #[test]
+    fn replacing_an_rgba_image_with_an_indexed_one_deletes_its_texture() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (gl, mut renderer) = init_renderer();
+        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        snap_images.insert(1, make_test_image(1, 4, 4));
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let first = draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images);
+        assert_eq!(first.image_texture_bytes, 64);
+
+        // Same id, same size, now indexed: the stale RGBA texture must go
+        // and nothing may be uploaded in its place.
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        snap_images.insert(
+            1,
+            make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
+        );
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let empty: Vec<f32> = Vec::new();
+        let image_verts = vec![9.0_f32; 24];
+        let image_draw_order = vec![ImageDrawEntry {
+            instance_id: 0,
+            image_id: 1,
+        }];
+        let second = draw(
+            &mut renderer,
+            &gl,
+            &mut atlas,
+            &empty,
+            &empty,
+            &empty,
+            &image_verts,
+            &image_draw_order,
+            &snap_images,
+        );
+
+        assert_eq!(second.image_texture_bytes, 0);
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("delete_texture"), 1);
+        assert_eq!(state.count_of("tex_sub_image_2d"), 0);
     }
 
     #[test]

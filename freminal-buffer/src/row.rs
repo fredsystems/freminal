@@ -1998,6 +1998,7 @@ mod tests {
         store.insert(InlineImage {
             id: image_id,
             pixels: Arc::new(pixels),
+            pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: 8,
             height_px: 16,
             display_cols: 1,

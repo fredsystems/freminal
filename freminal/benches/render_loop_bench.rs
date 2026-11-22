@@ -1725,6 +1725,7 @@ fn bench_image_animation_tick(c: &mut Criterion) {
             InlineImage {
                 id,
                 pixels: Arc::new(vec![0u8; 4]),
+                pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
                 width_px: 1,
                 height_px: 1,
                 display_cols: 1,
@@ -1784,6 +1785,7 @@ fn bench_build_image_verts(c: &mut Criterion) {
             InlineImage {
                 id,
                 pixels: Arc::new(vec![0u8; 4]),
+                pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
                 width_px: 20,
                 height_px: 40,
                 display_cols: IMG_COLS,

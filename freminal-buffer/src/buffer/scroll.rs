@@ -795,6 +795,7 @@ mod image_count_tests {
         let image = InlineImage {
             id: next_image_id(),
             pixels: Arc::new(vec![0u8; 4]),
+            pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: 8,
             height_px: 16,
             display_cols: 1,

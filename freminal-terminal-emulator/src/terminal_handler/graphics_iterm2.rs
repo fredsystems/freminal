@@ -19,7 +19,8 @@ use freminal_common::buffer_states::osc::{ITerm2InlineImageData, ImageDimension}
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
 use freminal_buffer::image_store::{
-    ImageProtocol, ImageSizeMode, InlineImage, next_image_id, next_placement_instance_id,
+    ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
+    next_placement_instance_id,
 };
 
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
@@ -128,6 +129,7 @@ impl TerminalHandler {
         let inline_image = InlineImage {
             id: next_image_id(),
             pixels: std::sync::Arc::new(pixels),
+            pixel_format: ImagePixelFormat::Rgba8,
             width_px: img_width_px,
             height_px: img_height_px,
             display_cols,
@@ -729,6 +731,22 @@ mod tests {
             .next()
             .expect("image store should contain the inline image");
         id
+    }
+
+    #[test]
+    fn iterm2_image_pixels_are_rgba() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        let id = display_inline_png(&mut handler);
+        let img = handler
+            .buffer()
+            .image_store()
+            .get(id)
+            .expect("image store should contain the inline image");
+        assert_eq!(img.pixel_format, ImagePixelFormat::Rgba8);
+        assert_eq!(img.pixels.len(), img.frame_byte_len());
     }
 
     #[test]

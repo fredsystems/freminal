@@ -2464,6 +2464,7 @@ mod evaluate_frame_dirty_state_tests {
         let image = InlineImage {
             id: 1,
             pixels: Arc::new(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,
@@ -2523,6 +2524,7 @@ mod evaluate_frame_dirty_state_tests {
         let image = InlineImage {
             id: 1,
             pixels: Arc::new(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,
@@ -3352,6 +3354,7 @@ mod evaluate_frame_dirty_state_tests {
         let image = InlineImage {
             id: 1,
             pixels: Arc::new(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,
@@ -3396,6 +3399,7 @@ mod evaluate_frame_dirty_state_tests {
         let image = InlineImage {
             id: 1,
             pixels: Arc::new(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,

@@ -19,7 +19,7 @@ use freminal_common::buffer_states::{
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
 use freminal_buffer::image_store::{
-    ImageProtocol, InlineImage, next_image_id, next_placement_instance_id,
+    ImagePixelFormat, ImageProtocol, InlineImage, next_image_id, next_placement_instance_id,
 };
 
 use super::TerminalHandler;
@@ -95,6 +95,7 @@ impl TerminalHandler {
         let inline_image = InlineImage {
             id: image_id,
             pixels: std::sync::Arc::new(sixel_image.pixels),
+            pixel_format: ImagePixelFormat::Rgba8,
             width_px: sixel_image.width,
             height_px: sixel_image.height,
             display_cols,
@@ -185,6 +186,27 @@ mod tests {
             ImageSizeMode::NativePixels,
             "Sixel has no display-size argument, so it must always be NativePixels"
         );
+    }
+
+    #[test]
+    fn sixel_image_pixels_are_rgba() {
+        use freminal_buffer::image_store::ImagePixelFormat;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+
+        let dcs = build_sixel_dcs(b"0;0;0", b"#1;2;100;0;0#1~");
+        handler.handle_device_control_string(&dcs);
+
+        let (_, img) = handler
+            .buffer()
+            .image_store()
+            .iter()
+            .next()
+            .expect("image store should contain an image");
+        assert_eq!(img.pixel_format, ImagePixelFormat::Rgba8);
+        assert_eq!(img.pixels.len(), img.frame_byte_len());
     }
 
     #[test]

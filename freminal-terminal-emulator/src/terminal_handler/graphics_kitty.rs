@@ -26,15 +26,15 @@ use std::collections::HashSet;
 use conv2::ValueFrom;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::kitty_graphics::{
-    KittyAction, KittyControlData, KittyGraphicsCommand, KittyGraphicsError, KittyResponseId,
-    KittyTransmission, format_kitty_response_body,
+    KittyAction, KittyControlData, KittyFormat, KittyGraphicsCommand, KittyGraphicsError,
+    KittyResponseId, KittyTransmission, format_kitty_response_body,
 };
 use freminal_common::buffer_states::row_number::RowNumber;
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
 use freminal_buffer::image_store::{
-    AnimationRunMode, FrameSeek, ImageProtocol, ImageSizeMode, InlineImage, SourceCrop,
-    SubCellOffset, next_image_id, next_placement_instance_id,
+    AnimationRunMode, FrameSeek, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage,
+    SourceCrop, SubCellOffset, next_image_id, next_placement_instance_id,
 };
 
 use freminal_common::host_capabilities::KittyFileTransmission;
@@ -1045,6 +1045,21 @@ const fn kitty_image_size_mode(control: &KittyControlData) -> ImageSizeMode {
     }
 }
 
+/// The layout of the pixel buffer [`TerminalHandler::decode_kitty_payload`]
+/// produces for a transmission with this control data.
+///
+/// Every colour format is decoded to RGBA; only `f=8` and `f=16` keep their
+/// palette indices.
+const fn kitty_pixel_format(control: &KittyControlData) -> ImagePixelFormat {
+    match control.format {
+        Some(KittyFormat::Indexed8) => ImagePixelFormat::Indexed8,
+        Some(KittyFormat::IndexedAlpha16) => ImagePixelFormat::IndexedAlpha16,
+        Some(KittyFormat::Rgb | KittyFormat::Rgba | KittyFormat::Png) | None => {
+            ImagePixelFormat::Rgba8
+        }
+    }
+}
+
 /// The error for raw pixel data of `actual` bytes where the dimensions call
 /// for `expected`: too little data is `ENODATA`, too much is `EFBIG`.
 const fn raw_pixel_length_error(actual: usize, expected: usize) -> Option<KittyGraphicsError> {
@@ -1944,9 +1959,9 @@ impl TerminalHandler {
             return;
         }
 
-        // Decode payload into RGBA pixels + dimensions.
-        let Some((rgba_pixels, img_width_px, img_height_px)) =
-            self.decode_kitty_payload(cmd, id, quiet)
+        // Decode payload into pixels + dimensions (RGBA, or palette indices for
+        // f=8 and f=16).
+        let Some((pixels, img_width_px, img_height_px)) = self.decode_kitty_payload(cmd, id, quiet)
         else {
             return; // Error already sent by decode_kitty_payload.
         };
@@ -1955,7 +1970,7 @@ impl TerminalHandler {
         self.place_kitty_image(
             &cmd.control,
             action,
-            rgba_pixels,
+            pixels,
             img_width_px,
             img_height_px,
             image_id_hint,
@@ -2047,6 +2062,7 @@ impl TerminalHandler {
         let image_to_place = InlineImage {
             id: stored_image.id,
             pixels: stored_image.pixels,
+            pixel_format: stored_image.pixel_format,
             width_px: stored_image.width_px,
             height_px: stored_image.height_px,
             display_cols,
@@ -2360,11 +2376,14 @@ impl TerminalHandler {
         );
     }
 
-    /// Decode a Kitty graphics payload into RGBA pixel data.
+    /// Decode a Kitty graphics payload into pixel data.
     ///
     /// Handles the transmission medium (`t=d` direct, `t=f` file path,
     /// `t=t` temp file, `t=s` shared memory) to resolve the raw image bytes,
-    /// then decodes according to the pixel format (`f=24`, `f=32`, `f=100`).
+    /// then decodes according to the pixel format (`f=8`, `f=16`, `f=24`,
+    /// `f=32`, `f=100`). The result is RGBA except for `f=8` and `f=16`,
+    /// whose palette indices are returned as sent (see
+    /// [`kitty_pixel_format`] for the layout the caller must record).
     ///
     /// For the raw formats the dimensions are validated first, because they
     /// bound how much a file read may return and how far `o=z` may inflate.
@@ -2376,13 +2395,19 @@ impl TerminalHandler {
         id: KittyResponseId,
         quiet: u8,
     ) -> Option<(Vec<u8>, u32, u32)> {
-        use freminal_common::buffer_states::kitty_graphics::KittyFormat;
-
         let format = cmd.control.format.unwrap_or(KittyFormat::Rgba);
 
         match format {
-            KittyFormat::Rgba | KittyFormat::Rgb => {
-                let bytes_per_pixel: usize = if format == KittyFormat::Rgba { 4 } else { 3 };
+            KittyFormat::Rgba
+            | KittyFormat::Rgb
+            | KittyFormat::Indexed8
+            | KittyFormat::IndexedAlpha16 => {
+                let bytes_per_pixel: usize = match format {
+                    KittyFormat::Indexed8 => 1,
+                    KittyFormat::IndexedAlpha16 => 2,
+                    KittyFormat::Rgb => 3,
+                    KittyFormat::Rgba | KittyFormat::Png => 4,
+                };
                 let (w, h) = self.require_kitty_dimensions(cmd, id, quiet)?;
                 // `w` and `h` are `u32`; on 32-bit platforms the multiplication
                 // could overflow, so use saturating arithmetic to avoid wrap.
@@ -2405,7 +2430,10 @@ impl TerminalHandler {
                     self.send_kitty_medium_error(kitty_medium(&cmd.control), id, quiet, error);
                     return None;
                 }
-                if format == KittyFormat::Rgba {
+                // RGBA is stored as received, and indexed data keeps its
+                // indices (the renderer resolves them against the palette);
+                // only RGB needs expanding.
+                if format != KittyFormat::Rgb {
                     return Some((image_data, w, h));
                 }
                 let mut rgba = Vec::with_capacity(pixel_count.saturating_mul(4));
@@ -2946,7 +2974,7 @@ impl TerminalHandler {
         &mut self,
         control: &KittyControlData,
         action: KittyAction,
-        rgba_pixels: Vec<u8>,
+        pixels: Vec<u8>,
         img_width_px: u32,
         img_height_px: u32,
         image_id_hint: u32,
@@ -2990,7 +3018,8 @@ impl TerminalHandler {
 
         let inline_image = InlineImage {
             id: assigned_id,
-            pixels: std::sync::Arc::new(rgba_pixels),
+            pixels: std::sync::Arc::new(pixels),
+            pixel_format: kitty_pixel_format(control),
             width_px: img_width_px,
             height_px: img_height_px,
             display_cols,
@@ -3822,6 +3851,15 @@ impl TerminalHandler {
         // The ids every later reply echoes: the image the command resolved to.
         let id = reply_id_for_image(&cmd.control, image_key);
 
+        // Frames are composited as RGBA, which an index cannot be, so a frame
+        // is refused when either the image or the data is indexed.
+        if stored_image.pixel_format.is_indexed()
+            || cmd.control.format.is_some_and(KittyFormat::is_indexed)
+        {
+            self.send_kitty_error(id, quiet, KittyGraphicsError::IndexedAnimationUnsupported);
+            return;
+        }
+
         if cmd.payload.is_empty() {
             self.send_kitty_error(id, quiet, KittyGraphicsError::NoPayload);
             return;
@@ -4015,6 +4053,12 @@ impl TerminalHandler {
             self.send_kitty_error(id, quiet, KittyGraphicsError::ImageNotFound);
             return;
         };
+
+        // Composition blends colours; a palette index has no colour of its own.
+        if stored_image.pixel_format.is_indexed() {
+            self.send_kitty_error(id, quiet, KittyGraphicsError::IndexedCompositionUnsupported);
+            return;
+        }
 
         let Some((src_frame, dest_frame)) = self.require_compose_frame_numbers(cmd, id, quiet)
         else {
@@ -5064,6 +5108,7 @@ mod tests {
     };
 
     use super::ImageDataDisposition;
+    use super::ImagePixelFormat;
     use super::ImageSizeMode;
     use super::SourceCrop;
 
@@ -17718,6 +17763,557 @@ mod tests {
         assert_eq!(
             kitty_discarded_action(&handler),
             Some(KittyAction::AnimationFrame)
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Indexed colour formats (f=8, f=16)
+    // -----------------------------------------------------------------------
+
+    /// Control data for a transmit-and-display of image 31 in the indexed
+    /// `format`, `width` x `height` pixels.
+    fn indexed_control(format: KittyFormat, width: u32, height: u32) -> KittyControlData {
+        KittyControlData {
+            src_width: Some(width),
+            src_height: Some(height),
+            ..limit_control(format)
+        }
+    }
+
+    /// The `OK` reply for image 31.
+    const REPLY_OK_31: &str = "\x1b_Gi=31;OK\x1b\\";
+
+    #[test]
+    fn indexed8_keeps_the_indices_and_records_the_format() {
+        let payload = vec![0, 1, 2, 255];
+        let (handler, reply) = transmit_direct(
+            indexed_control(KittyFormat::Indexed8, 2, 2),
+            payload.clone(),
+        );
+
+        assert_eq!(reply, REPLY_OK_31);
+        let stored = handler.buffer().image_store().get(31).unwrap();
+        assert_eq!(stored.pixel_format, ImagePixelFormat::Indexed8);
+        assert_eq!(*stored.pixels, payload, "indices are stored as sent");
+        assert_eq!((stored.width_px, stored.height_px), (2, 2));
+        assert!(handler.buffer().has_any_image_cell());
+    }
+
+    #[test]
+    fn indexed16_keeps_index_and_alpha_bytes_and_records_the_format() {
+        let payload = vec![3, 128, 255, 0];
+        let (handler, reply) = transmit_direct(
+            indexed_control(KittyFormat::IndexedAlpha16, 2, 1),
+            payload.clone(),
+        );
+
+        assert_eq!(reply, REPLY_OK_31);
+        let stored = handler.buffer().image_store().get(31).unwrap();
+        assert_eq!(stored.pixel_format, ImagePixelFormat::IndexedAlpha16);
+        assert_eq!(*stored.pixels, payload);
+    }
+
+    #[test]
+    fn indexed_stored_bytes_are_one_or_two_per_pixel() {
+        for (format, bytes_per_pixel) in [
+            (KittyFormat::Indexed8, 1),
+            (KittyFormat::IndexedAlpha16, 2),
+            (KittyFormat::Rgba, 4),
+        ] {
+            let (handler, reply) = transmit_direct(
+                indexed_control(format, 4, 4),
+                vec![9u8; 16 * bytes_per_pixel],
+            );
+            assert_eq!(reply, REPLY_OK_31, "{format:?}");
+            let stored = handler.buffer().image_store().get(31).unwrap();
+            assert_eq!(stored.pixels.len(), 16 * bytes_per_pixel, "{format:?}");
+            assert_eq!(stored.frame_byte_len(), stored.pixels.len(), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn indexed_data_must_be_exactly_width_times_height_times_bytes_per_pixel() {
+        for (format, bytes_per_pixel) in [
+            (KittyFormat::Indexed8, 1usize),
+            (KittyFormat::IndexedAlpha16, 2),
+        ] {
+            let exact = 3 * 2 * bytes_per_pixel;
+
+            let (handler, reply) =
+                transmit_direct(indexed_control(format, 3, 2), vec![1u8; exact - 1]);
+            assert_eq!(
+                reply, "\x1b_Gi=31;ENODATA:insufficient image data\x1b\\",
+                "{format:?} one byte short"
+            );
+            assert!(handler.buffer().image_store().get(31).is_none());
+
+            let (handler, reply) =
+                transmit_direct(indexed_control(format, 3, 2), vec![1u8; exact + 1]);
+            assert_eq!(
+                reply, "\x1b_Gi=31;EFBIG:too much image data\x1b\\",
+                "{format:?} one byte long"
+            );
+            assert!(handler.buffer().image_store().get(31).is_none());
+
+            let (handler, reply) = transmit_direct(indexed_control(format, 3, 2), vec![1u8; exact]);
+            assert_eq!(reply, REPLY_OK_31, "{format:?} exact");
+            assert!(handler.buffer().image_store().get(31).is_some());
+        }
+    }
+
+    #[test]
+    fn indexed_formats_require_width_and_height() {
+        for format in [KittyFormat::Indexed8, KittyFormat::IndexedAlpha16] {
+            let mut control = indexed_control(format, 2, 2);
+            control.src_width = None;
+            let (handler, reply) = transmit_direct(control, vec![0u8; 8]);
+            assert_eq!(
+                reply, "\x1b_Gi=31;EINVAL:missing width (s)\x1b\\",
+                "{format:?}"
+            );
+            assert!(handler.buffer().image_store().get(31).is_none());
+
+            let mut control = indexed_control(format, 2, 2);
+            control.src_height = None;
+            let (handler, reply) = transmit_direct(control, vec![0u8; 8]);
+            assert_eq!(
+                reply, "\x1b_Gi=31;EINVAL:missing height (v)\x1b\\",
+                "{format:?}"
+            );
+            assert!(handler.buffer().image_store().get(31).is_none());
+        }
+    }
+
+    #[test]
+    fn indexed_dimension_limit_is_enforced_at_and_past_the_cap() {
+        for (format, bytes_per_pixel) in [
+            (KittyFormat::Indexed8, 1usize),
+            (KittyFormat::IndexedAlpha16, 2),
+        ] {
+            let width = MAX_KITTY_IMAGE_DIMENSION;
+            let (handler, reply) = transmit_direct(
+                indexed_control(format, width, 1),
+                vec![0u8; usize::try_from(width).unwrap() * bytes_per_pixel],
+            );
+            assert_eq!(reply, REPLY_OK_31, "{format:?} at the limit");
+            assert!(handler.buffer().image_store().get(31).is_some());
+
+            for (w, h) in [
+                (MAX_KITTY_IMAGE_DIMENSION + 1, 1),
+                (1, MAX_KITTY_IMAGE_DIMENSION + 1),
+            ] {
+                let (handler, reply) = transmit_direct(indexed_control(format, w, h), vec![0u8; 4]);
+                assert_eq!(
+                    reply, "\x1b_Gi=31;EINVAL:image dimensions too large\x1b\\",
+                    "{format:?} {w}x{h}"
+                );
+                assert!(handler.buffer().image_store().get(31).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_inflation_stops_at_width_times_height_times_bytes_per_pixel() {
+        use freminal_common::buffer_states::kitty_graphics::KittyCompression;
+
+        for (format, bytes_per_pixel) in [
+            (KittyFormat::Indexed8, 1usize),
+            (KittyFormat::IndexedAlpha16, 2),
+        ] {
+            let exact = 8 * 8 * bytes_per_pixel;
+            let mut control = indexed_control(format, 8, 8);
+            control.compression = Some(KittyCompression::Zlib);
+
+            let (handler, reply) =
+                transmit_direct(control.clone(), zlib_compress(&vec![1u8; exact]));
+            assert_eq!(reply, REPLY_OK_31, "{format:?} exactly the size");
+            assert_eq!(
+                handler.buffer().image_store().get(31).unwrap().pixel_format,
+                if format == KittyFormat::Indexed8 {
+                    ImagePixelFormat::Indexed8
+                } else {
+                    ImagePixelFormat::IndexedAlpha16
+                }
+            );
+
+            let (handler, reply) =
+                transmit_direct(control.clone(), zlib_compress(&vec![1u8; exact + 1]));
+            assert_eq!(
+                reply, "\x1b_Gi=31;EINVAL:zlib decompression failed\x1b\\",
+                "{format:?} one byte past the size"
+            );
+            assert!(handler.buffer().image_store().get(31).is_none());
+
+            let (_, reply) = transmit_direct(control, zlib_compress(&vec![1u8; exact - 1]));
+            assert_eq!(
+                reply, "\x1b_Gi=31;ENODATA:insufficient image data\x1b\\",
+                "{format:?} one byte short"
+            );
+        }
+    }
+
+    #[test]
+    fn indexed_data_is_read_from_a_file_when_the_policy_allows_it() {
+        let (mut handler, rx) = kitty_handler_allowing_files();
+        let indices = [4u8, 5, 6, 7];
+        let path = write_unique_bytes("freminal_indexed_", &indices);
+
+        let mut control = indexed_control(KittyFormat::Indexed8, 2, 2);
+        control.transmission = Some(KittyTransmission::File);
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control,
+            payload: path.to_str().unwrap().as_bytes().to_vec(),
+        });
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(sole_reply(&rx), REPLY_OK_31);
+        let stored = handler.buffer().image_store().get(31).unwrap();
+        assert_eq!(stored.pixel_format, ImagePixelFormat::Indexed8);
+        assert_eq!(*stored.pixels, indices);
+    }
+
+    #[test]
+    fn indexed_file_shorter_than_the_pixel_data_is_the_uniform_file_error() {
+        for (format, bytes) in [
+            (KittyFormat::Indexed8, vec![1u8; 3]),
+            (KittyFormat::IndexedAlpha16, vec![1u8; 7]),
+        ] {
+            let (mut handler, rx) = kitty_handler_allowing_files();
+            let path = write_unique_bytes("freminal_indexed_short_", &bytes);
+
+            let mut control = indexed_control(format, 2, 2);
+            control.transmission = Some(KittyTransmission::File);
+            handler.handle_kitty_graphics(KittyGraphicsCommand {
+                control,
+                payload: path.to_str().unwrap().as_bytes().to_vec(),
+            });
+            let _ = std::fs::remove_file(&path);
+
+            assert_file_refused(&handler, &rx, 31);
+        }
+    }
+
+    #[test]
+    fn indexed_file_longer_than_the_pixel_data_is_read_only_that_far() {
+        // A file read stops at the byte count the format fixes, as for the
+        // raw colour formats; the rest of the file is never read.
+        for (format, bytes_per_pixel) in [
+            (KittyFormat::Indexed8, 1usize),
+            (KittyFormat::IndexedAlpha16, 2),
+        ] {
+            let (mut handler, rx) = kitty_handler_allowing_files();
+            let exact = 4 * bytes_per_pixel;
+            let mut bytes = vec![2u8; exact];
+            bytes.extend_from_slice(&[9, 9, 9]);
+            let path = write_unique_bytes("freminal_indexed_long_", &bytes);
+
+            let mut control = indexed_control(format, 2, 2);
+            control.transmission = Some(KittyTransmission::File);
+            handler.handle_kitty_graphics(KittyGraphicsCommand {
+                control,
+                payload: path.to_str().unwrap().as_bytes().to_vec(),
+            });
+            let _ = std::fs::remove_file(&path);
+
+            assert_eq!(sole_reply(&rx), REPLY_OK_31, "{format:?}");
+            let stored = handler.buffer().image_store().get(31).unwrap();
+            assert_eq!(*stored.pixels, vec![2u8; exact], "{format:?}");
+        }
+    }
+
+    #[test]
+    fn indexed_data_is_read_from_a_marked_temp_file_and_the_file_is_consumed() {
+        let (mut handler, rx) = kitty_handler_allowing_files();
+        let path = write_unique_bytes("tty-graphics-protocol-indexed-", &[1, 2, 3, 4, 5, 6, 7, 8]);
+
+        let mut control = indexed_control(KittyFormat::IndexedAlpha16, 2, 2);
+        control.transmission = Some(KittyTransmission::TempFile);
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control,
+            payload: path.to_str().unwrap().as_bytes().to_vec(),
+        });
+
+        assert_eq!(sole_reply(&rx), REPLY_OK_31);
+        assert_eq!(
+            handler.buffer().image_store().get(31).unwrap().pixel_format,
+            ImagePixelFormat::IndexedAlpha16
+        );
+        assert!(!path.exists(), "a marked t=t file is removed after reading");
+    }
+
+    #[test]
+    fn indexed_file_is_refused_when_the_policy_forbids_host_media() {
+        let (mut handler, rx) = kitty_handler();
+        let path = write_unique_bytes("freminal_indexed_refused_", &[1, 2, 3, 4]);
+
+        let mut control = indexed_control(KittyFormat::Indexed8, 2, 2);
+        control.transmission = Some(KittyTransmission::File);
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control,
+            payload: path.to_str().unwrap().as_bytes().to_vec(),
+        });
+        let _ = std::fs::remove_file(&path);
+
+        assert_file_refused(&handler, &rx, 31);
+    }
+
+    #[test]
+    fn query_with_valid_indexed_data_answers_ok_and_stores_nothing() {
+        for (format, payload) in [
+            (KittyFormat::Indexed8, vec![0u8, 1, 2, 3]),
+            (KittyFormat::IndexedAlpha16, vec![0u8, 1, 2, 3, 4, 5, 6, 7]),
+        ] {
+            let mut control = indexed_control(format, 2, 2);
+            control.action = Some(KittyAction::Query);
+            let (handler, reply) = transmit_direct(control, payload);
+
+            assert_eq!(reply, REPLY_OK_31, "{format:?}");
+            assert!(handler.buffer().image_store().is_empty(), "{format:?}");
+            assert!(!handler.buffer().has_any_image_cell(), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn query_with_wrongly_sized_indexed_data_answers_the_transmit_error() {
+        let mut control = indexed_control(KittyFormat::Indexed8, 2, 2);
+        control.action = Some(KittyAction::Query);
+        let (handler, reply) = transmit_direct(control.clone(), vec![0u8; 3]);
+        assert_eq!(reply, "\x1b_Gi=31;ENODATA:insufficient image data\x1b\\");
+        assert!(handler.buffer().image_store().is_empty());
+
+        let (_, reply) = transmit_direct(control, vec![0u8; 5]);
+        assert_eq!(reply, "\x1b_Gi=31;EFBIG:too much image data\x1b\\");
+    }
+
+    /// Store image 31 as a 2x2 image in the indexed `format` (transmit only),
+    /// and check that the one reply was `OK`.
+    fn store_indexed_31(
+        handler: &mut TerminalHandler,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        format: KittyFormat,
+    ) {
+        let bytes_per_pixel = if format == KittyFormat::Indexed8 {
+            1
+        } else {
+            2
+        };
+        let mut control = indexed_control(format, 2, 2);
+        control.action = Some(KittyAction::Transmit);
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control,
+            payload: vec![1u8; 4 * bytes_per_pixel],
+        });
+        assert_eq!(sole_reply(rx), REPLY_OK_31);
+    }
+
+    #[test]
+    fn animation_frame_onto_an_indexed_image_is_einval() {
+        for stored_format in [KittyFormat::Indexed8, KittyFormat::IndexedAlpha16] {
+            let (mut handler, rx) = kitty_handler();
+            store_indexed_31(&mut handler, &rx, stored_format);
+
+            let mut control = limit_control(KittyFormat::Rgba);
+            control.action = Some(KittyAction::AnimationFrame);
+            handler.handle_kitty_graphics(KittyGraphicsCommand {
+                control,
+                payload: vec![0u8; 16],
+            });
+
+            assert_eq!(
+                sole_reply(&rx),
+                "\x1b_Gi=31;EINVAL:animation is not supported for indexed colour images\x1b\\",
+                "{stored_format:?}"
+            );
+            let stored = handler.buffer().image_store().get(31).unwrap();
+            assert!(stored.frames.is_empty(), "no frame may be added");
+        }
+    }
+
+    #[test]
+    fn animation_frame_carrying_indexed_data_is_einval_even_onto_an_rgba_image() {
+        for frame_format in [KittyFormat::Indexed8, KittyFormat::IndexedAlpha16] {
+            let (mut handler, rx) = kitty_handler();
+            handler.handle_kitty_graphics(kitty_rgba_2x2_cmd(KittyAction::Transmit));
+            let _ = drain_pty_text(&rx);
+
+            let mut control = indexed_control(frame_format, 2, 2);
+            control.action = Some(KittyAction::AnimationFrame);
+            control.image_id = Some(42);
+            handler.handle_kitty_graphics(KittyGraphicsCommand {
+                control,
+                payload: vec![0u8; 8],
+            });
+
+            assert_eq!(
+                sole_reply(&rx),
+                "\x1b_Gi=42;EINVAL:animation is not supported for indexed colour images\x1b\\",
+                "{frame_format:?}"
+            );
+            let stored = handler.buffer().image_store().get(42).unwrap();
+            assert!(stored.frames.is_empty(), "no frame may be added");
+            assert_eq!(stored.pixel_format, ImagePixelFormat::Rgba8);
+        }
+    }
+
+    #[test]
+    fn animation_frame_for_a_missing_image_is_enoent_not_the_indexed_refusal() {
+        let (mut handler, rx) = kitty_handler();
+        let mut control = indexed_control(KittyFormat::Indexed8, 2, 2);
+        control.action = Some(KittyAction::AnimationFrame);
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control,
+            payload: vec![0u8; 4],
+        });
+
+        assert_eq!(
+            sole_reply(&rx),
+            "\x1b_Gi=31;ENOENT:image not found\x1b\\",
+            "the lookup comes before the format refusal"
+        );
+    }
+
+    #[test]
+    fn compose_on_an_indexed_image_is_einval_after_the_lookup() {
+        for stored_format in [KittyFormat::Indexed8, KittyFormat::IndexedAlpha16] {
+            let (mut handler, rx) = kitty_handler();
+            store_indexed_31(&mut handler, &rx, stored_format);
+
+            let compose = KittyGraphicsCommand {
+                control: KittyControlData {
+                    action: Some(KittyAction::AnimationCompose),
+                    image_id: Some(31),
+                    ..KittyControlData::default()
+                },
+                payload: Vec::new(),
+            };
+            handler.handle_kitty_graphics(compose);
+
+            assert_eq!(
+                sole_reply(&rx),
+                "\x1b_Gi=31;EINVAL:composition is not supported for indexed colour images\x1b\\",
+                "{stored_format:?}"
+            );
+        }
+
+        // A missing image is still ENOENT.
+        let (mut handler, rx) = kitty_handler();
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::AnimationCompose),
+                image_id: Some(31),
+                ..KittyControlData::default()
+            },
+            payload: Vec::new(),
+        });
+        assert_eq!(sole_reply(&rx), "\x1b_Gi=31;ENOENT:image not found\x1b\\");
+    }
+
+    #[test]
+    fn compose_on_an_rgba_image_is_not_refused_as_indexed() {
+        let (mut handler, rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_rgba_2x2_cmd(KittyAction::Transmit));
+        let _ = drain_pty_text(&rx);
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::AnimationCompose),
+                image_id: Some(42),
+                ..KittyControlData::default()
+            },
+            payload: Vec::new(),
+        });
+
+        // No source frame was given, which is its own error: the point is
+        // that an RGBA image does not reach the indexed refusal.
+        assert_eq!(
+            sole_reply(&rx),
+            "\x1b_Gi=42;EINVAL:missing source frame (r)\x1b\\"
+        );
+    }
+
+    #[test]
+    fn retransmitting_an_id_in_another_format_replaces_the_image() {
+        let (mut handler, rx) = kitty_handler();
+
+        store_indexed_31(&mut handler, &rx, KittyFormat::Indexed8);
+        assert_eq!(
+            handler.buffer().image_store().get(31).unwrap().pixel_format,
+            ImagePixelFormat::Indexed8
+        );
+
+        // Indexed -> RGBA.
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: indexed_control(KittyFormat::Rgba, 2, 2),
+            payload: vec![7u8; 16],
+        });
+        assert_eq!(sole_reply(&rx), REPLY_OK_31);
+        let stored = handler.buffer().image_store().get(31).unwrap();
+        assert_eq!(stored.pixel_format, ImagePixelFormat::Rgba8);
+        assert_eq!(stored.pixels.len(), 16);
+
+        // RGBA -> indexed with alpha.
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: indexed_control(KittyFormat::IndexedAlpha16, 2, 2),
+            payload: vec![7u8; 8],
+        });
+        assert_eq!(sole_reply(&rx), REPLY_OK_31);
+        let stored = handler.buffer().image_store().get(31).unwrap();
+        assert_eq!(stored.pixel_format, ImagePixelFormat::IndexedAlpha16);
+        assert_eq!(stored.pixels.len(), 8);
+        assert_eq!(handler.buffer().image_store().len(), 1);
+    }
+
+    #[test]
+    fn putting_an_indexed_image_keeps_its_format() {
+        let (mut handler, rx) = kitty_handler();
+        store_indexed_31(&mut handler, &rx, KittyFormat::IndexedAlpha16);
+
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(31),
+            display_cols: Some(3),
+            display_rows: Some(2),
+            ..KittyControlData::default()
+        }));
+        assert_eq!(sole_reply(&rx), REPLY_OK_31);
+
+        assert!(handler.buffer().has_any_image_cell());
+        let stored = handler.buffer().image_store().get(31).unwrap();
+        assert_eq!(
+            stored.pixel_format,
+            ImagePixelFormat::IndexedAlpha16,
+            "a put with a display override must not turn the image back into RGBA"
+        );
+        assert_eq!(stored.pixels.len(), 8);
+    }
+
+    #[test]
+    fn kitty_format_is_indexed_only_for_f8_and_f16() {
+        assert!(KittyFormat::Indexed8.is_indexed());
+        assert!(KittyFormat::IndexedAlpha16.is_indexed());
+        assert!(!KittyFormat::Rgb.is_indexed());
+        assert!(!KittyFormat::Rgba.is_indexed());
+        assert!(!KittyFormat::Png.is_indexed());
+    }
+
+    #[test]
+    fn kitty_transmissions_of_colour_formats_are_stored_as_rgba() {
+        for format in [KittyFormat::Rgb, KittyFormat::Rgba] {
+            let bytes_per_pixel = if format == KittyFormat::Rgb { 3 } else { 4 };
+            let (handler, reply) = transmit_direct(
+                indexed_control(format, 2, 2),
+                vec![1u8; 4 * bytes_per_pixel],
+            );
+            assert_eq!(reply, REPLY_OK_31);
+            let stored = handler.buffer().image_store().get(31).unwrap();
+            assert_eq!(stored.pixel_format, ImagePixelFormat::Rgba8, "{format:?}");
+            assert_eq!(stored.pixels.len(), 16, "{format:?}");
+        }
+
+        let (handler, reply) = transmit_direct(limit_control(KittyFormat::Png), make_test_png());
+        assert_eq!(reply, REPLY_OK_31);
+        assert_eq!(
+            handler.buffer().image_store().get(31).unwrap().pixel_format,
+            ImagePixelFormat::Rgba8
         );
     }
 }

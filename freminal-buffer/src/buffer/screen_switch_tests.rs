@@ -61,6 +61,7 @@ fn place_image_at(buf: &mut Buffer, col: usize, row: usize, cols: usize, rows: u
     let image = InlineImage {
         id: next_image_id(),
         pixels: Arc::new(vec![0u8; cols * rows * 4]),
+        pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
         display_cols: cols,

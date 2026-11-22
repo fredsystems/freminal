@@ -6704,6 +6704,7 @@ mod image_pixels_changed_tests {
         InlineImage {
             id,
             pixels: Arc::new(vec![0u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,

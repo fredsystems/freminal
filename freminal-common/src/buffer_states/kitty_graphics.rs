@@ -50,6 +50,11 @@ pub enum KittyAction {
 /// Pixel data format.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum KittyFormat {
+    /// `f=8` — indexed colour: one palette-index byte per pixel, fully opaque.
+    Indexed8,
+    /// `f=16` — indexed colour with alpha: a palette-index byte then a
+    /// straight alpha byte per pixel.
+    IndexedAlpha16,
     /// `f=24` — RGB (3 bytes per pixel).
     Rgb,
     /// `f=32` — RGBA (4 bytes per pixel).
@@ -57,6 +62,15 @@ pub enum KittyFormat {
     Rgba,
     /// `f=100` — PNG (compressed).
     Png,
+}
+
+impl KittyFormat {
+    /// Whether the pixel data holds palette indices (`f=8`, `f=16`) rather
+    /// than colours.
+    #[must_use]
+    pub const fn is_indexed(self) -> bool {
+        matches!(self, Self::Indexed8 | Self::IndexedAlpha16)
+    }
 }
 
 /// Transmission medium.
@@ -338,6 +352,8 @@ fn parse_i32(value: &[u8]) -> Result<i32, KittyParseError> {
 fn parse_format(value: &[u8]) -> Result<KittyFormat, KittyParseError> {
     let n = parse_u32(value)?;
     match n {
+        8 => Ok(KittyFormat::Indexed8),
+        16 => Ok(KittyFormat::IndexedAlpha16),
         24 => Ok(KittyFormat::Rgb),
         32 => Ok(KittyFormat::Rgba),
         100 => Ok(KittyFormat::Png),
@@ -656,10 +672,10 @@ pub enum KittyGraphicsError {
     /// which paths exist, how large they are, or whether they hold an image.
     #[error("EBADF:Failed to read image file")]
     HostMediumUnreadable,
-    /// An `RGB`/`RGBA` transmission did not give the width (`s=`).
+    /// A raw-pixel transmission did not give the width (`s=`).
     #[error("EINVAL:missing width (s)")]
     MissingWidth,
-    /// An `RGB`/`RGBA` transmission did not give the height (`v=`).
+    /// A raw-pixel transmission did not give the height (`v=`).
     #[error("EINVAL:missing height (v)")]
     MissingHeight,
     /// The image to place has a zero width or height.
@@ -714,6 +730,12 @@ pub enum KittyGraphicsError {
     /// Storing the frame would take the animation-frame pool past its budget.
     #[error("ENOSPC:animation frame storage is full")]
     AnimationFrameStorageFull,
+    /// An animation frame was transmitted for, or as, an indexed-colour image.
+    #[error("EINVAL:animation is not supported for indexed colour images")]
+    IndexedAnimationUnsupported,
+    /// A frame compose was requested on an indexed-colour image.
+    #[error("EINVAL:composition is not supported for indexed colour images")]
+    IndexedCompositionUnsupported,
 }
 
 /// Format the body of a Kitty graphics response to be sent back to the PTY.
@@ -1255,6 +1277,19 @@ mod tests {
     }
 
     #[test]
+    fn indexed_colour_refusals_have_the_exact_wire_text() {
+        use KittyGraphicsError as E;
+        assert_eq!(
+            E::IndexedAnimationUnsupported.to_string(),
+            "EINVAL:animation is not supported for indexed colour images"
+        );
+        assert_eq!(
+            E::IndexedCompositionUnsupported.to_string(),
+            "EINVAL:composition is not supported for indexed colour images"
+        );
+    }
+
+    #[test]
     fn graphics_error_reply_body_carries_the_wire_text() {
         let resp = format_kitty_response_body(
             KittyResponseId {
@@ -1342,6 +1377,8 @@ mod tests {
     #[test]
     fn parse_all_formats() {
         let formats = [
+            ("8", KittyFormat::Indexed8),
+            ("16", KittyFormat::IndexedAlpha16),
             ("24", KittyFormat::Rgb),
             ("32", KittyFormat::Rgba),
             ("100", KittyFormat::Png),

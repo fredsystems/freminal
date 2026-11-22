@@ -5707,6 +5707,7 @@ mod tests {
         let img = freminal_buffer::image_store::InlineImage {
             id: 1,
             pixels: std::sync::Arc::new(vec![0; 4]),
+            pixel_format: freminal_buffer::image_store::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,

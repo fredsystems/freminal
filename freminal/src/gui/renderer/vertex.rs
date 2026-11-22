@@ -4593,6 +4593,7 @@ mod tests {
         InlineImage {
             id,
             pixels: Arc::new(vec![0u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,
@@ -4880,6 +4881,7 @@ mod tests {
         InlineImage {
             id,
             pixels: Arc::new(vec![0u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px,
             height_px,
             display_cols: 1,
@@ -5155,6 +5157,7 @@ mod tests {
         let img = InlineImage {
             id: 1,
             pixels: Arc::new(vec![0u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 20,
             height_px: 10,
             display_cols: 2,

@@ -4112,6 +4112,7 @@ mod image_tests {
         InlineImage {
             id,
             pixels: Arc::new(vec![0u8; cols * rows * 4]),
+            pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: u32::try_from(cols * 8).unwrap(),
             height_px: u32::try_from(rows * 16).unwrap(),
             display_cols: cols,
@@ -10076,6 +10077,7 @@ mod coverage_gap_tests {
         let image = InlineImage {
             id,
             pixels: Arc::new(vec![255u8; 3 * 4]), // 3 cols × 1 row RGBA
+            pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: 3,
             height_px: 1,
             display_cols: 3,
