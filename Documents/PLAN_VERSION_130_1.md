@@ -970,8 +970,12 @@ Scope: none edited except this plan's benchmark record (by the orchestrator).
 Shaping groups (`shaping_ligatures`, `shaping_crossframe`, `shape_placeholder_line`) are called
 out explicitly in the comparison: 134.8 added widths to the shaping line-cache hash.
 
-What: re-run every benchmark captured in 134.2 and compare. Any regression over 15% is a
-stop and is reported with the numbers before the task merges.
+What: re-run every benchmark captured in 134.2 and compare. **Gate (maintainer, 2026-11-22):**
+the 5% hot-path rule of 134.3's tightened gate applies (parser/handler, buffer insert,
+flatten/snapshot, reflow, compact/LZ4 groups): a regression over 5% confirmed on re-run is a stop,
+reported with the numbers before the task merges. Settings as 134.3c (pinned
+`MALLOC_TRIM_THRESHOLD_`, larger samples for the gated groups, `buffer_insert_chunks` also
+unpinned), base re-captured at `f171cf67`.
 
 #### 134.14 — Fuzz targets and corpus
 
