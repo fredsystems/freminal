@@ -1201,6 +1201,15 @@ color used to highlight URLs on mouse hover"; freminal has no such colour (a hov
 gets a tooltip and pointer only), and blue is the colour its chrome already uses for
 hyperlinks (differs from kitty, which uses its `url_color` config).
 
+**Done** (two commits). Storage and protocol: `ImagePixelFormat` on `InlineImage`,
+`KittyFormat::{Indexed8, IndexedAlpha16}`, the raw-format decode path for both, `EINVAL`
+refusals for `a=f`/`a=c` (`IndexedAnimationUnsupported`, `IndexedCompositionUnsupported`), the
+interim upload guard. GUI: `image_palette.rs` (`ImagePaletteColors`, `ImagePalette` with an
+exact-equality generation, `resolve_indexed`), indexed textures re-uploaded when the
+generation changes, `indexed_image_colors_changed` in `frame_dirty.rs` (D2). A file holding
+more than `s × v × bpp` is read up to that length (as for RGB/RGBA); a longer direct payload is
+`EFBIG`. `draw_with_verts` grew to 17 parameters: 135.C25.
+
 #### 135.14 — `e=` feature query
 
 Scope: `kitty_graphics.rs` (the `e` key), `GK` (the query branch), and tests.
@@ -1693,6 +1702,19 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** under S8C1T a dropped `ESC [ m` + `0x9F G` payload reports one drop; in
   7-bit mode it reports none; both detectors.
 - **Scheduling:** Task 135, executed after 135.15 and before 135.C2.
+
+#### 135.C25 — `draw_with_verts` has 17 parameters
+
+- **Surfaced:** 135.13 GUI half (the image-palette argument made it 17, under an existing
+  `too_many_arguments` allow).
+- **Impact:** `freminal-extend-or-extract`: the draw entry point keeps growing in place; every
+  new per-frame input adds a parameter to it and its callers (`widget.rs` twice, `headless.rs`).
+- **Scope:** `freminal/src/gui/renderer/gpu.rs` (`draw_with_verts` and its tests),
+  `renderer/headless.rs`, `terminal/widget.rs` (the two call sites).
+- **Approach:** group the per-frame inputs into one borrowed struct (vertex slices, viewport and
+  cell size, background, image palette, images), remove the allow; no behaviour change.
+- **Verification:** tests unchanged and green; `check-gl-pixel` green; the allow is gone.
+- **Scheduling:** Task 135, executed after 135.C11 and before 135.11.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
