@@ -1526,6 +1526,11 @@ numerics.
   The two reproducers are re-expressed for it; the raw originals stay. Scope extension:
   `terminal_state_host_media 10` in `fuzz/nightly-plan.txt`. No dictionary. Verification adds a
   300 s run of the new target.
+- **Done.** `fuzz/src/host_media.rs` (decoder, `Fixture` RAII guard, 11 unit tests) and the
+  `terminal_state_host_media` target; reproducers re-expressed; 300 s run: 740,082 execs, no
+  crash, `cov: 7928`; PC-level coverage confirms `read_file_window` and `shm_name_is_safe` are
+  reached; no fixture files left behind. Raw-byte path traversal is deliberately not fuzzed by
+  this target (documented in `fuzz/README.md`).
 
 #### 135.C12 — `fuzz/Cargo.lock` still names version 0.13.0
 
