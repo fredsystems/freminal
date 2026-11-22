@@ -1599,6 +1599,38 @@ Memory unchanged from 134.3b (`build_output` 7,159,272 -> 6,753,192 bytes, `ls_c
 | shaping_ligatures/shape_visible_partial_dirty_200x50                           | 26.902 us            | 26.164 us    | -2.7%       |                                  |
 | softwrap_heavy/wrap_long_line_to_width_10                                      | 161.515 us           | 149.205 us   | -7.6%       |                                  |
 
+**134.3d capture (quiet machine, Task 135 paused; scoped).** `before_134_3d` at `f171cf67`,
+`after_134_3d` at `62e0638f`, with 134.3c's settings and `MALLOC_TRIM_THRESHOLD_=2147483648`;
+`buffer_insert_chunks` also unpinned. Passed: no pinned row over 5% (so no re-runs needed);
+`compress/256` -51.1%. Unpinned, only the two accepted trim-artifact rows exceed 5%
+(`_combining` +29.5%, `_mixed` +7.3%); the pin moves no other row's comparison by more than
+4.1 points. The 134.3 storage line (134.3, 134.3b, 134.3c, 134.3d) is accepted.
+
+| Benchmark (group/id)                                             | before_134_3d | after_134_3d | change (pinned) | change (unpinned)          |
+| ---------------------------------------------------------------- | ------------- | ------------ | --------------- | -------------------------- |
+| bench_alternate_screen_switch/alternate_reenter                  | 165.1 ns      | 173.2 ns     | +4.9%           |                            |
+| bench_alternate_screen_switch/enter_alternate                    | 835.7 ns      | 769.1 ns     | -8.0%           |                            |
+| bench_alternate_screen_switch/leave_alternate                    | 222.6 ns      | 232.9 ns     | +4.6%           |                            |
+| bench_compressed_block_round_trip/compress/256                   | 64.203 us     | 31.427 us    | -51.1%          |                            |
+| bench_compressed_block_round_trip/compress_cjk/256               | 190.816 us    | 107.166 us   | -43.8%          |                            |
+| bench_compressed_block_round_trip/compress_combining/256         | 118.507 us    | 57.703 us    | -51.3%          |                            |
+| bench_compressed_block_round_trip/compress_emoji_zwj_flags/256   | 144.996 us    | 77.169 us    | -46.8%          |                            |
+| bench_compressed_block_round_trip/compress_mixed/256             | 117.668 us    | 58.196 us    | -50.5%          |                            |
+| bench_compressed_block_round_trip/decompress/256                 | 52.356 us     | 52.438 us    | +0.2%           |                            |
+| bench_compressed_block_round_trip/decompress_cjk/256             | 242.057 us    | 145.793 us   | -39.8%          |                            |
+| bench_compressed_block_round_trip/decompress_combining/256       | 202.925 us    | 98.754 us    | -51.3%          |                            |
+| bench_compressed_block_round_trip/decompress_emoji_zwj_flags/256 | 197.485 us    | 110.989 us   | -43.8%          |                            |
+| bench_compressed_block_round_trip/decompress_mixed/256           | 92.166 us     | 78.083 us    | -15.3%          |                            |
+| bench_lf_heavy_bce/lf_4100_times_bce                             | 4.775 ms      | 4.262 ms     | -10.8%          |                            |
+| bench_parse_sgr_heavy/parser_push_sgr/4097                       | 53.073 us     | 53.045 us    | -0.1%           |                            |
+| buffer_insert_chunks/insert_chunks_1000/500                      | 12.585 ms     | 11.668 ms    | -7.3%           | -3.2%                      |
+| buffer_insert_chunks/insert_chunks_1000_cjk/192                  | 8.337 ms      | 8.187 ms     | -1.8%           | -5.3%                      |
+| buffer_insert_chunks/insert_chunks_1000_combining/208            | 6.425 ms      | 5.760 ms     | -10.4%          | +29.5% (over 5%, unpinned) |
+| buffer_insert_chunks/insert_chunks_1000_emoji_zwj_flags/112      | 4.334 ms      | 3.853 ms     | -11.1%          | -7.1%                      |
+| buffer_insert_chunks/insert_chunks_1000_mixed/370                | 10.664 ms     | 10.199 ms    | -4.4%           | +7.3% (over 5%, unpinned)  |
+| scrollback_memory_realworld_build_output                         | 130.623 us    | 135.658 us   | +3.9%           |                            |
+| scrollback_memory_realworld_ls_color                             | 315.870 us    | 287.927 us   | -8.8%           |                            |
+
 ## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
 
 **Goal.** Fix every protocol-level graphics deviation that does not need the placement-model
