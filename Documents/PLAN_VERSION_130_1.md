@@ -1297,6 +1297,9 @@ the only defined bit is transient (`N == 1`). Freminal:
 - the hint never bypasses 135.C8's frame-pool rule: a transient frame (composited or new)
   that does not fit is refused with `ENOSPC` like any other.
 
+Storage (orchestrator ruling 2026-11-21, option (a)): a typed hint field on `InlineImage` and
+on `ImageFrame`; the scope extends to their struct-literal sites, field addition only.
+
 Tests: `N=1` on a transmit still stores the image; under base-quota pressure a transient
 unplaced image is evicted before an older non-transient unplaced one, and a placed transient
 image is not preferred; a composited frame inherits the hint (both `a=f`-with-base and
@@ -1333,6 +1336,8 @@ numerics.
 - **Verification:** reply bytes unchanged; existing format tests pass.
 - **Scheduling:** Task 135, executed after 135.14 and before the final review.
 
+- **Done.** `format_kitty_response_body(id, Result<(), KittyGraphicsError>)`; bytes unchanged.
+
 #### 135.C3 — `cargo test -p freminal-terminal-emulator` does not compile alone
 
 - **Surfaced:** 135.2 and 135.3 implementer reports.
@@ -1345,6 +1350,12 @@ numerics.
 - **Verification:** `cargo test -p freminal-terminal-emulator --no-run` and `cargo xtask test`
   both pass.
 - **Scheduling:** Task 135, executed after 135.14 and before the final review.
+
+- **Closed, not reproducible** at `605ac1ec`: `cargo test -p freminal-terminal-emulator`
+  (with and without `--no-run`, a fresh target dir, `--all-features`, `--release`) and
+  `cargo test -p freminal-common -p freminal-terminal-emulator --no-run` all compile and pass;
+  `serde_json` is not in that crate's graph. The reports came from intermediate states of
+  135.2/135.3/135.7.
 
 #### 135.C4 — `CSI 15 t` reports the window, not the screen
 
