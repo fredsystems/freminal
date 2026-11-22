@@ -20,6 +20,8 @@ frec_parse 30
 ansi_parser 25
 # Throttled by the open sixel crash (59 exec/s); raise once it is fixed.
 sixel_parse 10
+# New: the host-media paths of terminal_state, against a private fixture.
+terminal_state_host_media 10
 # Plateaued (<1% growth).
 osc99_parse 10
 compact_row 5
