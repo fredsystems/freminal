@@ -97,7 +97,38 @@ pub fn codepoint_width(c: char) -> CodepointWidth {
 /// surrogates and noncharacters.
 #[must_use]
 pub fn is_discarded(c: char) -> bool {
-    c == '\0' || in_table(INVALID, u32::from(c))
+    // ASCII is decided without a table search: its only discarded code points
+    // are the C0 controls (NUL included) and DEL, which is `is_ascii_control`.
+    if c.is_ascii() {
+        return c.is_ascii_control();
+    }
+    in_table(INVALID, u32::from(c))
+}
+
+/// Decode a chunk of terminal output into the text that may reach cells.
+///
+/// Invalid UTF-8 is replaced by U+FFFD, one per maximal subpart of an
+/// ill-formed sequence (the substitution the Unicode Standard recommends, as
+/// implemented by [`String::from_utf8_lossy`]), so the valid text on either
+/// side of a bad byte is kept. Every code point for which [`is_discarded`] is
+/// true is then removed: NUL, the other control characters (including the
+/// UTF-8 encodings of U+0080..U+009F) and the noncharacters. A U+FFFD that
+/// the decode inserted is an ordinary character and is kept.
+///
+/// The result borrows `bytes` when they are valid UTF-8 with nothing to
+/// remove, which is the case for ordinary output, so that case allocates
+/// nothing.
+///
+/// A truncated sequence at the end of `bytes` is reported as U+FFFD like any
+/// other ill-formed sequence; callers that read from a stream must hold such
+/// a tail back until the rest arrives.
+#[must_use]
+pub fn decode_terminal_text(bytes: &[u8]) -> Cow<'_, str> {
+    let decoded = String::from_utf8_lossy(bytes);
+    if !decoded.chars().any(is_discarded) {
+        return decoded;
+    }
+    Cow::Owned(decoded.chars().filter(|&c| !is_discarded(c)).collect())
 }
 
 /// Whether `c` continues the grapheme cluster that `cell_text` already forms.
@@ -683,6 +714,67 @@ mod tests {
             vec![cell("a", Single), cell("b", Single)]
         );
         assert_eq!(cells_of("\0"), vec![]);
+    }
+
+    #[test]
+    fn decode_borrows_valid_text_with_nothing_to_remove() {
+        for text in [
+            "",
+            "plain ascii",
+            "h\u{E9}llo \u{4E2D}\u{6587} \u{1F600}",
+            "\u{A0}",
+        ] {
+            assert!(
+                matches!(decode_terminal_text(text.as_bytes()), Cow::Borrowed(s) if s == text),
+                "{text:?} must be borrowed unchanged"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_substitutes_one_replacement_per_maximal_subpart() {
+        // Unicode Table 3-8.
+        assert_eq!(
+            decode_terminal_text(&[
+                0x61, 0xF1, 0x80, 0x80, 0xE1, 0x80, 0xC2, 0x62, 0x80, 0x63, 0x80, 0xBF, 0x64
+            ]),
+            "a\u{FFFD}\u{FFFD}\u{FFFD}b\u{FFFD}c\u{FFFD}\u{FFFD}d"
+        );
+        for (bytes, replacements) in [
+            (&[0xF0u8, 0x80, 0x80][..], 3),
+            (&[0xED, 0xA0, 0x80], 3),
+            (&[0xF4, 0x90, 0x80, 0x80], 4),
+            (&[0xC0, 0xAF], 2),
+        ] {
+            assert_eq!(
+                decode_terminal_text(bytes),
+                "\u{FFFD}".repeat(replacements),
+                "{bytes:02X?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_keeps_the_valid_text_around_invalid_bytes() {
+        assert_eq!(
+            decode_terminal_text(b"ab\xFFcd\xC3"),
+            "ab\u{FFFD}cd\u{FFFD}"
+        );
+    }
+
+    #[test]
+    fn decode_removes_discarded_code_points() {
+        // NUL, C0, DEL, UTF-8 encoded NEL (C2 85), the last C1 and noncharacters.
+        let text = "a\0b\u{1}c\u{7F}d\u{85}e\u{9F}f\u{FDD0}g\u{FFFE}h\u{10FFFF}i";
+        assert_eq!(decode_terminal_text(text.as_bytes()), "abcdefghi");
+    }
+
+    #[test]
+    fn decode_keeps_a_replacement_it_inserted_and_a_literal_one() {
+        assert_eq!(
+            decode_terminal_text(b"a\x85\xEF\xBF\xBDb"),
+            "a\u{FFFD}\u{FFFD}b"
+        );
     }
 
     #[test]

@@ -21,13 +21,6 @@ use unicode_segmentation::UnicodeSegmentation;
 /// `U+1D185..U+1D244`) are 4 bytes each; such a placeholder is a `Cluster`.
 pub const TCHAR_MAX_UTF8_LEN: usize = 14;
 
-/// Longest grapheme, in bytes, that the grapheme constructors accept.
-///
-/// Applies to [`TChar::new_from_many_chars`], [`TChar::from_vec`],
-/// [`TChar::from_vec_of_graphemes`] and [`TChar::from_string`]. A longer
-/// grapheme is rejected with [`TCharError::TooLong`].
-pub const TCHAR_MAX_GRAPHEME_LEN: usize = 16;
-
 /// Number of low bits of a [`ClusterId`] that hold the table index.
 const CLUSTER_INDEX_BITS: u32 = 29;
 
@@ -242,14 +235,14 @@ impl TChar {
     /// that is assumed to have happened before this function is called. A
     /// longer slice must be held as a `str`, so it is validated here.
     ///
+    /// A slice that [`Self::from_cluster`] cannot store (longer than
+    /// [`MAX_CLUSTER_BYTES`](crate::buffer_states::cluster_table::MAX_CLUSTER_BYTES),
+    /// or the table is full) becomes U+FFFD rather than an error.
+    ///
     /// # Errors
-    /// Returns an error if the slice is empty, is longer than
-    /// [`TCHAR_MAX_GRAPHEME_LEN`] bytes, or is longer than
+    /// Returns an error if the slice is empty, or is longer than
     /// [`TCHAR_MAX_UTF8_LEN`] bytes and not valid UTF-8.
     pub fn new_from_many_chars(v: &[u8], table: &mut ClusterTable) -> Result<Self, TCharError> {
-        if v.len() > TCHAR_MAX_GRAPHEME_LEN {
-            return Err(TCharError::TooLong(v.len()));
-        }
         if v.len() > TCHAR_MAX_UTF8_LEN {
             return Ok(Self::from_cluster(std::str::from_utf8(v)?, table));
         }
@@ -311,27 +304,23 @@ impl TChar {
     }
 
     /// Append the `TChar` for one grapheme cluster to `out`, choosing the
-    /// variant as [`Self::from_cluster`] does but enforcing the
-    /// [`TCHAR_MAX_GRAPHEME_LEN`] acceptance limit and writing a `Utf8`
-    /// character in place (see [`Self::push_inline_bytes`]).
-    fn push_grapheme(
-        out: &mut Vec<Self>,
-        g: &str,
-        table: &mut ClusterTable,
-    ) -> Result<(), TCharError> {
+    /// variant as [`Self::from_cluster`] does but writing a `Utf8` character in
+    /// place (see [`Self::push_inline_bytes`]).
+    ///
+    /// Infallible: a cluster the table cannot hold is stored as U+FFFD by
+    /// [`Self::from_cluster`].
+    fn push_grapheme(out: &mut Vec<Self>, g: &str, table: &mut ClusterTable) {
         let bytes = g.as_bytes();
         if let [b] = bytes {
             out.push(Self::new_from_single_char(*b));
-            return Ok(());
+            return;
         }
-        if bytes.len() > TCHAR_MAX_GRAPHEME_LEN {
-            return Err(TCharError::TooLong(bytes.len()));
+        if (2..=TCHAR_MAX_UTF8_LEN).contains(&bytes.len())
+            && Self::push_inline_bytes(out, bytes).is_ok()
+        {
+            return;
         }
-        if bytes.len() > TCHAR_MAX_UTF8_LEN {
-            out.push(Self::from_cluster(g, table));
-            return Ok(());
-        }
-        Self::push_inline_bytes(out, bytes)
+        out.push(Self::from_cluster(g, table));
     }
 
     #[must_use]
@@ -346,9 +335,12 @@ impl TChar {
     /// grapheme cluster boundaries. Clusters longer than
     /// [`TCHAR_MAX_UTF8_LEN`] are interned in `table`.
     ///
+    /// A cluster longer than
+    /// [`MAX_CLUSTER_BYTES`](crate::buffer_states::cluster_table::MAX_CLUSTER_BYTES),
+    /// or one the full table refuses, is stored as U+FFFD.
+    ///
     /// # Errors
-    /// Returns an error if the slice is not valid UTF-8, or if any grapheme
-    /// cluster exceeds [`TCHAR_MAX_GRAPHEME_LEN`] bytes.
+    /// Returns an error if the slice is not valid UTF-8.
     pub fn from_vec(v: &[u8], table: &mut ClusterTable) -> Result<Vec<Self>, TCharError> {
         // Fast path: if every byte is ASCII (< 0x80), each byte is its own
         // grapheme cluster and we can skip unicode_segmentation entirely.
@@ -364,33 +356,53 @@ impl TChar {
 
     /// Convert a slice of grapheme strings to a vector of `TChar`.
     ///
+    /// A grapheme the table cannot hold is stored as U+FFFD, so this never
+    /// fails.
+    ///
     /// # Errors
-    /// Returns an error if any grapheme exceeds [`TCHAR_MAX_GRAPHEME_LEN`] bytes.
+    /// Never returns an error; the `Result` is kept for the callers that
+    /// predate the removal of the per-grapheme length limit.
     pub fn from_vec_of_graphemes(
         v: &[&str],
         table: &mut ClusterTable,
     ) -> Result<Vec<Self>, TCharError> {
         let mut out = Vec::with_capacity(v.len());
         for g in v {
-            Self::push_grapheme(&mut out, g, table)?;
+            Self::push_grapheme(&mut out, g, table);
         }
         Ok(out)
     }
 
     /// Convert a string to a vector of `TChar` by splitting on grapheme
-    /// cluster boundaries.
+    /// cluster boundaries, without ever failing.
     ///
-    /// # Errors
-    /// Returns an error if any grapheme exceeds [`TCHAR_MAX_GRAPHEME_LEN`] bytes.
-    pub fn from_string(s: &str, table: &mut ClusterTable) -> Result<Vec<Self>, TCharError> {
+    /// A grapheme longer than
+    /// [`MAX_CLUSTER_BYTES`](crate::buffer_states::cluster_table::MAX_CLUSTER_BYTES),
+    /// or one a full table refuses, is stored as U+FFFD (the one cell) and the
+    /// rest of the string is converted normally.
+    #[must_use]
+    pub fn from_str_lossy(s: &str, table: &mut ClusterTable) -> Vec<Self> {
         // Fast path: if the string is pure ASCII, each byte is one grapheme.
         if s.is_ascii() {
-            return Ok(s.bytes().map(Self::new_from_single_char).collect());
+            return s.bytes().map(Self::new_from_single_char).collect();
         }
 
-        let graphemes = s.graphemes(true).collect::<Vec<&str>>();
+        let graphemes = s.graphemes(true);
+        let mut out = Vec::with_capacity(graphemes.size_hint().0);
+        for g in graphemes {
+            Self::push_grapheme(&mut out, g, table);
+        }
+        out
+    }
 
-        Self::from_vec_of_graphemes(&graphemes, table)
+    /// Convert a string to a vector of `TChar` by splitting on grapheme
+    /// cluster boundaries. See [`Self::from_str_lossy`].
+    ///
+    /// # Errors
+    /// Never returns an error; the `Result` is kept for the callers that
+    /// predate the removal of the per-grapheme length limit.
+    pub fn from_string(s: &str, table: &mut ClusterTable) -> Result<Vec<Self>, TCharError> {
+        Ok(Self::from_str_lossy(s, table))
     }
 }
 
@@ -512,6 +524,7 @@ const _: () = assert!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer_states::cluster_table::MAX_CLUSTER_BYTES;
 
     /// A table to resolve text against in tests that need no cluster.
     fn no_table() -> ClusterTable {
@@ -755,20 +768,30 @@ mod tests {
     }
 
     #[test]
-    fn new_from_many_chars_too_long_returns_error() {
-        let long = vec![b'a'; TCHAR_MAX_GRAPHEME_LEN + 1];
-        let result = TChar::new_from_many_chars(&long, &mut no_table());
-        assert!(
-            matches!(result, Err(TCharError::TooLong(17))),
-            "oversized slice should return TooLong"
-        );
+    fn new_from_many_chars_over_inline_becomes_cluster() {
+        let mut table = ClusterTable::new();
+        let long = vec![b'a'; TCHAR_MAX_UTF8_LEN + 3];
+        let t = TChar::new_from_many_chars(&long, &mut table).unwrap();
+        assert!(matches!(t, TChar::Cluster(_)), "17 bytes is a Cluster");
+        assert_eq!(t.as_bytes_with(&table), long.as_slice());
     }
 
     #[test]
-    fn new_from_many_chars_max_len_succeeds() {
-        let data = vec![b'a'; TCHAR_MAX_GRAPHEME_LEN];
-        let result = TChar::new_from_many_chars(&data, &mut no_table());
-        assert!(result.is_ok(), "exactly max-length slice should succeed");
+    fn new_from_many_chars_max_cluster_len_succeeds() {
+        let mut table = ClusterTable::new();
+        let data = vec![b'a'; MAX_CLUSTER_BYTES];
+        let t = TChar::new_from_many_chars(&data, &mut table).unwrap();
+        assert!(matches!(t, TChar::Cluster(_)));
+        assert_eq!(t.as_bytes_with(&table), data.as_slice());
+    }
+
+    #[test]
+    fn new_from_many_chars_over_cluster_cap_is_replacement() {
+        let mut table = ClusterTable::new();
+        let data = vec![b'a'; MAX_CLUSTER_BYTES + 1];
+        let t = TChar::new_from_many_chars(&data, &mut table).unwrap();
+        assert_eq!(t, TChar::from('\u{FFFD}'));
+        assert!(table.is_empty(), "a refused cluster leaves the table alone");
     }
 
     // ── from_vec() ──────────────────────────────────────────────────
@@ -831,6 +854,34 @@ mod tests {
         let tchars = TChar::from_string(" ", &mut no_table()).unwrap();
         assert_eq!(tchars.len(), 1);
         assert_eq!(tchars[0], TChar::Space);
+    }
+
+    // ── from_str_lossy() ────────────────────────────────────────────
+
+    #[test]
+    fn from_str_lossy_keeps_text_around_an_over_inline_grapheme() {
+        let mut table = ClusterTable::new();
+        let g = cluster_of_len(40);
+        let text = format!("a{g}b");
+        let out = TChar::from_str_lossy(&text, &mut table);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], TChar::Ascii(b'a'));
+        assert!(matches!(out[1], TChar::Cluster(_)));
+        assert_eq!(out[1].as_bytes_with(&table), g.as_bytes());
+        assert_eq!(out[2], TChar::Ascii(b'b'));
+    }
+
+    #[test]
+    fn from_str_lossy_replaces_an_over_cap_grapheme_and_keeps_the_rest() {
+        let mut table = ClusterTable::new();
+        let g = cluster_of_len(MAX_CLUSTER_BYTES + 1);
+        assert!(g.len() > MAX_CLUSTER_BYTES);
+        let text = format!("a{g}b");
+        let out = TChar::from_str_lossy(&text, &mut table);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], TChar::Ascii(b'a'));
+        assert_eq!(out[1], TChar::from('\u{FFFD}'));
+        assert_eq!(out[2], TChar::Ascii(b'b'));
     }
 
     // ── from_vec_of_graphemes() ──────────────────────────────────────
@@ -1060,12 +1111,12 @@ mod tests {
     }
 
     #[test]
-    fn grapheme_constructor_rejects_17_bytes() {
+    fn grapheme_constructor_accepts_17_bytes_as_cluster() {
         let s = cluster_of_len(17);
-        assert!(matches!(
-            TChar::new_from_many_chars(s.as_bytes(), &mut no_table()),
-            Err(TCharError::TooLong(17))
-        ));
+        let mut table = ClusterTable::new();
+        let t = TChar::new_from_many_chars(s.as_bytes(), &mut table).unwrap();
+        assert!(matches!(t, TChar::Cluster(_)));
+        assert_eq!(t.as_bytes_with(&table), s.as_bytes());
     }
 
     #[test]

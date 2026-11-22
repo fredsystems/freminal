@@ -56,6 +56,7 @@ use freminal_common::{
         tchar::TChar,
         terminal_output::{TabClearMode, TerminalOutput},
         terminal_sections::TerminalSections,
+        unicode_cells,
         unicode_placeholder::{
             VirtualPlacement, color_to_image_id, color_to_placement_id, is_placeholder,
             parse_placeholder_diacritics,
@@ -897,6 +898,11 @@ impl TerminalHandler {
     }
 
     /// Handle raw data bytes - convert to `TChar` and insert.
+    ///
+    /// The bytes are decoded as UTF-8 lossily (see
+    /// [`unicode_cells::decode_terminal_text`]): ill-formed sequences become
+    /// U+FFFD and NUL, control characters and noncharacters are dropped.
+    ///
     /// Printable bytes are first mapped through the character set GL invokes
     /// (or a pending single shift), so DEC Special Graphics turns 0x5F–0x7E
     /// into box-drawing glyphs.  With GL ASCII and no shift pending the data
@@ -911,9 +917,15 @@ impl TerminalHandler {
         }
 
         let remapped: Cow<[u8]> = self.charset.translate(data);
-        let Ok(text) = TChar::from_vec(&remapped, self.buffer.clusters_mut()) else {
+        // Invalid UTF-8 becomes U+FFFD per maximal subpart and discarded code
+        // points are removed, so one bad byte never costs the rest of the
+        // chunk. Nothing here can fail: a grapheme the cluster table cannot
+        // hold is stored as U+FFFD.
+        let decoded = unicode_cells::decode_terminal_text(&remapped);
+        if decoded.is_empty() {
             return;
-        };
+        }
+        let text = TChar::from_str_lossy(&decoded, self.buffer.clusters_mut());
 
         // Fast path: if no virtual placements exist, no placeholder can resolve.
         if self.active_virtual_placements().is_empty() {

@@ -328,7 +328,7 @@ them.
    while pending-wrap leaves the pending state; the next character overwrites the last column
    (both terminals). freminal today discards all of these (`buffer/mod.rs:991-999`,
    `1064-1079`; `row.rs:803`, `828`).
-5. **C0 routing** (`ansi.rs` ground state `ansi_parser_inner_empty`): 19 C0 bytes fall through
+5. **C0 routing** (`ansi.rs` ground state `ansi_parser_inner_empty`): 20 C0 bytes fall through
    to `TerminalOutput::Data` and become cells: `01..04`, `06`, `10..1F` except `1B`
    (including CAN `18` and SUB `1A`, which cancel sequences elsewhere but are data in ground).
    They must be ignored in ground state (rule 1). NUL and DEL are already ignored; BEL, BS, HT,
@@ -842,7 +842,8 @@ under `fuzz/regressions/` per `freminal-trust-boundary`. Parameters from 134.1:
   the handler (`state/internal.rs` holds them back), so the helper does not need a streaming
   mode.
 - `ansi.rs` ground state (`ansi_parser_inner_empty`) ignores the 19 unassigned C0 bytes that
-  currently fall through to `Data`: `01..04`, `06`, `10..17`, `18` (CAN), `19`, `1A` (SUB),
+  currently fall through to `Data` (20 bytes; 134.1's count of 19 was an off-by-one): `01..04`,
+  `06`, `10..17`, `18` (CAN), `19`, `1A` (SUB),
   `1C..1F`. CAN and SUB keep cancelling sequences in the states that already handle them.
   VT52 ground uses the same function and gets the same behaviour. C1 routing is unchanged.
 - In the handler, after decoding, `unicode_cells::is_discarded` drops `Cc` (so UTF-8-encoded
@@ -853,6 +854,12 @@ under `fuzz/regressions/` per `freminal-trust-boundary`. Parameters from 134.1:
   `TCHAR_MAX_GRAPHEME_LEN` (16) is removed and the 256-byte `MAX_CLUSTER_BYTES` is the only
   per-cell cap; a cluster over the cap, or a full table, stores U+FFFD (payload-free debug log).
   `fuzz/regressions/` reproducers cover a 257-byte cluster and table exhaustion.
+
+**Done (134.9).** `unicode_cells::decode_terminal_text` (lossy, borrows when clean, drops
+discarded code points); `TChar::from_str_lossy`; `TCHAR_MAX_GRAPHEME_LEN` removed; the 20
+unassigned C0 bytes ignored in ground state; three `terminal_state` reproducers. 10 of the 12 new
+handler tests fail on the previous code (the two others guard unchanged behaviour). Cleanup
+entries 134.C6, 134.C7, 134.C8.
 
 #### 134.10 — Per-code-point attach in the insert path (D1, D2, D4–D9)
 
@@ -1090,6 +1097,45 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
   sites so no release stub exists).
 - **Verification:** the release clippy command above is clean; the standard suite.
 - **Schedule:** Task 134, after 134.12 and before 134.13.
+
+#### 134.C6 — Fuzz reproducers for an over-cap cluster and a full cluster table
+
+- **Surface point:** 134.9. The contract asked for `fuzz/regressions/` reproducers covering a
+  257-byte cluster and cluster-table exhaustion; neither is reachable yet. The `terminal_state`
+  target delivers at most 256 bytes per `handle_data` call, and 134.9 still segments per chunk;
+  exhaustion needs over 1 MiB of distinct clusters. Both are covered by unit tests
+  (`from_str_lossy_replaces_an_over_cap_grapheme_and_keeps_the_rest` and the
+  `cluster_table` cap tests).
+- **Impact:** the fuzz corpus does not pin the over-cap path.
+- **Scope:** `fuzz/regressions/terminal_state/` (and seeds).
+- **Approach:** once 134.10 attaches across chunks, a cluster grown past 256 bytes over several
+  chunks reaches the cap through the fuzz target; add that reproducer. Table exhaustion stays
+  unit-tested only (a 1 MiB fuzz input is out of proportion), recorded in 134.14's note.
+- **Verification:** `nix develop .#fuzz --command cargo xtask fuzz-replay`.
+- **Schedule:** Task 134, 134.14.
+
+#### 134.C7 — Grapheme constructors that can no longer fail still return `Result`
+
+- **Surface point:** 134.9. `TChar::from_string` and `from_vec_of_graphemes` never return `Err`
+  now (long graphemes become U+FFFD), but keep `Result` because three bench files call
+  `.unwrap()` on them.
+- **Impact:** a misleading signature; callers handle an error that cannot happen.
+- **Scope:** `freminal-common/src/buffer_states/tchar.rs` and their callers (benches, tests).
+- **Approach:** make them return `Vec<TChar>` (or remove them in favour of `from_str_lossy`),
+  updating callers mechanically.
+- **Verification:** standard suite; `cargo bench --no-run --all`.
+- **Schedule:** Task 134, 134.12 (the `TChar` constructor cleanup).
+
+#### 134.C8 — `fuzz/Cargo.lock` lags the workspace version
+
+- **Surface point:** 134.3 onward: every fuzz-crate build rewrites three workspace package
+  versions in `fuzz/Cargo.lock` from `0.13.0` to `0.13.1-beta.1`; the integration branch's
+  version bump did not regenerate it. Implementers have been reverting the rewrite by hand.
+- **Impact:** a dirty tree after every fuzz run; a stale lockfile on the branch.
+- **Scope:** `fuzz/Cargo.lock` (version lines only).
+- **Approach:** commit the regenerated lockfile with 134.14, which runs the fuzz targets anyway.
+- **Verification:** a fuzz build leaves `git status` clean.
+- **Schedule:** Task 134, 134.14.
 
 ### 134 benchmark record
 
