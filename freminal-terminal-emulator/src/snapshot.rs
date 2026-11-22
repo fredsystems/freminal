@@ -85,6 +85,13 @@ pub struct TerminalSnapshot {
     /// path — no visible rows changed) is a refcount bump, not a Vec copy.
     pub visible_chars: Arc<Vec<TChar>>,
 
+    /// Column span of each entry in `visible_chars`, index for index.
+    ///
+    /// `1` for a narrow cell, `2` for a wide head, and `0` for each
+    /// `TChar::NewLine` row separator. Always the same length as
+    /// `visible_chars`. Shared on the clean path exactly like `visible_chars`.
+    pub visible_widths: Arc<Vec<u8>>,
+
     /// Format tags corresponding to `visible_chars`.
     ///
     /// Wrapped in `Arc` for the same reason as `visible_chars`.
@@ -483,6 +490,7 @@ impl TerminalSnapshot {
     pub fn empty() -> Self {
         Self {
             visible_chars: Arc::new(Vec::new()),
+            visible_widths: Arc::new(Vec::new()),
             visible_tags: Arc::new(Vec::new()),
             clusters: ClusterTableView::default(),
             scroll_offset: 0,

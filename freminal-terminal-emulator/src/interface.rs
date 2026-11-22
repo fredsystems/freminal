@@ -14,21 +14,24 @@ use std::time::{Duration, Instant};
 /// directly, so the clean path (no dirty rows) is a pair of refcount bumps
 /// with no `Vec` allocation.
 ///
-/// Fields: `(chars, tags, row_offsets, url_tag_indices)`.
+/// Fields: `(chars, tags, row_offsets, url_tag_indices, widths)`, where
+/// `widths` is the column span of each entry of `chars`.
 type VisibleSnap = Option<(
     Arc<Vec<TChar>>,
     Arc<Vec<FormatTag>>,
     Arc<Vec<usize>>,
     Arc<Vec<usize>>,
+    Arc<Vec<u8>>,
 )>;
 
 /// Result of flattening visible rows:
-/// `(chars, tags, row_offsets, url_tag_indices)`.
+/// `(chars, tags, row_offsets, url_tag_indices, widths)`.
 type FlattenResult = (
     Arc<Vec<TChar>>,
     Arc<Vec<FormatTag>>,
     Arc<Vec<usize>>,
     Arc<Vec<usize>>,
+    Arc<Vec<u8>>,
 );
 
 /// Image data collected from the visible window for a snapshot.
@@ -889,7 +892,7 @@ impl TerminalEmulator {
         // Only flatten the *visible* rows (plus any fold-requested extra rows
         // above them) — scrollback below the window is not part of the
         // snapshot.
-        let (visible_chars, visible_tags, row_offsets, url_tag_indices) =
+        let (visible_chars, visible_tags, row_offsets, url_tag_indices, visible_widths) =
             self.flatten_visible(any_dirty, scroll_offset, extra_rows);
 
         // ── Remaining cheap reads ────────────────────────────────────────────
@@ -1025,6 +1028,7 @@ impl TerminalEmulator {
 
         TerminalSnapshot {
             visible_chars,
+            visible_widths,
             visible_tags,
             clusters,
             scroll_offset,
@@ -1100,7 +1104,7 @@ impl TerminalEmulator {
     }
 
     /// Flatten the visible rows into
-    /// `(chars, tags, row_offsets, url_tag_indices)`, using the
+    /// `(chars, tags, row_offsets, url_tag_indices, widths)`, using the
     /// snapshot-level cache to avoid work when no visible row is dirty.
     ///
     /// The `row_offsets` contains per-row flat-index offsets into the chars vec
@@ -1114,7 +1118,7 @@ impl TerminalEmulator {
     ) -> FlattenResult {
         if any_dirty {
             // At least one visible row is dirty — re-flatten via the cache.
-            let (vc, vt, vr, vu) = self
+            let (vc, vt, vr, vu, vw) = self
                 .internal
                 .handler
                 .buffer_mut()
@@ -1125,10 +1129,16 @@ impl TerminalEmulator {
                 Arc::clone(&vt),
                 Arc::clone(&vr),
                 Arc::clone(&vu),
+                Arc::clone(&vw),
             ));
-            (vc, vt, vr, vu)
-        } else if let Some((prev_chars, prev_tags, prev_row_offsets, prev_url_indices)) =
-            &self.previous_visible_snap
+            (vc, vt, vr, vu, vw)
+        } else if let Some((
+            prev_chars,
+            prev_tags,
+            prev_row_offsets,
+            prev_url_indices,
+            prev_widths,
+        )) = &self.previous_visible_snap
         {
             // No visible row is dirty — reuse cached Arcs (refcount bump only).
             (
@@ -1136,11 +1146,12 @@ impl TerminalEmulator {
                 Arc::clone(prev_tags),
                 Arc::clone(prev_row_offsets),
                 Arc::clone(prev_url_indices),
+                Arc::clone(prev_widths),
             )
         } else {
             // First-ever snapshot and nothing is marked dirty yet (e.g. the
             // buffer was just created).  Flatten once to populate the cache.
-            let (vc, vt, vr, vu) = self
+            let (vc, vt, vr, vu, vw) = self
                 .internal
                 .handler
                 .buffer_mut()
@@ -1150,8 +1161,9 @@ impl TerminalEmulator {
                 Arc::clone(&vt),
                 Arc::clone(&vr),
                 Arc::clone(&vu),
+                Arc::clone(&vw),
             ));
-            (vc, vt, vr, vu)
+            (vc, vt, vr, vu, vw)
         }
     }
 

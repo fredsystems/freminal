@@ -783,6 +783,11 @@ the clean path.
 Cluster table (134.3b): `TerminalSnapshot::clusters` already exists; `visible_widths` is
 built beside it and needs no table.
 
+**Done (134.7).** Widths are `Cell::columns()` per `visible_chars` entry (continuations are
+not entries), 0 at `NewLine`; carried through the row cache, `MergeCache`, the incremental
+paths and the alternate-screen stash; `heap_bytes` counts them; a width change re-stamps a row.
+The owned-`Vec` test/bench APIs keep their four-element shape. 134.C5 recorded.
+
 #### 134.8 — The GUI uses `visible_widths`
 
 Scope: `freminal/src/gui/terminal/coords.rs`, `freminal/src/gui/view_state.rs`,
@@ -1050,6 +1055,21 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
   `columns()`. No behaviour change for production.
 - **Verification:** standard suite; `rg row_width` shows no misleading caller.
 - **Schedule:** Task 134, 134.12 (the width-site cleanup).
+
+#### 134.C5 — `cargo clippy --release` fails on `freminal-buffer`'s release-only debug stubs
+
+- **Surface point:** 134.7 (implementer ran a release-profile clippy). Pre-existing: it fails
+  identically on the base `f171cf67`.
+- **Impact:** `cargo clippy --release -p freminal-buffer --all-targets -- -D warnings` reports
+  six errors (`missing_const_for_fn`, `unused_self`) on the `#[cfg(not(debug_assertions))]`
+  no-op stubs (`flatten.rs` `debug_verify_epochs`, `debug_verify_against_oracle`;
+  `lifecycle.rs` two stubs). No CI job runs release clippy today, so `main` is green.
+- **Scope:** `freminal-buffer/src/buffer/flatten.rs`, `freminal-buffer/src/buffer/lifecycle.rs`.
+- **Approach:** make the release stubs satisfy the lints without an `allow` (for example
+  `const fn` with the parameter kept for the debug signature, or move the `cfg` to the call
+  sites so no release stub exists).
+- **Verification:** the release clippy command above is clean; the standard suite.
+- **Schedule:** Task 134, after 134.12 and before 134.13.
 
 ### 134 benchmark record
 

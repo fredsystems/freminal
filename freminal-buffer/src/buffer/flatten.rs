@@ -17,6 +17,8 @@
 //! [`RowCacheEntry`] that bundles:
 //!
 //! - `chars`: flat per-row `TChar` sequence (wide-continuation cells skipped)
+//! - `widths`: one column span per entry of `chars` (1 for a narrow cell, 2
+//!   for a wide head), produced in the same loop
 //! - `tags`: per-row `FormatTag`s with row-relative offsets
 //! - `bytes`: UTF-8 byte buffer mirroring `chars`, used for byte-based URL
 //!   regex matching without per-row `String` allocation
@@ -26,7 +28,7 @@
 //!   auto-detected, with the canonical URL string ready to be spliced into
 //!   `FormatTag.url` at merge time
 //!
-//! All five fields are produced in a single pass over the row's cells. The
+//! All six fields are produced in a single pass over the row's cells. The
 //! merge step in [`Buffer::rows_as_tchars_and_tags_cached`] rebases tag
 //! offsets to global indices and splices auto-URL ranges into the merged
 //! `FormatTag` vec. When an existing `FormatTag.url` is already `Some(_)`
@@ -99,6 +101,9 @@ pub struct RowImageCell {
 pub struct RowCacheEntry {
     /// Flat per-row character sequence (wide-continuation cells skipped).
     pub chars: Vec<TChar>,
+    /// Column span of each entry in `chars`, index for index: 1 for a narrow
+    /// cell, 2 for a wide head. Always the same length as `chars`.
+    pub widths: Vec<u8>,
     /// Per-row format tags with **row-relative** offsets into `chars`.
     pub tags: Vec<FormatTag>,
     /// UTF-8 byte representation of `chars`, used for byte-based URL regex
@@ -170,6 +175,7 @@ impl RowCacheEntry {
     pub const fn empty() -> Self {
         Self {
             chars: Vec::new(),
+            widths: Vec::new(),
             tags: Vec::new(),
             bytes: Vec::new(),
             byte_to_char: Vec::new(),
@@ -293,6 +299,10 @@ pub(in crate::buffer) struct MergeCache {
     fp: MergeWindowFp,
     /// The full merged character stream for the window.
     chars: Arc<Vec<TChar>>,
+    /// The column span of each entry in `chars`, index for index: the
+    /// per-row `widths` merged exactly like `chars`, with `0` for each
+    /// `TChar::NewLine` separator.
+    widths: Arc<Vec<u8>>,
     /// The full merged, globally-rebased, coalesced format tags.
     tags: Arc<Vec<FormatTag>>,
     /// `row_offsets[r]` is the flat index into `chars` where row `r`
@@ -332,6 +342,19 @@ pub(in crate::buffer) struct MergeCache {
     row_images: Vec<Vec<RowImageCell>>,
 }
 
+impl MergeCache {
+    /// This merge's five result vectors as borrowed slices.
+    fn as_slices(&self) -> MergedSlices<'_> {
+        (
+            &self.chars,
+            &self.tags,
+            &self.row_offsets,
+            &self.url_tag_indices,
+            &self.widths,
+        )
+    }
+}
+
 /// One merge output's per-row rendered content, as the epoch comparison sees
 /// it.
 ///
@@ -343,6 +366,7 @@ pub(in crate::buffer) struct MergeCache {
 #[derive(Clone, Copy)]
 struct MergedWindow<'a> {
     chars: &'a [TChar],
+    widths: &'a [u8],
     tags: &'a [FormatTag],
     row_offsets: &'a [usize],
 }
@@ -352,6 +376,7 @@ impl<'a> MergedWindow<'a> {
     fn from_cache(cached: &'a MergeCache) -> Self {
         Self {
             chars: &cached.chars,
+            widths: &cached.widths,
             tags: &cached.tags,
             row_offsets: &cached.row_offsets,
         }
@@ -474,6 +499,12 @@ impl RowRenderBasis<'_> {
             return false;
         }
 
+        let a_widths = self.window.widths.get(a_start..a_end).unwrap_or(&[]);
+        let b_widths = other.window.widths.get(b_start..b_end).unwrap_or(&[]);
+        if a_widths != b_widths {
+            return false;
+        }
+
         let mut a_tags = self.window.row_tags(a_start, a_end);
         let mut b_tags = other.window.row_tags(b_start, b_end);
         loop {
@@ -490,27 +521,43 @@ impl RowRenderBasis<'_> {
     }
 }
 
-/// Owned `(chars, tags, row_offsets, url_tag_indices)`.
+/// Owned `(chars, tags, row_offsets, url_tag_indices, widths)`.
 ///
 /// The shape a merge produces before it is `Arc`-wrapped and installed as a
 /// [`MergeCache`]. Named purely to satisfy `clippy::type_complexity` where it
-/// appears as a parameter; carries no semantics beyond the four-tuple.
-type FlattenVectors = (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>);
+/// appears as a parameter; carries no semantics beyond the five-tuple. `widths`
+/// is parallel to `chars`.
+type FlattenVectors = (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>, Vec<u8>);
 
-/// `Arc`-wrapped `(chars, tags, row_offsets, url_tag_indices)`.
+/// Borrowed `(chars, tags, row_offsets, url_tag_indices, widths)`.
+///
+/// The slice view of a merge that the debug oracle compares against. Named
+/// purely to satisfy `clippy::type_complexity`.
+type MergedSlices<'a> = (
+    &'a [TChar],
+    &'a [FormatTag],
+    &'a [usize],
+    &'a [usize],
+    &'a [u8],
+);
+
+/// `Arc`-wrapped `(chars, tags, row_offsets, url_tag_indices, widths)`.
 ///
 /// The shape `MergeCache` stores and
 /// `Buffer::rows_as_tchars_and_tags_incremental` /
 /// [`Buffer::visible_as_tchars_and_tags_extended_arc`] return. Factored into
 /// a named alias purely to satisfy `clippy::type_complexity`; carries no
-/// additional semantics beyond the four-tuple it names. `pub` (not `pub(in
-/// crate::buffer)`) because it appears in the return type of the `pub`
+/// additional semantics beyond the five-tuple it names. `widths` holds the
+/// column span of each entry of `chars`, index for index (`0` for a
+/// `TChar::NewLine` separator). `pub` (not `pub(in crate::buffer)`) because
+/// it appears in the return type of the `pub`
 /// [`Buffer::visible_as_tchars_and_tags_extended_arc`].
 pub type ArcFlattenResult = (
     Arc<Vec<TChar>>,
     Arc<Vec<FormatTag>>,
     Arc<Vec<usize>>,
     Arc<Vec<usize>>,
+    Arc<Vec<u8>>,
 );
 
 impl Buffer {
@@ -584,7 +631,7 @@ impl Buffer {
         scroll_offset: usize,
         extra_rows: usize,
     ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
-        let (chars, tags, row_offsets, url_tag_indices) =
+        let (chars, tags, row_offsets, url_tag_indices, _widths) =
             self.visible_as_tchars_and_tags_extended_arc(scroll_offset, extra_rows);
         (
             Self::unwrap_or_clone(chars),
@@ -721,12 +768,14 @@ impl Buffer {
         self.ensure_decompressed(visible_start..visible_end);
         let auto_detect = self.auto_detect_urls;
         let (rows, cache, _) = self.rows.split_mut();
-        Self::rows_as_tchars_and_tags_cached(
-            &mut rows[visible_start..visible_end],
-            &mut cache[visible_start..visible_end],
-            &self.clusters,
-            auto_detect,
-        )
+        let (chars, tags, row_offsets, url_tag_indices, _widths) =
+            Self::rows_as_tchars_and_tags_cached(
+                &mut rows[visible_start..visible_end],
+                &mut cache[visible_start..visible_end],
+                &self.clusters,
+                auto_detect,
+            );
+        (chars, tags, row_offsets, url_tag_indices)
     }
 
     /// The per-row content epoch for each row in the visible
@@ -1002,12 +1051,7 @@ impl Buffer {
                 cache,
                 clusters,
                 auto_detect,
-                (
-                    &cached.chars,
-                    &cached.tags,
-                    &cached.row_offsets,
-                    &cached.url_tag_indices,
-                ),
+                cached.as_slices(),
                 "no-op incremental merge",
             );
             // Nothing in the window was rebuilt and the window
@@ -1023,6 +1067,7 @@ impl Buffer {
                 Arc::clone(&cached.tags),
                 Arc::clone(&cached.row_offsets),
                 Arc::clone(&cached.url_tag_indices),
+                Arc::clone(&cached.widths),
             );
         }
 
@@ -1039,7 +1084,7 @@ impl Buffer {
             && boundary <= cached.row_offsets.len()
             && boundary < cache.len()
         {
-            let (mut chars, mut tags, mut row_offsets) =
+            let (mut chars, mut widths, mut tags, mut row_offsets) =
                 Self::build_reused_prefix(cached, boundary);
 
             Self::merge_rows_range(
@@ -1047,6 +1092,7 @@ impl Buffer {
                 &refined_auto_urls,
                 boundary,
                 &mut chars,
+                &mut widths,
                 &mut tags,
                 &mut row_offsets,
             );
@@ -1065,7 +1111,7 @@ impl Buffer {
                 cache,
                 clusters,
                 auto_detect,
-                (&chars, &tags, &row_offsets, &url_tag_indices),
+                (&chars, &tags, &row_offsets, &url_tag_indices, &widths),
                 "incremental fast-path merge",
             );
 
@@ -1076,7 +1122,7 @@ impl Buffer {
                 merge_cache,
                 cache,
                 fp,
-                (chars, tags, row_offsets, url_tag_indices),
+                (chars, tags, row_offsets, url_tag_indices, widths),
                 boundary,
                 epoch_counter,
                 "incremental fast-path merge",
@@ -1157,13 +1203,14 @@ impl Buffer {
         epoch_counter: &mut u64,
         context: &str,
     ) -> ArcFlattenResult {
-        let (chars, tags, row_offsets, url_tag_indices) = merged;
+        let (chars, tags, row_offsets, url_tag_indices, widths) = merged;
 
         let row_line_widths = Self::collect_row_line_widths(cache);
         let row_images = Self::collect_row_images(cache);
         let next_basis = RowRenderBasis {
             window: MergedWindow {
                 chars: &chars,
+                widths: &widths,
                 tags: &tags,
                 row_offsets: &row_offsets,
             },
@@ -1185,6 +1232,7 @@ impl Buffer {
         Self::debug_verify_epochs(previous_basis, next_basis, &row_epochs, context);
 
         let chars = Arc::new(chars);
+        let widths = Arc::new(widths);
         let tags = Arc::new(tags);
         let row_offsets = Arc::new(row_offsets);
         let url_tag_indices = Arc::new(url_tag_indices);
@@ -1192,6 +1240,7 @@ impl Buffer {
         *merge_cache = Some(MergeCache {
             fp,
             chars: Arc::clone(&chars),
+            widths: Arc::clone(&widths),
             tags: Arc::clone(&tags),
             row_offsets: Arc::clone(&row_offsets),
             url_tag_indices: Arc::clone(&url_tag_indices),
@@ -1199,7 +1248,7 @@ impl Buffer {
             row_line_widths,
             row_images,
         });
-        (chars, tags, row_offsets, url_tag_indices)
+        (chars, tags, row_offsets, url_tag_indices, widths)
     }
 
     /// Debug-only cross-check: recompute the full-merge oracle from scratch
@@ -1226,7 +1275,7 @@ impl Buffer {
         cache: &mut [Option<RowCacheEntry>],
         clusters: &ClusterTable,
         auto_detect: bool,
-        actual: (&[TChar], &[FormatTag], &[usize], &[usize]),
+        actual: MergedSlices<'_>,
         context: &str,
     ) {
         let (oracle_refined, _) = Self::refresh_row_cache_and_refine_wrapped_urls(
@@ -1243,7 +1292,8 @@ impl Buffer {
                 oracle.0.as_slice(),
                 oracle.1.as_slice(),
                 oracle.2.as_slice(),
-                oracle.3.as_slice()
+                oracle.3.as_slice(),
+                oracle.4.as_slice()
             ),
             "incremental flatten: {context} diverged from the full-merge oracle"
         );
@@ -1256,7 +1306,7 @@ impl Buffer {
         _cache: &mut [Option<RowCacheEntry>],
         _clusters: &ClusterTable,
         _auto_detect: bool,
-        _actual: (&[TChar], &[FormatTag], &[usize], &[usize]),
+        _actual: MergedSlices<'_>,
         _context: &str,
     ) {
     }
@@ -1293,12 +1343,13 @@ impl Buffer {
 
         let auto_detect = self.auto_detect_urls;
         let (rows, cache, _) = self.rows.split_mut();
-        let result = Self::rows_as_tchars_and_tags_cached(
-            &mut rows[..visible_start],
-            &mut cache[..visible_start],
-            &self.clusters,
-            auto_detect,
-        );
+        let (chars, tags, row_offsets, url_tag_indices, _widths) =
+            Self::rows_as_tchars_and_tags_cached(
+                &mut rows[..visible_start],
+                &mut cache[..visible_start],
+                &self.clusters,
+                auto_detect,
+            );
 
         // A full-scrollback flatten (the Ctrl-F search-buffer
         // path) is the only caller that reads cold scrollback history in
@@ -1328,7 +1379,7 @@ impl Buffer {
             }
         }
 
-        result
+        (chars, tags, row_offsets, url_tag_indices)
     }
 
     /// Shared helper: flatten a slice of [`Row`]s into `(Vec<TChar>,
@@ -1365,7 +1416,7 @@ impl Buffer {
         cache: &mut [Option<RowCacheEntry>],
         clusters: &ClusterTable,
         auto_detect: bool,
-    ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
+    ) -> FlattenVectors {
         // ── Step 1 (+ 1.5): ensure every row has an up-to-date cache entry,
         // and fix up auto-detected URLs that wrap across rows. See
         // `refresh_row_cache_and_refine_wrapped_urls`'s doc comment. This
@@ -1413,8 +1464,9 @@ impl Buffer {
     fn merge_row_caches_full(
         cache: &[Option<RowCacheEntry>],
         refined_auto_urls: &[(usize, Vec<AutoUrlRange>)],
-    ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>, Vec<usize>) {
+    ) -> FlattenVectors {
         let mut chars: Vec<TChar> = Vec::new();
+        let mut widths: Vec<u8> = Vec::new();
         let mut tags: Vec<FormatTag> = Vec::new();
         let mut row_offsets: Vec<usize> = Vec::with_capacity(cache.len());
 
@@ -1423,6 +1475,7 @@ impl Buffer {
             refined_auto_urls,
             0,
             &mut chars,
+            &mut widths,
             &mut tags,
             &mut row_offsets,
         );
@@ -1430,11 +1483,11 @@ impl Buffer {
         Self::finish_merge(&chars, &mut tags);
 
         let url_tag_indices = Self::collect_url_tag_indices(&tags);
-        (chars, tags, row_offsets, url_tag_indices)
+        (chars, tags, row_offsets, url_tag_indices, widths)
     }
 
     /// Merge rows `[start_row, cache.len())` (window-relative indices) onto
-    /// the END of the given `chars`/`tags`/`row_offsets` accumulators.
+    /// the END of the given `chars`/`widths`/`tags`/`row_offsets` accumulators.
     ///
     /// This is the per-row loop body shared by both [`Self::merge_row_caches_full`]
     /// (called with `start_row = 0` and empty accumulators) and the
@@ -1462,6 +1515,7 @@ impl Buffer {
         refined_auto_urls: &[(usize, Vec<AutoUrlRange>)],
         start_row: usize,
         chars: &mut Vec<TChar>,
+        widths: &mut Vec<u8>,
         tags: &mut Vec<FormatTag>,
         row_offsets: &mut Vec<usize>,
     ) {
@@ -1533,6 +1587,7 @@ impl Buffer {
                 }
 
                 chars.extend_from_slice(&row_entry.chars);
+                widths.extend_from_slice(&row_entry.widths);
             }
 
             // Append a NewLine separator after every row except the last.
@@ -1540,6 +1595,7 @@ impl Buffer {
             if !is_last_row {
                 let byte_pos = chars.len();
                 chars.push(TChar::NewLine);
+                widths.push(0);
                 if let Some(last) = tags.last_mut() {
                     if last.end == byte_pos {
                         last.end += 1;
@@ -1581,13 +1637,13 @@ impl Buffer {
         }
     }
 
-    /// Build the reused prefix (`chars`, `tags`, `row_offsets`) the
+    /// Build the reused prefix (`chars`, `widths`, `tags`, `row_offsets`) the
     /// incremental fast path in
     /// [`Self::rows_as_tchars_and_tags_incremental`] seeds
     /// [`Self::merge_rows_range`] with: everything from `cached` up to
     /// (window-relative) row `boundary`, exclusive.
     ///
-    /// `chars`/`row_offsets` are plain prefix slices. `tags` needs care at
+    /// `chars`/`widths`/`row_offsets` are plain prefix slices. `tags` needs care at
     /// the cut point `cached.row_offsets[boundary]`: tags are sorted and
     /// non-overlapping, so this keeps every tag with `end <= cut` verbatim,
     /// clamps the one tag that straddles `cut` (if any) to `end = cut`, and
@@ -1595,10 +1651,11 @@ impl Buffer {
     fn build_reused_prefix(
         cached: &MergeCache,
         boundary: usize,
-    ) -> (Vec<TChar>, Vec<FormatTag>, Vec<usize>) {
+    ) -> (Vec<TChar>, Vec<u8>, Vec<FormatTag>, Vec<usize>) {
         let cut = cached.row_offsets[boundary];
 
         let chars: Vec<TChar> = cached.chars[..cut].to_vec();
+        let widths: Vec<u8> = cached.widths[..cut].to_vec();
         let row_offsets: Vec<usize> = cached.row_offsets[..boundary].to_vec();
         let mut tags: Vec<FormatTag> = Vec::with_capacity(cached.tags.len());
         for tag in cached.tags.iter() {
@@ -1618,7 +1675,7 @@ impl Buffer {
             }
         }
 
-        (chars, tags, row_offsets)
+        (chars, widths, tags, row_offsets)
     }
 
     /// Step 1 (+ 1.5) of [`Self::rows_as_tchars_and_tags_cached`]: ensure
@@ -1846,6 +1903,7 @@ impl Buffer {
     /// [`url_detect::find_urls_bytes`] to populate `auto_urls`.
     fn flatten_row(row: &Row, clusters: &ClusterTable, auto_detect: bool) -> RowCacheEntry {
         let mut chars: Vec<TChar> = Vec::new();
+        let mut widths: Vec<u8> = Vec::new();
         let mut tags: Vec<FormatTag> = Vec::new();
         let mut bytes: Vec<u8> = Vec::new();
         let mut byte_to_char: Vec<u32> = Vec::new();
@@ -1860,6 +1918,8 @@ impl Buffer {
             let char_idx = chars.len();
             let tc = *cell.tchar();
             chars.push(tc);
+            // A cell spans at most two columns, so this never saturates.
+            widths.push(u8::try_from(cell.columns()).unwrap_or(u8::MAX));
 
             // `Cell::image_cell` always constructs with
             // `CellRole::Narrow`, so an image cell is never
@@ -1938,6 +1998,7 @@ impl Buffer {
 
         RowCacheEntry {
             chars,
+            widths,
             tags,
             bytes,
             byte_to_char,
@@ -3161,8 +3222,9 @@ mod incremental_merge_equivalence_tests {
             auto_detect,
             None,
         );
-        let actual =
+        let (achars, atags, arow_offsets, aurl_tag_indices, _awidths) =
             Buffer::merge_row_caches_full(&buf.rows.cache()[visible_start..visible_end], &refined);
+        let actual = (achars, atags, arow_offsets, aurl_tag_indices);
 
         assert_eq!(
             expected, actual,
@@ -3381,7 +3443,9 @@ mod incremental_merge_tests {
             auto_detect,
             None,
         );
-        Buffer::merge_row_caches_full(&buf.rows.cache()[visible_start..visible_end], &refined)
+        let (chars, tags, row_offsets, url_tag_indices, _widths) =
+            Buffer::merge_row_caches_full(&buf.rows.cache()[visible_start..visible_end], &refined);
+        (chars, tags, row_offsets, url_tag_indices)
     }
 
     /// Minimal deterministic linear congruential generator (mirrors the one
@@ -3754,7 +3818,7 @@ mod incremental_merge_tests {
         let mut arc_buf = build_plain_buffer(20, 6);
 
         let (chars, tags, row_offsets, url_tag_indices) = owned_buf.visible_as_tchars_and_tags(0);
-        let (achars, atags, arow_offsets, aurl_tag_indices) =
+        let (achars, atags, arow_offsets, aurl_tag_indices, _awidths) =
             arc_buf.visible_as_tchars_and_tags_extended_arc(0, 0);
 
         assert_eq!(
@@ -3786,7 +3850,7 @@ mod incremental_merge_tests {
         arc_buf.rows[3].mark_dirty();
 
         let (chars, tags, row_offsets, url_tag_indices) = owned_buf.visible_as_tchars_and_tags(0);
-        let (achars, atags, arow_offsets, aurl_tag_indices) =
+        let (achars, atags, arow_offsets, aurl_tag_indices, _awidths) =
             arc_buf.visible_as_tchars_and_tags_extended_arc(0, 0);
 
         assert_eq!(chars, *achars);
@@ -3804,7 +3868,7 @@ mod incremental_merge_tests {
     fn arc_variant_shares_allocation_with_merge_cache_on_fallback_path() {
         let mut buf = build_plain_buffer(20, 6);
 
-        let (chars, tags, row_offsets, url_tag_indices) =
+        let (chars, tags, row_offsets, url_tag_indices, widths) =
             buf.visible_as_tchars_and_tags_extended_arc(0, 0);
 
         assert_eq!(
@@ -3824,6 +3888,7 @@ mod incremental_merge_tests {
         assert!(Arc::ptr_eq(&tags, &cached.tags));
         assert!(Arc::ptr_eq(&row_offsets, &cached.row_offsets));
         assert!(Arc::ptr_eq(&url_tag_indices, &cached.url_tag_indices));
+        assert!(Arc::ptr_eq(&widths, &cached.widths));
     }
 
     /// Same allocation-sharing property, but reached via the incremental
@@ -3835,7 +3900,7 @@ mod incremental_merge_tests {
         let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
         buf.rows[3].mark_dirty();
 
-        let (chars, tags, row_offsets, url_tag_indices) =
+        let (chars, tags, row_offsets, url_tag_indices, widths) =
             buf.visible_as_tchars_and_tags_extended_arc(0, 0);
 
         let cached = buf
@@ -3846,6 +3911,7 @@ mod incremental_merge_tests {
         assert!(Arc::ptr_eq(&tags, &cached.tags));
         assert!(Arc::ptr_eq(&row_offsets, &cached.row_offsets));
         assert!(Arc::ptr_eq(&url_tag_indices, &cached.url_tag_indices));
+        assert!(Arc::ptr_eq(&widths, &cached.widths));
     }
 
     /// The no-op fast path (nothing dirtied since the last call) must hand
@@ -3856,9 +3922,9 @@ mod incremental_merge_tests {
     fn arc_variant_no_op_path_reuses_identical_allocation_across_calls() {
         let mut buf = build_plain_buffer(20, 6);
 
-        let (chars1, tags1, row_offsets1, url_tag_indices1) =
+        let (chars1, tags1, row_offsets1, url_tag_indices1, widths1) =
             buf.visible_as_tchars_and_tags_extended_arc(0, 0);
-        let (chars2, tags2, row_offsets2, url_tag_indices2) =
+        let (chars2, tags2, row_offsets2, url_tag_indices2, widths2) =
             buf.visible_as_tchars_and_tags_extended_arc(0, 0);
 
         assert!(
@@ -3868,6 +3934,7 @@ mod incremental_merge_tests {
         assert!(Arc::ptr_eq(&tags1, &tags2));
         assert!(Arc::ptr_eq(&row_offsets1, &row_offsets2));
         assert!(Arc::ptr_eq(&url_tag_indices1, &url_tag_indices2));
+        assert!(Arc::ptr_eq(&widths1, &widths2));
     }
 
     /// [`Buffer::unwrap_or_clone`] must return the correct values whether it
@@ -5241,5 +5308,125 @@ mod incremental_url_refinement_tests {
             previous,
         );
         assert_eq!(floor, None);
+    }
+}
+
+/// `RowCacheEntry::widths` and its merged counterpart: one column span per
+/// flattened entry, produced and cached exactly like `chars`.
+#[cfg(test)]
+mod widths_tests {
+    use super::*;
+
+    fn text(s: &str) -> Vec<TChar> {
+        s.chars().map(TChar::from).collect()
+    }
+
+    /// Entry-for-entry column spans: `NewLine` is 0, everything else 1 or 2.
+    fn assert_parallel(chars: &[TChar], widths: &[u8]) {
+        assert_eq!(widths.len(), chars.len(), "widths must parallel chars");
+        for (tc, width) in chars.iter().zip(widths) {
+            if matches!(tc, TChar::NewLine) {
+                assert_eq!(*width, 0, "NewLine must span 0 columns");
+            } else {
+                assert!(
+                    (1..=2).contains(width),
+                    "cell must span 1 or 2, got {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flatten_row_widths_skip_continuations_and_record_head_spans() {
+        let mut buf = Buffer::new(20, 3);
+        buf.insert_text(&text("a中b😀c"));
+
+        let (rows, _cache, _) = buf.rows.split_mut();
+        let entry = Buffer::flatten_row(&rows[0], &buf.clusters, false);
+
+        assert_eq!(entry.chars.len(), 5, "continuation cells are skipped");
+        assert_eq!(entry.widths, vec![1, 2, 1, 2, 1]);
+    }
+
+    #[test]
+    fn merged_widths_use_zero_for_newline_separators() {
+        let mut buf = Buffer::new(20, 3);
+        buf.insert_text(&text("a中"));
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.insert_text(&text("😀b"));
+
+        let (chars, _tags, row_offsets, _urls, widths) =
+            buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+
+        assert_parallel(&chars, &widths);
+        let first_nl = row_offsets[1] - 1;
+        assert!(matches!(chars[first_nl], TChar::NewLine));
+        assert_eq!(widths[first_nl], 0);
+        assert_eq!(&widths[..first_nl], &[1, 2]);
+        assert_eq!(&widths[row_offsets[1]..row_offsets[1] + 2], &[2, 1]);
+    }
+
+    #[test]
+    fn widths_parallel_chars_over_scrollback_windows() {
+        let mut buf = Buffer::new(20, 4);
+        for i in 0..30 {
+            buf.insert_text(&text(&format!("{i}中😀x")));
+            buf.handle_lf();
+            buf.handle_cr();
+        }
+        let max = buf.max_scroll_offset();
+        assert!(max > 0, "test needs scrollback");
+
+        for offset in [0, 1, max / 2, max] {
+            let (chars, _tags, _offsets, _urls, widths) =
+                buf.visible_as_tchars_and_tags_extended_arc(offset, 0);
+            assert_parallel(&chars, &widths);
+        }
+
+        // The full scrollback flatten shares the merge path.
+        let visible_start = buf.visible_window_start(0);
+        buf.ensure_decompressed(0..visible_start);
+        let auto_detect = buf.auto_detect_urls;
+        let (rows, cache, _) = buf.rows.split_mut();
+        let (chars, _tags, _offsets, _urls, widths) = Buffer::rows_as_tchars_and_tags_cached(
+            &mut rows[..visible_start],
+            &mut cache[..visible_start],
+            &buf.clusters,
+            auto_detect,
+        );
+        assert!(chars.iter().any(|tc| matches!(tc, TChar::NewLine)));
+        assert_parallel(&chars, &widths);
+    }
+
+    #[test]
+    fn incremental_merge_rebuilds_widths_for_the_changed_suffix_only() {
+        let mut buf = Buffer::new(10, 4);
+        buf.insert_text(&text("aaa"));
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.insert_text(&text("bbb"));
+        buf.set_cursor_pos(Some(0), Some(2));
+        buf.insert_text(&text("ccc"));
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+
+        // Dirty row 2 only: rows 0 and 1 come from the reused prefix.
+        buf.set_cursor_pos(Some(0), Some(2));
+        buf.insert_text(&text("中中"));
+        let (chars, _tags, row_offsets, _urls, widths) =
+            buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+
+        assert_parallel(&chars, &widths);
+        let third = row_offsets[2];
+        assert_eq!(&widths[third..third + 2], &[2, 2]);
+        assert_eq!(&widths[..3], &[1, 1, 1], "reused prefix keeps its widths");
+    }
+
+    #[test]
+    fn widths_are_reused_with_chars_on_the_clean_path() {
+        let mut buf = Buffer::new(10, 3);
+        buf.insert_text(&text("中a"));
+        let first = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        let second = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        assert!(Arc::ptr_eq(&first.0, &second.0));
+        assert!(Arc::ptr_eq(&first.4, &second.4));
     }
 }

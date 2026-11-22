@@ -944,3 +944,178 @@ fn entering_the_alternate_screen_changes_row_epochs() {
          re-stamp every visible row's epoch"
     );
 }
+
+// ─── visible_widths ─────────────────────────────────────────────────────────
+
+/// Assert the structural contract of `TerminalSnapshot::visible_widths`: one
+/// entry per `visible_chars` entry, `0` exactly for `NewLine` separators, and a
+/// column span of 1 or 2 for everything else.
+fn assert_widths_parallel(snap: &freminal_terminal_emulator::snapshot::TerminalSnapshot) {
+    use freminal_common::buffer_states::tchar::TChar;
+
+    assert_eq!(
+        snap.visible_widths.len(),
+        snap.visible_chars.len(),
+        "visible_widths must have one entry per visible_chars entry"
+    );
+    for (idx, (tc, width)) in snap
+        .visible_chars
+        .iter()
+        .zip(snap.visible_widths.iter())
+        .enumerate()
+    {
+        if matches!(tc, TChar::NewLine) {
+            assert_eq!(*width, 0, "NewLine sentinel at {idx} must span 0 columns");
+        } else {
+            assert!(
+                (1..=2).contains(width),
+                "cell entry at {idx} must span 1 or 2 columns, got {width}"
+            );
+        }
+    }
+}
+
+/// The widths of the first visible row (everything before the first
+/// `NewLine`), taken from the row offsets.
+fn first_row_widths(snap: &freminal_terminal_emulator::snapshot::TerminalSnapshot) -> Vec<u8> {
+    let end = snap
+        .row_offsets
+        .get(1)
+        .map_or(snap.visible_widths.len(), |next| next.saturating_sub(1));
+    snap.visible_widths[..end].to_vec()
+}
+
+#[test]
+fn visible_widths_match_cell_columns_for_mixed_width_row() {
+    let (mut emu, _rx) = make_emulator();
+    // ASCII, CJK (wide), emoji (wide), and a combining sequence (one column).
+    emu.handle_incoming_data("a中b😀e\u{301}\r\nsecond".as_bytes());
+    let snap = emu.build_snapshot();
+
+    assert_widths_parallel(&snap);
+    assert_eq!(
+        first_row_widths(&snap),
+        vec![1, 2, 1, 2, 1],
+        "a / 中 / b / 😀 / e+combining spans 1,2,1,2,1 columns"
+    );
+    assert!(
+        snap.visible_widths.contains(&0),
+        "multi-row content must contain at least one NewLine sentinel width of 0"
+    );
+}
+
+#[test]
+fn visible_widths_len_matches_chars_for_empty_and_multi_row_screens() {
+    let (mut emu, _rx) = make_emulator();
+    let empty = emu.build_snapshot();
+    assert_widths_parallel(&empty);
+
+    emu.handle_incoming_data("日本語\r\nascii\r\n中\r\n".as_bytes());
+    let snap = emu.build_snapshot();
+    assert_widths_parallel(&snap);
+}
+
+#[test]
+fn visible_widths_stay_parallel_while_scrolled_back() {
+    let (mut emu, _rx) = make_emulator();
+    for i in 0..200u32 {
+        emu.handle_incoming_data(format!("行{i:04}a中😀\r\n").as_bytes());
+    }
+    let _ = emu.build_snapshot();
+
+    for offset in [1usize, 17, 50, 10_000] {
+        emu.set_requested_scroll_offset(offset);
+        let snap = emu.build_snapshot();
+        assert!(snap.scroll_offset > 0, "offset {offset} must scroll back");
+        assert_widths_parallel(&snap);
+    }
+
+    emu.set_requested_scroll_offset(0);
+    let live = emu.build_snapshot();
+    assert_eq!(live.scroll_offset, 0);
+    assert_widths_parallel(&live);
+}
+
+#[test]
+fn visible_widths_stay_parallel_across_incremental_edits() {
+    let (mut emu, _rx) = make_emulator();
+    emu.handle_incoming_data(b"one\r\ntwo\r\nthree\r\nfour");
+    let _ = emu.build_snapshot();
+
+    // Dirty a middle row: replace it with wide content so the incremental
+    // merge must splice widths for the changed suffix while reusing the
+    // prefix.
+    emu.handle_incoming_data("\x1b[3;1H中中中".as_bytes());
+    let snap = emu.build_snapshot();
+    assert_widths_parallel(&snap);
+
+    let third_start = snap.row_offsets[2];
+    assert_eq!(
+        &snap.visible_widths[third_start..third_start + 3],
+        &[2, 2, 2],
+        "the rewritten row's widths must come from the new cells, not the reused prefix"
+    );
+}
+
+#[test]
+fn visible_widths_clean_path_reuses_same_arc() {
+    let (mut emu, _rx) = make_emulator();
+    emu.handle_incoming_data("stable 中 content".as_bytes());
+    let first = emu.build_snapshot();
+    let second = emu.build_snapshot();
+
+    assert!(
+        Arc::ptr_eq(&first.visible_widths, &second.visible_widths),
+        "an idle rebuild must reuse the same visible_widths allocation"
+    );
+    assert!(
+        Arc::ptr_eq(&first.visible_chars, &second.visible_chars),
+        "visible_chars and visible_widths must be reused together"
+    );
+    assert_widths_parallel(&second);
+}
+
+#[test]
+fn visible_widths_dirty_path_produces_new_arc() {
+    let (mut emu, _rx) = make_emulator();
+    emu.handle_incoming_data(b"before");
+    let before = emu.build_snapshot();
+    emu.handle_incoming_data("中".as_bytes());
+    let after = emu.build_snapshot();
+
+    assert!(
+        !Arc::ptr_eq(&before.visible_widths, &after.visible_widths),
+        "a write must produce a fresh visible_widths allocation"
+    );
+    assert_widths_parallel(&after);
+}
+
+#[test]
+fn visible_widths_travel_with_the_alternate_screen_stash() {
+    let (mut emu, _rx) = make_emulator();
+    emu.handle_incoming_data("primary 中 text".as_bytes());
+    let _ = emu.build_snapshot();
+    let primary = emu.build_snapshot();
+
+    emu.handle_incoming_data(b"\x1b[?1049h");
+    emu.handle_incoming_data("\x1b[Halt 😀".as_bytes());
+    let alt = emu.build_snapshot();
+    assert!(alt.is_alternate_screen);
+    assert_widths_parallel(&alt);
+    assert_eq!(
+        first_row_widths(&alt),
+        vec![1, 1, 1, 1, 2],
+        "alternate-screen content must carry its own widths, not primary's"
+    );
+
+    emu.handle_incoming_data(b"\x1b[?1049l");
+    let returned = emu.build_snapshot();
+    assert!(!returned.is_alternate_screen);
+    assert_widths_parallel(&returned);
+    assert!(
+        Arc::ptr_eq(&primary.visible_widths, &returned.visible_widths),
+        "returning to a byte-identical primary screen must restore the stashed \
+         visible_widths together with visible_chars"
+    );
+    assert!(Arc::ptr_eq(&primary.visible_chars, &returned.visible_chars));
+}
