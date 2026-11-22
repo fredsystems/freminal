@@ -144,13 +144,17 @@ const MAX_RELATIVE_PLACEMENT_DEPTH: usize = 8;
 
 /// Maximum number of decoded bytes accepted for one Kitty graphics image.
 ///
-/// Matches kitty's own `MAX_DATA_SZ` (400 MiB). It caps both a chunked
-/// transfer's assembled payload and a `t=f` / `t=t` file.
+/// 400 MiB (419,430,400 bytes). kitty's own `MAX_DATA_SZ` is 400,000,000
+/// bytes; freminal's cap is about 5% looser, which admits the same images
+/// (a 10000 x 10000 RGBA image is exactly 400,000,000 bytes). It caps both a
+/// chunked transfer's assembled payload and a `t=f` / `t=t` file.
 const MAX_KITTY_DATA_BYTES: usize = 400 * 1024 * 1024;
 
 /// Maximum number of bytes read from a `t=f` / `t=t` file transmission.
 ///
-/// Matches kitty's own `MAX_DATA_SZ` (400 MiB). A file larger than this is
+/// The same cap as [`MAX_KITTY_DATA_BYTES`] (400 MiB; kitty's `MAX_DATA_SZ` is
+/// 400,000,000 bytes). The read is first limited to the `S` window, or to the
+/// pixel size for raw formats; a read that would still exceed this cap is
 /// rejected outright rather than truncated.
 const MAX_KITTY_FILE_BYTES: usize = MAX_KITTY_DATA_BYTES;
 
