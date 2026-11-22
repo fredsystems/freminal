@@ -977,6 +977,29 @@ reported with the numbers before the task merges. Settings as 134.3c (pinned
 `MALLOC_TRIM_THRESHOLD_`, larger samples for the gated groups, `buffer_insert_chunks` also
 unpinned), base re-captured at `f171cf67`.
 
+#### 134.13b — Profile and fix the 134.13 regressions
+
+Added by the maintainer after the 134.13 gate fired (2026-11-22). Run like 134.3c.
+
+Targets (confirmed over 5% on both runs, gated groups): the snapshot clean path
+(`build_snapshot_80x24_clean`, `snapshot_10k_scrollback_clean`, `command_blocks/clean/0`),
+`command_blocks/text_change/*`, `render_terminal_text_snapshot` after-feed rows, flatten
+(`lf_then_flatten_steady_state/24`, `scroll_into_compressed_region`, `flatten_url_heavy`),
+`bench_handle_sgr_indexed`, `bench_sustained_output_at_capacity/seq_200_burst`,
+`feed_data_ansi_heavy/240_lines`; plus `bench_alt_screen_transition_e2e` and the
+`shaping_ligatures` rows (perf decides whether hashing widths in the shaping line cache costs
+anything, separately from that group's noise).
+
+Method: `perf` profiles of the base (`f171cf67`) against HEAD while Task 135 works; causes
+recorded here with evidence. Fixes stay within the ruled design. Candidates named by the
+maintainer: skip the previous-cell lookup when the chunk's first code point is printable ASCII
+and the previous cell cannot be continued by it; no zeroed scratch copy of the previous cell's
+text; share or reuse the widths vectors; avoid the second `Arc` clone where possible. Any design
+change is proposed first.
+
+Gate: a scoped quiet-machine capture of the affected groups, 134.3c's settings, the 5% hot-path
+rule confirmed on re-run.
+
 #### 134.14 — Fuzz targets and corpus
 
 Scope: `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/fuzz_targets/compact_row.rs`,
