@@ -1216,7 +1216,8 @@ Captured 2026-11-22 (quiet machine; base worktree at `84fd1138`, HEAD `f5121cdc`
 group within ±5% after re-runs except `instanced_bg_decorated` (80x24 18.07 → 22.78 µs, 200x50
 99.95 → 120.24 µs) and `instanced_bg_decorated_dhl` (24.84 → 29.43 µs, 136.16 → 157.00 µs),
 +15–26%, confirmed on re-run. **Over the 5% gate: stopped and reported.** No production line
-of `vertex.rs` or `decorations.rs` changed in that range. Bisected to `dd5a9dd4`: 135.C26.
+of `vertex.rs` or `decorations.rs` changed in that range. Bisected to `dd5a9dd4`: 135.C26,
+whose fix passes (see that entry).
 
 #### 135.14 — `e=` feature query
 
@@ -1759,6 +1760,11 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Approach:** pass the 8-bit-controls state in force into both detectors; recognise `0x9F G`
   at a sequence start after the first only when 8-bit controls are in force and the byte is
   not a UTF-8 continuation, as the replay parser does.
+- **Ruling (orchestrator, 2026-11-22):** the detectors carry the DECANM (VT52) state as well
+  as S8C1T (VT52 mode disables 8-bit C1 controls), as a small `Copy` pair of the existing
+  typed enums. The 8-bit check replays the bounded prefix through a fresh parser seeded with
+  the modes in force, so it matches the replay parser exactly; it runs only when a chunk is
+  dropped.
 - **Verification:** under S8C1T a dropped `ESC [ m` + `0x9F G` payload reports one drop; in
   7-bit mode it reports none; both detectors.
 - **Scheduling:** Task 135, executed after 135.15 and before 135.C2.
@@ -1998,6 +2004,14 @@ Verification, prohibitions and stop condition are as for Task 134's subtasks.
 - **Done.** `CSI 16 t` answers `6;0;0` and the XTSMGRAPHICS geometry read `?2;3S` while
   `CellSizeKnowledge::Unknown`; real values after the first resize (the geometry read now
   uses `grid_pixel_size`).
+
+- **Done** (`ec6c56d4`): `#[inline(never)]` on the four underline-style helpers (adding
+  `#[inline]` made it 14% worse in instructions, so the loops were taken out of line instead),
+  curly strips reuse each edge, dotted offsets cached per run (16-entry stack cache); output
+  bit-identical (hash over all styles and metrics). Re-measure 2026-11-22, quiet machine, two
+  interleaved passes against the `84fd1138` base: `instanced_bg_decorated` 80x24 −7.1%,
+  200x50 −9.0%, `_dhl` −6.1% / −6.5%; every other `instanced_*` group within ±3% (the sparse
+  background cases −6 to −9%). **Passes the gate**; 135.13's render-path confirmation passes.
 
 #### 137.1 — Audit: golden vectors, egui-winit emission, side modifiers (READ-ONLY)
 
