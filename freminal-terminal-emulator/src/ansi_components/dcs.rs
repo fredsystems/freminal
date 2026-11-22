@@ -104,15 +104,16 @@ pub(crate) fn undouble_esc(data: &[u8]) -> Vec<u8> {
 /// payload is replayed under.
 ///
 /// Only a bounded prefix of the payload is examined. The 7-bit `ESC _`
-/// introducer always counts. The 8-bit APC introducer `0x9F` counts exactly
-/// where the replay parser would read it as one: at the start of a sequence
-/// after the first (a payload starts with ESC, and `ESC 0x9F` is not an APC),
-/// only while 8-bit C1 controls are in force and DECANM is ANSI (a payload may
-/// switch S8C1T itself), and not where `0x9F` continues a UTF-8 character or
-/// sits inside a string body. That is decided by running the real parser over
-/// the prefix, so it cannot drift from the replay. A nested wrapper's payload
-/// is classified under `modes` as they were on entry; a mode change earlier in
-/// the outer payload is not carried into it.
+/// introducer counts while DECANM is ANSI (VT52 mode has no APC). The 8-bit
+/// APC introducer `0x9F` counts exactly where the replay parser would read it
+/// as one: at the start of a sequence after the first (a payload starts with
+/// ESC, and `ESC 0x9F` is not an APC), only while 8-bit C1 controls are in
+/// force and DECANM is ANSI (a payload may switch S8C1T itself), and not where
+/// `0x9F` continues a UTF-8 character or sits inside a string body. Both are
+/// decided by running the real parser over the prefix, so they cannot drift
+/// from the replay. A nested wrapper's payload is classified under the modes
+/// the parser holds where the wrapper starts, so a mode change earlier in the
+/// outer payload is carried into it.
 #[must_use]
 pub(crate) fn passthrough_payload_is_kitty_graphics(payload: &[u8], modes: ReplayModes) -> bool {
     let prefix = bounded_prefix(payload);
@@ -162,8 +163,44 @@ fn stream_starts_eight_bit_kitty_apc(stream: &[u8], modes: ReplayModes) -> bool 
     false
 }
 
+/// The DECANM / S8C1T state a seeded replay parser holds at increasing offsets
+/// of one byte stream.
+///
+/// The stream is fed to the parser only as far as each query reaches, so a
+/// scan that asks at ever-later offsets parses every byte once. Mode changes
+/// inside a `DCS tmux;` wrapper met on the way are not applied: the parser
+/// emits the wrapper's payload as one output and never reads into it.
+struct ModesAlongStream {
+    parser: FreminalAnsiParser,
+    fed: usize,
+}
+
+impl ModesAlongStream {
+    /// A walk of a stream that starts under `modes`.
+    const fn new(modes: ReplayModes) -> Self {
+        let mut parser = FreminalAnsiParser::new();
+        parser.vt52_mode = modes.vt52_mode;
+        parser.s8c1t_mode = modes.s8c1t_mode;
+        Self { parser, fed: 0 }
+    }
+
+    /// The modes in force just before `stream[offset]`. `offset` must not be
+    /// lower than the offset of an earlier query on the same `stream`; a lower
+    /// one answers for the earlier offset.
+    fn at(&mut self, stream: &[u8], offset: usize) -> ReplayModes {
+        if let Some(unfed) = stream.get(self.fed..offset) {
+            let _ = self.parser.push(unfed);
+            self.fed = offset;
+        }
+        ReplayModes {
+            vt52_mode: self.parser.vt52_mode,
+            s8c1t_mode: self.parser.s8c1t_mode,
+        }
+    }
+}
+
 /// Whether a kitty graphics APC (`ESC _ G`) starts anywhere in `stream`, a
-/// parsed byte stream whose ESC bytes are not doubled.
+/// parsed byte stream whose ESC bytes are not doubled, replayed under `modes`.
 ///
 /// Every ESC starts (or restarts) an escape sequence, so a run of ESC bytes
 /// introduces whatever follows its last byte. The one place ESC is data is the
@@ -172,8 +209,15 @@ fn stream_starts_eight_bit_kitty_apc(stream: &[u8], modes: ReplayModes) -> bool 
 /// with ESC, as the handler requires) and scanning resumes at the ESC that ends
 /// it. Every step moves forward and every nested stream is shorter than the
 /// one that holds it, so the scan terminates.
+///
+/// In VT52 mode `ESC _` and `ESC P` introduce nothing (xterm's `vt52_esc_table`
+/// has no APC or DCS), so neither an APC nor a nested wrapper is found there.
+/// The mode at each introducer is the one the replay parser holds at that
+/// point, so a switch earlier in the stream counts, and a nested wrapper's
+/// payload is classified under it.
 fn stream_starts_seven_bit_kitty_apc(stream: &[u8], modes: ReplayModes) -> bool {
     const ESC: u8 = 0x1b;
+    let mut walk = ModesAlongStream::new(modes);
     let mut i = 0;
     while let Some(offset) = stream
         .get(i..)
@@ -185,23 +229,31 @@ fn stream_starts_seven_bit_kitty_apc(stream: &[u8], modes: ReplayModes) -> bool 
             .map_or(0, |rest| rest.iter().take_while(|&&b| b == ESC).count());
         let introduced = run_start + run;
         let after = stream.get(introduced..).unwrap_or_default();
-        if after.starts_with(b"_G") {
+        let is_apc = after.starts_with(b"_G");
+        let wrapper_body = after.strip_prefix(b"Ptmux;");
+        i = introduced;
+        if !is_apc && wrapper_body.is_none() {
+            continue;
+        }
+        let modes_here = walk.at(stream, run_start);
+        if modes_here.vt52_mode == Decanm::Vt52 {
+            continue;
+        }
+        if is_apc {
             return true;
         }
-        if let Some(body) = after.strip_prefix(b"Ptmux;") {
+        if let Some(body) = wrapper_body {
             let body_len = tmux_body_len(body);
             let nested = undouble_esc(body.get(..body_len).unwrap_or(body));
             if nested.len() >= 2
                 && nested.first() == Some(&ESC)
-                && stream_starts_kitty_graphics(&nested, modes)
+                && stream_starts_kitty_graphics(&nested, modes_here)
             {
                 return true;
             }
             // The ESC that ends the body starts the next sequence: it is the
             // last byte before `\` or before whatever follows a bare ESC.
             i = introduced + b"Ptmux;".len() + body_len;
-        } else {
-            i = introduced;
         }
     }
     false
@@ -1658,6 +1710,80 @@ mod tests {
         ));
     }
 
+    /// 7-bit controls selected, VT52 mode.
+    const SEVEN_BIT_VT52: ReplayModes = ReplayModes {
+        vt52_mode: Decanm::Vt52,
+        s8c1t_mode: S8c1t::SevenBit,
+    };
+
+    #[test]
+    fn seven_bit_apc_is_not_a_kitty_command_in_vt52_mode() {
+        // VT52 has no APC: `ESC _` is not an introducer there.
+        for modes in [SEVEN_BIT_VT52, EIGHT_BIT_VT52] {
+            let is_kitty = |p: &[u8]| passthrough_payload_is_kitty_graphics(p, modes);
+            assert!(!is_kitty(b"\x1b_Gi=7,m=1;AAAA\x1b\\"), "{modes:?}");
+            assert!(!is_kitty(b"\x1b[m\x1b_Gi=7,m=1;"), "{modes:?}");
+            assert_eq!(
+                DcsKind::of(b"Ptmux;\x1b\x1b_Gi=7,m=1;", modes),
+                DcsKind::Other,
+                "{modes:?}"
+            );
+        }
+        // The same bytes are a kitty command in ANSI mode.
+        assert!(is_kitty(b"\x1b_Gi=7,m=1;AAAA\x1b\\"));
+    }
+
+    #[test]
+    fn a_nested_wrapper_is_not_a_wrapper_in_vt52_mode() {
+        // `ESC P` is not a DCS in VT52, so the bytes after it are not a payload
+        // to replay.
+        let payload = b"\x1b[m\x1bPtmux;\x1b\x1b_Gi=7,m=1;";
+        assert!(passthrough_payload_is_kitty_graphics(payload, SEVEN_BIT));
+        assert!(!passthrough_payload_is_kitty_graphics(
+            payload,
+            SEVEN_BIT_VT52
+        ));
+    }
+
+    #[test]
+    fn a_payload_that_switches_decanm_is_followed_by_the_7_bit_scan() {
+        // `CSI ? 2 l` enters VT52 mode, where the later `ESC _ G` is not an APC.
+        assert!(!is_kitty(b"\x1b[?2l\x1b_Gi=7,m=1;"));
+        // `ESC <` leaves VT52 mode, where it is one again.
+        assert!(passthrough_payload_is_kitty_graphics(
+            b"\x1b<\x1b_Gi=7,m=1;",
+            SEVEN_BIT_VT52
+        ));
+        // An APC before the switch counts in the mode it was read under.
+        assert!(is_kitty(b"\x1b_Gi=7,m=1;\x1b\\\x1b[?2l"));
+    }
+
+    #[test]
+    fn a_nested_wrapper_is_classified_under_the_mode_the_payload_switched_to() {
+        // The payload selects S8C1T and then nests a wrapper around an 8-bit
+        // kitty command: replayed, the command runs.
+        let selects = b"\x1b G\x1bPtmux;\x1b\x1b[m\x9fGi=7,m=1;";
+        assert!(is_kitty(selects));
+        // Without the selection, or after S7C1T takes it back, it is text.
+        assert!(!is_kitty(b"\x1b[m\x1bPtmux;\x1b\x1b[m\x9fGi=7,m=1;"));
+        assert!(!passthrough_payload_is_kitty_graphics(
+            b"\x1b F\x1bPtmux;\x1b\x1b[m\x9fGi=7,m=1;",
+            EIGHT_BIT
+        ));
+        // Under an 8-bit seed the nested command counts with no selection.
+        assert!(passthrough_payload_is_kitty_graphics(
+            b"\x1b[m\x1bPtmux;\x1b\x1b[m\x9fGi=7,m=1;",
+            EIGHT_BIT
+        ));
+
+        // The stored form of the outer wrapper (every ESC doubled).
+        let stored = b"Ptmux;\x1b\x1b G\x1b\x1bPtmux;\x1b\x1b\x1b\x1b[m\x9fGi=7,m=1;";
+        assert_eq!(
+            DcsKind::of(stored, SEVEN_BIT),
+            DcsKind::TmuxWrappedKittyGraphics
+        );
+    }
+
     /// A parser that reads 8-bit C1 controls, capped at `cap` bytes per DCS.
     fn eight_bit_parser_with_cap(cap: usize) -> FreminalAnsiParser {
         let mut parser = FreminalAnsiParser::with_dcs_cap(cap);
@@ -1766,6 +1892,48 @@ mod tests {
             assert!(matches!(outcome, ParserOutcome::Finished), "{outcome:?}");
             assert_eq!(output, expected, "{modes:?}");
         }
+    }
+
+    #[test]
+    fn dropped_wrapper_reports_nothing_for_a_seven_bit_apc_in_vt52_mode() {
+        // The DCS parser is told the payload is replayed under VT52, where
+        // `ESC _` is not an APC.
+        let mut wire = b"tmux;\x1b\x1b_Gi=7,m=1;".to_vec();
+        wire.extend(std::iter::repeat_n(b'x', 100));
+        wire.extend_from_slice(b"\x1b\\");
+        for (modes, expected) in [
+            (SEVEN_BIT, vec![TerminalOutput::KittyGraphicsDropped]),
+            (SEVEN_BIT_VT52, vec![]),
+            (EIGHT_BIT_VT52, vec![]),
+        ] {
+            let mut parser = DcsParser::with_cap(64).with_replay_modes(modes);
+            let mut output = Vec::new();
+            let (&last, rest) = wire.split_last().expect("a terminator");
+            push_all(&mut parser, rest, &mut output);
+            let outcome = parser.dcs_parser_inner(last, &mut output);
+            assert!(matches!(outcome, ParserOutcome::Finished), "{outcome:?}");
+            assert_eq!(output, expected, "{modes:?}");
+        }
+    }
+
+    #[test]
+    fn dropped_wrapper_reports_one_drop_for_a_nested_wrapper_after_s8c1t_in_the_payload() {
+        // Stored form (every ESC doubled) of a payload that selects S8C1T and
+        // then nests a wrapper around `ESC [ m 0x9F G`.
+        let selects = oversize_wrapper(b"\x1b\x1b G\x1b\x1bPtmux;\x1b\x1b\x1b\x1b[m\x9fGi=7,m=1;");
+        assert_eq!(
+            FreminalAnsiParser::with_dcs_cap(64).push(&selects),
+            vec![
+                TerminalOutput::KittyGraphicsDropped,
+                TerminalOutput::Data(b"after".to_vec()),
+            ]
+        );
+        // Without the selection the `0x9F` is text and nothing is reported.
+        let plain = oversize_wrapper(b"\x1b\x1b[m\x1b\x1bPtmux;\x1b\x1b\x1b\x1b[m\x9fGi=7,m=1;");
+        assert_eq!(
+            FreminalAnsiParser::with_dcs_cap(64).push(&plain),
+            vec![TerminalOutput::Data(b"after".to_vec())]
+        );
     }
 
     #[test]

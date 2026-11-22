@@ -13,7 +13,6 @@ use freminal_common::{
             MouseModeNumber, ReportMode,
             alt_sends_escape::AltSendsEscape,
             alternate_scroll::AlternateScroll,
-            decanm::Decanm,
             decarm::Decarm,
             decbkm::Decbkm,
             decckm::Decckm,
@@ -82,13 +81,6 @@ fn hex_preview(data: &[u8], max_bytes: usize) -> String {
         out.push_str("...");
     }
     out
-}
-
-/// The parser's DECANM / S8C1T state at one point of the byte stream.
-#[derive(Clone, Copy, Debug)]
-struct WireModes {
-    vt52_mode: Decanm,
-    s8c1t_mode: S8c1t,
 }
 
 #[derive(Debug)]
@@ -536,7 +528,7 @@ impl TerminalState {
     /// is written back to the parser so a mode change that arrived inside a
     /// tmux passthrough payload (which the outer parser never emitted) also
     /// governs the following reads.
-    fn process_parsed_outputs(&mut self, parsed: &[TerminalOutput], entry_modes: WireModes) {
+    fn process_parsed_outputs(&mut self, parsed: &[TerminalOutput], entry_modes: ReplayModes) {
         let mut wire_modes = entry_modes;
         self.process_outputs_at_depth(parsed, 0, &mut wire_modes);
         self.parser.vt52_mode = wire_modes.vt52_mode;
@@ -570,7 +562,7 @@ impl TerminalState {
         &mut self,
         outputs: &[TerminalOutput],
         depth: usize,
-        wire_modes: &mut WireModes,
+        wire_modes: &mut ReplayModes,
     ) {
         for output in outputs {
             self.handler.process_output_in_batch(output);
@@ -593,7 +585,7 @@ impl TerminalState {
     /// through a fresh parser, one nesting level below `depth`.
     ///
     /// See [`Self::process_outputs_at_depth`] for the depth semantics.
-    fn process_tmux_passthrough_queue(&mut self, depth: usize, wire_modes: &mut WireModes) {
+    fn process_tmux_passthrough_queue(&mut self, depth: usize, wire_modes: &mut ReplayModes) {
         let queued = self.handler.take_tmux_passthrough_queue();
         for payload in queued {
             let payload_depth = depth + 1;
@@ -605,11 +597,7 @@ impl TerminalState {
                 // The payload is never parsed, so a kitty graphics chunk in it
                 // is missing from the stream: tell the handler, at the point
                 // the payload would have run, so an open transfer is abandoned.
-                let replay_modes = ReplayModes {
-                    vt52_mode: wire_modes.vt52_mode,
-                    s8c1t_mode: wire_modes.s8c1t_mode,
-                };
-                if passthrough_payload_is_kitty_graphics(&payload, replay_modes) {
+                if passthrough_payload_is_kitty_graphics(&payload, *wire_modes) {
                     self.handler
                         .process_output_in_batch(&TerminalOutput::KittyGraphicsDropped);
                 }
@@ -786,7 +774,7 @@ impl TerminalState {
         // it, as it does when the read ends at the wrapper.
         let mut rest = incoming.as_slice();
         loop {
-            let entry_modes = WireModes {
+            let entry_modes = ReplayModes {
                 vt52_mode: self.parser.vt52_mode,
                 s8c1t_mode: self.parser.s8c1t_mode,
             };

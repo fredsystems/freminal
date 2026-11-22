@@ -1066,6 +1066,42 @@ fn utf8_continuation_0x9f_in_a_depth_dropped_payload_is_not_a_lost_kitty_command
     assert_eq!(image_cells(&state), vec![(0, 0)]);
 }
 
+/// A payload that selects S8C1T (`ESC SP G`) and then nests a wrapper around
+/// the SGR-then-8-bit-APC chunk: replayed, the chunk would run under S8C1T.
+fn s8c1t_then_nested_eight_bit_kitty_middle() -> Vec<u8> {
+    let mut payload = b"\x1b G".to_vec();
+    payload.extend_from_slice(&tmux_wrap(SGR_THEN_EIGHT_BIT_KITTY_MIDDLE));
+    payload
+}
+
+#[test]
+fn nested_wrapper_after_s8c1t_in_a_depth_dropped_payload_abandons_the_transfer() {
+    // The whole payload is dropped for depth, so the S8C1T it sets never takes
+    // effect; the loss of the chunk inside its nested wrapper is still
+    // reported, classified under the mode the payload itself switched to.
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(KITTY_FIRST_CHUNK);
+    state.handle_incoming_data(&tmux_nest(
+        &s8c1t_then_nested_eight_bit_kitty_middle(),
+        MAX_NEST + 1,
+    ));
+    state.handle_incoming_data(KITTY_FINAL_CHUNK);
+    assert_eq!(replies(&rx), vec![KITTY_EFBIG_REPLY_7.to_vec()]);
+    assert_eq!(image_cells(&state), vec![], "no image may be stored");
+}
+
+#[test]
+fn nested_wrapper_without_s8c1t_in_a_depth_dropped_payload_is_not_a_lost_kitty_command() {
+    // Without the `ESC SP G` the nested wrapper's `0x9F` is text.
+    let (state, rx) = run_transfer_with_wrapped_middle_after(
+        b"",
+        &tmux_wrap(SGR_THEN_EIGHT_BIT_KITTY_MIDDLE),
+        MAX_NEST + 1,
+    );
+    assert_eq!(replies(&rx), vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    assert_eq!(image_cells(&state), vec![(0, 0)]);
+}
+
 // ─── an oversize kitty APC, 7-bit or 8-bit introducer ───────────────────────
 
 /// A middle chunk longer than the APC cap, introduced by `introducer`
