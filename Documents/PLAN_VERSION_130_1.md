@@ -2218,6 +2218,8 @@ Verification, prohibitions and stop condition are as for Task 134's subtasks.
   80x24 −3.1%, decorated +0.1%. The memo is kept (it pays about 9% on sparse; without it indexed
   would be about 4% lower still). Equivalence test covers all 256 palette indices, faint and not.
   Wall-clock confirmation against `1a6d0f06^` pending a quiet slot.
+- **Done.** Both comments state 400 MiB against kitty's 400,000,000 bytes; the file-cap comment
+  also says the read is limited to the `S` window or the raw pixel size first.
 
 #### 137.1 — Audit: golden vectors, egui-winit emission, side modifiers (READ-ONLY)
 
