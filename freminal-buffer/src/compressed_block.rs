@@ -185,6 +185,8 @@ mod tests {
         colors::TerminalColor,
     };
 
+    use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
+
     use crate::row::{LineWidth, Row, RowJoin, RowOrigin};
 
     use super::*;
@@ -432,7 +434,12 @@ mod tests {
                 LineWidth::DoubleHeightBottom,
             ] {
                 let tag = freminal_common::buffer_states::format_tag::FormatTag::default();
-                let cells = vec![crate::cell::Cell::new(TChar::Ascii(b'x'), tag)];
+                let cells = vec![crate::cell::Cell::new(
+                    TChar::Ascii(b'x'),
+                    tag,
+                    CellWidth::Single,
+                    WidthSource::Natural,
+                )];
                 let mut row = Row::from_cells(10, origin, RowJoin::NewLogicalLine, cells);
                 row.line_width = line_width;
                 rows.push(row);

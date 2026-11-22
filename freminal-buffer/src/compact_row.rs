@@ -895,6 +895,8 @@ mod tests {
         colors::TerminalColor,
     };
 
+    use freminal_common::buffer_states::cell_width::CellWidth;
+
     use crate::image_store::{ImagePlacement, ImageProtocol};
 
     use super::*;
@@ -1101,10 +1103,20 @@ mod tests {
     #[test]
     fn round_trip_orphan_continuation_cell() {
         let mut row = Row::new(5);
-        row.cells_mut_push(Cell::new(TChar::Ascii(b'a'), FormatTag::default()));
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'a'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
         // An orphan continuation: no preceding head cell.
         row.cells_mut_push(Cell::wide_continuation());
-        row.cells_mut_push(Cell::new(TChar::Ascii(b'b'), FormatTag::default()));
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'b'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
 
         assert!(!row.cells()[0].is_continuation());
         assert!(row.cells()[1].is_continuation());
@@ -1139,7 +1151,12 @@ mod tests {
         let chars: Vec<TChar> = b"soft-wrapped".iter().map(|&b| TChar::Ascii(b)).collect();
         let mut cells = Vec::new();
         for c in &chars {
-            cells.push(Cell::new(*c, tag.clone()));
+            cells.push(Cell::new(
+                *c,
+                tag.clone(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ));
         }
         let mut row = Row::from_cells(40, RowOrigin::SoftWrap, RowJoin::ContinueLogicalLine, cells);
         row.line_width = LineWidth::DoubleWidth;
@@ -1435,9 +1452,19 @@ mod tests {
     #[test]
     fn byte_round_trip_orphan_continuation_cell() {
         let mut row = Row::new(5);
-        row.cells_mut_push(Cell::new(TChar::Ascii(b'a'), FormatTag::default()));
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'a'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
         row.cells_mut_push(Cell::wide_continuation());
-        row.cells_mut_push(Cell::new(TChar::Ascii(b'b'), FormatTag::default()));
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'b'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
         assert_byte_round_trip_exact(&row);
     }
 
@@ -1508,7 +1535,12 @@ mod tests {
             for &join in &joins {
                 for &line_width in &line_widths {
                     let tag = FormatTag::default();
-                    let cells = vec![Cell::new(TChar::Ascii(b'x'), tag)];
+                    let cells = vec![Cell::new(
+                        TChar::Ascii(b'x'),
+                        tag,
+                        CellWidth::Single,
+                        WidthSource::Natural,
+                    )];
                     let mut row = Row::from_cells(10, origin, join, cells);
                     row.line_width = line_width;
                     assert_byte_round_trip_exact(&row);

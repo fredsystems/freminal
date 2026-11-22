@@ -5,9 +5,15 @@
 
 use std::cell::OnceCell;
 
-use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+use freminal_common::buffer_states::{
+    cell_width::WidthSource, format_tag::FormatTag, tchar::TChar, unicode_cells::Cluster,
+};
 
-use crate::{cell::Cell, compact_row::CompactRow, response::InsertResponse};
+use crate::{
+    cell::{Cell, natural_cluster},
+    compact_row::CompactRow,
+    response::InsertResponse,
+};
 
 /// Indicates whether a row was produced by a hard line break, a soft wrap, or as
 /// a blank scroll-fill placeholder.
@@ -599,8 +605,8 @@ impl Row {
         while idx < cells.len() {
             let cell = &cells[idx];
             if cell.is_head() {
-                cols += cell.display_width();
-                idx += cell.display_width();
+                cols += cell.columns();
+                idx += cell.columns();
             } else {
                 // Continuations should always follow heads,
                 // but if encountered, advance by 1 cell.
@@ -748,7 +754,7 @@ impl Row {
             // clear head + all following continuations
             let mut idx = head;
             while idx < cells.len() && cells[idx].is_continuation() || idx == head {
-                cells[idx] = Cell::new(TChar::Space, FormatTag::default());
+                cells[idx] = Cell::blank_with_tag(FormatTag::default());
                 idx += 1;
                 if idx >= cells.len() {
                     break;
@@ -761,13 +767,16 @@ impl Row {
         if cells[col].is_head() {
             let mut idx = col + 1;
             while idx < cells.len() && cells[idx].is_continuation() {
-                cells[idx] = Cell::new(TChar::Space, FormatTag::default());
+                cells[idx] = Cell::blank_with_tag(FormatTag::default());
                 idx += 1;
             }
         }
     }
 
     /// Insert `text` starting at `start_col`, wrapping at `self.width`.
+    ///
+    /// Each character takes its natural width (see [`natural_cluster`]). Use
+    /// [`Row::insert_clusters`] to insert text whose widths are already decided.
     ///
     /// Returns [`InsertResponse::Consumed`] with the final cursor column if all
     /// characters fit, or [`InsertResponse::Leftover`] with the index into `text`
@@ -782,13 +791,40 @@ impl Row {
         self.insert_text_with_limit(start_col, text, tag, self.width)
     }
 
-    /// Like `insert_text`, but stops at `right_limit` columns instead of
-    /// `self.width`.  Used by `Buffer::insert_text` when DECLRMM is active
-    /// to enforce the right margin.  `right_limit` must be ≤ `self.width`.
+    /// Like [`Row::insert_text`], but stops at `right_limit` columns instead of
+    /// `self.width`.
     pub fn insert_text_with_limit(
         &mut self,
         start_col: usize,
         text: &[TChar],
+        tag: &FormatTag,
+        right_limit: usize,
+    ) -> InsertResponse {
+        let clusters: Vec<Cluster> = text.iter().map(|&t| natural_cluster(t)).collect();
+        self.insert_clusters_with_limit(start_col, &clusters, tag, right_limit)
+    }
+
+    /// Insert `text` starting at `start_col`, wrapping at `self.width`, giving
+    /// every cell the width its cluster carries.
+    ///
+    /// The return value is the same as for [`Row::insert_text`], with indices
+    /// into `text`.
+    pub fn insert_clusters(
+        &mut self,
+        start_col: usize,
+        text: &[Cluster],
+        tag: &FormatTag,
+    ) -> InsertResponse {
+        self.insert_clusters_with_limit(start_col, text, tag, self.width)
+    }
+
+    /// Like [`Row::insert_clusters`], but stops at `right_limit` columns instead
+    /// of `self.width`.  Used by `Buffer::insert_clusters` when DECLRMM is
+    /// active to enforce the right margin.  `right_limit` must be ≤ `self.width`.
+    pub fn insert_clusters_with_limit(
+        &mut self,
+        start_col: usize,
+        text: &[Cluster],
         tag: &FormatTag,
         right_limit: usize,
     ) -> InsertResponse {
@@ -813,8 +849,8 @@ impl Row {
         // ---------------------------------------------------------------
         // Walk each character and try to insert it.
         // ---------------------------------------------------------------
-        for (i, tchar) in text.iter().enumerate() {
-            let w = tchar.display_width().max(1);
+        for (i, cluster) in text.iter().enumerate() {
+            let w = cluster.width.columns();
 
             // If we've reached the limit, nothing else fits here.
             if col >= limit {
@@ -841,7 +877,7 @@ impl Row {
                 let pad = col - self.cells_vec_mut().len();
                 for _ in 0..pad {
                     self.cells_vec_mut()
-                        .push(Cell::new(TChar::Space, FormatTag::default()));
+                        .push(Cell::blank_with_tag(FormatTag::default()));
                 }
             }
 
@@ -859,7 +895,7 @@ impl Row {
             let target_len = (col + w).min(self.width);
             if self.cells_vec_mut().len() < target_len {
                 self.cells_vec_mut()
-                    .resize(target_len, Cell::new(TChar::Space, FormatTag::default()));
+                    .resize(target_len, Cell::blank_with_tag(FormatTag::default()));
             }
 
             // After resize, col must be within bounds; double-check defensively.
@@ -873,7 +909,12 @@ impl Row {
             // -----------------------------------------------------------
             // Insert head cell
             // -----------------------------------------------------------
-            self.cells_vec_mut()[col] = Cell::new(*tchar, tag.clone());
+            self.cells_vec_mut()[col] = Cell::new(
+                cluster.text,
+                tag.clone(),
+                cluster.width,
+                WidthSource::Natural,
+            );
 
             // -----------------------------------------------------------
             // Insert continuation cells within bounds
@@ -1070,7 +1111,7 @@ impl Row {
                 head -= 1;
             }
             if cells[head].is_head() {
-                (head + cells[head].display_width()).min(cells.len())
+                (head + cells[head].columns()).min(cells.len())
             } else {
                 end
             }
@@ -1254,7 +1295,7 @@ impl Row {
         // If the cell at `start` is a wide head, make sure we include all of its
         // continuation cells (they may already be covered, but let's be safe).
         if start < cells.len() && cells[start].is_head() {
-            let head_width = cells[start].display_width();
+            let head_width = cells[start].columns();
             logical_end = logical_end.max(start + head_width);
             end = end.max((start + head_width).min(cells.len()));
         }
@@ -1269,7 +1310,7 @@ impl Row {
             }
             if cells[head].is_head() {
                 // Replace the head+continuations with blanks rather than splitting.
-                let head_width = cells[head].display_width();
+                let head_width = cells[head].columns();
                 let replace_end = (head + head_width).min(cells.len());
                 for cell in cells.iter_mut().take(replace_end).skip(head) {
                     *cell = Cell::blank_with_tag(tag.clone());
@@ -1340,7 +1381,11 @@ impl Row {
 mod tests {
     use std::sync::Arc;
 
-    use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+    use freminal_common::buffer_states::{
+        cell_width::{CellWidth, WidthSource},
+        format_tag::FormatTag,
+        tchar::TChar,
+    };
 
     use crate::{
         cell::Cell,
@@ -1439,10 +1484,25 @@ mod tests {
         let mut row = Row::new(10);
 
         // Build: 'a' at col 0, wide CJK glyph (head at col 1, continuation at col 2), 'b' at col 3.
-        row.cells_mut_push(Cell::new(TChar::Ascii(b'a'), FormatTag::default()));
-        row.cells_mut_push(Cell::new(TChar::from('中'), FormatTag::default()));
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'a'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
+        row.cells_mut_push(Cell::new(
+            TChar::from('中'),
+            FormatTag::default(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        ));
         row.cells_mut_push(Cell::wide_continuation());
-        row.cells_mut_push(Cell::new(TChar::Ascii(b'b'), FormatTag::default()));
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'b'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
         for _ in 4..10 {
             row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
         }
@@ -2067,7 +2127,12 @@ mod tests {
         let mut row = Row::new(10);
         assert_eq!(row.cells(), []);
 
-        row.cells_mut_push(Cell::new(TChar::Ascii(b'X'), FormatTag::default()));
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'X'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
         assert_eq!(row.cells().len(), 1);
         assert_eq!(row.cells()[0].tchar(), &TChar::Ascii(b'X'));
     }
@@ -2592,8 +2657,18 @@ mod tests {
         // Fill cells so we can manipulate them
         row.storage = RowStorage::Live(vec![
             Cell::wide_continuation(), // col 0: orphan continuation
-            Cell::new(TChar::Ascii(b'A'), FormatTag::default()),
-            Cell::new(TChar::Ascii(b'B'), FormatTag::default()),
+            Cell::new(
+                TChar::Ascii(b'A'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                TChar::Ascii(b'B'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
         ]);
         // Overwrite col 0 — cleanup_wide_overwrite is called, finds continuation
         // at col 0, returns early (invariant violation guard).
@@ -2677,11 +2752,26 @@ mod tests {
         // Walk-back from continuation finds no head cell — uses `end` as-is.
         let mut row = Row::new(10);
         row.storage = RowStorage::Live(vec![
-            Cell::new(TChar::Ascii(b'A'), FormatTag::default()),
-            Cell::new(TChar::Ascii(b'B'), FormatTag::default()),
+            Cell::new(
+                TChar::Ascii(b'A'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                TChar::Ascii(b'B'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
             Cell::wide_continuation(), // orphan continuation at col 2
             Cell::wide_continuation(), // orphan continuation at col 3
-            Cell::new(TChar::Ascii(b'C'), FormatTag::default()),
+            Cell::new(
+                TChar::Ascii(b'C'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
         ]);
         // Erase 1 cell at col 0 — end = min(0+1, 10) = 1.
         // Cell at end (col 1) is not continuation. Let's set up erase at col 0
@@ -2704,8 +2794,18 @@ mod tests {
         let mut row = Row::new(10);
         // Only 2 cells stored
         row.storage = RowStorage::Live(vec![
-            Cell::new(TChar::Ascii(b'A'), FormatTag::default()),
-            Cell::new(TChar::Ascii(b'B'), FormatTag::default()),
+            Cell::new(
+                TChar::Ascii(b'A'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                TChar::Ascii(b'B'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
         ]);
         let tag = FormatTag::default();
         // Insert 2 spaces at col 1 within limit 8
@@ -2728,8 +2828,15 @@ mod tests {
         // Line 686 is a defensive guard. Let's trigger it by manipulating cells directly.
         let mut row = Row::new(5);
         // Pre-fill with 7 cells (more than width)
-        row.storage =
-            RowStorage::Live(vec![Cell::new(TChar::Ascii(b'X'), FormatTag::default()); 7]);
+        row.storage = RowStorage::Live(vec![
+            Cell::new(
+                TChar::Ascii(b'X'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural
+            );
+            7
+        ]);
         let tag = FormatTag::default();
         row.insert_spaces_at_with_right_limit(0, 1, &tag, 5);
         // After operation, cells.len should be truncated to <= width
@@ -2742,8 +2849,15 @@ mod tests {
     fn delete_cells_bounded_truncates_when_exceeding_width() {
         let mut row = Row::new(5);
         // Pre-fill with 7 cells (more than width)
-        row.storage =
-            RowStorage::Live(vec![Cell::new(TChar::Ascii(b'X'), FormatTag::default()); 7]);
+        row.storage = RowStorage::Live(vec![
+            Cell::new(
+                TChar::Ascii(b'X'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural
+            );
+            7
+        ]);
         let tag = FormatTag::default();
         row.delete_cells_at_with_right_limit(0, 1, 5, &tag);
         // After operation, cells.len should be truncated to <= width
@@ -2785,10 +2899,25 @@ mod tests {
         // Replace head+continuations with blanks (line 809-811). Line 812 closing brace.
         let mut row = Row::new(10);
         row.storage = RowStorage::Live(vec![
-            Cell::new(TChar::Ascii(b'A'), FormatTag::default()),
-            Cell::new(TChar::Ascii(b'B'), FormatTag::default()),
-            Cell::new(wide_tchar(), FormatTag::default()), // head at col 2
-            Cell::wide_continuation(),                     // continuation at col 3
+            Cell::new(
+                TChar::Ascii(b'A'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                TChar::Ascii(b'B'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                wide_tchar(),
+                FormatTag::default(),
+                CellWidth::Double,
+                WidthSource::Natural,
+            ), // head at col 2
+            Cell::wide_continuation(), // continuation at col 3
         ]);
         let tag = FormatTag::default();
         // Delete 3 cells starting at col 0 → end = 3.
@@ -2872,8 +3001,18 @@ mod tests {
         let mut row = Row::new(10);
         // Fill with [A, B, <blank>, <blank>, <blank>] — limit 5
         row.storage = RowStorage::Live(vec![
-            Cell::new(TChar::Ascii(b'A'), FormatTag::default()),
-            Cell::new(TChar::Ascii(b'B'), FormatTag::default()),
+            Cell::new(
+                TChar::Ascii(b'A'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            Cell::new(
+                TChar::Ascii(b'B'),
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
             Cell::blank_with_tag(FormatTag::default()),
             Cell::blank_with_tag(FormatTag::default()),
             Cell::blank_with_tag(FormatTag::default()),

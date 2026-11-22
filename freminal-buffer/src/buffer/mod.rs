@@ -15,10 +15,12 @@ use freminal_common::buffer_states::{
     modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
     row_number::RowNumber,
     tchar::TChar,
+    unicode_cells::Cluster,
     url::Url,
 };
 
 use crate::{
+    cell::natural_cluster,
     image_store::ImageStore,
     response::InsertResponse,
     row::{Row, RowJoin, RowOrigin},
@@ -626,11 +628,11 @@ pub struct BufferHeapBreakdown {
 ///
 /// Before this, such a glyph wrapped forever: a row pushed per iteration on the
 /// primary screen (OOM), a scroll per iteration on the alternate screen (hang).
-fn skip_unplaceable_glyphs(text: &[TChar], start: usize, fresh_span: usize) -> usize {
+fn skip_unplaceable_glyphs(text: &[Cluster], start: usize, fresh_span: usize) -> usize {
     text.iter()
         .enumerate()
         .skip(start)
-        .find(|(_, glyph)| glyph.display_width().max(1) <= fresh_span)
+        .find(|(_, glyph)| glyph.width.columns() <= fresh_span)
         .map_or_else(|| text.len().max(start), |(index, _)| index)
 }
 
@@ -671,11 +673,11 @@ const fn row_wrap_bounds(
 
 /// Compute the number of screen columns that `text` will occupy when
 /// inserted starting at column `col`, clamped so as not to exceed
-/// `wrap_col`.  Wide characters (`display_width` = 2) count for 2 columns.
-fn text_col_span(text: &[TChar], col: usize, wrap_col: usize) -> usize {
+/// `wrap_col`.  Each cluster counts for the columns its stored width covers.
+fn text_col_span(text: &[Cluster], col: usize, wrap_col: usize) -> usize {
     let mut span = 0usize;
     for t in text {
-        let w = t.display_width().max(1);
+        let w = t.width.columns();
         if col + span + w > wrap_col {
             break;
         }
@@ -934,7 +936,21 @@ impl Buffer {
     /// Advances the cursor to the column after the last character written.
     /// When `DECAWM` (auto-wrap) is disabled, overflow beyond the right margin
     /// is silently discarded rather than wrapped.
+    ///
+    /// Each character takes its natural width (see
+    /// [`crate::cell::natural_cluster`]); use [`Buffer::insert_clusters`] for
+    /// text whose widths are already decided.
     pub fn insert_text(&mut self, text: &[TChar]) {
+        let clusters: Vec<Cluster> = text.iter().map(|&t| natural_cluster(t)).collect();
+        self.insert_clusters(&clusters);
+    }
+
+    /// Insert `text` at the current cursor position, soft-wrapping as needed,
+    /// giving every cell the width its cluster carries.
+    ///
+    /// Advances the cursor to the column after the last cell written, and
+    /// behaves like [`Buffer::insert_text`] for wrapping, margins and `DECAWM`.
+    pub fn insert_clusters(&mut self, text: &[Cluster]) {
         // `start` is an index cursor into the original `text` slice.
         // We never clone the slice — `InsertResponse::Leftover` now returns
         // the index at which the un-inserted portion begins, so we just
@@ -1048,11 +1064,11 @@ impl Buffer {
             // │ buffer — images are atomic; overwriting any  │
             // │ part destroys the whole image.               │
             // │                                              │
-            // │ We must compute the column span from display │
-            // │ widths, not TChar count, because wide chars  │
-            // │ (display_width=2) occupy 2 columns each.     │
+            // │ We must compute the column span from stored  │
+            // │ widths, not cluster count, because wide      │
+            // │ cells occupy 2 columns each.                 │
             // │ Clamp to wrap_col so we don't scan past the  │
-            // │ columns insert_text_with_limit will write.   │
+            // │ columns insert_clusters_with_limit will write.│
             // └─────────────────────────────────────────────┘
             let col_span = text_col_span(&text[start..], col, wrap_col);
             self.clear_images_overwritten_by_text(row_idx, col, col_span);
@@ -1069,7 +1085,8 @@ impl Buffer {
             // │ Try to insert into this row (up to wrap_col)│
             // └─────────────────────────────────────────────┘
             self.image_cell_count -= kitty_images_in_range;
-            match self.rows[row_idx].insert_text_with_limit(col, &text[start..], &tag, wrap_col) {
+            match self.rows[row_idx].insert_clusters_with_limit(col, &text[start..], &tag, wrap_col)
+            {
                 InsertResponse::Consumed(final_col) => {
                     // All text fit on this row.
                     self.cursor.pos.x = final_col;
@@ -1134,7 +1151,7 @@ impl Buffer {
     /// `progress` is `insert_text`'s `(start, last_wrap_start)`.
     fn take_wrap(
         &mut self,
-        text: &[TChar],
+        text: &[Cluster],
         progress: (&mut usize, &mut Option<usize>),
         row: (usize, usize),
         base: (usize, usize),
@@ -1165,7 +1182,7 @@ impl Buffer {
     /// `(base_wrap_col, base_wrap_start_col)`.
     fn wrap_if_placeable(
         &mut self,
-        text: &[TChar],
+        text: &[Cluster],
         start: usize,
         row: (usize, usize),
         base: (usize, usize),
@@ -1201,7 +1218,7 @@ impl Buffer {
     /// `(base_wrap_col, base_wrap_start_col)`.
     fn nothing_placeable_on_landing_row(
         &self,
-        text: &[TChar],
+        text: &[Cluster],
         start: usize,
         row_idx: usize,
         base: (usize, usize),
@@ -4139,6 +4156,7 @@ mod scrollback_limit_tests {
 mod image_tests {
     use super::*;
     use crate::image_store::{ImagePlacement, ImageProtocol, InlineImage, next_image_id};
+    use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
     use std::sync::Arc;
 
     /// Create a test image with the given grid dimensions.
@@ -5102,7 +5120,12 @@ mod image_tests {
     #[test]
     fn cell_image_accessors() {
         // Normal cell has no image.
-        let cell = Cell::new(TChar::Ascii(b'A'), FormatTag::default());
+        let cell = Cell::new(
+            TChar::Ascii(b'A'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        );
         assert!(!cell.has_image());
         assert!(cell.image_placement().is_none());
 
@@ -8924,6 +8947,7 @@ mod column_scroll_and_misc_tests {
 mod resize_and_insert_tests {
     use super::*;
     use crate::image_store::{ImagePlacement, ImageProtocol};
+    use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
     use freminal_common::buffer_states::{
         buffer_type::BufferType, format_tag::FormatTag, modes::decawm::Decawm, tchar::TChar,
     };
@@ -9182,7 +9206,12 @@ mod resize_and_insert_tests {
         // Insert enough text to have cells at indices 0-4.
         buf.insert_text(&t("ABXYZ"));
         // Manually overwrite cell 2 with NewLine.
-        buf.rows[0].cells_mut()[2] = Cell::new(TChar::NewLine, FormatTag::default());
+        buf.rows[0].cells_mut()[2] = Cell::new(
+            TChar::NewLine,
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        );
 
         let text = buf.extract_text(RowNumber::new(0), 0, RowNumber::new(0), 9);
         assert_eq!(text, "AB", "extraction should stop at NewLine");

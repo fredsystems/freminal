@@ -712,7 +712,7 @@ impl Buffer {
             let mut flat_iter = flat_cells.into_iter().peekable();
             while let Some(cell) = flat_iter.next() {
                 if cell.is_head() {
-                    let w = cell.display_width().max(1);
+                    let w = cell.columns();
 
                     // If this glyph doesn't fit on the current row (and we already have content),
                     // flush the current row and start a new one.

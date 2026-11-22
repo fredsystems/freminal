@@ -31,12 +31,12 @@
 #![no_main]
 
 use freminal_buffer::{
-    cell::Cell,
+    cell::{Cell, natural_cluster},
     compact_row::CompactRow,
     row::{Row, RowJoin, RowOrigin},
 };
 use freminal_common::buffer_states::{
-    cluster_table::ClusterTable, format_tag::FormatTag, tchar::TChar,
+    cell_width::WidthSource, cluster_table::ClusterTable, format_tag::FormatTag, tchar::TChar,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -50,17 +50,23 @@ fn row_of_clusters(text: &str, table: &mut ClusterTable) -> Row {
     for (index, ch) in text.chars().enumerate() {
         cluster.push(ch);
         if cluster.len() > index % 48 {
+            let natural = natural_cluster(TChar::from_cluster(&cluster, table));
             cells.push(Cell::new(
-                TChar::from_cluster(&cluster, table),
+                natural.text,
                 FormatTag::default(),
+                natural.width,
+                WidthSource::Natural,
             ));
             cluster.clear();
         }
     }
     if !cluster.is_empty() {
+        let natural = natural_cluster(TChar::from_cluster(&cluster, table));
         cells.push(Cell::new(
-            TChar::from_cluster(&cluster, table),
+            natural.text,
             FormatTag::default(),
+            natural.width,
+            WidthSource::Natural,
         ));
     }
     Row::from_cells(

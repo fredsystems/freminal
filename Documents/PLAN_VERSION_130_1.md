@@ -760,6 +760,16 @@ Cluster table (134.3b): `insert_text`'s natural widths for a `Cluster` come from
 packed in its `ClusterId`, so the wrapper needs no table; `insert_clusters` takes widths from
 the clusters.
 
+Interim width mapping (maintainer ruling, 2026-11-22): the wrapper maps a natural width of 0 or
+1 to `Single` and 2 or more to `Double`. The only output change in 134.6 is U+17D8 (KHMER SIGN
+BEYYAL), which `unicode-width` gives width 3: it goes from three columns to two, pinned by a
+test. 134.10 takes it to 1 through the generated tables (D7).
+
+**Done (134.6).** `Cell::new` takes the width; `Buffer::insert_clusters` /
+`Row::insert_clusters` are the insert path and `insert_text` the wrapper (`natural_cluster`);
+every listed width site reads `Cell::columns()` or the stored width. U+17D8 pinned at two
+columns. Cleanup entries 134.C3 (wrapper allocation) and 134.C4 (`row_width`) recorded.
+
 #### 134.7 — `TerminalSnapshot::visible_widths`
 
 Scope: `freminal-buffer/src/buffer/flatten.rs`, `freminal-terminal-emulator/src/snapshot.rs`,
@@ -854,6 +864,8 @@ never takes a column (D2). Edge semantics are 134.1 item 3's, fixed as:
   keeps its format and the row's soft-wrap state. The cursor moves back one column only if it
   is on the same row and at or after the old end of the character.
 - **Non-widening attach**: the cursor does not move.
+- **U+17D8**: 134.6 left it two columns wide (interim mapping); the generated tables give it
+  width 1 here (D7), and a test pins the change.
 - **Image / placeholder cells**: no special case; a later diacritic attaches to U+10EEEE's text
   without re-stamping the image (Design, "Unicode placeholders").
 - **Cluster table (134.3b):** `previous_cell_for_attach` resolves the previous cell's text
@@ -1011,6 +1023,33 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
   the allocator-sensitive rows.
 - **Verification:** `cargo xtask lint-markdown`.
 - **Schedule:** Task 134, after 134.15 and before 134.16.
+
+#### 134.C3 — `insert_text` wrapper allocates a `Vec<Cluster>` per call
+
+- **Surface point:** 134.6. `Buffer::insert_text` / `Row::insert_text` map `&[TChar]` to a new
+  `Vec<Cluster>` on every call; `handle_data` still reaches the buffer through it, so every text
+  chunk pays one allocation it did not pay before.
+- **Impact:** small per-chunk cost on the hot insert path until the handler produces clusters.
+- **Scope:** `handle_data` (and REP / placeholder insertion) call `insert_clusters` with the
+  `Segmenter`'s output directly; the wrapper stays for tests and convenience callers only.
+- **Approach:** done by 134.10's rewrite of `handle_data`; 134.10's review checks that no
+  production text path goes through the wrapper per chunk.
+- **Verification:** `rg` for `insert_text(` in `freminal-terminal-emulator/src` production code;
+  134.13's after-capture of `bench_handle_incoming_data` and `buffer_insert_chunks`.
+- **Schedule:** Task 134, 134.10.
+
+#### 134.C4 — `Row::row_width` counts only wide heads
+
+- **Surface point:** 134.6 review. `Row::row_width` adds columns only for `is_head()` cells, so
+  a row of narrow text reports 0 (`"ab"` -> 0); its tests pin that ("No wide glyphs -> 0").
+- **Impact:** none in production today (only tests call it), but the name promises the row's
+  column width and invites misuse.
+- **Scope:** `freminal-buffer/src/row.rs` and its tests.
+- **Approach:** if no production caller exists, rename it to what it computes
+  (`wide_head_columns`) or delete it with its tests; otherwise make it count every cell's
+  `columns()`. No behaviour change for production.
+- **Verification:** standard suite; `rg row_width` shows no misleading caller.
+- **Schedule:** Task 134, 134.12 (the width-site cleanup).
 
 ### 134 benchmark record
 

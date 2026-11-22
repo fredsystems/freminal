@@ -82,6 +82,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::Instant;
 
 use freminal_buffer::buffer::Buffer;
+use freminal_buffer::cell::natural_cluster;
 use freminal_buffer::image_store::{ImagePlacement, ImageProtocol};
 
 mod chunk_assembler;
@@ -985,8 +986,9 @@ impl TerminalHandler {
                 // double-width glyph (emoji, CJK) needs two columns shifted
                 // open; opening only one leaves a stray blank cell in front of
                 // the glyph and drifts the cursor by one per wide character.
-                self.buffer.insert_spaces(ch.display_width().max(1));
-                self.buffer.insert_text(std::slice::from_ref(ch));
+                let cluster = natural_cluster(*ch);
+                self.buffer.insert_spaces(cluster.width.columns());
+                self.buffer.insert_clusters(&[cluster]);
             }
         } else {
             self.buffer.insert_text(text);
@@ -5506,6 +5508,30 @@ mod tests {
         assert_eq!(cells[5].tchar(), &TChar::Ascii(b'D'));
         assert_eq!(cells[6].tchar(), &TChar::Ascii(b'E'));
         // Cursor advanced by the glyph width (2), from col 2 to col 4.
+        assert_eq!(handler.buffer().cursor().pos.x, 4);
+    }
+
+    #[test]
+    fn irm_insert_glyph_rated_three_columns_opens_two() {
+        // KHMER SIGN BEYYAL is three columns to `unicode-width`, but a cell
+        // never spans more than two: insert mode must open exactly the
+        // columns the cell occupies (head + one continuation), not three.
+        let mut handler = TerminalHandler::new(20, 5);
+        handler.handle_data(b"ABCDE");
+        handler.handle_cursor_pos(Some(3), Some(1)); // col 2, row 0
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Irm(Irm::Insert))]);
+
+        handler.handle_data("\u{17D8}".as_bytes());
+
+        let cells = handler.buffer().rows()[0].cells();
+        assert!(cells[2].is_head(), "glyph head expected at col 2");
+        assert!(
+            cells[3].is_continuation(),
+            "glyph continuation expected at col 3"
+        );
+        assert_eq!(cells[4].tchar(), &TChar::Ascii(b'C'));
+        assert_eq!(cells[5].tchar(), &TChar::Ascii(b'D'));
+        assert_eq!(cells[6].tchar(), &TChar::Ascii(b'E'));
         assert_eq!(handler.buffer().cursor().pos.x, 4);
     }
 
