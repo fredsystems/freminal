@@ -594,6 +594,28 @@ Gate: a quiet-machine capture scoped to `bench_compressed_block_round_trip`,
 `bench_lf_heavy_bce`, `scrollback_memory_realworld_*` and `bench_alternate_screen_switch`, both
 sides, with 134.3c's settings. A confirmed hot-path regression over 5% is a stop.
 
+**Findings (134.3d).** Profiles and counters only (Task 135 active):
+
+- `compress/256`: not the alignment. A standalone harness over the same 256x120 rows shows
+  134.3c executing fewer instructions and cycles than the base in `CompressedBlock::from_rows`;
+  in the bench the extra time is allocator work from growing a per-row `Vec<u8>`
+  (`_int_realloc` 4.09% -> 4.85%, `_int_free_create_chunk` 1.19% -> 1.96%), which depends on
+  heap layout. Fix: `CompactRow::write_bytes` serialises into a caller's buffer and
+  `from_rows` pre-sizes one buffer for all rows (format unchanged); the harness now runs at
+  969k instructions per iteration against 1.85M for the base. `ClusterId` unchanged.
+- `insert_chunks_1000_mixed`: the same glibc trim artifact as `_combining`. Unpinned, its share
+  of a whole-group run is about 2.7M page faults (base) against 4.2M (134.3c); pinned, 128,991
+  against 128,064, and `brk` calls 3,336 on both. The largest freed corpus chunk is smaller with
+  the 16-byte `TChar` (9.97 MB against 10.49 MB), which lowers glibc's dynamic thresholds. The
+  pin stands for both rows.
+- `parser_push_sgr`: no code change on the path since the base (`ansi.rs`, `ansi_components`
+  untouched); instruction count per iteration equal, the only profile difference an inlining
+  decision. Treated as layout noise.
+- `lf_heavy_bce`: instructions per iteration 43.89M against 44.25M; the same profile shape; a
+  cache-missing per-cell load in `Vec<Cell>::drop` in both. Memory layout, no code cause.
+- `scrollback_memory_realworld_*`: 97% of samples in `Buffer::heap_bytes`, unchanged code over
+  72-byte cells; pinned counters equal across three runs. Not reproduced.
+
 #### 134.4 — The `unicode_cells` module and width types
 
 Split into 134.4a (generator, vendored data, generated tables) and 134.4b (the module), each

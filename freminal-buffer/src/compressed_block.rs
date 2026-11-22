@@ -66,10 +66,11 @@ impl CompressedBlock {
         // `compact_row.rs`.
         let row_count = u32::value_from(rows.len()).unwrap_or(u32::MAX);
 
-        let mut plain = Vec::new();
+        let mut plain =
+            Vec::with_capacity(4 + rows.iter().map(CompactRow::encoded_len_hint).sum::<usize>());
         plain.extend_from_slice(&row_count.to_le_bytes());
         for row in rows {
-            plain.extend_from_slice(&row.to_bytes());
+            row.write_bytes(&mut plain);
         }
 
         let decompressed_len = u32::value_from(plain.len()).unwrap_or(u32::MAX);

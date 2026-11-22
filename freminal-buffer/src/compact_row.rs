@@ -245,8 +245,27 @@ impl CompactRow {
     /// stored side already.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.encoded_len_hint());
+        self.write_bytes(&mut out);
+        out
+    }
 
+    /// A close upper-bound guess of the encoded size, used only to reserve
+    /// space so serialising a row does not grow its buffer step by step. An
+    /// ASCII cell encodes as two bytes, a row's fixed fields take well under
+    /// 64, and each tag run takes at most a few dozen; the guess never has to
+    /// be exact because a buffer that outgrows it just grows.
+    pub(crate) const fn encoded_len_hint(&self) -> usize {
+        64 + 2 * self.chars.len() + 48 * self.tag_runs.len() + 5 * self.wide_runs.len()
+    }
+
+    /// Append this row's serialised form (exactly what [`CompactRow::to_bytes`]
+    /// returns) to `out`.
+    ///
+    /// Lets a caller serialising many rows into one buffer
+    /// ([`crate::compressed_block::CompressedBlock`]) skip the per-row
+    /// allocation and the copy out of it.
+    pub fn write_bytes(&self, out: &mut Vec<u8>) {
         // Every count below (`chars.len()`, `tag_runs.len()`,
         // `wide_runs.len()`) is bounded by a single row's column width —
         // nowhere near `u32::MAX` in practice. Degrade to `u32::MAX` rather
@@ -255,13 +274,13 @@ impl CompactRow {
         let char_count = u32::value_from(self.chars.len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&char_count.to_le_bytes());
         for c in &self.chars {
-            encode_tchar(c, &mut out);
+            encode_tchar(c, out);
         }
 
         let tag_run_count = u32::value_from(self.tag_runs.len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&tag_run_count.to_le_bytes());
         for (tag, len) in &self.tag_runs {
-            encode_format_tag(tag, &mut out);
+            encode_format_tag(tag, out);
             out.extend_from_slice(&len.to_le_bytes());
         }
 
@@ -277,8 +296,6 @@ impl CompactRow {
         out.push(encode_row_origin(self.origin));
         out.push(encode_row_join(self.join));
         out.push(encode_line_width(self.line_width));
-
-        out
     }
 
     /// Decode a single `CompactRow` from the start of `bytes`.
@@ -1495,6 +1512,33 @@ mod tests {
         // bytes must not panic or attempt an absurd allocation.
         let garbage = vec![0xFF, 0xFF, 0xFF, 0xFF, 0xAB, 0xCD, 0xEF, 0x01];
         assert!(CompactRow::from_bytes(&garbage).is_none());
+    }
+
+    #[test]
+    fn write_bytes_appends_exactly_what_to_bytes_returns() {
+        let tag = FormatTag::default();
+        let mut table = ClusterTable::new();
+        let mut row = Row::new(40);
+        row.insert_text(
+            0,
+            &[
+                TChar::Ascii(b'x'),
+                TChar::from_cluster(&cluster_of_len(20), &mut table),
+                TChar::from('あ'),
+                TChar::Space,
+            ],
+            &tag,
+        );
+        let compact = CompactRow::from_row(&row).unwrap();
+
+        let mut out = vec![0xAA, 0xBB];
+        compact.write_bytes(&mut out);
+        assert_eq!(&out[..2], &[0xAA, 0xBB], "existing bytes are kept");
+        assert_eq!(&out[2..], compact.to_bytes().as_slice());
+        assert!(
+            compact.encoded_len_hint() >= compact.to_bytes().len(),
+            "the reservation hint covers a typical row"
+        );
     }
 
     #[test]
