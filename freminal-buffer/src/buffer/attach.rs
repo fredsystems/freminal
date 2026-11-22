@@ -71,24 +71,44 @@ impl Buffer {
     ///
     /// - the cell at `x - 1` on the cursor's row (in the pending-wrap state `x`
     ///   is the wrap column, so this is the last column);
-    /// - at `x = 0`, the last column of the previous row, but only when the
-    ///   cursor's row is a soft-wrap continuation of it;
+    /// - at the row's soft-wrap start column (column 0, or the left margin
+    ///   under DECLRMM; the column text wraps to), the last column of the
+    ///   previous row that holds text before it wraps (its right margin under
+    ///   DECLRMM), but only when the cursor's row is a soft-wrap continuation
+    ///   of it. On any other row there is no previous cell: the cell left of a
+    ///   left margin is outside the region the text wrapped within;
     /// - a position past the row's stored cells has no previous cell. A stored
     ///   blank (erased or written) is a previous cell and accepts a mark;
     /// - if that position holds the continuation of a wide character, the
     ///   target is the wide head.
+    ///
+    /// Treating the left margin like column 0 is a freminal decision: the
+    /// text-sizing specification does not say what a cluster that wrapped
+    /// inside left/right margins attaches to, and kitty has no such margins.
+    /// It keeps a mark that arrives after a margin wrap on the wrapped
+    /// character instead of on a cell outside the scrolling region.
     #[must_use]
     pub fn previous_cell_for_attach(&self) -> Option<PrevCellRef> {
         let (x, y) = (self.cursor.pos.x, self.cursor.pos.y);
-        let (row_idx, col) = if x > 0 {
+        let (base_wrap_col, base_wrap_start_col) = self.base_wrap_bounds();
+        let (_, wrap_start_col) = row_wrap_bounds(
+            self.row_is_double_width(y),
+            base_wrap_col,
+            base_wrap_start_col,
+        );
+        let (row_idx, col) = if x == wrap_start_col {
+            if y > 0
+                && self
+                    .rows
+                    .get(y)
+                    .is_some_and(|row| row.join == RowJoin::ContinueLogicalLine)
+            {
+                (y - 1, self.last_wrap_column(y - 1)?)
+            } else {
+                return None;
+            }
+        } else if x > 0 {
             (y, x.min(self.width).checked_sub(1)?)
-        } else if y > 0
-            && self
-                .rows
-                .get(y)
-                .is_some_and(|row| row.join == RowJoin::ContinueLogicalLine)
-        {
-            (y - 1, self.last_wrap_column(y - 1)?)
         } else {
             return None;
         };

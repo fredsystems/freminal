@@ -1180,6 +1180,10 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
 - **Verification:** a test with DECLRMM margins where a combining mark split across chunks
   after a wrap attaches to the previous row's last in-margin cell.
 - **Schedule:** Task 134, right after 134.11 (with 134.C11).
+- **Done.** The soft-wrap start column (from `row_wrap_bounds`, so DECDWL halving holds) is
+  treated like x = 0. With a left margin above 0, column 0 (outside the margins) now has no
+  previous cell (freminal decision: text never wraps to it). Tests in `attach_cells.rs` and
+  `unicode_cells_split_chunks.rs` fail on the old lookup.
 
 #### 134.C11 — Extract the attach code to `buffer/attach.rs`
 

@@ -302,6 +302,38 @@ fn a_mark_at_column_zero_of_a_soft_wrapped_row_attaches_to_the_row_above() {
 }
 
 #[test]
+fn a_mark_at_the_left_margin_of_a_margin_wrapped_row_attaches_to_the_last_cell_within_the_margins()
+{
+    // DECLRMM margins at columns 3..=8 (1-based); `g` wraps to the left margin
+    // of the second row. The mark arrives in its own chunk once the cursor is
+    // back at that left margin.
+    let (mut state, _rx) = make_state(10);
+    state.handle_incoming_data(b"\x1b[?69h\x1b[3;8s\x1b[1;3Habcdefg\x1b[2;3H");
+    assert_eq!(cursor(&state), (2, 1));
+    state.handle_incoming_data("\u{301}".as_bytes());
+
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[
+            (" ", Narrow),
+            (" ", Narrow),
+            ("a", Narrow),
+            ("b", Narrow),
+            ("c", Narrow),
+            ("d", Narrow),
+            ("e", Narrow),
+            ("f\u{301}", Narrow)
+        ])
+    );
+    assert_eq!(
+        row_cells(&state, 1),
+        cells(&[(" ", Narrow), (" ", Narrow), ("g", Narrow)]),
+        "the cell at the left margin is not the mark's target"
+    );
+    assert_eq!(cursor(&state), (2, 1));
+}
+
+#[test]
 fn a_mark_after_cursor_positioning_attaches_to_the_cell_left_of_the_cursor() {
     let (mut state, _rx) = make_state(WIDTH);
     state.handle_incoming_data(b"abc\x1b[1;3H");

@@ -15,7 +15,7 @@ use freminal_buffer::image_store::{ImagePlacement, ImageProtocol};
 use freminal_buffer::row::{Row, RowJoin, RowOrigin};
 use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
 use freminal_common::buffer_states::format_tag::FormatTag;
-use freminal_common::buffer_states::modes::decawm::Decawm;
+use freminal_common::buffer_states::modes::{decawm::Decawm, declrmm::Declrmm};
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::buffer_states::unicode_cells::{Attach, Cluster};
 use freminal_common::colors::TerminalColor;
@@ -146,6 +146,106 @@ fn the_cursor_at_column_zero_of_a_hard_broken_row_has_no_previous_cell() {
 
     assert_eq!(buf.rows()[1].join, RowJoin::NewLogicalLine);
     assert_eq!(buf.previous_cell_for_attach(), None);
+}
+
+/// A width-10 buffer with DECLRMM margins at the 0-based columns 2..=7.
+fn declrmm_buffer() -> Buffer {
+    let mut buf = Buffer::new(10, 3);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 8);
+    buf
+}
+
+#[test]
+fn the_left_margin_of_a_soft_wrapped_row_looks_at_the_last_cell_within_the_margins() {
+    let mut buf = declrmm_buffer();
+    buf.set_cursor_pos(Some(2), Some(0));
+    // Six cells fit in the margins; `g` wraps to the left margin of row 1.
+    write(&mut buf, "abcdefg");
+    assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine);
+    assert_eq!(text_at(&buf, 1, 2), "g");
+
+    // The cursor is back at the left margin, as after a later cursor move.
+    buf.set_cursor_pos(Some(2), Some(1));
+    let prev = target(&buf);
+    assert_eq!(
+        (prev.row, prev.col),
+        (0, 7),
+        "the last in-margin cell above, not the cell left of the margin"
+    );
+    assert_eq!(prev.text, TChar::from('f'));
+}
+
+#[test]
+fn a_mark_at_the_left_margin_after_a_margin_wrap_attaches_above() {
+    let mut buf = declrmm_buffer();
+    buf.set_cursor_pos(Some(2), Some(0));
+    write(&mut buf, "abcdefg");
+    buf.set_cursor_pos(Some(2), Some(1));
+
+    let prev = target(&buf);
+    let mark = attach(&mut buf, "f\u{0301}", CellWidth::Single);
+    buf.apply_attach(prev, mark);
+
+    assert_eq!(text_at(&buf, 0, 7), "f\u{0301}");
+    assert_eq!(text_at(&buf, 1, 2), "g", "the current row is untouched");
+}
+
+#[test]
+fn a_wide_character_ending_at_the_right_margin_resolves_to_its_head() {
+    let mut buf = declrmm_buffer();
+    buf.set_cursor_pos(Some(2), Some(0));
+    // Four narrow cells fill columns 2..=5; the wide character takes 6 and 7.
+    write(&mut buf, "abcd");
+    buf.insert_clusters(&[double('\u{4e2d}'), single('g')]);
+    assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine);
+    buf.set_cursor_pos(Some(2), Some(1));
+
+    let prev = target(&buf);
+    assert_eq!((prev.row, prev.col), (0, 6), "the head, not the filler");
+    assert_eq!(prev.width, CellWidth::Double);
+}
+
+#[test]
+fn the_left_margin_of_a_hard_broken_row_has_no_previous_cell() {
+    let mut buf = declrmm_buffer();
+    buf.set_cursor_pos(Some(2), Some(0));
+    write(&mut buf, "abc");
+    // A second row, hard-broken, with stored cells left of the margin.
+    buf.set_cursor_pos(Some(0), Some(1));
+    write(&mut buf, "zyx");
+    assert_eq!(buf.rows()[1].join, RowJoin::NewLogicalLine);
+    buf.set_cursor_pos(Some(2), Some(1));
+
+    assert_eq!(
+        buf.previous_cell_for_attach(),
+        None,
+        "the cell left of the margin is not a previous cell"
+    );
+}
+
+#[test]
+fn column_zero_outside_the_margins_has_no_previous_cell() {
+    let mut buf = declrmm_buffer();
+    buf.set_cursor_pos(Some(2), Some(0));
+    write(&mut buf, "abcdefg");
+    buf.set_cursor_pos(Some(0), Some(1));
+
+    assert_eq!(buf.previous_cell_for_attach(), None);
+}
+
+#[test]
+fn full_width_declrmm_margins_keep_column_zero_behaviour() {
+    let mut buf = Buffer::new(5, 3);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(1, 5);
+    buf.set_cursor_pos(Some(0), Some(0));
+    write(&mut buf, "abcdef");
+    buf.set_cursor_pos(Some(0), Some(1));
+
+    let prev = target(&buf);
+    assert_eq!((prev.row, prev.col), (0, 4));
+    assert_eq!(prev.text, TChar::from('e'));
 }
 
 #[test]
