@@ -747,15 +747,22 @@ pub enum KittyGraphicsError {
 /// string terminator is included. The caller frames it through
 /// `write_apc_response`, which picks the 7-bit or 8-bit (S8C1T) C1 forms.
 ///
-/// If `ok` is true, the message is `OK`. Otherwise it is the provided error string.
+/// A successful `outcome` gives the message `OK`; a failed one gives the
+/// error's wire text (its `Display` form, e.g. `ENOENT:image not found`).
 ///
 /// Each key appears only when its value is non-zero, in the fixed order `i`,
 /// `I`, `p`, `r`, joined by commas with no leading comma: a reply to a command
 /// that sent only `I=` is `GI=<number>;...` (kitty emits a stray `G,I=...`
 /// there).
 #[must_use]
-pub fn format_kitty_response_body(id: KittyResponseId, ok: bool, message: &str) -> String {
-    let msg = if ok { "OK" } else { message };
+pub fn format_kitty_response_body(
+    id: KittyResponseId,
+    outcome: Result<(), KittyGraphicsError>,
+) -> String {
+    let msg = match outcome {
+        Ok(()) => String::from("OK"),
+        Err(error) => error.to_string(),
+    };
     let keys: Vec<String> = [
         ("i", Some(id.image_id)),
         ("I", id.image_number),
@@ -981,8 +988,7 @@ mod tests {
                 placement_id: None,
                 frame_number: None,
             },
-            true,
-            "",
+            Ok(()),
         );
         assert_eq!(resp, "Gi=42;OK");
     }
@@ -996,10 +1002,9 @@ mod tests {
                 placement_id: None,
                 frame_number: None,
             },
-            false,
-            "ENOENT:file not found",
+            Err(KittyGraphicsError::ImageNotFound),
         );
-        assert_eq!(resp, "Gi=42;ENOENT:file not found");
+        assert_eq!(resp, "Gi=42;ENOENT:image not found");
     }
 
     #[test]
@@ -1011,8 +1016,7 @@ mod tests {
                 placement_id: Some(7),
                 frame_number: None,
             },
-            true,
-            "",
+            Ok(()),
         );
         assert_eq!(resp, "Gi=42,p=7;OK");
     }
@@ -1026,8 +1030,7 @@ mod tests {
                 placement_id: Some(0),
                 frame_number: None,
             },
-            true,
-            "",
+            Ok(()),
         );
         assert_eq!(resp, "Gi=42;OK");
     }
@@ -1041,8 +1044,7 @@ mod tests {
                 placement_id: None,
                 frame_number: None,
             },
-            true,
-            "",
+            Ok(()),
         );
         assert_eq!(resp, "Gi=99,I=13;OK");
     }
@@ -1056,8 +1058,7 @@ mod tests {
                 placement_id: Some(7),
                 frame_number: None,
             },
-            true,
-            "",
+            Ok(()),
         );
         assert_eq!(resp, "Gi=99,I=13,p=7;OK");
     }
@@ -1071,8 +1072,7 @@ mod tests {
                 placement_id: Some(7),
                 frame_number: Some(3),
             },
-            true,
-            "",
+            Ok(()),
         );
         assert_eq!(resp, "Gi=99,I=13,p=7,r=3;OK");
     }
@@ -1086,8 +1086,7 @@ mod tests {
                 placement_id: None,
                 frame_number: None,
             },
-            false,
-            "ENOENT:image not found",
+            Err(KittyGraphicsError::ImageNotFound),
         );
         assert_eq!(resp, "GI=94;ENOENT:image not found");
     }
@@ -1101,8 +1100,7 @@ mod tests {
                 placement_id: Some(3),
                 frame_number: Some(0),
             },
-            true,
-            "",
+            Ok(()),
         );
         assert_eq!(resp, "Gi=5,p=3;OK");
     }
@@ -1116,7 +1114,7 @@ mod tests {
         };
         let id = KittyResponseId::for_command(&control, 5);
         assert!(id.is_addressed());
-        assert_eq!(format_kitty_response_body(id, true, ""), "Gi=5,p=3;OK");
+        assert_eq!(format_kitty_response_body(id, Ok(())), "Gi=5,p=3;OK");
     }
 
     #[test]
@@ -1127,7 +1125,7 @@ mod tests {
         };
         let id = KittyResponseId::for_command(&control, 12);
         assert!(id.is_addressed());
-        assert_eq!(format_kitty_response_body(id, true, ""), "Gi=12,I=7;OK");
+        assert_eq!(format_kitty_response_body(id, Ok(())), "Gi=12,I=7;OK");
     }
 
     #[test]
@@ -1155,7 +1153,7 @@ mod tests {
             ..KittyControlData::default()
         };
         let id = KittyResponseId::for_command(&control, 5).with_frame(2);
-        assert_eq!(format_kitty_response_body(id, true, ""), "Gi=5,r=2;OK");
+        assert_eq!(format_kitty_response_body(id, Ok(())), "Gi=5,r=2;OK");
     }
 
     #[test]
@@ -1298,8 +1296,7 @@ mod tests {
                 placement_id: None,
                 frame_number: None,
             },
-            false,
-            &KittyGraphicsError::NoPayload.to_string(),
+            Err(KittyGraphicsError::NoPayload),
         );
         assert_eq!(resp, "Gi=5;ENODATA:no payload");
     }

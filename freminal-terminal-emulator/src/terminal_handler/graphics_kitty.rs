@@ -4179,7 +4179,7 @@ impl TerminalHandler {
                 if quiet >= 1 {
                     return;
                 }
-                format_kitty_response_body(id, true, "")
+                format_kitty_response_body(id, Ok(()))
             }
             Err(error) => {
                 // quiet=2 suppresses all responses (including errors).
@@ -4190,7 +4190,7 @@ impl TerminalHandler {
                     );
                     return;
                 }
-                format_kitty_response_body(id, false, &error.to_string())
+                format_kitty_response_body(id, Err(error))
             }
         };
         self.write_apc_response(&response);
