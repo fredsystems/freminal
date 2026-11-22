@@ -79,6 +79,7 @@ mod tests {
         },
         row::Row,
     };
+    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
     use super::*;
 
@@ -95,6 +96,7 @@ mod tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         }
     }
 

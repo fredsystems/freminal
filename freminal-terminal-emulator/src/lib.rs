@@ -47,6 +47,9 @@ pub use freminal_buffer::image_store::{
     next_placement_instance_id,
 };
 
+// The usage hint stored on images and frames; re-exported alongside them.
+pub use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
+
 // Re-export `LineWidth` for the renderer to apply DECDWL / DECDHL scaling.
 pub use freminal_buffer::row::LineWidth;
 

@@ -1163,7 +1163,7 @@ mod evaluate_frame_dirty_state_tests {
     use freminal_common::cursor::CursorVisualStyle;
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
     use freminal_terminal_emulator::{
-        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, InlineImage,
+        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, ImageUsageHint, InlineImage,
     };
 
     /// The appearance of an ordinary focused, visible cursor: the default
@@ -2521,6 +2521,7 @@ mod evaluate_frame_dirty_state_tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, image);
@@ -2582,10 +2583,12 @@ mod evaluate_frame_dirty_state_tests {
                 ImageFrame {
                     pixels: Arc::clone(&frame2_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
                 ImageFrame {
                     pixels: Arc::clone(&frame3_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
             ],
             root_gap_ms: 40,
@@ -2594,6 +2597,7 @@ mod evaluate_frame_dirty_state_tests {
                 loop_count: 1,
                 ..AnimationControl::default()
             },
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, image);
@@ -3411,6 +3415,7 @@ mod evaluate_frame_dirty_state_tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, image);
@@ -3457,10 +3462,12 @@ mod evaluate_frame_dirty_state_tests {
                 ImageFrame {
                     pixels: Arc::clone(&frame2_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
                 ImageFrame {
                     pixels: Arc::clone(&frame3_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
             ],
             root_gap_ms: 40,
@@ -3469,6 +3476,7 @@ mod evaluate_frame_dirty_state_tests {
                 loop_count: 1,
                 ..AnimationControl::default()
             },
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, image);
@@ -3514,6 +3522,7 @@ mod evaluate_frame_dirty_state_tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         }
     }
 

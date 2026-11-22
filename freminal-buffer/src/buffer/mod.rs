@@ -4104,6 +4104,7 @@ mod scrollback_limit_tests {
 mod image_tests {
     use super::*;
     use crate::image_store::{ImagePlacement, ImageProtocol, InlineImage, next_image_id};
+    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
     use std::sync::Arc;
 
     /// Create a test image with the given grid dimensions.
@@ -4121,6 +4122,7 @@ mod image_tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: crate::image_store::AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         }
     }
 
@@ -10069,6 +10071,7 @@ mod coverage_gap_tests {
     #[test]
     fn place_image_col_beyond_width_stops() {
         use crate::image_store::{ImageProtocol, InlineImage, next_image_id};
+        use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
         use std::sync::Arc;
 
         let mut buf = alt_buf(5, 5);
@@ -10086,6 +10089,7 @@ mod coverage_gap_tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: crate::image_store::AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
         // Place an image that spans 3 cols starting at col 4 → only col 4 fits
         buf.place_image(

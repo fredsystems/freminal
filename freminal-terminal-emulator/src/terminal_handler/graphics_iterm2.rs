@@ -22,6 +22,7 @@ use freminal_buffer::image_store::{
     ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
     next_placement_instance_id,
 };
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
 use super::{MultipartImageState, TerminalHandler};
@@ -138,6 +139,7 @@ impl TerminalHandler {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: freminal_buffer::image_store::AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
 
         // Place the image into the buffer. Pass 0 for scroll_offset — the

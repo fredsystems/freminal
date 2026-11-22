@@ -21,6 +21,7 @@ use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
 use freminal_buffer::image_store::{
     ImagePixelFormat, ImageProtocol, InlineImage, next_image_id, next_placement_instance_id,
 };
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 use super::TerminalHandler;
 
@@ -108,6 +109,7 @@ impl TerminalHandler {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: freminal_buffer::image_store::AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
 
         // Sixel has no placement-id concept and no `X=`/`Y=` sub-cell

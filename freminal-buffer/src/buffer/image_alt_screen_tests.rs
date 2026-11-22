@@ -21,6 +21,7 @@ use crate::{
     image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
     row::Row,
 };
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 const HEIGHT: usize = 5;
 
@@ -43,6 +44,7 @@ fn place(buf: &mut Buffer, cols: usize, rows: usize) -> u64 {
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
     };
     let id = image.id;
     let _ = buf.place_image(

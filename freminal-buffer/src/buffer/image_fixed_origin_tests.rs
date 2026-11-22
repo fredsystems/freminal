@@ -15,6 +15,7 @@ use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
     image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
 };
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 fn image(cols: usize, rows: usize) -> InlineImage {
     InlineImage {
@@ -29,6 +30,7 @@ fn image(cols: usize, rows: usize) -> InlineImage {
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
     }
 }
 

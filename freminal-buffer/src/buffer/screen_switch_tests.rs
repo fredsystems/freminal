@@ -28,6 +28,7 @@ use crate::{
     image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
     row::Row,
 };
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 fn text(s: &str) -> Vec<TChar> {
     s.chars().map(|c| TChar::Ascii(c as u8)).collect()
@@ -70,6 +71,7 @@ fn place_image_at(buf: &mut Buffer, col: usize, row: usize, cols: usize, rows: u
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
     };
     let id = image.id;
     buf.set_cursor_pos(Some(col), Some(row));

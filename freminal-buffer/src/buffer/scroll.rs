@@ -782,6 +782,7 @@ mod image_count_tests {
         image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
         row::Row,
     };
+    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
     use super::*;
 
@@ -804,6 +805,7 @@ mod image_count_tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
         let _ = buf.place_image(
             image,

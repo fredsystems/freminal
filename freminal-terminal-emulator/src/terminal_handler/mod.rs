@@ -5716,6 +5716,7 @@ mod tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: freminal_buffer::image_store::AnimationControl::default(),
+            usage_hint: freminal_common::buffer_states::kitty_graphics::ImageUsageHint::Persistent,
         };
         handler.buffer.image_store_mut().insert(img);
 

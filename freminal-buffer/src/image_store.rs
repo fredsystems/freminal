@@ -20,7 +20,7 @@ use std::{
 };
 
 use conv2::ValueFrom;
-use freminal_common::buffer_states::row_number::RowNumber;
+use freminal_common::buffer_states::{kitty_graphics::ImageUsageHint, row_number::RowNumber};
 
 /// The first id the global image counter hands out.
 ///
@@ -94,6 +94,23 @@ pub struct ImageFrame {
     /// Gap to the next frame, in milliseconds (kitty `z=`). `0` means
     /// gapless: playback skips the frame.
     pub gap_ms: u32,
+    /// The usage hint this frame's data was transmitted with, or inherited
+    /// from the frames it was composited from.
+    pub usage_hint: ImageUsageHint,
+}
+
+/// How eagerly base-quota eviction picks an image, lowest first.
+///
+/// Derived `Ord` follows declaration order, so the order here is the order
+/// images are evicted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EvictionTier {
+    /// No placement references the image and the client marked it transient.
+    UnplacedTransient,
+    /// No placement references the image.
+    Unplaced,
+    /// A placement references the image.
+    Placed,
 }
 
 /// Animation run mode requested by `a=a s=` control commands.
@@ -384,6 +401,11 @@ pub struct InlineImage {
     /// Declarative animation-playback state (set by `a=a`). Default for a
     /// still image; only meaningful once `frames` is non-empty.
     pub animation: AnimationControl,
+
+    /// The usage hint the ROOT frame's data was transmitted with. Each later
+    /// frame carries its own on [`ImageFrame::usage_hint`]. Base-quota
+    /// eviction reads this one.
+    pub usage_hint: ImageUsageHint,
 }
 
 impl InlineImage {
@@ -436,8 +458,53 @@ impl InlineImage {
 
     /// Append a new frame (its frame number becomes `frame_count() + 1`
     /// as observed before this call).
+    ///
+    /// The frame starts [`ImageUsageHint::Persistent`]; see
+    /// [`Self::set_frame_usage_hint`].
     pub fn push_frame(&mut self, pixels: Arc<Vec<u8>>, gap_ms: u32) {
-        self.frames.push(ImageFrame { pixels, gap_ms });
+        self.frames.push(ImageFrame {
+            pixels,
+            gap_ms,
+            usage_hint: ImageUsageHint::Persistent,
+        });
+    }
+
+    /// The usage hint of a frame by 1-based frame number (1 = root).
+    ///
+    /// Returns `None` if the frame does not exist.
+    #[must_use]
+    pub fn frame_usage_hint(&self, frame_1based: u32) -> Option<ImageUsageHint> {
+        match frame_1based {
+            0 => None,
+            1 => Some(self.usage_hint),
+            n => {
+                let idx = usize::try_from(n - 2).ok()?;
+                self.frames.get(idx).map(|f| f.usage_hint)
+            }
+        }
+    }
+
+    /// Set the usage hint of an existing frame by 1-based frame number
+    /// (1 = root). Returns `false` if the frame does not exist.
+    pub fn set_frame_usage_hint(&mut self, frame_1based: u32, hint: ImageUsageHint) -> bool {
+        match frame_1based {
+            0 => false,
+            1 => {
+                self.usage_hint = hint;
+                true
+            }
+            n => {
+                let Ok(idx) = usize::try_from(n - 2) else {
+                    return false;
+                };
+                if let Some(frame) = self.frames.get_mut(idx) {
+                    frame.usage_hint = hint;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     /// Replace an existing frame's pixel data by 1-based frame number
@@ -748,11 +815,12 @@ impl ImageStore {
     /// ([`Self::admits_animation_change`]).
     ///
     /// Eviction order: images NOT known to be currently placed (see
-    /// `placed`) are preferred over placed ones; within that preference,
-    /// the oldest insertion (`seq`) is evicted first. Because a newly
-    /// inserted image always holds the highest `seq` in the store, it is
-    /// never chosen as the victim unless it is the sole remaining image —
-    /// which the "never evict to zero" floor below already prevents.
+    /// `placed`) are preferred over placed ones, and among those the ones
+    /// the client marked transient go first (see [`EvictionTier`]); within a
+    /// tier, the oldest insertion (`seq`) is evicted first. The just-inserted
+    /// image (`protected_id`) is never a candidate, even when it is transient
+    /// and so would otherwise rank first; the "never evict to zero" floor
+    /// below keeps the store from emptying.
     fn enforce_base_quota(&mut self, base_cap: usize, protected_id: Option<u64>) {
         let mut base_bytes: usize = 0;
         for image in self.images.values() {
@@ -831,24 +899,30 @@ impl ImageStore {
         true
     }
 
-    /// Choose the eviction victim: prefer an id NOT in `placed`, then the
-    /// oldest (lowest `seq`) among the preferred set. `protected_id` (the
+    /// Choose the eviction victim by [`EvictionTier`] (unplaced transient,
+    /// then other unplaced, then placed), oldest (lowest `seq`) first within
+    /// a tier. `protected_id` (the
     /// just-inserted image) is skipped while any other image is available.
     /// Returns `None` only if the store is empty or every remaining image is
     /// the protected one.
     fn pick_eviction_victim(&self, protected_id: Option<u64>) -> Option<u64> {
         self.images
-            .keys()
-            .copied()
-            .filter(|id| protected_id != Some(*id))
-            .min_by_key(|id| {
+            .iter()
+            .filter(|(id, _)| protected_id != Some(**id))
+            .min_by_key(|(id, image)| {
                 // `horizon` is kept current by the buffer as cells are
                 // stamped, so an image with a horizon is (or recently was)
                 // on screen; `placed` is the whole-store refresh's view.
                 let is_placed = self.placed.contains(id) || self.horizon.contains_key(id);
+                let tier = match (is_placed, image.usage_hint) {
+                    (false, ImageUsageHint::Transient) => EvictionTier::UnplacedTransient,
+                    (false, ImageUsageHint::Persistent) => EvictionTier::Unplaced,
+                    (true, _) => EvictionTier::Placed,
+                };
                 let age = self.seq.get(id).copied().unwrap_or(0);
-                (is_placed, age)
+                (tier, age)
             })
+            .map(|(id, _)| *id)
     }
 
     /// Look up an image by ID.
@@ -1156,6 +1230,7 @@ mod tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         }
     }
 
@@ -1177,6 +1252,7 @@ mod tests {
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![0u8; frame_bytes]),
             gap_ms: 0,
+            usage_hint: ImageUsageHint::Persistent,
         });
         img
     }
@@ -1627,10 +1703,12 @@ mod tests {
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![0u8; 16]),
             gap_ms: 100,
+            usage_hint: ImageUsageHint::Persistent,
         });
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![0u8; 16]),
             gap_ms: 100,
+            usage_hint: ImageUsageHint::Persistent,
         });
 
         assert_eq!(img.frame_count(), 3, "root frame + 2 additional frames");
@@ -1651,6 +1729,7 @@ mod tests {
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![1u8; 16]),
             gap_ms: 50,
+            usage_hint: ImageUsageHint::Persistent,
         });
 
         let cloned = img.clone();
@@ -1688,10 +1767,12 @@ mod tests {
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![1u8; 16]),
             gap_ms: 40,
+            usage_hint: ImageUsageHint::Persistent,
         });
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![2u8; 16]),
             gap_ms: 40,
+            usage_hint: ImageUsageHint::Persistent,
         });
 
         assert!(
@@ -2021,6 +2102,136 @@ mod tests {
         );
     }
 
+    /// Build an image of `byte_len` root bytes that the client marked
+    /// transient.
+    fn make_transient_image(id: u64, byte_len: usize) -> InlineImage {
+        InlineImage {
+            usage_hint: ImageUsageHint::Transient,
+            ..make_test_image_with_pixel_bytes(id, byte_len)
+        }
+    }
+
+    /// Record `id` as referenced by an on-screen placement, the way the
+    /// whole-store reachability pass does.
+    fn mark_placed(store: &mut ImageStore, id: u64) {
+        use crate::cell::Cell;
+        use freminal_common::buffer_states::format_tag::FormatTag;
+
+        let placement = ImagePlacement {
+            image_id: id,
+            col_in_image: 0,
+            row_in_image: 0,
+            protocol: ImageProtocol::Kitty,
+            image_number: None,
+            placement_id: None,
+            z_index: 0,
+            source_crop: None,
+            placement_instance: 1,
+            subcell_offset: None,
+        };
+        let row_data: Vec<Cell> = vec![Cell::image_cell(placement, FormatTag::default())];
+        let rows: Vec<&[Cell]> = vec![row_data.as_slice()];
+        store.retain_referenced(rows.into_iter());
+    }
+
+    #[test]
+    fn enforce_quota_evicts_transient_unplaced_before_an_older_persistent_unplaced() {
+        let mut store = ImageStore::new();
+        store.insert_protocol_retained(make_test_image_with_pixel_bytes(1, 100)); // oldest
+        store.insert_protocol_retained(make_transient_image(2, 100));
+        store.insert_protocol_retained(make_test_image_with_pixel_bytes(3, 100)); // newest
+
+        // The cap leaves room for two images, so exactly one is evicted: the
+        // transient one, although the persistent image 1 is older.
+        store.enforce_base_quota(250, None);
+
+        assert!(!store.contains(2), "the transient image goes first");
+        assert!(store.contains(1), "the older persistent image is kept");
+        assert!(store.contains(3));
+    }
+
+    #[test]
+    fn enforce_quota_evicts_oldest_transient_first_among_transient_images() {
+        let mut store = ImageStore::new();
+        store.insert(make_transient_image(1, 100)); // oldest
+        store.insert(make_transient_image(2, 100));
+        store.insert(make_test_image_with_pixel_bytes(3, 100));
+
+        store.enforce_base_quota(250, None);
+
+        assert!(!store.contains(1), "the oldest transient image goes first");
+        assert!(store.contains(2));
+        assert!(store.contains(3));
+    }
+
+    #[test]
+    fn enforce_quota_does_not_prefer_a_placed_transient_over_an_unplaced_persistent() {
+        let mut store = ImageStore::new();
+        store.insert(make_transient_image(1, 100));
+        mark_placed(&mut store, 1);
+        store.insert(make_test_image_with_pixel_bytes(2, 100)); // unplaced, persistent
+
+        store.enforce_base_quota(150, None);
+
+        assert!(
+            store.contains(1),
+            "a placed image is never evicted ahead of an unplaced one, transient or not"
+        );
+        assert!(!store.contains(2));
+    }
+
+    #[test]
+    fn enforce_quota_evicts_a_placed_transient_by_age_among_placed_images() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_pixel_bytes(1, 100)); // older, persistent
+        store.insert(make_transient_image(2, 100)); // newer, transient
+        store.placed.insert(1);
+        store.placed.insert(2);
+
+        store.enforce_base_quota(150, None);
+
+        assert!(
+            !store.contains(1),
+            "among placed images the hint does not reorder eviction: oldest first"
+        );
+        assert!(store.contains(2));
+    }
+
+    #[test]
+    fn enforce_quota_never_evicts_the_protected_image_even_when_transient() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_pixel_bytes(1, 100));
+        store.insert(make_transient_image(2, 100));
+
+        store.enforce_base_quota(150, Some(2));
+
+        assert!(
+            store.contains(2),
+            "the just-inserted transient image is protected"
+        );
+        assert!(!store.contains(1));
+    }
+
+    #[test]
+    fn frame_usage_hint_reads_and_writes_the_root_and_later_frames() {
+        let mut img = make_test_image(1, 1, 1);
+        img.push_frame(Arc::new(vec![0u8; 4]), 40);
+
+        assert_eq!(img.frame_usage_hint(0), None);
+        assert_eq!(img.frame_usage_hint(1), Some(ImageUsageHint::Persistent));
+        assert_eq!(img.frame_usage_hint(2), Some(ImageUsageHint::Persistent));
+        assert_eq!(img.frame_usage_hint(3), None);
+
+        assert!(img.set_frame_usage_hint(1, ImageUsageHint::Transient));
+        assert!(img.set_frame_usage_hint(2, ImageUsageHint::Transient));
+        assert!(!img.set_frame_usage_hint(0, ImageUsageHint::Transient));
+        assert!(!img.set_frame_usage_hint(3, ImageUsageHint::Transient));
+
+        assert_eq!(img.usage_hint, ImageUsageHint::Transient);
+        assert_eq!(img.frames[0].usage_hint, ImageUsageHint::Transient);
+        assert_eq!(img.frame_usage_hint(2), Some(ImageUsageHint::Transient));
+    }
+
     #[test]
     fn enforce_quota_never_evicts_the_last_remaining_image() {
         let mut store = ImageStore::new();
@@ -2272,6 +2483,7 @@ mod tests {
         grown.frames.push(ImageFrame {
             pixels: Arc::new(vec![0u8; 400]),
             gap_ms: 0,
+            usage_hint: ImageUsageHint::Persistent,
         });
 
         assert!(
@@ -2290,6 +2502,7 @@ mod tests {
         grown.frames.push(ImageFrame {
             pixels: Arc::new(vec![0u8; 401]),
             gap_ms: 0,
+            usage_hint: ImageUsageHint::Persistent,
         });
 
         assert!(!store.admits_animation_change(&grown));

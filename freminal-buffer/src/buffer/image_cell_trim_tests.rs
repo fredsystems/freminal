@@ -24,6 +24,7 @@ use crate::{
     },
     row::Row,
 };
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 fn alt_buf(width: usize, height: usize) -> Buffer {
     let mut buf = Buffer::new(width, height);
@@ -255,6 +256,7 @@ fn make_image(cols: usize, rows: usize) -> InlineImage {
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
     }
 }
 

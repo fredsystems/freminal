@@ -1841,7 +1841,9 @@ mod tests {
     use freminal_common::colors::{
         ColorPalette, DynamicColorOverrides, DynamicColorSlot, TerminalColor,
     };
-    use freminal_terminal_emulator::{AnimationControl, ImageProtocol, ImageSizeMode};
+    use freminal_terminal_emulator::{
+        AnimationControl, ImageProtocol, ImageSizeMode, ImageUsageHint,
+    };
 
     /// Resolved colours for the Catppuccin Mocha theme with no OSC 4 /
     /// dynamic overrides -- the test default.
@@ -4602,6 +4604,7 @@ mod tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         }
     }
 
@@ -4890,6 +4893,7 @@ mod tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         }
     }
 
@@ -5166,6 +5170,7 @@ mod tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
 
         let quad = compute_image_quad(&bounds, Some(&img), 8, 16);

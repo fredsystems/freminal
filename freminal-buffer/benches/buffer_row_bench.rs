@@ -19,6 +19,7 @@ use freminal_buffer::image_store::{
     AnimationControl, ImageProtocol, ImageSizeMode, ImageStore, InlineImage,
 };
 use freminal_buffer::row::Row;
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::{
     cursor::StateColors,
     fonts::{FontDecorationFlags, FontWeight},
@@ -1328,6 +1329,7 @@ fn make_bench_image(id: u64) -> InlineImage {
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
     }
 }
 

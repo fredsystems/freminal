@@ -131,6 +131,48 @@ pub enum KittyDeleteTarget {
     AtZIndex,
 }
 
+/// The usage hint (`N=`) a client gives when it transmits image or frame data.
+///
+/// `N` is a bitmask in the protocol. Only the lowest bit is defined: set, the
+/// data is *transient* and the client does not expect it to be kept for long,
+/// so the terminal evicts it ahead of other images when storage runs short.
+/// Every other bit is reserved and ignored.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ImageUsageHint {
+    /// `N=0`, or `N` absent: the data is expected to be kept.
+    #[default]
+    Persistent,
+    /// `N` has bit 0 set: the data is short-lived.
+    Transient,
+}
+
+impl ImageUsageHint {
+    /// The hint carried by an `N=` bitmask; undefined bits are ignored.
+    #[must_use]
+    pub const fn from_mask(mask: u32) -> Self {
+        if mask & 1 == 1 {
+            Self::Transient
+        } else {
+            Self::Persistent
+        }
+    }
+
+    /// Whether the hint is [`Self::Transient`].
+    #[must_use]
+    pub const fn is_transient(self) -> bool {
+        matches!(self, Self::Transient)
+    }
+
+    /// The hint of data derived from two sources: transient if either is.
+    #[must_use]
+    pub const fn merged_with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Persistent, Self::Persistent) => Self::Persistent,
+            _ => Self::Transient,
+        }
+    }
+}
+
 /// Parsed control data from a Kitty graphics command.
 ///
 /// All fields are optional; missing keys use protocol defaults.
@@ -232,6 +274,10 @@ pub struct KittyControlData {
 
     /// `U` — Unicode placeholder mode: 0 = off (default), 1 = on.
     pub unicode_placeholder: bool,
+
+    /// `N` — Usage hint for transmitted image or frame data. Defaults to
+    /// [`ImageUsageHint::Persistent`].
+    pub usage_hint: ImageUsageHint,
 }
 
 impl KittyControlData {
@@ -439,6 +485,7 @@ fn apply_control_pair(
             ctrl.delete_free_data = value[0].is_ascii_uppercase();
         }
         b'U' => ctrl.unicode_placeholder = parse_u32(value)? != 0,
+        b'N' => ctrl.usage_hint = ImageUsageHint::from_mask(parse_u32(value)?),
         // Relative-placement keys. P/Q are unsigned; H/V are signed.
         b'P' => ctrl.parent_image_id = Some(parse_u32(value)?),
         b'Q' => ctrl.parent_placement_id = Some(parse_u32(value)?),
@@ -1439,6 +1486,50 @@ mod tests {
         let apc = make_apc("a=T,U=1,i=1", "AAAA");
         let cmd = parse_kitty_graphics(&apc).unwrap();
         assert!(cmd.control.unicode_placeholder);
+    }
+
+    #[test]
+    fn usage_hint_defaults_to_persistent_when_absent() {
+        let cmd = parse_kitty_graphics(&make_apc("a=t,i=1", "AAAA")).unwrap();
+        assert_eq!(cmd.control.usage_hint, ImageUsageHint::Persistent);
+    }
+
+    #[test]
+    fn usage_hint_one_is_transient() {
+        let cmd = parse_kitty_graphics(&make_apc("a=t,i=1,N=1", "AAAA")).unwrap();
+        assert_eq!(cmd.control.usage_hint, ImageUsageHint::Transient);
+        assert!(cmd.control.usage_hint.is_transient());
+    }
+
+    #[test]
+    fn usage_hint_zero_is_persistent() {
+        let cmd = parse_kitty_graphics(&make_apc("a=t,i=1,N=0", "AAAA")).unwrap();
+        assert_eq!(cmd.control.usage_hint, ImageUsageHint::Persistent);
+    }
+
+    #[test]
+    fn usage_hint_undefined_bits_are_ignored() {
+        // Bit 0 decides; every other bit is reserved and parses cleanly.
+        let even = parse_kitty_graphics(&make_apc("a=t,i=1,N=2", "AAAA")).unwrap();
+        assert_eq!(even.control.usage_hint, ImageUsageHint::Persistent);
+        let odd = parse_kitty_graphics(&make_apc("a=t,i=1,N=7", "AAAA")).unwrap();
+        assert_eq!(odd.control.usage_hint, ImageUsageHint::Transient);
+    }
+
+    #[test]
+    fn usage_hint_non_numeric_is_a_parse_error() {
+        let err = parse_kitty_graphics(&make_apc("a=t,i=1,N=x", "AAAA")).unwrap_err();
+        assert_eq!(err, KittyParseError::InvalidInteger("x".to_owned()));
+        assert!(parse_kitty_graphics(&make_apc("a=t,i=1,N=-1", "AAAA")).is_err());
+    }
+
+    #[test]
+    fn usage_hint_merge_is_transient_if_either_is() {
+        use ImageUsageHint::{Persistent, Transient};
+        assert_eq!(Persistent.merged_with(Persistent), Persistent);
+        assert_eq!(Persistent.merged_with(Transient), Transient);
+        assert_eq!(Transient.merged_with(Persistent), Transient);
+        assert_eq!(Transient.merged_with(Transient), Transient);
     }
 
     #[test]

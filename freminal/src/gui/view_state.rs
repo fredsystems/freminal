@@ -3958,7 +3958,7 @@ mod tests {
 
     // ── Kitty animated image playback ──────────────────
 
-    use freminal_terminal_emulator::{AnimationControl, ImageFrame, ImageSizeMode};
+    use freminal_terminal_emulator::{AnimationControl, ImageFrame, ImageSizeMode, ImageUsageHint};
 
     /// Build a tiny (1x1 pixel) `InlineImage` for animation-tick tests.
     ///
@@ -3975,6 +3975,7 @@ mod tests {
             .map(|_| ImageFrame {
                 pixels: Arc::new(vec![0u8; 4]),
                 gap_ms,
+                usage_hint: ImageUsageHint::Persistent,
             })
             .collect();
         InlineImage {
@@ -3993,6 +3994,7 @@ mod tests {
                 loop_count,
                 ..AnimationControl::default()
             },
+            usage_hint: ImageUsageHint::Persistent,
         }
     }
 

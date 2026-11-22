@@ -1347,6 +1347,7 @@ mod tests {
         image_store::{ImagePlacement, ImageProtocol, InlineImage},
         response::InsertResponse,
     };
+    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
     use super::{LineWidth, Row, RowStorage};
 
@@ -2007,6 +2008,7 @@ mod tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: crate::image_store::AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         });
 
         let mut row = Row::new(80);

@@ -26,8 +26,8 @@ use std::collections::HashSet;
 use conv2::ValueFrom;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::kitty_graphics::{
-    KittyAction, KittyControlData, KittyFormat, KittyGraphicsCommand, KittyGraphicsError,
-    KittyResponseId, KittyTransmission, format_kitty_response_body,
+    ImageUsageHint, KittyAction, KittyControlData, KittyFormat, KittyGraphicsCommand,
+    KittyGraphicsError, KittyResponseId, KittyTransmission, format_kitty_response_body,
 };
 use freminal_common::buffer_states::row_number::RowNumber;
 
@@ -73,6 +73,27 @@ impl FrameWrite {
             }
             _ => Self::Append,
         }
+    }
+
+    /// The usage hint of the frame this write produces.
+    ///
+    /// The frame is built from the command's own data and from the frame it is
+    /// composited onto: the edited frame, or the base frame `c=` of a new one
+    /// (a new frame on a fresh canvas has no other source). It is transient if
+    /// either source is.
+    fn composed_usage_hint(
+        self,
+        cmd: &KittyGraphicsCommand,
+        image: &InlineImage,
+    ) -> ImageUsageHint {
+        let base_frame = match self {
+            Self::Edit(frame) => Some(frame),
+            Self::Append => cmd.control.display_cols.filter(|&frame| frame > 0),
+        };
+        let base_hint = base_frame
+            .and_then(|frame| image.frame_usage_hint(frame))
+            .unwrap_or_default();
+        cmd.control.usage_hint.merged_with(base_hint)
     }
 }
 
@@ -2071,6 +2092,8 @@ impl TerminalHandler {
             frames: stored_image.frames.clone(),
             root_gap_ms: stored_image.root_gap_ms,
             animation: stored_image.animation,
+            // `N` does not apply to a placement: the stored hint is kept.
+            usage_hint: stored_image.usage_hint,
         };
 
         (image_to_place, display_cols, display_rows)
@@ -3028,6 +3051,11 @@ impl TerminalHandler {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: freminal_buffer::image_store::AnimationControl::default(),
+            // `N` belongs to transmitted data; a placement command ignores it.
+            usage_hint: match action {
+                KittyAction::Put => ImageUsageHint::Persistent,
+                _ => control.usage_hint,
+            },
         };
 
         self.buffer
@@ -3876,6 +3904,7 @@ impl TerminalHandler {
 
         // Gap-to-next-frame (`z=`): `None` means "leave it as it is".
         let gap_ms = resolve_gap_ms(cmd.control.z_index);
+        let usage_hint = write.composed_usage_hint(cmd, &stored_image);
 
         let mut image_to_store = stored_image;
         // Either way the reply names the 1-based number of the frame written.
@@ -3898,6 +3927,7 @@ impl TerminalHandler {
                     .map_or(u32::MAX, |extra| extra.saturating_add(1))
             }
         };
+        image_to_store.set_frame_usage_hint(written_frame, usage_hint);
 
         if !self.store_animation_edit(image_to_store) {
             self.send_kitty_error(id, quiet, KittyGraphicsError::AnimationFrameStorageFull);
@@ -4119,10 +4149,18 @@ impl TerminalHandler {
             return;
         }
 
+        // The destination now holds pixels from both frames, so it is
+        // transient if either was. Both frames were found above.
+        let composed_hint = stored_image
+            .frame_usage_hint(dest_frame)
+            .unwrap_or_default()
+            .merged_with(stored_image.frame_usage_hint(src_frame).unwrap_or_default());
+
         if !stored_image.set_frame_pixels(dest_frame, std::sync::Arc::new(dest_canvas)) {
             self.send_kitty_error(id, quiet, KittyGraphicsError::DestinationFrameNotFound);
             return;
         }
+        stored_image.set_frame_usage_hint(dest_frame, composed_hint);
 
         if !self.store_animation_edit(stored_image) {
             self.send_kitty_error(id, quiet, KittyGraphicsError::AnimationFrameStorageFull);
@@ -4853,6 +4891,7 @@ fn remove_image_frame(image: &mut InlineImage, frame: u32) -> bool {
             let promoted = image.frames.remove(0);
             image.pixels = promoted.pixels;
             image.root_gap_ms = promoted.gap_ms;
+            image.usage_hint = promoted.usage_hint;
             true
         }
         n => {
@@ -5110,6 +5149,7 @@ mod tests {
     use super::ImageDataDisposition;
     use super::ImagePixelFormat;
     use super::ImageSizeMode;
+    use super::ImageUsageHint;
     use super::SourceCrop;
 
     use freminal_buffer::cell::Cell;
@@ -15160,6 +15200,325 @@ mod tests {
             .buffer_mut()
             .image_store_mut()
             .insert_protocol_retained(copy);
+    }
+
+    // ------------------------------------------------------------------
+    // Usage hint (`N=`): transient image and frame data
+    // ------------------------------------------------------------------
+
+    /// Mark frame `frame` (1-based) of image 42 transient.
+    fn make_frame_transient(handler: &mut TerminalHandler, frame: u32) {
+        edit_image_42(handler, |image| {
+            assert!(image.set_frame_usage_hint(frame, ImageUsageHint::Transient));
+        });
+    }
+
+    /// The usage hint of every frame of image 42, in frame order.
+    fn frame_hints(handler: &TerminalHandler) -> Vec<ImageUsageHint> {
+        let image = stored_42(handler);
+        (1..=image.frame_count())
+            .map(|n| {
+                let n = u32::try_from(n).expect("small frame count");
+                image.frame_usage_hint(n).expect("frame exists")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn kitty_transmit_with_transient_hint_stores_the_image_as_transient() {
+        for action in [KittyAction::Transmit, KittyAction::TransmitAndDisplay] {
+            let (mut handler, rx) = kitty_handler();
+            let mut cmd = kitty_rgba_2x2_cmd(action);
+            cmd.control.usage_hint = ImageUsageHint::Transient;
+
+            handler.handle_kitty_graphics(cmd);
+
+            assert_eq!(stored_42(&handler).usage_hint, ImageUsageHint::Transient);
+            assert_eq!(
+                drain_pty_text(&rx),
+                vec![apc("i=42;OK")],
+                "a transient image is still stored and acknowledged"
+            );
+        }
+    }
+
+    #[test]
+    fn kitty_transmit_without_a_hint_stores_the_image_as_persistent() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_rgba_2x2_cmd(KittyAction::Transmit));
+        assert_eq!(stored_42(&handler).usage_hint, ImageUsageHint::Persistent);
+    }
+
+    #[test]
+    fn kitty_transmit_with_hint_zero_stores_the_image_as_persistent() {
+        let (mut handler, _rx) = kitty_handler();
+        // `N=0` on the wire: the whole path from the APC bytes.
+        handler.handle_application_program_command(b"_Ga=t,i=42,f=32,s=1,v=1,N=0;AAAAAA==\x1b\\");
+        assert_eq!(stored_42(&handler).usage_hint, ImageUsageHint::Persistent);
+    }
+
+    #[test]
+    fn kitty_transmit_with_hint_one_on_the_wire_is_transient() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_application_program_command(b"_Ga=t,i=42,f=32,s=1,v=1,N=1;AAAAAA==\x1b\\");
+        assert_eq!(stored_42(&handler).usage_hint, ImageUsageHint::Transient);
+    }
+
+    #[test]
+    fn kitty_transmit_with_non_numeric_hint_is_dropped_silently() {
+        let (mut handler, rx) = kitty_handler();
+        handler.handle_application_program_command(b"_Ga=t,i=42,f=32,s=1,v=1,N=x;AAAAAA==\x1b\\");
+
+        assert!(
+            handler.buffer().image_store().is_empty(),
+            "a bad `N` is a parse error: nothing is stored"
+        );
+        assert_eq!(drain_pty_text(&rx), Vec::<String>::new(), "and no reply");
+    }
+
+    #[test]
+    fn kitty_put_ignores_the_usage_hint() {
+        // A persistent image placed with `N=1` stays persistent...
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_rgba_2x2_cmd(KittyAction::Transmit));
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(42),
+            usage_hint: ImageUsageHint::Transient,
+            ..KittyControlData::default()
+        }));
+        assert_eq!(stored_42(&handler).usage_hint, ImageUsageHint::Persistent);
+
+        // ...and a transient image placed without one stays transient.
+        let (mut handler, _rx) = kitty_handler();
+        let mut cmd = kitty_rgba_2x2_cmd(KittyAction::Transmit);
+        cmd.control.usage_hint = ImageUsageHint::Transient;
+        handler.handle_kitty_graphics(cmd);
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(42),
+            ..KittyControlData::default()
+        }));
+        assert_eq!(stored_42(&handler).usage_hint, ImageUsageHint::Transient);
+    }
+
+    #[test]
+    fn kitty_animation_frame_takes_the_hint_it_was_transmitted_with() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[]);
+        let mut transient = pixel_frame_cmd([1, 1, 1, 255], 0, None, true);
+        transient.control.usage_hint = ImageUsageHint::Transient;
+        handler.handle_kitty_graphics(transient);
+        handler.handle_kitty_graphics(pixel_frame_cmd([2, 2, 2, 255], 0, None, true));
+
+        assert_eq!(
+            frame_hints(&handler),
+            [
+                ImageUsageHint::Persistent,
+                ImageUsageHint::Transient,
+                ImageUsageHint::Persistent
+            ]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_frame_on_a_transient_base_frame_is_transient() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        make_frame_transient(&mut handler, 2);
+
+        // A new frame composited onto frame 2 (`c=2`), with no `N` of its own.
+        let mut cmd = pixel_frame_cmd([1, 1, 1, 255], 0, None, true);
+        cmd.control.display_cols = Some(2);
+        handler.handle_kitty_graphics(cmd);
+
+        assert_eq!(
+            frame_hints(&handler),
+            [
+                ImageUsageHint::Persistent,
+                ImageUsageHint::Transient,
+                ImageUsageHint::Transient
+            ]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_frame_on_a_persistent_base_frame_is_persistent() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        make_frame_transient(&mut handler, 2);
+
+        // The base frame is the persistent root; frame 2 is not involved.
+        let mut cmd = pixel_frame_cmd([1, 1, 1, 255], 0, None, true);
+        cmd.control.display_cols = Some(1);
+        handler.handle_kitty_graphics(cmd);
+
+        assert_eq!(
+            frame_hints(&handler),
+            [
+                ImageUsageHint::Persistent,
+                ImageUsageHint::Transient,
+                ImageUsageHint::Persistent
+            ]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_frame_edit_of_a_transient_frame_stays_transient() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        make_frame_transient(&mut handler, 2);
+
+        // The edit carries no `N`, but it composes onto a transient frame.
+        handler.handle_kitty_graphics(pixel_frame_cmd([1, 1, 1, 255], 0, Some(2), true));
+
+        assert_eq!(
+            frame_hints(&handler),
+            [ImageUsageHint::Persistent, ImageUsageHint::Transient]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_frame_edit_with_a_transient_hint_makes_the_frame_transient() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+
+        let mut cmd = pixel_frame_cmd([1, 1, 1, 255], 0, Some(2), true);
+        cmd.control.usage_hint = ImageUsageHint::Transient;
+        handler.handle_kitty_graphics(cmd);
+
+        assert_eq!(
+            frame_hints(&handler),
+            [ImageUsageHint::Persistent, ImageUsageHint::Transient]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_frame_edit_of_a_transient_root_keeps_the_root_transient() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        make_frame_transient(&mut handler, 1);
+
+        handler.handle_kitty_graphics(pixel_frame_cmd([1, 1, 1, 255], 0, Some(1), true));
+
+        assert_eq!(
+            frame_hints(&handler),
+            [ImageUsageHint::Transient, ImageUsageHint::Persistent]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_compose_from_a_transient_source_makes_the_destination_transient() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40), (20, 40)]);
+        make_frame_transient(&mut handler, 2);
+
+        handler.handle_kitty_graphics(animation_compose_cmd(
+            &KittyControlData {
+                image_id: Some(42),
+                ..KittyControlData::default()
+            },
+            2,
+            3,
+        ));
+
+        assert_eq!(
+            frame_hints(&handler),
+            [
+                ImageUsageHint::Persistent,
+                ImageUsageHint::Transient,
+                ImageUsageHint::Transient
+            ]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_compose_onto_a_transient_destination_keeps_it_transient() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40), (20, 40)]);
+        make_frame_transient(&mut handler, 3);
+
+        handler.handle_kitty_graphics(animation_compose_cmd(
+            &KittyControlData {
+                image_id: Some(42),
+                ..KittyControlData::default()
+            },
+            2,
+            3,
+        ));
+
+        assert_eq!(
+            frame_hints(&handler),
+            [
+                ImageUsageHint::Persistent,
+                ImageUsageHint::Persistent,
+                ImageUsageHint::Transient
+            ]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_compose_between_persistent_frames_stays_persistent() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40), (20, 40)]);
+
+        handler.handle_kitty_graphics(animation_compose_cmd(
+            &KittyControlData {
+                image_id: Some(42),
+                ..KittyControlData::default()
+            },
+            2,
+            3,
+        ));
+
+        assert_eq!(
+            frame_hints(&handler),
+            [ImageUsageHint::Persistent; 3],
+            "`N` on a compose is not a transmission and changes nothing"
+        );
+    }
+
+    #[test]
+    fn kitty_animation_frame_hint_does_not_bypass_the_frame_pool() {
+        let (mut handler, rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        // 16 stored + 16 new = 32 bytes against a pool of 31.
+        set_pool_cap(&mut handler, 31);
+
+        let mut cmd = pixel_frame_cmd([1, 1, 1, 255], 0, None, true);
+        cmd.control.usage_hint = ImageUsageHint::Transient;
+        handler.handle_kitty_graphics(cmd);
+
+        assert_eq!(stored_42(&handler).frame_count(), 2, "nothing was stored");
+        assert_eq!(
+            drain_pty_text(&rx),
+            vec![apc("i=42;ENOSPC:animation frame storage is full")]
+        );
+    }
+
+    #[test]
+    fn kitty_animation_frame_composed_from_a_transient_frame_is_enospc_over_the_pool() {
+        let (mut handler, rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        make_frame_transient(&mut handler, 2);
+        set_pool_cap(&mut handler, 31);
+
+        let mut cmd = pixel_frame_cmd([1, 1, 1, 255], 0, None, true);
+        cmd.control.display_cols = Some(2);
+        handler.handle_kitty_graphics(cmd);
+
+        assert_eq!(stored_42(&handler).frame_count(), 2);
+        assert_eq!(
+            drain_pty_text(&rx),
+            vec![apc("i=42;ENOSPC:animation frame storage is full")]
+        );
+    }
+
+    #[test]
+    fn kitty_delete_of_the_root_frame_promotes_the_next_frames_hint() {
+        let (mut handler, _rx) = animated_handler(KittyAction::Transmit, &[(10, 40)]);
+        make_frame_transient(&mut handler, 2);
+
+        handler.handle_kitty_graphics(delete_frames_cmd(
+            Some(42),
+            None,
+            Some(1),
+            ImageDataDisposition::Keep,
+        ));
+
+        assert_eq!(frame_fills(&handler), [10]);
+        assert_eq!(
+            stored_42(&handler).usage_hint,
+            ImageUsageHint::Transient,
+            "the promoted frame brings its hint with it"
+        );
     }
 
     #[test]
