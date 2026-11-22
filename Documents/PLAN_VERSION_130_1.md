@@ -906,6 +906,14 @@ Deliverable: integration tests that split each of these across two `Data` chunks
 an SGR: combining mark, VS16, VS15, ZWJ emoji, RI pair, SARA AM, Prepend + letter; plus a
 soft-wrap previous-cell case, a CUP-then-combining-mark case and a DECAWM case.
 
+**Done (134.10).** `Buffer::previous_cell_for_attach` / `apply_attach` and the
+`Segmenter` in `handle_data`; `last_graphic_char` is a `Cluster`; REP repeats it with its width
+and, after an attach-only chunk, repeats the attached cell's full cluster (maintainer ruling).
+An attach onto an image cell leaves it unchanged (134.C9). An attach does not honour IRM (a
+widening VS16 overwrites the next cell, as kitty does). A grapheme growing past the 256-byte cap
+keeps the code points that fit. No production path calls the `insert_text` wrapper per chunk
+(134.C3 done). U+17D8 is width 1. Cleanup entries 134.C10 and 134.C11.
+
 #### 134.11 — DECAWM off overwrites the last column (D12)
 
 Scope: `freminal-buffer/src/buffer/mod.rs` (`insert_text` / `insert_clusters` pre-wrap and
@@ -1136,6 +1144,50 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
 - **Approach:** commit the regenerated lockfile with 134.14, which runs the fuzz targets anyway.
 - **Verification:** a fuzz build leaves `git status` clean.
 - **Schedule:** Task 134, 134.14.
+
+#### 134.C9 — A diacritic after an image placeholder cell is dropped
+
+- **Surface point:** 134.10. freminal stores a kitty Unicode-placeholder cell as `Space` plus an
+  image placement, not as U+10EEEE text, so a diacritic arriving in a later chunk has no text
+  to attach to; the cell is left unchanged and the diacritic is dropped (maintainer ruling).
+  **Differs from kitty**, which keeps U+10EEEE as the cell's text and attaches the diacritic.
+- **Impact:** a placeholder whose row/column diacritics are split across reads loses the later
+  diacritics (no re-stamp, which matches 134's design; the dropped text is the difference).
+- **Scope:** the placeholder cell representation and re-stamping in the handler and buffer.
+- **Approach:** decide in Task 136 whether placeholder cells keep their text so a later
+  diacritic attaches and re-stamps (kitty behaviour).
+- **Verification:** Task 136's placeholder tests; 134.10's test pinning today's behaviour is
+  updated when the behaviour changes.
+- **Schedule:** Task 136 (placeholder re-stamping and inheritance), which follows 134.
+
+#### 134.C10 — Previous cell at the soft-wrap start column under DECLRMM
+
+- **Surface point:** 134.10 review. With DECLRMM and a left margin above 0, a soft-wrapped row
+  continues at the left margin, but `previous_cell_for_attach` only looks at the row above when
+  the cursor is at x = 0, so a mark arriving at the margin attaches to the cell left of the
+  margin (outside the scrolling region) instead of the wrapped character.
+- **Impact:** wrong attach target for a split cluster that wrapped inside left/right margins.
+- **Scope:** `Buffer::previous_cell_for_attach` (after 134.C11, in `buffer/attach.rs`) and tests.
+- **Approach (maintainer decision; the spec and kitty are silent, kitty has no left/right
+  margins):** treat the cursor at the row's soft-wrap start column (the left margin when
+  DECLRMM is set, else 0) like x = 0: the previous cell is the last cell, within the margins,
+  of the row above when that row soft-wrapped into this one.
+- **Verification:** a test with DECLRMM margins where a combining mark split across chunks
+  after a wrap attaches to the previous row's last in-margin cell.
+- **Schedule:** Task 134, right after 134.11 (with 134.C11).
+
+#### 134.C11 — Extract the attach code to `buffer/attach.rs`
+
+- **Surface point:** 134.10 review. `PrevCellRef`, `previous_cell_for_attach`, `apply_attach`
+  and their helpers went into `freminal-buffer/src/buffer/mod.rs`, which is already very large;
+  attach is one concept and gets its own module (`module-cohesion`).
+- **Impact:** none on behaviour; maintainability.
+- **Scope:** new `freminal-buffer/src/buffer/attach.rs`, `buffer/mod.rs`; no visibility widened
+  beyond what the move needs.
+- **Approach:** move the attach items and their unit tests; keep the public API path
+  (`freminal_buffer::buffer::PrevCellRef`) via re-export.
+- **Verification:** standard suite; no behaviour change.
+- **Schedule:** Task 134, right after 134.11 (before 134.C10).
 
 ### 134 benchmark record
 

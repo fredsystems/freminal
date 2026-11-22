@@ -132,14 +132,21 @@ fn a_grapheme_of_exactly_the_cell_cap_is_one_cluster_cell() {
 }
 
 #[test]
-fn a_grapheme_over_the_cell_cap_becomes_one_replacement_and_keeps_the_rest() {
+fn a_grapheme_over_the_cell_cap_keeps_the_marks_that_fit_and_the_rest() {
     let g = grapheme_of_len(MAX_CLUSTER_BYTES + 1);
     assert!(g.len() > MAX_CLUSTER_BYTES);
     let (state, _rx) = fed(format!("x{g}y").as_bytes());
-    assert_eq!(
-        first_row_cells(&state),
-        vec!["x".to_string(), REPLACEMENT.into(), "y".into()]
+    let cells = first_row_cells(&state);
+    assert_eq!(cells.len(), 3, "x, one capped cell and y: {cells:?}");
+    let capped = &cells[1];
+    assert!(g.starts_with(capped.as_str()), "the cell is a prefix of g");
+    assert!(
+        capped.len() <= MAX_CLUSTER_BYTES && capped.len() + 2 > MAX_CLUSTER_BYTES,
+        "every mark that fits is kept and none past the cap: {} bytes",
+        capped.len()
     );
+    assert_eq!(cells[0], "x");
+    assert_eq!(cells[2], "y");
 }
 
 // ─── C0 controls and discarded code points ──────────────────────────────────

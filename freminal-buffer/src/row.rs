@@ -6,11 +6,14 @@
 use std::cell::OnceCell;
 
 use freminal_common::buffer_states::{
-    cell_width::WidthSource, format_tag::FormatTag, tchar::TChar, unicode_cells::Cluster,
+    cell_width::{CellWidth, WidthSource},
+    format_tag::FormatTag,
+    tchar::TChar,
+    unicode_cells::Cluster,
 };
 
 use crate::{
-    cell::{Cell, natural_cluster},
+    cell::{Cell, CellRole, natural_cluster},
     compact_row::CompactRow,
     response::InsertResponse,
 };
@@ -771,6 +774,110 @@ impl Row {
                 idx += 1;
             }
         }
+    }
+
+    /// Replace the text of the narrow cell or wide head at `col`, keeping its
+    /// format, role and width source.
+    ///
+    /// This is the in-place half of attaching a code point to an existing
+    /// cell when the cell's width does not change. Returns `false`, changing
+    /// nothing, when there is no such cell, when the cell is a continuation
+    /// filler, or when it holds an image (an image cell's text is never
+    /// rewritten, so an attach cannot disturb the image).
+    pub fn replace_cell_text(&mut self, col: usize, text: TChar) -> bool {
+        self.ensure_live();
+        let Some(cell) = self.cells_vec_mut().get_mut(col) else {
+            return false;
+        };
+        if cell.is_continuation() || cell.has_image() {
+            return false;
+        }
+        *cell = Cell::from_parts(text, cell.tag().clone(), cell.role(), cell.width_source());
+        self.dirty = true;
+        true
+    }
+
+    /// Turn the cell at `col` into a blank carrying the default format.
+    ///
+    /// Returns `false` when `col` is past the stored cells.
+    pub fn blank_cell(&mut self, col: usize) -> bool {
+        self.ensure_live();
+        let Some(cell) = self.cells_vec_mut().get_mut(col) else {
+            return false;
+        };
+        *cell = Cell::blank_with_tag(FormatTag::default());
+        self.dirty = true;
+        true
+    }
+
+    /// Write a double-width cell at `col`: a head holding `text` with
+    /// `head_tag` and `source`, then a continuation filler at `col + 1` carrying
+    /// `continuation_tag`.
+    ///
+    /// Whatever occupied the two columns is overwritten. A wide character
+    /// that is only partly covered is erased whole: its other half becomes a
+    /// default blank. Gaps before `col` are not created; the row is padded
+    /// with default blanks up to `col + 2`. Returns `false`, changing nothing,
+    /// when the pair does not fit in the row's width.
+    pub fn place_wide_pair(
+        &mut self,
+        col: usize,
+        text: TChar,
+        head_tag: FormatTag,
+        source: WidthSource,
+        continuation_tag: &FormatTag,
+    ) -> bool {
+        if col + 2 > self.width {
+            return false;
+        }
+        self.ensure_live();
+        self.dirty = true;
+        if self.cells_vec_mut().len() < col + 2 {
+            self.cells_vec_mut()
+                .resize(col + 2, Cell::blank_with_tag(FormatTag::default()));
+        }
+        self.cleanup_wide_overwrite(col);
+        self.cleanup_wide_overwrite(col + 1);
+        let cells = self.cells_vec_mut();
+        cells[col] = Cell::new(text, head_tag, CellWidth::Double, source);
+        cells[col + 1] = Cell::from_parts(
+            TChar::Space,
+            continuation_tag.clone(),
+            CellRole::WideContinuation,
+            WidthSource::Natural,
+        );
+        true
+    }
+
+    /// Make the wide head at `col` narrow and give it `text`.
+    ///
+    /// The head keeps its format and width source. Its continuation filler
+    /// becomes a blank that keeps the filler's own format, so a background
+    /// colour set over the wide character survives. Returns `false`, changing
+    /// nothing, when `col` is not a wide head.
+    pub fn narrow_wide_head(&mut self, col: usize, text: TChar) -> bool {
+        self.ensure_live();
+        let cells = self.cells_vec_mut();
+        let Some(head) = cells.get(col) else {
+            return false;
+        };
+        if !head.is_head() {
+            return false;
+        }
+        let narrowed = Cell::from_parts(
+            text,
+            head.tag().clone(),
+            CellRole::Narrow,
+            head.width_source(),
+        );
+        cells[col] = narrowed;
+        if let Some(filler) = cells.get_mut(col + 1)
+            && filler.is_continuation()
+        {
+            *filler = Cell::blank_with_tag(filler.tag().clone());
+        }
+        self.dirty = true;
+        true
     }
 
     /// Insert `text` starting at `start_col`, wrapping at `self.width`.

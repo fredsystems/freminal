@@ -21,7 +21,7 @@ use crate::ansi_components::csi_commands::el::EraseLineMode;
 /// could request an arbitrarily large allocation and amount of work.
 const REP_MAX_COUNT: usize = 65_535;
 
-/// Number of characters written per `Buffer::insert_text` call while
+/// Number of cells written per `Buffer::insert_clusters` call while
 /// servicing REP. Bounds the working buffer, independent of the repeat count.
 const REP_CHUNK_LEN: usize = 256;
 
@@ -74,20 +74,22 @@ impl TerminalHandler {
     ///
     /// `count` is clamped to [`REP_MAX_COUNT`], and the repeats are written in
     /// fixed-size chunks of [`REP_CHUNK_LEN`] so memory use is O(chunk), never
-    /// O(count). Successive `Buffer::insert_text` calls continue exactly where
-    /// the previous one stopped (the cursor, including a pending wrap, is the
-    /// only state carried between calls), so the result is identical to a
-    /// single call with all `count` characters.
+    /// O(count). Each repeat is the last cell as it was drawn, with the width it
+    /// was drawn at: a wide character repeats as a wide character, and a base
+    /// with marks attached repeats whole. Successive `Buffer::insert_clusters`
+    /// calls continue exactly where the previous one stopped (the cursor,
+    /// including a pending wrap, is the only state carried between calls), so
+    /// the result is identical to a single call with all `count` characters.
     pub(super) fn handle_repeat_character(&mut self, count: usize) {
-        let Some(ch) = self.last_graphic_char else {
+        let Some(cluster) = self.last_graphic_char else {
             return;
         };
 
-        let chunk = [ch; REP_CHUNK_LEN];
+        let chunk = [cluster; REP_CHUNK_LEN];
         let mut remaining = count.min(REP_MAX_COUNT);
         while remaining > 0 {
             let n = remaining.min(REP_CHUNK_LEN);
-            self.buffer.insert_text(&chunk[..n]);
+            self.buffer.insert_clusters(&chunk[..n]);
             remaining -= n;
         }
     }

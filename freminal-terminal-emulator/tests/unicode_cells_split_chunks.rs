@@ -1,0 +1,488 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! A grapheme cluster that arrives in pieces ends up in the same cells as one
+//! that arrives whole.
+//!
+//! Each case feeds the same text three ways: in one chunk, in two chunks, and
+//! in one chunk with an SGR between the pieces (which the parser hands to the
+//! handler as two separate runs of text). All three must produce the same
+//! cells and cursor. Cells are read back as (text, role) pairs with trailing
+//! blanks trimmed, because a narrowing attach leaves a blank where a wide
+//! character's second half was.
+
+use crossbeam_channel::{Receiver, unbounded};
+use freminal_buffer::cell::CellRole;
+use freminal_common::pty_write::PtyWrite;
+use freminal_terminal_emulator::state::internal::TerminalState;
+
+const WIDTH: usize = 20;
+
+type Cells = Vec<(String, CellRole)>;
+
+fn make_state(width: usize) -> (TerminalState, Receiver<PtyWrite>) {
+    let (tx, rx) = unbounded::<PtyWrite>();
+    let mut state = TerminalState::new(tx, None);
+    state.set_win_size(width, 5, 8, 16);
+    (state, rx)
+}
+
+/// Row `row` as (text, role) pairs, trailing blank cells removed.
+fn row_cells(state: &TerminalState, row: usize) -> Cells {
+    let buffer = state.handler.buffer();
+    let Some(row) = buffer.rows().get(row) else {
+        return Vec::new();
+    };
+    let mut cells: Cells = row
+        .cells()
+        .iter()
+        .map(|cell| (cell.into_utf8(buffer.clusters()), cell.role()))
+        .collect();
+    while cells
+        .last()
+        .is_some_and(|(text, role)| text == " " && *role == CellRole::Narrow)
+    {
+        cells.pop();
+    }
+    cells
+}
+
+const fn cursor(state: &TerminalState) -> (usize, usize) {
+    let pos = state.handler.buffer().cursor().pos;
+    (pos.x, pos.y)
+}
+
+fn cells(expected: &[(&str, CellRole)]) -> Cells {
+    expected
+        .iter()
+        .map(|(text, role)| ((*text).to_string(), *role))
+        .collect()
+}
+
+const SGR: &str = "\x1b[1m";
+
+/// Feed `prefix` (setup, always one chunk), then `first` and `second` three
+/// ways, and check each outcome against `expected_rows` and `cursor_pos`.
+fn assert_split_outcome(
+    width: usize,
+    prefix: &str,
+    first: &str,
+    second: &str,
+    expected_rows: &[&[(&str, CellRole)]],
+    cursor_pos: (usize, usize),
+) {
+    assert_split_feeds(width, prefix, first, second, expected_rows, cursor_pos);
+
+    let (mut whole, _rx) = make_state(width);
+    whole.handle_incoming_data(format!("{prefix}{first}{second}").as_bytes());
+    check(&whole, "one chunk", expected_rows, cursor_pos);
+}
+
+/// Like [`assert_split_outcome`] without the one-chunk feed, for cases whose
+/// whole-chunk outcome is a different (and separately specified) behaviour.
+fn assert_split_feeds(
+    width: usize,
+    prefix: &str,
+    first: &str,
+    second: &str,
+    expected_rows: &[&[(&str, CellRole)]],
+    cursor_pos: (usize, usize),
+) {
+    let (mut two, _rx) = make_state(width);
+    two.handle_incoming_data(prefix.as_bytes());
+    two.handle_incoming_data(first.as_bytes());
+    two.handle_incoming_data(second.as_bytes());
+    check(&two, "two chunks", expected_rows, cursor_pos);
+
+    let (mut sgr, _rx) = make_state(width);
+    sgr.handle_incoming_data(format!("{prefix}{first}{SGR}{second}").as_bytes());
+    check(&sgr, "across an SGR", expected_rows, cursor_pos);
+}
+
+fn check(
+    state: &TerminalState,
+    how: &str,
+    expected_rows: &[&[(&str, CellRole)]],
+    cursor_pos: (usize, usize),
+) {
+    for (index, expected) in expected_rows.iter().enumerate() {
+        assert_eq!(
+            row_cells(state, index),
+            cells(expected),
+            "row {index}, fed {how}"
+        );
+    }
+    assert_eq!(cursor(state), cursor_pos, "cursor, fed {how}");
+}
+
+use CellRole::{Narrow, WideContinuation, WideHead};
+
+// ── one cluster in pieces ────────────────────────────────────────────────
+
+#[test]
+fn a_combining_mark_attaches_across_the_split() {
+    assert_split_outcome(
+        WIDTH,
+        "",
+        "e",
+        "\u{301}",
+        &[&[("e\u{301}", Narrow)]],
+        (1, 0),
+    );
+}
+
+#[test]
+fn a_following_cell_is_not_disturbed_by_a_mark_arriving_late() {
+    assert_split_outcome(
+        WIDTH,
+        "",
+        "ab",
+        "\u{301}c",
+        &[&[("a", Narrow), ("b\u{301}", Narrow), ("c", Narrow)]],
+        (3, 0),
+    );
+}
+
+#[test]
+fn vs16_widens_a_heart_across_the_split() {
+    assert_split_outcome(
+        WIDTH,
+        "",
+        "\u{2764}",
+        "\u{FE0F}",
+        &[&[("\u{2764}\u{FE0F}", WideHead), (" ", WideContinuation)]],
+        (2, 0),
+    );
+}
+
+#[test]
+fn vs16_widening_overwrites_the_next_cell_and_the_cursor_follows() {
+    // "<heart>x": the late VS16 takes the column the heart's neighbour held,
+    // so a following character lands after the widened heart.
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data("\u{2764}x".as_bytes());
+    state.handle_incoming_data(b"\x1b[1;2H");
+    assert_eq!(cursor(&state), (1, 0));
+    state.handle_incoming_data("\u{FE0F}y".as_bytes());
+
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[
+            ("\u{2764}\u{FE0F}", WideHead),
+            (" ", WideContinuation),
+            ("y", Narrow)
+        ])
+    );
+    assert_eq!(cursor(&state), (3, 0));
+}
+
+#[test]
+fn vs15_narrows_a_wide_emoji_across_the_split() {
+    assert_split_outcome(
+        WIDTH,
+        "",
+        "\u{1F600}",
+        "\u{FE0E}",
+        &[&[("\u{1F600}\u{FE0E}", Narrow)]],
+        (1, 0),
+    );
+}
+
+#[test]
+fn a_zwj_emoji_joins_across_the_split() {
+    assert_split_outcome(
+        WIDTH,
+        "",
+        "\u{1F468}\u{200D}",
+        "\u{1F469}",
+        &[&[
+            ("\u{1F468}\u{200D}\u{1F469}", WideHead),
+            (" ", WideContinuation),
+        ]],
+        (2, 0),
+    );
+}
+
+#[test]
+fn a_regional_indicator_pair_joins_across_the_split() {
+    assert_split_outcome(
+        WIDTH,
+        "",
+        "\u{1F1FA}",
+        "\u{1F1F8}",
+        &[&[("\u{1F1FA}\u{1F1F8}", WideHead), (" ", WideContinuation)]],
+        (2, 0),
+    );
+}
+
+#[test]
+fn sara_am_attaches_and_widens_across_the_split() {
+    assert_split_outcome(
+        WIDTH,
+        "",
+        "\u{0E01}",
+        "\u{0E33}",
+        &[&[("\u{0E01}\u{0E33}", WideHead), (" ", WideContinuation)]],
+        (2, 0),
+    );
+}
+
+#[test]
+fn a_prepend_character_takes_the_letter_that_follows_across_the_split() {
+    assert_split_outcome(
+        WIDTH,
+        "",
+        "\u{0D4E}",
+        "\u{0D15}",
+        &[&[("\u{0D4E}\u{0D15}", Narrow)]],
+        (1, 0),
+    );
+}
+
+#[test]
+fn a_prepend_character_takes_an_ascii_letter_that_follows_across_the_split() {
+    // The first byte of an ASCII run is still checked against the cell before
+    // it, because that cell may end in a Prepend character.
+    assert_split_outcome(
+        WIDTH,
+        "",
+        "\u{0D4E}",
+        "abc",
+        &[&[("\u{0D4E}a", Narrow), ("b", Narrow), ("c", Narrow)]],
+        (3, 0),
+    );
+}
+
+#[test]
+fn an_ascii_run_after_ascii_never_attaches() {
+    assert_split_outcome(
+        WIDTH,
+        "",
+        "abc",
+        "def",
+        &[&[
+            ("a", Narrow),
+            ("b", Narrow),
+            ("c", Narrow),
+            ("d", Narrow),
+            ("e", Narrow),
+            ("f", Narrow),
+        ]],
+        (6, 0),
+    );
+}
+
+// ── the previous cell is positional ──────────────────────────────────────
+
+#[test]
+fn a_mark_at_column_zero_of_a_soft_wrapped_row_attaches_to_the_row_above() {
+    let (mut state, _rx) = make_state(5);
+    state.handle_incoming_data(b"abcdef\r");
+    assert_eq!(cursor(&state), (0, 1));
+    state.handle_incoming_data("\u{301}".as_bytes());
+
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[
+            ("a", Narrow),
+            ("b", Narrow),
+            ("c", Narrow),
+            ("d", Narrow),
+            ("e\u{301}", Narrow)
+        ])
+    );
+    assert_eq!(row_cells(&state, 1), cells(&[("f", Narrow)]));
+    assert_eq!(
+        cursor(&state),
+        (0, 1),
+        "a non-widening attach does not move"
+    );
+}
+
+#[test]
+fn a_mark_after_cursor_positioning_attaches_to_the_cell_left_of_the_cursor() {
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data(b"abc\x1b[1;3H");
+    assert_eq!(cursor(&state), (2, 0));
+    state.handle_incoming_data("\u{301}".as_bytes());
+
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[("a", Narrow), ("b\u{301}", Narrow), ("c", Narrow)])
+    );
+    assert_eq!(cursor(&state), (2, 0));
+}
+
+#[test]
+fn a_mark_after_an_erased_cell_attaches_to_it() {
+    // ECH blanks the cell but leaves it stored, so it is a previous cell.
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data(b"abc\x1b[1;2H\x1b[1X\x1b[1;3H");
+    state.handle_incoming_data("\u{301}".as_bytes());
+
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[("a", Narrow), (" \u{301}", Narrow), ("c", Narrow)])
+    );
+}
+
+#[test]
+fn a_mark_at_column_zero_of_a_hard_broken_row_is_discarded() {
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data(b"ab\r\n");
+    state.handle_incoming_data("\u{301}".as_bytes());
+    assert_eq!(row_cells(&state, 1), Vec::new());
+    assert_eq!(cursor(&state), (0, 1));
+
+    state.handle_incoming_data(b"x");
+    assert_eq!(row_cells(&state, 1), cells(&[("x", Narrow)]));
+    assert_eq!(row_cells(&state, 0), cells(&[("a", Narrow), ("b", Narrow)]));
+}
+
+#[test]
+fn a_zero_width_code_point_with_no_previous_cell_is_discarded() {
+    for text in ["\u{200B}", "\u{301}", "\u{FE0F}", "\u{200D}"] {
+        let (mut state, _rx) = make_state(WIDTH);
+        state.handle_incoming_data(text.as_bytes());
+        assert_eq!(row_cells(&state, 0), Vec::new(), "{text:?}");
+        assert_eq!(cursor(&state), (0, 0), "{text:?}");
+
+        state.handle_incoming_data(b"a");
+        assert_eq!(row_cells(&state, 0), cells(&[("a", Narrow)]), "{text:?}");
+    }
+}
+
+// ── the right edge ───────────────────────────────────────────────────────
+
+#[test]
+fn vs16_in_the_last_column_moves_the_cell_to_the_next_row_with_autowrap_on() {
+    assert_split_outcome(
+        5,
+        "",
+        "abcd\u{2764}",
+        "\u{FE0F}",
+        &[
+            &[("a", Narrow), ("b", Narrow), ("c", Narrow), ("d", Narrow)],
+            &[("\u{2764}\u{FE0F}", WideHead), (" ", WideContinuation)],
+        ],
+        (2, 1),
+    );
+}
+
+#[test]
+fn the_row_a_widened_cell_moves_to_is_a_soft_wrap_continuation() {
+    use freminal_buffer::row::RowJoin;
+
+    let (mut state, _rx) = make_state(5);
+    state.handle_incoming_data("abcd\u{2764}".as_bytes());
+    state.handle_incoming_data("\u{FE0F}".as_bytes());
+    assert_eq!(
+        state.handler.buffer().rows()[1].join,
+        RowJoin::ContinueLogicalLine
+    );
+}
+
+#[test]
+fn vs16_in_the_last_column_overwrites_the_last_two_columns_with_autowrap_off() {
+    assert_split_feeds(
+        5,
+        "\x1b[?7l",
+        "abcd\u{2764}",
+        "\u{FE0F}",
+        &[&[
+            ("a", Narrow),
+            ("b", Narrow),
+            ("c", Narrow),
+            ("\u{2764}\u{FE0F}", WideHead),
+            (" ", WideContinuation),
+        ]],
+        (5, 0),
+    );
+}
+
+// ── REP ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn rep_repeats_a_wide_cluster_with_its_width() {
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data("\u{4E2D}\x1b[2b".as_bytes());
+
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[
+            ("\u{4E2D}", WideHead),
+            (" ", WideContinuation),
+            ("\u{4E2D}", WideHead),
+            (" ", WideContinuation),
+            ("\u{4E2D}", WideHead),
+            (" ", WideContinuation),
+        ])
+    );
+    assert_eq!(cursor(&state), (6, 0));
+}
+
+#[test]
+fn rep_after_an_attach_repeats_the_whole_attached_cell() {
+    // The last thing written was a mark attaching to an earlier chunk's cell,
+    // so REP repeats that cell with the mark.
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data(b"e");
+    state.handle_incoming_data("\u{301}".as_bytes());
+    state.handle_incoming_data(b"\x1b[2b");
+
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[
+            ("e\u{301}", Narrow),
+            ("e\u{301}", Narrow),
+            ("e\u{301}", Narrow)
+        ])
+    );
+    assert_eq!(cursor(&state), (3, 0));
+}
+
+#[test]
+fn rep_after_a_widening_attach_repeats_the_cell_at_its_new_width() {
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data("\u{2764}".as_bytes());
+    state.handle_incoming_data("\u{FE0F}".as_bytes());
+    state.handle_incoming_data(b"\x1b[1b");
+
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[
+            ("\u{2764}\u{FE0F}", WideHead),
+            (" ", WideContinuation),
+            ("\u{2764}\u{FE0F}", WideHead),
+            (" ", WideContinuation),
+        ])
+    );
+    assert_eq!(cursor(&state), (4, 0));
+}
+
+#[test]
+fn a_discarded_mark_does_not_change_what_rep_repeats() {
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data(b"a\r\n");
+    state.handle_incoming_data("\u{301}".as_bytes());
+    state.handle_incoming_data(b"\x1b[2b");
+
+    assert_eq!(row_cells(&state, 1), cells(&[("a", Narrow), ("a", Narrow)]));
+}
+
+// ── narrow width of U+17D8 ───────────────────────────────────────────────
+
+#[test]
+fn khmer_sign_beyyal_takes_one_column() {
+    // The width tables rate it one column; `unicode-width` said three.
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data("a\u{17D8}b".as_bytes());
+
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[("a", Narrow), ("\u{17D8}", Narrow), ("b", Narrow)])
+    );
+    assert_eq!(cursor(&state), (3, 0));
+}
