@@ -1118,6 +1118,12 @@ unit-test coverage in the suite's header: base-quota eviction order for transien
 `EFBIG` is tested instead), and GUI-side playback (gapless skip, no catch-up, seek
 continuation; `view_state.rs` tests).
 
+**Done.** `tests/kitty_graphics_conformance.rs`, 209 cases in 11 areas (response matrix 43, ids
+12, transmission 24, host media 21, shared memory 9 (unix), limits 7, feature query 21, usage
+hint 10, animation 40, `d=f` 12, framing and ordering 10); all pass against the code, so 135.C29
+needs no code change (a short inflate already answers `ENODATA`). Unix-only cases (symlinks,
+`/proc`, `/dev`, shm) are gated; `check-windows` is clean.
+
 #### 135.12 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md`, `Documents/ESCAPE_SEQUENCE_COVERAGE.md`,
@@ -1903,6 +1909,8 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** a unit test, and the 135.11 suite pins it (direct medium: `ENODATA`; host
   medium: the collapsed `EBADF`).
 - **Scheduling:** Task 135, before 135.11 is committed.
+- **Closed, no code change:** the code already answers `ENODATA` for a short inflate on a
+  direct medium; pinned by `compressed_data_that_inflates_short_is_enodata` in the 135.11 suite.
 
 #### 135.C30 — A self-parent relative placement answers `ECYCLE`, not `EINVAL`
 
@@ -2149,6 +2157,28 @@ Verification, prohibitions and stop condition are as for Task 134's subtasks.
   the colour or faintness changes; bit-identical (a test compares against per-cell conversion).
   Instructions per iteration: sparse −6.0%, decorated −1.8%, decorated DHL −0.4%; the decorated
   profile keeps its C26 shape. **Pending the quiet-slot confirmation** with 135.C25 and C28.
+- **Confirmation (2026-11-22, quiet; base `1a6d0f06^`, HEAD `8ff26afc`; two interleaved passes plus a
+  confirming pair):** sparse −8.8% / −8.6% and the decorated cases −1.4% to −2.0% (fixed), but
+  `instanced_bg_indexed` 80x24 4.21 → 4.42 µs (+5.0%) and 200x50 20.81 → 22.14 µs (+6.4%), and
+  `instanced_bg` 80x24 50.6 → 54.0 ns (+6.8%, nanosecond-scale, the step bisected to C25).
+  Everything else within ±5% after the confirming pair (`ansi_heavy`/`bursty` first-pass outliers
+  did not repeat). **Over the 5% gate: stopped and reported.**
+- **Amendment (orchestrator ruling 2026-11-22):** profile `instanced_bg_indexed` and
+  `instanced_bg` 80x24 at base and HEAD with `perf` (no quiet slot needed); if the memo is the
+  cause, replace it with a small per-call palette cache (option (b)) unless the profile shows a
+  per-row memo (option (a)) is clearly better, with the evidence reported; no lint suppression,
+  bit-identical output (the equivalence test extended to indexed palettes). Runs after 135.11 is
+  committed (one implementer at a time); then one quiet slot for the full `instanced`/`render`
+  confirmation against `1a6d0f06^`.
+- **Profile and ruling (2026-11-22):** at base `internal_color_to_gl` is inlined into
+  `build_background_instances`; at HEAD it is an out-of-line call (2.9% of `instanced_bg_indexed`,
+  whose runs change colour almost every run), so the memo saves nothing there and adds a
+  compare-and-store. Fix (orchestrator ruling, option c′): a private `#[inline]` core conversion
+  holding the body; `pub fn internal_color_to_gl` stays out of line as a thin wrapper (the
+  decoration path keeps its 135.C26 shape); `build_background_instances` calls the core directly.
+  `perf` must show it inlined into the background builder; if the compiler declines the hint, stop
+  and report (no `#[inline(always)]`: `clippy::inline_always` is denied). The memo stays only if
+  the profile shows it still pays on the sparse case.
 
 #### 137.1 — Audit: golden vectors, egui-winit emission, side modifiers (READ-ONLY)
 
