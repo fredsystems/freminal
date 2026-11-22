@@ -38,7 +38,7 @@ use conv2::ConvUtil;
 
 use super::gl_facade::Gl;
 use super::gl_facade::recording::GlCall;
-use super::gpu::{PaneBackground, TerminalRenderer};
+use super::gpu::{FrameDrawInputs, PaneBackground, TerminalRenderer};
 use super::image_palette::ImagePalette;
 use super::toast_pass::{ToastQuad, ToastRenderer};
 use super::toast_text_pass::{ToastTextRenderer, ToastTextRun};
@@ -519,20 +519,22 @@ impl HeadlessRenderer {
         renderer.draw_with_verts(
             gl,
             atlas,
-            &bg,
-            &deco,
-            &fg,
-            &[],
-            &[],
-            &HashMap::new(),
-            vp_w,
-            vp_h,
-            cell_width_f32,
-            cell_height_f32,
-            frame.pane_background(),
-            &ImagePalette::default(),
-            1.0,
-            BackgroundImageMode::default(),
+            FrameDrawInputs {
+                bg_instances: &bg,
+                deco_verts: &deco,
+                fg_instances: &fg,
+                image_verts: &[],
+                image_draw_order: &[],
+                snap_images: &HashMap::new(),
+                image_colors: &ImagePalette::default(),
+                viewport_width: vp_w,
+                viewport_height: vp_h,
+                cell_width: cell_width_f32,
+                cell_height: cell_height_f32,
+                background: frame.pane_background(),
+                bg_image_opacity: 1.0,
+                bg_image_mode: BackgroundImageMode::default(),
+            },
             None,
         );
 

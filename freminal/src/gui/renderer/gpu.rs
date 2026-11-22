@@ -146,6 +146,50 @@ impl PaneBackground {
     }
 }
 
+/// Everything one full pane draw reads that is not a GL handle: the
+/// pre-built vertex buffers, the images and the colours they resolve
+/// through, the viewport and cell geometry, and the background settings.
+///
+/// Borrowed for the duration of a single [`TerminalRenderer::draw_with_verts`]
+/// call, so a new per-frame input is one field here rather than another
+/// positional parameter on the draw entry point and on each of its callers.
+/// The GL context, the glyph atlas and the framebuffer to restore stay
+/// separate parameters: they are the renderer's collaborators, not frame
+/// data.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameDrawInputs<'a> {
+    /// Cell-background instance data (one instance per painted cell run).
+    pub bg_instances: &'a [f32],
+    /// Decoration vertices: underline, strikethrough, search, hover,
+    /// selection and cursor quads.
+    pub deco_verts: &'a [f32],
+    /// Foreground glyph instance data.
+    pub fg_instances: &'a [f32],
+    /// Inline-image quad vertices.
+    pub image_verts: &'a [f32],
+    /// The per-image draw runs `image_verts` is partitioned into.
+    pub image_draw_order: &'a [ImageDrawEntry],
+    /// The images visible in this snapshot, keyed by image id.
+    pub snap_images: &'a std::collections::HashMap<u64, InlineImage>,
+    /// The pane's colours that palette-indexed images resolve through (see
+    /// [`ImagePalette`]); direct-colour images ignore them.
+    pub image_colors: &'a ImagePalette,
+    /// Viewport width in pixels.
+    pub viewport_width: i32,
+    /// Viewport height in pixels.
+    pub viewport_height: i32,
+    /// Cell width in pixels.
+    pub cell_width: f32,
+    /// Cell height in pixels.
+    pub cell_height: f32,
+    /// What the pane draws underneath its cells.
+    pub background: PaneBackground,
+    /// Background-image opacity in `0.0..=1.0`.
+    pub bg_image_opacity: f32,
+    /// How the background image is fitted to the viewport.
+    pub bg_image_mode: freminal_common::config::BackgroundImageMode,
+}
+
 // ---------------------------------------------------------------------------
 //  GL numeric conversion helpers
 // ---------------------------------------------------------------------------
@@ -836,37 +880,37 @@ impl TerminalRenderer {
     /// `PaintCallback` closure, which must be `Send + Sync` and therefore
     /// cannot capture a `FontManager`.
     ///
-    /// `image_colors` are the pane's colours that palette-indexed images
-    /// resolve through (see [`ImagePalette`]); direct-colour images
-    /// ignore them.
+    /// The frame's vertex data, geometry, images and background settings
+    /// are carried by [`FrameDrawInputs`].
     ///
     /// # Safety
     ///
     /// This method calls `glow` functions which are marked `unsafe`.  The
     /// caller is responsible for ensuring a valid GL context exists.
-    // All parameters are required GPU render inputs: vertex data, uniforms, dimensions, and
-    // flags. Grouping into a struct would not reduce the OpenGL call complexity.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_with_verts(
         &mut self,
         gl: &Gl<'_>,
         atlas: &mut GlyphAtlas,
-        bg_instances: &[f32],
-        deco_verts: &[f32],
-        fg_instances: &[f32],
-        image_verts: &[f32],
-        image_draw_order: &[ImageDrawEntry],
-        snap_images: &std::collections::HashMap<u64, InlineImage>,
-        viewport_width: i32,
-        viewport_height: i32,
-        cell_width: f32,
-        cell_height: f32,
-        background: PaneBackground,
-        image_colors: &ImagePalette,
-        bg_image_opacity: f32,
-        bg_image_mode: freminal_common::config::BackgroundImageMode,
+        inputs: FrameDrawInputs<'_>,
         intermediate_fbo: Option<glow::Framebuffer>,
     ) -> DrawUploadCounts {
+        let FrameDrawInputs {
+            bg_instances,
+            deco_verts,
+            fg_instances,
+            image_verts,
+            image_draw_order,
+            snap_images,
+            image_colors,
+            viewport_width,
+            viewport_height,
+            cell_width,
+            cell_height,
+            background,
+            bg_image_opacity,
+            bg_image_mode,
+        } = inputs;
+
         if !self.init_state.is_ready() {
             error!("TerminalRenderer::draw_with_verts() called before init()");
             #[cfg(feature = "frame-profiling")]
@@ -3403,7 +3447,8 @@ mod upload_byte_attribution_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::{
-        GlyphAtlas, ImageDrawEntry, ImagePalette, InlineImage, PaneBackground, TerminalRenderer,
+        FrameDrawInputs, GlyphAtlas, ImageDrawEntry, ImagePalette, InlineImage, PaneBackground,
+        TerminalRenderer,
     };
     use crate::gui::renderer::gl_facade::Gl;
     use crate::gui::renderer::gl_facade::recording::GlCallPayload;
@@ -3510,20 +3555,22 @@ mod upload_byte_attribution_tests {
         renderer.draw_with_verts(
             gl,
             atlas,
-            bg_instances,
-            deco_verts,
-            fg_instances,
-            image_verts,
-            image_draw_order,
-            snap_images,
-            800,
-            600,
-            10.0,
-            20.0,
-            opaque_without_base_fill(),
-            image_colors,
-            1.0,
-            BackgroundImageMode::default(),
+            FrameDrawInputs {
+                bg_instances,
+                deco_verts,
+                fg_instances,
+                image_verts,
+                image_draw_order,
+                snap_images,
+                image_colors,
+                viewport_width: 800,
+                viewport_height: 600,
+                cell_width: 10.0,
+                cell_height: 20.0,
+                background: opaque_without_base_fill(),
+                bg_image_opacity: 1.0,
+                bg_image_mode: BackgroundImageMode::default(),
+            },
             None,
         )
     }
@@ -4189,20 +4236,22 @@ mod upload_byte_attribution_tests {
         renderer.draw_with_verts(
             gl,
             atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &[],
-            &HashMap::new(),
-            800,
-            600,
-            10.0,
-            20.0,
-            background,
-            &ImagePalette::default(),
-            1.0,
-            BackgroundImageMode::default(),
+            FrameDrawInputs {
+                bg_instances: &empty,
+                deco_verts: &empty,
+                fg_instances: &empty,
+                image_verts: &empty,
+                image_draw_order: &[],
+                snap_images: &HashMap::new(),
+                image_colors: &ImagePalette::default(),
+                viewport_width: 800,
+                viewport_height: 600,
+                cell_width: 10.0,
+                cell_height: 20.0,
+                background,
+                bg_image_opacity: 1.0,
+                bg_image_mode: BackgroundImageMode::default(),
+            },
             None,
         )
     }
