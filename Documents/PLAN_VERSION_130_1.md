@@ -1827,6 +1827,7 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   gate: stopped and reported.** `vertex.rs` (the benchmarked builder) is unchanged in the range;
   the same sparse cases moved the other way (5.80 → 5.32 µs) at 135.C26, so this looks like the
   same layout/codegen sensitivity.
+- **Render-path confirmation passed** (see 135.C31).
 
 #### 135.C26 — `instanced_bg_decorated` regressed about 20% at the 135.13 GUI commit
 
@@ -1896,6 +1897,7 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** tests and `check-gl-pixel` green; no `too_many_arguments` allow left in
   `gpu.rs`; included in the C25 render-path confirmation run.
 - **Scheduling:** Task 135, executed after 135.C27 and before 135.11.
+- **Render-path confirmation passed** (see 135.C31).
 
 #### 135.C29 — A compressed raw payload that inflates short: `ENODATA`
 
@@ -1951,12 +1953,29 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   quiet machine (decorated cases included); vertex tests unchanged and green.
 - **Scheduling:** Task 135, now (before 135.11 is resumed); the confirmation needs a quiet slot.
 
+**Confirmed (2026-11-22, quiet machine; base `1a6d0f06^`, HEAD `bd3a85cb`, two interleaved passes):** every
+`render_terminal_text*` and `instanced_*` group within ±5% or faster; `bg_partial_dirty` sparse
+−23.0% (all rows) and −24.7% (one row), `instanced_bg_indexed` −4.8% / −3.4%, `instanced_bg`
+80x24 +0.3%, decorated −1.6% to −2.8%. 135.C25, 135.C28 and 135.C31 pass the gate.
+
 #### 135.C32 — `cargo xtask check-docs` failed on the feature-query docs
 
 - **Surfaced:** 135.C31 amendment implementer report; introduced by 135.14.
 - **Impact:** the public doc of `format_feature_query_reply_body` linked the private
   `FEATURE_REPORT_KEYS` and `feature_query_value`, so `check-docs` (`-D warnings`) failed.
 - **Done:** the two links became code spans; `check-docs` clean.
+
+#### 135.C33 — `MAX_KITTY_DATA_BYTES` docs claim to match kitty's value
+
+- **Surfaced:** 135.12 implementer report.
+- **Impact:** the doc comments on `MAX_KITTY_DATA_BYTES` and `MAX_KITTY_FILE_BYTES` in `GK` say
+  they match kitty's `MAX_DATA_SZ` (400 MiB); kitty's value is 400,000,000 bytes and freminal's
+  400 MiB (419,430,400) is a recorded, accepted difference.
+- **Scope:** the two doc comments in `GK`.
+- **Approach:** state freminal's value and that kitty's is 400,000,000 bytes (the difference is
+  under 5% and only loosens the cap slightly); cite the spec/kitty limit, no plan reference.
+- **Verification:** `check-docs` and clippy clean.
+- **Scheduling:** Task 135, right after 135.12.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
