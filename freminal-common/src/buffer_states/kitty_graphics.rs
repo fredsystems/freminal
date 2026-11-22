@@ -15,6 +15,7 @@
 
 use std::fmt;
 
+use crate::host_capabilities::KittyFileTransmission;
 use crate::key_value::{KeyValueError, KeyValueItem, KeyValueSeparator, tokenize};
 
 /// Maximum number of `key=value` items accepted in one kitty graphics control
@@ -47,6 +48,37 @@ pub enum KittyAction {
     AnimationCompose,
 }
 
+impl KittyAction {
+    /// The `a=` letter that selects this action.
+    #[must_use]
+    pub const fn letter(self) -> char {
+        match self {
+            Self::Query => 'q',
+            Self::Transmit => 't',
+            Self::TransmitAndDisplay => 'T',
+            Self::Put => 'p',
+            Self::Delete => 'd',
+            Self::AnimationFrame => 'f',
+            Self::AnimationControl => 'a',
+            Self::AnimationCompose => 'c',
+        }
+    }
+}
+
+/// The action a feature query (`a=q` with an `e=` key) asks about.
+///
+/// `e=` takes an action letter. A letter that is not an action letter is
+/// kept as [`Self::Unknown`] rather than rejected, because the protocol
+/// answers it (by leaving `e` out of the reply) instead of dropping the
+/// command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeatureQueryTarget {
+    /// `e=` names one of the protocol's actions.
+    Action(KittyAction),
+    /// `e=` is an ASCII letter that is not an action letter.
+    Unknown(u8),
+}
+
 /// Pixel data format.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum KittyFormat {
@@ -65,6 +97,18 @@ pub enum KittyFormat {
 }
 
 impl KittyFormat {
+    /// The `f=` value that selects this format.
+    #[must_use]
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Indexed8 => 8,
+            Self::IndexedAlpha16 => 16,
+            Self::Rgb => 24,
+            Self::Rgba => 32,
+            Self::Png => 100,
+        }
+    }
+
     /// Whether the pixel data holds palette indices (`f=8`, `f=16`) rather
     /// than colours.
     #[must_use]
@@ -131,6 +175,27 @@ pub enum KittyDeleteTarget {
     AtZIndex,
 }
 
+impl KittyDeleteTarget {
+    /// The lowercase `d=` letter of this target; the uppercase form is the
+    /// same target that also frees image data.
+    #[must_use]
+    pub const fn letter(self) -> char {
+        match self {
+            Self::All => 'a',
+            Self::ById => 'i',
+            Self::ByNumber => 'n',
+            Self::AtCursor => 'c',
+            Self::Frames => 'f',
+            Self::AtCell => 'p',
+            Self::AtCellZIndex => 'q',
+            Self::IdRange => 'r',
+            Self::InColumn => 'x',
+            Self::InRow => 'y',
+            Self::AtZIndex => 'z',
+        }
+    }
+}
+
 /// The usage hint (`N=`) a client gives when it transmits image or frame data.
 ///
 /// `N` is a bitmask in the protocol. Only the lowest bit is defined: set, the
@@ -171,6 +236,23 @@ impl ImageUsageHint {
             _ => Self::Transient,
         }
     }
+}
+
+/// The exact values a command sent for the keys whose parsed form is coarser
+/// than the wire value (`N` and `C`, `U`).
+///
+/// `N` is a bitmask of which only bit 0 means anything, and `C` and `U` are
+/// treated as set by any non-zero value. A feature query reports a value only
+/// when it is exactly the one freminal supports, so it needs what was sent. A
+/// key the command did not send is `None`. Nothing else reads these fields.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SentFlagValues {
+    /// `N` as sent.
+    pub usage_hint: Option<u32>,
+    /// `C` as sent.
+    pub no_cursor_movement: Option<u32>,
+    /// `U` as sent.
+    pub unicode_placeholder: Option<u32>,
 }
 
 /// Parsed control data from a Kitty graphics command.
@@ -278,6 +360,13 @@ pub struct KittyControlData {
     /// `N` — Usage hint for transmitted image or frame data. Defaults to
     /// [`ImageUsageHint::Persistent`].
     pub usage_hint: ImageUsageHint,
+
+    /// `e` — the action a feature query asks about. Meaningful only on `a=q`;
+    /// every other action ignores it.
+    pub feature_query: Option<FeatureQueryTarget>,
+
+    /// The exact values sent for `N`, `C` and `U`, for the feature query.
+    pub sent_values: SentFlagValues,
 }
 
 impl KittyControlData {
@@ -374,6 +463,19 @@ const fn parse_action(c: u8) -> Result<KittyAction, KittyParseError> {
         b'c' => Ok(KittyAction::AnimationCompose),
         _ => Err(KittyParseError::UnknownAction(c)),
     }
+}
+
+/// Parse the `e=` value: an action letter, or any other ASCII letter.
+///
+/// A value whose first byte is not an ASCII letter is malformed. The error
+/// does not carry the byte, so nothing the sender wrote reaches a log.
+fn parse_feature_query_target(c: u8) -> Result<FeatureQueryTarget, KittyParseError> {
+    if !c.is_ascii_alphabetic() {
+        return Err(KittyParseError::InvalidControlPair(
+            "feature query target 'e' is not an ASCII letter".to_owned(),
+        ));
+    }
+    Ok(parse_action(c).map_or(FeatureQueryTarget::Unknown(c), FeatureQueryTarget::Action))
 }
 
 /// Parse a `u32` from a byte slice representing an ASCII decimal number.
@@ -479,13 +581,26 @@ fn apply_control_pair(
         b'X' => ctrl.cell_x_offset = Some(parse_u32(value)?),
         b'Y' => ctrl.cell_y_offset = Some(parse_u32(value)?),
         b'z' => ctrl.z_index = Some(parse_i32(value)?),
-        b'C' => ctrl.no_cursor_movement = parse_u32(value)? != 0,
+        b'C' => {
+            let sent = parse_u32(value)?;
+            ctrl.no_cursor_movement = sent != 0;
+            ctrl.sent_values.no_cursor_movement = Some(sent);
+        }
         b'd' => {
             ctrl.delete_target = Some(parse_delete_target(value[0])?);
             ctrl.delete_free_data = value[0].is_ascii_uppercase();
         }
-        b'U' => ctrl.unicode_placeholder = parse_u32(value)? != 0,
-        b'N' => ctrl.usage_hint = ImageUsageHint::from_mask(parse_u32(value)?),
+        b'U' => {
+            let sent = parse_u32(value)?;
+            ctrl.unicode_placeholder = sent != 0;
+            ctrl.sent_values.unicode_placeholder = Some(sent);
+        }
+        b'N' => {
+            let sent = parse_u32(value)?;
+            ctrl.usage_hint = ImageUsageHint::from_mask(sent);
+            ctrl.sent_values.usage_hint = Some(sent);
+        }
+        b'e' => ctrl.feature_query = Some(parse_feature_query_target(value[0])?),
         // Relative-placement keys. P/Q are unsigned; H/V are signed.
         b'P' => ctrl.parent_image_id = Some(parse_u32(value)?),
         b'Q' => ctrl.parent_placement_id = Some(parse_u32(value)?),
@@ -824,6 +939,191 @@ pub fn format_kitty_response_body(
     })
     .collect();
     format!("G{};{msg}", keys.join(","))
+}
+
+/// The keys a feature-query reply can report, in the order it lists them:
+/// ASCII order of the key letter, uppercase before lowercase.
+///
+/// The protocol lets the keys come in any order; a fixed one keeps replies
+/// reproducible. `a`, `i`, `I`, `m`, `q` and `e` are never in this list:
+/// `i` and `e` are written first, and the others are never echoed.
+const FEATURE_REPORT_KEYS: [u8; 25] = *b"CHNOPQSUVXYcdfhoprstvwxyz";
+
+/// Whether `action` reads image data (`t=`, `f=`, `s=`, `v=`, `o=`, `S=`,
+/// `O=`, `N=` all apply): a transmission, a query that loads, or a frame.
+const fn loads_image_data(action: KittyAction) -> bool {
+    matches!(
+        action,
+        KittyAction::Transmit
+            | KittyAction::Query
+            | KittyAction::TransmitAndDisplay
+            | KittyAction::AnimationFrame
+    )
+}
+
+/// Whether `action` creates a placement (`a=T`, `a=p`).
+const fn creates_placement(action: KittyAction) -> bool {
+    matches!(action, KittyAction::TransmitAndDisplay | KittyAction::Put)
+}
+
+/// `value` as a feature-query value when it is not the default `0`.
+fn nonzero_value(value: Option<u32>) -> Option<String> {
+    value.filter(|&n| n != 0).map(|n| n.to_string())
+}
+
+/// Like [`nonzero_value`] for a signed key; the sign is echoed as sent.
+fn nonzero_signed_value(value: Option<i32>) -> Option<String> {
+    value.filter(|&n| n != 0).map(|n| n.to_string())
+}
+
+/// The value a feature-query reply reports for `key` when the query names
+/// `action`, or `None` when the key is not reported.
+///
+/// A key is reported when the query sent it with a non-default value that
+/// freminal honours for `action`, read as that action reads it (`X` is a
+/// pixel offset for a placement but the composition mode of a frame, for
+/// instance). `files` says whether the host media (`t=f`, `t=t`, `t=s`) can
+/// be used at all: while it cannot, they are not supported.
+///
+/// Gaps, each reported truthfully by omission:
+///
+/// - `z` is never reported for a placement (`a=T`, `a=p`): images always draw
+///   over text.
+/// - `N`, `C` and `U` are reported only when the value sent was exactly `1`,
+///   the one non-default value each has; `N=3` or `C=2` is not reported.
+fn feature_query_value(
+    action: KittyAction,
+    key: u8,
+    control: &KittyControlData,
+    files: KittyFileTransmission,
+) -> Option<String> {
+    use KittyAction::{AnimationCompose, AnimationControl, AnimationFrame, Delete};
+
+    let one = || String::from("1");
+    match key {
+        b'C' if creates_placement(action) || action == AnimationCompose => {
+            (control.sent_values.no_cursor_movement == Some(1)).then(one)
+        }
+        b'H' if creates_placement(action) => nonzero_signed_value(control.h_offset),
+        b'V' if creates_placement(action) => nonzero_signed_value(control.v_offset),
+        b'N' if loads_image_data(action) => (control.sent_values.usage_hint == Some(1)).then(one),
+        b'O' if loads_image_data(action) => nonzero_value(control.data_offset),
+        b'P' if creates_placement(action) => nonzero_value(control.parent_image_id),
+        b'Q' if creates_placement(action) => nonzero_value(control.parent_placement_id),
+        b'S' if loads_image_data(action) => nonzero_value(control.data_size),
+        b'U' if creates_placement(action) => {
+            (control.sent_values.unicode_placeholder == Some(1)).then(one)
+        }
+        b'X' if creates_placement(action) || action == AnimationCompose => {
+            nonzero_value(control.cell_x_offset)
+        }
+        // For a frame `X` is the composition mode: only overwrite (`X=1`) is
+        // a non-default value.
+        b'X' if action == AnimationFrame => (control.cell_x_offset == Some(1)).then(one),
+        b'Y' if creates_placement(action)
+            || matches!(action, AnimationFrame | AnimationCompose) =>
+        {
+            nonzero_value(control.cell_y_offset)
+        }
+        b'c' if creates_placement(action)
+            || matches!(action, AnimationFrame | AnimationControl | AnimationCompose) =>
+        {
+            nonzero_value(control.display_cols)
+        }
+        b'd' if action == Delete => {
+            let target = control.delete_target?;
+            let letter = target.letter();
+            // `d=a` is the default; its uppercase form frees data and is not.
+            match (target, control.delete_free_data) {
+                (KittyDeleteTarget::All, false) => None,
+                (_, true) => Some(letter.to_ascii_uppercase().to_string()),
+                (_, false) => Some(letter.to_string()),
+            }
+        }
+        // `f=32` is the default. Indexed colour has no animation frames.
+        b'f' if loads_image_data(action) => match control.format? {
+            KittyFormat::Rgba => None,
+            KittyFormat::Indexed8 | KittyFormat::IndexedAlpha16 if action == AnimationFrame => None,
+            format => Some(format.code().to_string()),
+        },
+        b'h' if creates_placement(action) || action == AnimationCompose => {
+            nonzero_value(control.src_rect_height)
+        }
+        b'o' if loads_image_data(action) => control
+            .compression
+            .map(|KittyCompression::Zlib| "z".to_owned()),
+        b'p' if creates_placement(action) => nonzero_value(control.placement_id),
+        b'r' if creates_placement(action)
+            || matches!(action, AnimationFrame | AnimationControl | AnimationCompose) =>
+        {
+            nonzero_value(control.display_rows)
+        }
+        b's' if loads_image_data(action) => nonzero_value(control.src_width),
+        // For `a=a` `s` is the animation state: 1 (stop), 2 (wait for
+        // frames) or 3 (run).
+        b's' if action == AnimationControl => control
+            .src_width
+            .filter(|n| (1..=3).contains(n))
+            .map(|n| n.to_string()),
+        b't' if loads_image_data(action) && files == KittyFileTransmission::Allowed => {
+            match control.transmission? {
+                KittyTransmission::Direct => None,
+                KittyTransmission::File => Some("f".to_owned()),
+                KittyTransmission::TempFile => Some("t".to_owned()),
+                KittyTransmission::SharedMemory => Some("s".to_owned()),
+            }
+        }
+        b'v' if loads_image_data(action) || action == AnimationControl => {
+            nonzero_value(control.src_height)
+        }
+        b'w' if creates_placement(action) || action == AnimationCompose => {
+            nonzero_value(control.src_rect_width)
+        }
+        b'x' if creates_placement(action)
+            || matches!(action, AnimationFrame | AnimationCompose | Delete) =>
+        {
+            nonzero_value(control.src_x)
+        }
+        b'y' if creates_placement(action)
+            || matches!(action, AnimationFrame | AnimationCompose | Delete) =>
+        {
+            nonzero_value(control.src_y)
+        }
+        b'z' if matches!(action, AnimationFrame | AnimationControl | Delete) => {
+            nonzero_signed_value(control.z_index)
+        }
+        _ => None,
+    }
+}
+
+/// Format the body of the reply to a feature query (`a=q` with `e=`).
+///
+/// The result carries no framing, like [`format_kitty_response_body`]. It is
+/// `Gi=<image_id>,e=<action>,<key=value,...>;OK`: the image id, then `e` to say
+/// the action is supported, then every key of `control` that has a non-default
+/// value freminal supports for that action, in [`FEATURE_REPORT_KEYS`] order.
+/// For an `e` that is not an action letter the reply is `Gi=<image_id>;OK`
+/// with no `e` and no other keys: the action is not supported.
+///
+/// The reply is built only from parsed numbers and letters, never from the
+/// payload. `files` is the host's file-transmission policy; see
+/// [`feature_query_value`].
+#[must_use]
+pub fn format_feature_query_reply_body(
+    image_id: u32,
+    target: FeatureQueryTarget,
+    control: &KittyControlData,
+    files: KittyFileTransmission,
+) -> String {
+    let mut keys = vec![format!("i={image_id}")];
+    if let FeatureQueryTarget::Action(action) = target {
+        keys.push(format!("e={}", action.letter()));
+        keys.extend(FEATURE_REPORT_KEYS.iter().filter_map(|&key| {
+            feature_query_value(action, key, control, files)
+                .map(|value| format!("{}={value}", char::from(key)))
+        }));
+    }
+    format!("G{};OK", keys.join(","))
 }
 
 #[cfg(test)]
@@ -1798,5 +2098,338 @@ mod tests {
         apc.push(b'\\');
         let err = parse_kitty_graphics(&apc).unwrap_err();
         assert!(matches!(err, KittyParseError::InvalidControlPair(_)));
+    }
+
+    // ------------------------------------------------------------------
+    // Feature query (`a=q` with `e=`)
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn parse_feature_query_target_maps_every_action_letter() {
+        for (letter, action) in [
+            ('q', KittyAction::Query),
+            ('t', KittyAction::Transmit),
+            ('T', KittyAction::TransmitAndDisplay),
+            ('p', KittyAction::Put),
+            ('d', KittyAction::Delete),
+            ('f', KittyAction::AnimationFrame),
+            ('a', KittyAction::AnimationControl),
+            ('c', KittyAction::AnimationCompose),
+        ] {
+            let cmd = parse_kitty_graphics(&make_apc(&format!("a=q,i=1,e={letter}"), "")).unwrap();
+            assert_eq!(
+                cmd.control.feature_query,
+                Some(FeatureQueryTarget::Action(action)),
+                "e={letter}"
+            );
+            assert_eq!(action.letter(), letter, "the letter round-trips");
+        }
+    }
+
+    #[test]
+    fn parse_feature_query_target_keeps_a_non_action_letter() {
+        for letter in *b"zZx" {
+            let control = format!("a=q,i=1,e={}", char::from(letter));
+            let cmd = parse_kitty_graphics(&make_apc(&control, "")).unwrap();
+            assert_eq!(
+                cmd.control.feature_query,
+                Some(FeatureQueryTarget::Unknown(letter))
+            );
+        }
+    }
+
+    #[test]
+    fn parse_feature_query_target_rejects_a_non_letter() {
+        for value in ["1", "-", "%", "=", "\u{e9}"] {
+            let err =
+                parse_kitty_graphics(&make_apc(&format!("a=q,i=1,e={value}"), "")).unwrap_err();
+            assert!(
+                matches!(err, KittyParseError::InvalidControlPair(_)),
+                "e={value:?} must be a parse error, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_feature_query_target_error_does_not_echo_the_value() {
+        let err = parse_kitty_graphics(&make_apc("a=q,i=1,e=%", "")).unwrap_err();
+        assert!(!err.to_string().contains('%'), "{err}");
+    }
+
+    #[test]
+    fn feature_query_is_absent_by_default() {
+        let cmd = parse_kitty_graphics(&make_apc("a=q,i=1", "AAAA")).unwrap();
+        assert_eq!(cmd.control.feature_query, None);
+    }
+
+    /// The reply body to `a=q,i=31,<query>` from a host that `files` the
+    /// file media.
+    fn feature_reply_with(query: &str, files: KittyFileTransmission) -> String {
+        let cmd = parse_kitty_graphics(&make_apc(&format!("a=q,i=31,{query}"), "AAAA")).unwrap();
+        let target = cmd.control.feature_query.expect("the query names e=");
+        format_feature_query_reply_body(31, target, &cmd.control, files)
+    }
+
+    /// [`feature_reply_with`] for a host that refuses file media.
+    fn feature_reply(query: &str) -> String {
+        feature_reply_with(query, KittyFileTransmission::Refused)
+    }
+
+    #[test]
+    fn feature_query_spec_example_unicode_placeholder_and_cursor_policy() {
+        assert_eq!(feature_reply("e=T,U=1,C=1"), "Gi=31,e=T,C=1,U=1;OK");
+    }
+
+    #[test]
+    fn feature_query_spec_example_animation_frame_and_overwrite_mode() {
+        assert_eq!(feature_reply("e=f,r=1,X=1"), "Gi=31,e=f,X=1,r=1;OK");
+    }
+
+    #[test]
+    fn feature_query_reports_the_image_id_and_e_first_then_keys_in_ascii_order() {
+        assert_eq!(
+            feature_reply(
+                "e=T,z=3,y=2,x=1,w=5,v=6,s=7,r=8,p=9,o=z,h=4,f=24,c=3,Y=2,X=1,V=-1,U=1,S=9,Q=2,P=1,O=3,N=1,H=-2,C=1"
+            ),
+            "Gi=31,e=T,C=1,H=-2,N=1,O=3,P=1,Q=2,S=9,U=1,V=-1,X=1,Y=2,c=3,f=24,h=4,o=z,p=9,r=8,s=7,v=6,w=5,x=1,y=2;OK"
+        );
+    }
+
+    #[test]
+    fn feature_query_without_other_keys_reports_only_e() {
+        for letter in ["t", "T", "q", "p", "d", "f", "a", "c"] {
+            assert_eq!(
+                feature_reply(&format!("e={letter}")),
+                format!("Gi=31,e={letter};OK")
+            );
+        }
+    }
+
+    #[test]
+    fn feature_query_for_a_non_action_letter_has_no_e_and_no_keys() {
+        assert_eq!(feature_reply("e=z,f=24,s=1,U=1"), "Gi=31;OK");
+        assert_eq!(feature_reply("e=Z"), "Gi=31;OK");
+    }
+
+    #[test]
+    fn feature_query_omits_default_valued_keys_even_when_sent() {
+        assert_eq!(
+            feature_reply_with(
+                "e=T,t=d,f=32,x=0,y=0,X=0,s=0,C=0,U=0,p=0,N=0,z=0",
+                KittyFileTransmission::Allowed
+            ),
+            "Gi=31,e=T;OK"
+        );
+        assert_eq!(feature_reply("e=d,d=a,x=0,z=0"), "Gi=31,e=d;OK");
+    }
+
+    #[test]
+    fn feature_query_never_echoes_a_i_i_m_or_q() {
+        assert_eq!(feature_reply("e=t,m=1,q=1,I=0"), "Gi=31,e=t;OK");
+    }
+
+    #[test]
+    fn feature_query_reports_f8_and_f16_for_loads_but_not_for_frames() {
+        for load in ["t", "q", "T"] {
+            assert_eq!(
+                feature_reply(&format!("e={load},f=8")),
+                format!("Gi=31,e={load},f=8;OK")
+            );
+            assert_eq!(
+                feature_reply(&format!("e={load},f=16")),
+                format!("Gi=31,e={load},f=16;OK")
+            );
+        }
+        assert_eq!(feature_reply("e=f,f=8"), "Gi=31,e=f;OK");
+        assert_eq!(feature_reply("e=f,f=16"), "Gi=31,e=f;OK");
+        assert_eq!(feature_reply("e=f,f=24"), "Gi=31,e=f,f=24;OK");
+        assert_eq!(feature_reply("e=f,f=100"), "Gi=31,e=f,f=100;OK");
+    }
+
+    #[test]
+    fn feature_query_reports_z_signed_for_frames_animation_and_delete_only() {
+        assert_eq!(feature_reply("e=f,z=-1"), "Gi=31,e=f,z=-1;OK");
+        assert_eq!(feature_reply("e=a,z=-1"), "Gi=31,e=a,z=-1;OK");
+        assert_eq!(feature_reply("e=a,z=40"), "Gi=31,e=a,z=40;OK");
+        assert_eq!(feature_reply("e=d,z=-5"), "Gi=31,e=d,z=-5;OK");
+        // Layering against text is not implemented for placements.
+        for withheld in ["T", "p", "t", "q", "c"] {
+            assert_eq!(
+                feature_reply(&format!("e={withheld},z=-1")),
+                format!("Gi=31,e={withheld};OK"),
+                "z is not reported for e={withheld}"
+            );
+        }
+    }
+
+    #[test]
+    fn feature_query_host_media_follow_the_file_transmission_policy() {
+        for target in ["t", "T", "q", "f"] {
+            for (medium, letter) in [("f", "f"), ("t", "t"), ("s", "s")] {
+                let query = format!("e={target},t={medium}");
+                assert_eq!(
+                    feature_reply_with(&query, KittyFileTransmission::Refused),
+                    format!("Gi=31,e={target};OK"),
+                    "t={medium} is omitted while file media are refused (e={target})"
+                );
+                assert_eq!(
+                    feature_reply_with(&query, KittyFileTransmission::Allowed),
+                    format!("Gi=31,e={target},t={letter};OK"),
+                    "t={medium} is reported once file media are allowed (e={target})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn feature_query_ignores_t_for_actions_that_do_not_load() {
+        assert_eq!(
+            feature_reply_with("e=p,t=f", KittyFileTransmission::Allowed),
+            "Gi=31,e=p;OK"
+        );
+        assert_eq!(
+            feature_reply_with("e=a,t=f", KittyFileTransmission::Allowed),
+            "Gi=31,e=a;OK"
+        );
+    }
+
+    #[test]
+    fn feature_query_usage_hint_is_reported_as_one_for_loads_only() {
+        for load in ["t", "T", "q", "f"] {
+            assert_eq!(
+                feature_reply(&format!("e={load},N=1")),
+                format!("Gi=31,e={load},N=1;OK")
+            );
+            assert_eq!(
+                feature_reply(&format!("e={load},N=2")),
+                format!("Gi=31,e={load};OK"),
+                "N=2 has no defined bit"
+            );
+        }
+        assert_eq!(feature_reply("e=p,N=1"), "Gi=31,e=p;OK");
+        assert_eq!(feature_reply("e=a,N=1"), "Gi=31,e=a;OK");
+    }
+
+    #[test]
+    fn feature_query_flag_keys_are_reported_only_when_sent_as_exactly_one() {
+        // N is a bitmask whose bit 0 behaves as transient, and C and U act on
+        // any non-zero value; the reply still only claims the value 1.
+        assert_eq!(feature_reply("e=T,N=3"), "Gi=31,e=T;OK");
+        assert_eq!(feature_reply("e=T,N=1"), "Gi=31,e=T,N=1;OK");
+        assert_eq!(feature_reply("e=T,C=2"), "Gi=31,e=T;OK");
+        assert_eq!(feature_reply("e=T,C=1"), "Gi=31,e=T,C=1;OK");
+        assert_eq!(feature_reply("e=T,U=2"), "Gi=31,e=T;OK");
+        assert_eq!(feature_reply("e=T,U=1"), "Gi=31,e=T,U=1;OK");
+        assert_eq!(feature_reply("e=p,C=2,U=2"), "Gi=31,e=p;OK");
+        assert_eq!(feature_reply("e=c,C=2"), "Gi=31,e=c;OK");
+        assert_eq!(feature_reply("e=c,C=1"), "Gi=31,e=c,C=1;OK");
+        // The overwrite composition mode of a frame is `X=1` and nothing else.
+        assert_eq!(feature_reply("e=f,X=2"), "Gi=31,e=f;OK");
+        assert_eq!(feature_reply("e=f,X=1"), "Gi=31,e=f,X=1;OK");
+    }
+
+    #[test]
+    fn sent_values_keep_the_wire_value_without_changing_the_parsed_flags() {
+        let cmd = parse_kitty_graphics(&make_apc("a=T,N=3,C=2,U=5", "")).unwrap();
+        assert_eq!(cmd.control.usage_hint, ImageUsageHint::Transient);
+        assert!(cmd.control.no_cursor_movement);
+        assert!(cmd.control.unicode_placeholder);
+        assert_eq!(
+            cmd.control.sent_values,
+            SentFlagValues {
+                usage_hint: Some(3),
+                no_cursor_movement: Some(2),
+                unicode_placeholder: Some(5),
+            }
+        );
+
+        let absent = parse_kitty_graphics(&make_apc("a=T", "")).unwrap();
+        assert_eq!(absent.control.sent_values, SentFlagValues::default());
+    }
+
+    #[test]
+    fn feature_query_load_keys_for_transmit_and_query() {
+        for target in ["t", "q"] {
+            assert_eq!(
+                feature_reply(&format!("e={target},f=100,o=z,s=2,v=3,S=40,O=8")),
+                format!("Gi=31,e={target},O=8,S=40,f=100,o=z,s=2,v=3;OK")
+            );
+            // Placement keys do not belong to a plain transmission.
+            assert_eq!(
+                feature_reply(&format!(
+                    "e={target},x=1,y=1,w=1,h=1,X=1,Y=1,C=1,p=1,c=1,r=1,U=1,P=1,Q=1,H=1,V=1"
+                )),
+                format!("Gi=31,e={target};OK")
+            );
+        }
+    }
+
+    #[test]
+    fn feature_query_put_reports_placement_keys_only() {
+        assert_eq!(
+            feature_reply(
+                "e=p,x=1,y=2,w=3,h=4,X=5,Y=6,C=1,p=7,c=8,r=9,U=1,P=2,Q=3,H=-1,V=-2,f=24,s=1,t=f,N=1,z=1"
+            ),
+            "Gi=31,e=p,C=1,H=-1,P=2,Q=3,U=1,V=-2,X=5,Y=6,c=8,h=4,p=7,r=9,w=3,x=1,y=2;OK"
+        );
+    }
+
+    #[test]
+    fn feature_query_animation_control_reports_state_frame_gap_and_loops() {
+        assert_eq!(
+            feature_reply("e=a,s=3,r=2,z=-1,c=4,v=5,x=9,X=1"),
+            "Gi=31,e=a,c=4,r=2,s=3,v=5,z=-1;OK"
+        );
+        assert_eq!(feature_reply("e=a,s=1"), "Gi=31,e=a,s=1;OK");
+        assert_eq!(feature_reply("e=a,s=4"), "Gi=31,e=a;OK", "s is a state 1-3");
+    }
+
+    #[test]
+    fn feature_query_frame_composition_mode_reports_only_overwrite() {
+        assert_eq!(feature_reply("e=f,X=1"), "Gi=31,e=f,X=1;OK");
+        assert_eq!(feature_reply("e=f,X=2"), "Gi=31,e=f;OK");
+        assert_eq!(
+            feature_reply("e=f,Y=16777215,x=1,y=2,c=3,r=4"),
+            "Gi=31,e=f,Y=16777215,c=3,r=4,x=1,y=2;OK"
+        );
+    }
+
+    #[test]
+    fn feature_query_compose_reports_rects_offsets_and_blend() {
+        assert_eq!(
+            feature_reply("e=c,r=1,c=2,x=3,y=4,w=5,h=6,X=7,Y=8,C=1"),
+            "Gi=31,e=c,C=1,X=7,Y=8,c=2,h=6,r=1,w=5,x=3,y=4;OK"
+        );
+    }
+
+    #[test]
+    fn feature_query_delete_reports_target_case_and_coordinates() {
+        assert_eq!(feature_reply("e=d,d=i"), "Gi=31,e=d,d=i;OK");
+        assert_eq!(feature_reply("e=d,d=Z,z=-1"), "Gi=31,e=d,d=Z,z=-1;OK");
+        assert_eq!(feature_reply("e=d,d=A"), "Gi=31,e=d,d=A;OK");
+        assert_eq!(feature_reply("e=d,d=r,x=3,y=9"), "Gi=31,e=d,d=r,x=3,y=9;OK");
+        for letter in "ainNcCfFpPqQrRxXyYzZ".chars() {
+            assert_eq!(
+                feature_reply(&format!("e=d,d={letter}")),
+                if letter == 'a' {
+                    "Gi=31,e=d;OK".to_owned()
+                } else {
+                    format!("Gi=31,e=d,d={letter};OK")
+                },
+                "d={letter}"
+            );
+        }
+    }
+
+    #[test]
+    fn feature_query_reply_is_built_from_the_keys_never_the_payload() {
+        let cmd = parse_kitty_graphics(&make_apc("a=q,i=31,e=T,s=1", "c2VjcmV0")).unwrap();
+        let reply = format_feature_query_reply_body(
+            31,
+            FeatureQueryTarget::Action(KittyAction::TransmitAndDisplay),
+            &cmd.control,
+            KittyFileTransmission::Refused,
+        );
+        assert_eq!(reply, "Gi=31,e=T,s=1;OK");
     }
 }

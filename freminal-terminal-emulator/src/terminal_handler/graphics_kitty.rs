@@ -9,6 +9,8 @@
 //!
 //! - Dispatch (`handle_kitty_graphics`) — routes commands by action type
 //! - Query (`handle_kitty_query`) — responds to `a=q` capability queries
+//! - Feature query (`handle_kitty_feature_query`) — answers `a=q` with `e=`
+//!   from what freminal supports, without loading anything
 //! - Chunked transfer (`handle_kitty_chunk_start`, `handle_kitty_chunk`) — assembles
 //!   multi-chunk payloads before dispatch
 //! - Single-command path (`handle_kitty_single`) — decodes payload and places image
@@ -26,8 +28,9 @@ use std::collections::HashSet;
 use conv2::ValueFrom;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::kitty_graphics::{
-    ImageUsageHint, KittyAction, KittyControlData, KittyFormat, KittyGraphicsCommand,
-    KittyGraphicsError, KittyResponseId, KittyTransmission, format_kitty_response_body,
+    FeatureQueryTarget, ImageUsageHint, KittyAction, KittyControlData, KittyFormat,
+    KittyGraphicsCommand, KittyGraphicsError, KittyResponseId, KittyTransmission, SentFlagValues,
+    format_feature_query_reply_body, format_kitty_response_body,
 };
 use freminal_common::buffer_states::row_number::RowNumber;
 
@@ -1565,10 +1568,17 @@ fn read_kitty_shm_object(
 /// against a default with `more_data` and `quiet` reset is therefore exact:
 /// it stays correct as `KittyControlData` gains keys, because any key set to
 /// a non-default value makes the chunk a new command instead.
+///
+/// The exact sent values (`sent_values`) and the feature-query target are
+/// read only by a feature query, which never reaches this check, so they are
+/// reset with `m` and `q`: a stray `e=` or `N=2` does not turn a chunk into a
+/// new command.
 fn is_bare_continuation(control: &KittyControlData) -> bool {
     let mut rest = control.clone();
     rest.more_data = false;
     rest.quiet = 0;
+    rest.sent_values = SentFlagValues::default();
+    rest.feature_query = None;
     rest == KittyControlData::default()
 }
 
@@ -1607,6 +1617,16 @@ impl TerminalHandler {
         // continuation chunk too.
         if cmd.control.names_both_image_id_and_number() {
             self.reject_kitty_command_with_both_ids(&cmd);
+            return;
+        }
+
+        // A feature query is answered before the transfer state is looked at:
+        // it has no effect on a chunked transfer in progress, and its `m=`
+        // and payload are ignored, so it is never a chunk of one.
+        if cmd.control.action == Some(KittyAction::Query)
+            && let Some(target) = cmd.control.feature_query
+        {
+            self.handle_kitty_feature_query(&cmd, target);
             return;
         }
 
@@ -1759,6 +1779,31 @@ impl TerminalHandler {
         if self.decode_kitty_payload(cmd, id, quiet).is_some() {
             self.send_kitty_reply(id, quiet, Ok(()));
         }
+    }
+
+    /// Handle a feature query: `a=q` with an `e=` key.
+    ///
+    /// It asks which keys freminal supports for the action `e=` names and
+    /// performs nothing: no image is loaded or stored, and the payload, `m=`
+    /// and any transfer in progress are left alone. Like every query it must
+    /// carry `i=`; with `I=` alone, or neither, it is not answered (both ids
+    /// is rejected earlier). The reply is always `OK`, so `q=1` and `q=2`
+    /// both suppress it; [`Self::send_kitty_reply_formatted`] applies both
+    /// rules. See [`format_feature_query_reply_body`] for the reply and the
+    /// supported keys.
+    fn handle_kitty_feature_query(&self, cmd: &KittyGraphicsCommand, target: FeatureQueryTarget) {
+        let id = KittyResponseId {
+            image_id: cmd.control.sent_image_id().unwrap_or_default(),
+            ..KittyResponseId::default()
+        };
+        self.send_kitty_reply_formatted(id, cmd.control.quiet, Ok(()), || {
+            format_feature_query_reply_body(
+                id.image_id,
+                target,
+                &cmd.control,
+                self.host_capabilities.kitty_file_transmission,
+            )
+        });
     }
 
     /// Start a chunked Kitty graphics transfer (first chunk, `m=1`).
@@ -4209,6 +4254,22 @@ impl TerminalHandler {
         quiet: u8,
         outcome: Result<(), KittyGraphicsError>,
     ) {
+        self.send_kitty_reply_formatted(id, quiet, outcome, || {
+            format_kitty_response_body(id, Ok(()))
+        });
+    }
+
+    /// [`Self::send_kitty_reply`] with the body of a successful reply supplied
+    /// by `ok_body`, for a reply that carries more than the ids (the feature
+    /// query). The gate and `q=` are applied here, before `ok_body` runs, so
+    /// every reply follows one rule. An error is formatted as usual.
+    fn send_kitty_reply_formatted(
+        &self,
+        id: KittyResponseId,
+        quiet: u8,
+        outcome: Result<(), KittyGraphicsError>,
+        ok_body: impl FnOnce() -> String,
+    ) {
         if !id.is_addressed() {
             return;
         }
@@ -4217,7 +4278,7 @@ impl TerminalHandler {
                 if quiet >= 1 {
                     return;
                 }
-                format_kitty_response_body(id, Ok(()))
+                ok_body()
             }
             Err(error) => {
                 // quiet=2 suppresses all responses (including errors).
@@ -4236,9 +4297,9 @@ impl TerminalHandler {
 
     /// Handle `a=d` — delete images.
     ///
-    /// Supports the most common delete targets: delete all (`d=a`/`d=A`),
-    /// delete by ID (`d=i`/`d=I`), and delete at cursor (`d=c`/`d=C`).
-    /// Unsupported targets are logged and ignored.
+    /// Every `d=` target is implemented, each in its lowercase form (remove
+    /// the placements, keep the image data) and its uppercase form (also free
+    /// the data once nothing references it). An absent `d=` means `d=a`.
     fn handle_kitty_delete(&mut self, cmd: &KittyGraphicsCommand) {
         use freminal_common::buffer_states::kitty_graphics::KittyDeleteTarget;
 
