@@ -1003,6 +1003,69 @@ fn non_kitty_payload_dropped_for_nesting_depth_does_not_disturb_a_transfer() {
     assert_eq!(cells, vec![(0, 0)]);
 }
 
+// ─── an 8-bit APC after another sequence in a dropped payload ───────────────
+
+/// A middle chunk that is an SGR followed by a kitty command introduced by the
+/// 8-bit C1 APC (`0x9F`): the command is the payload's second sequence.
+const SGR_THEN_EIGHT_BIT_KITTY_MIDDLE: &[u8] = b"\x1b[m\x9fGm=1;\x1b\\";
+/// The abandon reply under S8C1T, which frames replies with 8-bit C1 controls.
+const KITTY_EFBIG_REPLY_7_8BIT: &[u8] =
+    b"\x9fGi=7;EFBIG:chunked transfer exceeds the size limit\x9c";
+/// A successful transfer's reply under S8C1T.
+const KITTY_OK_REPLY_7_8BIT: &[u8] = b"\x9fGi=7;OK\x9c";
+
+/// `run_transfer_with_wrapped_middle`, with `set_s8c1t` fed first.
+fn run_transfer_with_wrapped_middle_after(
+    set_s8c1t: &[u8],
+    middle: &[u8],
+    levels: usize,
+) -> (TerminalState, Receiver<PtyWrite>) {
+    let (mut state, rx) = make_state();
+    state.handle_incoming_data(set_s8c1t);
+    state.handle_incoming_data(KITTY_FIRST_CHUNK);
+    state.handle_incoming_data(&tmux_nest(middle, levels));
+    state.handle_incoming_data(KITTY_FINAL_CHUNK);
+    (state, rx)
+}
+
+#[test]
+fn eight_bit_apc_after_another_sequence_in_a_depth_dropped_payload_abandons_the_transfer() {
+    // Under S8C1T the replay would have run the `0x9F G` chunk, so its loss
+    // is reported: one EFBIG, no image, and the next command works.
+    let (mut state, rx) = run_transfer_with_wrapped_middle_after(
+        b"\x1b G",
+        SGR_THEN_EIGHT_BIT_KITTY_MIDDLE,
+        MAX_NEST + 1,
+    );
+    assert_eq!(replies(&rx), vec![KITTY_EFBIG_REPLY_7_8BIT.to_vec()]);
+    assert_eq!(image_cells(&state), vec![], "no image may be stored");
+
+    state.handle_incoming_data(KITTY_TRANSMIT_AND_PLACE);
+    assert_eq!(image_cells(&state), vec![(0, 0)]);
+    assert_eq!(replies(&rx), Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn eight_bit_apc_after_another_sequence_in_a_depth_dropped_payload_is_text_in_seven_bit_mode() {
+    // Without S8C1T the `0x9F` is text and no kitty command was lost: the
+    // transfer completes around it.
+    let (state, rx) =
+        run_transfer_with_wrapped_middle_after(b"", SGR_THEN_EIGHT_BIT_KITTY_MIDDLE, MAX_NEST + 1);
+    assert_eq!(replies(&rx), vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+    assert_eq!(image_cells(&state), vec![(0, 0)]);
+}
+
+#[test]
+fn utf8_continuation_0x9f_in_a_depth_dropped_payload_is_not_a_lost_kitty_command() {
+    let (state, rx) = run_transfer_with_wrapped_middle_after(
+        b"\x1b G",
+        b"\x1b[m\xc3\x9fGm=1;\x1b\\",
+        MAX_NEST + 1,
+    );
+    assert_eq!(replies(&rx), vec![KITTY_OK_REPLY_7_8BIT.to_vec()]);
+    assert_eq!(image_cells(&state), vec![(0, 0)]);
+}
+
 // ─── an oversize kitty APC, 7-bit or 8-bit introducer ───────────────────────
 
 /// A middle chunk longer than the APC cap, introduced by `introducer`

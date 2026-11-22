@@ -3,9 +3,12 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use freminal_common::buffer_states::terminal_output::TerminalOutput;
+use freminal_common::buffer_states::{
+    modes::{decanm::Decanm, s8c1t::S8c1t},
+    terminal_output::TerminalOutput,
+};
 
-use crate::ansi::{ParserOutcome, PrevByte};
+use crate::ansi::{FreminalAnsiParser, ParserInner, ParserOutcome, PrevByte};
 use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
 
 /// Maximum size of a DCS sequence, in bytes.
@@ -32,25 +35,38 @@ pub const MAX_DCS_BYTES: usize = 64 * 1024 * 1024;
 /// [`DcsKind::Other`].
 const KIND_PREFIX_BYTES: usize = 4096;
 
+/// The parser modes a tmux passthrough payload is replayed under: the DECANM
+/// and S8C1T state in force where its wrapper sits in the byte stream.
+///
+/// Both decide how the replay parser reads a payload. Under S8C1T the byte
+/// `0x9F` is an 8-bit APC introducer, but VT52 mode has no 8-bit C1 controls,
+/// so the classification of a dropped payload needs both.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ReplayModes {
+    pub(crate) vt52_mode: Decanm,
+    pub(crate) s8c1t_mode: S8c1t,
+}
+
 /// What a DCS sequence carries, as far as the parser needs to know once it has
 /// released the body.
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 enum DcsKind {
     /// A `DCS tmux;` wrapper whose payload contains a kitty graphics APC
-    /// (`ESC _ G`, with the ESC doubled on the wire) within the examined
-    /// prefix.
+    /// (`ESC _ G`, or `0x9F G` where the replay parser reads it as one, with
+    /// the ESC doubled on the wire) within the examined prefix.
     TmuxWrappedKittyGraphics,
     /// Anything else.
     Other,
 }
 
 impl DcsKind {
-    /// The kind of the sequence stored so far (`P` followed by the body).
-    fn of(sequence: &[u8]) -> Self {
+    /// The kind of the sequence stored so far (`P` followed by the body),
+    /// whose payload would be replayed under `modes`.
+    fn of(sequence: &[u8], modes: ReplayModes) -> Self {
         let Some(body) = bounded_prefix(sequence).strip_prefix(b"Ptmux;") else {
             return Self::Other;
         };
-        if passthrough_payload_is_kitty_graphics(&undouble_esc(body)) {
+        if passthrough_payload_is_kitty_graphics(&undouble_esc(body), modes) {
             Self::TmuxWrappedKittyGraphics
         } else {
             Self::Other
@@ -84,18 +100,66 @@ pub(crate) fn undouble_esc(data: &[u8]) -> Vec<u8> {
 /// it passes the handler's checks (at least two bytes, starting with ESC) and
 /// a kitty graphics APC (`ESC _ G`) starts anywhere in its first
 /// [`KIND_PREFIX_BYTES`] bytes, directly or inside a further `DCS tmux;`
-/// wrapper at any depth the prefix reaches.
+/// wrapper at any depth the prefix reaches. `modes` are the parser modes the
+/// payload is replayed under.
 ///
-/// Only a bounded prefix of the payload is examined. Only the 7-bit `ESC _`
-/// introducer counts. A payload starts with ESC and `ESC 0x9F` is not an APC in
-/// the parser that replays the payload, so an 8-bit `0x9F G` can never be the
-/// first sequence. A `0x9F` after an earlier sequence is an APC only while
-/// 8-bit C1 controls are in force and it does not continue a UTF-8 character:
-/// state this classification does not have, so that form is not reported.
+/// Only a bounded prefix of the payload is examined. The 7-bit `ESC _`
+/// introducer always counts. The 8-bit APC introducer `0x9F` counts exactly
+/// where the replay parser would read it as one: at the start of a sequence
+/// after the first (a payload starts with ESC, and `ESC 0x9F` is not an APC),
+/// only while 8-bit C1 controls are in force and DECANM is ANSI (a payload may
+/// switch S8C1T itself), and not where `0x9F` continues a UTF-8 character or
+/// sits inside a string body. That is decided by running the real parser over
+/// the prefix, so it cannot drift from the replay. A nested wrapper's payload
+/// is classified under `modes` as they were on entry; a mode change earlier in
+/// the outer payload is not carried into it.
 #[must_use]
-pub(crate) fn passthrough_payload_is_kitty_graphics(payload: &[u8]) -> bool {
+pub(crate) fn passthrough_payload_is_kitty_graphics(payload: &[u8], modes: ReplayModes) -> bool {
     let prefix = bounded_prefix(payload);
-    prefix.len() >= 2 && prefix.first() == Some(&0x1b) && stream_starts_kitty_graphics(prefix)
+    prefix.len() >= 2
+        && prefix.first() == Some(&0x1b)
+        && stream_starts_kitty_graphics(prefix, modes)
+}
+
+/// Whether a kitty graphics APC starts anywhere in `stream`, a parsed byte
+/// stream whose ESC bytes are not doubled: `ESC _ G` (see
+/// [`stream_starts_seven_bit_kitty_apc`]) or the 8-bit `0x9F G` (see
+/// [`stream_starts_eight_bit_kitty_apc`]).
+fn stream_starts_kitty_graphics(stream: &[u8], modes: ReplayModes) -> bool {
+    stream_starts_seven_bit_kitty_apc(stream, modes)
+        || stream_starts_eight_bit_kitty_apc(stream, modes)
+}
+
+/// Whether the 8-bit C1 APC (`0x9F`) followed by `G` starts a sequence in
+/// `stream`, as the parser that replays a payload under `modes` would read it.
+///
+/// The prefix is fed to a fresh [`FreminalAnsiParser`] seeded with `modes`, one
+/// byte at a time, and a `0x9F` counts when it moves the parser from some
+/// other state into its APC state and `G` follows. The parser already applies
+/// the rules that make `0x9F` an introducer (S8C1T in force, ANSI mode, a
+/// ground-state boundary, not a UTF-8 continuation byte) and follows mode
+/// changes inside the stream. Only a dropped payload reaches this, and a
+/// stream without a `0x9F` byte is not parsed at all.
+fn stream_starts_eight_bit_kitty_apc(stream: &[u8], modes: ReplayModes) -> bool {
+    const C1_APC: u8 = 0x9f;
+    if !stream.contains(&C1_APC) {
+        return false;
+    }
+    let mut parser = FreminalAnsiParser::new();
+    parser.vt52_mode = modes.vt52_mode;
+    parser.s8c1t_mode = modes.s8c1t_mode;
+    for (index, &b) in stream.iter().enumerate() {
+        let was_in_apc = matches!(parser.inner, ParserInner::Apc(_));
+        let _ = parser.push(&[b]);
+        if b == C1_APC
+            && !was_in_apc
+            && matches!(parser.inner, ParserInner::Apc(_))
+            && stream.get(index + 1) == Some(&b'G')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a kitty graphics APC (`ESC _ G`) starts anywhere in `stream`, a
@@ -108,7 +172,7 @@ pub(crate) fn passthrough_payload_is_kitty_graphics(payload: &[u8]) -> bool {
 /// with ESC, as the handler requires) and scanning resumes at the ESC that ends
 /// it. Every step moves forward and every nested stream is shorter than the
 /// one that holds it, so the scan terminates.
-fn stream_starts_kitty_graphics(stream: &[u8]) -> bool {
+fn stream_starts_seven_bit_kitty_apc(stream: &[u8], modes: ReplayModes) -> bool {
     const ESC: u8 = 0x1b;
     let mut i = 0;
     while let Some(offset) = stream
@@ -129,7 +193,7 @@ fn stream_starts_kitty_graphics(stream: &[u8]) -> bool {
             let nested = undouble_esc(body.get(..body_len).unwrap_or(body));
             if nested.len() >= 2
                 && nested.first() == Some(&ESC)
-                && stream_starts_kitty_graphics(&nested)
+                && stream_starts_kitty_graphics(&nested, modes)
             {
                 return true;
             }
@@ -213,6 +277,9 @@ pub struct DcsParser {
     /// Accumulated sequence bytes, starting with `P`.
     pub sequence: Vec<u8>,
     state: DcsState,
+    /// The modes a tmux passthrough payload in this sequence is replayed
+    /// under, which decide whether a dropped one held a kitty graphics command.
+    replay_modes: ReplayModes,
     /// The cap in force, which tests lower so that the over-cap path can be
     /// driven without 64 MiB of input. Production always uses
     /// [`MAX_DCS_BYTES`], so the field does not exist outside tests.
@@ -232,9 +299,19 @@ impl DcsParser {
         Self {
             sequence: vec![b'P'],
             state: DcsState::Accumulating,
+            replay_modes: ReplayModes::default(),
             #[cfg(test)]
             max_bytes: MAX_DCS_BYTES,
         }
+    }
+
+    /// This parser, with a tmux payload in the sequence it parses to be
+    /// replayed under `replay_modes` (the DECANM / S8C1T state in force where
+    /// the sequence starts) instead of the power-on modes.
+    #[must_use]
+    pub(crate) const fn with_replay_modes(mut self, replay_modes: ReplayModes) -> Self {
+        self.replay_modes = replay_modes;
+        self
     }
 
     /// A parser whose cap is `max_bytes` instead of [`MAX_DCS_BYTES`].
@@ -498,7 +575,7 @@ impl DcsParser {
             report_dropped(
                 cap,
                 self.sequence.len(),
-                DcsKind::of(&self.sequence),
+                DcsKind::of(&self.sequence, self.replay_modes),
                 output,
             );
             self.sequence = Vec::new();
@@ -537,7 +614,7 @@ impl DcsParser {
         self.state = DcsState::Overflow {
             total: self.sequence.len(),
             terminator,
-            kind: DcsKind::of(&self.sequence),
+            kind: DcsKind::of(&self.sequence, self.replay_modes),
         };
         self.sequence = Vec::new();
     }
@@ -558,9 +635,40 @@ fn report_dropped(cap: usize, total: usize, kind: DcsKind, output: &mut Vec<Term
 
 #[cfg(test)]
 mod tests {
-    use super::{DcsKind, DcsParser, KIND_PREFIX_BYTES, MAX_DCS_BYTES, undouble_esc};
+    use super::{
+        DcsKind, DcsParser, KIND_PREFIX_BYTES, MAX_DCS_BYTES, ReplayModes,
+        passthrough_payload_is_kitty_graphics, undouble_esc,
+    };
     use crate::ansi::{FreminalAnsiParser, ParserOutcome};
-    use freminal_common::buffer_states::terminal_output::TerminalOutput;
+    use freminal_common::buffer_states::{
+        modes::{decanm::Decanm, s8c1t::S8c1t},
+        terminal_output::TerminalOutput,
+    };
+
+    /// 7-bit controls, ANSI mode: the modes a payload is replayed under unless
+    /// the application switched them.
+    const SEVEN_BIT: ReplayModes = ReplayModes {
+        vt52_mode: Decanm::Ansi,
+        s8c1t_mode: S8c1t::SevenBit,
+    };
+    /// 8-bit C1 controls in force, ANSI mode.
+    const EIGHT_BIT: ReplayModes = ReplayModes {
+        vt52_mode: Decanm::Ansi,
+        s8c1t_mode: S8c1t::EightBit,
+    };
+    /// 8-bit C1 controls selected, but VT52 mode (which has none).
+    const EIGHT_BIT_VT52: ReplayModes = ReplayModes {
+        vt52_mode: Decanm::Vt52,
+        s8c1t_mode: S8c1t::EightBit,
+    };
+
+    fn kind_of(sequence: &[u8]) -> DcsKind {
+        DcsKind::of(sequence, SEVEN_BIT)
+    }
+
+    fn is_kitty(payload: &[u8]) -> bool {
+        passthrough_payload_is_kitty_graphics(payload, SEVEN_BIT)
+    }
 
     #[test]
     fn default_creates_valid_parser() {
@@ -1115,9 +1223,9 @@ mod tests {
 
     #[test]
     fn kind_is_kitty_only_for_a_tmux_wrapper_around_a_kitty_apc() {
-        assert_eq!(DcsKind::of(TMUX_KITTY), DcsKind::TmuxWrappedKittyGraphics);
+        assert_eq!(kind_of(TMUX_KITTY), DcsKind::TmuxWrappedKittyGraphics);
         assert_eq!(
-            DcsKind::of(b"Ptmux;\x1b\x1b_Ga=q,i=1;\x1b\x1b\\"),
+            kind_of(b"Ptmux;\x1b\x1b_Ga=q,i=1;\x1b\x1b\\"),
             DcsKind::TmuxWrappedKittyGraphics
         );
 
@@ -1134,7 +1242,7 @@ mod tests {
             b"P\x1b_Gi=7,m=1;",          // plain DCS: not a tmux wrapper
             b"Pxtmux;\x1b\x1b_Gi=7",     // `tmux;` is not the introducer
         ] {
-            assert_eq!(DcsKind::of(other), DcsKind::Other, "{other:?}");
+            assert_eq!(kind_of(other), DcsKind::Other, "{other:?}");
         }
     }
 
@@ -1142,13 +1250,13 @@ mod tests {
     fn kind_looks_through_nested_tmux_wrappers() {
         // `Ptmux;` + (ESC doubled) `ESC P tmux;` + (doubled again) `ESC _ G`.
         let two = nested_stored(b"\x1b_Gi=7,m=1;", 2);
-        assert_eq!(DcsKind::of(&two), DcsKind::TmuxWrappedKittyGraphics);
+        assert_eq!(kind_of(&two), DcsKind::TmuxWrappedKittyGraphics);
         let three = nested_stored(b"\x1b_Gi=7,m=1;", 3);
-        assert_eq!(DcsKind::of(&three), DcsKind::TmuxWrappedKittyGraphics);
+        assert_eq!(kind_of(&three), DcsKind::TmuxWrappedKittyGraphics);
 
         // A non-kitty command at the bottom of the nest is not reported.
         let osc = nested_stored(b"\x1b]0;title\x07", 3);
-        assert_eq!(DcsKind::of(&osc), DcsKind::Other);
+        assert_eq!(kind_of(&osc), DcsKind::Other);
     }
 
     #[test]
@@ -1158,19 +1266,17 @@ mod tests {
         // not an unbounded scan.
         let deep = nested_stored(b"\x1b_Gi=7,m=1;", 14);
         assert!(deep.len() > KIND_PREFIX_BYTES);
-        assert_eq!(DcsKind::of(&deep), DcsKind::Other);
+        assert_eq!(kind_of(&deep), DcsKind::Other);
 
         // The prefix is cut at the cap, so a long body after a kitty
         // introducer does not change the answer.
         let mut long = TMUX_KITTY.to_vec();
         long.resize(KIND_PREFIX_BYTES * 4, b'x');
-        assert_eq!(DcsKind::of(&long), DcsKind::TmuxWrappedKittyGraphics);
+        assert_eq!(kind_of(&long), DcsKind::TmuxWrappedKittyGraphics);
     }
 
     #[test]
     fn passthrough_payload_kind_is_a_kitty_apc_or_a_wrapper_around_one() {
-        use super::passthrough_payload_is_kitty_graphics as is_kitty;
-
         assert!(is_kitty(b"\x1b_Gi=7,m=1;AAAA\x1b\\"));
         // One level deeper: the payload is itself a tmux wrapper (ESC still
         // doubled inside it) around a kitty APC.
@@ -1310,50 +1416,47 @@ mod tests {
     #[test]
     fn kind_finds_a_kitty_command_after_another_sequence_in_the_payload() {
         assert_eq!(
-            DcsKind::of(TMUX_SGR_THEN_KITTY),
+            kind_of(TMUX_SGR_THEN_KITTY),
             DcsKind::TmuxWrappedKittyGraphics
         );
         // After an OSC that a bare ESC ended, and after text.
         assert_eq!(
-            DcsKind::of(b"Ptmux;\x1b\x1b]0;t\x1b\x1b_Gi=7,m=1;"),
+            kind_of(b"Ptmux;\x1b\x1b]0;t\x1b\x1b_Gi=7,m=1;"),
             DcsKind::TmuxWrappedKittyGraphics
         );
         assert_eq!(
-            DcsKind::of(b"Ptmux;\x1b\x1b[mhello\x1b\x1b_Gi=7,m=1;"),
+            kind_of(b"Ptmux;\x1b\x1b[mhello\x1b\x1b_Gi=7,m=1;"),
             DcsKind::TmuxWrappedKittyGraphics
         );
         // After a nested wrapper that ended, still at this level.
         assert_eq!(
-            DcsKind::of(b"Ptmux;\x1b\x1bPtmux;\x1b\x1b\x1b\x1b[m\x1b\x1b\\\x1b\x1b_Gi=7,m=1;"),
+            kind_of(b"Ptmux;\x1b\x1bPtmux;\x1b\x1b\x1b\x1b[m\x1b\x1b\\\x1b\x1b_Gi=7,m=1;"),
             DcsKind::TmuxWrappedKittyGraphics
         );
 
         // The other command after the SGR is not kitty graphics.
-        assert_eq!(
-            DcsKind::of(b"Ptmux;\x1b\x1b[m\x1b\x1b_Aa=q;"),
-            DcsKind::Other
-        );
-        assert_eq!(DcsKind::of(b"Ptmux;\x1b\x1b[m\x1b\x1b]0;t"), DcsKind::Other);
+        assert_eq!(kind_of(b"Ptmux;\x1b\x1b[m\x1b\x1b_Aa=q;"), DcsKind::Other);
+        assert_eq!(kind_of(b"Ptmux;\x1b\x1b[m\x1b\x1b]0;t"), DcsKind::Other);
         // A single ESC cannot occur in a tmux body, and `_G` without one is
         // text.
-        assert_eq!(DcsKind::of(b"Ptmux;\x1b\x1b[m_Gi=7"), DcsKind::Other);
+        assert_eq!(kind_of(b"Ptmux;\x1b\x1b[m_Gi=7"), DcsKind::Other);
     }
 
     #[test]
     fn kind_does_not_report_a_kitty_command_the_handler_would_not_replay() {
         // The handler drops a payload that does not start with ESC, so the
         // chunk behind it never runs and is not reported.
-        assert_eq!(DcsKind::of(b"Ptmux;text\x1b\x1b_Gi=7,m=1;"), DcsKind::Other);
+        assert_eq!(kind_of(b"Ptmux;text\x1b\x1b_Gi=7,m=1;"), DcsKind::Other);
         // The same holds for a nested wrapper's payload.
         assert_eq!(
-            DcsKind::of(b"Ptmux;\x1b\x1bPtmux;text\x1b\x1b\x1b\x1b_Gi=7,m=1;"),
+            kind_of(b"Ptmux;\x1b\x1bPtmux;text\x1b\x1b\x1b\x1b_Gi=7,m=1;"),
             DcsKind::Other
         );
         // And a nested wrapper's data does not leak into the outer scan: the
         // doubled `ESC ESC _ G` inside it is data of the wrapper, and the
         // wrapper's own payload (`text ESC _ G`) does not start with ESC.
         assert_eq!(
-            DcsKind::of(b"Ptmux;\x1b\x1b[m\x1b\x1bPtmux;text\x1b\x1b\x1b\x1b_Gi=7;"),
+            kind_of(b"Ptmux;\x1b\x1b[m\x1b\x1bPtmux;text\x1b\x1b\x1b\x1b_Gi=7;"),
             DcsKind::Other
         );
     }
@@ -1373,25 +1476,23 @@ mod tests {
         // prefix. The ESC pair is four bytes (ESC ESC _ G) from the bound.
         let last_inside = KIND_PREFIX_BYTES - 4;
         assert_eq!(
-            DcsKind::of(&stored_with_kitty_at(last_inside)),
+            kind_of(&stored_with_kitty_at(last_inside)),
             DcsKind::TmuxWrappedKittyGraphics,
             "`G` is the last byte of the prefix"
         );
         assert_eq!(
-            DcsKind::of(&stored_with_kitty_at(last_inside + 1)),
+            kind_of(&stored_with_kitty_at(last_inside + 1)),
             DcsKind::Other,
             "`G` is one byte past the prefix"
         );
         assert_eq!(
-            DcsKind::of(&stored_with_kitty_at(KIND_PREFIX_BYTES * 3)),
+            kind_of(&stored_with_kitty_at(KIND_PREFIX_BYTES * 3)),
             DcsKind::Other
         );
     }
 
     #[test]
     fn passthrough_payload_finds_a_kitty_command_after_another_sequence() {
-        use super::passthrough_payload_is_kitty_graphics as is_kitty;
-
         assert!(is_kitty(b"\x1b[m\x1b_Gi=7,m=1;AAAA\x1b\\"));
         assert!(is_kitty(b"\x1b]0;t\x07\x1b_Gi=7,m=1;"));
         assert!(is_kitty(b"\x1b[mtext\x1b_Gi=7,m=1;"));
@@ -1423,8 +1524,6 @@ mod tests {
 
     #[test]
     fn passthrough_payload_scans_the_kitty_command_up_to_the_prefix_bound_and_no_further() {
-        use super::passthrough_payload_is_kitty_graphics as is_kitty;
-
         // `ESC _ G` is three bytes: it fits when its ESC is at bound - 3.
         assert!(is_kitty(&payload_with_kitty_at(KIND_PREFIX_BYTES - 3)));
         assert!(!is_kitty(&payload_with_kitty_at(KIND_PREFIX_BYTES - 2)));
@@ -1433,26 +1532,130 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // The 8-bit APC introducer is not a kitty command inside a payload
+    // The 8-bit APC introducer inside a payload
     // ------------------------------------------------------------------
 
     #[test]
-    fn eight_bit_apc_is_not_a_kitty_command_inside_a_tmux_payload() {
-        use super::passthrough_payload_is_kitty_graphics as is_kitty;
-
+    fn eight_bit_apc_is_not_a_kitty_command_at_the_start_of_a_tmux_payload() {
         // A payload starts with ESC, and `ESC 0x9F` is not an APC: the replay
-        // parser reads it as an unrecognised escape.
-        assert!(!is_kitty(b"\x1b\x9fGi=7,m=1;AAAA\x1b\\"));
-        // Same through a wrapper (ESC doubled), as stored and as nested.
-        assert_eq!(DcsKind::of(b"Ptmux;\x1b\x1b\x9fGi=7,m=1;"), DcsKind::Other);
-        assert_eq!(DcsKind::of(b"Ptmux;\x9fGi=7,m=1;"), DcsKind::Other);
-        assert!(!is_kitty(b"\x1bPtmux;\x1b\x1b\x9fGi=7,m=1;"));
+        // parser reads it as an unrecognised escape, in either mode.
+        for modes in [SEVEN_BIT, EIGHT_BIT] {
+            let is_kitty = |p: &[u8]| passthrough_payload_is_kitty_graphics(p, modes);
+            assert!(!is_kitty(b"\x1b\x9fGi=7,m=1;AAAA\x1b\\"), "{modes:?}");
+            assert!(!is_kitty(b"\x1bPtmux;\x1b\x1b\x9fGi=7,m=1;"), "{modes:?}");
+            assert_eq!(
+                DcsKind::of(b"Ptmux;\x1b\x1b\x9fGi=7,m=1;", modes),
+                DcsKind::Other,
+                "{modes:?}"
+            );
+            assert_eq!(
+                DcsKind::of(b"Ptmux;\x9fGi=7,m=1;", modes),
+                DcsKind::Other,
+                "{modes:?}"
+            );
+        }
         // The 7-bit form of each does count.
         assert!(is_kitty(b"\x1b_Gi=7,m=1;"));
         assert_eq!(
-            DcsKind::of(b"Ptmux;\x1b\x1b_Gi=7,m=1;"),
+            kind_of(b"Ptmux;\x1b\x1b_Gi=7,m=1;"),
             DcsKind::TmuxWrappedKittyGraphics
         );
+    }
+
+    #[test]
+    fn eight_bit_apc_after_another_sequence_counts_only_under_s8c1t() {
+        let payload = b"\x1b[m\x9fGi=7,m=1;AAAA\x1b\\";
+        assert!(passthrough_payload_is_kitty_graphics(payload, EIGHT_BIT));
+        assert!(!passthrough_payload_is_kitty_graphics(payload, SEVEN_BIT));
+        // VT52 mode has no 8-bit C1 controls.
+        assert!(!passthrough_payload_is_kitty_graphics(
+            payload,
+            EIGHT_BIT_VT52
+        ));
+
+        // The stored form of a wrapper around it (ESC doubled).
+        let stored = b"Ptmux;\x1b\x1b[m\x9fGi=7,m=1;";
+        assert_eq!(
+            DcsKind::of(stored, EIGHT_BIT),
+            DcsKind::TmuxWrappedKittyGraphics
+        );
+        assert_eq!(DcsKind::of(stored, SEVEN_BIT), DcsKind::Other);
+        assert_eq!(DcsKind::of(stored, EIGHT_BIT_VT52), DcsKind::Other);
+
+        // After text and after an OSC the string ended, too.
+        assert!(passthrough_payload_is_kitty_graphics(
+            b"\x1b[mtext\x9fGi=7,m=1;",
+            EIGHT_BIT
+        ));
+        assert!(passthrough_payload_is_kitty_graphics(
+            b"\x1b]0;t\x07\x9fGi=7,m=1;",
+            EIGHT_BIT
+        ));
+        // Inside a nested wrapper that follows another sequence.
+        assert!(passthrough_payload_is_kitty_graphics(
+            b"\x1b[m\x1bPtmux;\x1b\x1b[m\x9fGi=7,m=1;",
+            EIGHT_BIT
+        ));
+    }
+
+    #[test]
+    fn eight_bit_apc_that_is_not_a_kitty_command_is_not_reported() {
+        // Another APC command, and an APC with no command byte.
+        assert!(!passthrough_payload_is_kitty_graphics(
+            b"\x1b[m\x9fAa=q;\x1b\\",
+            EIGHT_BIT
+        ));
+        assert!(!passthrough_payload_is_kitty_graphics(
+            b"\x1b[m\x9f",
+            EIGHT_BIT
+        ));
+    }
+
+    #[test]
+    fn a_0x9f_that_continues_a_utf8_character_is_not_an_apc() {
+        // `ß` is C3 9F: the 0x9F is text, as the replay parser reads it, so
+        // the `G` after it is text too.
+        assert!(!passthrough_payload_is_kitty_graphics(
+            b"\x1b[m\xc3\x9fGi=7,m=1;",
+            EIGHT_BIT
+        ));
+        assert_eq!(
+            DcsKind::of(b"Ptmux;\x1b\x1b[m\xc3\x9fGi=7,m=1;", EIGHT_BIT),
+            DcsKind::Other
+        );
+        // A stray 0x9F after a character that is whole is an introducer again.
+        assert!(passthrough_payload_is_kitty_graphics(
+            b"\x1b[m\xc3\x9f\x9fGi=7,m=1;",
+            EIGHT_BIT
+        ));
+        // And a 0x9F that is not a valid continuation of an open character
+        // breaks it and is an introducer.
+        assert!(passthrough_payload_is_kitty_graphics(
+            b"\x1b[m\xe0\x9fGi=7,m=1;",
+            EIGHT_BIT
+        ));
+    }
+
+    #[test]
+    fn a_0x9f_inside_a_string_body_is_not_an_apc() {
+        // The OSC body is data until BEL, so the 0x9F inside it starts nothing.
+        assert!(!passthrough_payload_is_kitty_graphics(
+            b"\x1b]0;t\x9fGi=7,m=1;\x07",
+            EIGHT_BIT
+        ));
+    }
+
+    #[test]
+    fn a_payload_that_selects_s8c1t_reads_a_later_0x9f_as_an_apc() {
+        // `ESC SP G` is S8C1T: the replay parser follows it, so the 0x9F after
+        // it is an introducer even though the payload started in 7-bit mode.
+        let payload = b"\x1b G\x9fGi=7,m=1;";
+        assert!(passthrough_payload_is_kitty_graphics(payload, SEVEN_BIT));
+        // And `ESC SP F` (S7C1T) takes it away again.
+        assert!(!passthrough_payload_is_kitty_graphics(
+            b"\x1b F\x9fGi=7,m=1;",
+            EIGHT_BIT
+        ));
     }
 
     /// A parser that reads 8-bit C1 controls, capped at `cap` bytes per DCS.
@@ -1501,6 +1704,77 @@ mod tests {
                 "{body:?}"
             );
         }
+    }
+
+    /// A wrapper (7-bit introducer) over a cap of 64 bytes whose payload is
+    /// `body` (stored form, ESC doubled), then padding and the ST, then text.
+    fn oversize_wrapper(body: &[u8]) -> Vec<u8> {
+        let mut wire = b"\x1bPtmux;".to_vec();
+        wire.extend_from_slice(body);
+        wire.extend(std::iter::repeat_n(b'x', 100));
+        wire.extend_from_slice(b"\x1b\\after");
+        wire
+    }
+
+    #[test]
+    fn dropped_wrapper_reports_one_drop_for_an_eight_bit_apc_after_another_sequence_under_s8c1t() {
+        let wire = oversize_wrapper(b"\x1b\x1b[m\x9fGi=7,m=1;");
+        assert_eq!(
+            eight_bit_parser_with_cap(64).push(&wire),
+            vec![
+                TerminalOutput::KittyGraphicsDropped,
+                TerminalOutput::Data(b"after".to_vec()),
+            ]
+        );
+        // The 8-bit DCS introducer carries the same state.
+        let mut eight_dcs = wire;
+        eight_dcs.splice(..2, [0x90]);
+        assert_eq!(
+            eight_bit_parser_with_cap(64).push(&eight_dcs),
+            vec![
+                TerminalOutput::KittyGraphicsDropped,
+                TerminalOutput::Data(b"after".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn dropped_wrapper_reports_nothing_for_an_eight_bit_apc_in_seven_bit_mode() {
+        let wire = oversize_wrapper(b"\x1b\x1b[m\x9fGi=7,m=1;");
+        assert_eq!(
+            FreminalAnsiParser::with_dcs_cap(64).push(&wire),
+            vec![TerminalOutput::Data(b"after".to_vec())]
+        );
+    }
+
+    #[test]
+    fn dropped_wrapper_reports_nothing_for_an_eight_bit_apc_in_vt52_mode() {
+        // The DCS parser is told the payload is replayed under VT52 with 8-bit
+        // controls selected, which reads no 8-bit C1 control.
+        let mut wire = b"tmux;\x1b\x1b[m\x9fGi=7,m=1;".to_vec();
+        wire.extend(std::iter::repeat_n(b'x', 100));
+        wire.extend_from_slice(b"\x1b\\");
+        for (modes, expected) in [
+            (EIGHT_BIT, vec![TerminalOutput::KittyGraphicsDropped]),
+            (EIGHT_BIT_VT52, vec![]),
+        ] {
+            let mut parser = DcsParser::with_cap(64).with_replay_modes(modes);
+            let mut output = Vec::new();
+            let (&last, rest) = wire.split_last().expect("a terminator");
+            push_all(&mut parser, rest, &mut output);
+            let outcome = parser.dcs_parser_inner(last, &mut output);
+            assert!(matches!(outcome, ParserOutcome::Finished), "{outcome:?}");
+            assert_eq!(output, expected, "{modes:?}");
+        }
+    }
+
+    #[test]
+    fn dropped_wrapper_reports_nothing_when_the_0x9f_continues_a_utf8_character() {
+        let wire = oversize_wrapper(b"\x1b\x1b[m\xc3\x9fGi=7,m=1;");
+        assert_eq!(
+            eight_bit_parser_with_cap(64).push(&wire),
+            vec![TerminalOutput::Data(b"after".to_vec())]
+        );
     }
 
     #[test]

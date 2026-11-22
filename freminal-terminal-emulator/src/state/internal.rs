@@ -41,7 +41,10 @@ use std::{fmt::Write as _, time::Instant};
 
 use crate::{
     ansi::{FreminalAnsiParser, Utf8Tracker, apply_parser_mode_change},
-    ansi_components::{dcs::passthrough_payload_is_kitty_graphics, tracer::BoundedDisplay},
+    ansi_components::{
+        dcs::{ReplayModes, passthrough_payload_is_kitty_graphics},
+        tracer::BoundedDisplay,
+    },
     input::{KeyEventMeta, TerminalInput, TerminalInputPayload},
     io::PtyWrite,
 };
@@ -602,7 +605,11 @@ impl TerminalState {
                 // The payload is never parsed, so a kitty graphics chunk in it
                 // is missing from the stream: tell the handler, at the point
                 // the payload would have run, so an open transfer is abandoned.
-                if passthrough_payload_is_kitty_graphics(&payload) {
+                let replay_modes = ReplayModes {
+                    vt52_mode: wire_modes.vt52_mode,
+                    s8c1t_mode: wire_modes.s8c1t_mode,
+                };
+                if passthrough_payload_is_kitty_graphics(&payload, replay_modes) {
                     self.handler
                         .process_output_in_batch(&TerminalOutput::KittyGraphicsDropped);
                 }
@@ -1410,6 +1417,61 @@ mod tests {
         }
     }
 
+    /// The abandon reply under S8C1T, which frames replies with 8-bit C1 controls.
+    const KITTY_EFBIG_REPLY_8BIT: &[u8] =
+        b"\x9fGi=7;EFBIG:chunked transfer exceeds the size limit\x9c";
+    /// A successful transfer's reply under S8C1T.
+    const KITTY_OK_REPLY_8BIT: &[u8] = b"\x9fGi=7;OK\x9c";
+
+    /// The SGR and 8-bit C1 APC chunk that make up a middle chunk whose kitty
+    /// command is introduced by `0x9F` and is not the payload's first sequence.
+    const EIGHT_BIT_MIDDLE_PAYLOAD: &[u8] = b"\x1b[m\x9fGm=1;AAAA\x1b\\";
+
+    #[test]
+    fn eight_bit_apc_after_another_sequence_in_a_payload_dropped_for_depth_is_reported_under_s8c1t()
+    {
+        // Under S8C1T the replay parser would have run the `0x9F G` chunk, so
+        // the dropped payload leaves a hole: one abandon reply, in stream
+        // order.
+        let mut wire = b"\x1b G".to_vec();
+        wire.extend_from_slice(KITTY_FIRST_CHUNK);
+        wire.extend_from_slice(&tmux_nest(
+            EIGHT_BIT_MIDDLE_PAYLOAD,
+            MAX_TMUX_PASSTHROUGH_DEPTH + 1,
+        ));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(
+            pty_replies(&wire),
+            vec![KITTY_EFBIG_REPLY_8BIT.to_vec(), b"\x9b1;1R".to_vec()]
+        );
+    }
+
+    #[test]
+    fn eight_bit_apc_after_another_sequence_in_a_payload_dropped_for_depth_reports_nothing_in_seven_bit_mode()
+     {
+        // Without S8C1T the `0x9F` is text: no kitty command was lost.
+        let mut wire = KITTY_FIRST_CHUNK.to_vec();
+        wire.extend_from_slice(&tmux_nest(
+            EIGHT_BIT_MIDDLE_PAYLOAD,
+            MAX_TMUX_PASSTHROUGH_DEPTH + 1,
+        ));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(pty_replies(&wire), vec![b"\x1b[1;1R".to_vec()]);
+    }
+
+    #[test]
+    fn utf8_continuation_0x9f_in_a_payload_dropped_for_depth_reports_nothing_under_s8c1t() {
+        // `ß` is C3 9F: that 0x9F is text even with 8-bit controls in force.
+        let mut wire = b"\x1b G".to_vec();
+        wire.extend_from_slice(KITTY_FIRST_CHUNK);
+        wire.extend_from_slice(&tmux_nest(
+            b"\x1b[m\xc3\x9fGm=1;AAAA\x1b\\",
+            MAX_TMUX_PASSTHROUGH_DEPTH + 1,
+        ));
+        wire.extend_from_slice(b"\x1b[6n");
+        assert_eq!(pty_replies(&wire), vec![b"\x9b1;1R".to_vec()]);
+    }
+
     /// First chunk of a displayed 2x2 transfer of image 7, expecting more data.
     const KITTY_DISPLAY_FIRST_CHUNK: &[u8] =
         b"\x1b_Ga=T,f=24,s=2,v=2,c=1,r=1,i=7,m=1;AAAAAAAA\x1b\\";
@@ -1460,6 +1522,61 @@ mod tests {
             "the command after the dropped chunk must work"
         );
         assert_eq!(replies(&rx), Vec::<Vec<u8>>::new());
+    }
+
+    /// Run a displayed transfer whose middle chunk is `inner` padded past a
+    /// 256-byte DCS cap inside one tmux wrapper, after `s8c1t` is fed. Returns
+    /// the replies and whether an image was placed.
+    fn run_transfer_with_oversize_wrapper(s8c1t: &[u8], inner: &[u8]) -> (Vec<Vec<u8>>, bool) {
+        const CAP: usize = 256;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = TerminalState::new(tx, None);
+        state.set_win_size(80, 24, 8, 16);
+        state.parser = FreminalAnsiParser::with_dcs_cap(CAP);
+        state.handle_incoming_data(s8c1t);
+        let mut middle = inner.to_vec();
+        middle.extend(std::iter::repeat_n(b'A', CAP * 2));
+        middle.extend_from_slice(b"\x1b\\");
+        state.handle_incoming_data(KITTY_DISPLAY_FIRST_CHUNK);
+        state.handle_incoming_data(&tmux_nest(&middle, 1));
+        state.handle_incoming_data(b"\x1b_Gm=0;AAAAAAAA\x1b\\");
+        let replies = rx
+            .try_iter()
+            .filter_map(|msg| match msg {
+                PtyWrite::Write(bytes) => Some(bytes),
+                PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+            })
+            .collect();
+        let placed = state
+            .handler
+            .visible_image_placements(0)
+            .iter()
+            .any(Option::is_some);
+        (replies, placed)
+    }
+
+    #[test]
+    fn oversize_wrapper_around_an_eight_bit_apc_chunk_abandons_the_transfer_under_s8c1t() {
+        let (replies, placed) = run_transfer_with_oversize_wrapper(b"\x1b G", b"\x1b[m\x9fGm=1;");
+        assert_eq!(replies, vec![KITTY_EFBIG_REPLY_8BIT.to_vec()]);
+        assert!(!placed, "an abandoned transfer must not place an image");
+    }
+
+    #[test]
+    fn oversize_wrapper_around_an_eight_bit_apc_chunk_reports_nothing_in_seven_bit_mode() {
+        // The `0x9F` is text, so the dropped wrapper held no kitty command and
+        // the transfer completes around it.
+        let (replies, placed) = run_transfer_with_oversize_wrapper(b"", b"\x1b[m\x9fGm=1;");
+        assert_eq!(replies, vec![b"\x1b_Gi=7;OK\x1b\\".to_vec()]);
+        assert!(placed);
+    }
+
+    #[test]
+    fn oversize_wrapper_around_a_utf8_continuation_0x9f_reports_nothing_under_s8c1t() {
+        let (replies, placed) =
+            run_transfer_with_oversize_wrapper(b"\x1b G", b"\x1b[m\xc3\x9fGm=1;");
+        assert_eq!(replies, vec![KITTY_OK_REPLY_8BIT.to_vec()]);
+        assert!(placed);
     }
 
     #[test]

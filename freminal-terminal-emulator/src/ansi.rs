@@ -9,7 +9,7 @@ use crate::{
     ansi_components::{
         apc::ApcParser,
         csi::{AnsiCsiParser, CsiBuffers, CsiIntroducer},
-        dcs::DcsParser,
+        dcs::{DcsParser, ReplayModes},
         osc::AnsiOscParser,
         standard::StandardParser,
         tracer::SequenceTraceable,
@@ -435,15 +435,19 @@ impl FreminalAnsiParser {
         }
     }
 
-    /// A fresh DCS sub-parser, under the test cap when one is set.
+    /// A fresh DCS sub-parser, under the test cap when one is set, told the
+    /// DECANM / S8C1T modes in force where the sequence starts (the modes a
+    /// `DCS tmux;` payload in it is replayed under).
     fn new_dcs_parser(&self) -> DcsParser {
+        let replay_modes = ReplayModes {
+            vt52_mode: self.vt52_mode,
+            s8c1t_mode: self.s8c1t_mode,
+        };
         #[cfg(test)]
         if let Some(max_bytes) = self.dcs_cap {
-            return DcsParser::with_cap(max_bytes);
+            return DcsParser::with_cap(max_bytes).with_replay_modes(replay_modes);
         }
-        #[cfg(not(test))]
-        let _ = self;
-        DcsParser::new()
+        DcsParser::new().with_replay_modes(replay_modes)
     }
 
     /// Enter the CSI state, lending the parser's spare buffers to the new
