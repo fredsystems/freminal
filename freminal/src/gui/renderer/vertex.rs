@@ -594,6 +594,9 @@ pub fn build_background_instances(
     // Reuse existing heap allocations — clear but keep capacity.
     instances.clear();
     deco.clear();
+    // The most recent background colour converted for a drawn run: its
+    // source colour, whether it was faint, and the converted RGBA.
+    let mut last_bg: Option<(freminal_common::colors::TerminalColor, bool, [f32; 4])> = None;
 
     for (row_idx, line) in shaped_lines.iter().enumerate() {
         let y_top = gl_f32(row_idx) * gl_f32_u32(cell_height);
@@ -618,20 +621,26 @@ pub fn build_background_instances(
                 continue;
             }
 
-            let [r, g, b, a] = internal_color_to_gl(bg_color_raw, is_faint, colors);
+            // Convert once per colour change, not once per run: runs that
+            // differ only in attributes the background ignores (and the
+            // coloured cells of a mostly-default screen) share one colour, and
+            // the conversion is a call into the palette resolver that is not
+            // worth repeating. The skipped default-background runs above do
+            // not disturb the memo, so it carries across them.
+            let rgba = match last_bg {
+                Some((color, faint, rgba)) if color == bg_color_raw && faint == is_faint => rgba,
+                _ => {
+                    let rgba = internal_color_to_gl(bg_color_raw, is_faint, colors);
+                    last_bg = Some((bg_color_raw, is_faint, rgba));
+                    rgba
+                }
+            };
 
             // Emit one instance per cell in this run.
             // For double-width/height rows, each logical column is 2 physical
             // cells wide, so emit 2 adjacent instances per column.
             let col_count = run_col_count(run);
-            emit_bg_cells(
-                instances,
-                run.col_start,
-                col_count,
-                row_idx,
-                scale,
-                [r, g, b, a],
-            );
+            emit_bg_cells(instances, run.col_start, col_count, row_idx, scale, rgba);
         }
 
         // --- Underline and strikethrough decoration quads ---
@@ -2208,6 +2217,121 @@ mod tests {
             "default background should produce no instances"
         );
         assert_eq!(deco.len(), 0, "no decorations expected");
+    }
+
+    /// One run of a [`multi_run_line`]: its width in cells, background colour
+    /// and decorations.
+    struct TestRun {
+        cells: usize,
+        background: TerminalColor,
+        decorations: FontDecorationFlags,
+    }
+
+    /// A `ShapedLine` of consecutive runs, each `cells` wide with one glyph per
+    /// cell, in the order given.
+    fn multi_run_line(runs: &[TestRun]) -> Arc<ShapedLine> {
+        use crate::gui::font_manager::FaceId;
+        let mut col_start = 0;
+        let mut shaped = Vec::new();
+        for run in runs {
+            shaped.push(ShapedRun {
+                glyphs: (0..run.cells)
+                    .map(|i| ShapedGlyph {
+                        glyph_id: 36,
+                        x_px: gl_f32(col_start + i) * 8.0,
+                        y_offset: 0.0,
+                        face_id: FaceId::PrimaryRegular,
+                        is_color: false,
+                        cell_width: 1,
+                        source_char: '\0',
+                    })
+                    .collect(),
+                col_start,
+                style: crate::gui::font_manager::GlyphStyle::new(false, false),
+                font_weight: FontWeight::Normal,
+                font_decorations: run.decorations,
+                colors: StateColors::default().with_background_color(run.background),
+                url: None,
+                blink: BlinkState::None,
+            });
+            col_start += run.cells;
+        }
+        Arc::new(ShapedLine {
+            runs: shaped,
+            line_width: LineWidth::Normal,
+        })
+    }
+
+    #[test]
+    fn bg_instances_match_per_cell_conversion_across_runs_and_rows() {
+        // The builder reuses the previous run's converted colour when the
+        // colour and faintness are unchanged. Alternating colours, a repeated
+        // colour with and without faint, a default-background run between two
+        // runs of one colour, and a colour carried across a row boundary must
+        // all produce exactly the instances of converting every cell on its own.
+        let mut faint = FontDecorationFlags::empty();
+        faint.insert(FontDecorations::Faint);
+        let plain = FontDecorationFlags::empty();
+        let run = |cells, background, decorations| TestRun {
+            cells,
+            background,
+            decorations,
+        };
+        let rows = [
+            vec![
+                run(2, TerminalColor::Blue, plain),
+                run(1, TerminalColor::DefaultBackground, plain),
+                run(1, TerminalColor::Blue, plain),
+                run(1, TerminalColor::Blue, faint),
+                run(2, TerminalColor::Red, plain),
+                run(1, TerminalColor::Red, plain),
+                run(1, TerminalColor::Blue, faint),
+            ],
+            // Starts with the colour and faintness the previous row ended on.
+            vec![
+                run(2, TerminalColor::Blue, faint),
+                run(1, TerminalColor::Blue, plain),
+                run(1, TerminalColor::Blue, plain),
+            ],
+            // A row of one colour in several runs.
+            vec![
+                run(3, TerminalColor::Green, plain),
+                run(2, TerminalColor::Green, plain),
+            ],
+        ];
+        let lines: Vec<Arc<ShapedLine>> = rows.iter().map(|r| multi_run_line(r)).collect();
+
+        let (bg, _deco) = bg_instances_test(
+            &lines,
+            8,
+            16,
+            false,
+            false,
+            CursorPos::default(),
+            &CursorVisualStyle::BlockCursorSteady,
+        );
+
+        let resolved = mocha_colors();
+        let mut expected = Vec::new();
+        for (row_idx, row) in rows.iter().enumerate() {
+            let mut col = 0;
+            for r in row {
+                for _ in 0..r.cells {
+                    if r.background != TerminalColor::DefaultBackground {
+                        let is_faint = r.decorations.contains(FontDecorations::Faint);
+                        expected.push(gl_f32(col));
+                        expected.push(gl_f32(row_idx));
+                        expected.extend(internal_color_to_gl(r.background, is_faint, &resolved));
+                    }
+                    col += 1;
+                }
+            }
+        }
+        assert_eq!(
+            bg.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "memoised conversion must be bit-identical to per-cell conversion"
+        );
     }
 
     #[test]
