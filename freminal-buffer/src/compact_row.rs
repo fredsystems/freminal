@@ -26,6 +26,7 @@ use std::sync::Arc;
 use conv2::ValueFrom;
 use freminal_common::{
     buffer_states::{
+        cell_width::WidthSource,
         cursor::{ReverseVideo, StateColors},
         fonts::{BlinkState, FontDecorationFlags, FontDecorations, FontWeight, UnderlineStyle},
         format_tag::FormatTag,
@@ -36,14 +37,13 @@ use freminal_common::{
 };
 
 use crate::{
-    cell::Cell,
+    cell::{Cell, CellRole},
     row::{LineWidth, Row, RowJoin, RowOrigin},
 };
 
-// Bit flags used to pack a cell's wide-glyph bookkeeping into a single byte
-// for run-length encoding.
-const WIDE_FLAG_HEAD: u8 = 0b01;
-const WIDE_FLAG_CONTINUATION: u8 = 0b10;
+/// A cell's column role together with where its width came from: the unit
+/// that is run-length encoded alongside the characters.
+type CellClass = (CellRole, WidthSource);
 
 /// Returns `true` if `row` can be losslessly represented as a [`CompactRow`].
 ///
@@ -70,32 +70,64 @@ pub struct CompactRow {
     /// One [`TChar`] per stored cell, in column order. Unlike `Row`, there is
     /// no wide-continuation special-casing here: continuation cells store
     /// whatever `TChar` they actually carried (almost always `TChar::Space`),
-    /// and their wide-glyph role is recovered from `wide_runs`.
+    /// and their wide-glyph role is recovered from `class_runs`.
     chars: Vec<TChar>,
     /// Run-length-encoded formatting: `(tag, run_length)`. Adjacent cells
     /// carrying `==` tags are coalesced into a single run. The sum of all
     /// `run_length`s equals `chars.len()`.
     tag_runs: Vec<(FormatTag, u32)>,
-    /// Run-length-encoded wide-glyph bookkeeping: `(flags, run_length)`,
-    /// where `flags` packs `is_wide_head` (bit 0) and `is_wide_continuation`
-    /// (bit 1). The sum of all `run_length`s equals `chars.len()`.
-    wide_runs: Vec<(u8, u32)>,
+    /// Run-length-encoded column bookkeeping: `((role, width_source),
+    /// run_length)`. The sum of all `run_length`s equals `chars.len()`.
+    class_runs: Vec<(CellClass, u32)>,
     width: usize,
     origin: RowOrigin,
     join: RowJoin,
     line_width: LineWidth,
 }
 
-/// Pack a cell's wide-glyph flags into a single byte for run-length coding.
-const fn wide_flags_of(cell: &Cell) -> u8 {
-    let mut flags = 0u8;
-    if cell.is_head() {
-        flags |= WIDE_FLAG_HEAD;
+/// Byte layout of a serialised [`CellClass`].
+///
+/// The low two bits hold the [`CellRole`] and bit 2 holds the
+/// [`WidthSource`]. Every other bit is reserved and must be zero, as must the
+/// unused role value 3, so a decoder can reject a byte no encoder produced.
+const CLASS_ROLE_MASK: u8 = 0b011;
+const CLASS_ROLE_NARROW: u8 = 0;
+const CLASS_ROLE_WIDE_HEAD: u8 = 1;
+const CLASS_ROLE_WIDE_CONTINUATION: u8 = 2;
+const CLASS_SOURCE_EXPLICIT: u8 = 0b100;
+
+/// Pack a cell's role and width source into a single byte.
+const fn encode_cell_class((role, source): CellClass) -> u8 {
+    let role_bits = match role {
+        CellRole::Narrow => CLASS_ROLE_NARROW,
+        CellRole::WideHead => CLASS_ROLE_WIDE_HEAD,
+        CellRole::WideContinuation => CLASS_ROLE_WIDE_CONTINUATION,
+    };
+    let source_bits = match source {
+        WidthSource::Natural => 0,
+        WidthSource::Explicit => CLASS_SOURCE_EXPLICIT,
+    };
+    role_bits | source_bits
+}
+
+/// Unpack a byte written by [`encode_cell_class`]. `None` for an unknown role
+/// or any reserved bit.
+const fn decode_cell_class(byte: u8) -> Option<CellClass> {
+    if byte & !(CLASS_ROLE_MASK | CLASS_SOURCE_EXPLICIT) != 0 {
+        return None;
     }
-    if cell.is_continuation() {
-        flags |= WIDE_FLAG_CONTINUATION;
-    }
-    flags
+    let role = match byte & CLASS_ROLE_MASK {
+        CLASS_ROLE_NARROW => CellRole::Narrow,
+        CLASS_ROLE_WIDE_HEAD => CellRole::WideHead,
+        CLASS_ROLE_WIDE_CONTINUATION => CellRole::WideContinuation,
+        _ => return None,
+    };
+    let source = if byte & CLASS_SOURCE_EXPLICIT == 0 {
+        WidthSource::Natural
+    } else {
+        WidthSource::Explicit
+    };
+    Some((role, source))
 }
 
 /// Append `value` to a run-length-encoded vec, coalescing with the last run
@@ -143,18 +175,18 @@ impl CompactRow {
 
         let mut chars = Vec::with_capacity(cells.len());
         let mut tag_runs: Vec<(FormatTag, u32)> = Vec::new();
-        let mut wide_runs: Vec<(u8, u32)> = Vec::new();
+        let mut class_runs: Vec<(CellClass, u32)> = Vec::new();
 
         for cell in cells {
             chars.push(*cell.tchar());
             push_run(&mut tag_runs, cell.tag().clone());
-            push_run(&mut wide_runs, wide_flags_of(cell));
+            push_run(&mut class_runs, (cell.role(), cell.width_source()));
         }
 
         Some(Self {
             chars,
             tag_runs,
-            wide_runs,
+            class_runs,
             width: row.max_width(),
             origin: row.origin,
             join: row.join,
@@ -164,7 +196,7 @@ impl CompactRow {
 
     /// Rebuild an equivalent [`Row`] from this compact representation.
     ///
-    /// The rebuilt row's cell contents (value, format, wide-glyph flags),
+    /// The rebuilt row's cell contents (value, format, role, width source),
     /// width, origin, join, and line-width are exactly equal to the source
     /// row's. The rebuilt row's `dirty` flag is *not* part of this identity:
     /// `dirty` is a cache-staleness marker, not row content, and
@@ -172,17 +204,15 @@ impl CompactRow {
     #[must_use]
     pub fn to_row(&self) -> Row {
         let tags = expand_runs(&self.tag_runs);
-        let wide_flags = expand_runs(&self.wide_runs);
+        let classes = expand_runs(&self.class_runs);
 
         let cells: Vec<Cell> = self
             .chars
             .iter()
             .zip(tags)
-            .zip(wide_flags)
-            .map(|((value, tag), flags)| {
-                let is_head = flags & WIDE_FLAG_HEAD != 0;
-                let is_continuation = flags & WIDE_FLAG_CONTINUATION != 0;
-                Cell::from_parts(*value, tag.clone(), is_head, is_continuation)
+            .zip(classes)
+            .map(|((value, tag), (role, source))| {
+                Cell::from_parts(*value, tag.clone(), *role, *source)
             })
             .collect();
 
@@ -198,7 +228,7 @@ impl CompactRow {
     pub const fn heap_bytes(&self) -> usize {
         self.chars.capacity() * core::mem::size_of::<TChar>()
             + self.tag_runs.capacity() * core::mem::size_of::<(FormatTag, u32)>()
-            + self.wide_runs.capacity() * core::mem::size_of::<(u8, u32)>()
+            + self.class_runs.capacity() * core::mem::size_of::<(CellClass, u32)>()
     }
 
     /// Number of distinct format runs. Exposed for tests/diagnostics that
@@ -256,7 +286,7 @@ impl CompactRow {
     /// 64, and each tag run takes at most a few dozen; the guess never has to
     /// be exact because a buffer that outgrows it just grows.
     pub(crate) const fn encoded_len_hint(&self) -> usize {
-        64 + 2 * self.chars.len() + 48 * self.tag_runs.len() + 5 * self.wide_runs.len()
+        64 + 2 * self.chars.len() + 48 * self.tag_runs.len() + 5 * self.class_runs.len()
     }
 
     /// Append this row's serialised form (exactly what [`CompactRow::to_bytes`]
@@ -267,7 +297,7 @@ impl CompactRow {
     /// allocation and the copy out of it.
     pub fn write_bytes(&self, out: &mut Vec<u8>) {
         // Every count below (`chars.len()`, `tag_runs.len()`,
-        // `wide_runs.len()`) is bounded by a single row's column width —
+        // `class_runs.len()`) is bounded by a single row's column width —
         // nowhere near `u32::MAX` in practice. Degrade to `u32::MAX` rather
         // than panicking if it somehow were not, mirroring the
         // `unwrap_or(0)` convention `expand_runs` already established.
@@ -284,10 +314,10 @@ impl CompactRow {
             out.extend_from_slice(&len.to_le_bytes());
         }
 
-        let wide_run_count = u32::value_from(self.wide_runs.len()).unwrap_or(u32::MAX);
-        out.extend_from_slice(&wide_run_count.to_le_bytes());
-        for (flags, len) in &self.wide_runs {
-            out.push(*flags);
+        let class_run_count = u32::value_from(self.class_runs.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&class_run_count.to_le_bytes());
+        for (class, len) in &self.class_runs {
+            out.push(encode_cell_class(*class));
             out.extend_from_slice(&len.to_le_bytes());
         }
 
@@ -324,12 +354,12 @@ impl CompactRow {
             tag_runs.push((tag, len));
         }
 
-        let wide_run_count = usize::value_from(read_u32(bytes, &mut pos)?).unwrap_or(0);
-        let mut wide_runs = Vec::with_capacity(wide_run_count.min(bytes.len()));
-        for _ in 0..wide_run_count {
-            let flags = read_u8(bytes, &mut pos)?;
+        let class_run_count = usize::value_from(read_u32(bytes, &mut pos)?).unwrap_or(0);
+        let mut class_runs = Vec::with_capacity(class_run_count.min(bytes.len()));
+        for _ in 0..class_run_count {
+            let class = decode_cell_class(read_u8(bytes, &mut pos)?)?;
             let len = read_u32(bytes, &mut pos)?;
-            wide_runs.push((flags, len));
+            class_runs.push((class, len));
         }
 
         let width = usize::value_from(read_u64(bytes, &mut pos)?).unwrap_or(usize::MAX);
@@ -341,7 +371,7 @@ impl CompactRow {
             Self {
                 chars,
                 tag_runs,
-                wide_runs,
+                class_runs,
                 width,
                 origin,
                 join,
@@ -1095,7 +1125,7 @@ mod tests {
 
         let compact = CompactRow::from_row(&row).unwrap();
         assert_eq!(compact.tag_runs, []);
-        assert_eq!(compact.wide_runs, []);
+        assert_eq!(compact.class_runs, []);
         assert_eq!(compact.chars, [] as [TChar; 0]);
     }
 
@@ -1194,7 +1224,7 @@ mod tests {
         let compact = CompactRow::from_row(&row).unwrap();
 
         let tag_total: u32 = compact.tag_runs.iter().map(|(_, len)| *len).sum();
-        let wide_total: u32 = compact.wide_runs.iter().map(|(_, len)| *len).sum();
+        let wide_total: u32 = compact.class_runs.iter().map(|(_, len)| *len).sum();
 
         assert_eq!(usize::try_from(tag_total).unwrap(), compact.chars.len());
         assert_eq!(usize::try_from(wide_total).unwrap(), compact.chars.len());
@@ -1694,5 +1724,101 @@ mod tests {
         bytes.extend_from_slice(&1u32.to_le_bytes()); // tag_run_count
         bytes.push(255); // invalid color tag
         assert!(CompactRow::from_bytes(&bytes).is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // Cell role / width source encoding
+    // -----------------------------------------------------------------------
+
+    const ALL_ROLES: [CellRole; 3] = [
+        CellRole::Narrow,
+        CellRole::WideHead,
+        CellRole::WideContinuation,
+    ];
+    const ALL_SOURCES: [WidthSource; 2] = [WidthSource::Natural, WidthSource::Explicit];
+
+    /// A one-cell row whose cell carries `role` and `source` exactly.
+    fn one_cell_row(role: CellRole, source: WidthSource) -> Row {
+        Row::from_cells(
+            4,
+            RowOrigin::HardBreak,
+            RowJoin::NewLogicalLine,
+            vec![Cell::from_parts(
+                TChar::Ascii(b'x'),
+                FormatTag::default(),
+                role,
+                source,
+            )],
+        )
+    }
+
+    /// Index of the class byte in the serialisation of a one-cell row: it is
+    /// followed by a 4-byte run length, an 8-byte width and three single-byte
+    /// row fields.
+    fn class_byte_index(bytes: &[u8]) -> usize {
+        bytes.len() - (1 + 4 + 8 + 3)
+    }
+
+    #[test]
+    fn every_role_and_width_source_round_trips_through_the_row_and_the_bytes() {
+        for role in ALL_ROLES {
+            for source in ALL_SOURCES {
+                let row = one_cell_row(role, source);
+                assert_round_trip_exact(&row);
+
+                let compact = CompactRow::from_row(&row).unwrap();
+                let bytes = compact.to_bytes();
+                let (decoded, consumed) = CompactRow::from_bytes(&bytes).unwrap();
+                assert_eq!(consumed, bytes.len());
+
+                let rebuilt = decoded.to_row();
+                let cell = &rebuilt.cells()[0];
+                assert_eq!(cell.role(), role);
+                assert_eq!(cell.width_source(), source);
+            }
+        }
+    }
+
+    #[test]
+    fn cell_class_bytes_are_distinct_and_decode_to_their_source() {
+        let mut seen = Vec::new();
+        for role in ALL_ROLES {
+            for source in ALL_SOURCES {
+                let byte = encode_cell_class((role, source));
+                assert!(!seen.contains(&byte), "byte {byte} is used twice");
+                seen.push(byte);
+                assert_eq!(decode_cell_class(byte), Some((role, source)));
+            }
+        }
+    }
+
+    #[test]
+    fn from_bytes_rejects_unknown_role_value() {
+        let mut bytes = CompactRow::from_row(&one_cell_row(CellRole::Narrow, WidthSource::Natural))
+            .unwrap()
+            .to_bytes();
+        assert!(CompactRow::from_bytes(&bytes).is_some());
+
+        let at = class_byte_index(&bytes);
+        bytes[at] = 0b011;
+        assert!(CompactRow::from_bytes(&bytes).is_none());
+        bytes[at] = 0b111;
+        assert!(CompactRow::from_bytes(&bytes).is_none());
+    }
+
+    #[test]
+    fn from_bytes_rejects_reserved_class_bits() {
+        let mut bytes = CompactRow::from_row(&one_cell_row(CellRole::Narrow, WidthSource::Natural))
+            .unwrap()
+            .to_bytes();
+        let at = class_byte_index(&bytes);
+        for bit in 3..8 {
+            bytes[at] = 1 << bit;
+            assert!(
+                CompactRow::from_bytes(&bytes).is_none(),
+                "reserved bit {bit} was accepted"
+            );
+        }
+        assert_eq!(decode_cell_class(0xFF), None);
     }
 }

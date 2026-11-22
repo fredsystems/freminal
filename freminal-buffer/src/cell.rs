@@ -4,22 +4,52 @@
 // https://opensource.org/licenses/MIT.
 
 use freminal_common::buffer_states::{
-    cluster_table::ClusterLookup, format_tag::FormatTag, tchar::TChar,
+    cell_width::WidthSource, cluster_table::ClusterLookup, format_tag::FormatTag, tchar::TChar,
 };
 
 use crate::image_store::ImagePlacement;
 
+/// The part a cell plays in the column layout of a row.
+///
+/// A narrow glyph occupies one cell. A wide glyph occupies a head cell followed
+/// by a continuation filler cell for each extra column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CellRole {
+    /// A cell that occupies exactly one column on its own.
+    Narrow,
+    /// The first column of a wide glyph.
+    WideHead,
+    /// A filler for a column beyond the head of a wide glyph.
+    WideContinuation,
+}
+
+impl CellRole {
+    /// The number of columns a cell with this role contributes to a row.
+    ///
+    /// A continuation cell contributes none: its column is already counted by
+    /// the head that precedes it.
+    #[must_use]
+    pub const fn columns(self) -> usize {
+        match self {
+            Self::Narrow => 1,
+            Self::WideHead => 2,
+            Self::WideContinuation => 0,
+        }
+    }
+}
+
 /// A single terminal cell containing a character glyph and its formatting.
 ///
 /// Each cell holds a [`TChar`] (the rendered character), a [`FormatTag`] (colors and
-/// attributes), wide-character bookkeeping flags, and an optional inline image reference.
+/// attributes), its column [`CellRole`] and [`WidthSource`], and an optional inline image
+/// reference.
 /// Empty (unwritten) cells are represented explicitly rather than by absence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cell {
     value: TChar,
     format: FormatTag,
-    is_wide_head: bool,
-    is_wide_continuation: bool,
+    role: CellRole,
+    width_source: WidthSource,
     /// If this cell is part of an inline image, the placement reference.
     /// `None` for normal text cells (the overwhelming majority).
     /// Boxed to keep the common case at 8 bytes (a null pointer).
@@ -31,15 +61,21 @@ impl Cell {
     ///
     /// Wide characters (display width > 1) are automatically marked as heads;
     /// callers must also insert a [`Cell::wide_continuation`] for each extra column.
+    /// The width is derived from the character, so the width source is
+    /// [`WidthSource::Natural`].
     #[must_use]
     pub fn new(value: TChar, format: FormatTag) -> Self {
-        let width = value.display_width();
+        let role = if value.display_width() > 1 {
+            CellRole::WideHead
+        } else {
+            CellRole::Narrow
+        };
 
         Self {
             value,
             format,
-            is_wide_head: width > 1,
-            is_wide_continuation: false,
+            role,
+            width_source: WidthSource::Natural,
             image: None,
         }
     }
@@ -50,8 +86,8 @@ impl Cell {
         Self {
             value: TChar::Space,
             format,
-            is_wide_head: false,
-            is_wide_continuation: false,
+            role: CellRole::Narrow,
+            width_source: WidthSource::Natural,
             image: None,
         }
     }
@@ -65,42 +101,61 @@ impl Cell {
         Self {
             value: TChar::Space, // filler glyph
             format: FormatTag::default(),
-            is_wide_continuation: true,
-            is_wide_head: false,
+            role: CellRole::WideContinuation,
+            width_source: WidthSource::Natural,
             image: None,
         }
     }
 
-    /// Reconstruct a cell from its raw parts, exactly preserving the wide-glyph
-    /// flags as given rather than re-deriving them from `value`'s display width.
+    /// Reconstruct a cell from its raw parts, exactly preserving the role and
+    /// width source as given rather than re-deriving them from `value`'s
+    /// display width.
     ///
     /// This is an internal reconstruction primitive used by
     /// [`crate::compact_row::CompactRow::to_row`] to losslessly rebuild cells
-    /// whose `is_wide_head` / `is_wide_continuation` flags may not agree with
-    /// what [`Cell::new`] would derive — e.g. orphan continuation cells (a
-    /// continuation with no preceding head), or a head cell whose flag was set
-    /// independently of `value.display_width()`. Compact rows never hold
-    /// images, so `image` is always `None`.
+    /// whose role may not agree with what [`Cell::new`] would derive — e.g.
+    /// orphan continuation cells (a continuation with no preceding head), or a
+    /// head cell whose role was set independently of `value.display_width()`.
+    /// Compact rows never hold images, so `image` is always `None`.
     #[must_use]
     pub(crate) const fn from_parts(
         value: TChar,
         format: FormatTag,
-        is_wide_head: bool,
-        is_wide_continuation: bool,
+        role: CellRole,
+        width_source: WidthSource,
     ) -> Self {
         Self {
             value,
             format,
-            is_wide_head,
-            is_wide_continuation,
+            role,
+            width_source,
             image: None,
         }
+    }
+
+    /// Returns the part this cell plays in the column layout of its row.
+    #[must_use]
+    pub const fn role(&self) -> CellRole {
+        self.role
+    }
+
+    /// Returns where this cell's width came from.
+    #[must_use]
+    pub const fn width_source(&self) -> WidthSource {
+        self.width_source
+    }
+
+    /// Returns the number of columns this cell contributes to its row:
+    /// 1 for a narrow cell, 2 for a wide head, 0 for a continuation filler.
+    #[must_use]
+    pub const fn columns(&self) -> usize {
+        self.role.columns()
     }
 
     /// Returns `true` if this cell is the head (first column) of a wide glyph.
     #[must_use]
     pub const fn is_head(&self) -> bool {
-        self.is_wide_head
+        matches!(self.role, CellRole::WideHead)
     }
 
     /// Returns a reference to the character value stored in this cell.
@@ -138,7 +193,7 @@ impl Cell {
     /// Returns `true` if this cell is a wide-character continuation filler.
     #[must_use]
     pub const fn is_continuation(&self) -> bool {
-        self.is_wide_continuation
+        matches!(self.role, CellRole::WideContinuation)
     }
 
     /// Create a cell that represents a portion of an inline image.
@@ -147,8 +202,8 @@ impl Cell {
         Self {
             value: TChar::Space,
             format,
-            is_wide_head: false,
-            is_wide_continuation: false,
+            role: CellRole::Narrow,
+            width_source: WidthSource::Natural,
             image: Some(Box::new(placement)),
         }
     }
@@ -195,26 +250,67 @@ mod cell_tests {
     }
 
     #[test]
-    fn test_cell_from_parts_preserves_arbitrary_flag_combinations() {
-        // Orphan continuation: is_continuation set, but with a non-default
-        // value/format that `Cell::wide_continuation()` could never produce.
-        let orphan = Cell::from_parts(TChar::Ascii(b'X'), FormatTag::default(), false, true);
+    fn test_cell_role_accessors_follow_the_constructor() {
+        let narrow = Cell::new(TChar::Ascii(b'A'), FormatTag::default());
+        assert_eq!(narrow.role(), CellRole::Narrow);
+        assert_eq!(narrow.width_source(), WidthSource::Natural);
+
+        let head = Cell::new(TChar::from('あ'), FormatTag::default());
+        assert_eq!(head.role(), CellRole::WideHead);
+        assert_eq!(head.width_source(), WidthSource::Natural);
+
+        let continuation = Cell::wide_continuation();
+        assert_eq!(continuation.role(), CellRole::WideContinuation);
+        assert_eq!(continuation.width_source(), WidthSource::Natural);
+
+        let blank = Cell::blank_with_tag(FormatTag::default());
+        assert_eq!(blank.role(), CellRole::Narrow);
+        assert_eq!(blank.width_source(), WidthSource::Natural);
+    }
+
+    #[test]
+    fn test_cell_from_parts_preserves_role_and_width_source() {
+        // Orphan continuation: a non-default value that
+        // `Cell::wide_continuation()` could never produce.
+        let orphan = Cell::from_parts(
+            TChar::Ascii(b'X'),
+            FormatTag::default(),
+            CellRole::WideContinuation,
+            WidthSource::Natural,
+        );
         assert_eq!(orphan.tchar(), &TChar::Ascii(b'X'));
         assert!(!orphan.is_head());
         assert!(orphan.is_continuation());
         assert!(!orphan.has_image());
 
-        // Head flag disagreeing with display_width (narrow char marked as head).
-        let mismatched_head =
-            Cell::from_parts(TChar::Ascii(b'A'), FormatTag::default(), true, false);
+        // Head role disagreeing with display_width (narrow char marked as head).
+        let mismatched_head = Cell::from_parts(
+            TChar::Ascii(b'A'),
+            FormatTag::default(),
+            CellRole::WideHead,
+            WidthSource::Explicit,
+        );
         assert!(mismatched_head.is_head());
         assert!(!mismatched_head.is_continuation());
+        assert_eq!(mismatched_head.width_source(), WidthSource::Explicit);
+    }
 
-        // Both flags set simultaneously — never produced by public constructors,
-        // but `from_parts` must still round-trip it exactly.
-        let both = Cell::from_parts(TChar::Space, FormatTag::default(), true, true);
-        assert!(both.is_head());
-        assert!(both.is_continuation());
+    #[test]
+    fn test_cell_columns_follows_the_role() {
+        assert_eq!(CellRole::Narrow.columns(), 1);
+        assert_eq!(CellRole::WideHead.columns(), 2);
+        assert_eq!(CellRole::WideContinuation.columns(), 0);
+
+        assert_eq!(
+            Cell::new(TChar::Ascii(b'A'), FormatTag::default()).columns(),
+            1
+        );
+        assert_eq!(
+            Cell::new(TChar::from('あ'), FormatTag::default()).columns(),
+            2
+        );
+        assert_eq!(Cell::wide_continuation().columns(), 0);
+        assert_eq!(Cell::blank_with_tag(FormatTag::default()).columns(), 1);
     }
 
     #[test]

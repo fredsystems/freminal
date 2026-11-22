@@ -1556,7 +1556,7 @@ mod tests {
 
     #[test]
     fn get_row_width_ascii_chars_returns_zero() {
-        // get_row_width only counts wide-glyph heads; ASCII cells (is_wide_head=false)
+        // get_row_width only counts wide-glyph heads; ASCII cells (narrow role)
         // are not counted.
         let mut row = Row::new(80);
         let tag = FormatTag::default();

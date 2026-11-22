@@ -721,6 +721,13 @@ compares boundaries; tests for the VS15/VS16/SARA AM rules with `WidthSource::Na
 `Explicit`; the 256-byte cap; a test asserting `unicode_segmentation::UNICODE_VERSION` is
 `(17, 0, 0)`.
 
+**Done (134.4b).** Commit `4fc456aa`. Conformance 766 / 766 vectors. `unicode-segmentation`
+1.13.3's `GraphemeCursor` misses the boundary after a Prepend character when the new code point
+is handed over alone with separate pre-context (U+06DD then CR / LF / NUL);
+`continues_cluster` hands over the cell's last code point together with the new one, pinned by
+`control_after_prepend_is_a_boundary`. A printable-ASCII tail is emitted in bulk once the
+preceding cell ends in ASCII.
+
 #### 134.5 — `CellRole` and `WidthSource` on `Cell` (refactor)
 
 Scope: `freminal-buffer/src/cell.rs`, `freminal-buffer/src/compact_row.rs`,

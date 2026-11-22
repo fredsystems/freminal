@@ -1862,7 +1862,7 @@ impl Buffer {
             chars.push(tc);
 
             // `Cell::image_cell` always constructs with
-            // `is_wide_continuation: false`, so an image cell is never
+            // `CellRole::Narrow`, so an image cell is never
             // skipped by the `continue` above — `char_idx` here is exactly
             // the index this placement occupies in `chars`.
             if let Some(placement) = cell.image_placement() {
