@@ -997,10 +997,10 @@ fn wrap_enabled_default() {
 }
 
 #[test]
-fn wrap_disabled_clamps() {
+fn wrap_disabled_overwrites_last_column() {
     // With DECAWM disabled writing 85 chars to an 80-col buffer must:
     // - keep the cursor on row 0
-    // - clamp cursor x to column 79 (last valid column)
+    // - leave the cursor pending-wrap (x = 80)
     // - not create a row 1
     use freminal_common::buffer_states::{
         mode::{Mode, SetMode},
@@ -1024,11 +1024,11 @@ fn wrap_disabled_clamps() {
         0,
         "cursor must remain on row 0 when wrap is disabled"
     );
-    // Cursor must be clamped to the last column.
+    // Cursor must be pending-wrap, past the last column.
     assert_eq!(
         handler.buffer().cursor().pos.x,
-        79,
-        "cursor x must be clamped to 79 (last column) when wrap is disabled"
+        80,
+        "cursor x must be pending-wrap (80) when wrap is disabled"
     );
 }
 

@@ -935,6 +935,11 @@ Parameters from 134.1 (kitty and the spec; xterm differs only for the wide case)
 - Tests: narrow stream, wide at one-remaining, pending-wrap then DECAWM off, DECLRMM margin,
   double-width line.
 
+**Done (134.11).** `Buffer::overwrite_last_columns` replaces both `NoAutoWrap` discard exits:
+constant cost per overflowing run (the last placeable cluster, plus the last wide one when the
+last is narrow), proved equivalent to drawing each cluster in turn by an exhaustive test. Three
+emulator tests that pinned the discard behaviour were rewritten.
+
 #### 134.12 — Delete the remaining width recomputes
 
 Scope: `freminal-common/src/buffer_states/tchar.rs` and any remaining caller found by
