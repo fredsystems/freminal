@@ -1802,6 +1802,10 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   cell size, background, image palette, images), remove the allow; no behaviour change.
 - **Verification:** tests unchanged and green; `check-gl-pixel` green; the allow is gone.
 - **Scheduling:** Task 135, executed after 135.C11 and before 135.11.
+- **Done** (no behaviour change): `FrameDrawInputs<'a>` (`Copy`, 14 fields); the allow is gone.
+  **Pending render-path confirmation** (`render_loop_bench` instanced and render groups, parent
+  of the C25 commit against HEAD, 5% gate) in the next quiet slot. `draw_with_cursor_only_update`
+  (15 parameters, same allow): 135.C28.
 
 #### 135.C26 — `instanced_bg_decorated` regressed about 20% at the 135.13 GUI commit
 
@@ -1853,6 +1857,20 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** a VT52-mode dropped `ESC _ G` payload reports nothing; a payload that sets
   S8C1T and then nests a wrapper around `0x9F G` reports one drop; existing tests green.
 - **Scheduling:** Task 135, executed after 135.C25 and before 135.11.
+
+#### 135.C28 — `draw_with_cursor_only_update` has 15 parameters
+
+- **Surfaced:** 135.C25 implementer report.
+- **Impact:** the cursor-only draw path keeps a `too_many_arguments` allow, as do the test
+  helpers `draw` / `draw_with_colors` in `gpu.rs`'s `upload_byte_attribution_tests`.
+- **Scope:** `freminal/src/gui/renderer/gpu.rs` (the function, the test helpers),
+  `terminal/widget.rs` (its two call sites), `renderer/headless.rs` if it calls it.
+- **Approach:** its own borrowed `CursorOnlyDrawInputs<'a>` (it shares only `deco_verts` and
+  `image_draw_order` with `FrameDrawInputs`, and adds three float totals); the test helpers
+  take `FrameDrawInputs`; remove the three allows. No behaviour change.
+- **Verification:** tests and `check-gl-pixel` green; no `too_many_arguments` allow left in
+  `gpu.rs`; included in the C25 render-path confirmation run.
+- **Scheduling:** Task 135, executed after 135.C27 and before 135.11.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
