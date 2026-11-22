@@ -1951,6 +1951,13 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   quiet machine (decorated cases included); vertex tests unchanged and green.
 - **Scheduling:** Task 135, now (before 135.11 is resumed); the confirmation needs a quiet slot.
 
+#### 135.C32 — `cargo xtask check-docs` failed on the feature-query docs
+
+- **Surfaced:** 135.C31 amendment implementer report; introduced by 135.14.
+- **Impact:** the public doc of `format_feature_query_reply_body` linked the private
+  `FEATURE_REPORT_KEYS` and `feature_query_value`, so `check-docs` (`-D warnings`) failed.
+- **Done:** the two links became code spans; `check-docs` clean.
+
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
 **Goal.** Give kitty placements a first-class model, independent of text cells, so that
@@ -2179,6 +2186,14 @@ Verification, prohibitions and stop condition are as for Task 134's subtasks.
   `perf` must show it inlined into the background builder; if the compiler declines the hint, stop
   and report (no `#[inline(always)]`: `clippy::inline_always` is denied). The memo stays only if
   the profile shows it still pays on the sparse case.
+- **Amendment done** (`63f2b7e4`): `internal_color_to_gl_core` (`pub(super)`, `#[inline]`) holds the
+  body; `pub fn internal_color_to_gl` is an `#[inline(never)]` wrapper (without it LLVM inlined
+  the wrapper into `push_run_decorations`, +2.5% instructions on the decorated build). `perf`: no
+  conversion symbol left in `instanced_bg_indexed` or sparse. Instructions per iteration against
+  the previous HEAD: sparse −8.8%, indexed 200x50 −4.5%, indexed 80x24 −4.3%, `instanced_bg`
+  80x24 −3.1%, decorated +0.1%. The memo is kept (it pays about 9% on sparse; without it indexed
+  would be about 4% lower still). Equivalence test covers all 256 palette indices, faint and not.
+  Wall-clock confirmation against `1a6d0f06^` pending a quiet slot.
 
 #### 137.1 — Audit: golden vectors, egui-winit emission, side modifiers (READ-ONLY)
 
