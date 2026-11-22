@@ -83,7 +83,9 @@ pub mod toast_text_pass;
 pub mod vertex;
 
 pub use gl_init_state::GlInitState;
-pub use gpu::{FrameDrawInputs, PaneBackground, TerminalRenderer, WindowPostRenderer};
+pub use gpu::{
+    CursorOnlyDrawInputs, FrameDrawInputs, PaneBackground, TerminalRenderer, WindowPostRenderer,
+};
 pub use image_palette::{CursorImageColors, ImagePalette, ImagePaletteColors};
 pub use retire::{GlRetireQueue, WindowGlTeardown};
 pub use toast_pass::{ToastQuad, ToastRenderer};

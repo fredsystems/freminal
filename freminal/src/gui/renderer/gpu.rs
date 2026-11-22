@@ -190,6 +190,62 @@ pub struct FrameDrawInputs<'a> {
     pub bg_image_mode: freminal_common::config::BackgroundImageMode,
 }
 
+/// Everything one cursor-only pane draw reads that is not a GL handle.
+///
+/// Borrowed for the duration of a single
+/// [`TerminalRenderer::draw_with_cursor_only_update`] call. It is deliberately
+/// not [`FrameDrawInputs`]: the cursor-only path re-uploads nothing but the
+/// decoration vertices and redraws the background, foreground and image
+/// buffers the last full rebuild left in place, so it neither receives those
+/// buffers nor the image map and palette. It receives only the float counts
+/// to draw from them, and the draw order the last rebuild retained.
+#[derive(Debug, Clone, Copy)]
+pub struct CursorOnlyDrawInputs<'a> {
+    /// The complete, current decoration vertices, with the cursor quad
+    /// already patched in.
+    pub deco_verts: &'a [f32],
+    /// Number of floats in the cell-background instance buffer last uploaded.
+    pub bg_inst_total_floats: usize,
+    /// Number of floats in the foreground instance buffer last uploaded.
+    pub fg_total_floats: usize,
+    /// Number of floats in the image vertex buffer last uploaded.
+    pub image_total_floats: usize,
+    /// The per-image draw runs the retained image vertices are partitioned
+    /// into.
+    pub image_draw_order: &'a [ImageDrawEntry],
+    /// Viewport width in pixels.
+    pub viewport_width: i32,
+    /// Viewport height in pixels.
+    pub viewport_height: i32,
+    /// Cell width in pixels.
+    pub cell_width: f32,
+    /// Cell height in pixels.
+    pub cell_height: f32,
+    /// What the pane draws underneath its cells.
+    pub background: PaneBackground,
+    /// Background-image opacity in `0.0..=1.0`.
+    pub bg_image_opacity: f32,
+    /// How the background image is fitted to the viewport.
+    pub bg_image_mode: freminal_common::config::BackgroundImageMode,
+}
+
+/// The per-draw uniforms of the instanced cell-background pass: the
+/// viewport and cell size in pixels, and the background opacity the
+/// fragment shader applies.
+#[derive(Debug, Clone, Copy)]
+struct BackgroundInstanceUniforms {
+    /// Viewport width in pixels.
+    vp_w: f32,
+    /// Viewport height in pixels.
+    vp_h: f32,
+    /// Cell width in pixels.
+    cell_width: f32,
+    /// Cell height in pixels.
+    cell_height: f32,
+    /// Background opacity in `0.0..=1.0`.
+    bg_opacity: f32,
+}
+
 // ---------------------------------------------------------------------------
 //  GL numeric conversion helpers
 // ---------------------------------------------------------------------------
@@ -1007,11 +1063,13 @@ impl TerminalRenderer {
         self.draw_background_instanced(
             gl,
             bg_instances.len(),
-            vp_w,
-            vp_h,
-            cell_width,
-            cell_height,
-            background.opacity,
+            BackgroundInstanceUniforms {
+                vp_w,
+                vp_h,
+                cell_width,
+                cell_height,
+                bg_opacity: background.opacity,
+            },
             buf_idx,
         );
         self.draw_decorations(gl, deco_verts.len(), vp_w, vp_h, deco_buf_idx);
@@ -1082,26 +1140,28 @@ impl TerminalRenderer {
     /// # Safety
     ///
     /// Caller must ensure a valid GL context exists.
-    // Same rationale as `draw_with_verts`: all parameters are required GPU render inputs.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_with_cursor_only_update(
         &mut self,
         gl: &Gl<'_>,
         atlas: &mut GlyphAtlas,
-        deco_verts: &[f32],
-        bg_inst_total_floats: usize,
-        fg_total_floats: usize,
-        image_total_floats: usize,
-        image_draw_order: &[ImageDrawEntry],
-        viewport_width: i32,
-        viewport_height: i32,
-        cell_width: f32,
-        cell_height: f32,
-        background: PaneBackground,
-        bg_image_opacity: f32,
-        bg_image_mode: freminal_common::config::BackgroundImageMode,
+        inputs: CursorOnlyDrawInputs<'_>,
         intermediate_fbo: Option<glow::Framebuffer>,
     ) -> DrawUploadCounts {
+        let CursorOnlyDrawInputs {
+            deco_verts,
+            bg_inst_total_floats,
+            fg_total_floats,
+            image_total_floats,
+            image_draw_order,
+            viewport_width,
+            viewport_height,
+            cell_width,
+            cell_height,
+            background,
+            bg_image_opacity,
+            bg_image_mode,
+        } = inputs;
+
         if !self.init_state.is_ready() {
             error!("TerminalRenderer::draw_with_cursor_only_update() called before init()");
             #[cfg(feature = "frame-profiling")]
@@ -1165,11 +1225,13 @@ impl TerminalRenderer {
         self.draw_background_instanced(
             gl,
             bg_inst_total_floats,
-            vp_w,
-            vp_h,
-            cell_width,
-            cell_height,
-            background.opacity,
+            BackgroundInstanceUniforms {
+                vp_w,
+                vp_h,
+                cell_width,
+                cell_height,
+                bg_opacity: background.opacity,
+            },
             buf_idx,
         );
         self.draw_decorations(gl, deco_verts.len(), vp_w, vp_h, deco_buf_idx);
@@ -1534,9 +1596,6 @@ impl TerminalRenderer {
     /// computed by [`super::vertex::build_image_verts`] — so that higher
     /// z-index images render on top of lower ones, and so the draw order is
     /// guaranteed to match the vertex slab order.
-    // All parameters are required GPU context and data. Image rendering requires separate
-    // texture binding, program, and geometry inputs that cannot be sensibly grouped.
-    #[allow(clippy::too_many_arguments)]
     fn draw_images(
         &self,
         gl: &Gl<'_>,
@@ -1613,20 +1672,20 @@ impl TerminalRenderer {
     /// Each instance is one cell-sized quad; the instance buffer provides the
     /// grid position and resolved RGBA color.  `u_bg_opacity` is applied in the
     /// fragment shader.
-    // All parameters are required GPU render context: program, VAO, instance data, uniforms,
-    // and dimensions. No subset forms a coherent intermediate abstraction.
-    #[allow(clippy::too_many_arguments)]
     fn draw_background_instanced(
         &self,
         gl: &Gl<'_>,
         instance_floats: usize,
-        vp_w: f32,
-        vp_h: f32,
-        cell_width: f32,
-        cell_height: f32,
-        bg_opacity: f32,
+        uniforms: BackgroundInstanceUniforms,
         buf_idx: usize,
     ) {
+        let BackgroundInstanceUniforms {
+            vp_w,
+            vp_h,
+            cell_width,
+            cell_height,
+            bg_opacity,
+        } = uniforms;
         let (Some(prog), Some(vao), Some(unit_vbo), Some(inst_vbo)) = (
             self.bg_inst_program,
             self.bg_inst_vao,
@@ -3447,8 +3506,8 @@ mod upload_byte_attribution_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::{
-        FrameDrawInputs, GlyphAtlas, ImageDrawEntry, ImagePalette, InlineImage, PaneBackground,
-        TerminalRenderer,
+        CursorOnlyDrawInputs, FrameDrawInputs, GlyphAtlas, ImageDrawEntry, ImagePalette,
+        InlineImage, PaneBackground, TerminalRenderer,
     };
     use crate::gui::renderer::gl_facade::Gl;
     use crate::gui::renderer::gl_facade::recording::GlCallPayload;
@@ -3508,71 +3567,60 @@ mod upload_byte_attribution_tests {
         }
     }
 
-    /// All the fixed, non-attribution-relevant `draw_with_verts`
-    /// arguments this module's tests share, so each test only has to
-    /// spell out the inputs it actually varies. Indexed images resolve
-    /// through all-black colours; use [`draw_with_colors`] to choose them.
-    #[allow(clippy::too_many_arguments)]
+    /// A [`FrameDrawInputs`] holding no vertex data, no draw order and a
+    /// fixed 800x600 viewport of 10x20 cells over an opaque background with
+    /// no base fill, drawing `snap_images` through `image_colors`. Each test
+    /// overrides only the fields it varies, with struct-update syntax.
+    fn base_inputs<'a>(
+        snap_images: &'a HashMap<u64, InlineImage>,
+        image_colors: &'a ImagePalette,
+    ) -> FrameDrawInputs<'a> {
+        FrameDrawInputs {
+            bg_instances: &[],
+            deco_verts: &[],
+            fg_instances: &[],
+            image_verts: &[],
+            image_draw_order: &[],
+            snap_images,
+            image_colors,
+            viewport_width: 800,
+            viewport_height: 600,
+            cell_width: 10.0,
+            cell_height: 20.0,
+            background: opaque_without_base_fill(),
+            bg_image_opacity: 1.0,
+            bg_image_mode: BackgroundImageMode::default(),
+        }
+    }
+
+    /// Run one full draw of `inputs` with no framebuffer to restore.
     fn draw(
         renderer: &mut TerminalRenderer,
         gl: &Gl<'_>,
         atlas: &mut GlyphAtlas,
-        bg_instances: &[f32],
-        deco_verts: &[f32],
-        fg_instances: &[f32],
-        image_verts: &[f32],
-        image_draw_order: &[ImageDrawEntry],
-        snap_images: &HashMap<u64, InlineImage>,
+        inputs: FrameDrawInputs<'_>,
     ) -> super::UploadByteCounts {
-        draw_with_colors(
-            renderer,
-            gl,
-            atlas,
-            bg_instances,
-            deco_verts,
-            fg_instances,
-            image_verts,
-            image_draw_order,
-            snap_images,
-            &ImagePalette::default(),
-        )
+        renderer.draw_with_verts(gl, atlas, inputs, None)
     }
 
-    /// [`draw`] with the colours indexed images resolve through.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_with_colors(
-        renderer: &mut TerminalRenderer,
-        gl: &Gl<'_>,
-        atlas: &mut GlyphAtlas,
-        bg_instances: &[f32],
-        deco_verts: &[f32],
-        fg_instances: &[f32],
-        image_verts: &[f32],
-        image_draw_order: &[ImageDrawEntry],
-        snap_images: &HashMap<u64, InlineImage>,
-        image_colors: &ImagePalette,
-    ) -> super::UploadByteCounts {
-        renderer.draw_with_verts(
-            gl,
-            atlas,
-            FrameDrawInputs {
-                bg_instances,
-                deco_verts,
-                fg_instances,
-                image_verts,
-                image_draw_order,
-                snap_images,
-                image_colors,
-                viewport_width: 800,
-                viewport_height: 600,
-                cell_width: 10.0,
-                cell_height: 20.0,
-                background: opaque_without_base_fill(),
-                bg_image_opacity: 1.0,
-                bg_image_mode: BackgroundImageMode::default(),
-            },
-            None,
-        )
+    /// A [`CursorOnlyDrawInputs`] holding no decoration vertices, zero
+    /// retained buffer floats and the same fixed viewport and cell geometry
+    /// as [`base_inputs`], over `background`.
+    fn base_cursor_only_inputs(background: PaneBackground) -> CursorOnlyDrawInputs<'static> {
+        CursorOnlyDrawInputs {
+            deco_verts: &[],
+            bg_inst_total_floats: 0,
+            fg_total_floats: 0,
+            image_total_floats: 0,
+            image_draw_order: &[],
+            viewport_width: 800,
+            viewport_height: 600,
+            cell_width: 10.0,
+            cell_height: 20.0,
+            background,
+            bg_image_opacity: 1.0,
+            bg_image_mode: BackgroundImageMode::default(),
+        }
     }
 
     #[test]
@@ -3588,20 +3636,19 @@ mod upload_byte_attribution_tests {
         let bg_instances = vec![1.0_f32; 8]; // 32 bytes
         let deco_verts = vec![2.0_f32; 6]; // 24 bytes
         let fg_instances = vec![3.0_f32; 4]; // 16 bytes
-        let image_verts: Vec<f32> = Vec::new();
-        let image_draw_order: Vec<ImageDrawEntry> = Vec::new();
         let snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let colors = ImagePalette::default();
 
         let uploads = draw(
             &mut renderer,
             &gl,
             &mut atlas,
-            &bg_instances,
-            &deco_verts,
-            &fg_instances,
-            &image_verts,
-            &image_draw_order,
-            &snap_images,
+            FrameDrawInputs {
+                bg_instances: &bg_instances,
+                deco_verts: &deco_verts,
+                fg_instances: &fg_instances,
+                ..base_inputs(&snap_images, &colors)
+            },
         );
 
         assert_eq!(uploads.background_instance_vbo_bytes, 32);
@@ -3627,8 +3674,6 @@ mod upload_byte_attribution_tests {
     fn image_vertex_and_texture_bytes_are_attributed_from_their_own_exact_payloads() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(32, 128);
-        let empty: Vec<f32> = Vec::new();
-
         let image_verts = vec![9.0_f32; 24]; // 96 bytes -- one textured quad
         let image_draw_order = vec![ImageDrawEntry {
             instance_id: 0,
@@ -3639,16 +3684,17 @@ mod upload_byte_attribution_tests {
         let expected_image_texture_bytes = img.pixels.len().value_as::<u64>().unwrap_or(0);
         snap_images.insert(7, img);
 
+        let colors = ImagePalette::default();
+
         let uploads = draw(
             &mut renderer,
             &gl,
             &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &image_verts,
-            &image_draw_order,
-            &snap_images,
+            FrameDrawInputs {
+                image_verts: &image_verts,
+                image_draw_order: &image_draw_order,
+                ..base_inputs(&snap_images, &colors)
+            },
         );
 
         assert_eq!(uploads.image_vertex_vbo_bytes, 96);
@@ -3692,18 +3738,11 @@ mod upload_byte_attribution_tests {
         snap_images: &HashMap<u64, InlineImage>,
         colors: &ImagePalette,
     ) -> super::UploadByteCounts {
-        let empty: Vec<f32> = Vec::new();
-        let no_draw_order: Vec<ImageDrawEntry> = Vec::new();
         draw(
             renderer,
             gl,
             atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &no_draw_order,
-            &HashMap::new(),
+            base_inputs(&HashMap::new(), &ImagePalette::default()),
         );
         if let Some(state) = gl.recorded() {
             state.clear();
@@ -3720,7 +3759,6 @@ mod upload_byte_attribution_tests {
         snap_images: &HashMap<u64, InlineImage>,
         colors: &ImagePalette,
     ) -> super::UploadByteCounts {
-        let empty: Vec<f32> = Vec::new();
         let mut ids: Vec<u64> = snap_images.keys().copied().collect();
         ids.sort_unstable();
         let image_verts = vec![9.0_f32; 24 * ids.len()];
@@ -3732,17 +3770,15 @@ mod upload_byte_attribution_tests {
                 image_id,
             })
             .collect();
-        draw_with_colors(
+        draw(
             renderer,
             gl,
             atlas,
-            &empty,
-            &empty,
-            &empty,
-            &image_verts,
-            &image_draw_order,
-            snap_images,
-            colors,
+            FrameDrawInputs {
+                image_verts: &image_verts,
+                image_draw_order: &image_draw_order,
+                ..base_inputs(snap_images, colors)
+            },
         )
     }
 
@@ -4014,21 +4050,15 @@ mod upload_byte_attribution_tests {
     fn a_second_call_reuses_the_atlas_and_a_dirty_procedural_glyph_takes_the_exact_subrect_path() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(64, 256);
-        let empty: Vec<f32> = Vec::new();
-        let image_draw_order: Vec<ImageDrawEntry> = Vec::new();
         let snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let colors = ImagePalette::default();
 
         // First call consumes the atlas's initial `full_reupload` flag.
         let first = draw(
             &mut renderer,
             &gl,
             &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &image_draw_order,
-            &snap_images,
+            base_inputs(&snap_images, &colors),
         );
         assert!(
             first.atlas_full_bytes > 0,
@@ -4046,12 +4076,7 @@ mod upload_byte_attribution_tests {
             &mut renderer,
             &gl,
             &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &image_draw_order,
-            &snap_images,
+            base_inputs(&snap_images, &colors),
         );
 
         assert_eq!(
@@ -4070,12 +4095,7 @@ mod upload_byte_attribution_tests {
             &mut renderer,
             &gl,
             &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &image_draw_order,
-            &snap_images,
+            base_inputs(&snap_images, &colors),
         );
         assert_eq!(third.total(), 0);
     }
@@ -4084,9 +4104,8 @@ mod upload_byte_attribution_tests {
     fn the_orphan_allocation_call_is_never_folded_into_the_reported_transfer() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(32, 128);
-        let empty: Vec<f32> = Vec::new();
-        let image_draw_order: Vec<ImageDrawEntry> = Vec::new();
         let snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let colors = ImagePalette::default();
 
         // Consume the atlas's full-reupload flag first so this test's own
         // recorded calls are exclusively the background VBO's.
@@ -4094,12 +4113,7 @@ mod upload_byte_attribution_tests {
             &mut renderer,
             &gl,
             &mut atlas,
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            &image_draw_order,
-            &snap_images,
+            base_inputs(&snap_images, &colors),
         );
         if let Some(state) = gl.recorded() {
             state.clear();
@@ -4112,12 +4126,10 @@ mod upload_byte_attribution_tests {
             &mut renderer,
             &gl,
             &mut atlas,
-            &bg_instances,
-            &empty,
-            &empty,
-            &empty,
-            &image_draw_order,
-            &snap_images,
+            FrameDrawInputs {
+                bg_instances: &bg_instances,
+                ..base_inputs(&snap_images, &colors)
+            },
         );
         assert_eq!(uploads.background_instance_vbo_bytes, 64);
 
@@ -4162,8 +4174,6 @@ mod upload_byte_attribution_tests {
     fn draw_with_cursor_only_update_uploads_only_decorations_and_atlas() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(32, 128);
-        let empty: Vec<f32> = Vec::new();
-        let image_draw_order: Vec<ImageDrawEntry> = Vec::new();
 
         // A full draw must run first: the cursor-only path reuses buffers
         // a prior full rebuild uploaded.
@@ -4171,30 +4181,23 @@ mod upload_byte_attribution_tests {
             &mut renderer,
             &gl,
             &mut atlas,
-            &[1.0_f32; 8],
-            &empty,
-            &[1.0_f32; 4],
-            &empty,
-            &image_draw_order,
-            &HashMap::new(),
+            FrameDrawInputs {
+                bg_instances: &[1.0_f32; 8],
+                fg_instances: &[1.0_f32; 4],
+                ..base_inputs(&HashMap::new(), &ImagePalette::default())
+            },
         );
 
         let deco_verts = vec![4.0_f32; 6]; // 24 bytes
         let uploads = renderer.draw_with_cursor_only_update(
             &gl,
             &mut atlas,
-            &deco_verts,
-            8,
-            4,
-            0,
-            &image_draw_order,
-            800,
-            600,
-            10.0,
-            20.0,
-            opaque_without_base_fill(),
-            1.0,
-            BackgroundImageMode::default(),
+            CursorOnlyDrawInputs {
+                deco_verts: &deco_verts,
+                bg_inst_total_floats: 8,
+                fg_total_floats: 4,
+                ..base_cursor_only_inputs(opaque_without_base_fill())
+            },
             None,
         );
 
@@ -4232,27 +4235,14 @@ mod upload_byte_attribution_tests {
         atlas: &mut GlyphAtlas,
         background: PaneBackground,
     ) -> super::UploadByteCounts {
-        let empty: Vec<f32> = Vec::new();
-        renderer.draw_with_verts(
+        draw(
+            renderer,
             gl,
             atlas,
             FrameDrawInputs {
-                bg_instances: &empty,
-                deco_verts: &empty,
-                fg_instances: &empty,
-                image_verts: &empty,
-                image_draw_order: &[],
-                snap_images: &HashMap::new(),
-                image_colors: &ImagePalette::default(),
-                viewport_width: 800,
-                viewport_height: 600,
-                cell_width: 10.0,
-                cell_height: 20.0,
                 background,
-                bg_image_opacity: 1.0,
-                bg_image_mode: BackgroundImageMode::default(),
+                ..base_inputs(&HashMap::new(), &ImagePalette::default())
             },
-            None,
         )
     }
 
@@ -4263,23 +4253,7 @@ mod upload_byte_attribution_tests {
         atlas: &mut GlyphAtlas,
         background: PaneBackground,
     ) -> super::UploadByteCounts {
-        renderer.draw_with_cursor_only_update(
-            gl,
-            atlas,
-            &[],
-            0,
-            0,
-            0,
-            &[],
-            800,
-            600,
-            10.0,
-            20.0,
-            background,
-            1.0,
-            BackgroundImageMode::default(),
-            None,
-        )
+        renderer.draw_with_cursor_only_update(gl, atlas, base_cursor_only_inputs(background), None)
     }
 
     /// Write a tiny PNG into `dir` and load it as the renderer's

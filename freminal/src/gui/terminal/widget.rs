@@ -43,10 +43,10 @@ use super::{
         ligature_shaping::LigatureShaping,
         renderer::{
             BackgroundFrame, CursorBlinkPhase, CursorDrawParams, CursorImageColors,
-            CursorVertRange, FgRenderOptions, FrameDrawInputs, GlRetireQueue, ImageDrawEntry,
-            ImagePalette, ImagePaletteColors, MatchHighlight, PaneBackground, TerminalRenderer,
-            WindowPostRenderer, build_background_instances, build_cursor_verts_only,
-            build_foreground_instances, build_image_verts, gl_facade::Gl,
+            CursorOnlyDrawInputs, CursorVertRange, FgRenderOptions, FrameDrawInputs, GlRetireQueue,
+            ImageDrawEntry, ImagePalette, ImagePaletteColors, MatchHighlight, PaneBackground,
+            TerminalRenderer, WindowPostRenderer, build_background_instances,
+            build_cursor_verts_only, build_foreground_instances, build_image_verts, gl_facade::Gl,
         },
         search::{
             SearchBarAction, matches_to_highlights, run_search, scroll_to_match_and_send,
@@ -4333,6 +4333,20 @@ impl FreminalTerminalWidget {
                 #[cfg(feature = "frame-profiling")]
                 let frame_uploads: UploadByteCounts;
 
+                let cw = rs.cell_width_px;
+                let ch = rs.cell_height_px;
+                let background = PaneBackground {
+                    opacity: rs.bg_opacity,
+                    base_fill: rs.base_fill,
+                };
+                let bg_image_opacity = rs.bg_image_opacity;
+                let bg_image_mode = rs.bg_image_mode;
+                // Split borrow: renderer + atlas are disjoint from the
+                // scalar fields, the vertex buffers, and image_draw_order.
+                let rs_ref: &mut RenderState = &mut rs;
+                let renderer = &mut rs_ref.renderer;
+                let atlas = &mut rs_ref.atlas;
+
                 if is_cursor_only {
                     // Cursor-only fast path: bg/fg/image are unchanged and
                     // simply redrawn from the last full rebuild's slot.
@@ -4342,30 +4356,27 @@ impl FreminalTerminalWidget {
                     // safe orphan-then-write into its own double-buffer slot
                     // — never patched live with `glBufferSubData` into a
                     // buffer a pending GPU read may still be using.
-                    let bg_len = rs.bg_instances.len();
-                    let fg_len = rs.fg_instances.len();
-                    let img_len = rs.image_verts.len();
-                    let cw = rs.cell_width_px;
-                    let ch = rs.cell_height_px;
-                    let background = PaneBackground {
-                        opacity: rs.bg_opacity,
-                        base_fill: rs.base_fill,
+                    let cursor_only_inputs = CursorOnlyDrawInputs {
+                        // The full, current decoration data — already
+                        // patched in place with the cursor quad above.
+                        deco_verts: &rs_ref.deco_verts,
+                        bg_inst_total_floats: rs_ref.bg_instances.len(),
+                        fg_total_floats: rs_ref.fg_instances.len(),
+                        image_total_floats: rs_ref.image_verts.len(),
+                        // Reuse the draw order retained from the last full
+                        // rebuild — the cursor-only path does not recompute
+                        // image state, so this is the same list
+                        // `draw_images` used to emit `rs_ref.image_verts`
+                        // last time.
+                        image_draw_order: &rs_ref.image_draw_order,
+                        viewport_width: vp.width_px,
+                        viewport_height: vp.height_px,
+                        cell_width: cw,
+                        cell_height: ch,
+                        background,
+                        bg_image_opacity,
+                        bg_image_mode,
                     };
-                    let bg_image_opacity = rs.bg_image_opacity;
-                    let bg_image_mode = rs.bg_image_mode;
-                    // Split borrow: renderer + atlas are disjoint from the
-                    // scalar fields, deco_verts, and image_draw_order.
-                    let rs_ref: &mut RenderState = &mut rs;
-                    let renderer = &mut rs_ref.renderer;
-                    let atlas = &mut rs_ref.atlas;
-                    // The full, current decoration data — already patched
-                    // in place with the cursor quad above.
-                    let deco_verts = &rs_ref.deco_verts;
-                    // Reuse the draw order retained from the last full
-                    // rebuild — the cursor-only path does not recompute
-                    // image state, so this is the same list `draw_images`
-                    // used to emit `rs_ref.image_verts` last time.
-                    let draw_order = &rs_ref.image_draw_order;
 
                     // The `frame-profiling` arm captures
                     // `draw_with_cursor_only_update`'s returned upload-byte
@@ -4382,18 +4393,7 @@ impl FreminalTerminalWidget {
                             renderer.draw_with_cursor_only_update(
                                 gl,
                                 atlas,
-                                deco_verts,
-                                bg_len,
-                                fg_len,
-                                img_len,
-                                draw_order,
-                                vp.width_px,
-                                vp.height_px,
-                                cw,
-                                ch,
-                                background,
-                                bg_image_opacity,
-                                bg_image_mode,
+                                cursor_only_inputs,
                                 restore_fbo,
                             )
                         });
@@ -4403,36 +4403,14 @@ impl FreminalTerminalWidget {
                         renderer.draw_with_cursor_only_update(
                             gl,
                             atlas,
-                            deco_verts,
-                            bg_len,
-                            fg_len,
-                            img_len,
-                            draw_order,
-                            vp.width_px,
-                            vp.height_px,
-                            cw,
-                            ch,
-                            background,
-                            bg_image_opacity,
-                            bg_image_mode,
+                            cursor_only_inputs,
                             restore_fbo,
                         );
                     });
                 } else {
-                    // Full draw path: split-borrow RenderState to pass
-                    // vertex slices by reference (no cloning) alongside
-                    // the mutable renderer and atlas.
-                    let cw = rs.cell_width_px;
-                    let ch = rs.cell_height_px;
-                    let background = PaneBackground {
-                        opacity: rs.bg_opacity,
-                        base_fill: rs.base_fill,
-                    };
-                    let bg_image_opacity = rs.bg_image_opacity;
-                    let bg_image_mode = rs.bg_image_mode;
-                    let rs_ref: &mut RenderState = &mut rs;
-                    let renderer = &mut rs_ref.renderer;
-                    let atlas = &mut rs_ref.atlas;
+                    // Full draw path: the vertex slices are passed by
+                    // reference (no cloning) alongside the mutable
+                    // renderer and atlas.
                     // See the `is_cursor_only` arm above for
                     // why the two cfg arms differ only in whether the
                     // closure's return value is bound.

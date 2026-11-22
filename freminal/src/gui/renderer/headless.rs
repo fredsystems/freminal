@@ -38,7 +38,7 @@ use conv2::ConvUtil;
 
 use super::gl_facade::Gl;
 use super::gl_facade::recording::GlCall;
-use super::gpu::{FrameDrawInputs, PaneBackground, TerminalRenderer};
+use super::gpu::{CursorOnlyDrawInputs, FrameDrawInputs, PaneBackground, TerminalRenderer};
 use super::image_palette::ImagePalette;
 use super::toast_pass::{ToastQuad, ToastRenderer};
 use super::toast_text_pass::{ToastTextRenderer, ToastTextRun};
@@ -595,18 +595,20 @@ impl HeadlessRenderer {
         self.renderer.draw_with_cursor_only_update(
             gl,
             &mut self.atlas,
-            &deco,
-            self.last_bg_floats,
-            self.last_fg_floats,
-            self.last_image_floats,
-            &[],
-            vp_w,
-            vp_h,
-            cell_width_f32,
-            cell_height_f32,
-            frame.pane_background(),
-            1.0,
-            BackgroundImageMode::default(),
+            CursorOnlyDrawInputs {
+                deco_verts: &deco,
+                bg_inst_total_floats: self.last_bg_floats,
+                fg_total_floats: self.last_fg_floats,
+                image_total_floats: self.last_image_floats,
+                image_draw_order: &[],
+                viewport_width: vp_w,
+                viewport_height: vp_h,
+                cell_width: cell_width_f32,
+                cell_height: cell_height_f32,
+                background: frame.pane_background(),
+                bg_image_opacity: 1.0,
+                bg_image_mode: BackgroundImageMode::default(),
+            },
             None,
         );
     }
