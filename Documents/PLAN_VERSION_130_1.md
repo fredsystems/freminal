@@ -2074,6 +2074,9 @@ Verification, prohibitions and stop condition are as for Task 134's subtasks.
   interleaved passes against the `84fd1138` base: `instanced_bg_decorated` 80x24 −7.1%,
   200x50 −9.0%, `_dhl` −6.1% / −6.5%; every other `instanced_*` group within ±3% (the sparse
   background cases −6 to −9%). **Passes the gate**; 135.13's render-path confirmation passes.
+- **Done** (no behaviour change): `CursorOnlyDrawInputs`, `BackgroundInstanceUniforms`, test helpers
+  on `FrameDrawInputs`, the stale `draw_images` allow removed; no `too_many_arguments` left in
+  `gpu.rs`. Pending render-path confirmation together with 135.C25.
 
 #### 137.1 — Audit: golden vectors, egui-winit emission, side modifiers (READ-ONLY)
 
