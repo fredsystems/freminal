@@ -964,6 +964,29 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
 - **Verification:** findings recorded here. No code change; a real effect is a stop and report
   to the maintainer.
 - **Schedule:** Task 134, immediately after the 134.3c gate capture and before 134.4.
+- **Done (2026-11-22), no real-use effect.** Read-only finding: freminal calls `malloc_trim(0)`
+  only from `release_freed_heap()` (`freminal/src/gui/pty.rs:54-68`), once per quiet settle
+  after idle compaction and compression drain (`pty.rs:1424-1436`); no `mallopt`, no custom
+  allocator. No steady-state path drops and rebuilds a multi-megabyte allocation the way the
+  benchmark rebuilds a `Buffer` per iteration: the visible `Arc<Vec<TChar>>` (about 157 KiB at
+  200x50) is rebuilt only when content changes and reused when idle; row caches and compact
+  rows are small; LZ4 blocks are byte-encoded (independent of `size_of::<TChar>()`); the search
+  corpus (up to about 32 MB) is built on demand while the search UI is open. glibc's dynamic
+  thresholds adapt to whichever large allocation is freed first, which swamps an 11% size
+  difference. No code change. The benchmark-methodology lesson is 134.C2.
+
+#### 134.C2 — Document the glibc trim-threshold pin for buffer-rebuilding benchmarks
+
+- **Surface point:** 134.3c / 134.3d / 134.C1. Benchmarks that drop and rebuild a large `Buffer`
+  every iteration measure glibc's dynamic trim threshold as well as the code.
+- **Impact:** future before/after comparisons on `buffer_insert_chunks` (and similar groups) can
+  show allocator-layout swings of +25% unrelated to the change under test.
+- **Scope:** documentation only: the before/after procedure note in `Documents/PROFILING.md`
+  (or the `freminal-bench-table` skill, whichever holds bench methodology), stating when to pin
+  `MALLOC_TRIM_THRESHOLD_` (identically on both sides) and how to check that the pin moves only
+  the allocator-sensitive rows.
+- **Verification:** `cargo xtask lint-markdown`.
+- **Schedule:** Task 134, after 134.15 and before 134.16.
 
 ### 134 benchmark record
 
