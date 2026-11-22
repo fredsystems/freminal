@@ -207,6 +207,10 @@ fn clip_quads_to_rows(deco: &mut Vec<f32>, start: usize, row_top: f32, row_botto
 /// period (one period spans exactly one cell).
 const CURLY_SEGMENTS: usize = 8;
 
+/// Number of per-cell dot offsets of a dotted underline held on the stack
+/// instead of being recomputed in every cell.
+const DOT_OFFSET_CACHE: usize = 16;
+
 /// Inputs for decoration geometry, bundled to stay within the 7-argument
 /// lint limit.
 ///
@@ -271,10 +275,18 @@ fn push_underline_quads(deco: &mut Vec<f32>, style: UnderlineStyle, p: &Underlin
     }
 }
 
+// The four per-style helpers below are `#[inline(never)]` on purpose.  Inlined
+// into `push_run_decorations` they merge into one very large function whose
+// code generation shifts with unrelated inlining decisions in the crate (the
+// per-cell loops call the software fused multiply-add on targets without a
+// baseline FMA instruction).  Out of line, each loop is compiled on its own and
+// the extra call per run is negligible.
+
 /// Push two lines of height `thick` separated by a gap of `thick + 1`.
 ///
 /// If the lower line would pass the bottom of the cell it moves up to sit on
 /// the bottom edge and the upper line follows it, never going above the top.
+#[inline(never)]
 fn push_double_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick: f32) {
     let bot = p.top + p.cell_height;
     let mut upper = y;
@@ -295,6 +307,7 @@ fn push_double_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick
 /// join.  The amplitude is `2 * thick`, reduced so the stroke stays inside the
 /// cell, and `centre` is the clamped underline position moved only as far as
 /// needed to fit.  Each cell is [`CURLY_SEGMENTS`] vertical strips.
+#[inline(never)]
 fn push_curly_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick: f32) {
     let bot = p.top + p.cell_height;
     let amp = (2.0 * thick).min((p.cell_height - thick) / 2.0).max(0.0);
@@ -313,10 +326,13 @@ fn push_curly_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick:
 
     for cell in 0..run_cell_count(p) {
         let cx = p.cell_width.mul_add(gl_f32(cell), p.x0);
+        // Strip `k` spans edges `k` and `k + 1`, so each edge is computed
+        // once and shared with the next strip.  Edge 0 is `cx` exactly.
+        let mut sx = cx;
         for (k, &(y_min, y_max)) in bands.iter().enumerate() {
-            let sx = p.cell_width.mul_add(gl_f32(k) / segs, cx);
             let ex = p.cell_width.mul_add(gl_f32(k + 1) / segs, cx);
             push_quad(deco, sx, y_min, ex, y_max, p.color);
+            sx = ex;
         }
     }
 }
@@ -326,6 +342,7 @@ fn push_curly_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick:
 /// Per cell there are `n = max(1, floor(cw / 2t))` dots in slots of `s = cw / n`;
 /// each dot is `d = max(1, min(t, floor(s / 2)))` wide and centred in its slot
 /// (rounded to a whole pixel).
+#[inline(never)]
 fn push_dotted_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick: f32) {
     let cw = p.cell_width;
     let n = (cw / (2.0 * thick))
@@ -337,11 +354,18 @@ fn push_dotted_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick
     let slot = cw / n_f;
     let dot = (slot / 2.0).floor().min(thick).max(1.0);
 
+    // The offset of dot `i` within its cell is the same in every cell, so the
+    // first `DOT_OFFSET_CACHE` are computed once per run; any beyond that
+    // (very wide cells) are computed in place.
+    let dot_offset = |i: usize| ((gl_f32(i) + 0.5).mul_add(slot, -dot / 2.0)).round();
+    let cached: [f32; DOT_OFFSET_CACHE] =
+        std::array::from_fn(|i| if i < n { dot_offset(i) } else { 0.0 });
+
     for cell in 0..run_cell_count(p) {
         let cx = cw.mul_add(gl_f32(cell), p.x0);
         let cell_end = cx + cw;
         for i in 0..n {
-            let offset = ((gl_f32(i) + 0.5).mul_add(slot, -dot / 2.0)).round();
+            let offset = cached.get(i).copied().unwrap_or_else(|| dot_offset(i));
             let x = cx + offset;
             push_quad(deco, x, y, (x + dot).min(cell_end), y + thick, p.color);
         }
@@ -355,6 +379,7 @@ fn push_dotted_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick
 /// left dash of the next join into one longer dash.  When the two dashes would
 /// touch or overlap (a cell under four pixels wide, or `w >= 3q`) the cell is
 /// one solid dash instead.
+#[inline(never)]
 fn push_dashed_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick: f32) {
     let cw = p.cell_width;
     let q = (cw / 4.0).floor();
@@ -1224,6 +1249,57 @@ mod decoration_geometry {
                     "{style:?} {widths:?}: pattern ends at {right}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn curly_strips_tile_each_cell_without_rounding_gaps() {
+        // Adjacent strips must share an x edge bit-for-bit and the first strip
+        // of a cell must start exactly on the cell origin, for cell widths
+        // that do not divide evenly into the strip count.
+        for cell_width in [3_u32, 7, 11, 100] {
+            let m = Metrics {
+                cell_width,
+                ..NORMAL
+            };
+            let cw = gl_f32_u32(cell_width);
+            let quads = underline_quads(UnderlineStyle::Curly, 4, m);
+            assert_eq!(quads.len(), 4 * CURLY_SEGMENTS, "cell width {cell_width}");
+            for (cell, strips) in quads.as_chunks::<CURLY_SEGMENTS>().0.iter().enumerate() {
+                assert_eq!(
+                    strips[0].x0.to_bits(),
+                    cw.mul_add(gl_f32(cell), 0.0).to_bits(),
+                    "cell {cell} does not start on its origin at width {cell_width}"
+                );
+                for pair in strips.windows(2) {
+                    assert_eq!(
+                        pair[0].x1.to_bits(),
+                        pair[1].x0.to_bits(),
+                        "strip gap in cell {cell} at width {cell_width}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dotted_offsets_beyond_the_stack_cache_match_those_within_it() {
+        // Cell width 100 with a 1 px stroke gives 50 dots of 1 px in 2 px
+        // slots, more than the per-run offset cache holds, so dots on both
+        // sides of the cache boundary must land where the formula puts them.
+        let m = Metrics {
+            cell_width: 100,
+            ..NORMAL
+        };
+        let quads = underline_quads(UnderlineStyle::Dotted, 2, m);
+        assert_eq!(quads.len(), 2 * 50);
+        for (idx, q) in quads.iter().enumerate() {
+            let (cell, dot) = (idx / 50, idx % 50);
+            let expected = 100.0f32.mul_add(gl_f32(cell), 2.0f32.mul_add(gl_f32(dot), 1.0));
+            assert!(
+                approx(q.x0, expected) && approx(q.x1, expected + 1.0),
+                "cell {cell} dot {dot}: {q:?}, expected x0 {expected}"
+            );
         }
     }
 
