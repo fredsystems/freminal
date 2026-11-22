@@ -1015,7 +1015,7 @@ the frame pool answers `ENOSPC:animation frame storage is full`. Mechanical lite
 `before_135_7`; re-run 342.31 ns, +28.9%. **Over the 15% gate: stopped and reported.** Attribution
 (detached worktree at `0ed1625f`, 135.7 without 135.C17, same flags): 311.39 ns and 317.79 ns
 (+12.5% and +14.8% on the baseline mean). So 135.7 alone costs about 35-40 ns and 135.C17
-adds about 25-30 ns more. Remediation: 135.C23.
+adds about 25-30 ns more. Remediation: 135.C23. After 135.C23: 278.7 ns (+3%), **within the gate**.
 
 #### 135.8 — `d=f` / `d=F` delete frame `r`
 
@@ -1160,6 +1160,11 @@ commits: storage and protocol, then GUI.
   is rare, and the signal is gated on indexed images being present). A test pins that panes
   without indexed images keep the cursor-only path.
 - Index 248 needs no shader change (images draw last and are not scaled by window opacity).
+- **Interim guard (orchestrator ruling 2026-11-21, option (a)):** the storage-and-protocol commit
+  also adds a minimal guard in `renderer/gpu.rs` that skips uploading any image whose pixel
+  format is not RGBA (with a test), because the uploader hands `img.pixels` to `tex_image_2d`
+  as `w × h × 4` bytes with no length check (an out-of-bounds read for 1- or 2-byte pixels).
+  The GUI commit replaces the guard with the resolver.
 
 What (spec, "Indexed color data"): `f=8` is one byte per pixel, a palette index, fully
 opaque; `f=16` is two bytes per pixel, index then straight alpha. `s` and `v` are required
@@ -1617,6 +1622,8 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Done.** `DcsParser::with_cap` and a `#[cfg(test)]` cap on `FreminalAnsiParser`
   (`ansi.rs`, approved; production unchanged, a test asserts the 64 MiB default); end-to-end
   test with a 256-byte cap.
+- `bench_parse_sixel/400x300` (the DCS parser's per-byte `cap()`): 217.59 µs before
+  (`cb22a145^` sources), 215.16 µs and 214.65 µs after (−1.2%, −1.5%); no regression.
 
 #### 135.C21 — `CSI 16 t` and XTSMGRAPHICS geometry answer from the placeholder cell size
 
@@ -1666,6 +1673,10 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** all animation tests unchanged and green; `image_animation_tick` within 15%
   of `before_135_7` (276.71 ns) on a quiet machine.
 - **Scheduling:** Task 135, next (before 135.C18–C20); the re-capture waits for a quiet slot.
+
+- **Done** (`40bb6598`). Re-capture (2026-11-21, quiet machine, HEAD `652b764a` code):
+  278.72 ns and 278.69 ns, +3.2% / +2.8% against `before_135_7` (276.71 ns); within the gate.
+  The gap is not cached in the clock (a stored gap can change with no generation change).
 
 #### 135.C24 — An 8-bit APC later in a dropped tmux payload is not detected under S8C1T
 
