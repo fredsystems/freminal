@@ -1516,6 +1516,17 @@ numerics.
   example how to isolate shm names in CI) is a stop-and-propose.
 - **Scheduling:** Task 135 (orchestrator ruling 2026-11-21), executed before the final review.
 
+- **Design (orchestrator ruling 2026-11-22).** The required CI `fuzz-replay` runs with
+  `--sandbox none`, and a raw stream under `Allowed` chooses its own paths, so the sandbox
+  cannot be relied on. A new target `terminal_state_host_media` never feeds raw stream bytes:
+  it enables host media through `set_host_capabilities`, builds the kitty commands itself from
+  the decoded input (medium, fixture slot, `S`/`O`/`s`/`v`/`f`), and names only files and shm
+  objects inside a private per-iteration fixture (RAII guard; names limited to `[a-z0-9-]`),
+  so it is safe under `--sandbox none` by construction. Unit tests in the fuzz crate gate CI.
+  The two reproducers are re-expressed for it; the raw originals stay. Scope extension:
+  `terminal_state_host_media 10` in `fuzz/nightly-plan.txt`. No dictionary. Verification adds a
+  300 s run of the new target.
+
 #### 135.C12 — `fuzz/Cargo.lock` still names version 0.13.0
 
 - **Surfaced:** 135.6 verification: `cargo xtask fuzz-replay` rewrites `fuzz/Cargo.lock`
