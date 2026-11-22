@@ -1882,6 +1882,167 @@ Memory unchanged from 134.3b (`build_output` 7,159,272 -> 6,753,192 bytes, `ls_c
 | scrollback_memory_realworld_build_output                         | 130.623 us    | 135.658 us   | +3.9%           |                            |
 | scrollback_memory_realworld_ls_color                             | 315.870 us    | 287.927 us   | -8.8%           |                            |
 
+**134.13 capture (quiet machine, Task 135 paused).** `before_134_final` at `f171cf67`,
+`after_134_13` at `077278cf` (code as of `569d440b`), 134.3c's settings, sequential under
+`systemd-inhibit`; every group with a row over 5% re-run on both sides (`*_rr`). **The gate
+fired.** Confirmed over 5% in hot-path groups: the snapshot clean path
+(`build_snapshot_80x24_clean` +8.8% / +5.3%, `snapshot_10k_scrollback_clean` +7.1% / +13.3%,
+`command_blocks/clean/0` +8.7% / +6.7%), `command_blocks/text_change/*` (+6.8% to +13.9%),
+`render_terminal_text_snapshot` after-feed rows (`ansi_feed` +6.7%, `combining` +11.7%,
+`emoji_zwj_flags` +8.4% on re-run), `bench_flatten_url_heavy` (+6.6%),
+`lf_then_flatten_steady_state/24` (+20.7%), `scroll_into_compressed_region` (+13.4% / +5.5%),
+`bench_handle_sgr_indexed` (+12.1%), `bench_sustained_output_at_capacity` (+13.6%),
+`feed_data_ansi_heavy/240_lines` (+5.6%). Shaping: `shaping_ligatures/shape_visible`
+`ligatures_off` +5.8% / +25.3%, `ligatures_on` +2.9% / +8.9%; `shaping_crossframe` and
+`shape_placeholder_line` within 5%. Unpinned `buffer_insert_chunks`: only the accepted
+`_combining` artifact over 5%. Reported to the maintainer; no optimisation attempted.
+
+| Benchmark (group/id)                                                           | before_134_final | after_134_13 | change      | re-run (base -> HEAD)                  | unpinned    |
+| ------------------------------------------------------------------------------ | ---------------- | ------------ | ----------- | -------------------------------------- | ----------- |
+| bench_alt_screen_transition_e2e/alt_roundtrip_80x24                            | 18.953 us        | 20.075 us    | +5.9% OVER  | 18.371 us -> 19.854 us (+8.1% OVER)    |             |
+| bench_alt_screen_transition_e2e/enter_alt_80x24                                | 19.236 us        | 20.806 us    | +8.2% OVER  | 18.354 us -> 19.804 us (+7.9% OVER)    |             |
+| bench_alt_screen_transition_e2e/leave_alt_to_primary_80x24                     | 17.713 us        | 20.032 us    | +13.1% OVER | 17.321 us -> 18.792 us (+8.5% OVER)    |             |
+| bench_alternate_screen_switch/alternate_reenter                                | 192.5 ns         | 200.7 ns     | +4.3%       |                                        |             |
+| bench_alternate_screen_switch/enter_alternate                                  | 872.3 ns         | 987.7 ns     | +13.2% OVER | 979.8 ns -> 885.9 ns (-9.6%)           |             |
+| bench_alternate_screen_switch/leave_alternate                                  | 230.2 ns         | 292.6 ns     | +27.1% OVER | 286.5 ns -> 273.4 ns (-4.6%)           |             |
+| bench_build_snapshot/build_snapshot_80x24_clean                                | 132.0 ns         | 143.6 ns     | +8.8% OVER  | 129.2 ns -> 136.0 ns (+5.3% OVER)      |             |
+| bench_build_snapshot/build_snapshot_80x24_dirty                                | 26.787 us        | 27.803 us    | +3.8%       |                                        |             |
+| bench_build_snapshot/build_snapshot_80x24_dirty_cjk                            | 19.131 us        | 18.277 us    | -4.5%       |                                        |             |
+| bench_build_snapshot/build_snapshot_80x24_dirty_combining                      | 16.780 us        | 15.955 us    | -4.9%       |                                        |             |
+| bench_build_snapshot/build_snapshot_80x24_dirty_emoji_zwj_flags                | 14.154 us        | 13.691 us    | -3.3%       |                                        |             |
+| bench_build_snapshot/build_snapshot_80x24_dirty_mixed                          | 24.249 us        | 23.493 us    | -3.1%       |                                        |             |
+| bench_build_snapshot/build_snapshot_80x24_partial_dirty                        | 15.900 us        | 15.747 us    | -1.0%       |                                        |             |
+| bench_build_snapshot_command_blocks/clean/0                                    | 129.9 ns         | 141.2 ns     | +8.7% OVER  | 131.9 ns -> 140.8 ns (+6.7% OVER)      |             |
+| bench_build_snapshot_command_blocks/clean/10000                                | 819.1 ns         | 806.3 ns     | -1.6%       |                                        |             |
+| bench_build_snapshot_command_blocks/clean/500                                  | 182.2 ns         | 182.7 ns     | +0.3%       |                                        |             |
+| bench_build_snapshot_command_blocks/text_change/0                              | 659.6 ns         | 706.4 ns     | +7.1% OVER  | 644.1 ns -> 702.9 ns (+9.1% OVER)      |             |
+| bench_build_snapshot_command_blocks/text_change/10000                          | 3.276 us         | 3.500 us     | +6.8% OVER  | 3.257 us -> 3.477 us (+6.8% OVER)      |             |
+| bench_build_snapshot_command_blocks/text_change/500                            | 2.535 us         | 2.778 us     | +9.6% OVER  | 2.529 us -> 2.880 us (+13.9% OVER)     |             |
+| bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean             | 130.1 ns         | 139.4 ns     | +7.1% OVER  | 130.9 ns -> 148.3 ns (+13.3% OVER)     |             |
+| bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_dirty             | 3.675 ms         | 3.698 ms     | +0.6%       |                                        |             |
+| bench_compressed_block_round_trip/compress/256                                 | 69.787 us        | 33.041 us    | -52.7%      |                                        |             |
+| bench_compressed_block_round_trip/compress_cjk/256                             | 187.973 us       | 111.436 us   | -40.7%      |                                        |             |
+| bench_compressed_block_round_trip/compress_combining/256                       | 118.019 us       | 59.146 us    | -49.9%      |                                        |             |
+| bench_compressed_block_round_trip/compress_emoji_zwj_flags/256                 | 152.203 us       | 79.400 us    | -47.8%      |                                        |             |
+| bench_compressed_block_round_trip/compress_mixed/256                           | 119.694 us       | 60.274 us    | -49.6%      |                                        |             |
+| bench_compressed_block_round_trip/decompress/256                               | 56.182 us        | 53.322 us    | -5.1%       |                                        |             |
+| bench_compressed_block_round_trip/decompress_cjk/256                           | 244.860 us       | 158.307 us   | -35.3%      |                                        |             |
+| bench_compressed_block_round_trip/decompress_combining/256                     | 203.122 us       | 91.557 us    | -54.9%      |                                        |             |
+| bench_compressed_block_round_trip/decompress_emoji_zwj_flags/256               | 197.338 us       | 117.287 us   | -40.6%      |                                        |             |
+| bench_compressed_block_round_trip/decompress_mixed/256                         | 92.149 us        | 74.011 us    | -19.7%      |                                        |             |
+| bench_cursor_ops/cup_then_data_24x80                                           | 39.589 us        | 31.238 us    | -21.1%      |                                        |             |
+| bench_data_and_format_for_gui/flatten_80x24                                    | 438.2 ns         | 398.7 ns     | -9.0%       |                                        |             |
+| bench_erase_display/erase_to_end_of_display_80x24                              | 8.291 us         | 8.379 us     | +1.1%       |                                        |             |
+| bench_erase_display_bce/erase_display_80x24_bce                                | 19.615 us        | 24.722 us    | +26.0% OVER | 22.130 us -> 22.276 us (+0.7%)         |             |
+| bench_erase_display_full/erase_display_200x50                                  | 41.834 us        | 49.942 us    | +19.4% OVER | 45.335 us -> 46.456 us (+2.5%)         |             |
+| bench_flatten_url_heavy/visible_80x50_with_urls                                | 81.888 us        | 87.180 us    | +6.5% OVER  | 77.807 us -> 82.933 us (+6.6% OVER)    |             |
+| bench_flatten_wrapped_url_heavy/visible_80x50_one_wrapped_url                  | 69.449 us        | 72.057 us    | +3.8%       |                                        |             |
+| bench_handle_incoming_data/handle_incoming_data_4096                           | 134.970 us       | 131.952 us   | -2.2%       |                                        |             |
+| bench_handle_incoming_data/handle_incoming_data_cjk/3960                       | 144.962 us       | 134.364 us   | -7.3%       |                                        |             |
+| bench_handle_incoming_data/handle_incoming_data_combining/4028                 | 171.517 us       | 173.576 us   | +1.2%       |                                        |             |
+| bench_handle_incoming_data/handle_incoming_data_emoji_zwj_flags/4050           | 131.515 us       | 131.446 us   | -0.1%       |                                        |             |
+| bench_handle_incoming_data/handle_incoming_data_mixed/3920                     | 157.323 us       | 152.142 us   | -3.3%       |                                        |             |
+| bench_handle_sgr_indexed/handle_incoming_data/4117                             | 82.121 us        | 88.609 us    | +7.9% OVER  | 78.971 us -> 88.520 us (+12.1% OVER)   |             |
+| bench_idle_compaction_tick/compact/1024                                        | 1.371 ms         | 1.430 ms     | +4.3%       |                                        |             |
+| bench_idle_compression_tick/compress/4096                                      | 3.107 ms         | 2.750 ms     | -11.5%      |                                        |             |
+| bench_insert_with_color_changes/color_change_every_8_chars                     | 95.443 us        | 79.997 us    | -16.2%      |                                        |             |
+| bench_lf_batch_then_flatten_at_capacity/lf_batch_then_flatten_steady_state/1   | 52.997 us        | 61.529 us    | +16.1% OVER | 49.238 us -> 37.616 us (-23.6%)        |             |
+| bench_lf_batch_then_flatten_at_capacity/lf_batch_then_flatten_steady_state/128 | 125.107 us       | 150.185 us   | +20.0% OVER | 133.450 us -> 126.989 us (-4.8%)       |             |
+| bench_lf_batch_then_flatten_at_capacity/lf_batch_then_flatten_steady_state/32  | 64.749 us        | 71.428 us    | +10.3% OVER | 73.827 us -> 67.730 us (-8.3%)         |             |
+| bench_lf_batch_then_flatten_at_capacity/lf_batch_then_flatten_steady_state/512 | 405.823 us       | 471.678 us   | +16.2% OVER | 441.557 us -> 438.904 us (-0.6%)       |             |
+| bench_lf_batch_then_flatten_at_capacity/lf_batch_then_flatten_steady_state/8   | 48.190 us        | 57.833 us    | +20.0% OVER | 54.507 us -> 43.228 us (-20.7%)        |             |
+| bench_lf_eviction_at_capacity/compressed                                       | 154.529 us       | 138.580 us   | -10.3%      |                                        |             |
+| bench_lf_eviction_at_capacity/image                                            | 274.821 us       | 269.198 us   | -2.0%       |                                        |             |
+| bench_lf_eviction_at_capacity/plain                                            | 242.222 us       | 225.749 us   | -6.8%       |                                        |             |
+| bench_lf_eviction_at_capacity/prompts                                          | 242.270 us       | 240.684 us   | -0.7%       |                                        |             |
+| bench_lf_eviction_long_run/plain/10000                                         | 22.300 ms        | 19.655 ms    | -11.9%      |                                        |             |
+| bench_lf_eviction_scaling/plain/1000                                           | 169.689 us       | 150.198 us   | -11.5%      |                                        |             |
+| bench_lf_eviction_scaling/plain/10000                                          | 244.976 us       | 243.899 us   | -0.4%       |                                        |             |
+| bench_lf_eviction_scaling/plain/50000                                          | 271.361 us       | 253.525 us   | -6.6%       |                                        |             |
+| bench_lf_flatten_at_capacity/lf_then_flatten_steady_state/100                  | 56.283 us        | 43.600 us    | -22.5%      |                                        |             |
+| bench_lf_flatten_at_capacity/lf_then_flatten_steady_state/24                   | 9.994 us         | 12.472 us    | +24.8% OVER | 10.112 us -> 12.210 us (+20.7% OVER)   |             |
+| bench_lf_heavy/lf_4100_times                                                   | 4.700 ms         | 4.126 ms     | -12.2%      |                                        |             |
+| bench_lf_heavy_bce/lf_4100_times_bce                                           | 4.393 ms         | 4.319 ms     | -1.7%       |                                        |             |
+| bench_move_cursor_relative/alternating_dx_dy_80x24                             | 29.576 us        | 29.781 us    | +0.7%       |                                        |             |
+| bench_parse_bursty/bursty_10_small_plus_1_large                                | 139.978 us       | 139.204 us   | -0.6%       |                                        |             |
+| bench_parse_cup_writes/parse_and_handle_80x24                                  | 52.821 us        | 54.142 us    | +2.5%       |                                        |             |
+| bench_parse_kitty_apc_chunks/parser_push/65904                                 | 336.558 us       | 332.378 us   | -1.2%       |                                        |             |
+| bench_parse_osc9/parser_push/notification                                      | 1.050 us         | 1.066 us     | +1.5%       |                                        |             |
+| bench_parse_osc9/parser_push/progress                                          | 967.5 ns         | 956.9 ns     | -1.1%       |                                        |             |
+| bench_parse_plain_text/parser_push/4096                                        | 17.166 us        | 17.793 us    | +3.7%       |                                        |             |
+| bench_parse_plain_text/parser_push_cjk/3960                                    | 16.581 us        | 17.643 us    | +6.4% OVER  | 17.274 us -> 17.402 us (+0.7%)         |             |
+| bench_parse_plain_text/parser_push_combining/4028                              | 19.004 us        | 19.173 us    | +0.9%       |                                        |             |
+| bench_parse_plain_text/parser_push_emoji_zwj_flags/4050                        | 18.913 us        | 19.144 us    | +1.2%       |                                        |             |
+| bench_parse_plain_text/parser_push_mixed/3920                                  | 17.864 us        | 17.781 us    | -0.5%       |                                        |             |
+| bench_parse_sgr_heavy/parser_push_sgr/4097                                     | 55.005 us        | 55.502 us    | +0.9%       |                                        |             |
+| bench_parse_sgr_indexed/parser_push_sgr/4117                                   | 51.153 us        | 49.818 us    | -2.6%       |                                        |             |
+| bench_parse_sixel/400x300                                                      | 215.339 us       | 218.251 us   | +1.4%       |                                        |             |
+| bench_scroll_into_compressed_region/scrollback_flatten_1024_compressed_rows    | 2.108 ms         | 2.504 ms     | +18.8% OVER | 2.159 ms -> 2.448 ms (+13.4% OVER)     |             |
+| bench_scroll_into_compressed_region/visible_flatten_scrolled_into_compressed   | 130.871 us       | 142.471 us   | +8.9% OVER  | 131.061 us -> 138.291 us (+5.5% OVER)  |             |
+| bench_scrollback_flatten/scrollback_1024_rows                                  | 201.255 us       | 190.448 us   | -5.4%       |                                        |             |
+| bench_scrollback_render/visible_at_offset/0                                    | 401.3 ns         | 436.4 ns     | +8.8% OVER  | 386.9 ns -> 361.7 ns (-6.5%)           |             |
+| bench_scrollback_render/visible_at_offset/1000                                 | 408.6 ns         | 375.5 ns     | -8.1%       |                                        |             |
+| bench_scrollback_render/visible_at_offset/4000                                 | 404.3 ns         | 437.6 ns     | +8.2% OVER  | 400.4 ns -> 365.5 ns (-8.7%)           |             |
+| bench_sustained_output_at_capacity/seq_200_burst                               | 138.306 us       | 161.377 us   | +16.7% OVER | 112.256 us -> 127.571 us (+13.6% OVER) |             |
+| bench_to_payload/kkp_mix                                                       | 174.8 ns         | 175.3 ns     | +0.3%       |                                        |             |
+| bench_to_payload/legacy_mix                                                    | 119.1 ns         | 118.0 ns     | -0.9%       |                                        |             |
+| bench_visible_flatten/visible_200x50                                           | 1.711 us         | 1.441 us     | -15.8%      |                                        |             |
+| buffer_insert_chunks/insert_chunks_1000/500                                    | 12.887 ms        | 10.444 ms    | -19.0%      |                                        | -13.5%      |
+| buffer_insert_chunks/insert_chunks_1000_cjk/192                                | 8.732 ms         | 7.885 ms     | -9.7%       |                                        | -7.2%       |
+| buffer_insert_chunks/insert_chunks_1000_combining/208                          | 6.548 ms         | 4.905 ms     | -25.1%      |                                        | +20.5% OVER |
+| buffer_insert_chunks/insert_chunks_1000_emoji_zwj_flags/112                    | 4.499 ms         | 3.146 ms     | -30.1%      |                                        | -29.3%      |
+| buffer_insert_chunks/insert_chunks_1000_mixed/370                              | 11.058 ms        | 8.589 ms     | -22.3%      |                                        | -6.3%       |
+| buffer_insert_large_line/insert_full/500000                                    | 12.856 ms        | 10.938 ms    | -14.9%      |                                        |             |
+| buffer_resize/grow_height/200                                                  | 1.753 ms         | 1.861 ms     | +6.2% OVER  | 1.769 ms -> 1.763 ms (-0.3%)           |             |
+| buffer_resize/reflow_width/40                                                  | 18.063 ms        | 19.071 ms    | +5.6% OVER  | 19.435 ms -> 18.190 ms (-6.4%)         |             |
+| buffer_resize/reflow_width_cjk/40                                              | 14.087 ms        | 14.159 ms    | +0.5%       |                                        |             |
+| buffer_resize/reflow_width_combining/40                                        | 5.046 ms         | 4.414 ms     | -12.5%      |                                        |             |
+| buffer_resize/reflow_width_emoji_zwj_flags/40                                  | 4.125 ms         | 2.979 ms     | -27.8%      |                                        |             |
+| buffer_resize/reflow_width_mixed/40                                            | 16.863 ms        | 14.742 ms    | -12.6%      |                                        |             |
+| buffer_resize/shrink_height/20                                                 | 2.071 ms         | 1.826 ms     | -11.8%      |                                        |             |
+| command_block_record_10k                                                       | 1.118 ms         | 1.122 ms     | +0.3%       |                                        |             |
+| image_store_insert_at_quota                                                    | 22.064 us        | 28.207 us    | +27.8% OVER | 26.492 us -> 24.852 us (-6.2%)         |             |
+| instanced_fg/build_fg_instances/200x50                                         | 951.395 us       | 924.975 us   | -2.8%       |                                        |             |
+| instanced_fg/build_fg_instances/80x24                                          | 792.317 us       | 776.013 us   | -2.1%       |                                        |             |
+| instanced_fg_atlas_rasterization/build_fg_instances_cold_atlas/200x50          | 945.965 us       | 902.947 us   | -4.5%       |                                        |             |
+| instanced_fg_indexed/build_fg_instances/200x50                                 | 1.972 ms         | 1.932 ms     | -2.1%       |                                        |             |
+| instanced_fg_indexed/build_fg_instances/80x24                                  | 1.797 ms         | 1.790 ms     | -0.4%       |                                        |             |
+| instanced_fg_partial_dirty/build_fg_instances_all_rows/200x50                  | 187.976 us       | 167.389 us   | -11.0%      |                                        |             |
+| instanced_fg_partial_dirty/build_fg_instances_one_row/200x50                   | 3.741 us         | 3.314 us     | -11.4%      |                                        |             |
+| reflow_full_depth/compacted/narrow                                             | 23.080 ms        | 24.565 ms    | +6.4% OVER  | 23.255 ms -> 23.450 ms (+0.8%)         |             |
+| reflow_full_depth/compacted/one_col                                            | 20.902 ms        | 21.502 ms    | +2.9%       |                                        |             |
+| reflow_full_depth/compacted/widen                                              | 20.903 ms        | 21.641 ms    | +3.5%       |                                        |             |
+| reflow_full_depth/compressed/narrow                                            | 28.845 ms        | 28.800 ms    | -0.2%       |                                        |             |
+| reflow_full_depth/compressed/one_col                                           | 26.968 ms        | 26.188 ms    | -2.9%       |                                        |             |
+| reflow_full_depth/compressed/widen                                             | 26.730 ms        | 26.261 ms    | -1.8%       |                                        |             |
+| reflow_full_depth/live/narrow                                                  | 16.290 ms        | 15.420 ms    | -5.3%       |                                        |             |
+| reflow_full_depth/live/one_col                                                 | 12.197 ms        | 11.449 ms    | -6.1%       |                                        |             |
+| reflow_full_depth/live/widen                                                   | 12.518 ms        | 11.765 ms    | -6.0%       |                                        |             |
+| render_terminal_text/feed_data_incremental/1000_lines                          | 1.873 ms         | 2.035 ms     | +8.6% OVER  | 1.898 ms -> 1.915 ms (+0.9%)           |             |
+| render_terminal_text/feed_data_incremental/100_lines                           | 183.089 us       | 193.787 us   | +5.8% OVER  | 183.788 us -> 184.272 us (+0.3%)       |             |
+| render_terminal_text_ansi_heavy/feed_data_ansi_heavy/240_lines                 | 1.758 ms         | 1.978 ms     | +12.6% OVER | 1.800 ms -> 1.900 ms (+5.6% OVER)      |             |
+| render_terminal_text_ansi_heavy/feed_data_ansi_heavy/24_lines                  | 184.441 us       | 201.959 us   | +9.5% OVER  | 190.582 us -> 197.512 us (+3.6%)       |             |
+| render_terminal_text_arcswap/load_only                                         | 8.9 ns           | 8.7 ns       | -2.1%       |                                        |             |
+| render_terminal_text_arcswap/store_and_load                                    | 41.0 ns          | 41.0 ns      | -0.0%       |                                        |             |
+| render_terminal_text_bursty/feed_data_bursty_5_rounds                          | 728.712 us       | 741.032 us   | +1.7%       |                                        |             |
+| render_terminal_text_snapshot/build_snapshot_after_ansi_feed                   | 31.674 us        | 35.305 us    | +11.5% OVER | 30.017 us -> 32.038 us (+6.7% OVER)    |             |
+| render_terminal_text_snapshot/build_snapshot_after_feed_cjk                    | 46.389 us        | 51.793 us    | +11.6% OVER | 45.911 us -> 48.195 us (+5.0%)         |             |
+| render_terminal_text_snapshot/build_snapshot_after_feed_combining              | 48.186 us        | 54.977 us    | +14.1% OVER | 46.780 us -> 52.234 us (+11.7% OVER)   |             |
+| render_terminal_text_snapshot/build_snapshot_after_feed_emoji_zwj_flags        | 43.679 us        | 48.280 us    | +10.5% OVER | 42.522 us -> 46.090 us (+8.4% OVER)    |             |
+| render_terminal_text_snapshot/build_snapshot_after_feed_mixed                  | 58.190 us        | 63.556 us    | +9.2% OVER  | 56.194 us -> 58.851 us (+4.7%)         |             |
+| scrollback_memory_realworld_build_output                                       | 141.122 us       | 144.204 us   | +2.2%       |                                        |             |
+| scrollback_memory_realworld_ls_color                                           | 344.272 us       | 331.361 us   | -3.8%       |                                        |             |
+| shape_placeholder_line/typical_w80                                             | 546.610 us       | 530.675 us   | -2.9%       |                                        |             |
+| shape_placeholder_line/wide_w200                                               | 538.586 us       | 528.326 us   | -1.9%       |                                        |             |
+| shaping_crossframe/shape_visible_identical_redraw                              | 14.838 us        | 15.463 us    | +4.2%       |                                        |             |
+| shaping_crossframe/shape_visible_persistent_fm_cache                           | 394.779 us       | 399.241 us   | +1.1%       |                                        |             |
+| shaping_crossframe/shape_visible_scroll_by_one_line                            | 204.981 us       | 196.887 us   | -3.9%       |                                        |             |
+| shaping_ligatures/shape_visible/ligatures_off                                  | 590.115 us       | 624.333 us   | +5.8% OVER  | 849.268 us -> 1.064 ms (+25.3% OVER)   |             |
+| shaping_ligatures/shape_visible/ligatures_on                                   | 968.005 us       | 996.022 us   | +2.9%       | 1.294 ms -> 1.409 ms (+8.9% OVER)      |             |
+| shaping_ligatures/shape_visible_cache_hit                                      | 5.861 us         | 5.970 us     | +1.9%       | 5.907 us -> 5.991 us (+1.4%)           |             |
+| shaping_ligatures/shape_visible_partial_dirty_200x50                           | 26.615 us        | 27.664 us    | +3.9%       | 27.047 us -> 27.286 us (+0.9%)         |             |
+| softwrap_heavy/wrap_long_line_to_width_10                                      | 164.412 us       | 130.346 us   | -20.7%      |                                        |             |
+
 ## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
 
 **Goal.** Fix every protocol-level graphics deviation that does not need the placement-model
