@@ -1769,6 +1769,11 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   7-bit mode it reports none; both detectors.
 - **Scheduling:** Task 135, executed after 135.15 and before 135.C2.
 
+- **Done.** `ReplayModes { vt52_mode, s8c1t_mode }`; the 8-bit scan replays the prefix through a
+  seeded parser (only when it holds a `0x9F`); `DcsParser::with_replay_modes`, set from
+  `new_dcs_parser` (`ansi.rs`); the depth drop passes `wire_modes`. Reproducer
+  `kitty-8bit-apc-dropped-for-tmux-nesting-depth`. Follow-ups: 135.C27.
+
 #### 135.C25 — `draw_with_verts` has 17 parameters
 
 - **Surfaced:** 135.13 GUI half (the image-palette argument made it 17, under an existing
@@ -1813,6 +1818,25 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** `instanced_bg_decorated` and `_dhl` within 5% of base on a quiet machine;
   decoration tests, `check-gl-pixel` and the pixel-harness output unchanged.
 - **Scheduling:** Task 135, next after 135.14, needs a quiet slot to verify.
+
+#### 135.C27 — Dropped-chunk detector mode tracking: VT52, nested wrappers, duplicate type
+
+- **Surfaced:** 135.C24 implementer report (three findings, one entry, one fix).
+- **Impact:**
+  - The 7-bit `ESC _ G` scan ignores VT52 mode, where `ESC _` is not an APC: a dropped payload
+    in VT52 mode can abandon a transfer the replay would never have touched (false positive).
+  - A nested `DCS tmux;` wrapper inside a payload is classified under the modes at the outer
+    payload's start; an S8C1T or DECANM change earlier in the same payload is not carried in.
+  - `ReplayModes` (`ansi_components/dcs.rs`) duplicates the private `WireModes`
+    (`state/internal.rs`).
+- **Scope:** `ansi_components/dcs.rs` (the scans), `state/internal.rs` (`WireModes`), tests.
+- **Approach:** make the 7-bit scan honour `Decanm` (no APC in VT52); classify a nested wrapper
+  with the modes the seeded replay parser holds at that point (the 8-bit scan already runs
+  one; extend it to report the nested wrapper's start state); replace `WireModes` with
+  `ReplayModes` (or the reverse) so one type carries the pair.
+- **Verification:** a VT52-mode dropped `ESC _ G` payload reports nothing; a payload that sets
+  S8C1T and then nests a wrapper around `0x9F G` reports one drop; existing tests green.
+- **Scheduling:** Task 135, executed after 135.C25 and before 135.11.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
