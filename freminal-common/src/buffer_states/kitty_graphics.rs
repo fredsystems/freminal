@@ -1101,13 +1101,13 @@ fn feature_query_value(
 /// The result carries no framing, like [`format_kitty_response_body`]. It is
 /// `Gi=<image_id>,e=<action>,<key=value,...>;OK`: the image id, then `e` to say
 /// the action is supported, then every key of `control` that has a non-default
-/// value freminal supports for that action, in [`FEATURE_REPORT_KEYS`] order.
+/// value freminal supports for that action, in `FEATURE_REPORT_KEYS` order.
 /// For an `e` that is not an action letter the reply is `Gi=<image_id>;OK`
 /// with no `e` and no other keys: the action is not supported.
 ///
 /// The reply is built only from parsed numbers and letters, never from the
-/// payload. `files` is the host's file-transmission policy; see
-/// [`feature_query_value`].
+/// payload. `files` is the host's file-transmission policy, consulted by
+/// `feature_query_value` for the host-medium `t` values.
 #[must_use]
 pub fn format_feature_query_reply_body(
     image_id: u32,
