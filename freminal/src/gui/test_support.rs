@@ -35,7 +35,10 @@ use super::{FreminalGui, StartupState};
 pub(super) fn natural_widths(chars: &[freminal_common::buffer_states::tchar::TChar]) -> Vec<u8> {
     chars
         .iter()
-        .map(|c| u8::try_from(c.display_width()).unwrap_or(1))
+        .map(|c| match c {
+            freminal_common::buffer_states::tchar::TChar::NewLine => 0,
+            other => u8::try_from(other.natural_width().columns()).unwrap_or(1),
+        })
         .collect()
 }
 

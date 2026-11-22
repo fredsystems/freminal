@@ -115,24 +115,17 @@ fn a_glyph_stored_double_is_unplaceable_on_a_one_column_row() {
 }
 
 #[test]
-fn the_text_wrapper_takes_two_columns_for_a_glyph_rated_three() {
-    // KHMER SIGN BEYYAL is three columns to `unicode-width`. A cell never
-    // spans more than two columns, so it gets a head and one continuation.
+fn the_text_wrapper_takes_one_column_for_khmer_sign_beyyal() {
+    // KHMER SIGN BEYYAL is one column under the width tables, so the wrapper
+    // gives it a single narrow cell rather than a head and a continuation.
     let mut buf = Buffer::new(10, 3);
     buf.insert_text(&[TChar::from('\u{17D8}'), TChar::from('x')]);
 
     let row = &buf.rows()[0];
-    assert_eq!(
-        &roles(row)[..3],
-        &[
-            CellRole::WideHead,
-            CellRole::WideContinuation,
-            CellRole::Narrow
-        ]
-    );
-    assert_eq!(row.cells()[2].tchar(), &TChar::from('x'));
-    assert_eq!(buf.cursor().pos.x, 3);
-    assert_eq!(row.row_width(), 2);
+    assert_eq!(roles(row), vec![CellRole::Narrow, CellRole::Narrow]);
+    assert_eq!(row.cells()[0].tchar(), &TChar::from('\u{17D8}'));
+    assert_eq!(row.cells()[1].tchar(), &TChar::from('x'));
+    assert_eq!(buf.cursor().pos.x, 2);
 }
 
 // ── Erase and delete ─────────────────────────────────────────────────────
@@ -183,13 +176,6 @@ fn erasing_a_wide_glyph_stored_single_touches_one_column() {
 
     assert_eq!(row.cells()[0].tchar(), &TChar::Space);
     assert_eq!(row.cells()[1].tchar(), &TChar::from('b'));
-}
-
-#[test]
-fn row_width_counts_the_stored_width_of_a_head() {
-    let mut row = Row::new(10);
-    row.insert_clusters(0, &[widened('a')], &FormatTag::default());
-    assert_eq!(row.row_width(), 2);
 }
 
 // ── Reflow ───────────────────────────────────────────────────────────────

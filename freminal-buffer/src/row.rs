@@ -598,28 +598,6 @@ impl Row {
         self.dirty = true;
     }
 
-    /// How many cells are currently occupied.
-    #[must_use]
-    pub fn row_width(&self) -> usize {
-        let cells = self.cells_ref();
-        let mut cols = 0;
-        let mut idx = 0;
-
-        while idx < cells.len() {
-            let cell = &cells[idx];
-            if cell.is_head() {
-                cols += cell.columns();
-                idx += cell.columns();
-            } else {
-                // Continuations should always follow heads,
-                // but if encountered, advance by 1 cell.
-                idx += 1;
-            }
-        }
-
-        cols
-    }
-
     /// Returns the cell at the given column index, or `None` if out of bounds.
     #[must_use]
     pub fn char_at(&self, idx: usize) -> Option<&Cell> {
@@ -1718,61 +1696,6 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // get_row_width — counts columns contributed by wide-glyph heads only
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn get_row_width_ascii_chars_returns_zero() {
-        // get_row_width only counts wide-glyph heads; ASCII cells (narrow role)
-        // are not counted.
-        let mut row = Row::new(80);
-        let tag = FormatTag::default();
-        let text: Vec<TChar> = b"hello".iter().map(|&b| TChar::Ascii(b)).collect();
-        row.insert_text(0, &text, &tag);
-        // No wide glyphs → get_row_width() returns 0
-        assert_eq!(row.row_width(), 0);
-    }
-
-    #[test]
-    fn get_row_width_empty_row() {
-        let row = Row::new(80);
-        assert_eq!(row.row_width(), 0);
-    }
-
-    #[test]
-    fn get_row_width_with_wide_glyphs() {
-        let mut row = Row::new(80);
-        let tag = FormatTag::default();
-        // 'あ' is a wide character (2 columns)
-        let wide: TChar = TChar::from('あ');
-        assert_eq!(wide.display_width(), 2);
-        row.insert_text(0, &[wide], &tag);
-        // One wide glyph head contributes 2 columns
-        assert_eq!(row.row_width(), 2);
-    }
-
-    #[test]
-    fn get_row_width_multiple_wide_glyphs() {
-        let mut row = Row::new(80);
-        let tag = FormatTag::default();
-        // Two wide chars → 2 * 2 = 4
-        let text = vec![TChar::from('あ'), TChar::from('い')];
-        row.insert_text(0, &text, &tag);
-        assert_eq!(row.row_width(), 4);
-    }
-
-    #[test]
-    fn get_row_width_mixed_wide_and_ascii_counts_only_wide() {
-        let mut row = Row::new(80);
-        let tag = FormatTag::default();
-        // 'A' (ASCII, not wide head) + 'あ' (wide head, 2 cols) + 'B' (ASCII)
-        let text = vec![TChar::Ascii(b'A'), TChar::from('あ'), TChar::Ascii(b'B')];
-        row.insert_text(0, &text, &tag);
-        // Only 'あ' is a wide head → get_row_width() = 2
-        assert_eq!(row.row_width(), 2);
-    }
-
-    // -----------------------------------------------------------------------
     // cleanup_wide_overwrite — tested indirectly via insert_text
     // -----------------------------------------------------------------------
 
@@ -2732,7 +2655,7 @@ mod tests {
     // Coverage gap tests
     // -----------------------------------------------------------------------
 
-    /// Helper: build a wide CJK `TChar` (U+4E2D '中', `display_width` = 2).
+    /// Helper: build a wide CJK `TChar` (U+4E2D, two columns).
     fn wide_tchar() -> TChar {
         TChar::from('中')
     }

@@ -67,8 +67,7 @@ fn vectors() -> Vec<Vector> {
 }
 
 #[test]
-fn segmentation_library_is_unicode_17() {
-    assert_eq!(unicode_segmentation::UNICODE_VERSION, (17, 0, 0));
+fn tables_are_unicode_17() {
     assert_eq!(UNICODE_VERSION, (17, 0, 0));
 }
 

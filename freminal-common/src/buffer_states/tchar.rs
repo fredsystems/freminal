@@ -6,9 +6,10 @@
 use core::fmt;
 use core::hash::{Hash, Hasher};
 
+use crate::buffer_states::cell_width::CellWidth;
 use crate::buffer_states::cluster_table::{ClusterLookup, ClusterTable};
 use crate::buffer_states::error::TCharError;
-use unicode_segmentation::UnicodeSegmentation;
+use crate::buffer_states::unicode_cells;
 
 /// Maximum byte length of a UTF-8 grapheme that `TChar` stores inline in the
 /// `Utf8` variant.
@@ -27,15 +28,20 @@ const CLUSTER_INDEX_BITS: u32 = 29;
 /// Largest table index a [`ClusterId`] can hold.
 pub(crate) const CLUSTER_MAX_INDEX: u32 = (1 << CLUSTER_INDEX_BITS) - 1;
 
-/// Widest natural width a [`ClusterId`] records; wider clusters saturate here.
-const CLUSTER_MAX_WIDTH: usize = 7;
+/// The smallest value of the width bits of a [`ClusterId`] that records a
+/// double-width cluster. The bits hold the column count (1 or 2); the field
+/// keeps its three bits so ids already serialised keep their meaning, and any
+/// value of 2 or more reads as double width.
+const CLUSTER_DOUBLE_WIDTH_BITS: u32 = 2;
 
 /// A handle to one entry of a [`ClusterTable`].
 ///
 /// The low 29 bits are the table index. The top three bits are the cluster's
-/// natural display width (the `unicode_width` rule that [`TChar::Utf8`] uses),
-/// saturated at 7, recorded when the entry was interned so that
-/// [`TChar::display_width`] needs no table.
+/// natural width under the terminal's width rules
+/// ([`unicode_cells::natural_width`], the width a cell holding the cluster
+/// gets from segmentation), recorded when the entry was interned so that
+/// [`TChar::natural_width`] needs no table. A cell's stored width, not this
+/// field, is what a row lays out.
 ///
 /// An id only has meaning relative to the table that issued it; resolve it
 /// through that table or a view of it. An id that names no entry resolves to
@@ -46,11 +52,11 @@ pub struct ClusterId(u32);
 impl ClusterId {
     /// Pack a table index and a natural width. `None` when the index does not
     /// fit 29 bits.
-    pub(crate) fn new(index: u32, width: usize) -> Option<Self> {
+    pub(crate) fn new(index: u32, width: CellWidth) -> Option<Self> {
         if index > CLUSTER_MAX_INDEX {
             return None;
         }
-        let width_bits = u32::try_from(width.min(CLUSTER_MAX_WIDTH)).ok()?;
+        let width_bits = u32::try_from(width.columns()).ok()?;
         Some(Self((width_bits << CLUSTER_INDEX_BITS) | index))
     }
 
@@ -77,10 +83,14 @@ impl ClusterId {
         usize::try_from(self.0 & CLUSTER_MAX_INDEX).unwrap_or(usize::MAX)
     }
 
-    /// The natural display width recorded at intern time (at most 7).
+    /// The natural width recorded at intern time.
     #[must_use]
-    pub fn width(self) -> usize {
-        usize::try_from(self.0 >> CLUSTER_INDEX_BITS).unwrap_or(CLUSTER_MAX_WIDTH)
+    pub const fn width(self) -> CellWidth {
+        if self.0 >> CLUSTER_INDEX_BITS >= CLUSTER_DOUBLE_WIDTH_BITS {
+            CellWidth::Double
+        } else {
+            CellWidth::Single
+        }
     }
 }
 
@@ -206,23 +216,22 @@ impl TChar {
         TCharDisplay { ch: self, table }
     }
 
-    /// The width in terminal cells.
+    /// The width this character gets when it is the only text of a cell and
+    /// the application has chosen nothing: the width of its first code point
+    /// under the terminal's width rules, with the variation-selector and
+    /// spacing-mark effects of the code points after it
+    /// ([`unicode_cells::natural_width`]).
     ///
-    /// Needs no table: a `Cluster` carries its natural width in its id.
+    /// Needs no table: a `Cluster` carries its natural width in its id. An
+    /// inline `Utf8` whose bytes are not valid UTF-8 is [`CellWidth::Single`].
+    /// `NewLine` is not a cell (the buffer turns it into a line break), so it
+    /// is given [`CellWidth::Single`] only to keep the function total.
     #[must_use]
-    pub fn display_width(&self) -> usize {
+    pub fn natural_width(&self) -> CellWidth {
         match self {
-            Self::Ascii(_) | Self::Space => 1,
-
-            // newline is not a cell; it causes a line break handled by Buffer
-            Self::NewLine => 0,
-
-            Self::Utf8(buf, len) => {
-                let bytes = &buf[..usize::from(*len)];
-                // Try to interpret as UTF-8; fallback to width 1 for invalid sequences
-                std::str::from_utf8(bytes).map_or(1, unicode_width::UnicodeWidthStr::width)
-            }
-
+            Self::Ascii(_) | Self::Space | Self::NewLine => CellWidth::Single,
+            Self::Utf8(buf, len) => std::str::from_utf8(&buf[..usize::from(*len)])
+                .map_or(CellWidth::Single, unicode_cells::natural_width),
             Self::Cluster(id) => id.width(),
         }
     }
@@ -340,37 +349,11 @@ impl TChar {
     /// or one the full table refuses, is stored as U+FFFD.
     ///
     /// # Errors
-    /// Returns an error if the slice is not valid UTF-8.
+    /// Returns an error if the slice is not valid UTF-8. That check is the
+    /// only way this can fail; use [`Self::from_str_lossy`] when the text is
+    /// already a `str`.
     pub fn from_vec(v: &[u8], table: &mut ClusterTable) -> Result<Vec<Self>, TCharError> {
-        // Fast path: if every byte is ASCII (< 0x80), each byte is its own
-        // grapheme cluster and we can skip unicode_segmentation entirely.
-        if v.iter().all(|&b| b < 0x80) {
-            return Ok(v.iter().map(|&b| Self::new_from_single_char(b)).collect());
-        }
-
-        let data_as_string = std::str::from_utf8(v)?;
-        let graphemes = data_as_string.graphemes(true).collect::<Vec<&str>>();
-
-        Self::from_vec_of_graphemes(&graphemes, table)
-    }
-
-    /// Convert a slice of grapheme strings to a vector of `TChar`.
-    ///
-    /// A grapheme the table cannot hold is stored as U+FFFD, so this never
-    /// fails.
-    ///
-    /// # Errors
-    /// Never returns an error; the `Result` is kept for the callers that
-    /// predate the removal of the per-grapheme length limit.
-    pub fn from_vec_of_graphemes(
-        v: &[&str],
-        table: &mut ClusterTable,
-    ) -> Result<Vec<Self>, TCharError> {
-        let mut out = Vec::with_capacity(v.len());
-        for g in v {
-            Self::push_grapheme(&mut out, g, table);
-        }
-        Ok(out)
+        Ok(Self::from_str_lossy(std::str::from_utf8(v)?, table))
     }
 
     /// Convert a string to a vector of `TChar` by splitting on grapheme
@@ -387,22 +370,12 @@ impl TChar {
             return s.bytes().map(Self::new_from_single_char).collect();
         }
 
-        let graphemes = s.graphemes(true);
+        let graphemes = unicode_cells::graphemes(s);
         let mut out = Vec::with_capacity(graphemes.size_hint().0);
         for g in graphemes {
             Self::push_grapheme(&mut out, g, table);
         }
         out
-    }
-
-    /// Convert a string to a vector of `TChar` by splitting on grapheme
-    /// cluster boundaries. See [`Self::from_str_lossy`].
-    ///
-    /// # Errors
-    /// Never returns an error; the `Result` is kept for the callers that
-    /// predate the removal of the per-grapheme length limit.
-    pub fn from_string(s: &str, table: &mut ClusterTable) -> Result<Vec<Self>, TCharError> {
-        Ok(Self::from_str_lossy(s, table))
     }
 }
 
@@ -559,42 +532,53 @@ mod tests {
         assert_eq!(t, TChar::NewLine);
     }
 
-    // ── display_width() ─────────────────────────────────────────────
+    // ── natural_width() ─────────────────────────────────────────────
 
     #[test]
-    fn display_width_ascii() {
-        assert_eq!(TChar::Ascii(b'A').display_width(), 1);
+    fn natural_width_ascii_and_space_are_single() {
+        assert_eq!(TChar::Ascii(b'A').natural_width(), CellWidth::Single);
+        assert_eq!(TChar::Space.natural_width(), CellWidth::Single);
     }
 
     #[test]
-    fn display_width_space() {
-        assert_eq!(TChar::Space.display_width(), 1);
+    fn natural_width_newline_is_single() {
+        assert_eq!(TChar::NewLine.natural_width(), CellWidth::Single);
     }
 
     #[test]
-    fn display_width_newline_is_zero() {
-        assert_eq!(TChar::NewLine.display_width(), 0);
-    }
-
-    #[test]
-    fn display_width_utf8_ascii_equivalent() {
+    fn natural_width_utf8_ascii_equivalent() {
         let t = TChar::from('A');
-        assert_eq!(t.display_width(), 1);
+        assert_eq!(t.natural_width(), CellWidth::Single);
     }
 
     #[test]
-    fn display_width_star_unicode() {
+    fn natural_width_star_unicode() {
         // '★' (U+2605 BLACK STAR) is a single-width character
         let t = TChar::from('★');
         assert!(matches!(t, TChar::Utf8(_, _)));
-        assert_eq!(t.display_width(), 1);
+        assert_eq!(t.natural_width(), CellWidth::Single);
     }
 
     #[test]
-    fn display_width_wide_cjk_char() {
+    fn natural_width_wide_cjk_char() {
         // '中' (U+4E2D) is a full-width (2) CJK character
         let t = TChar::from('中');
-        assert_eq!(t.display_width(), 2);
+        assert_eq!(t.natural_width(), CellWidth::Double);
+    }
+
+    #[test]
+    fn natural_width_applies_the_variation_selector_effect_to_inline_text() {
+        // U+2764 is one column; with VS16 the cluster is two, and it fits inline.
+        let mut table = ClusterTable::new();
+        let t = TChar::from_cluster("\u{2764}\u{FE0F}", &mut table);
+        assert!(matches!(t, TChar::Utf8(..)));
+        assert_eq!(t.natural_width(), CellWidth::Double);
+    }
+
+    #[test]
+    fn natural_width_of_invalid_inline_bytes_is_single() {
+        let t = TChar::from_inline_bytes(&[0xFF, 0xFE]).unwrap();
+        assert_eq!(t.natural_width(), CellWidth::Single);
     }
 
     // ── to_u8() ─────────────────────────────────────────────────────
@@ -834,24 +818,24 @@ mod tests {
         assert!(result.is_err(), "invalid UTF-8 should return error");
     }
 
-    // ── from_string() ───────────────────────────────────────────────
+    // ── from_str_lossy(): short strings ─────────────────────────────
 
     #[test]
-    fn from_string_ascii_fast_path() {
-        let tchars = TChar::from_string("Hi!", &mut no_table()).unwrap();
+    fn from_str_lossy_ascii_fast_path() {
+        let tchars = TChar::from_str_lossy("Hi!", &mut no_table());
         assert_eq!(tchars.len(), 3);
         assert_eq!(tchars[0], TChar::Ascii(b'H'));
     }
 
     #[test]
-    fn from_string_unicode_path() {
-        let tchars = TChar::from_string("héllo", &mut no_table()).unwrap();
+    fn from_str_lossy_unicode_path() {
+        let tchars = TChar::from_str_lossy("héllo", &mut no_table());
         assert_eq!(tchars.len(), 5);
     }
 
     #[test]
-    fn from_string_space() {
-        let tchars = TChar::from_string(" ", &mut no_table()).unwrap();
+    fn from_str_lossy_space() {
+        let tchars = TChar::from_str_lossy(" ", &mut no_table());
         assert_eq!(tchars.len(), 1);
         assert_eq!(tchars[0], TChar::Space);
     }
@@ -882,17 +866,6 @@ mod tests {
         assert_eq!(out[0], TChar::Ascii(b'a'));
         assert_eq!(out[1], TChar::from('\u{FFFD}'));
         assert_eq!(out[2], TChar::Ascii(b'b'));
-    }
-
-    // ── from_vec_of_graphemes() ──────────────────────────────────────
-
-    #[test]
-    fn from_vec_of_graphemes_multi_byte() {
-        let graphemes: Vec<&str> = vec!["é", "a"];
-        let tchars = TChar::from_vec_of_graphemes(&graphemes, &mut no_table()).unwrap();
-        assert_eq!(tchars.len(), 2);
-        assert!(matches!(tchars[0], TChar::Utf8(_, _)));
-        assert_eq!(tchars[1], TChar::Ascii(b'a'));
     }
 
     // ── PartialEq<u8>: Utf8 arm returns false ───────────────────────
@@ -1038,25 +1011,34 @@ mod tests {
     }
 
     #[test]
-    fn cluster_display_width_matches_str_width_without_a_table() {
+    fn cluster_natural_width_matches_the_segmentation_width_without_a_table() {
         let mut table = ClusterTable::new();
-        let s = cluster_of_len(64);
-        let t = TChar::from_cluster(&s, &mut table);
-        assert_eq!(
-            t.display_width(),
-            unicode_width::UnicodeWidthStr::width(s.as_str())
-        );
+        let narrow = TChar::from_cluster(&cluster_of_len(64), &mut table);
+        assert_eq!(narrow.natural_width(), CellWidth::Single);
+        // A wide base followed by marks: still two columns.
+        let wide_text = format!("\u{4E2D}{}", "\u{0301}".repeat(8));
+        assert!(wide_text.len() > TCHAR_MAX_UTF8_LEN);
+        let wide = TChar::from_cluster(&wide_text, &mut table);
+        assert_eq!(wide.natural_width(), CellWidth::Double);
     }
 
     #[test]
-    fn cluster_display_width_saturates_at_seven() {
+    fn cluster_natural_width_is_the_first_code_point_not_the_sum() {
         let mut table = ClusterTable::new();
-        // Five wide scalars: natural width 10, recorded saturated as 7.
+        // Five wide scalars sum to ten columns, but a cell is at most two.
         let s = "\u{4E2D}".repeat(5);
         assert!(s.len() > TCHAR_MAX_UTF8_LEN);
         let t = TChar::from_cluster(&s, &mut table);
-        assert_eq!(unicode_width::UnicodeWidthStr::width(s.as_str()), 10);
-        assert_eq!(t.display_width(), 7);
+        assert_eq!(t.natural_width(), CellWidth::Double);
+    }
+
+    #[test]
+    fn cluster_natural_width_applies_the_variation_selector_effect() {
+        let mut table = ClusterTable::new();
+        let text = format!("\u{2764}\u{FE0F}{}", "\u{0301}".repeat(8));
+        assert!(text.len() > TCHAR_MAX_UTF8_LEN);
+        let t = TChar::from_cluster(&text, &mut table);
+        assert_eq!(t.natural_width(), CellWidth::Double);
     }
 
     #[test]
@@ -1104,7 +1086,7 @@ mod tests {
             let t = TChar::new_from_many_chars(s.as_bytes(), &mut table).unwrap();
             assert!(matches!(t, TChar::Cluster(_)), "len {len} must be Cluster");
             assert_eq!(t.as_bytes_with(&table), s.as_bytes());
-            let via_string = TChar::from_string(&s, &mut table).unwrap();
+            let via_string = TChar::from_str_lossy(&s, &mut table);
             assert_eq!(via_string.len(), 1);
             assert_eq!(via_string[0], t);
         }
@@ -1130,13 +1112,31 @@ mod tests {
 
     #[test]
     fn cluster_id_packs_index_and_width() {
-        let id = ClusterId::new(1234, 2).unwrap();
+        let id = ClusterId::new(1234, CellWidth::Double).unwrap();
         assert_eq!(id.index(), 1234);
-        assert_eq!(id.width(), 2);
+        assert_eq!(id.width(), CellWidth::Double);
         assert_eq!(ClusterId::from_raw(id.raw()), id);
-        assert_eq!(ClusterId::new(1, 99).unwrap().width(), CLUSTER_MAX_WIDTH);
-        assert!(ClusterId::new(CLUSTER_MAX_INDEX, 1).is_some());
-        assert!(ClusterId::new(CLUSTER_MAX_INDEX + 1, 1).is_none());
+        let narrow = ClusterId::new(1234, CellWidth::Single).unwrap();
+        assert_eq!(narrow.width(), CellWidth::Single);
+        assert_eq!(narrow.index(), 1234);
+        assert!(ClusterId::new(CLUSTER_MAX_INDEX, CellWidth::Single).is_some());
+        assert!(ClusterId::new(CLUSTER_MAX_INDEX + 1, CellWidth::Single).is_none());
+    }
+
+    #[test]
+    fn cluster_id_reads_any_raw_width_of_two_or_more_as_double() {
+        // A raw id may carry any value in the width bits; none may panic or
+        // read as narrower than it is.
+        for bits in 0u32..8 {
+            let id = ClusterId::from_raw((bits << CLUSTER_INDEX_BITS) | 5);
+            let expected = if bits >= 2 {
+                CellWidth::Double
+            } else {
+                CellWidth::Single
+            };
+            assert_eq!(id.width(), expected, "width bits {bits}");
+            assert_eq!(id.index(), 5);
+        }
     }
 
     #[test]
@@ -1212,11 +1212,10 @@ mod tests {
         let text = format!("a b\nあ{c14}{c15}{c16}e\u{0301}");
 
         let mut table = ClusterTable::new();
-        let converted = TChar::from_string(&text, &mut table).unwrap();
+        let converted = TChar::from_str_lossy(&text, &mut table);
 
         let mut reference_table = ClusterTable::new();
-        let reference: Vec<TChar> = text
-            .graphemes(true)
+        let reference: Vec<TChar> = unicode_cells::graphemes(&text)
             .map(|g| TChar::from_cluster(g, &mut reference_table))
             .collect();
         assert_eq!(converted, reference);

@@ -957,6 +957,12 @@ Cluster table (134.3b): once every cell carries its stored width (134.6), the wi
 into `ClusterId` are removed if nothing reads them, or kept and documented if `insert_text`'s
 wrapper still does.
 
+**Done (134.12).** `TChar::display_width` replaced by table-free `TChar::natural_width`
+(`unicode_cells::natural_width`, sharing the `Segmenter`'s width-effect code); cluster ids pack
+the kitty natural width; `unicode_cells::graphemes` is the only grapheme splitter;
+`unicode-width` removed from the workspace and `Cargo.lock`; only `unicode_cells/` references
+`unicode_segmentation`. 134.C4 and 134.C7 done.
+
 #### 134.13 — After-capture and comparison
 
 Scope: none edited except this plan's benchmark record (by the orchestrator).
@@ -1082,6 +1088,7 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
 - **Verification:** `rg` for `insert_text(` in `freminal-terminal-emulator/src` production code;
   134.13's after-capture of `bench_handle_incoming_data` and `buffer_insert_chunks`.
 - **Schedule:** Task 134, 134.10.
+- **Done (134.10).** `handle_data` inserts the `Segmenter`'s clusters directly.
 
 #### 134.C4 — `Row::row_width` counts only wide heads
 
@@ -1095,6 +1102,7 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
   `columns()`. No behaviour change for production.
 - **Verification:** standard suite; `rg row_width` shows no misleading caller.
 - **Schedule:** Task 134, 134.12 (the width-site cleanup).
+- **Done (134.12).** Deleted with its tests (no production caller).
 
 #### 134.C5 — `cargo clippy --release` fails on `freminal-buffer`'s release-only debug stubs
 
@@ -1138,6 +1146,8 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
   updating callers mechanically.
 - **Verification:** standard suite; `cargo bench --no-run --all`.
 - **Schedule:** Task 134, 134.12 (the `TChar` constructor cleanup).
+- **Done (134.12).** `from_string` / `from_vec_of_graphemes` removed in favour of
+  `from_str_lossy`; `from_vec` keeps `Result` only for UTF-8 validation.
 
 #### 134.C8 — `fuzz/Cargo.lock` lags the workspace version
 

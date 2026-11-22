@@ -9,7 +9,7 @@
 //! `TChar::Cluster` cell resolves wherever it is, and every text-resolution
 //! path (flatten, extraction) reads through it.
 
-use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
+use freminal_common::buffer_states::{cell_width::CellWidth, row_number::RowNumber, tchar::TChar};
 
 use crate::buffer::Buffer;
 
@@ -157,5 +157,5 @@ fn the_flattened_row_keeps_the_cluster_id_and_its_width() {
         .expect("the flattened window holds the cluster cell");
     assert_eq!(*flattened, value);
     assert_eq!(flattened.as_bytes_with(buf.clusters()), text.as_bytes());
-    assert_eq!(flattened.display_width(), 1);
+    assert_eq!(flattened.natural_width(), CellWidth::Single);
 }

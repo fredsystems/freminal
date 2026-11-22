@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::tchar::{CLUSTER_MAX_INDEX, ClusterId};
+use super::unicode_cells;
 
 /// Longest cluster, in bytes, that [`ClusterTable::intern`] accepts.
 pub const MAX_CLUSTER_BYTES: usize = 256;
@@ -95,7 +96,7 @@ impl ClusterTable {
         if index > CLUSTER_MAX_INDEX {
             return None;
         }
-        let id = ClusterId::new(index, unicode_width::UnicodeWidthStr::width(text))?;
+        let id = ClusterId::new(index, unicode_cells::natural_width(text))?;
         let entry: Arc<str> = Arc::from(text);
         Arc::make_mut(&mut self.entries).push(Arc::clone(&entry));
         self.ids.insert(entry, id);
@@ -182,6 +183,7 @@ impl ClusterLookup for ClusterTableView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer_states::cell_width::CellWidth;
 
     /// A distinct ASCII string of exactly `len` bytes derived from `n`.
     fn distinct(n: usize, len: usize) -> String {
@@ -276,7 +278,7 @@ mod tests {
     #[test]
     fn get_unknown_id_is_none() {
         let t = ClusterTable::new();
-        let id = ClusterId::new(5, 1).unwrap();
+        let id = ClusterId::new(5, CellWidth::Single).unwrap();
         assert_eq!(t.get(id), None);
         assert_eq!(t.view().cluster_str(id), None);
     }
@@ -333,11 +335,29 @@ mod tests {
         let narrow = t
             .intern("a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}")
             .unwrap();
-        assert_eq!(narrow.width(), 1);
+        assert_eq!(narrow.width(), CellWidth::Single);
         let wide = t
             .intern("\u{4E2D}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}")
             .unwrap();
-        assert_eq!(wide.width(), 2);
+        assert_eq!(wide.width(), CellWidth::Double);
+    }
+
+    #[test]
+    fn id_width_follows_the_terminal_width_rules_not_a_column_sum() {
+        let mut t = ClusterTable::new();
+        // Five wide scalars: a cell is at most two columns.
+        let wide_run = t.intern(&"\u{4E2D}".repeat(5)).unwrap();
+        assert_eq!(wide_run.width(), CellWidth::Double);
+        // A text-default emoji that VS16 widens, padded past the inline limit.
+        let heart = t
+            .intern("\u{2764}\u{FE0F}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}")
+            .unwrap();
+        assert_eq!(heart.width(), CellWidth::Double);
+        // KHMER SIGN BEYYAL is one column under the width tables.
+        let khmer = t
+            .intern("\u{17D8}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}")
+            .unwrap();
+        assert_eq!(khmer.width(), CellWidth::Single);
     }
 
     #[test]

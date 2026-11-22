@@ -5632,7 +5632,7 @@ mod tests {
         handler.handle_cursor_pos(Some(3), Some(1)); // x=col 2 (0-based), y=row 0
         handler.process_outputs(&[TerminalOutput::Mode(Mode::Irm(Irm::Insert))]);
 
-        // Insert a wide CJK character (display_width == 2) at col 2.
+        // Insert a wide CJK character (two columns) at col 2.
         handler.handle_data("中".as_bytes());
 
         let cells = handler.buffer().rows()[0].cells();

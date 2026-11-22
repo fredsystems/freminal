@@ -30,18 +30,16 @@ pub enum CellRole {
 /// The cell a piece of text gets when nothing but the text itself decides its
 /// width.
 ///
-/// The natural width is the text's [`TChar::display_width`], rounded into the
-/// two widths a cell can have: zero or one column is [`CellWidth::Single`], two
-/// or more is [`CellWidth::Double`]. A cell never spans more than two columns,
-/// so a glyph the width tables rate wider than two columns takes two.
+/// The width is the text's [`TChar::natural_width`]: the width of its first
+/// code point under the terminal's width tables, with the variation-selector
+/// and spacing-mark effects of the code points after it. A cell never spans
+/// more than two columns, so there is no wider width to round down.
 #[must_use]
 pub fn natural_cluster(text: TChar) -> Cluster {
-    let width = if text.display_width() >= 2 {
-        CellWidth::Double
-    } else {
-        CellWidth::Single
-    };
-    Cluster { text, width }
+    Cluster {
+        text,
+        width: text.natural_width(),
+    }
 }
 
 impl CellRole {
@@ -363,20 +361,26 @@ mod cell_tests {
     }
 
     #[test]
-    fn test_natural_cluster_rounds_the_natural_width_into_two_widths() {
+    fn test_natural_cluster_takes_the_width_of_the_text() {
         assert_eq!(natural_cluster(TChar::Ascii(b'A')).width, CellWidth::Single);
         assert_eq!(natural_cluster(TChar::Space).width, CellWidth::Single);
-        // A newline has natural width 0; it still maps to a single column.
+        // A newline is not a cell; it maps to a single column.
         assert_eq!(natural_cluster(TChar::NewLine).width, CellWidth::Single);
         assert_eq!(natural_cluster(TChar::from('あ')).width, CellWidth::Double);
-        // KHMER SIGN BEYYAL is three columns to `unicode-width`; a cell never
-        // spans more than two.
+        // KHMER SIGN BEYYAL is one column under the width tables.
         assert_eq!(
             natural_cluster(TChar::from('\u{17D8}')).width,
-            CellWidth::Double
+            CellWidth::Single
         );
         let text = TChar::from('あ');
         assert_eq!(natural_cluster(text).text, text);
+    }
+
+    #[test]
+    fn test_natural_cluster_applies_the_variation_selector_effect() {
+        let mut table = ClusterTable::new();
+        let heart = TChar::from_cluster("\u{2764}\u{FE0F}", &mut table);
+        assert_eq!(natural_cluster(heart).width, CellWidth::Double);
     }
 
     #[test]

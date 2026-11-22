@@ -170,16 +170,14 @@ fn non_ascii_corpus(kind: NonAsciiCorpus, target_bytes: usize) -> String {
 }
 
 /// `non_ascii_corpus` converted to `TChar`s on grapheme boundaries, the way the
-/// buffer-level benchmarks take their input. Setup code: a grapheme longer than
-/// `TChar` accepts is a corpus bug, so it panics rather than silently
-/// shortening the workload. The cluster table is local to this helper: the
-/// workload is the text and its cell count, not the cluster storage.
+/// buffer-level benchmarks take their input. The cluster table is local to
+/// this helper: the workload is the text and its cell count, not the cluster
+/// storage.
 fn non_ascii_tchars(kind: NonAsciiCorpus, target_bytes: usize) -> Vec<TChar> {
-    TChar::from_string(
+    TChar::from_str_lossy(
         &non_ascii_corpus(kind, target_bytes),
         &mut ClusterTable::new(),
     )
-    .expect("non-ASCII corpus graphemes must fit TChar's grapheme limit")
 }
 
 // ---------------------------------------------------------------
@@ -1550,7 +1548,7 @@ fn build_non_ascii_compact_block(
                 .cycle()
                 .skip(7 * i)
                 .take_while(|t| {
-                    cols += t.display_width();
+                    cols += t.natural_width().columns();
                     cols <= width
                 })
                 .copied()

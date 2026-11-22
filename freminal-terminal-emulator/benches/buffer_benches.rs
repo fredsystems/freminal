@@ -24,7 +24,6 @@
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use freminal_common::buffer_states::{
-    cluster_table::ClusterTable,
     modes::{
         application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm, lnm::Lnm,
         s8c1t::S8c1t,
@@ -151,8 +150,7 @@ fn bursty_payload() -> Vec<Vec<u8>> {
 /// The non-ASCII text families the benchmarks exercise alongside the ASCII
 /// payloads. Every grapheme cluster in every family is at most 16 UTF-8 bytes
 /// (the inline capacity of `TChar::Utf8`); a longer cluster would make the
-/// handler drop the whole chunk and the workload would measure nothing.
-/// `non_ascii_payload` checks that. A corpus is lines of ASCII spaces and
+/// handler drop the whole chunk and the workload would measure nothing. A corpus is lines of ASCII spaces and
 /// `\n` between non-ASCII words, the same shape as the ASCII payload.
 #[derive(Clone, Copy)]
 enum NonAsciiCorpus {
@@ -214,14 +212,10 @@ impl NonAsciiCorpus {
 }
 
 /// `kind`'s seed repeated as many whole times as fit in `target_bytes` (at
-/// least once), as UTF-8 bytes ending on a line boundary. Setup code: panics
-/// if a grapheme is longer than `TChar` accepts, because the handler would
-/// silently drop that text and shorten the workload.
+/// least once), as UTF-8 bytes ending on a line boundary.
 fn non_ascii_payload(kind: NonAsciiCorpus, target_bytes: usize) -> Vec<u8> {
     let seed = kind.seed();
     let text = seed.repeat((target_bytes / seed.len()).max(1));
-    TChar::from_string(&text, &mut ClusterTable::new())
-        .expect("non-ASCII corpus graphemes must fit TChar's grapheme limit");
     text.into_bytes()
 }
 

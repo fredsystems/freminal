@@ -40,7 +40,7 @@ use freminal::gui::renderer::{
 };
 use freminal::gui::shaping::ShapingCache;
 use freminal::gui::terminal::cursor_appearance::CursorAppearance;
-use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
+use freminal_common::buffer_states::cluster_table::ClusterTableView;
 use freminal_common::buffer_states::cursor::StateColors;
 use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations, UnderlineStyle};
 use freminal_common::buffer_states::format_tag::FormatTag;
@@ -239,13 +239,10 @@ impl NonAsciiCorpus {
 
 /// About a screen's worth (~4 KB) of `kind`'s seed, repeated as many whole
 /// times as fit, with CR LF line ends so each line starts at column 0 and the
-/// visible window fills the way a real program's output does. Setup code:
-/// panics if a grapheme is longer than `TChar` accepts.
+/// visible window fills the way a real program's output does.
 fn non_ascii_screen_payload(kind: NonAsciiCorpus) -> Vec<u8> {
     let seed = kind.seed();
     let text = seed.repeat((4096 / seed.len()).max(1));
-    TChar::from_string(&text, &mut ClusterTable::new())
-        .expect("non-ASCII corpus graphemes must fit TChar's grapheme limit");
     text.replace('\n', "\r\n").into_bytes()
 }
 

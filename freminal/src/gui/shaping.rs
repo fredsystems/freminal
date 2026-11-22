@@ -1542,7 +1542,7 @@ mod tests {
         #[allow(clippy::cast_precision_loss)]
         let cell_w = fm.cell_width() as f32;
 
-        // U+4E2D (中) is a wide CJK character, display_width = 2.
+        // U+4E2D (中) is a wide CJK character, two columns.
         let chars = vec![TChar::from('中')];
         let tags = vec![make_tag(0, 10)];
 
@@ -2023,7 +2023,7 @@ mod tests {
         let fm = test_font_manager();
         let mut cache = ShapingCache::new();
 
-        // U+4E2D (中): a single wide CJK character, display_width = 2. The
+        // U+4E2D (中): a single wide CJK character, two columns. The
         // shared `make_run` helper assumes 1-wide chars, so build these
         // directly with the correct `char_widths`/`col_count`.
         let run_a = TextRun {
@@ -2577,7 +2577,7 @@ mod tests {
     #[test]
     fn build_glyphs_wide_char_not_confused_with_ligature() {
         // A single wide CJK character — 1 glyph, 1 char, width 2.
-        // This is NOT a ligature; the single char just has display_width=2.
+        // This is NOT a ligature; the single char just has two columns.
         let infos = [make_glyph_info(500, 0)];
         let text = "中"; // U+4E2D, 3 bytes in UTF-8
         let char_widths = [2]; // wide char

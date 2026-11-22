@@ -201,7 +201,7 @@ fn extract_row_string(
 /// carries a combining mark) highlights the whole cell, and a match that
 /// spans a wide cell counts both of its columns.
 ///
-/// Returns `(col_start, display_width)`; the width is 0 for an empty or
+/// Returns `(col_start, width_cols)`; the width is 0 for an empty or
 /// out-of-range byte range.
 fn byte_range_to_display_cols(
     row: &ExtractedRow,
@@ -295,15 +295,15 @@ pub fn run_search(
         if regex_mode {
             if let Some(re) = &compiled_regex {
                 for m in re.find_iter(row_str) {
-                    let (col_start, display_width) =
+                    let (col_start, width_cols) =
                         byte_range_to_display_cols(&extracted, m.start(), m.end());
-                    if display_width == 0 {
+                    if width_cols == 0 {
                         continue;
                     }
                     matches.push(MatchSpan {
                         row: first_row.saturating_add(row),
                         col_start,
-                        col_end: col_start + display_width - 1,
+                        col_end: col_start + width_cols - 1,
                     });
                 }
             }
@@ -322,15 +322,15 @@ pub fn run_search(
             while let Some(byte_pos) = haystack_ref[search_from..].find(&needle_folded) {
                 let abs_byte = search_from + byte_pos;
                 let match_byte_end = abs_byte + needle_folded.len();
-                let (col_start, display_width) =
+                let (col_start, width_cols) =
                     byte_range_to_display_cols(&extracted, abs_byte, match_byte_end);
-                if display_width == 0 {
+                if width_cols == 0 {
                     break;
                 }
                 matches.push(MatchSpan {
                     row: first_row.saturating_add(row),
                     col_start,
-                    col_end: col_start + display_width - 1,
+                    col_end: col_start + width_cols - 1,
                 });
                 // Advance past this match (at least 1 byte to avoid infinite loop).
                 search_from = match_byte_end.max(abs_byte + 1);

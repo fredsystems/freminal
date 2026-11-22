@@ -17,7 +17,7 @@
 
 use std::borrow::Cow;
 
-use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentation};
 
 use super::cell_width::{CellWidth, WidthSource};
 use super::cluster_table::{self, ClusterTable};
@@ -236,6 +236,76 @@ enum Policy {
     Uax29Only,
 }
 
+/// The width a natural-width cell takes on when `c` is appended to it, if that
+/// changes it. `first` and `last` are the first and last code points of the
+/// cell's text before `c` is appended.
+///
+/// `VS16` widens a single-column cell whose text ends in an emoji that has a
+/// wide presentation; `VS15` narrows a double-column cell whose base is such an
+/// emoji; THAI CHARACTER SARA AM and LAO VOWEL SIGN AM widen a single-column
+/// cell. This is the only place these effects are decided.
+fn width_effect(width: CellWidth, first: char, last: char, c: char) -> Option<CellWidth> {
+    match (c, width) {
+        (VS16, CellWidth::Single) if in_table(EMOJI_VS16_WIDENS, u32::from(last)) => {
+            Some(CellWidth::Double)
+        }
+        (VS15, CellWidth::Double) if in_table(EMOJI_VS15_NARROWS, u32::from(first)) => {
+            Some(CellWidth::Single)
+        }
+        (THAI_SARA_AM | LAO_AM, CellWidth::Single) => Some(CellWidth::Double),
+        _ => None,
+    }
+}
+
+/// The width a cell starting with `c` has before anything is appended to it.
+fn initial_width(c: char) -> CellWidth {
+    match codepoint_width(c) {
+        CodepointWidth::Two => CellWidth::Double,
+        CodepointWidth::Zero | CodepointWidth::One => CellWidth::Single,
+    }
+}
+
+/// The width of one extended grapheme cluster segmented on its own.
+///
+/// That is the width of its first code point, as changed by the
+/// variation-selector and spacing-mark effects of the code points after it.
+/// It is the width [`Segmenter`] gives a new natural-width cell holding
+/// `text`, without building the cell. `text` is taken to be the text of one
+/// cell as it is stored (decoded, nothing discarded); a code point past
+/// [`MAX_CELL_BYTES`] has no effect, as in segmentation. Empty text is
+/// [`CellWidth::Single`].
+#[must_use]
+pub fn natural_width(text: &str) -> CellWidth {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return CellWidth::Single;
+    };
+    let mut width = initial_width(first);
+    let mut last = first;
+    let mut len = first.len_utf8();
+    for c in chars {
+        let grown = len.saturating_add(c.len_utf8());
+        if grown > MAX_CELL_BYTES {
+            continue;
+        }
+        len = grown;
+        if let Some(next) = width_effect(width, first, last, c) {
+            width = next;
+        }
+        last = c;
+    }
+    width
+}
+
+/// The extended grapheme clusters of `text`, in order.
+///
+/// Pure UAX #29 segmentation with none of the terminal rules of
+/// [`Segmenter`]: every code point is kept and the cluster texts concatenate
+/// to `text`.
+pub fn graphemes(text: &str) -> impl Iterator<Item = &str> {
+    UnicodeSegmentation::graphemes(text, true)
+}
+
 /// One cell while it is being assembled.
 ///
 /// A text that is still `Cow::Borrowed` has never been appended to, which is
@@ -259,41 +329,21 @@ impl<'a> Working<'a> {
 
     /// A new natural-width cell holding `text`, whose first code point is `c`.
     fn new_cluster(c: char, text: &'a str) -> Self {
-        let width = match codepoint_width(c) {
-            CodepointWidth::Two => CellWidth::Double,
-            CodepointWidth::Zero | CodepointWidth::One => CellWidth::Single,
-        };
         Self {
             text: Cow::Borrowed(text),
-            width,
+            width: initial_width(c),
             source: WidthSource::Natural,
         }
     }
 
     /// The width this cell takes on when `c` is appended, if it changes.
     fn width_after(&self, c: char) -> Option<CellWidth> {
-        match (c, self.width) {
-            (VS16, CellWidth::Single)
-                if self
-                    .text
-                    .chars()
-                    .next_back()
-                    .is_some_and(|base| in_table(EMOJI_VS16_WIDENS, u32::from(base))) =>
-            {
-                Some(CellWidth::Double)
-            }
-            (VS15, CellWidth::Double)
-                if self
-                    .text
-                    .chars()
-                    .next()
-                    .is_some_and(|base| in_table(EMOJI_VS15_NARROWS, u32::from(base))) =>
-            {
-                Some(CellWidth::Single)
-            }
-            (THAI_SARA_AM | LAO_AM, CellWidth::Single) => Some(CellWidth::Double),
-            _ => None,
-        }
+        width_effect(
+            self.width,
+            self.text.chars().next()?,
+            self.text.chars().next_back()?,
+            c,
+        )
     }
 
     /// Append `c`, applying the width effects and the byte cap of `policy`.
@@ -1248,5 +1298,101 @@ mod tests {
             segment_boundaries_uax29_only("\u{0600}a\u{1F1FA}\u{1F1F8}"),
             vec![0, 3]
         );
+    }
+
+    #[test]
+    fn segmentation_library_is_unicode_17() {
+        assert_eq!(unicode_segmentation::UNICODE_VERSION, (17, 0, 0));
+        assert_eq!(UNICODE_VERSION, (17, 0, 0));
+    }
+
+    /// Strings that exercise every width effect and a spread of cluster shapes.
+    fn width_corpus() -> Vec<String> {
+        let mut corpus: Vec<String> = [
+            "hello, world",
+            "h\u{E9}llo w\u{F6}rld",
+            "\u{4E2D}\u{6587}abc",
+            "e\u{0301}x",
+            "\u{1F1FA}\u{1F1F8}\u{1F1FA}",
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}x",
+            "\u{2764}\u{FE0F}",
+            "\u{2764}\u{FE0E}",
+            "\u{1F600}\u{FE0E}",
+            "\u{1F600}\u{FE0F}",
+            "#\u{FE0F}\u{20E3}",
+            "\u{0E01}\u{0E33}",
+            "\u{0E33}",
+            "\u{0EA5}\u{0EB3}",
+            "\u{17D8}x",
+            "\u{0600}a",
+            "\u{0D4E}\u{2028}",
+            "\u{4E2D}\u{FE0E}",
+            "\u{1F3FB}\u{261D}\u{1F3FB}",
+            "\u{10EEEE}\u{0305}\u{030D}\u{030E}",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        // A cell grown to the byte cap, and one that tries to grow past it.
+        corpus.push(cell_text_of_len(MAX_CELL_BYTES));
+        corpus.push(format!("{}\u{FE0F}", cell_text_of_len(MAX_CELL_BYTES - 1)));
+        corpus.push(format!("\u{2764}{}\u{FE0F}", "\u{0301}".repeat(200)));
+        corpus
+    }
+
+    #[test]
+    fn natural_width_matches_the_width_segmentation_gives_every_cluster() {
+        let mut checked = 0usize;
+        for text in width_corpus() {
+            let mut table = ClusterTable::new();
+            let out = Segmenter::segment(None, &text, &mut table);
+            for cluster in &out.clusters {
+                let cluster_text = resolve(&cluster.text, &table);
+                assert_eq!(
+                    natural_width(&cluster_text),
+                    cluster.width,
+                    "cluster {cluster_text:?} of {text:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 40, "the corpus produced {checked} clusters");
+    }
+
+    #[test]
+    fn natural_width_spot_checks() {
+        assert_eq!(natural_width(""), Single);
+        assert_eq!(natural_width("a"), Single);
+        assert_eq!(natural_width("\u{4E2D}"), Double);
+        assert_eq!(natural_width("\u{17D8}"), Single);
+        assert_eq!(natural_width("\u{2764}"), Single);
+        assert_eq!(natural_width("\u{2764}\u{FE0F}"), Double);
+        assert_eq!(natural_width("\u{1F600}\u{FE0E}"), Single);
+        assert_eq!(natural_width("\u{0E01}\u{0E33}"), Double);
+        assert_eq!(natural_width("\u{0301}"), Single, "a lone mark has a cell");
+    }
+
+    #[test]
+    fn graphemes_split_on_extended_cluster_boundaries() {
+        let text = "a\u{0301}\u{1F1FA}\u{1F1F8}\u{1F468}\u{200D}\u{1F469}b";
+        assert_eq!(
+            graphemes(text).collect::<Vec<_>>(),
+            vec![
+                "a\u{0301}",
+                "\u{1F1FA}\u{1F1F8}",
+                "\u{1F468}\u{200D}\u{1F469}",
+                "b"
+            ]
+        );
+        assert_eq!(graphemes("").count(), 0);
+        let starts = segment_boundaries_uax29_only(text);
+        let from_graphemes: Vec<usize> = graphemes(text)
+            .scan(0usize, |offset, g| {
+                let start = *offset;
+                *offset += g.len();
+                Some(start)
+            })
+            .collect();
+        assert_eq!(starts, from_graphemes);
     }
 }
