@@ -23,8 +23,8 @@ use std::sync::Arc;
 use super::super::{
     atlas::{AtlasEntry, GlyphAtlas, GlyphKey},
     colors::{
-        command_block_hover_bg_f, internal_color_to_gl, search_current_bg_f, search_match_bg_f,
-        selection_bg_f, selection_fg_f,
+        command_block_hover_bg_f, internal_color_to_gl, internal_color_to_gl_core,
+        search_current_bg_f, search_match_bg_f, selection_bg_f, selection_fg_f,
     },
     font_manager::FontManager,
     shaping::{ShapedGlyph, ShapedLine},
@@ -630,7 +630,7 @@ pub fn build_background_instances(
             let rgba = match last_bg {
                 Some((color, faint, rgba)) if color == bg_color_raw && faint == is_faint => rgba,
                 _ => {
-                    let rgba = internal_color_to_gl(bg_color_raw, is_faint, colors);
+                    let rgba = internal_color_to_gl_core(bg_color_raw, is_faint, colors);
                     last_bg = Some((bg_color_raw, is_faint, rgba));
                     rgba
                 }
@@ -2331,6 +2331,59 @@ mod tests {
             bg.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             "memoised conversion must be bit-identical to per-cell conversion"
+        );
+    }
+
+    #[test]
+    fn bg_instances_match_per_cell_conversion_for_every_palette_index() {
+        // Every indexed colour, each as a fresh run, as a repeat the memo
+        // reuses, and as a faint run of the same index (same colour, different
+        // faintness), must convert exactly as the out-of-line per-cell path.
+        let mut faint = FontDecorationFlags::empty();
+        faint.insert(FontDecorations::Faint);
+        let plain = FontDecorationFlags::empty();
+        let rows: Vec<Vec<TestRun>> = (0..=u8::MAX)
+            .collect::<Vec<_>>()
+            .chunks(16)
+            .map(|indices| {
+                indices
+                    .iter()
+                    .flat_map(|&index| {
+                        [plain, plain, faint].map(|decorations| TestRun {
+                            cells: 1,
+                            background: TerminalColor::PaletteIndex(index),
+                            decorations,
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
+        let lines: Vec<Arc<ShapedLine>> = rows.iter().map(|r| multi_run_line(r)).collect();
+
+        let (bg, _deco) = bg_instances_test(
+            &lines,
+            8,
+            16,
+            false,
+            false,
+            CursorPos::default(),
+            &CursorVisualStyle::BlockCursorSteady,
+        );
+
+        let resolved = mocha_colors();
+        let mut expected = Vec::new();
+        for (row_idx, row) in rows.iter().enumerate() {
+            for (col, r) in row.iter().enumerate() {
+                let is_faint = r.decorations.contains(FontDecorations::Faint);
+                expected.push(gl_f32(col));
+                expected.push(gl_f32(row_idx));
+                expected.extend(internal_color_to_gl(r.background, is_faint, &resolved));
+            }
+        }
+        assert_eq!(
+            bg.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "indexed colours must convert bit-identically"
         );
     }
 
