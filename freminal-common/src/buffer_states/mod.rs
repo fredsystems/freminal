@@ -11,6 +11,8 @@
 
 /// Which of the two terminal buffers is currently active.
 pub mod buffer_type;
+/// `CellWidth` and `WidthSource` — the column span of a cell and where it came from.
+pub mod cell_width;
 pub mod charset;
 /// `ClusterTable` — the per-pane store of grapheme clusters too long to hold inline.
 pub mod cluster_table;

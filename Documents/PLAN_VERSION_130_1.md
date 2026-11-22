@@ -423,6 +423,9 @@ Deliverable: the variant, round-trip tests (`TChar`, `CompactRow`, `CompressedBl
 clusters of 15, 17, 64 and 256 bytes, a test that a placeholder with three 4-byte diacritics
 still stamps its image, and size assertions that `TChar` is 16 bytes and `Cell` 72.
 
+**Done (134.3).** Commit `6eafd196`; the gate fired (see the benchmark record) and the storage
+was superseded by 134.3b.
+
 Verification: the standard suite, `cargo bench --no-run --all`, then re-run the 134.2
 benchmarks and record them. **Gate:** if any benchmark regresses by more than 15% against
 134.2, stop and report to the maintainer before 134.4 starts.
@@ -511,6 +514,9 @@ flagged and re-run), with `size_of`s and compacted-scrollback memory. A hot-path
 5% confirmed on re-run is a stop; otherwise the table goes to the maintainer, who gives the go
 for 134.4.
 
+**Done (134.3b).** Commit `0797c336`; RIS keeps the table (snapshot-side holders of ids survive
+RIS). The quiet-machine gate fired; 134.3c and 134.3d followed.
+
 #### 134.3c — Profile and fix the 134.3b regressions
 
 Added by the maintainer after the 134.3b quiet-machine gate fired (2026-11-21). Runs before
@@ -541,6 +547,9 @@ higher sample counts for the gated groups (for example `--sample-size 200` and a
 with `after_134_3c` for all benchmarks. A confirmed hot-path regression over 5% is a stop,
 reported with the profile evidence; otherwise the table goes to the maintainer and 134.4
 starts.
+
+**Done (134.3c).** Commit `d70f47d9`; findings below. The gate fired on `compress/256` and the
+pin check; 134.3d followed.
 
 **Findings (134.3c).** Profiled with `perf record` / `annotate` / `stat` on release builds of
 the base (`f171cf67`), 134.3b (`0797c336`) and the fix; wall times were noisy (Task 135 active),
@@ -593,6 +602,8 @@ Gate: a quiet-machine capture scoped to `bench_compressed_block_round_trip`,
 `buffer_insert_chunks` (with and without the pin), `bench_parse_sgr_heavy`,
 `bench_lf_heavy_bce`, `scrollback_memory_realworld_*` and `bench_alternate_screen_switch`, both
 sides, with 134.3c's settings. A confirmed hot-path regression over 5% is a stop.
+
+**Done (134.3d).** Commit `62e0638f`; findings below; the scoped gate passed (benchmark record).
 
 **Findings (134.3d).** Profiles and counters only (Task 135 active):
 
@@ -662,6 +673,12 @@ What:
 
 Verification adds: `cargo xtask unicode-tables` leaves the tree unchanged (`git status`
 clean after running it).
+
+**Done (134.4a).** Commit `0fff9540`. Table counts match 134.1 exactly (zero 336 ranges / 2,702
+code points, two 126 / 182,911, VS16 116 / 207, VS15 80 / 1,193; invalid 21 / 2,179). Vendored
+files committed byte-exact through the hooks (excluded in `flake.nix` `extraExcludes`,
+`-text` in `.gitattributes`). Tables are `pub const` in the private `tables` module (clippy's
+`redundant_pub_crate`).
 
 ##### 134.4b — The `unicode_cells` module and width types
 
