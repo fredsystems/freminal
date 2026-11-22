@@ -1857,6 +1857,10 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** a VT52-mode dropped `ESC _ G` payload reports nothing; a payload that sets
   S8C1T and then nests a wrapper around `0x9F G` reports one drop; existing tests green.
 - **Scheduling:** Task 135, executed after 135.C25 and before 135.11.
+- **Done.** `ModesAlongStream` tracks DECANM/S8C1T through the payload for the 7-bit scan and
+  nested wrappers; `WireModes` removed in favour of `ReplayModes`. Mode changes inside an earlier
+  wrapper's own payload are not applied to a later sibling, which matches the replay parser
+  (it does not read into a wrapper's payload either).
 
 #### 135.C28 — `draw_with_cursor_only_update` has 15 parameters
 
