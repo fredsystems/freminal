@@ -289,6 +289,10 @@
               # text fixers must never rewrite them.
               "^fuzz/seeds/"
               "^fuzz/regressions/"
+              # Vendored Unicode data files are byte-exact copies (trailing
+              # whitespace and the upstream header formatting included); text
+              # fixers must never rewrite them.
+              "^freminal-common/data/"
             ];
 
             # The shared base + rust modules, exactly as mkCheck would build

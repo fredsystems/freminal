@@ -50,6 +50,8 @@ pub mod tchar;
 pub mod terminal_output;
 /// `TerminalSections` — a scrollback/visible pair of slices.
 pub mod terminal_sections;
+/// Unicode width tables and the cell-level Unicode decisions built on them.
+pub mod unicode_cells;
 /// Unicode virtual placement helpers for the Kitty graphics protocol.
 pub mod unicode_placeholder;
 /// `Url` — an OSC 8 hyperlink URL with optional ID.

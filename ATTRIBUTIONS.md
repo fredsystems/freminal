@@ -1,8 +1,8 @@
 # Attributions
 
 Freminal is licensed under the [MIT License](LICENSE). It also vendors source
-code and bundles font and image assets from third parties whose licenses
-require attribution. Those components and their licenses are listed below.
+code and Unicode data files, and bundles font and image assets, from third
+parties whose licenses require attribution. Those components and their licenses are listed below.
 
 This document is the single source of truth for attribution: the README and
 the in-app About dialog both point here rather than duplicating license text.
@@ -118,6 +118,72 @@ THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+```
+
+### Unicode character data (Unicode 17.0.0)
+
+The Unicode data files in
+[`freminal-common/data/unicode-17/`](freminal-common/data/unicode-17/) are
+vendored byte-exact. The width and variation tables in
+[`freminal-common/src/buffer_states/unicode_cells/tables.rs`](freminal-common/src/buffer_states/unicode_cells/tables.rs)
+are generated from them by `cargo xtask unicode-tables`.
+
+- Upstream: <https://www.unicode.org/Public/17.0.0/>
+  - <https://www.unicode.org/Public/17.0.0/ucd/EastAsianWidth.txt>
+  - <https://www.unicode.org/Public/17.0.0/ucd/extracted/DerivedGeneralCategory.txt>
+  - <https://www.unicode.org/Public/17.0.0/ucd/auxiliary/GraphemeBreakTest.txt>
+  - <https://www.unicode.org/Public/17.0.0/emoji/emoji-sequences.txt>
+- Version: 17.0.0
+- Retrieved: 2026-11-22
+- Licence: Unicode License v3 (Unicode-3.0); the licence text from
+  <https://www.unicode.org/license.txt> is reproduced in full below, as the
+  licence requires.
+- Location: `freminal-common/data/unicode-17/` (the four files above) and the
+  generated `tables.rs` (derived from `EastAsianWidth.txt`,
+  `DerivedGeneralCategory.txt` and `emoji-sequences.txt`).
+- Use: `GraphemeBreakTest.txt` is the conformance vector for the grapheme
+  segmentation tests; the other three files feed the generated tables.
+
+```text
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
 ```
 
 ## Color themes

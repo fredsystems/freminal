@@ -12,3 +12,7 @@ fuzz/regressions/** binary
 # Compiled terminfo entries -- binary, byte-exact.
 res/terminfo/** binary
 res/terminfo.tar binary
+
+# Vendored Unicode data files are byte-exact copies of the upstream files:
+# no line-ending normalisation. Kept as text so diffs stay readable.
+freminal-common/data/** -text
