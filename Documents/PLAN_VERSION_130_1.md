@@ -1209,6 +1209,9 @@ exact-equality generation, `resolve_indexed`), indexed textures re-uploaded when
 generation changes, `indexed_image_colors_changed` in `frame_dirty.rs` (D2). A file holding
 more than `s × v × bpp` is read up to that length (as for RGB/RGBA); a longer direct payload is
 `EFBIG`. `draw_with_verts` grew to 17 parameters: 135.C25.
+Benchmark confirmation pending (orchestrator, 2026-11-21): the RGBA image path is claimed
+unchanged; `render_loop_bench` instanced, shaping and render groups are to be captured before
+(parent of `e9adbdf0`) and after on the next quiet slot.
 
 #### 135.14 — `e=` feature query
 
@@ -1235,6 +1238,32 @@ freminal supports for action X with that value, the other keys interpreted as fo
   behaviour Task 136 has not yet delivered (for example placement `z` layering, if still
   approximate) is not reported.
 
+**Supported-key table (task-lead audit 2026-11-21, code at `95b8dec3`; evidence in the audit
+report).** Keys never echoed: `a`, `i`, `I`, `m`, `q`, and default-valued keys.
+
+| `e=`     | Reported keys and values                                                                                                                             |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `t`, `q` | `f` (8, 16, 24, 32, 100), `t` (`f`, `t`, `s` only while the policy allows host media), `o=z`, `s`, `v`, `S`, `O`, `N=1` (after 135.15)               |
+| `T`      | the `t` set, plus `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`, `p`, and `c`, `r`, `U=1`, `P`, `Q`, `H`, `V`; never `z`                                       |
+| `p`      | `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`, `p`, and `c`, `r`, `U=1`, `P`, `Q`, `H`, `V`; never `z`, never `N`                                              |
+| `f`      | `f` (24, 32, 100; not 8 or 16), `t` (policy as above), `o=z`, `s`, `v`, `S`, `O`, `x`, `y`, `c`, `r`, `z` (signed), `X=1`, `Y`, `N=1` (after 135.15) |
+| `a`      | `s` (1-3), `r`, `z` (signed), `c`, `v`                                                                                                               |
+| `c`      | `r`, `c`, `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`                                                                                                        |
+| `d`      | `d` (all eleven targets, both cases), `x`, `y`, `z`                                                                                                  |
+
+Placement `z` is withheld: layering against text is not implemented until Task 136 (images
+always draw over text). The `d=` docstring in `GK` that calls some targets unsupported is
+stale (every target is implemented) and is corrected in 135.14.
+
+Ruling (orchestrator, 2026-11-21, option (a)): `c`/`r`, `U=1` and `P`/`Q`/`H`/`V` are
+reported on `T`/`p`: they are understood and functional, and their conformance gaps are owned
+by Task 136, which must re-audit this table when it closes them. `z` stays withheld (ignored,
+not partial). The gaps: Each works, but with gaps Task 136 owns: `c` or `r` alone does not derive
+the other axis from the aspect ratio (`c` and `r` together stretch, as ruled); `U=1` stretches
+instead of aspect-fitting and inherits placeholder diacritics from the last placeholder rather
+than the cell to the left; relative children do not follow a moved parent and lowercase
+deletes do not cascade.
+
 Host media under the `[security]` policy (maintainer decision 2026-11-21): while the policy
 refuses kitty file transmission, `t=f` and `t=t` are omitted from an `e=t`/`e=T`/`e=q`/`e=f`
 reply; when it allows it, they are reported. `t=s` is gated by the same policy in freminal
@@ -1245,8 +1274,8 @@ unconditionally). Tests cover both policy states.
 
 #### 135.15 — Usage hint `N` (transient)
 
-Added by orchestrator ruling 2026-11-21 (option (c), maintainer-approved). Runs after 135.14
-and before 135.11 and 135.12.
+Added by orchestrator ruling 2026-11-21 (option (c), maintainer-approved). Runs before 135.14 (reorder approved
+by the orchestrator 2026-11-21, so 135.14's table can report `N=1`), and before 135.11 and 135.12.
 
 Scope: `kitty_graphics.rs` (the `N` key), `IS` (the hint on images and frames, eviction
 order), `GK` (transmit, `a=f`, `a=c`, the `e=` table), and tests.
@@ -1787,7 +1816,8 @@ the new image's own rows when the cursor is mid-screen.
 **Activation note (2026-11-21).** Decomposed when Phase 2 starts, after Task 134 merges: both
 rewrite `Buffer::insert_text` (the text-over-image sweep at `buffer/mod.rs` ~1039–1052), the
 `Cell` struct (`image` field) and the handler's placeholder path. 136 absorbs Task 135 part B
-(the delete family). Recon facts to carry into the decomposition:
+(the delete family). Recon facts to carry into the decomposition: It must also re-audit the 135.14 feature-query table (`c`/`r`, `U=1`, `P`/`Q`/`H`/`V`, and
+placement `z`) once it closes their gaps (added with orchestrator authorisation, 2026-11-21).
 
 - A partial handler-side placement store already exists: `RealPlacement` and
   `VirtualPlacement` in `real_placements` / `virtual_placements`
