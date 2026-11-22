@@ -9,14 +9,14 @@ use std::sync::Arc;
 use conv2::ValueFrom;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
-    cell_width::{CellWidth, WidthSource},
+    cell_width::CellWidth,
     cluster_table::ClusterTable,
     cursor::CursorState,
     format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
     row_number::RowNumber,
     tchar::TChar,
-    unicode_cells::{Attach, Cluster},
+    unicode_cells::Cluster,
     url::Url,
 };
 
@@ -27,6 +27,7 @@ use crate::{
     row::{Row, RowJoin, RowOrigin},
 };
 
+pub use attach::PrevCellRef;
 use command_block_log::CommandBlockLog;
 pub use command_block_log::CommandBlocksGeneration;
 use compression::BlockSlot;
@@ -51,6 +52,7 @@ use freminal_common::buffer_states::{
 
 #[cfg(test)]
 mod alt_wrap_below_margin_tests;
+mod attach;
 #[cfg(test)]
 mod cluster_table_tests;
 mod command_block_log;
@@ -638,30 +640,6 @@ fn skip_unplaceable_glyphs(text: &[Cluster], start: usize, fresh_span: usize) ->
         .map_or_else(|| text.len().max(start), |(index, _)| index)
 }
 
-/// The cell a code point arriving next would attach to, as found by
-/// [`Buffer::previous_cell_for_attach`].
-///
-/// The handle is a snapshot of one cell's address and the facts the segmenter
-/// needs about it (its text, width and where that width came from). It is only
-/// meaningful until the buffer is next mutated: pass it straight to
-/// [`Buffer::apply_attach`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PrevCellRef {
-    /// Index of the cell's row in the buffer (the same index space as the
-    /// cursor's `y`).
-    pub row: usize,
-    /// Column of the cell. For a wide character this is the head, even when the
-    /// cell the lookup landed on was the continuation.
-    pub col: usize,
-    /// The cell's full text. A `Cluster` is resolved through
-    /// [`Buffer::clusters`].
-    pub text: TChar,
-    /// The columns the cell occupies.
-    pub width: CellWidth,
-    /// Where that width came from.
-    pub source: WidthSource,
-}
-
 /// What [`Buffer::wrap_if_placeable`] did.
 enum WrapOutcome {
     /// No remaining glyph fits the landing row: nothing was wrapped and the
@@ -1229,261 +1207,6 @@ impl Buffer {
         self.cursor.pos.y = row_idx;
         // PTY always at scroll_offset=0; return value is always 0 here.
         let _ = self.enforce_scrollback_limit(0);
-    }
-
-    /// The margin-derived `(wrap_col, wrap_start_col)` before any per-row
-    /// DECDWL/DECDHL halving: the right margin plus one and the left margin
-    /// under DECLRMM, otherwise the screen width and zero.
-    const fn base_wrap_bounds(&self) -> (usize, usize) {
-        if matches!(self.declrmm_enabled, Declrmm::Enabled) {
-            (self.scroll_region_right + 1, self.scroll_region_left)
-        } else {
-            (self.width, 0)
-        }
-    }
-
-    /// The cell a code point arriving now would attach to, or `None` when it
-    /// would start a cell of its own (or be discarded, if it has no width).
-    ///
-    /// The answer is positional; no memory of what was last written is kept, so
-    /// cursor motion needs no special handling:
-    ///
-    /// - the cell at `x - 1` on the cursor's row (in the pending-wrap state `x`
-    ///   is the wrap column, so this is the last column);
-    /// - at `x = 0`, the last column of the previous row, but only when the
-    ///   cursor's row is a soft-wrap continuation of it;
-    /// - a position past the row's stored cells has no previous cell. A stored
-    ///   blank (erased or written) is a previous cell and accepts a mark;
-    /// - if that position holds the continuation of a wide character, the
-    ///   target is the wide head.
-    #[must_use]
-    pub fn previous_cell_for_attach(&self) -> Option<PrevCellRef> {
-        let (x, y) = (self.cursor.pos.x, self.cursor.pos.y);
-        let (row_idx, col) = if x > 0 {
-            (y, x.min(self.width).checked_sub(1)?)
-        } else if y > 0
-            && self
-                .rows
-                .get(y)
-                .is_some_and(|row| row.join == RowJoin::ContinueLogicalLine)
-        {
-            (y - 1, self.last_wrap_column(y - 1)?)
-        } else {
-            return None;
-        };
-        if row_idx >= self.rows.len() {
-            return None;
-        }
-
-        let cells = self.row_cells_for_read(row_idx);
-        let mut head_col = col;
-        while cells.get(head_col)?.is_continuation() {
-            head_col = head_col.checked_sub(1)?;
-        }
-        let head = cells.get(head_col)?;
-        Some(PrevCellRef {
-            row: row_idx,
-            col: head_col,
-            text: *head.tchar(),
-            width: if head.is_head() {
-                CellWidth::Double
-            } else {
-                CellWidth::Single
-            },
-            source: head.width_source(),
-        })
-    }
-
-    /// The last column a row holds text in before it wraps: its wrap column
-    /// (halved on a DECDWL/DECDHL row, bounded by the right margin under
-    /// DECLRMM) minus one. `None` for a row with no columns.
-    fn last_wrap_column(&self, row_idx: usize) -> Option<usize> {
-        let (base_wrap_col, base_wrap_start_col) = self.base_wrap_bounds();
-        let (wrap_col, _) = row_wrap_bounds(
-            self.row_is_double_width(row_idx),
-            base_wrap_col,
-            base_wrap_start_col,
-        );
-        wrap_col.min(self.width).checked_sub(1)
-    }
-
-    /// Apply the effect of code points that attached to the cell `prev`
-    /// names: its text becomes `attach.text`, and its width changes if
-    /// `attach.width` differs.
-    ///
-    /// The row is marked dirty, so the snapshot's per-row content epoch moves.
-    ///
-    /// - **Same width.** Only the text is rewritten; the cursor does not move.
-    /// - **Widening, room to the right.** The next column becomes the
-    ///   continuation, overwriting whatever was there (a wide character there is
-    ///   erased whole, its other half blanked). The continuation takes the
-    ///   current format and the cursor moves one column right.
-    /// - **Widening in the last column.** With DECAWM on and a line feed
-    ///   possible, the old cell is blanked, the next row becomes a soft-wrap
-    ///   continuation (scrolling if need be), and the widened cell is written
-    ///   from the wrap start column with the cursor after it. With DECAWM off,
-    ///   or when no line feed is possible, the widened cell is written over the
-    ///   last two columns (losing the cell in the second-to-last) and the
-    ///   cursor is left in the pending-wrap state. A line too narrow for a wide
-    ///   cell keeps the narrow width.
-    /// - **Narrowing.** The head becomes narrow and its continuation a blank that
-    ///   keeps its format. The cursor moves back one column only if it is on
-    ///   that row at or after the old end of the character.
-    ///
-    /// A cell holding an image is left exactly as it is: its text is not
-    /// rewritten and its width does not change, so the image is neither
-    /// disturbed nor re-stamped. Placeholder cells for the Kitty Unicode
-    /// placeholder protocol are image cells, so a diacritic that arrives after
-    /// its placeholder was already placed is dropped here.
-    pub fn apply_attach(&mut self, prev: PrevCellRef, attach: Attach) {
-        if prev.row >= self.rows.len() {
-            return;
-        }
-        self.ensure_decompressed(prev.row..prev.row + 1);
-        let Some(target) = self.rows[prev.row].char_at(prev.col) else {
-            return;
-        };
-        if target.has_image() || target.is_continuation() {
-            return;
-        }
-        let current = if target.is_head() {
-            CellWidth::Double
-        } else {
-            CellWidth::Single
-        };
-        match (current, attach.width) {
-            (CellWidth::Single, CellWidth::Double) => self.widen_attached_cell(prev, attach.text),
-            (CellWidth::Double, CellWidth::Single) => self.narrow_attached_cell(prev, attach.text),
-            _ => {
-                self.rows[prev.row].replace_cell_text(prev.col, attach.text);
-            }
-        }
-    }
-
-    /// Narrow the wide character `prev` names (a VS15 attach); see
-    /// [`Self::apply_attach`].
-    fn narrow_attached_cell(&mut self, prev: PrevCellRef, text: TChar) {
-        if !self.rows[prev.row].narrow_wide_head(prev.col, text) {
-            return;
-        }
-        if self.cursor.pos.y == prev.row && self.cursor.pos.x >= prev.col + 2 {
-            self.cursor.pos.x -= 1;
-        }
-    }
-
-    /// Widen the narrow cell `prev` names to two columns (a VS16 or SARA AM
-    /// attach); see [`Self::apply_attach`].
-    fn widen_attached_cell(&mut self, prev: PrevCellRef, text: TChar) {
-        let (row_idx, col) = (prev.row, prev.col);
-        let (base_wrap_col, base_wrap_start_col) = self.base_wrap_bounds();
-        let (wrap_col, wrap_start_col) = row_wrap_bounds(
-            self.row_is_double_width(row_idx),
-            base_wrap_col,
-            base_wrap_start_col,
-        );
-        let limit = wrap_col.min(self.width);
-        let Some(target) = self.rows[row_idx].char_at(col) else {
-            return;
-        };
-        let head_tag = target.tag().clone();
-        let source = target.width_source();
-        let continuation_tag = self.current_tag.clone();
-
-        if col + 2 <= limit {
-            self.clear_images_for_attach(row_idx, col + 1, 1);
-            if self.rows[row_idx].place_wide_pair(col, text, head_tag, source, &continuation_tag)
-                && self.cursor.pos.y == row_idx
-                && self.cursor.pos.x == col + 1
-            {
-                self.cursor.pos.x += 1;
-            }
-            return;
-        }
-
-        // The cell sits in the last column, so the widened cell cannot stay
-        // where it is. A cell outside the margins (the margins moved after it
-        // was written) is only given its text.
-        if col + 1 != limit {
-            self.rows[row_idx].replace_cell_text(col, text);
-            return;
-        }
-
-        let cursor_row = self.cursor.pos.y;
-        let landing_span = if row_idx == cursor_row {
-            self.landing_row_span_for_wrap(row_idx, base_wrap_col, base_wrap_start_col)
-        } else {
-            self.row_fresh_span(cursor_row, base_wrap_col, base_wrap_start_col)
-        };
-        let wraps = self.wrap_enabled == Decawm::AutoWrap
-            && landing_span >= 2
-            && (row_idx != cursor_row || self.can_line_feed_from_cursor_row());
-
-        if wraps {
-            // The cell moves to the next row. When the cursor is already
-            // there (the previous-row lookup) no wrap is needed; otherwise
-            // wrap exactly as text would, which marks the row a soft-wrap
-            // continuation and scrolls if required.
-            self.rows[row_idx].blank_cell(col);
-            let target_row = if row_idx == cursor_row {
-                self.advance_row_for_wrap(row_idx, base_wrap_start_col)
-            } else {
-                cursor_row
-            };
-            self.clear_images_for_attach(target_row, base_wrap_start_col, 2);
-            let placed = self.rows[target_row].place_wide_pair(
-                base_wrap_start_col,
-                text,
-                head_tag,
-                source,
-                &continuation_tag,
-            );
-            if placed {
-                self.cursor.pos.y = target_row;
-                self.cursor.pos.x = base_wrap_start_col + 2;
-            }
-            let _ = self.enforce_scrollback_limit(0);
-            return;
-        }
-
-        // No wrap: the widened cell is drawn over the last two columns and
-        // the cursor is left pending wrap.
-        if limit < wrap_start_col + 2 {
-            self.rows[row_idx].replace_cell_text(col, text);
-            return;
-        }
-        let start = limit - 2;
-        self.clear_images_for_attach(row_idx, start, 2);
-        if self.rows[row_idx].place_wide_pair(start, text, head_tag, source, &continuation_tag)
-            && self.cursor.pos.y == row_idx
-        {
-            self.cursor.pos.x = limit;
-        }
-    }
-
-    /// Whether a line feed from the cursor's row would move the cursor or
-    /// scroll: false below the bottom margin on the last screen row, and at the
-    /// bottom margin of a region that cannot scroll.
-    fn can_line_feed_from_cursor_row(&self) -> bool {
-        if !self.is_cursor_at_scroll_region_bottom() {
-            return !self.is_cursor_on_last_screen_row();
-        }
-        let is_full_screen_region = self.scroll_region_top == 0
-            && self.scroll_region_bottom == self.height.saturating_sub(1);
-        (self.kind == BufferType::Primary && is_full_screen_region)
-            || self.scroll_region_top < self.scroll_region_bottom
-    }
-
-    /// Destroy the images with a cell in columns `[col, col + span)` of
-    /// `row_idx` and keep the image-cell count right for the placeholder cells
-    /// that are overwritten without being destroyed, as the text insert path
-    /// does before it writes.
-    fn clear_images_for_attach(&mut self, row_idx: usize, col: usize, span: usize) {
-        if self.image_cell_count == 0 {
-            return;
-        }
-        self.clear_images_overwritten_by_text(row_idx, col, span);
-        let overwritten = self.rows[row_idx].count_image_cells_in_range(col, col + span);
-        self.image_cell_count = self.image_cell_count.saturating_sub(overwritten);
     }
 
     /// Apply one wrap decision from [`Self::wrap_if_placeable`] for

@@ -1193,6 +1193,8 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
   (`freminal_buffer::buffer::PrevCellRef`) via re-export.
 - **Verification:** standard suite; no behaviour change.
 - **Schedule:** Task 134, right after 134.11 (before 134.C10).
+- **Done.** Pure move to `buffer/attach.rs` (`PrevCellRef` re-exported from `buffer`); no
+  visibility widened.
 
 ### 134 benchmark record
 
