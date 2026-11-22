@@ -1212,6 +1212,11 @@ more than `s × v × bpp` is read up to that length (as for RGB/RGBA); a longer 
 Benchmark confirmation pending (orchestrator, 2026-11-21): the RGBA image path is claimed
 unchanged; `render_loop_bench` instanced, shaping and render groups are to be captured before
 (parent of `e9adbdf0`) and after on the next quiet slot.
+Captured 2026-11-22 (quiet machine; base worktree at `84fd1138`, HEAD `f5121cdc`): every
+group within ±5% after re-runs except `instanced_bg_decorated` (80x24 18.07 → 22.78 µs, 200x50
+99.95 → 120.24 µs) and `instanced_bg_decorated_dhl` (24.84 → 29.43 µs, 136.16 → 157.00 µs),
++15–26%, confirmed on re-run. **Over the 5% gate: stopped and reported.** No production line
+of `vertex.rs` or `decorations.rs` changed in that range. Bisected to `dd5a9dd4`: 135.C26.
 
 #### 135.14 — `e=` feature query
 
@@ -1271,6 +1276,14 @@ reply; when it allows it, they are reported. `t=s` is gated by the same policy i
 (`freminal-kitty-protocol-work`): a value the running config always refuses is not
 supported (differs from the spec's "understood" reading and from kitty, which reports them
 unconditionally). Tests cover both policy states.
+
+**Done.** `FeatureQueryTarget` on `KittyControlData.feature_query`; the reply body is built by
+`format_feature_query_reply_body` (the table above) and sent through
+`send_kitty_reply_formatted`, the single owner of `q`. Order: `i`, `e`, then the keys in ASCII
+order, uppercase first (matches the spec example). `N`, `C`, `U` (and `X` on `e=f`) are reported
+only when sent as exactly 1 (`SentFlagValues` keeps the raw values). The query runs before any
+chunk handling and leaves a transfer untouched; a continuation chunk carrying `e=` or raw
+flag values still continues the transfer. Stale `d=` docstring fixed.
 
 #### 135.15 — Usage hint `N` (transient)
 
@@ -1762,6 +1775,38 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   cell size, background, image palette, images), remove the allow; no behaviour change.
 - **Verification:** tests unchanged and green; `check-gl-pixel` green; the allow is gone.
 - **Scheduling:** Task 135, executed after 135.C11 and before 135.11.
+
+#### 135.C26 — `instanced_bg_decorated` regressed about 20% at the 135.13 GUI commit
+
+- **Surfaced:** the 135.13 render-path confirmation (2026-11-22). Interleaved bisection, two
+  passes, same session (µs; 80x24 / 200x50 / dhl 80x24 / dhl 200x50):
+  base `84fd1138` 19.41/99.11/25.09/132.71 and 18.38/101.54/24.90/138.27; storage half
+  `e9adbdf0` 18.70/100.75/24.94/136.46 and 18.17/98.99/24.65/133.51; GUI half `dd5a9dd4`
+  22.51/118.46/29.40/159.40 and 22.33/119.24/29.72/157.41; `23aa164d` and HEAD equal to
+  `dd5a9dd4`. The step is at `dd5a9dd4`, the 135.13 GUI commit.
+- **Attribution:** that commit changes no line of the bench's code path
+  (`decorations::push_run_decorations`, `vertex.rs` production, `colors.rs`). `perf record`
+  shows a codegen change in the unchanged function: `internal_color_to_gl` is no longer a
+  separate symbol (inlined), and the libm `fmaf` share doubles (4.5% to 9.6%) — the
+  `f32::mul_add` calls in `decorations.rs` compile to software `fmaf` calls on this target,
+  and the new inlining around them costs more. A layout/codegen artifact of crate-level
+  inlining decisions, not new work. (`perf stat` with `--profile-time` was inconclusive:
+  instructions include setup and the iteration count differs.)
+- **Impact:** about +20% on decorated background-instance builds (underlines, strikethrough,
+  curly underlines), a render hot path; RGBA images and plain text are unaffected.
+- **Scope:** `freminal/src/gui/renderer/decorations.rs` (and `colors.rs` if inlining
+  attributes are needed).
+- **Approach** (orchestrator ruling 2026-11-22; `clippy::nursery` is denied, so
+  `suboptimal_flops` is a hard lint and no `#[expect]`/`#[allow]` is added for it), in order:
+  (1) stabilise inlining: `#[inline]` on `internal_color_to_gl` and the decoration helpers, or
+  restructure so the hot loop does not depend on that inlining decision; (2) if the profile
+  shows the software `fmaf` call itself dominates, restructure the geometry so it needs fewer
+  fused operations (hoist invariant products out of the loop), clippy-clean. A remedy needing a
+  lint suppression or changing rendered output is proposed first. Re-measure all `instanced_*`
+  groups in a quiet slot (requested from the orchestrator).
+- **Verification:** `instanced_bg_decorated` and `_dhl` within 5% of base on a quiet machine;
+  decoration tests, `check-gl-pixel` and the pixel-harness output unchanged.
+- **Scheduling:** Task 135, next after 135.14, needs a quiet slot to verify.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
