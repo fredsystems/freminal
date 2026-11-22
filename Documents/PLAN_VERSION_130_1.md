@@ -1110,6 +1110,14 @@ What: an integration suite written from the spec (clean room: kitty's
 response matrix, ids, transmission, limits, animation and `d=f`. Part B adds its delete cases
 later.
 
+Rulings (orchestrator, 2026-11-22): a short-inflated raw payload answers `ENODATA` (135.C29,
+fixed if needed before this suite is committed, and pinned by it); the self-parent mismatch is
+135.C30 (Task 136; not pinned here). Not testable through the byte path, and named with their
+unit-test coverage in the suite's header: base-quota eviction order for transient images (the
+320 MiB quota; `image_store.rs` tests), the chunked-total `EFBIG` over 400 MiB (the oversize-APC
+`EFBIG` is tested instead), and GUI-side playback (gapless skip, no catch-up, seek
+continuation; `view_state.rs` tests).
+
 #### 135.12 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md`, `Documents/ESCAPE_SEQUENCE_COVERAGE.md`,
@@ -1806,6 +1814,13 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   **Pending render-path confirmation** (`render_loop_bench` instanced and render groups, parent
   of the C25 commit against HEAD, 5% gate) in the next quiet slot. `draw_with_cursor_only_update`
   (15 parameters, same allow): 135.C28.
+- **Render-path confirmation (2026-11-22, quiet, base `1a6d0f06^`, HEAD `2ef811b8`, two interleaved
+  passes + a confirming pair):** all `render_terminal_text*` and `instanced_*` groups within ±3%
+  except `instanced_bg_partial_dirty` sparse 10% all rows 5.31 → 5.76 µs (+8%) and one row 110 →
+  120 ns (+8%), and `instanced_bg` 80x24 ~50 → ~55 ns (+10%, nanosecond-scale). **Over the 5%
+  gate: stopped and reported.** `vertex.rs` (the benchmarked builder) is unchanged in the range;
+  the same sparse cases moved the other way (5.80 → 5.32 µs) at 135.C26, so this looks like the
+  same layout/codegen sensitivity.
 
 #### 135.C26 — `instanced_bg_decorated` regressed about 20% at the 135.13 GUI commit
 
@@ -1875,6 +1890,58 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** tests and `check-gl-pixel` green; no `too_many_arguments` allow left in
   `gpu.rs`; included in the C25 render-path confirmation run.
 - **Scheduling:** Task 135, executed after 135.C27 and before 135.11.
+
+#### 135.C29 — A compressed raw payload that inflates short: `ENODATA`
+
+- **Surfaced:** 135.11 audit: the plan said `ENODATA` in the 135.3 matrix and "any other length
+  is `EINVAL`" in the 135.6 parameters.
+- **Ruling (orchestrator, 2026-11-22):** `ENODATA` (the 135.3 matrix, and kitty's "insufficient
+  image data"); an inflate past the `s × v × bpp` limit stays `EINVAL`. The 135.6 parameter text
+  is superseded on this point.
+- **Scope:** `GK` (the `o=z` raw path) and its tests, only if the code does not already answer
+  `ENODATA` for a short result (the 135.13 report says it does; verify).
+- **Verification:** a unit test, and the 135.11 suite pins it (direct medium: `ENODATA`; host
+  medium: the collapsed `EBADF`).
+- **Scheduling:** Task 135, before 135.11 is committed.
+
+#### 135.C30 — A self-parent relative placement answers `ECYCLE`, not `EINVAL`
+
+- **Surfaced:** 135.11 audit (the 135.1 matrix lists a placement made its own parent as
+  `EINVAL`; the code reports `ECYCLE`, because the case falls out of the ancestor-chain walk).
+- **Impact:** a client sees the wrong error code for one relative-placement misuse.
+- **Scope:** the relative-placement validation in `GK`, which Task 136 rewrites.
+- **Approach:** check `P`/`Q` against the placement's own image and placement id before the
+  cycle walk and answer `EINVAL`.
+- **Verification:** a test for `a=p,i=1,p=1,P=1,Q=1` answering `EINVAL`.
+- **Scheduling:** Task 136 (not Task 135), with the placement model rewrite; 135.11 does not pin
+  this case.
+
+#### 135.C31 — Background-instance build regressed about 8% at the 135.C28 commit
+
+- **Surfaced:** the 135.C25/C28 render-path confirmation. Interleaved bisection (2026-11-22,
+  quiet; base `1a6d0f06^`, C25 `1a6d0f06`, C28's parent `0cdedc43^`, HEAD; two passes):
+  `instanced_bg_partial_dirty` sparse 10% all rows 5.38/5.34, 5.45/5.40, 5.42/5.40,
+  5.83/5.75 µs: the step is at `0cdedc43` (135.C28). The one-row sparse case and
+  `instanced_bg` 80x24 (nanoseconds) move by a few ns between every point and are within noise
+  of the step.
+- **Attribution:** C28 changes no line of `vertex.rs`. `perf record` on the sparse case: at
+  C28's parent `internal_color_to_gl` is inlined into `build_background_instances` (90.7%) with
+  `ResolvedColors::rgb` out of line (5.7%); at HEAD `internal_color_to_gl` is an out-of-line call
+  taking 21.3% (`build_background_instances` 75.0%). A crate-level inlining decision flipped, as
+  in 135.C26, not new work.
+- **Impact:** about +8% on sparse background-instance builds (the common case of a mostly
+  default-background screen with some coloured cells).
+- **Scope:** `freminal/src/gui/colors.rs` (`internal_color_to_gl`) and
+  `freminal/src/gui/renderer/vertex.rs` (`build_background_instances`), with their tests.
+- **Approach** (no lint suppression, no behaviour change): (1) `#[inline]` on
+  `internal_color_to_gl`, then confirm the decorated benches do not regress (135.C26 measured
+  `#[inline]` there as worse, but before the decoration style loops were taken out of line);
+  (2) if that is not stable, make `build_background_instances` independent of the decision:
+  convert a run's colour once (the previous cell's colour and its converted value are reused
+  when unchanged) so the call leaves the per-cell hot path. Output bit-identical.
+- **Verification:** `instanced_*` and `render_terminal_text*` within 5% of base `1a6d0f06^` on a
+  quiet machine (decorated cases included); vertex tests unchanged and green.
+- **Scheduling:** Task 135, now (before 135.11 is resumed); the confirmation needs a quiet slot.
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
@@ -2077,6 +2144,11 @@ Verification, prohibitions and stop condition are as for Task 134's subtasks.
 - **Done** (no behaviour change): `CursorOnlyDrawInputs`, `BackgroundInstanceUniforms`, test helpers
   on `FrameDrawInputs`, the stale `draw_images` allow removed; no `too_many_arguments` left in
   `gpu.rs`. Pending render-path confirmation together with 135.C25.
+- **Implemented** (step 2; `#[inline]` alone made the decorated build +9.7% in instructions, as
+  in 135.C26, and was reverted): `build_background_instances` converts a run's colour only when
+  the colour or faintness changes; bit-identical (a test compares against per-cell conversion).
+  Instructions per iteration: sparse −6.0%, decorated −1.8%, decorated DHL −0.4%; the decorated
+  profile keeps its C26 shape. **Pending the quiet-slot confirmation** with 135.C25 and C28.
 
 #### 137.1 — Audit: golden vectors, egui-winit emission, side modifiers (READ-ONLY)
 
