@@ -573,6 +573,27 @@ so causes rest on symbol profiles and counters.
   shifts any other row's comparison by more than 5%, that is a stop. Real-use effect:
   134.C1.
 
+#### 134.3d — Residual profile pass
+
+Added by the maintainer after the 134.3c gate fired (2026-11-22). Runs before 134.C1 and 134.4.
+
+- `bench_compressed_block_round_trip/compress/256` (ASCII encode path,
+  `CompactRow::from_row` / `encode_tchar`): profile the base against HEAD. If `TChar`'s alignment
+  change (1 -> 4, from `ClusterId(u32)`) is the cause, store `ClusterId`'s payload as `[u8; 4]`
+  (alignment 1), keeping its API. Any other fix that changes the ruled design is proposed first.
+- `buffer_insert_chunks/insert_chunks_1000_mixed`: page-fault counts, base against HEAD, with
+  and without `MALLOC_TRIM_THRESHOLD_`, to establish whether it is the same glibc trim artifact
+  as `_combining`. If it is, it is recorded and the pin stands for both rows; if not, the cause
+  is found and fixed.
+- Explain or fix each of `bench_parse_sgr_heavy/parser_push_sgr/4097` (+5.0%),
+  `bench_lf_heavy_bce/lf_4100_times_bce` (+4.7%) and the `scrollback_memory_realworld_*` timings
+  (+8.8% / +9.9% on re-run).
+
+Gate: a quiet-machine capture scoped to `bench_compressed_block_round_trip`,
+`buffer_insert_chunks` (with and without the pin), `bench_parse_sgr_heavy`,
+`bench_lf_heavy_bce`, `scrollback_memory_realworld_*` and `bench_alternate_screen_switch`, both
+sides, with 134.3c's settings. A confirmed hot-path regression over 5% is a stop.
+
 #### 134.4 — The `unicode_cells` module and width types
 
 Split into 134.4a (generator, vendored data, generated tables) and 134.4b (the module), each
