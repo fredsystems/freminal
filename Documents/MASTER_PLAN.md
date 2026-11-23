@@ -244,7 +244,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 134 | Unicode Width & Segmentation Conformance    | `PLAN_VERSION_130_1.md` (Task 134)            | In progress | None                          |
 | 135 | Graphics Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 135)            | In progress | Tasks 126, 129–131            |
 | 136 | Graphics Placement Model & Z-Layers         | `PLAN_VERSION_130_1.md` (Task 136)            | Planned     | Tasks 134, 135 (part A)       |
-| 137 | Keyboard Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 137)            | Planned     | Tasks 128, 131; option (b)    |
+| 137 | Keyboard Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 137)            | In progress | Tasks 128, 131; option (b)    |
 | 138 | Desktop Notifications (OSC 99) Conformance  | `PLAN_VERSION_130_0_b.md` (Task 138)          | Complete    | Tasks 129, 130                |
 | 139 | Pointer Shapes (OSC 22) Completion          | `PLAN_VERSION_130_0_b.md` (Task 139)          | Complete    | Tasks 129–131                 |
 | 140 | Underline & SGR Parity                      | `PLAN_VERSION_130_0_b.md` (Task 140)          | Complete    | None                          |
@@ -870,6 +870,7 @@ Update this section as tasks complete:
 | 147  | 2026-11-19 | 2026-11-20 | All subtasks + C1-C5, three review rounds; merged via PR #589 (`7cbaa865`)         |
 | 134  | 2026-11-21 |            | On task-134/unicode-width (integration branch v0.13.1-conformance)                 |
 | 135  | 2026-11-21 |            | Part A merged into v0.13.1-conformance 2026-11-23; part B ships with Task 136      |
+| 137  | 2026-11-23 |            | 137.1-137.4 (seam) on task-137/keyboard-seam                                       |
 
 ---
 

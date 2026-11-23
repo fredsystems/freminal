@@ -62,7 +62,7 @@ re-decomposed at activation.
 | 134 | Unicode Width & Segmentation Conformance    | v0.13.1   | XL    | In progress | None                               |
 | 135 | Graphics Protocol Conformance               | v0.13.1   | L     | In progress | 126.2, 129, 130, 131               |
 | 136 | Graphics Placement Model & Z-Layers         | v0.13.1   | XL    | Planned     | 134, 135 part A                    |
-| 137 | Keyboard Protocol Conformance               | v0.13.1   | XL    | Planned     | 128, 131; option (b) decided       |
+| 137 | Keyboard Protocol Conformance               | v0.13.1   | XL    | In progress | 128, 131; option (b) decided       |
 | 152 | macOS Option as Alt & Per-Side Alt          | v0.13.1   | M     | Planned     | 147; 137.3–137.4                   |
 | 103 | Multiple Cursors                            | v0.13.2   | L     | Planned     | 127, 128, 131, 132, 141            |
 | 141 | Misc Protocol Extensions                    | v0.13.2   | M     | Planned     | 128, 131                           |
