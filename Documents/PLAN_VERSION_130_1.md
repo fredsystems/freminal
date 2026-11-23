@@ -2166,7 +2166,7 @@ location, physical key). There are two options:
 
 - (a) widen the Task 114 raw-winit intercept to all key events, reversing a Task 114 durable
   decision;
-- (b) stay on egui 0.36 (`Event::Key.physical_key`) plus a small windowing side-channel.
+- (b) stay on egui (pinned at 0.37.0; `Event::Key.physical_key`) plus a small windowing side-channel.
 
 This is a `freminal-architecture` and `autonomy-boundaries` stop.
 
@@ -2290,6 +2290,524 @@ Deliverable:
 
 Stop after reporting. The orchestrator writes the findings into 137.2–137.4.
 
+**Done** (2026-11-23): findings below. A stop condition was raised for D1–D4 and resolved by
+the orchestrator decision that follows.
+
+**Orchestrator decision 2026-11-23 (binding):**
+
+- **D1, approved.**
+  - **The mechanism.** Windowing records which egui events each forwarded `KeyboardInput`
+    produced. It measures the event-count delta around `winit_state.on_window_event` in
+    `EguiState::on_window_event`, and stores the results as indices into that pass's
+    `RawInput::events`.
+  - **The record.** `KeyRecord` gains `emitted`: typed optional `Key`, `Text` and
+    Copy/Cut/Paste indices, as typed fields or an enum, with no bools. It also gains
+    `origin: KeyOrigin { Physical, FocusSynthesized }`.
+  - **Coverage.** Every forwarded event gets one record, even when it emitted nothing.
+  - **Test.** A windowing test proves the indices for:
+    - a plain key;
+    - a key with text;
+    - Ctrl+C (Copy);
+    - an unmapped key (Text only);
+    - an IME-processed key (nothing).
+  - **Stop condition.** If the count delta proves unsound, stop and report. An example would
+    be egui-winit emitting an event for one winit event while handling another.
+- **D2.** `ModifierSide::Unknown`, counted as held.
+- **D3.** The state is window-level. The three fixes are deliberate, separately tested
+  behaviour changes: inactive pane, suppressor frames, and a Super already held at
+  focus-in. Every sequence today handles correctly is unchanged, pinned by the existing
+  Super tests left as they are.
+- **D4, approved as recommended.**
+  - A test-local key-event description, with `lower_today` reproducing what the GUI sends
+    now.
+  - The four lists: `KNOWN_DEVIATIONS`, `OPEN`, `ACCEPTED_DIVERGENCES` and
+    `UNREPRESENTABLE`.
+  - An empty modifier field (`;;`) is compared as `1`.
+- **Scope widenings, approved.**
+  - **137.3:** `freminal-windowing/src/egui_integration.rs`.
+  - **137.4:**
+    - Matching Copy, Cut and Paste.
+    - Taking the record queue at the top of `update`, once per window per pass.
+    - Switching the raw-key path's `super_pressed()` read in `app_impl.rs` to the
+      window-level state.
+
+**Findings (2026-11-23).** Read from source: egui 0.37.0, egui-winit 0.37.0 and winit 0.30.13
+(the lockfile). The golden vectors are
+in "137.1 golden vectors" below.
+
+_Item 2: egui-winit 0.37 emission per `KeyboardInput`_ (`State::on_window_event`,
+`on_keyboard_input`).
+
+- A synthetic press (X11 and Windows focus-in) emits nothing. Synthetic releases are
+  forwarded. Wayland and macOS never send synthetic key events.
+- On Windows, while a focused egui `TextEdit` has IME allowed, a `Named::Process` press and
+  its release emit nothing. The terminal widget never enables IME.
+- Clipboard shortcuts (`clipboard_shortcuts` defaults to on and freminal never changes it)
+  emit `Event::Cut`, `Event::Copy`, `Event::Paste`, `Event::PasteImage` or nothing (paste with
+  an empty clipboard). They never emit `Event::Key` or `Event::Text`. This covers Ctrl/Cmd+X,
+  C and V with no other modifier, the named Cut/Copy/Paste keys, and on Windows Shift+Delete,
+  Ctrl+Insert and Shift+Insert.
+- Otherwise `Event::Key` is pushed for every press, repeat and release that has a mapping.
+  The key is the logical key, falling back to the physical key. egui computes `repeat`
+  itself.
+- `Event::Text` follows the `Key` only on a press or repeat with no Ctrl or Command held,
+  and only when the text (`text`, falling back to `logical_key.to_text()`) is non-empty and
+  printable. Alt does not suppress it. An unmapped key with printable text yields
+  `Event::Text` alone.
+- IME produces `Event::Ime` from `WindowEvent::Ime`, never from a `KeyboardInput`.
+- `Event::Key` carries nothing that identifies the winit event (no serial, scancode or
+  location). The winit-to-`egui::Key` tables and the predicates (`is_printable_char`,
+  `is_*_command`) are private. `State::egui_input()` is public.
+- `freminal` reads `input.raw.events`, which widgets cannot consume, so a focused widget
+  never hides an event.
+
+_Consequence: positional correlation is not reliable._ Matching records to events in order
+needs a predictor of the rules above. That predictor depends on private tables, `allow_ime`
+and whether the clipboard held text, and it desynchronises permanently after one miss.
+Matching on (`egui::Key`, pressed) is ambiguous within a frame. Matching text by string fails
+because the text can come from `logical_key.to_text()`. **This is a stop condition for 137.2,
+reported 2026-11-23.** The recommended fix (decision D1 below) makes windowing record which
+egui events each forwarded `KeyboardInput` produced, by index into the frame's
+`RawInput::events`. It reads the length before and after `winit_state.on_window_event` in
+`EguiState::on_window_event` (`egui_integration.rs`). Windowing still makes no policy
+decision; it reports what egui-winit did.
+
+The GUI-side failure modes the 137.4 design must handle:
+
+- **Frames where the widget does not run its input path.** These are suppressors (modal,
+  context menu, search, history, scrollbar drag), inactive panes, and early returns in
+  `update`.
+- **Multi-pass frames.** `App::update` runs once per egui pass, and later passes see an empty
+  `events`.
+- **Multiple windows.** The settings window has no `PerWindowState`.
+- **Unbounded growth.** Records accumulate for a window whose frames do not run.
+
+The queue is therefore taken once per window per frame, at the top of `update` before any
+early return. It is resolved into `Vec<Option<KeyIdentity>>` parallel to `raw.events` and
+dropped at the end of the frame.
+
+_Item 3: per-side modifiers._ winit's `Modifiers::l*_state()` / `r*_state()` is populated
+only on macOS (and Orbital). On X11, Wayland and Windows it is always `Unknown`, and winit's
+docs say it is not a source of truth. On X11, Wayland and macOS a modifier key's own event is
+ordered before its `ModifiersChanged`, which is the root of B14. **No new dependency is
+needed on any platform:** per-side state is tracked from physical key events. The tracker
+algorithm, pinned for 137.3:
+
+1. **Every `KeyboardInput` before it is forwarded, synthetic events included.**
+   - Synthetic presses repopulate the state on focus-in on X11 and Windows.
+   - A press sets the bit, a release clears it, and a repeat changes nothing.
+   - Classify by the logical key: `Named::{Shift, Control, Alt, Super}`.
+   - `Named::AltGraph` is not Alt. On Windows and X11, the aggregate Alt and Control are
+     false while AltGr is held, so tracking it as Alt would be reconciled away.
+   - The side comes from the physical code, or from `KeyLocation` when the code is
+     `Unidentified`.
+2. **`ModifiersChanged(state)`.**
+   - A modifier whose aggregate is false clears both sides. This handles a release that
+     happened outside the window.
+   - Sides are never set from the aggregate.
+   - On macOS only, a modifier whose `l*`/`r*_state()` is `Pressed` takes its sides from
+     winit.
+3. **`Focused(false)`** clears everything. `Focused(true)` clears nothing.
+4. **Timing.** The record's `SideModifiers` is the state after the record's own event, so a
+   modifier press shows itself held.
+5. **Aggregate held, side unknown.** Example: Wayland, with Super pressed before focus
+   arrived. `ModifierSide { None, Left, Right, Both }` cannot say this. See decision D2.
+
+`winit::event::KeyEvent` cannot be constructed in tests (private `platform_specific`). The
+tracker and the record builder are therefore pure functions over plain data, and only a thin
+`from_winit` adapter stays untested.
+
+_Hook shape (137.3)._
+
+- The hook follows the existing `raw_input_hook` / `on_raw_key_event` style:
+  `fn on_key_record(&mut self, _window_id: WindowId, _record: KeyRecord) {}`.
+- `KeyRecord` is `Clone` plain data, exported from `lib.rs` beside `RawKeyEvent`.
+- It is built only on the forward path, `event_loop.rs` "forward to egui-winit". That excludes
+  the pointer fast path, the Wayland paste intercept that injected a paste, and the Task 114
+  blocked-key intercept.
+- `EguiState::on_window_event` returns the record with its `EventResponse`, and the event
+  loop calls the hook in the same block.
+
+_`SuperKeyState` today (137.4)._
+
+- **Storage.** It is two bools (`left`, `right`) read only through `any()`. It is held per
+  pane in `PaneRenderCache`, carried through `InputCarryState`, and set from
+  `Event::Key { SuperLeft | SuperRight }` in event order, so a Super press sees its own bit.
+- **Focus loss** resets it.
+- **Readers.**
+  - Every `egui_mods_to_key_modifiers` call in `input.rs`.
+  - `PaneRenderCache::super_pressed()`, which feeds `drain_pending_raw_keys` from
+    `app_impl.rs`.
+- **Behaviours it gets wrong today.**
+  - It is updated only for the active pane, so a pane activated while Super is held starts
+    stale.
+  - It is not updated during suppressor frames.
+  - On X11 and Windows it misses a Super that was already held at focus-in, because
+    egui-winit drops synthetic presses.
+- A window-level, key-event-driven source fixes all three. That conflicts with "identical
+  behaviour"; see decision D3.
+
+_Item 4: kitty 0.50.0, 0.51.0 and 0.51.1._ No entry changes the keyboard protocol or key
+encoding. The IME entries are candidate-window UI. The keyboard-protocol page changed once
+since 0.49.2: an implementers-list addition. The last substantive `key_encoding.c` change
+(2026-08-04, a buffer clamp) predates the baseline.
+
+_Decisions needed before 137.2 (reported to the orchestrator 2026-11-23)._
+
+- **D1, correlation by emitted-event index.**
+  - `KeyRecord` gains `emitted: EmittedEvents`, holding optional indices of the `Key`, the
+    `Text`, and a clipboard event (`ClipboardEvent { Cut, Copy, Paste }`).
+  - Each index is a position in the next `take_egui_input()` events.
+  - It also gains `origin: KeyOrigin { Physical, FocusSynthesized }`.
+  - A record is still emitted for every forwarded `KeyboardInput`, including those that
+    produced no egui event. Recommended.
+  - Rejected alternatives: mirroring egui-winit's rules (drifts on every egui upgrade);
+    building egui events ourselves (that is option (a)); a heuristic FIFO with resync.
+- **D2, side unknown.**
+  - Recommended: add a fifth variant, `ModifierSide::Unknown`, meaning "held per the
+    aggregate, side not observed". `held()` treats it as held.
+  - The alternative keeps the four variants and reports `None`, which matches today's Super
+    behaviour on Wayland.
+- **D3, what "identical" means for 137.4.**
+  - Recommended: state becomes window-level and record-driven. It must agree with today on
+    every sequence today's path gets right: same-frame ordering, a press seeing its own bit,
+    focus loss clearing, and one side's release keeping `any()` true.
+  - The three fixes above are recorded as deliberate deltas, each with a test.
+  - The alternative keeps per-pane, active-pane-only semantics bit for bit.
+- **D4, vector representation in 137.2.**
+  - Recommended: a harness-local key-event description, independent of freminal types,
+    plus a `lower_today` function that reproduces what the GUI sends today. Its outcomes
+    are inputs, dropped, or unrepresentable.
+  - About 40% of the vectors cannot be expressed as a `TerminalInput` today. A
+    `TerminalInput`-native table would silently drop them from the ratchet.
+  - Three more lists sit beside `KNOWN_DEVIATIONS`:
+    - `OPEN`: vectors whose expected bytes are an open question (Q1–Q14 below). The test
+      records which candidate freminal produces.
+    - `ACCEPTED_DIVERGENCES`: spec-permitted policy (Q13).
+    - `UNREPRESENTABLE`: asserted as unrepresentable, tagged, never skipped.
+  - Each `KNOWN_DEVIATIONS` entry stores today's bytes, so a change that is still wrong is
+    visible.
+  - Bytes are compared after normalising an empty modifier field (`;;`) to `1`, which the
+    spec defines as equivalent.
+- **D5, the open semantic questions (Q1–Q14).** These do not block 137.2, which lists them
+  under `OPEN`. They are Phase 2 decisions.
+
+**137.1 golden vectors.** The tables below are the vectors.
+
+Sources:
+
+- **S** is the kitty keyboard spec.
+- **K** is a kitty tie-breaker. Bytes were observed from `key_encoding.c` and
+  `kitty_tests/keys.py` and recorded as data only (GPLv3; nothing copied).
+- **X** is xterm ctlseqs, which governs flags 0.
+
+Notation:
+
+- Events: P press, R repeat, L release.
+- Modifiers: S shift, A alt, C ctrl, U super, H hyper, M meta, cl caps lock, nl num lock.
+  The modifier parameter is 1 plus the bits.
+- Modes: `DK` DECCKM set, `KP` DECKPAM set.
+
+The "today" column is freminal's output read from code. ✓ is a match; ✗ is a mismatch,
+followed by its audit tag. Tags N1–N6 are new findings, listed after the tables. In the
+"expr" column, `N-*` means the event cannot be expressed as a `TerminalInput` today:
+
+- `N-mods`: no modifiers on text keys.
+- `N-id`: no unshifted, shifted or base-layout key identity.
+- `N-nav`: Enter, Tab, Backspace and Escape carry no modifiers.
+- `N-text0`: no pure-text (key number 0) event.
+- `N-lock`: the GUI has no source for lock state.
+- `N-key`: the GUI cannot deliver the key.
+
+Text keys (US QWERTY):
+
+| id  | event                   | flags      | expected                   | src    | today                    | expr   |
+| --- | ----------------------- | ---------- | -------------------------- | ------ | ------------------------ | ------ |
+| A01 | a P t=a                 | 0, 1, 2, 4 | `a`                        | S      | ✓                        | Y      |
+| A04 | a P                     | 8, 4\|8    | `\e[97u`                   | S      | ✓                        | Y      |
+| A05 | a P t=a                 | 8\|16      | `\e[97;;97u`               | S      | ✓ (`;1;`, normalised)    | Y      |
+| A07 | S+a P t=A               | 0, 1, 1\|4 | `A`                        | S      | ✓                        | Y      |
+| A09 | S+a P t=A               | 8          | `\e[97;2u`                 | S      | ✓                        | Y      |
+| A10 | S+a P t=A               | 8\|16      | `\e[97;2;65u`              | S      | ✓                        | Y      |
+| A11 | S+a P t=A               | 4\|8       | `\e[97:65;2u`              | S, K   | `\e[97:65:97;2u` ✗B5     | Y~     |
+| A12 | S+a P t=A               | 4\|8\|16   | `\e[97:65;2;65u`           | S, K   | ✗B5                      | Y~     |
+| A13 | S+a R                   | 2\|8       | `\e[97;2:2u`               | S      | GUI sends press ✗B4      | Y      |
+| A14 | a R                     | 2\|8       | `\e[97;1:2u`               | S      | GUI sends press ✗B4      | Y      |
+| A15 | a L                     | 2\|8       | `\e[97;1:3u`               | S      | ✓                        | Y      |
+| A16 | a R t=a                 | 1\|2       | `a`                        | S, K   | encoder `\e[97;1:2u` ✗B4 | Y      |
+| A17 | a L                     | 1\|2, 2    | open Q3                    | S vs K | —                        | Y      |
+| A19 | a L                     | 8, 1       | nothing                    | K      | encoder press bytes ✗N2  | Y      |
+| A21 | C+a P                   | 0, 2       | `\x01`                     | S, X   | ✓                        | Y      |
+| A22 | C+a P                   | 1, 8, 1\|4 | `\e[97;5u`                 | S      | ✓                        | Y      |
+| A25 | C+a R, L                | 1\|2       | `\e[97;5:2u`, `\e[97;5:3u` | S      | ✓                        | Y      |
+| A26 | C+S+a P                 | 0          | `\e[97;6u`                 | S, K   | `\x01` ✗B6               | N-mods |
+| A27 | C+S+a P                 | 1, 8       | `\e[97;6u`                 | S      | `\e[97;5u` ✗B6           | N-mods |
+| A28 | C+S+a P                 | 1\|4, 4    | `\e[97:65;6u`              | S, K   | ✗B6                      | N-mods |
+| A30 | A+a P                   | 0          | `\ea`                      | S, X   | ✓                        | Y      |
+| A31 | A+a P                   | 1, 1\|4    | `\e[97;3u`                 | S      | `a` ✗B1                  | N-mods |
+| A32 | A+a P                   | 8, 4\|8    | `\e[97;3u`                 | S      | `\e[97u` ✗B1             | N-mods |
+| A34 | S+A+a P t=A             | 0          | `\eA`                      | S      | ✓                        | Y      |
+| A35 | S+A+a P                 | 1          | `\e[97;4u`                 | S      | `A` ✗B1                  | N-mods |
+| A36 | S+A+a P                 | 1\|4       | `\e[97:65;4u`              | S      | `A` ✗B1                  | N-mods |
+| A37 | C+A+a P                 | 0          | `\e\x01`                   | S, K   | `\x01` ✗B6               | N-mods |
+| A38 | C+A+a P                 | 1, 8       | `\e[97;7u`                 | S      | `\e[97;5u` ✗B6           | N-mods |
+| A39 | U+a P                   | 0, 1, 8    | `\e[97;9u`                 | S, K   | `a` / `\e[97u` ✗B1       | N-mods |
+| A41 | U+S+a P                 | 1          | `\e[97;10u`                | S      | `A` ✗B1                  | N-mods |
+| A42 | H+a P, M+a P            | 1          | `\e[97;17u`, `\e[97;33u`   | S      | no source ✗MISSING-KEYS  | N-key  |
+| A44 | cl+a P t=A              | 0, 1       | `A`                        | S      | ✓                        | Y      |
+| A46 | cl+a P t=A              | 8          | `\e[97;65u`                | S, K   | `\e[97;2u` ✗B4           | N-lock |
+| A47 | cl+a P t=A              | 8\|16      | `\e[97;65;65u`             | S, K   | `\e[97;2;65u` ✗B4        | N-lock |
+| A48 | cl+S+a P t=a            | 8          | `\e[97;66u`                | S      | `\e[97u` ✗B4             | N-lock |
+| A49 | cl+C+a P                | 1          | `\e[97;69u`                | S, K   | `\e[97;5u` ✗LOCK-114.11  | N-lock |
+| A50 | S+1 P t=!               | 0, 1       | `!`                        | S      | ✓                        | Y      |
+| A51 | S+1 P t=!               | 8          | `\e[49;2u`                 | S      | `\e[33u` ✗B4             | N-id   |
+| A52 | S+1 P t=!               | 8\|16      | `\e[49;2;33u`              | S      | `\e[33;1;33u` ✗B4        | N-id   |
+| A53 | S+1 P                   | 4\|8       | `\e[49:33;2u`              | S      | `\e[33u` ✗B4             | N-id   |
+| A54 | S+; P t=:               | 8          | `\e[59;2u`                 | S      | `\e[58u` ✗B4             | N-id   |
+| A56 | C+S+= P (US)            | 1\|4       | `\e[61:43;6u`              | S      | dropped ✗B7              | N-id   |
+| A57 | C++ (QWERTZ, unshifted) | 1\|4       | `\e[43;5u`                 | S      | dropped ✗B7              | N-id   |
+| A58 | Space P                 | 0, 1       | space                      | S      | ✓                        | Y      |
+| A59 | Space P                 | 8          | `\e[32u`                   | S      | ✓                        | Y      |
+| A60 | S+Space P               | 8          | `\e[32;2u`                 | S      | `\e[32u` ✗B4             | N-mods |
+| A61 | A+Space P               | 0          | `\e` space                 | S      | ✓                        | Y      |
+| A62 | C+A+Space P             | 0          | `\e\x00`                   | S      | `\x00` ✗B6               | N-mods |
+| A63 | C+Space P               | 0          | `\x00`                     | S      | ✓                        | Y      |
+| A64 | C+Space P               | 1          | `\e[32;5u`                 | S, K   | ✓                        | Y      |
+| A66 | C+S+Space P             | 1          | `\e[32;6u`                 | S      | `\e[32;5u` ✗B6           | N-mods |
+
+Ctrl mapping (flags 1 and 8 expect `\e[<unshifted code point>;5u`):
+
+| id  | key (C+)                      | legacy expected                                   | today legacy | today flag 1 |
+| --- | ----------------------------- | ------------------------------------------------- | ------------ | ------------ |
+| C01 | a–z (incl. i, m, h)           | 0x01–0x1A                                         | ✓            | ✓            |
+| C03 | j                             | 0x0A                                              | ✓            | `\n` ✗N1     |
+| C04 | `[` `\` `]` Space             | 0x1B 0x1C 0x1D 0x00                               | ✓            | ✓            |
+| C08 | 0, 1, 9                       | the digit itself                                  | dropped ✗B7  | dropped ✗B7  |
+| C10 | 2–8                           | 0x00 0x1B 0x1C 0x1D 0x1E 0x1F 0x7F                | ✓            | raw C0 ✗B7   |
+| C18 | `/`                           | 0x1F                                              | ✓            | raw ✗B7      |
+| C19 | `-`                           | open Q1 (`-` per S/K; 0x1F per X)                 | 0x1F         | raw 0x1F ✗B7 |
+| C20 | `=` `;` `'` `,` `.` `` ` ``   | the character itself (S, K)                       | dropped ✗B7  | dropped ✗B7  |
+| C21 | S+`/` S+2 S+6 S+`-` S+`` ` `` | open Q2 (C0 per S table/K; CSI u `;6` per S rule) | varies ✗B7   | raw ✗B7      |
+| C26 | C+A+`[`                       | `\e\x1b`                                          | `\x1b` ✗B6   | `;5u` ✗B6    |
+| C27 | C+S+x                         | `\e[120;6u`                                       | dropped ✗B6  | dropped ✗B6  |
+| C28 | C+c, C+x (Copy/Cut events)    | 0x03, 0x18                                        | ✓            | ✓            |
+
+Enter, Tab, Backspace and Escape (DECBKM reset), legacy flag 0. Today: Enter with any modifier
+is dropped (✗B2); Escape and Backspace ignore modifiers (✗B3); Tab with Ctrl is ✓ and every
+other modified Tab sends `\t` (✗B3). Every modified case is `N-nav`.
+
+| key       | none   | C      | A        | S      | C+S    | A+S      | C+A      |
+| --------- | ------ | ------ | -------- | ------ | ------ | -------- | -------- |
+| Enter     | `\r`   | `\r`   | `\e\r`   | `\r`   | `\r`   | `\e\r`   | `\e\r`   |
+| Escape    | `\e`   | `\e`   | `\e\e`   | `\e`   | `\e`   | `\e\e`   | `\e\e`   |
+| Backspace | `\x7f` | `\x08` | `\e\x7f` | `\x7f` | `\x08` | `\e\x7f` | `\e\x08` |
+| Tab       | `\t`   | `\t`   | `\e\t`   | `\e[Z` | `\e[Z` | `\e\e[Z` | `\e\t`   |
+
+| id  | event                                        | flags  | expected                                                           | src  | today             |
+| --- | -------------------------------------------- | ------ | ------------------------------------------------------------------ | ---- | ----------------- |
+| E00 | Enter/Tab/BS/Esc with S, C, A, C+S, A+S, C+A | 1, 8   | `\e[13;Mu` / `\e[9;Mu` / `\e[127;Mu` / `\e[27;Mu` (Q14 for flag 1) | S, K | ✗B2 / ✗B3         |
+| E01 | Enter, Tab, Backspace P unmodified           | 1\|2   | `\r`, `\t`, `\x7f`                                                 | S    | ✓                 |
+| E02 | Enter R                                      | 1\|2   | `\r`                                                               | K    | `\e[13u` ✗B9      |
+| E03 | Enter L                                      | 1\|2   | nothing                                                            | S    | `\e[13;1:3u` ✗B9  |
+| E04 | Enter L                                      | 1, 8   | nothing                                                            | K    | `\e[13u` ✗B9      |
+| E05 | Enter P, R, L                                | 2\|8   | `\e[13u`, `\e[13;1:2u`, `\e[13;1:3u`                               | S    | ✓                 |
+| E07 | Tab, Backspace as E02–E04                    | as E02 | as E02–E04                                                         | S, K | ✗B9               |
+| E08 | Escape P, R, L                               | 1\|2   | `\e[27u`, `\e[27;1:2u`, `\e[27;1:3u`                               | S    | ✓                 |
+| E09 | S+Enter L                                    | 2\|8   | `\e[13;2:3u`                                                       | S    | `\e[13;1:3u` ✗B16 |
+| E10 | Backspace, DECBKM set                        | 0, 1   | `\x08`                                                             | X, S | ✓                 |
+| E12 | Backspace, DECBKM set                        | 8      | `\e[127u`                                                          | S, K | ✓                 |
+| E13 | C+Backspace, DECBKM set                      | 0      | open Q9                                                            | S    | ✗B3               |
+| E14 | Enter, LNM set                               | 0, 1   | `\r\n`                                                             | X    | ✓                 |
+| E15 | Escape, `?7727` set                          | 0      | `\e[27;1;27~`                                                      | —    | ✓                 |
+| E16 | Enter with only cl or nl                     | 1\|2   | `\r`                                                               | K    | N-lock            |
+
+Function keys:
+
+| id  | event                     | flags      | expected                               | src    | today               |
+| --- | ------------------------- | ---------- | -------------------------------------- | ------ | ------------------- |
+| F01 | F1, F2, F3, F4            | 0          | `\eOP`, `\eOQ`, `\eOR`, `\eOS`         | S, X   | ✓                   |
+| F03 | F1, F2, F4                | 1, 8, 1\|2 | `\e[P`, `\e[Q`, `\e[S`                 | S      | SS3 ✗B8             |
+| F04 | F3                        | 1, 8       | `\e[13~`                               | S      | ✓                   |
+| F05 | F5–F12                    | 0, 1, 8    | `\e[15~` 17 18 19 20 21 23 24          | S      | ✓                   |
+| F06 | S+F1, S+F2, S+F4          | 0          | `\e[1;2P`, `\e[1;2Q`, `\e[1;2S`        | S, X   | ✓                   |
+| F07 | S+F3                      | 0          | open Q10 (`\e[13;2~` S/K; `\e[1;2R` X) | S vs X | `\e[1;2R` ✗B13      |
+| F08 | C+F3                      | 1, 8       | `\e[13;5~`                             | S      | ✓                   |
+| F09 | S+F5; C+S+F12; C+A+S+U+F5 | 1          | `\e[15;2~`; `\e[24;6~`; `\e[15;16~`    | S      | ✓                   |
+| F11 | F1 R, L                   | 1\|2       | `\e[1;1:2P`, `\e[1;1:3P`               | S      | ✓                   |
+| F12 | F3 L; F5 L                | 1\|2       | `\e[13;1:3~`; `\e[15;1:3~`             | S      | ✓                   |
+| F13 | F1 P, L                   | 2          | `\e[P`, `\e[1;1:3P` (Q6)               | K      | `\eOP` ✗B10         |
+| F14 | F1 P                      | 4, 16      | `\eOP`                                 | K      | ✓                   |
+| F15 | F13, F20, F35             | 1, 8       | `\e[57376u`, `\e[57383u`, `\e[57398u`  | S      | encoder ✓; GUI ✗B12 |
+| F17 | S+F13; F13 L              | 1; 1\|2    | `\e[57376;2u`; `\e[57376;1:3u`         | S      | encoder ✓; GUI ✗B12 |
+| F19 | F13                       | 0          | policy Q13 (K sends `\e[57376u`)       | S/K    | nothing             |
+
+Navigation:
+
+| id  | event                                | flags      | modes | expected                                | src  | today    |
+| --- | ------------------------------------ | ---------- | ----- | --------------------------------------- | ---- | -------- |
+| N01 | Up, Down, Right, Left                | 0          | —     | `\e[A` `\e[B` `\e[C` `\e[D`             | S, X | ✓        |
+| N02 | same                                 | 0          | DK    | `\eOA` `\eOB` `\eOC` `\eOD`             | S, X | ✓        |
+| N03 | same                                 | 1, 8       | —     | `\e[A` …                                | S    | ✓        |
+| N04 | same                                 | 1, 8, 1\|2 | DK    | `\e[A` …                                | S, K | SS3 ✗B8  |
+| N05 | same                                 | 2          | DK    | `\e[A` … (Q6)                           | K    | SS3 ✗B10 |
+| N06 | same                                 | 4, 16      | DK    | `\eOA` …                                | K    | ✓        |
+| N07 | Home, End                            | 0          | —, DK | `\e[H` `\e[F`; `\eOH` `\eOF`            | S, X | ✓        |
+| N08 | Home, End                            | 1, 8       | DK    | `\e[H`, `\e[F`                          | S    | SS3 ✗B8  |
+| N09 | C+Up                                 | any        | any   | `\e[1;5A`                               | S, X | ✓        |
+| N10 | S+Right, A+Right, C+S+Right, U+Right | any        | any   | `\e[1;2C` `\e[1;3C` `\e[1;6C` `\e[1;9C` | S    | ✓        |
+| N11 | Up R, L; C+Up R                      | 1\|2       | any   | `\e[1;1:2A`, `\e[1;1:3A`; `\e[1;5:2A`   | S    | ✓        |
+| N13 | Insert, Delete, PageUp, PageDown     | 0, 1, 8    | any   | `\e[2~` `\e[3~` `\e[5~` `\e[6~`         | S    | ✓        |
+| N14 | S+Delete; C+PageUp                   | any        | any   | `\e[3;2~`; `\e[5;5~`                    | S    | ✓        |
+| N15 | Delete R, L                          | 1\|2       | any   | `\e[3;1:2~`, `\e[3;1:3~`                | S    | ✓        |
+
+Keypad:
+
+| id  | event                                       | flags / modes | expected                                         | src  | today                    |
+| --- | ------------------------------------------- | ------------- | ------------------------------------------------ | ---- | ------------------------ |
+| P01 | KP5 nl t=5                                  | 0             | `5`                                              | S    | ✓                        |
+| P02 | KP5 nl                                      | 0, KP         | open Q4 (X: NumLock overrides KP)                | X    | `\eOu`; N-lock           |
+| P03 | KP5 nl t=5                                  | 1             | `5`                                              | S, K | `\e[57404u` ✗B11         |
+| P04 | KP5 NumLock off (Begin)                     | 0             | `\e[E`                                           | X    | `5` ✗B11                 |
+| P05 | KP5 nl                                      | 8             | `\e[57404;129u`                                  | S    | `\e[57404u` ✗LOCK-114.11 |
+| P07 | S+KP5                                       | 1             | `\e[57404;2u`                                    | S    | ✓                        |
+| P08 | KP Enter                                    | 0; 0 KP; 1, 8 | `\r`; `\eOM`; `\e[57414u`                        | S, X | ✓                        |
+| P10 | KP8 NumLock off (KP Up)                     | 0; 0 DK       | `\e[A`; `\eOA`                                   | S, K | `8` ✗B11                 |
+| P11 | KP8 NumLock off (KP Up)                     | 1, 8          | `\e[57419u`                                      | S    | `\e[57407u` ✗B11         |
+| P12 | KP Home End PgUp PgDn Ins Del (NumLock off) | 1             | `\e[57423u` 57424 57421 57422 57425 57426        | S    | digit code points ✗B11   |
+| P13 | KP Delete (NumLock off)                     | 0             | `\e[3~`                                          | S, X | `.` ✗B11                 |
+| P14 | KP + - * / . = ,                            | 0             | the character                                    | S    | ✓                        |
+| P15 | same                                        | 0, KP         | `\eOk` `\eOm` `\eOj` `\eOo` `\eOn` `\eOX` `\eOl` | X    | ✓                        |
+| P16 | same                                        | 1, 8          | `\e[57413u` 57412 57411 57410 57409 57415 57416  | S    | ✓                        |
+| P17 | modified KP key                             | 0, KP         | xterm adds a modifier parameter                  | X    | ✗R-A12/B5-keypad-mod     |
+| P18 | KP key                                      | VT52          | `ESC ? <final>`                                  | X    | ✗R-A12/B5-keypad-mod     |
+
+Modifier, lock, media and system keys (the modifier bits include the event's own effect):
+
+| id  | event                                        | flags | expected                                                | src  | today                       |
+| --- | -------------------------------------------- | ----- | ------------------------------------------------------- | ---- | --------------------------- |
+| M01 | LShift P; RShift P                           | 8     | `\e[57441;2u`; `\e[57447;2u`                            | S    | ✓                           |
+| M02 | LShift P                                     | 0, 1  | nothing                                                 | S    | ✓                           |
+| M03 | LShift L                                     | 2\|8  | `\e[57441;1:3u`                                         | S    | encoder ✓; GUI ✗B14         |
+| M05 | LCtrl, RCtrl, LAlt, RAlt, LSuper, RSuper P   | 8     | `;5u` 57442/57448, `;3u` 57443/57449, `;9u` 57444/57450 | S    | ✓                           |
+| M08 | both Ctrl held, left L                       | 2\|8  | `\e[57442;5:3u`                                         | S    | GUI depends on sides ✗B14   |
+| M09 | LHyper LMeta RHyper RMeta P                  | 8     | `\e[57445;17u` 57446;33 57451;17 57452;33               | S    | no source ✗MISSING-KEYS     |
+| M10 | ISO Level3, Level5 shift P                   | 8     | `\e[57453u`, `\e[57454u`                                | S    | no GUI source ✗MISSING-KEYS |
+| L01 | CapsLock P                                   | 8     | open Q12 (`\e[57358;65u` or `\e[57358u`)                | S    | no source (K14)             |
+| L02 | CapsLock, NumLock, ScrollLock P              | 1     | nothing                                                 | K    | encoder `\e[57358u` ✗N3     |
+| Y01 | PlayPause Stop Next Prev VolUp VolDown Mute  | 1, 8  | `\e[57430u` 57432 57435 57436 57439 57438 57440         | S    | ✓                           |
+| Y02 | same                                         | 0     | policy Q13                                              | S/K  | nothing                     |
+| Y03 | Play Pause Reverse FastForward Rewind Record | 1, 8  | `\e[57428u` 57429 57431 57433 57434 57437               | S    | no source ✗MISSING-KEYS     |
+| Y04 | PrintScreen, Pause, Menu                     | 1, 8  | `\e[57361u`, `\e[57362u`, `\e[57363u`                   | S    | ✓                           |
+| Y06 | Menu; S+Menu                                 | 0     | `\e[29~`; `\e[29;2~`                                    | S, K | nothing ✗N4                 |
+
+Non-ASCII and IME:
+
+| id  | event                         | flags   | expected                   | src | today                                     | expr    |
+| --- | ----------------------------- | ------- | -------------------------- | --- | ----------------------------------------- | ------- |
+| U01 | é P t=é                       | 0, 1    | `\xc3\xa9`                 | S   | ✓                                         | Y       |
+| U02 | é P                           | 8       | `\e[233u`                  | S   | ✓                                         | Y       |
+| U03 | é P t=é                       | 8\|16   | `\e[233;;233u`             | S   | ✓ (normalised)                            | Y       |
+| U04 | S+é P t=É                     | 8       | `\e[233;2u`                | S   | ✓                                         | Y       |
+| U05 | S+é P t=É                     | 4\|8    | `\e[233:201;2u`            | S   | `\e[233;2u` ✗B4                           | N-id    |
+| U06 | é on AZERTY (physical Digit2) | 4\|8    | `\e[233::50u`              | S   | `\e[233u` ✗B5                             | N-id    |
+| U07 | C+Cyrillic с                  | 1\|4    | `\e[1089::99;5u`           | S   | ✗B4/B5                                    | N-id    |
+| U08 | Cyrillic с P                  | 8; 4\|8 | `\e[1089u`; `\e[1089::99u` | S   | ✓; ✗B5                                    | Y; N-id |
+| U10 | あ (Japanese layout key)      | 8       | `\e[12354u`                | S   | ✓                                         | Y       |
+| U11 | 你 IME commit                 | 0, 1    | `\xe4\xbd\xa0`             | S   | ✓                                         | Y       |
+| U12 | 你 IME commit                 | 8\|16   | `\e[0;;20320u`             | S   | `\e[20320;1;20320u` ✗B4                   | N-text0 |
+| U13 | 你 IME commit                 | 8       | open Q7                    | —   | `\e[20320u`                               | N-text0 |
+| U14 | 😀 emoji picker               | 8\|16   | `\e[0;;128512u`            | S   | ✗B4                                       | N-text0 |
+| U15 | IME commit "ab"               | 8\|16   | `\e[0;;97:98u`             | S   | per-char, text repeated ✗R-text-multichar | N-text0 |
+| U16 | A+é (Linux) t=é               | 1       | `\e[233;3u`                | S   | `\xc3\xa9` ✗B1                            | N-mods  |
+
+Releases (B16) and flag combinations:
+
+| id  | event                 | flags              | expected                            | today             |
+| --- | --------------------- | ------------------ | ----------------------------------- | ----------------- |
+| R01 | A+a L                 | 2\|8               | `\e[97;3:3u`                        | `\e[97;1:3u` ✗B16 |
+| R02 | S+1 L                 | 2\|8               | `\e[49;2:3u`                        | `\e[49;1:3u` ✗B16 |
+| R03 | U+a L                 | 2\|8               | `\e[97;9:3u`                        | `\e[97;1:3u` ✗B16 |
+| R04 | C+S+a L               | 1\|2               | `\e[97;6:3u`                        | `\e[97;5:3u` ✗B16 |
+| R05 | S+a L; Space L        | 2\|8               | `\e[97;2:3u`; `\e[32;1:3u`          | ✓                 |
+| R07 | C+Up L                | 1\|2               | `\e[1;5:3A`                         | ✓                 |
+| X01 | S+a P t=A             | 31                 | `\e[97:65;2;65u`                    | ✗B5               |
+| X02 | a R t=a               | 31                 | `\e[97;1:2;97u`                     | ✓                 |
+| X03 | C+a P                 | 31                 | `\e[97;5u`                          | ✓                 |
+| X04 | S+1 P t=!             | 31                 | `\e[49:33;2;33u`                    | `\e[33;1;33u` ✗B4 |
+| X05 | Enter P, L            | 31                 | `\e[13u`, `\e[13;1:3u`              | ✓                 |
+| X06 | Up P, R               | 31                 | `\e[A`, `\e[1;1:2A`                 | ✓                 |
+| X07 | F1 P                  | 31                 | `\e[P`                              | `\eOP` ✗B8        |
+| X08 | A+a P                 | 31                 | `\e[97;3u`                          | `\e[97u` ✗B1      |
+| X09 | a P; Up P             | 1\|2\|4; 1\|2      | `a`; `\e[A`                         | ✓                 |
+| X11 | a P t=a; S+a P; C+a P | 1\|8; 8\|16; 8\|16 | `\e[97u`; `\e[97;2;65u`; `\e[97;5u` | ✓                 |
+
+modifyOtherKeys (X):
+
+| id  | event      | mok | expected                                | today                |
+| --- | ---------- | --- | --------------------------------------- | -------------------- |
+| O01 | C+a; C+`[` | 2   | `\e[27;5;97~`; `\e[27;5;91~`            | ✓                    |
+| O03 | A+Tab      | 1   | `\e[27;3;9~`                            | ✗R-B10-mok-alt       |
+| O04 | S+Tab      | 2   | `\e[27;2;9~`                            | `\t` ✗B3             |
+| O05 | C+S+a      | 2   | `\e[27;6;<65 or 97>~` (code unverified) | `\e[27;5;97~` ✗B6    |
+| O06 | A+a        | 1   | `\e[27;3;97~`                           | `\ea` ✗R-B10-mok-alt |
+
+New findings, all scheduled to Phase 2 (`task-137/keyboard-encoder`) as K-items and listed in
+`KNOWN_DEVIATIONS` by 137.2:
+
+- **N1.** Ctrl+J maps to `TerminalInput::LineFeed`, which bypasses the kitty path and sends
+  `\n` under every flag.
+- **N2.** `to_payload` returns press bytes for a release or repeat without flag 2. The GUI
+  guards this at its call sites, but the encoder is unsafe for any new caller, including
+  per-destination broadcast encoding.
+- **N3.** `KittyFunctional` lock and modifier codepoints are encoded under flag 1. Modifier
+  and lock keys report only under flag 8.
+- **N4.** Menu has the spec's legacy encoding `CSI 29 ~`; freminal sends nothing at flags 0.
+- **N5.** The GUI drops Ctrl+Escape, Ctrl+Enter, Ctrl+Shift+X and other Ctrl keys without a
+  control mapping. This is part of B2, B3 and B7.
+- **N6.** `associated_text` holds the whole `Event::Text`. The spec forbids control codes
+  in it and treats a multi-character commit as one text event.
+
+Existing tests that pin spec-contradicting bytes and must change with their fix:
+
+- B5:
+  - `terminal_input_payload.rs::kkp_flag_4_uppercase_a`
+  - `kkp_flags_8_4_16_uppercase_a_with_text`
+  - `input.rs::build_csi_u_reports_the_shifted_key_only_when_shift_is_held`
+  - `alt_text_with_all_kitty_flags_reports_alternates_for_ascii_only`
+- B8:
+  - `kkp_function_keys_f1_f4_ss3_form`
+  - `kkp_f1_no_modifier`
+  - `kkp_f1_no_mods`
+  - `kkp_arrow_right_application_mode` and the other `kkp_*_application_mode` tests
+- B13: `f3_with_modifier_legacy`
+- Q1: `ctrl_minus_ascii_is_0x1f`
+
+Open semantic questions (Phase 2 decisions; 137.2 lists them under `OPEN`):
+
+- **Q1.** Legacy Ctrl+`-` and the other unlisted punctuation: the key itself (S, K) or
+  0x1F (X).
+- **Q2.** Legacy Ctrl+Shift+digit or punctuation: a C0 byte (S's table, K) or `CSI u`
+  with modifier 6 (S's legacy rule).
+- **Q3.** Text-key release under flag 2 without flag 8.
+- **Q4.** DECKPAM with NumLock on.
+- **Q6.** Flag 2 alone on functional keys (K treats it as non-legacy).
+- **Q7.** A pure-text event under flag 8 without flag 16.
+- **Q8.** Omitting the base-layout key when it equals the key (K omits it).
+- **Q9.** Ctrl+Backspace with DECBKM.
+- **Q10.** Modified F3: `CSI 13;m~` (S, K) or `CSI 1;mR` (X).
+- **Q11.** Shift+Tab under flag 1 (K: `CSI 9;2u`).
+- **Q12.** A lock key's own event carrying its lock bit.
+- **Q13.** Legacy F13–F35, media, print and pause (a policy: K sends `CSI u`, S allows
+  ignoring).
+- **Q14.** Modified Enter, Tab and Backspace under flag 1.
+
+(Q5, the empty-modifier normalisation, is resolved above.)
+
+Checked and not a defect: `modifier_tracker::to_egui_modifiers` decides the `command` split
+with `cfg!(target_os = "macos")`, where egui-winit uses `Context::os()`. On native targets
+`Context::os()` defaults to `OperatingSystem::from_target_os()`, and freminal never calls
+`set_os`, so the two always agree.
+
 #### 137.2 — K0: golden-vector harness with a deviation ratchet
 
 Scope: new `freminal-terminal-emulator/tests/kitty_keyboard_vectors.rs` (and a data module
@@ -2300,6 +2818,45 @@ the stated `InputModes`. Vectors freminal fails today are listed in `KNOWN_DEVIA
 tagged with its audit item (B1–B16 or a routed item). The test asserts that every vector not
 in the list matches, and that every vector in the list still mismatches, so a fix must remove
 its entry. No encoder change.
+
+Parameters from 137.1 (D4):
+
+- **Vector type.** A vector is a test-local key-event description, independent of freminal
+  types. It carries:
+  - the key identity: a text key (unshifted, shifted and base-layout characters), a named key,
+    `F(n)`, a keypad key, a modifier key with its side, a media key, or pure text (an IME
+    commit);
+  - the event's text;
+  - the modifiers: shift, alt, ctrl, super, hyper, meta, caps lock and num lock;
+  - the event type: press, repeat or release;
+  - the kitty flags and the legacy modes;
+  - the expected bytes and the source (`Spec`, `KittyTieBreak` or `Xterm`).
+- **`lower_today`.** It reproduces what the GUI's `write_input_to_terminal` and raw-key drain
+  send today, read from `freminal/src/gui/terminal/input.rs`. That includes its call-site
+  guards, such as dropping a release without flag 2. It returns one of:
+  - `Inputs(Vec<TerminalInput>, KeyEventMeta)`;
+  - `Dropped(reason)`;
+  - `Unrepresentable(reason)`.
+
+  The `Inputs` are encoded with `to_payload`.
+
+- **Encoder-direct vectors.** A small section feeds `to_payload` directly for the
+  encoder-only findings N2 and N3, which the GUI guards hide.
+- **Lists.**
+  - `KNOWN_DEVIATIONS` holds `{id, tag, today_bytes}`. Every listed vector must still
+    mismatch and still produce exactly `today_bytes`.
+  - `OPEN` holds `{id, question, candidates, today_bytes}`. Today's bytes are pinned, and
+    expected is not asserted.
+  - `ACCEPTED_DIVERGENCES` holds `{id, policy}`.
+  - `UNREPRESENTABLE` holds `{id, tag}`. Each is asserted to lower to `Unrepresentable`.
+- **Rules.**
+  - Every vector not in a list must match.
+  - Every id in a list must exist in the table.
+  - Allowed tags are B1–B16, N1–N6 and the routed labels: `R-A12/B5-keypad-mod`,
+    `R-B10-mok-alt`, `R-text-multichar`, `LOCK-114.11` and `MISSING-KEYS`.
+  - Bytes are compared after normalising an empty modifier field (`;;`) to `;1;`.
+- **Coverage.** Every row of "137.1 golden vectors" appears. A row that lists several keys or
+  flags expands to one vector each.
 
 #### 137.3 — The windowing `KeyRecord` seam
 
@@ -2313,6 +2870,50 @@ Both }` per modifier; no bools), the per-side tracker per 137.1 item 3, and
 `App::on_key_record(window_id, KeyRecord)` called for exactly the `KeyboardInput` events
 forwarded to egui-winit. No GUI code consumes it yet except a no-op default.
 
+Parameters from 137.1 (D1, D2; scope adds `freminal-windowing/src/egui_integration.rs`):
+
+- **`KeyRecord` fields** (`Clone`, plain winit data, exported from `lib.rs` beside
+  `RawKeyEvent`):
+  - `physical_key`, `location`, `logical_key`, `key_without_modifiers`, `text` and
+    `text_with_all_modifiers`;
+  - `transition: KeyTransition` and `repeat: KeyRepeat`;
+  - `origin: KeyOrigin { Physical, FocusSynthesized }`;
+  - `sides: SideModifiers`, holding a `ModifierSide { None, Left, Right, Both, Unknown }` for
+    each of shift, control, alt and super. `Unknown` means held per the aggregate with the
+    side not observed, and is counted as held;
+  - `emitted: EmittedEvents`.
+- **`EmittedEvents`.** It holds the indices into the `RawInput::events` that the next
+  `App::update` pass receives:
+  - `key: Option<EventIndex>`;
+  - `text: Option<EventIndex>`;
+  - `clipboard: Option<(ClipboardEvent, EventIndex)>`, with
+    `ClipboardEvent { Cut, Copy, Paste, PasteImage }`.
+
+  It is derived from the event-count delta around `winit_state.on_window_event` in
+  `EguiState::on_window_event`, by a pure classifier over the new tail of the events. Any
+  other event type in the tail is a stop-and-report, per the D1 soundness clause.
+
+- **Delivery.**
+  - `EguiState` buffers a window's records and hands them to `App::on_key_record` in order,
+    immediately before the `App::update` pass whose `RawInput` contains their events.
+  - Records whose events were taken without an `update` are dropped at that take.
+  - The implementer lists every `take_egui_input` call site to prove the alignment. If it
+    cannot be made exact, stop and report.
+  - Every `KeyboardInput` forwarded to egui-winit gets a record, including synthetic and
+    no-emission events. The paste-intercepted and Task 114 blocked keys get none.
+- **The side tracker** follows "Item 3" in the 137.1 findings. It is a pure function over
+  plain data: logical key, physical code, location, state, origin, `ModifiersChanged`
+  aggregate, and focus. The existing `ModifierTracker::current()` keeps its behaviour.
+- **Tests.**
+  - The tracker: press, release, repeat, both sides, AltGr not being Alt, the
+    `ModifiersChanged` clear, focus loss, `Unknown`, and the macOS overwrite as a pure input.
+  - The classifier, for the five D1 cases: a plain key `[Key]`, a key with text
+    `[Key, Text]`, Ctrl+C `[Copy]`, an unmapped key `[Text]`, and an IME-processed key `[]`.
+    The tail starts at a non-zero offset so the indices are absolute.
+  - Delivery ordering and the drop-at-take rule.
+  - `winit::event::KeyEvent` cannot be constructed in tests, so egui-winit itself is not
+    driven. The thin `from_winit` adapter is the only untested code.
+
 #### 137.4 — GUI correlation; per-side state from records
 
 Scope: new `freminal/src/gui/terminal/key_identity.rs`, `freminal/src/gui/window.rs`
@@ -2325,6 +2926,62 @@ item 2, exposing a `KeyIdentity` for each matched `Event::Key` / `Event::Text`. 
 consumer replaces `SuperKeyState`'s egui-derived left/right tracking with the records'
 `SideModifiers`, with identical behaviour. Unmatched records are dropped at the end of the
 frame.
+
+Parameters from 137.1 (D1, D3, and the approved scope widenings):
+
+- **Building the identity table.**
+  - At the top of `update`, before any early return, the window's queued records are taken
+    once per pass. Later passes find an empty queue, matching egui's empty `events`.
+  - The records resolve into a per-window `Vec<Option<KeyIdentity>>` parallel to
+    `raw.events`, by each record's `emitted` indices. A `Key`, `Text`, `Cut`, `Copy`,
+    `Paste` or `PasteImage` event at the recorded index gets the record's identity.
+  - An index that is out of range, or that points at a different event type, yields `None`,
+    with a `debug!` log carrying the event kind only.
+  - The table is passed read-only to every pane's input path through `WriteInputParams`. It
+    is not popped per pane.
+- **Window-level side state.**
+  - `PerWindowState` gains the window's last `SideModifiers`, updated from every record in
+    order, whether or not its events were matched.
+  - The value the encoder sees for an event is the state of that event's own record,
+    including its own transition. For an event with no record, it is the state as of the
+    preceding record in the frame.
+  - `SuperKeyState`'s egui-derived tracking is removed.
+  - Super is held when the side is `Left`, `Right`, `Both` or `Unknown`.
+  - The raw-key drain (`app_impl.rs`, today `PaneRenderCache::super_pressed()`) reads the
+    window-level state.
+- **Behaviour (D3).** These pass unchanged:
+  - `super_key_state_tracks_sides_independently`;
+  - the `held_keys_after_focus_change` tests;
+  - the `egui_key_to_terminal_input(Key::SuperLeft, …)` tests;
+  - the fixtures.
+
+  A fixture may change only in how it constructs state. Its asserted behaviour may not
+  change.
+
+- **Deliberate changes (D3).** Each gets its own test:
+  - (a) A pane activated while Super is held sees it held.
+  - (b) A Super press or release during a suppressor frame is not lost.
+  - (c) On X11 and Windows, a Super already held at focus-in is held, via the synthetic
+    press record.
+- **Clipboard events.** `Event::Copy`, `Event::Cut` and `Event::Paste` get identities. No
+  consumer changes in 137.4.
+
+### Cleanup entries (Task 137)
+
+#### 137.C1 — Task 135 notes sit in the Task 137 subtasks section
+
+- **Surface:** found by the 137.1 review of the plan, at `eb1fc553`.
+- **What:** seven bullets about Task 135 follow-ups sit under "Subtasks (Phase 1: harness
+  and seam)", between its preamble and 137.1. They are the `CSI 16 t` placeholder answer,
+  the underline helpers, `CursorOnlyDrawInputs`, the background-instance colour memo and its
+  confirmation and profile, and the 400 MiB comment. They read as Task 137 items but belong
+  to the Task 135 cleanup entries they report on (`CSI 16 t`, underline, draw-input,
+  colour-memo and `MAX_KITTY_DATA_BYTES` entries).
+- **Impact:** a reader of Task 137 sees unrelated "Done" items.
+- **Fix:** move each bullet to its 135.C entry. The verification is that no Task 135 text
+  remains in the Task 137 section.
+- **Scheduling:** the orchestrator moves them at merge time (decision 2026-11-23). The move
+  edits the Task 135 section, which is outside this lane's edit scope.
 
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
