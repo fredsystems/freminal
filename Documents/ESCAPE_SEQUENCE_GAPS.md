@@ -1,6 +1,13 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-11-20 — Task 147 (v0.13.0 correctness cleanup). Added: the
+Last updated: 2026-11-23 — Task 134 (Unicode width and segmentation
+conformance). No gap row is added or closed: the C0 and DECAWM behaviour 134
+changes (unassigned C0 bytes ignored in ground state, DECAWM off overwriting the
+last column) was never listed as a gap. The OSC 66 row stays open: ordinary text
+now follows the text-sizing cell-splitting algorithm, but OSC 66 itself, including
+explicit width (`w=`), is still not implemented (Task 104).
+
+Earlier: 2026-11-20 — Task 147 (v0.13.0 correctness cleanup). Added: the
 multi-byte designators (`ESC ( % 5`) as not planned (Task 147 review). Closed and
 removed: the DECRC scroll-region clamp row (a decision, not a gap: DECRC with
 DECOM set clamps to the screen only, as kitty, Ghostty and WezTerm do; xterm alone

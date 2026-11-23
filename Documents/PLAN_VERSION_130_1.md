@@ -1098,6 +1098,10 @@ points that are not `M*` / `Cf` are width 1 (ruling O4).
 
 Verification: `cargo xtask lint-markdown`.
 
+**Done (134.15).** `KITTY_PROTOCOL_REFERENCE.md` "Splitting text into cells" (status, the four
+differences from kitty, where it lives); `ESCAPE_SEQUENCE_COVERAGE.md` C0, DECAWM and a new
+"Text and Width" subsection; `ESCAPE_SEQUENCE_GAPS.md` header only (no gap row covered these).
+
 #### 134.16 — Unicode version drift guard
 
 Added by the maintainer after activation; runs last.
