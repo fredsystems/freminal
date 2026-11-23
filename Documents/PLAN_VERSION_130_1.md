@@ -1178,6 +1178,9 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
   the allocator-sensitive rows.
 - **Verification:** `cargo xtask lint-markdown`.
 - **Schedule:** Task 134, after 134.15 and before 134.16.
+- **Done.** `Documents/PROFILING.md`, Tier 3, "Allocator-sensitive benchmarks": the pin, the
+  pinned/unpinned check, instruction counts under load, and `iter_batched` dropping its input
+  inside the timed span.
 
 #### 134.C3 — `insert_text` wrapper allocates a `Vec<Cluster>` per call
 

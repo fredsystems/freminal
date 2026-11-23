@@ -209,6 +209,36 @@ gating unreliable. Do not assume a green PR means benchmarks were checked.
 
 There is no `cargo xtask` profiling subcommand.
 
+### Allocator-sensitive benchmarks
+
+A benchmark that drops and rebuilds a large `Buffer` every iteration (the
+`buffer_insert_chunks` group is the known case) measures glibc's heap state as
+well as the code. glibc raises its dynamic mmap and trim thresholds to the size
+of the largest chunk freed so far, so a change that makes a retained allocation
+slightly smaller (for example a smaller `TChar`) can make every iteration trim
+and re-fault the heap. The Unicode cell work saw `insert_chunks_1000_combining`
+swing by +25% this way with equal instructions and page faults that doubled.
+
+For a before/after comparison of such a group:
+
+- Pin the trim threshold **identically on both sides**:
+  `MALLOC_TRIM_THRESHOLD_=2147483648 cargo bench ...`.
+- Run the group once more **unpinned** on both sides, and check that the pin
+  moves only the allocator-sensitive rows. A row whose comparison shifts by more
+  than 5% between pinned and unpinned runs, but is not explained by page-fault
+  counts (`perf stat -e page-faults:u`), means the pin may be hiding a real
+  change: investigate it before relying on the pinned numbers.
+- Record the setting with the numbers.
+
+A row that is slower in wall time with equal or fewer instructions is usually
+layout or allocator state, not code. `perf stat -e instructions:u` with a fixed
+iteration budget is repeatable under load where wall time is not; to scope the
+counters to the timed region of a harness, use `perf stat --control`. Before
+blaming the code, check what the timed closure actually contains: Criterion's
+`iter_batched` drops its input inside the timed span, so a benchmark whose
+routine consumes a large value by value measures that drop (use
+`iter_batched_ref` to keep it out).
+
 ## Reporting discipline
 
 **Check the rasteriser before you record a single number.** The `gl-pixel`
