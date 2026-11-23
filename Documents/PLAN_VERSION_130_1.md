@@ -1081,6 +1081,11 @@ out-of-range ids and table exhaustion.
 Verification adds: `nix develop .#fuzz --command cargo xtask fuzz-replay`, and
 `nix develop .#fuzz --command cargo xtask fuzz <target> --time 300` for both targets.
 
+**Done (134.14).** Nine `terminal_state` seeds (split clusters, invalid UTF-8, the cap, C0,
+DECAWM off, DECLRMM), four `compact_row` seeds (u32 cluster ids incl. out of range, every
+role/source class), one regression. `fuzz-replay` passes; 300 s runs: `terminal_state` 112,066
+runs (cov 15,858, ft 68,859), `compact_row` 5,354,951 runs (cov 1,123, ft 4,961), no crashes.
+
 #### 134.15 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md`, `Documents/ESCAPE_SEQUENCE_COVERAGE.md`,
@@ -1231,6 +1236,8 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
   unit-tested only (a 1 MiB fuzz input is out of proportion), recorded in 134.14's note.
 - **Verification:** `nix develop .#fuzz --command cargo xtask fuzz-replay`.
 - **Schedule:** Task 134, 134.14.
+- **Done (134.14).** Reproducer `fuzz/regressions/terminal_state/cluster-grown-past-cap-across-chunks`
+  (257 bytes grown over 1–4-byte reads; capped at 255). Table exhaustion stays unit-tested only.
 
 #### 134.C7 — Grapheme constructors that can no longer fail still return `Result`
 
@@ -1256,6 +1263,8 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
 - **Approach:** commit the regenerated lockfile with 134.14, which runs the fuzz targets anyway.
 - **Verification:** a fuzz build leaves `git status` clean.
 - **Schedule:** Task 134, 134.14.
+- **Resolved by `047ef8c3` on the integration branch** (lockfile refreshed for 0.13.1-beta.1;
+  `cargo xtask bump-version` now refreshes it). Not committed on this branch; it lands at merge.
 
 #### 134.C9 — A diacritic after an image placeholder cell is dropped
 
