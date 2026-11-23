@@ -438,7 +438,7 @@ Verification: `cargo xtask lint-markdown`.
 
 Filled in by 134.2, 134.3 and 134.13.
 
-## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
+## Task 135 — Graphics Protocol Conformance (v0.13.1)
 
 **Goal.** Fix every protocol-level graphics deviation that does not need the placement-model
 rewrite.
@@ -1465,6 +1465,8 @@ numerics.
 - **Verification:** a JPEG payload sent with `f=100` is refused.
 - **Scheduling:** Task 135, executed with 135.6.
 
+- **Done** with 135.6 (`26ff9eef`): `f=100` decodes as PNG only (`ImageReader::with_format`).
+
 #### 135.C8 — Animation-frame pool: refuse with `ENOSPC` instead of evicting
 
 - **Surfaced:** 135.1 audit (item 4). Ruled a defect by the orchestrator, 2026-11-21: the spec
@@ -1481,6 +1483,9 @@ numerics.
 - **Verification:** tests at the pool boundary: a frame that exactly fills the pool is stored;
   one byte over is `ENOSPC` with no image evicted; the same for a growing `a=c`.
 - **Scheduling:** Task 135, executed with 135.7 (animation).
+
+- **Done** with 135.7 (`0ed1625f`): a growing frame change past the pool answers `ENOSPC`;
+  frame data never evicts other images.
 
 #### 135.C9 — Deleting an image wipes its Unicode-placeholder cells
 
@@ -1611,6 +1616,9 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   (now 3); a clock on the last frame, that frame deleted, clamps; a stopped image never
   selects a missing frame.
 - **Scheduling:** Task 135, executed with 135.7.
+
+- **Done** with 135.7 (`0ed1625f`): one-shot deletion events and a per-tick clamp; the
+  pending-deletion history followed in 135.C17.
 
 #### 135.C15 — The handler's cell size is a placeholder until the GUI's first resize
 
@@ -1745,6 +1753,9 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** for both replies, a test on an unresized handler and one after a resize.
 - **Scheduling:** Task 135, executed with 135.C17 once decided.
 
+- **Done** (`14d53733`): `CSI 16 t` answers `6;0;0` and the XTSMGRAPHICS geometry read `?2;3S` until
+  the cell size is known.
+
 #### 135.C22 — Dropped-chunk detection looks only at the start of a tmux payload
 
 - **Surfaced:** 135.C18–C20 implementer analysis.
@@ -1866,6 +1877,11 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   decoration tests, `check-gl-pixel` and the pixel-harness output unchanged.
 - **Scheduling:** Task 135, next after 135.14, needs a quiet slot to verify.
 
+- **Done** (`ec6c56d4`): the four underline-style helpers are `#[inline(never)]`; curly strips reuse
+  each edge; dotted offsets are cached per run; output bit-identical. Re-measured 2026-11-22 against
+  `84fd1138`: `instanced_bg_decorated` −7.1% / −9.0%, `_dhl` −6.1% / −6.5%, every other
+  `instanced_*` group within ±3%. Passes the gate.
+
 #### 135.C27 — Dropped-chunk detector mode tracking: VT52, nested wrappers, duplicate type
 
 - **Surfaced:** 135.C24 implementer report (three findings, one entry, one fix).
@@ -1982,6 +1998,30 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** `check-docs` and clippy clean.
 - **Scheduling:** Task 135, right after 135.12.
 
+#### 135.C34 — Older images with the same number become unreachable by `I=`
+
+- **Surfaced:** the final branch review (R10); pre-existing.
+- **Impact:** `ImageStore::remove` drops the `number_to_id` entry, so deleting or replacing the
+  newest image with number N leaves older stored images with that number unreachable by `I=N`;
+  kitty finds the newest image that still exists with that number.
+- **Scope:** `freminal-buffer/src/image_store.rs` (`number_to_id`, `remove`,
+  `newest_id_for_number`) and the delete-by-number paths in `GK`.
+- **Approach:** keep every image's number on the image (or a number-to-ids multimap) and resolve
+  "newest existing" at lookup time.
+- **Verification:** two images with `I=7`; delete the newer; `a=p,I=7` places the older.
+- **Scheduling:** Task 136 (not Task 135): it rewrites the delete family (`d=n/N`) and the
+  placement lookups that depend on this.
+
+### Final review (2026-11-23)
+
+A reviewer over `6e02968a..HEAD` against this section found no blocking defects. Dispositions:
+R1 (chunked `a=q` failure reply ids), R2 (chunked re-transmit frees the old image at the first
+chunk), R3 (`t=s` raw reads capped at the pixel size), R4 (`t=s,S=0` reads the whole object, per
+the spec's single `S` definition; Windows still requires `S`), R6, R7, R11 and R12 fixed in the
+final-review commit; R5 (closing notes for C7, C8, C14, C21, C26) and R8 (heading) fixed in this
+section; R9 linked in Task 136's activation note (orchestrator-authorised); R10 is 135.C34
+(Task 136).
+
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
 **Goal.** Give kitty placements a first-class model, independent of text cells, so that
@@ -2054,7 +2094,9 @@ the new image's own rows when the cursor is mid-screen.
 rewrite `Buffer::insert_text` (the text-over-image sweep at `buffer/mod.rs` ~1039–1052), the
 `Cell` struct (`image` field) and the handler's placeholder path. 136 absorbs Task 135 part B
 (the delete family). Recon facts to carry into the decomposition: It must also re-audit the 135.14 feature-query table (`c`/`r`, `U=1`, `P`/`Q`/`H`/`V`, and
-placement `z`) once it closes their gaps (added with orchestrator authorisation, 2026-11-21).
+placement `z`) once it closes their gaps (added with orchestrator authorisation, 2026-11-21). Its decomposition must also take up cleanup entries 135.C1, 135.C9, 135.C30 and 135.C34,
+recorded in Task 135's section and scheduled here (added with orchestrator authorisation,
+2026-11-23).
 
 - A partial handler-side placement store already exists: `RealPlacement` and
   `VirtualPlacement` in `real_placements` / `virtual_placements`
