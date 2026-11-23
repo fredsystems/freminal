@@ -1026,6 +1026,23 @@ under load) and symbol profiles, base / 134.13 / fix:
 - `Buffer::insert_text`'s per-call `Vec<Cluster>` (benches and tests only) leaves `lf24` at
   +0.5% instructions; not changed.
 
+#### 134.13c — Profile `seq_200_burst` and `alt_screen_transition_e2e/leave`
+
+Added by the maintainer after the 134.13b scoped gate fired (2026-11-23). No gate waiver.
+
+Targets: `bench_sustained_output_at_capacity/seq_200_burst` (+7.4% / +11.0%, with ~16% fewer
+instructions than the base) and `bench_alt_screen_transition_e2e/leave_alt_to_primary_80x24`
+(+6.8% / +6.1%).
+
+Method: `perf stat` (cycles, instructions, cache and branch misses, page faults) and
+`perf record -e cycles` on the base (`f171cf67`) and HEAD while Task 137 works; no gate numbers.
+If the cause is an allocator or memory-layout effect, the evidence (page faults, counters, and a
+demonstration that a `MALLOC_*` pin or a layout perturbation moves it) and a proposal go to the
+maintainer; otherwise the fix stays within the ruled design.
+
+Gate: a scoped quiet-machine capture of both groups, 134.3c's settings, the 5% hot-path rule
+confirmed on re-run.
+
 #### 134.14 — Fuzz targets and corpus
 
 Scope: `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/fuzz_targets/compact_row.rs`,
