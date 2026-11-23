@@ -76,6 +76,11 @@ pub(crate) fn in_table(table: &[(u32, u32)], cp: u32) -> bool {
         .is_ok()
 }
 
+/// Whether `c` is printable ASCII (U+0020 through U+007E).
+const fn is_printable_ascii(c: char) -> bool {
+    matches!(c, ' '..='~')
+}
+
 /// The display width of `c` according to the generated tables.
 ///
 /// This is a table lookup only: it knows nothing about the cell the code point
@@ -83,6 +88,11 @@ pub(crate) fn in_table(table: &[(u32, u32)], cp: u32) -> bool {
 /// though attaching it to a cell never adds a column.
 #[must_use]
 pub fn codepoint_width(c: char) -> CodepointWidth {
+    // Printable ASCII is one column and is by far the commonest input, so it
+    // skips the table searches; the tables agree (see the tests).
+    if is_printable_ascii(c) {
+        return CodepointWidth::One;
+    }
     let cp = u32::from(c);
     if in_table(WIDTH_ZERO, cp) {
         CodepointWidth::Zero
@@ -125,6 +135,11 @@ pub fn is_discarded(c: char) -> bool {
 #[must_use]
 pub fn decode_terminal_text(bytes: &[u8]) -> Cow<'_, str> {
     let decoded = String::from_utf8_lossy(bytes);
+    // Printable ASCII is valid, discards nothing and is the commonest chunk,
+    // so a byte scan answers it without decoding code points.
+    if decoded.bytes().all(|b| matches!(b, b' '..=b'~')) {
+        return decoded;
+    }
     if !decoded.chars().any(is_discarded) {
         return decoded;
     }
@@ -148,6 +163,12 @@ pub fn continues_cluster(cell_text: &str, c: char) -> bool {
     let Some(last) = cell_text.chars().next_back() else {
         return false;
     };
+    // UAX #29 breaks between any two printable ASCII characters (only CR LF
+    // and the controls, which never reach a cell, are exceptions), so the
+    // commonest pair needs no cursor.
+    if is_printable_ascii(last) && is_printable_ascii(c) {
+        return false;
+    }
     // The chunk handed to the cursor holds the last code point of the cell and
     // `c`, so the boundary under test is inside the chunk. Handing over only
     // `c` makes the cursor ask for the preceding text first, and it then
@@ -317,16 +338,6 @@ struct Working<'a> {
 }
 
 impl<'a> Working<'a> {
-    /// A new single-column natural-width cell holding one printable ASCII
-    /// character, without consulting the width tables.
-    const fn ascii(text: &'a str) -> Self {
-        Self {
-            text: Cow::Borrowed(text),
-            width: CellWidth::Single,
-            source: WidthSource::Natural,
-        }
-    }
-
     /// A new natural-width cell holding `text`, whose first code point is `c`.
     fn new_cluster(c: char, text: &'a str) -> Self {
         Self {
@@ -366,6 +377,10 @@ impl<'a> Working<'a> {
 struct Run<'a> {
     prev: Option<Working<'a>>,
     clusters: Vec<Working<'a>>,
+    /// Printable ASCII that follows `clusters`, one single-column cell per
+    /// byte. Kept as text rather than expanded into `clusters`, because it
+    /// never needs the per-cell bookkeeping a [`Working`] carries.
+    ascii_rest: &'a str,
 }
 
 impl<'a> Run<'a> {
@@ -385,17 +400,19 @@ impl<'a> Run<'a> {
 
     /// Place `c`, whose text slice in the input is `text`.
     fn step(&mut self, c: char, text: &'a str, policy: Policy) {
-        let zero_width = codepoint_width(c) == CodepointWidth::Zero;
         let terminal = policy == Policy::Terminal;
         if terminal && is_discarded(c) {
             return;
         }
+        // Looked up only when the answer can matter: a code point that
+        // continues the cell does not need its width.
+        let zero_width = || terminal && codepoint_width(c) == CodepointWidth::Zero;
         if let Some(cell) = self.current_mut() {
-            if continues_cluster(&cell.text, c) || (terminal && zero_width) {
+            if continues_cluster(&cell.text, c) || zero_width() {
                 cell.append(c, policy);
                 return;
             }
-        } else if terminal && zero_width {
+        } else if zero_width() {
             return;
         }
         self.clusters.push(Working::new_cluster(c, text));
@@ -419,6 +436,7 @@ fn assemble<'a>(prev: Option<PrevCell<'a>>, chars: &'a str, policy: Policy) -> R
             source: p.source,
         }),
         clusters: Vec::new(),
+        ascii_rest: "",
     };
     let tail_start = match policy {
         Policy::Terminal => ascii_tail_start(chars),
@@ -443,11 +461,7 @@ fn assemble<'a>(prev: Option<PrevCell<'a>>, chars: &'a str, policy: Policy) -> R
     } else {
         tail
     };
-    for index in 0..rest.len() {
-        if let Some(text) = rest.get(index..=index) {
-            run.clusters.push(Working::ascii(text));
-        }
-    }
+    run.ascii_rest = rest;
     run
 }
 
@@ -498,14 +512,18 @@ impl Segmenter {
             }),
             Cow::Borrowed(_) => None,
         });
-        let clusters = run
-            .clusters
-            .iter()
-            .map(|cell| Cluster {
+        let mut clusters = Vec::with_capacity(run.clusters.len() + run.ascii_rest.len());
+        for cell in &run.clusters {
+            clusters.push(Cluster {
                 text: TChar::from_cluster(&cell.text, table),
                 width: cell.width,
-            })
-            .collect();
+            });
+        }
+        // Printable ASCII is one byte and one column, and needs no table.
+        clusters.extend(run.ascii_rest.bytes().map(|byte| Cluster {
+            text: TChar::new_from_single_char(byte),
+            width: CellWidth::Single,
+        }));
         Segmented { attach, clusters }
     }
 }
@@ -764,6 +782,73 @@ mod tests {
             vec![cell("a", Single), cell("b", Single)]
         );
         assert_eq!(cells_of("\0"), vec![]);
+    }
+
+    /// The ASCII shortcut in `codepoint_width` gives what the tables give, for
+    /// every ASCII code point (printable ones take the shortcut, the rest the
+    /// tables).
+    #[test]
+    fn ascii_width_shortcut_agrees_with_the_tables() {
+        for cp in 0u32..=0x7F {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            let expected = match table_width(cp) {
+                0 => CodepointWidth::Zero,
+                2 => CodepointWidth::Two,
+                _ => CodepointWidth::One,
+            };
+            assert_eq!(codepoint_width(c), expected, "U+{cp:04X}");
+        }
+    }
+
+    /// The printable-ASCII shortcut in `continues_cluster` gives what plain
+    /// UAX #29 segmentation gives for the same two characters, whatever the
+    /// cell holds before them.
+    #[test]
+    fn ascii_pair_shortcut_agrees_with_uax29() {
+        let printable: Vec<char> = (0x20u8..=0x7E).map(char::from).collect();
+        for &last in &printable {
+            for &c in &printable {
+                let pair = format!("{last}{c}");
+                let joined = graphemes(&pair).count() == 1;
+                assert_eq!(continues_cluster(&last.to_string(), c), joined, "{pair:?}");
+                // The cell may be longer; only its last code point matters
+                // for an ASCII pair.
+                let longer = format!("e\u{0301}{last}");
+                assert_eq!(continues_cluster(&longer, c), joined, "{longer:?} + {c:?}");
+            }
+        }
+    }
+
+    /// The printable-ASCII shortcut in `decode_terminal_text` returns what the
+    /// general path returns, borrowing in the same cases, for every single byte
+    /// and every pair of bytes drawn from a set spanning controls, DEL,
+    /// printable ASCII, a continuation byte and a lead byte.
+    #[test]
+    fn decode_ascii_shortcut_agrees_with_the_general_path() {
+        let general = |bytes: &[u8]| -> String {
+            String::from_utf8_lossy(bytes)
+                .chars()
+                .filter(|&c| !is_discarded(c))
+                .collect()
+        };
+        let pool: Vec<u8> = (0u8..=0x7F).chain([0x80, 0xC3, 0xA9, 0xE2, 0xFF]).collect();
+        for &a in &pool {
+            assert_eq!(decode_terminal_text(&[a]), general(&[a]), "{a:#04X}");
+            for &b in &pool {
+                let bytes = [a, b];
+                let decoded = decode_terminal_text(&bytes);
+                assert_eq!(decoded, general(&bytes), "{bytes:02X?}");
+                let untouched = std::str::from_utf8(&bytes)
+                    .is_ok_and(|text| text.chars().all(|c| !is_discarded(c)));
+                assert_eq!(
+                    matches!(decoded, Cow::Borrowed(_)),
+                    untouched,
+                    "{bytes:02X?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -518,3 +518,76 @@ fn khmer_sign_beyyal_takes_one_column() {
     );
     assert_eq!(cursor(&state), (3, 0));
 }
+
+// ── chunk boundaries never change the cells ──────────────────────────────
+
+/// Text pieces covering every way a chunk can start or end: printable ASCII,
+/// a Prepend character (which the next code point attaches to, ASCII
+/// included), a ZWJ, marks, an emoji, a regional indicator, a wide letter, a
+/// spacing mark and a cluster too long to be stored inline.
+const PIECES: [&str; 16] = [
+    "a",
+    " ",
+    "xy",
+    "\u{0D4E}",
+    "\u{0600}",
+    "\u{200D}",
+    "\u{0301}",
+    "e\u{0301}",
+    "\u{1F600}",
+    "\u{2764}",
+    "\u{FE0F}",
+    "\u{1F1FA}",
+    "\u{4E2D}",
+    "\u{0E33}",
+    "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+    "\u{1F468}\u{200D}\u{1F469}",
+];
+
+/// The row and cursor after feeding `chunks` as separate reads.
+fn fed(chunks: &[&str]) -> (Cells, (usize, usize)) {
+    let (mut state, _rx) = make_state(WIDTH);
+    for chunk in chunks {
+        state.handle_incoming_data(chunk.as_bytes());
+    }
+    (row_cells(&state, 0), cursor(&state))
+}
+
+/// The shortcut for an ASCII chunk after an ASCII cell skips the previous-cell
+/// lookup; every other combination takes the general path. Both must leave the
+/// cells exactly as the whole text fed in one chunk does, for every ordered
+/// pair of pieces and every triple from a smaller set that includes the
+/// Prepend-then-ASCII case.
+#[test]
+fn every_split_of_a_piece_sequence_matches_the_whole_text() {
+    for first in PIECES {
+        for second in PIECES {
+            assert_eq!(
+                fed(&[first, second]),
+                fed(&[&format!("{first}{second}")]),
+                "{first:?} then {second:?}"
+            );
+        }
+    }
+    let small = [
+        "a",
+        "xy",
+        "\u{0D4E}",
+        "\u{200D}",
+        "\u{0301}",
+        "\u{1F600}",
+        "\u{FE0F}",
+        "\u{4E2D}",
+    ];
+    for first in small {
+        for second in small {
+            for third in small {
+                assert_eq!(
+                    fed(&[first, second, third]),
+                    fed(&[&format!("{first}{second}{third}")]),
+                    "{first:?} then {second:?} then {third:?}"
+                );
+            }
+        }
+    }
+}

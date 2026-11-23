@@ -1014,12 +1014,11 @@ impl TerminalEmulator {
         // incremental `visible_as_tchars_and_tags_extended*` path would
         // silently defeat this and every downstream damage optimisation
         // with it.
-        let row_epochs: Arc<[u64]> = Arc::from(
-            self.internal
-                .handler
-                .buffer_mut()
-                .visible_row_epochs(scroll_offset, extra_rows),
-        );
+        let row_epochs: Arc<[u64]> = self
+            .internal
+            .handler
+            .buffer_mut()
+            .visible_row_epochs(scroll_offset, extra_rows);
 
         // An `Arc` clone of the cluster table's entries. The table is
         // append-only, so a fresh view resolves every id in `visible_chars`,

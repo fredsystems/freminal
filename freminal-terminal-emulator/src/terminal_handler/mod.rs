@@ -965,30 +965,71 @@ impl TerminalHandler {
 
     /// Segment `decoded` against the cell the cursor sits after.
     ///
-    /// The previous cell's text is resolved through the buffer's cluster table
-    /// and copied into a stack buffer, because the segmenter needs the table
-    /// mutably to intern the new cells. The previous cell is returned with the
-    /// segmentation so the caller can apply an attach to it.
+    /// The previous cell is returned with the segmentation so the caller can
+    /// apply an attach to it.
+    ///
+    /// When the text starts with printable ASCII and the previous cell is
+    /// itself a single ASCII byte (or there is none), nothing can attach to
+    /// it: UAX #29 puts a boundary between two such characters, so the text
+    /// is segmented as if there were no previous cell, and the previous cell
+    /// is not even read. A previous cell that ends in anything else can still
+    /// be continued by ASCII (a Prepend character is), so that goes through
+    /// the general path.
+    ///
+    /// In the general path the previous cell's text is resolved and handed to
+    /// the segmenter, which needs the cluster table mutably to intern the new
+    /// cells. An inline text is read from the (copied) cell itself; only a
+    /// `Cluster`, whose text lives in the table, is first copied into a stack
+    /// buffer.
     fn segment_against_previous_cell(
         &mut self,
         decoded: &str,
     ) -> (unicode_cells::Segmented, Option<PrevCellRef>) {
         let prev_ref = self.buffer.previous_cell_for_attach();
-        let mut scratch = [0u8; MAX_CLUSTER_BYTES];
-        let prev = prev_ref.and_then(|cell| {
+        let starts_with_printable_ascii = decoded
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| (0x20..=0x7E).contains(byte));
+        let prev_is_single_ascii = prev_ref.is_none_or(|cell| {
+            matches!(cell.text, TChar::Ascii(_) | TChar::Space | TChar::NewLine)
+        });
+        if starts_with_printable_ascii && prev_is_single_ascii {
+            let segmented =
+                unicode_cells::Segmenter::segment(None, decoded, self.buffer.clusters_mut());
+            return (segmented, None);
+        }
+
+        let Some(cell) = prev_ref else {
+            let segmented =
+                unicode_cells::Segmenter::segment(None, decoded, self.buffer.clusters_mut());
+            return (segmented, None);
+        };
+        let segmented = if let Some(bytes) = cell.text.inline_bytes() {
+            let prev = std::str::from_utf8(bytes)
+                .ok()
+                .map(|text| unicode_cells::PrevCell {
+                    text,
+                    width: cell.width,
+                    source: cell.source,
+                });
+            unicode_cells::Segmenter::segment(prev, decoded, self.buffer.clusters_mut())
+        } else {
+            let mut scratch = [0u8; MAX_CLUSTER_BYTES];
             let bytes = cell.text.as_bytes_with(self.buffer.clusters());
-            let copied = scratch.get_mut(..bytes.len())?;
-            copied.copy_from_slice(bytes);
-            Some((std::str::from_utf8(copied).ok()?, cell.width, cell.source))
-        });
-        let prev = prev.map(|(text, width, source)| unicode_cells::PrevCell {
-            text,
-            width,
-            source,
-        });
-        let segmented =
-            unicode_cells::Segmenter::segment(prev, decoded, self.buffer.clusters_mut());
-        (segmented, prev_ref)
+            let prev = scratch
+                .get_mut(..bytes.len())
+                .and_then(|copied| {
+                    copied.copy_from_slice(bytes);
+                    std::str::from_utf8(copied).ok()
+                })
+                .map(|text| unicode_cells::PrevCell {
+                    text,
+                    width: cell.width,
+                    source: cell.source,
+                });
+            unicode_cells::Segmenter::segment(prev, decoded, self.buffer.clusters_mut())
+        };
+        (segmented, Some(cell))
     }
 
     /// Slow path for `handle_data` when virtual placements exist.

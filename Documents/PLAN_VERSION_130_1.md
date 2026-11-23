@@ -1000,6 +1000,32 @@ change is proposed first.
 Gate: a scoped quiet-machine capture of the affected groups, 134.3c's settings, the 5% hot-path
 rule confirmed on re-run.
 
+**Findings (134.13b).** User-mode instruction counts (`perf stat -e instructions:u`, repeatable
+under load) and symbol profiles, base / 134.13 / fix:
+
+- Snapshot clean path: one extra `Arc` pair for `visible_widths`, plus `visible_row_epochs`
+  allocating twice per snapshot. `MergeCache::row_epochs` is now `Arc<[u64]>` (a refcount bump):
+  `build_snapshot_80x24_clean` 1,872 / 1,901 / 1,562, 10k-scrollback clean 2,111 / 1,803 / 1,568.
+  The widths `Arc` stays (removing it changes the snapshot type).
+- Dirty merge and flatten: a per-row `widths` `Vec` and unsized growth. Rows now store
+  `wide_heads` (indices of wide cells; no allocation for an all-narrow row) and the merge expands
+  them; capacities are reserved. `text_change/500` 52,336 / 58,149 / 50,459;
+  `lf_then_flatten/24` 31,303 / 35,200 / 31,472 (buffer-level harness; criterion's setup swamps
+  this row); `flatten_url_heavy` 1.30M / 1.42M / 0.95M.
+- Handler: per-chunk `codepoint_width` table search, a grapheme cursor for ASCII pairs, a full
+  decode scan, a zeroed scratch copy. Printable-ASCII shortcuts in `codepoint_width`,
+  `continues_cluster` and `decode_terminal_text` (each proved equal to the general path over
+  every ASCII input / pair); an ASCII tail emitted straight to clusters; the previous-cell
+  context skipped when the chunk starts with printable ASCII and the previous cell is a single
+  ASCII cell (a Prepend previous cell still takes the general path; pinned by an exhaustive
+  split test). `sgr_indexed` 1.61M / 1.78M / 1.56M, `ansi_heavy/240` 44.2M / 46.8M / 43.7M,
+  `seq_200_burst` ~410M / ~418M / ~343M.
+- `shaping_ligatures`: hashing widths costs nothing (`shape_visible_cache_hit` 99.8k / 99.1k /
+  99.4k); the wall-time swing is per-iteration fontdb setup (about 65% of that group's profile).
+  No shaping change.
+- `Buffer::insert_text`'s per-call `Vec<Cluster>` (benches and tests only) leaves `lf24` at
+  +0.5% instructions; not changed.
+
 #### 134.14 — Fuzz targets and corpus
 
 Scope: `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/fuzz_targets/compact_row.rs`,

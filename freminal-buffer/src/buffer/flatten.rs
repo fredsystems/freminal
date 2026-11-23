@@ -17,8 +17,9 @@
 //! [`RowCacheEntry`] that bundles:
 //!
 //! - `chars`: flat per-row `TChar` sequence (wide-continuation cells skipped)
-//! - `widths`: one column span per entry of `chars` (1 for a narrow cell, 2
-//!   for a wide head), produced in the same loop
+//! - `wide_heads`: the indices in `chars` of the wide cells (two columns);
+//!   every other entry spans one column. Produced in the same loop, and empty
+//!   (so allocation-free) for a row with no wide cell
 //! - `tags`: per-row `FormatTag`s with row-relative offsets
 //! - `bytes`: UTF-8 byte buffer mirroring `chars`, used for byte-based URL
 //!   regex matching without per-row `String` allocation
@@ -101,9 +102,11 @@ pub struct RowImageCell {
 pub struct RowCacheEntry {
     /// Flat per-row character sequence (wide-continuation cells skipped).
     pub chars: Vec<TChar>,
-    /// Column span of each entry in `chars`, index for index: 1 for a narrow
-    /// cell, 2 for a wide head. Always the same length as `chars`.
-    pub widths: Vec<u8>,
+    /// The indices in `chars` of the entries that are a wide head (two
+    /// columns), ascending. Every other entry is a narrow cell (one column), so
+    /// the common all-narrow row holds no allocation here, and the merge
+    /// expands this into the full per-entry column spans.
+    pub wide_heads: Vec<usize>,
     /// Per-row format tags with **row-relative** offsets into `chars`.
     pub tags: Vec<FormatTag>,
     /// UTF-8 byte representation of `chars`, used for byte-based URL regex
@@ -175,7 +178,7 @@ impl RowCacheEntry {
     pub const fn empty() -> Self {
         Self {
             chars: Vec::new(),
-            widths: Vec::new(),
+            wide_heads: Vec::new(),
             tags: Vec::new(),
             bytes: Vec::new(),
             byte_to_char: Vec::new(),
@@ -319,7 +322,7 @@ pub(in crate::buffer) struct MergeCache {
     /// [`Buffer::row_epochs_for_merge`] for the comparison basis and
     /// [`super::Buffer::row_epoch_counter`] for why the stamps are
     /// monotonic rather than hashed.
-    row_epochs: Arc<Vec<u64>>,
+    row_epochs: Arc<[u64]>,
     /// The [`LineWidth`] each row in this merge was rendered at, one entry
     /// per entry in `row_offsets`.
     ///
@@ -824,14 +827,16 @@ impl Buffer {
     /// [`Self::visible_as_tchars_and_tags_extended_arc`] for the same window,
     /// so the fallback is a safety net rather than the common case.
     #[must_use]
-    pub fn visible_row_epochs(&mut self, scroll_offset: usize, extra_rows: usize) -> Vec<u64> {
+    pub fn visible_row_epochs(&mut self, scroll_offset: usize, extra_rows: usize) -> Arc<[u64]> {
         let (visible_start, visible_end) = self.visible_window_bounds(scroll_offset, extra_rows);
         let fp = self.merge_window_fp(visible_start, visible_end);
 
         if let Some(cached) = self.merge_cache.as_ref()
             && cached.fp == fp
         {
-            return (*cached.row_epochs).clone();
+            // The cache already holds the epochs as a shared slice, so the
+            // snapshot's copy is a refcount bump, not an allocation.
+            return Arc::clone(&cached.row_epochs);
         }
 
         let counter = &mut self.row_epoch_counter;
@@ -1240,7 +1245,7 @@ impl Buffer {
                     line_widths: &cached.row_line_widths,
                     images: &cached.row_images,
                 },
-                cached.row_epochs.as_slice(),
+                &cached.row_epochs[..],
             )
         });
         let row_epochs =
@@ -1260,7 +1265,7 @@ impl Buffer {
             tags: Arc::clone(&tags),
             row_offsets: Arc::clone(&row_offsets),
             url_tag_indices: Arc::clone(&url_tag_indices),
-            row_epochs: Arc::new(row_epochs),
+            row_epochs: Arc::from(row_epochs),
             row_line_widths,
             row_images,
         });
@@ -1548,6 +1553,17 @@ impl Buffer {
         row_offsets: &mut Vec<usize>,
     ) {
         let row_count = cache.len();
+        // The rows' characters and one separator per row, so the vectors are
+        // sized once instead of doubling as the rows are appended.
+        let incoming: usize = cache
+            .iter()
+            .skip(start_row)
+            .flatten()
+            .map(|entry| entry.chars.len().saturating_add(1))
+            .sum();
+        chars.reserve(incoming);
+        widths.reserve(incoming);
+        row_offsets.reserve(row_count.saturating_sub(start_row));
         let mut refined_cursor = 0usize;
         // Advance the cursor past any refined entries whose row_idx is
         // before `start_row`, so a partial merge (start_row > 0) begins
@@ -1615,7 +1631,14 @@ impl Buffer {
                 }
 
                 chars.extend_from_slice(&row_entry.chars);
-                widths.extend_from_slice(&row_entry.widths);
+                // One column per entry, then the wide heads marked.
+                let span_start = widths.len();
+                widths.resize(span_start + row_entry.chars.len(), 1);
+                for &head in &row_entry.wide_heads {
+                    if let Some(span) = widths.get_mut(span_start + head) {
+                        *span = 2;
+                    }
+                }
             }
 
             // Append a NewLine separator after every row except the last.
@@ -1682,9 +1705,15 @@ impl Buffer {
     ) -> (Vec<TChar>, Vec<u8>, Vec<FormatTag>, Vec<usize>) {
         let cut = cached.row_offsets[boundary];
 
-        let chars: Vec<TChar> = cached.chars[..cut].to_vec();
-        let widths: Vec<u8> = cached.widths[..cut].to_vec();
-        let row_offsets: Vec<usize> = cached.row_offsets[..boundary].to_vec();
+        // The merge appends the rebuilt rows after this prefix, and the result
+        // is about as long as the merge it replaces, so size for that now
+        // rather than growing the vectors again while merging.
+        let mut chars: Vec<TChar> = Vec::with_capacity(cached.chars.len());
+        chars.extend_from_slice(&cached.chars[..cut]);
+        let mut widths: Vec<u8> = Vec::with_capacity(cached.widths.len());
+        widths.extend_from_slice(&cached.widths[..cut]);
+        let mut row_offsets: Vec<usize> = Vec::with_capacity(cached.row_offsets.len());
+        row_offsets.extend_from_slice(&cached.row_offsets[..boundary]);
         let mut tags: Vec<FormatTag> = Vec::with_capacity(cached.tags.len());
         for tag in cached.tags.iter() {
             if tag.start >= cut {
@@ -1930,11 +1959,17 @@ impl Buffer {
     /// the byte→char map in the same cell loop, and runs
     /// [`url_detect::find_urls_bytes`] to populate `auto_urls`.
     fn flatten_row(row: &Row, clusters: &ClusterTable, auto_detect: bool) -> RowCacheEntry {
-        let mut chars: Vec<TChar> = Vec::new();
-        let mut widths: Vec<u8> = Vec::new();
+        // At most one entry per stored cell, so `chars` does not reallocate
+        // while the row is walked.
+        let cell_count = row.characters().len();
+        let mut chars: Vec<TChar> = Vec::with_capacity(cell_count);
+        let mut wide_heads: Vec<usize> = Vec::new();
         let mut tags: Vec<FormatTag> = Vec::new();
-        let mut bytes: Vec<u8> = Vec::new();
-        let mut byte_to_char: Vec<u32> = Vec::new();
+        // The byte mirror holds at least one byte per entry, so the same
+        // count is the right starting size when it is built at all.
+        let mirror_capacity = if auto_detect { cell_count } else { 0 };
+        let mut bytes: Vec<u8> = Vec::with_capacity(mirror_capacity);
+        let mut byte_to_char: Vec<u32> = Vec::with_capacity(mirror_capacity);
         let mut images: Vec<RowImageCell> = Vec::new();
 
         for cell in row.characters() {
@@ -1946,8 +1981,9 @@ impl Buffer {
             let char_idx = chars.len();
             let tc = *cell.tchar();
             chars.push(tc);
-            // A cell spans at most two columns, so this never saturates.
-            widths.push(u8::try_from(cell.columns()).unwrap_or(u8::MAX));
+            if cell.is_head() {
+                wide_heads.push(char_idx);
+            }
 
             // `Cell::image_cell` always constructs with
             // `CellRole::Narrow`, so an image cell is never
@@ -2026,7 +2062,7 @@ impl Buffer {
 
         RowCacheEntry {
             chars,
-            widths,
+            wide_heads,
             tags,
             bytes,
             byte_to_char,
@@ -4196,7 +4232,7 @@ mod incremental_merge_tests {
             assert_eq!(actual, oracle, "line {i}: diverged from the oracle");
 
             let (visible_start, visible_end) = buf.visible_window_bounds(0, 0);
-            let epochs = buf.visible_row_epochs(0, 0);
+            let epochs = buf.visible_row_epochs(0, 0).to_vec();
             let texts = window_texts(&buf, width);
 
             let cached_fp = buf
@@ -4403,13 +4439,13 @@ mod row_epoch_tests {
     fn a_row_rewritten_with_identical_bytes_does_not_bump_its_epoch() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         // Force a rebuild of row 2 with byte-for-byte identical content —
         // the idiom full-screen TUIs use every frame.
         buf.rows[2].mark_dirty();
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         assert_eq!(
             before, after,
@@ -4423,13 +4459,13 @@ mod row_epoch_tests {
         // never advances would pass that test but must fail this one.
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         buf.set_cursor_pos(Some(0), Some(2));
         buf.insert_text(&text("CHANGED"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before.clone();
         expected[2] = after[2];
@@ -4451,7 +4487,7 @@ mod row_epoch_tests {
     fn an_sgr_only_change_bumps_the_row_epoch() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         // Rewrite row 3 with the exact same characters it already has, but
         // under a different `current_tag` — the `chars` vector this
@@ -4462,7 +4498,7 @@ mod row_epoch_tests {
         buf.insert_text(&text("row03"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before.clone();
         expected[3] = after[3];
@@ -4484,7 +4520,7 @@ mod row_epoch_tests {
     fn a_line_width_change_bumps_the_row_epoch() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         // DECDWL on row 2. This touches neither `chars` nor `tags` — it is
         // exactly the case `RowCacheEntry::line_width` exists to catch.
@@ -4492,7 +4528,7 @@ mod row_epoch_tests {
         buf.set_cursor_line_width(LineWidth::DoubleWidth);
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before.clone();
         expected[2] = after[2];
@@ -4508,10 +4544,10 @@ mod row_epoch_tests {
         // Paired control: `set_cursor_line_width` is a no-op when the row
         // already holds that LineWidth (see its doc comment), so re-setting
         // the same value must not bump anything.
-        let settled = buf.visible_row_epochs(0, 0);
+        let settled = buf.visible_row_epochs(0, 0).to_vec();
         buf.set_cursor_line_width(LineWidth::DoubleWidth);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let unchanged = buf.visible_row_epochs(0, 0);
+        let unchanged = buf.visible_row_epochs(0, 0).to_vec();
         assert_eq!(
             settled, unchanged,
             "re-setting the same LineWidth must not bump any row's epoch"
@@ -4526,13 +4562,13 @@ mod row_epoch_tests {
     fn a_clean_neighbour_keeps_its_epoch_when_one_row_changes() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         buf.set_cursor_pos(Some(0), Some(3));
         buf.insert_text(&text("DIFFERENT"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before.clone();
         expected[3] = after[3];
@@ -4583,7 +4619,7 @@ mod row_epoch_tests {
             !url_indices_before.is_empty(),
             "test setup: the wrapped URL must be detected initially"
         );
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let (r1_start, r1_end) = row_char_span(&row_offsets_before, chars_before.len(), 1);
         let row1_urls_before = row_url_texts(&tags_before, r1_start, r1_end);
@@ -4607,7 +4643,7 @@ mod row_epoch_tests {
 
         let (chars_after, tags_after, row_offsets_after, url_indices_after) =
             buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let (r1_start_after, r1_end_after) =
             row_char_span(&row_offsets_after, chars_after.len(), 1);
@@ -4650,12 +4686,12 @@ mod row_epoch_tests {
     fn a_repeated_flatten_with_no_changes_keeps_every_epoch() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         // Flatten again with nothing in between: the `reuse_available &&
         // boundary.is_none()` no-op path.
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         assert_eq!(
             before, after,
@@ -4669,7 +4705,7 @@ mod row_epoch_tests {
         // row is rewritten with genuinely different content.
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         for i in 0..6 {
             buf.set_cursor_pos(Some(0), Some(i));
@@ -4677,7 +4713,7 @@ mod row_epoch_tests {
         }
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         for i in 0..6 {
             assert_ne!(
@@ -4712,7 +4748,7 @@ mod row_epoch_tests {
         // it never repeats a value it has already issued.
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before = buf.visible_row_epochs(0, 0);
+        let before = buf.visible_row_epochs(0, 0).to_vec();
 
         // Push two new lines from the bottom row so the (scroll_offset = 0)
         // visible window slides down by two: old rows 2-5 become window
@@ -4726,7 +4762,7 @@ mod row_epoch_tests {
         buf.insert_text(&text("newB"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after = buf.visible_row_epochs(0, 0);
+        let after = buf.visible_row_epochs(0, 0).to_vec();
 
         let before_set: HashSet<_> = before.iter().copied().collect();
         let after_set: HashSet<_> = after.iter().copied().collect();
@@ -4745,7 +4781,7 @@ mod row_epoch_tests {
     fn the_first_flatten_stamps_every_row() {
         let mut buf = build_plain_buffer(20, 6);
         let _ = buf.visible_as_tchars_and_tags(0);
-        let epochs = buf.visible_row_epochs(0, 0);
+        let epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         assert_eq!(epochs.len(), 6);
         let distinct: HashSet<_> = epochs.iter().copied().collect();
@@ -4766,8 +4802,8 @@ mod row_epoch_tests {
         // must not share a single stamp value.
         let mut buf = build_plain_buffer(20, 6);
 
-        let first = buf.visible_row_epochs(0, 0);
-        let second = buf.visible_row_epochs(0, 0);
+        let first = buf.visible_row_epochs(0, 0).to_vec();
+        let second = buf.visible_row_epochs(0, 0).to_vec();
 
         assert_eq!(first.len(), 6);
         assert_eq!(second.len(), 6);
@@ -4875,7 +4911,7 @@ mod row_epoch_tests {
         let tag = buf.current_tag.clone();
 
         let (chars_before, _tags_before, row_offsets_before, _) = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let (r_start, r_end) = row_char_span(&row_offsets_before, chars_before.len(), TARGET_ROW);
         let row_chars_before = chars_before[r_start..r_end].to_vec();
@@ -4904,7 +4940,7 @@ mod row_epoch_tests {
         );
 
         let (chars_after, _tags_after, row_offsets_after, _) = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let (r_start_after, r_end_after) =
             row_char_span(&row_offsets_after, chars_after.len(), TARGET_ROW);
@@ -4948,13 +4984,13 @@ mod row_epoch_tests {
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         buf.set_cursor_pos(Some(TARGET_COL), Some(TARGET_ROW));
         buf.insert_text(&text("Z"));
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before_epochs.clone();
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
@@ -4986,14 +5022,14 @@ mod row_epoch_tests {
         buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         // Force a rebuild of the row with nothing actually changed — the
         // idiom full-screen TUIs use every frame, matching
         // `a_row_rewritten_with_identical_bytes_does_not_bump_its_epoch`.
         buf.rows[TARGET_ROW].mark_dirty();
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         assert_eq!(
             before_epochs, after_epochs,
@@ -5017,7 +5053,7 @@ mod row_epoch_tests {
         buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         buf.clear_image_placements_by_id(1);
 
@@ -5031,7 +5067,7 @@ mod row_epoch_tests {
         );
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before_epochs.clone();
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
@@ -5075,7 +5111,7 @@ mod row_epoch_tests {
         );
 
         let (chars_before, _tags_before, row_offsets_before, _) = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let (r_start, r_end) = row_char_span(&row_offsets_before, chars_before.len(), TARGET_ROW);
         assert_eq!(
@@ -5096,7 +5132,7 @@ mod row_epoch_tests {
         );
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before_epochs.clone();
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
@@ -5129,13 +5165,13 @@ mod row_epoch_tests {
         buf.set_image_cell_at(TARGET_ROW, TARGET_COL, placement.clone(), tag.clone());
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let before_epochs = buf.visible_row_epochs(0, 0);
+        let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         placement.z_index = 5;
         buf.set_image_cell_at(TARGET_ROW, TARGET_COL, placement, tag);
 
         let _ = buf.visible_as_tchars_and_tags(0);
-        let after_epochs = buf.visible_row_epochs(0, 0);
+        let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
         let mut expected = before_epochs.clone();
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
@@ -5373,7 +5409,7 @@ mod widths_tests {
         let entry = Buffer::flatten_row(&rows[0], &buf.clusters, false);
 
         assert_eq!(entry.chars.len(), 5, "continuation cells are skipped");
-        assert_eq!(entry.widths, vec![1, 2, 1, 2, 1]);
+        assert_eq!(entry.wide_heads, vec![1, 3]);
     }
 
     #[test]
