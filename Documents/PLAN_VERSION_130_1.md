@@ -2187,12 +2187,12 @@ alternate-screen bench (`iter_batched_ref`), `MALLOC_TRIM_THRESHOLD_=2147483648`
 20 s; `before_134_13c` at `f171cf67` (+ the identical bench edit), `after_134_13c` at
 `333eed19`.
 
-| Benchmark (group/id)                                       | before     | after      | change | re-run (base -> HEAD)          |
-| ---------------------------------------------------------- | ---------- | ---------- | ------ | ------------------------------ |
-| bench_alt_screen_transition_e2e/alt_roundtrip_80x24        | 3.652 us   | 3.358 us   | -8.1%  |                                |
-| bench_alt_screen_transition_e2e/enter_alt_80x24            | 3.061 us   | 2.919 us   | -4.6%  |                                |
-| bench_alt_screen_transition_e2e/leave_alt_to_primary_80x24 | 838.9 ns   | 869.9 ns   | +3.7%  |                                |
-| bench_sustained_output_at_capacity/seq_200_burst           | 96.489 us  | 103.813 us | +7.6%  | 104.841 us -> 100.121 us (-4.5%) |
+| Benchmark (group/id)                                       | before    | after      | change | re-run (base -> HEAD)            |
+| ---------------------------------------------------------- | --------- | ---------- | ------ | -------------------------------- |
+| bench_alt_screen_transition_e2e/alt_roundtrip_80x24        | 3.652 us  | 3.358 us   | -8.1%  |                                  |
+| bench_alt_screen_transition_e2e/enter_alt_80x24            | 3.061 us  | 2.919 us   | -4.6%  |                                  |
+| bench_alt_screen_transition_e2e/leave_alt_to_primary_80x24 | 838.9 ns  | 869.9 ns   | +3.7%  |                                  |
+| bench_sustained_output_at_capacity/seq_200_burst           | 96.489 us | 103.813 us | +7.6%  | 104.841 us -> 100.121 us (-4.5%) |
 
 Gate passed: no row over 5% on both runs. `seq_200_burst` is not confirmed on re-run (+7.6%
 then -4.5%); together with 134.13b's +7.4% / +11.0% and 134.13c's counters (equal instructions
