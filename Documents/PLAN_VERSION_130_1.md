@@ -1307,6 +1307,22 @@ Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit ho
 - **Done.** Pure move to `buffer/attach.rs` (`PrevCellRef` re-exported from `buffer`); no
   visibility widened.
 
+#### 134.C12 — `seq_200_burst` attribution
+
+- **Surface point:** 134.13b / 134.13c. `bench_sustained_output_at_capacity/seq_200_burst` was
+  over 5% in three of four quiet runs (+7.4%, +11.0%, +7.6%, then -4.5%); the orchestrator does
+  not accept the re-run rule's pass as attribution.
+- **Impact:** a possible hot-path regression in sustained output at full scrollback.
+- **Scope:** profiling of the criterion bench binary (no edits unless a code cause is found;
+  then the fix stays within the ruled design).
+- **Approach:** profile the criterion `buffer_benches` binary itself, base (`f171cf67`) against
+  HEAD, cycles via `perf record` and `perf stat --control` scoped to the timed closure if
+  feasible, to find where the cycles differ. If heap-state / tcache driven, demonstrate it in
+  the bench binary itself and propose; if a code cause, fix it.
+- **Verification:** evidence recorded here; re-measurement in a quiet slot (reported as "ready
+  for capture"), never concurrent with an implementer in this worktree.
+- **Schedule:** Task 134, after 134.16 and 134.C2, before the final reviewer pass.
+
 ### 134 benchmark record
 
 Filled in by 134.2, 134.3 and 134.13.
