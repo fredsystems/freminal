@@ -779,16 +779,18 @@ fn read_capped(reader: impl std::io::Read, cap: u64) -> Result<Vec<u8>, KittyFil
     }
 }
 
-/// The part of a `t=f` / `t=t` file a transmission asks for.
+/// The part of a `t=f` / `t=t` file, or of a `t=s` shared-memory object, a
+/// transmission asks for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FileWindow {
     /// Byte offset to start reading at (`O=`).
     offset: u64,
-    /// Number of bytes to read (`S=`); `None` reads to the end of the file.
+    /// Number of bytes to read (`S=`); `None` reads to the end of the file or
+    /// object. An `S=0` is the same as no `S=`.
     length: Option<u64>,
     /// The most bytes worth reading, when the pixel format fixes it
     /// (`s=` x `v=` x bytes per pixel for uncompressed raw data). A longer file
-    /// is read only this far, not refused.
+    /// or object is read only this far, not refused.
     format_cap: Option<u64>,
 }
 
@@ -1106,6 +1108,31 @@ fn reply_id_for_image(control: &KittyControlData, image_key: u64) -> KittyRespon
     KittyResponseId::for_command(control, u32::value_from(image_key).unwrap_or_default())
 }
 
+/// The reply ids for an `a=q` query that sent `control`.
+///
+/// A query is answered under its `i=` only: it echoes neither `I=` nor `p=`,
+/// and one without `i=` (including one with `I=` alone) gets no reply at all.
+fn query_reply_id(control: &KittyControlData) -> KittyResponseId {
+    KittyResponseId {
+        image_id: control.sent_image_id().unwrap_or_default(),
+        ..KittyResponseId::default()
+    }
+}
+
+/// The reply ids for a chunked transfer whose first chunk sent `control`.
+///
+/// A transfer that is a query is answered like any other query (see
+/// [`query_reply_id`]), so a failure partway through its chunks echoes the
+/// same ids its success would have. Every other transfer is answered under
+/// all of its own ids.
+fn transfer_reply_id(control: &KittyControlData) -> KittyResponseId {
+    if control.action == Some(KittyAction::Query) {
+        query_reply_id(control)
+    } else {
+        KittyResponseId::for_command(control, control.sent_image_id().unwrap_or_default())
+    }
+}
+
 /// The `q=` that governs the reply to a chunked transfer.
 ///
 /// The first chunk's `q` applies, replaced by the last chunk's when that one
@@ -1316,8 +1343,14 @@ impl ShmBoundsError {
 }
 
 /// Compute the `(offset, length)` byte range to read from a shared-memory
-/// object of `object_len` bytes, given the resolved `O=` byte offset and
-/// (optional) `S=` byte count.
+/// object of `object_len` bytes, given the resolved `O=` byte offset, the
+/// (optional) `S=` byte count and the (optional) `format_cap`.
+///
+/// `format_cap` is the most the pixel format can use (`s=` x `v=` x bytes per
+/// pixel for uncompressed raw data); as for `t=f` / `t=t` files, the read is
+/// clamped to it rather than refused, so an object longer than the image is
+/// read only as far as the image needs. The clamp comes first, so an `S=` or
+/// object length past the format's size is not an error on its own.
 ///
 /// Fails with [`ShmBoundsError::TooLarge`] if the length to read exceeds
 /// [`MAX_KITTY_DATA_BYTES`] (the same cap `t=f` / `t=t` files and chunked
@@ -1338,9 +1371,11 @@ impl ShmBoundsError {
 fn shm_read_bounds(
     object_len: u64,
     offset: u64,
-    data_size: Option<u32>,
+    data_size: Option<u64>,
+    format_cap: Option<u64>,
 ) -> Result<(u64, u64), ShmBoundsError> {
-    let read_len = data_size.map_or_else(|| object_len.saturating_sub(offset), u64::from);
+    let read_len = data_size.unwrap_or_else(|| object_len.saturating_sub(offset));
+    let read_len = format_cap.map_or(read_len, |format_cap| read_len.min(format_cap));
     let cap = u64::value_from(MAX_KITTY_DATA_BYTES).unwrap_or(u64::MAX);
     if read_len > cap {
         return Err(ShmBoundsError::TooLarge);
@@ -1556,11 +1591,11 @@ fn read_kitty_shm_range(
 fn read_kitty_shm_object(
     file: &std::fs::File,
     object_len: Option<u64>,
-    offset: u64,
-    data_size: Option<u32>,
+    window: FileWindow,
 ) -> Result<Vec<u8>, KittyShmError> {
     let object_len = object_len.ok_or(KittyShmError::InvalidSize)?;
-    let (offset, read_len) = shm_read_bounds(object_len, offset, data_size)?;
+    let (offset, read_len) =
+        shm_read_bounds(object_len, window.offset, window.length, window.format_cap)?;
     read_kitty_shm_range(file, offset, read_len)
 }
 
@@ -1768,14 +1803,11 @@ impl TerminalHandler {
     /// only `i=`. A query without `i=` loads but is never answered (`I=`
     /// alone is silent too). `q=` is applied by [`Self::send_kitty_reply`].
     fn handle_kitty_query(&self, cmd: &KittyGraphicsCommand) {
-        let id = KittyResponseId {
-            image_id: cmd.control.sent_image_id().unwrap_or_default(),
-            ..KittyResponseId::default()
-        };
+        let id = query_reply_id(&cmd.control);
         let quiet = cmd.control.quiet;
 
         if cmd.payload.is_empty() {
-            tracing::warn!("Kitty graphics: empty payload for a=Query; ignoring");
+            tracing::debug!("Kitty graphics: empty payload for a=Query; ignoring");
             self.send_kitty_error(id, quiet, KittyGraphicsError::NoPayload);
             return;
         }
@@ -1796,10 +1828,7 @@ impl TerminalHandler {
     /// rules. See [`format_feature_query_reply_body`] for the reply and the
     /// supported keys.
     fn handle_kitty_feature_query(&self, cmd: &KittyGraphicsCommand, target: FeatureQueryTarget) {
-        let id = KittyResponseId {
-            image_id: cmd.control.sent_image_id().unwrap_or_default(),
-            ..KittyResponseId::default()
-        };
+        let id = query_reply_id(&cmd.control);
         self.send_kitty_reply_formatted(id, cmd.control.quiet, Ok(()), || {
             format_feature_query_reply_body(
                 id.image_id,
@@ -1812,12 +1841,17 @@ impl TerminalHandler {
 
     /// Start a chunked Kitty graphics transfer (first chunk, `m=1`).
     fn handle_kitty_chunk_start(&mut self, cmd: KittyGraphicsCommand) {
-        if matches!(self.kitty_transfer, KittyTransfer::Receiving(_)) {
-            tracing::warn!(
-                "Kitty graphics: new chunked transfer started while previous was in progress; \
-                 discarding incomplete transfer"
-            );
-        }
+        // The dispatcher has already returned any earlier transfer to `Idle`
+        // (a chunk of it would have continued it instead), so there is no
+        // accumulator to discard here.
+
+        // A transmit that replaces a stored image frees it as its data starts
+        // to arrive, as for an unchunked one: the id is gone even if the
+        // transfer then fails.
+        self.discard_kitty_image_replaced_by(
+            &cmd.control,
+            cmd.control.action.unwrap_or(KittyAction::Transmit),
+        );
 
         // The sender-supplied `S=` is never used to size an allocation; the
         // assembler grows only as bytes actually arrive.
@@ -1826,10 +1860,7 @@ impl TerminalHandler {
             // The first chunk is `m=1`, so more chunks follow: swallow them.
             tracing::warn!("Kitty graphics: chunked transfer abandoned: {err}");
             self.send_kitty_error(
-                KittyResponseId::for_command(
-                    &cmd.control,
-                    cmd.control.sent_image_id().unwrap_or_default(),
-                ),
+                transfer_reply_id(&cmd.control),
                 cmd.control.quiet,
                 KittyGraphicsError::ChunkTransferTooLarge,
             );
@@ -1902,10 +1933,7 @@ impl TerminalHandler {
             return;
         };
 
-        let id = KittyResponseId::for_command(
-            &state.control,
-            state.control.sent_image_id().unwrap_or_default(),
-        );
+        let id = transfer_reply_id(&state.control);
         let quiet = state.control.quiet;
         let action = state.control.action.unwrap_or(KittyAction::Transmit);
 
@@ -1931,10 +1959,7 @@ impl TerminalHandler {
             tracing::warn!("Kitty graphics: chunked transfer abandoned: {err}");
             // An overflow on an intermediate chunk is answered with the first
             // chunk's `q`; on the final chunk the last chunk's `q` also counts.
-            let id = KittyResponseId::for_command(
-                &state.control,
-                state.control.sent_image_id().unwrap_or_default(),
-            );
+            let id = transfer_reply_id(&state.control);
             let quiet = if cmd.control.more_data {
                 state.control.quiet
             } else {
@@ -1968,10 +1993,7 @@ impl TerminalHandler {
                     // Final chunk: the transfer is over (state is already Idle).
                     tracing::warn!("Kitty graphics: chunked transfer abandoned: {err}");
                     self.send_kitty_error(
-                        KittyResponseId::for_command(
-                            &control,
-                            control.sent_image_id().unwrap_or_default(),
-                        ),
+                        transfer_reply_id(&control),
                         control.quiet,
                         KittyGraphicsError::ChunkTransferTooLarge,
                     );
@@ -2008,18 +2030,9 @@ impl TerminalHandler {
             return;
         }
 
-        // Transmitting an id that is already stored replaces that image. The
-        // old image, its placements and its frames go first, before the new
-        // data is read or validated, so a transmit that then fails leaves the
-        // id gone rather than holding stale data. Chunked transfers arrive
-        // here once, with the final chunk.
-        if matches!(
-            action,
-            KittyAction::Transmit | KittyAction::TransmitAndDisplay
-        ) && let Some(client_id) = cmd.control.sent_image_id()
-        {
-            self.discard_kitty_image_for_retransmit(u64::from(client_id));
-        }
+        // A chunked transfer already freed the image when its first chunk
+        // arrived, so for it this finds nothing stored and does nothing.
+        self.discard_kitty_image_replaced_by(&cmd.control, action);
 
         let id = KittyResponseId::for_command(&cmd.control, image_id_hint);
 
@@ -2604,12 +2617,11 @@ impl TerminalHandler {
     /// - `File`: payload is a UTF-8 file path; read the file from disk.
     /// - `TempFile`: same as `File`, but delete the file after reading.
     /// - `SharedMemory`: payload is a POSIX shared memory object name (`t=s`).
-    ///   `data_size`/`data_offset` (the `S=`/`O=` control keys) select the
-    ///   byte range to read; the object is unlinked after reading per spec.
+    ///   The object is unlinked after reading per spec.
     ///
-    /// For `t=f` / `t=t` the same keys select the range of the file, and
-    /// `format_cap` (when the pixel format fixes the data length) is the most
-    /// that is read.
+    /// For `t=f`, `t=t` and `t=s` alike, `O=` / `S=` select the byte range
+    /// read (`S=0` is the same as no `S=`: read to the end), and `format_cap`
+    /// (when the pixel format fixes the data length) is the most that is read.
     fn resolve_kitty_transmission(
         &self,
         cmd: &KittyGraphicsCommand,
@@ -2652,13 +2664,9 @@ impl TerminalHandler {
             KittyTransmission::TempFile => {
                 self.read_kitty_file(payload, id, quiet, KittyFileUse::Consume, window)
             }
-            KittyTransmission::SharedMemory => self.read_kitty_shared_memory(
-                payload,
-                cmd.control.data_size,
-                cmd.control.data_offset,
-                id,
-                quiet,
-            ),
+            KittyTransmission::SharedMemory => {
+                self.read_kitty_shared_memory(payload, id, quiet, window)
+            }
         }
     }
 
@@ -2732,12 +2740,14 @@ impl TerminalHandler {
     /// Read a Kitty shared-memory object (`t=s`).
     ///
     /// The payload bytes are the UTF-8 POSIX shared-memory object name
-    /// (e.g. `/kitty-shm-1234`). `data_size`/`data_offset` (the `S=`/`O=`
-    /// control keys) select the byte range to read; if `data_size` is
-    /// absent, the whole object (from `data_offset`) is read. At most
-    /// [`MAX_KITTY_DATA_BYTES`] are read; a larger request is refused. Every
-    /// failure is answered with the uniform
-    /// [`KittyGraphicsError::HostMediumUnreadable`]. The contents are read with positioned reads, never `mmap`
+    /// (e.g. `/kitty-shm-1234`). `window` (`O=` / `S=` and the pixel
+    /// format's size) selects the byte range to read: without `S=` (or with
+    /// `S=0`) the whole object from the offset is read, and for raw pixel
+    /// data no more than `s=` x `v=` x bytes per pixel is read, as for files.
+    /// At most [`MAX_KITTY_DATA_BYTES`] are read; a larger request is refused.
+    /// Every failure is answered with the uniform
+    /// [`KittyGraphicsError::HostMediumUnreadable`]. The contents are read
+    /// with positioned reads, never `mmap`
     /// (see [`read_kitty_shm_range`]). Like kitty, the object is unlinked
     /// after reading regardless of outcome, but only when it is owned by
     /// this process's effective user (see [`shm_unlink_decision`]).
@@ -2751,10 +2761,9 @@ impl TerminalHandler {
     fn read_kitty_shared_memory(
         &self,
         payload: &[u8],
-        data_size: Option<u32>,
-        data_offset: Option<u32>,
         id: KittyResponseId,
         quiet: u8,
+        window: FileWindow,
     ) -> Option<Vec<u8>> {
         use nix::fcntl::OFlag;
         use nix::sys::mman::{shm_open, shm_unlink};
@@ -2803,8 +2812,7 @@ impl TerminalHandler {
         let decision = shm_unlink_decision(meta.as_ref().map(MetadataExt::uid), geteuid().as_raw());
         let object_len = meta.as_ref().map(MetadataExt::size);
 
-        let offset = u64::from(data_offset.unwrap_or(0));
-        let result = match read_kitty_shm_object(&file, object_len, offset, data_size) {
+        let result = match read_kitty_shm_object(&file, object_len, window) {
             Ok(bytes) => Some(bytes),
             Err(e) => {
                 tracing::warn!("Kitty graphics: failed to read shared memory object: {e}");
@@ -2840,12 +2848,13 @@ impl TerminalHandler {
     /// The payload bytes are the UTF-8 named-mapping object name — kitty
     /// clients use the same POSIX-style shm name (e.g. `/kitty-shm-1234`)
     /// on every platform, so this opens it via `OpenFileMappingW` rather
-    /// than `shm_open`. `data_size` (the `S=` control key) is **required**
+    /// than `shm_open`. A non-zero `S=` (`window.length`) is **required**
     /// on Windows: unlike POSIX (where `fstat` reports the shm object's
-    /// size, letting `S=` be omitted to mean "read to the end"), a Windows
-    /// file-mapping handle does not expose its own length, so there is no
-    /// way to resolve an implicit read length. `data_offset` (`O=`)
-    /// defaults to `0`, as on POSIX.
+    /// size, letting `S=` be omitted or `0` to mean "read to the end"), a
+    /// Windows file-mapping handle does not expose its own length, so there
+    /// is no way to resolve an implicit read length; `S=0` is answered like
+    /// a missing `S=`. `O=` defaults to `0`, as on POSIX, and the pixel
+    /// format's size (`window.format_cap`) caps the read as it does on POSIX.
     ///
     /// Security: the same [`shm_name_is_safe`] refusal used on POSIX
     /// applies here before any `OpenFileMappingW` call is attempted — see
@@ -2861,10 +2870,9 @@ impl TerminalHandler {
     fn read_kitty_shared_memory(
         &self,
         payload: &[u8],
-        data_size: Option<u32>,
-        data_offset: Option<u32>,
         id: KittyResponseId,
         quiet: u8,
+        window: FileWindow,
     ) -> Option<Vec<u8>> {
         use winapi::um::handleapi::CloseHandle;
         use winapi::um::memoryapi::{
@@ -2894,8 +2902,8 @@ impl TerminalHandler {
 
         // Windows file-mapping handles don't expose their own size (unlike
         // POSIX `fstat`), so an explicit, non-zero `S=` is required to know
-        // how much to read.
-        let Some(data_size) = data_size.filter(|&size| size > 0) else {
+        // how much to read (an `S=0` has already been read as no `S=`).
+        let Some(data_size) = window.length else {
             tracing::warn!(
                 "Kitty graphics: shared memory read on Windows requires an explicit S= size"
             );
@@ -2912,8 +2920,13 @@ impl TerminalHandler {
             return None;
         };
 
-        let offset = u64::from(data_offset.unwrap_or(0));
-        let (offset, read_len) = match shm_read_bounds(u64::MAX, offset, Some(data_size)) {
+        let offset = window.offset;
+        let (offset, read_len) = match shm_read_bounds(
+            u64::MAX,
+            offset,
+            Some(data_size),
+            window.format_cap,
+        ) {
             Ok(range) => range,
             Err(e) => {
                 tracing::warn!(
@@ -4715,6 +4728,22 @@ impl TerminalHandler {
             // relative children — safe now that no cell
             // references the image anywhere.
             self.cascade_delete_real_placements_for_image(id);
+        }
+    }
+
+    /// Free the stored image a transmit with `control` replaces, if any.
+    ///
+    /// Only a transmit (`a=t` / `a=T`) that names its image with `i=` replaces
+    /// one. The old image, its placements and its frames go first, before the
+    /// new data is read or validated, so a transmit that then fails leaves the
+    /// id gone rather than holding stale data.
+    fn discard_kitty_image_replaced_by(&mut self, control: &KittyControlData, action: KittyAction) {
+        if matches!(
+            action,
+            KittyAction::Transmit | KittyAction::TransmitAndDisplay
+        ) && let Some(client_id) = control.sent_image_id()
+        {
+            self.discard_kitty_image_for_retransmit(u64::from(client_id));
         }
     }
 
@@ -10530,54 +10559,83 @@ mod tests {
         const CAP: u64 = 400 * 1024 * 1024;
 
         // Within the cap, S= given.
-        assert_eq!(shm_read_bounds(100, 10, Some(20)), Ok((10, 20)));
+        assert_eq!(shm_read_bounds(100, 10, Some(20), None), Ok((10, 20)));
         // Without S=: read to the end of the object from the offset.
-        assert_eq!(shm_read_bounds(100, 10, None), Ok((10, 90)));
+        assert_eq!(shm_read_bounds(100, 10, None, None), Ok((10, 90)));
         // Empty read at the very end is in bounds.
-        assert_eq!(shm_read_bounds(100, 100, None), Ok((100, 0)));
+        assert_eq!(shm_read_bounds(100, 100, None, None), Ok((100, 0)));
         // Exactly at the cap, via S= and via the object length.
-        assert_eq!(
-            shm_read_bounds(CAP, 0, Some(u32::try_from(CAP).unwrap())),
-            Ok((0, CAP))
-        );
-        assert_eq!(shm_read_bounds(CAP, 0, None), Ok((0, CAP)));
+        assert_eq!(shm_read_bounds(CAP, 0, Some(CAP), None), Ok((0, CAP)));
+        assert_eq!(shm_read_bounds(CAP, 0, None, None), Ok((0, CAP)));
         // Offset leaves exactly the cap remaining in a larger object.
-        assert_eq!(shm_read_bounds(CAP + 7, 7, None), Ok((7, CAP)));
+        assert_eq!(shm_read_bounds(CAP + 7, 7, None, None), Ok((7, CAP)));
         // One past the cap via S=, even though the object is large enough.
         assert_eq!(
-            shm_read_bounds(CAP + 1, 0, Some(u32::try_from(CAP + 1).unwrap())),
+            shm_read_bounds(CAP + 1, 0, Some(CAP + 1), None),
             Err(ShmBoundsError::TooLarge)
         );
         // One past the cap via the object length, no S=.
         assert_eq!(
-            shm_read_bounds(CAP + 1, 0, None),
+            shm_read_bounds(CAP + 1, 0, None, None),
             Err(ShmBoundsError::TooLarge)
         );
         // The cap is applied before the bounds check: an oversize S= on a
         // small object is TooLarge, never out of bounds.
         assert_eq!(
-            shm_read_bounds(10, 0, Some(u32::MAX)),
+            shm_read_bounds(10, 0, Some(u64::from(u32::MAX)), None),
             Err(ShmBoundsError::TooLarge)
         );
         // The Windows shape (object_len == u64::MAX): S= above the cap.
         assert_eq!(
-            shm_read_bounds(u64::MAX, 0, Some(u32::MAX)),
+            shm_read_bounds(u64::MAX, 0, Some(u64::from(u32::MAX)), None),
             Err(ShmBoundsError::TooLarge)
         );
         // ... and below the cap.
-        assert_eq!(shm_read_bounds(u64::MAX, 5, Some(16)), Ok((5, 16)));
+        assert_eq!(shm_read_bounds(u64::MAX, 5, Some(16), None), Ok((5, 16)));
         // Range past the end of the object.
         assert_eq!(
-            shm_read_bounds(100, 90, Some(11)),
+            shm_read_bounds(100, 90, Some(11), None),
             Err(ShmBoundsError::OutOfBounds)
         );
         assert_eq!(
-            shm_read_bounds(100, 101, None),
+            shm_read_bounds(100, 101, None, None),
             Err(ShmBoundsError::OutOfBounds)
         );
         // offset + length overflows u64.
         assert_eq!(
-            shm_read_bounds(u64::MAX, u64::MAX, Some(1)),
+            shm_read_bounds(u64::MAX, u64::MAX, Some(1), None),
+            Err(ShmBoundsError::OutOfBounds)
+        );
+    }
+
+    #[test]
+    fn shm_read_bounds_clamps_to_the_format_cap() {
+        const CAP: u64 = 400 * 1024 * 1024;
+
+        // An object longer than the format needs is read only that far.
+        assert_eq!(shm_read_bounds(100, 0, None, Some(40)), Ok((0, 40)));
+        assert_eq!(shm_read_bounds(100, 10, None, Some(40)), Ok((10, 40)));
+        // An S= past the format's size is clamped, not refused.
+        assert_eq!(shm_read_bounds(100, 0, Some(80), Some(40)), Ok((0, 40)));
+        // A shorter S= is kept.
+        assert_eq!(shm_read_bounds(100, 0, Some(8), Some(40)), Ok((0, 8)));
+        // An object shorter than the format is read whole, to be rejected
+        // later as too little data.
+        assert_eq!(shm_read_bounds(30, 0, None, Some(40)), Ok((0, 30)));
+        // The clamp precedes the data-size cap: an oversize S= over a small
+        // format is clamped rather than refused as too large ...
+        assert_eq!(
+            shm_read_bounds(CAP + 1, 0, Some(CAP + 1), Some(16)),
+            Ok((0, 16))
+        );
+        // ... and a format cap above the data-size cap still hits the latter.
+        assert_eq!(
+            shm_read_bounds(CAP + 1, 0, None, Some(CAP + 1)),
+            Err(ShmBoundsError::TooLarge)
+        );
+        // The range must still fit: clamped, but past the end of the object.
+        assert_eq!(
+            shm_read_bounds(100, 90, Some(20), Some(15)),
             Err(ShmBoundsError::OutOfBounds)
         );
     }
@@ -10611,12 +10669,13 @@ mod tests {
     /// An object one byte over the cap is refused before anything is read or
     /// allocated (it is sparse, so even a wrongly-attempted read would be
     /// observable only as a 400 MiB allocation), and is still unlinked
-    /// because the test process owns it.
+    /// because the test process owns it. The transmission is compressed, so
+    /// no pixel-size cap shortens the read.
     #[test]
     #[cfg(unix)]
     fn kitty_shared_memory_oversize_object_rejected_with_efbig() {
         use freminal_common::buffer_states::kitty_graphics::{
-            KittyAction, KittyControlData, KittyFormat, KittyTransmission,
+            KittyAction, KittyCompression, KittyControlData, KittyFormat, KittyTransmission,
         };
         use nix::fcntl::OFlag;
         use nix::sys::mman::shm_open;
@@ -10632,6 +10691,7 @@ mod tests {
                 action: Some(KittyAction::TransmitAndDisplay),
                 format: Some(KittyFormat::Rgba),
                 transmission: Some(KittyTransmission::SharedMemory),
+                compression: Some(KittyCompression::Zlib),
                 src_width: Some(1),
                 src_height: Some(1),
                 image_id: Some(996),
@@ -10680,7 +10740,7 @@ mod tests {
         );
         creator.set_len(100).expect("truncate");
 
-        let result = read_kitty_shm_object(&reader, Some(stale_len), 0, None);
+        let result = read_kitty_shm_object(&reader, Some(stale_len), FileWindow::default());
         assert!(
             matches!(result, Err(KittyShmError::Truncated)),
             "expected Truncated, got {result:?}"
@@ -17085,6 +17145,80 @@ mod tests {
         assert_eq!(drain_pty_text(&rx), Vec::<String>::new());
     }
 
+    /// Both ways a chunked transfer of `action` for the image named by `id`
+    /// and `number`, which also sent placement id 3, can overflow a cap at the
+    /// handler: on its first chunk and on a later one. Returns what was
+    /// written to the PTY at each.
+    fn chunk_overflow_replies(
+        action: KittyAction,
+        id: Option<u32>,
+        number: Option<u32>,
+    ) -> [Vec<String>; 2] {
+        let start = || {
+            let mut first = kitty_chunk_first(1, vec![0; 8]);
+            first.control.action = Some(action);
+            first.control.image_id = id;
+            first.control.image_number = number;
+            first.control.placement_id = Some(3);
+            first
+        };
+
+        let (mut handler, rx) = kitty_handler();
+        let mut first_overflows = start();
+        first_overflows.payload = vec![0; crate::ansi_components::apc::MAX_APC_BYTES + 1];
+        handler.handle_kitty_graphics(first_overflows);
+        let on_first = drain_pty_text(&rx);
+
+        let (mut handler, rx) = kitty_handler();
+        handler.handle_kitty_graphics(start());
+        shrink_kitty_limits(&mut handler);
+        handler.handle_kitty_graphics(kitty_chunk_next(More::Yes, vec![0; 8]));
+        let on_later = drain_pty_text(&rx);
+
+        [on_first, on_later]
+    }
+
+    #[test]
+    fn chunk_overflow_of_a_query_echoes_only_the_image_id() {
+        let [on_first, on_later] = chunk_overflow_replies(KittyAction::Query, Some(5), None);
+        assert_eq!(on_first, vec![chunk_overflow_reply(5)]);
+        assert_eq!(on_later, vec![chunk_overflow_reply(5)]);
+    }
+
+    #[test]
+    fn chunk_overflow_of_a_query_with_only_an_image_number_is_silent() {
+        let [on_first, on_later] = chunk_overflow_replies(KittyAction::Query, None, Some(5));
+        assert_eq!(on_first, Vec::<String>::new());
+        assert_eq!(on_later, Vec::<String>::new());
+    }
+
+    #[test]
+    fn chunk_overflow_of_a_transmit_echoes_every_id() {
+        let expected = vec!["\x1b_Gi=5,p=3;EFBIG:chunked transfer exceeds the size limit\x1b\\"];
+        let [on_first, on_later] = chunk_overflow_replies(KittyAction::Transmit, Some(5), None);
+        assert_eq!(on_first, expected);
+        assert_eq!(on_later, expected);
+    }
+
+    #[test]
+    fn a_chunked_retransmit_frees_the_stored_image_even_if_its_first_chunk_overflows() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_actionless_transmit(700, More::No));
+        assert!(handler.buffer().image_store().get(700).is_some());
+
+        handler.handle_kitty_graphics(kitty_overflowing_first_chunk(KittyAction::Transmit, 700));
+        assert!(handler.buffer().image_store().get(700).is_none());
+    }
+
+    #[test]
+    fn a_chunked_query_whose_first_chunk_overflows_keeps_the_stored_image() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_actionless_transmit(701, More::No));
+
+        handler.handle_kitty_graphics(kitty_overflowing_first_chunk(KittyAction::Query, 701));
+        assert!(handler.buffer().image_store().get(701).is_some());
+    }
+
     // -- error codes ---------------------------------------------------------
 
     #[test]
@@ -17387,7 +17521,8 @@ mod tests {
     }
 
     #[test]
-    fn a_chunked_retransmit_replaces_the_image_when_the_final_chunk_arrives() {
+    fn a_chunked_retransmit_frees_the_old_image_at_its_first_chunk_and_stores_the_new_at_the_last()
+    {
         let (mut handler, rx) = kitty_handler();
         display_image(&mut handler, 5);
         assert!(cells_showing_image(&handler, 5) > 0);
@@ -17398,10 +17533,13 @@ mod tests {
         first.control.more_data = true;
         first.payload = vec![255; 8];
         handler.handle_kitty_graphics(first);
-        assert!(
-            cells_showing_image(&handler, 5) > 0,
-            "an unfinished transfer must not touch the stored image"
+        assert_eq!(
+            cells_showing_image(&handler, 5),
+            0,
+            "the old placements go when the new data starts to arrive"
         );
+        assert!(!handler.buffer().image_store().contains(5));
+        assert_eq!(drain_pty_text(&rx), Vec::<String>::new());
 
         handler.handle_kitty_graphics(KittyGraphicsCommand {
             control: KittyControlData::default(),
@@ -17409,7 +17547,10 @@ mod tests {
         });
         assert_eq!(drain_pty_text(&rx), vec![apc("i=5;OK")]);
         assert_eq!(cells_showing_image(&handler, 5), 0);
-        assert!(handler.buffer().image_store().contains(5));
+        assert!(
+            handler.buffer().image_store().contains(5),
+            "the final chunk's own replace step must not free the new image"
+        );
     }
 
     #[test]

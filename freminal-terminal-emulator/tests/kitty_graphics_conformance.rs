@@ -960,6 +960,33 @@ mod response_matrix {
         assert_silent(&term.feed(&apc_text("m=1", &oversize)));
         assert_eq!(term.image_count(), 0);
     }
+
+    #[test]
+    fn an_over_size_chunk_of_a_query_with_only_an_image_number_is_silent() {
+        let oversize = "A".repeat(1_100_000);
+        let mut term = Term::refusing();
+        assert_silent(&term.send("a=q,I=5,f=32,s=1,v=1,m=1", &[1, 2, 3]));
+        assert_silent(&term.feed(&apc_text("m=1", &oversize)));
+        assert_silent(&term.send("m=0", &[4]));
+    }
+
+    #[test]
+    fn an_over_size_chunk_of_a_query_echoes_only_the_image_id() {
+        let oversize = "A".repeat(1_100_000);
+        let mut term = Term::refusing();
+        assert_silent(&term.send("a=q,i=5,p=3,f=32,s=1,v=1,m=1", &[1, 2, 3]));
+        assert_error(&term.feed(&apc_text("m=1", &oversize)), "i=5", "EFBIG");
+        assert_silent(&term.send("m=0", &[4]));
+        assert_eq!(term.image_count(), 0);
+    }
+
+    #[test]
+    fn an_over_size_chunk_of_a_transmit_still_echoes_every_id() {
+        let oversize = "A".repeat(1_100_000);
+        let mut term = Term::refusing();
+        assert_silent(&term.send("a=t,i=5,p=3,f=32,s=1,v=1,m=1", &[1, 2, 3]));
+        assert_error(&term.feed(&apc_text("m=1", &oversize)), "i=5,p=3", "EFBIG");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1070,6 +1097,52 @@ mod image_ids {
         assert_error(&term.send("a=t,i=1,f=32,s=2,v=1", &PIXEL), "i=1", "ENODATA");
         assert!(!term.has_image(1));
         assert!(!term.has_cells());
+    }
+
+    #[test]
+    fn a_chunked_retransmit_frees_the_old_image_when_its_first_chunk_arrives() {
+        let mut term = Term::refusing();
+        assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+        assert!(term.has_cells());
+        assert_silent(&term.send("a=t,i=1,f=32,s=1,v=1,m=1", &[1, 2, 3]));
+        assert!(
+            !term.has_image(1),
+            "the old data is freed at the first chunk"
+        );
+        assert!(!term.has_cells(), "and so are its placements");
+    }
+
+    #[test]
+    fn a_chunked_retransmit_that_fails_leaves_the_id_gone() {
+        let oversize = "A".repeat(1_100_000);
+        let mut term = Term::refusing();
+        assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+        assert_silent(&term.send("a=t,i=1,f=32,s=1,v=1,m=1", &[1, 2, 3]));
+        assert_error(&term.feed(&apc_text("m=1", &oversize)), "i=1", "EFBIG");
+        assert!(!term.has_image(1));
+        assert!(!term.has_cells());
+    }
+
+    #[test]
+    fn a_chunked_retransmit_that_completes_stores_the_new_image() {
+        let mut term = Term::refusing();
+        assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+        assert_silent(&term.send("a=t,i=1,f=32,s=1,v=1,m=1", &[1, 2, 3]));
+        assert_ok(&term.send("m=0", &[4]), "i=1");
+        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(term.image_count(), 1);
+        assert!(!term.has_cells(), "the old placements stay deleted");
+    }
+
+    #[test]
+    fn a_chunked_query_never_frees_the_image_it_names() {
+        let mut term = Term::refusing();
+        assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+        assert_silent(&term.send("a=q,i=1,f=32,s=1,v=1,m=1", &[1, 2, 3]));
+        assert!(term.has_image(1));
+        assert_ok(&term.send("m=0", &[4]), "i=1");
+        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert!(term.has_cells());
     }
 
     #[test]
@@ -2047,6 +2120,40 @@ mod shared_memory {
             "i=1",
         );
         assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn an_object_longer_than_the_pixel_data_is_read_only_that_far() {
+        let mut term = Term::allowing();
+        let object = ShmObject::create(unique_name("/"), &[1, 2, 3, 4, 5]);
+        assert_ok(
+            &term.send("a=t,i=1,t=s,f=32,s=1,v=1", object.name.as_bytes()),
+            "i=1",
+        );
+        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert!(!object.exists());
+    }
+
+    #[test]
+    fn s_past_the_pixel_data_is_clamped_to_it() {
+        let mut term = Term::allowing();
+        let object = ShmObject::create(unique_name("/"), &[1, 2, 3, 4, 5, 6]);
+        assert_ok(
+            &term.send("a=t,i=1,t=s,f=32,s=1,v=1,S=6", object.name.as_bytes()),
+            "i=1",
+        );
+        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn s_zero_reads_the_whole_object_as_for_files() {
+        let mut term = Term::allowing();
+        let object = ShmObject::create(unique_name("/"), &px(&[RED, BLUE]));
+        assert_ok(
+            &term.send("a=t,i=1,t=s,f=32,s=2,v=1,S=0", object.name.as_bytes()),
+            "i=1",
+        );
+        assert_eq!(term.image(1).pixels.as_slice(), px(&[RED, BLUE]));
     }
 
     #[test]

@@ -1437,12 +1437,12 @@ placements (as `d=I`) and `d=f` does nothing.
 
 ### Transmission media (`t=`)
 
-| `t=` | Medium                                                                                                                                                                                                                                                                                                                    |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `d`  | Direct: data in the escape payload.                                                                                                                                                                                                                                                                                       |
-| `f`  | Regular file. `S=` bytes are read from offset `O=`; `S=0` or absent reads to the end of the file. Hardened as described below.                                                                                                                                                                                            |
-| `t`  | Temp file: as `f`, then deleted only if the canonical path is inside a temp directory (`temp_dir()`, `/tmp`, `/dev/shm`) and contains `tty-graphics-protocol`.                                                                                                                                                            |
-| `s`  | Shared-memory object; read `S` bytes at offset `O` (the whole object from `O` if `S` is absent). POSIX: `shm_open`, positioned reads, then `shm_unlink` and close. Windows: `OpenFileMappingW`/`MapViewOfFile`, then unmap and close (no unlink; `S=` is required). The payload is the object name; both are implemented. |
+| `t=` | Medium                                                                                                                                                                                                                                                                                                                                      |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `d`  | Direct: data in the escape payload.                                                                                                                                                                                                                                                                                                         |
+| `f`  | Regular file. `S=` bytes are read from offset `O=`; `S=0` or absent reads to the end of the file. Hardened as described below.                                                                                                                                                                                                              |
+| `t`  | Temp file: as `f`, then deleted only if the canonical path is inside a temp directory (`temp_dir()`, `/tmp`, `/dev/shm`) and contains `tty-graphics-protocol`.                                                                                                                                                                              |
+| `s`  | Shared-memory object; read `S` bytes at offset `O` (the whole object from `O` if `S` is absent or `0`). POSIX: `shm_open`, positioned reads, then `shm_unlink` and close. Windows: `OpenFileMappingW`/`MapViewOfFile`, then unmap and close (no unlink; a non-zero `S=` is required). The payload is the object name; both are implemented. |
 
 Host media (`t=f`, `t=t`, `t=s`) are **off by default** and enabled by
 `[security] allow_kitty_file_transfer`. While off, nothing is read, unlinked or
@@ -1451,9 +1451,12 @@ client cannot tell "disabled" from "unreadable".
 
 Reads from a file or shared-memory object:
 
-- `S=`/`O=` select the range. Raw and indexed formats read at most the size
-  the pixel data implies (width × height × bytes per pixel; a longer file is read
-  only that far, not refused); a short
+- `S=`/`O=` select the range, and `S=0` means the same as no `S=`: read to the
+  end, for a shared-memory object as for a file (Windows cannot know an object's
+  length, so there a non-zero `S=` is required and `S=0` fails like a missing
+  one). Raw and indexed formats read at most the size the pixel data implies
+  (width × height × bytes per pixel; a longer file or shared-memory object is
+  read only that far, not refused); a short
   read, an explicit `S=` the object cannot supply, or an offset at or past the
   end of the file fails. Reads never exceed 400 MiB, and nothing is allocated
   from `S=` before the bytes are confirmed to exist. Under `o=z` the file read is
@@ -1502,7 +1505,9 @@ ESC _ G i=<id>[,I=<number>][,p=<placement>][,r=<frame>] ; <OK-or-CODE:text> ESC 
 ```
 
 - **Gate.** A reply is built only when the command sent `i` or `I` (non-zero).
-  With neither, every action is silent, errors included.
+  With neither, every action is silent, errors included. A query (`a=q`) is
+  answered only when it sent `i`, and echoes only `i`: one with `I` alone, or
+  with neither, is silent, and `p` is not echoed.
 - **Keys.** `i`, `I`, `p`, `r`, in that order, each only when non-zero, joined by
   commas with no leading comma. `r` appears only on `a=f` (the resolved 1-based
   frame number) and on an `a=a` error. For an `I`-only command `i=` is the id

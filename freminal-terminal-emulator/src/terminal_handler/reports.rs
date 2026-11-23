@@ -107,7 +107,8 @@ impl TerminalHandler {
     ///   [`MAX_PALETTE`], because the register count is fixed; set answers 3.
     /// - `Pi=2` (sixel geometry): read answers the text-area pixel size
     ///   (grid size times cell pixel size) clamped to the decoder maximum, or
-    ///   3 (failure) while the cell size is still unknown; read-maximum answers that maximum; reset and set answer 3.
+    ///   3 (failure) while the cell size is still unknown; read-maximum
+    ///   answers that maximum; reset and set answer 3.
     /// - `Pi=3` (`ReGIS`) answers 1 (error in `Pi`), as xterm does when built
     ///   without `ReGIS`: the item does not exist (`OPT_REGIS_GRAPHICS` compiled
     ///   out falls to the `default:` arm).
