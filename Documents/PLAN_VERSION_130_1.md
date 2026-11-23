@@ -2956,6 +2956,37 @@ Parameters from 137.1 (D1, D2; scope adds `freminal-windowing/src/egui_integrati
   - `winit::event::KeyEvent` cannot be constructed in tests, so egui-winit itself is not
     driven. The thin `from_winit` adapter is the only untested code.
 
+**Done** (2026-11-23).
+
+- **Code.**
+  - `freminal-windowing/src/key_record.rs`: the record types, `classify_emitted`,
+    `KeyRecorder` / `KeyRecordBatch` and the adapter `KeyRecord::from_window_event`.
+  - `modifier_tracker.rs`: `ModifierSide`, `SideModifiers`, the pure `next_sides` and
+    `SideModifierTracker`.
+  - `EguiState::on_window_event` measures the event-count delta.
+  - `take_egui_input` returns `TakenInput`, which carries the events and the records
+    together.
+  - The event loop delivers the records with `deliver_once`, inside the first egui pass,
+    before `App::update`.
+  - `App::on_key_record` defaults to a no-op.
+- **Soundness (D1).** egui-winit pushes only `Key`, `Text` and the clipboard events while
+  handling a `KeyboardInput`. accesskit is off. The only in-repo mutation of `events` is
+  `inject_paste`, which appends. freminal's `raw_input_hook` touches only `predicted_dt`, and
+  the trait doc now forbids reordering.
+- **Delivery.** The only `take_egui_input` call site is the `RedrawRequested` arm, which always
+  runs the UI closure. A window that fails `make_current` returns before the take, so its
+  events and records stay queued together.
+- **Tracker refinements.**
+  - An observed side replaces `Unknown`. This covers Windows, where `ModifiersChanged`
+    arrives first.
+  - A side-named release clears `Unknown`, and the next aggregate restores it if the
+    modifier is still held.
+  - A modifier key event that names no side yields `Unknown`.
+- **Visibility.** Crate-internal items in the private modules stay `pub`, because clippy's
+  `redundant_pub_crate` (nursery, denied) rejects `pub(crate)` and `pub(super)` there. This
+  is the repository's convention, as in `monitor_size.rs` and `frame_paint.rs`.
+- **Tests.** 35 new, including the X11 stale-aggregate ordering.
+
 #### 137.4 — GUI correlation; per-side state from records
 
 Scope: new `freminal/src/gui/terminal/key_identity.rs`, `freminal/src/gui/window.rs`

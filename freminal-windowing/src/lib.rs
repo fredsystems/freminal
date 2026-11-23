@@ -42,11 +42,16 @@ pub mod gl_context_offscreen;
 // Linux-only by design.
 #[cfg(all(target_os = "linux", feature = "gl-offscreen"))]
 pub mod frame_paint_harness;
+mod key_record;
 mod modifier_tracker;
 mod monitor_size;
 
 pub use error::Error;
 pub use event_loop::run;
+pub use key_record::{
+    ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
+};
+pub use modifier_tracker::{ModifierSide, SideModifiers};
 
 use std::time::Duration;
 
@@ -463,6 +468,10 @@ pub trait App {
     /// Hook to modify raw input before egui processes it.
     ///
     /// Default implementation does nothing.
+    ///
+    /// An implementation must not insert, remove or reorder `raw_input.events`:
+    /// the indices in every [`KeyRecord`] delivered to [`App::on_key_record`]
+    /// for this frame refer to positions in that list.
     fn raw_input_hook(&mut self, _window_id: WindowId, _raw_input: &mut egui::RawInput) {}
 
     /// Called for keyboard keys that egui cannot deliver (keypad
@@ -474,6 +483,25 @@ pub trait App {
     /// auto-repeat flag. `mods` is the current chorded modifier state. The
     /// default implementation does nothing.
     fn on_raw_key_event(&mut self, _window_id: WindowId, _event: RawKeyEvent, _mods: RawKeyMods) {}
+
+    /// Called with the identity of every key event forwarded to egui-winit,
+    /// in order, immediately before the [`App::update`] pass whose
+    /// `RawInput::events` contain the events that key produced.
+    ///
+    /// The record's [`EmittedEvents`] indices are positions in that pass's
+    /// `RawInput::events`. A record exists for every forwarded key event,
+    /// including a synthetic one and one egui-winit ignored (its
+    /// `EmittedEvents` is then empty). There is none for a key the windowing
+    /// layer intercepts before egui-winit (the Wayland paste work-around, the
+    /// keys routed to [`App::on_raw_key_event`]). Later passes of the same
+    /// frame receive no records, matching their empty event list. Records
+    /// whose events were taken without an update are dropped.
+    ///
+    /// `freminal-windowing` reports what winit said and what egui-winit did
+    /// and makes no policy decision about either.
+    ///
+    /// The default implementation does nothing.
+    fn on_key_record(&mut self, _window_id: WindowId, _record: KeyRecord) {}
 
     /// Synchronous, PTY-agnostic pointer-motion observation,
     /// independent of repaint scheduling.
@@ -1212,6 +1240,32 @@ mod tests {
         app.on_pointer_button(window_id, event);
 
         assert_eq!(app.pointer_button_calls, vec![event]);
+    }
+
+    // ── `App::on_key_record` ─────────────────────────────────────────────
+
+    #[test]
+    fn on_key_record_defaults_to_a_no_op() {
+        let mut app = DummyApp::default();
+        let window_id = WindowId(winit::window::WindowId::dummy());
+        let record = KeyRecord {
+            physical_key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyA),
+            location: winit::keyboard::KeyLocation::Standard,
+            logical_key: winit::keyboard::Key::Character(winit::keyboard::SmolStr::new("a")),
+            key_without_modifiers: winit::keyboard::Key::Character(winit::keyboard::SmolStr::new(
+                "a",
+            )),
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides: SideModifiers::default(),
+            emitted: EmittedEvents::default(),
+        };
+
+        // An app that does not opt in is unaffected by the hook existing.
+        app.on_key_record(window_id, record);
     }
 
     // ── `App::on_pointer_presence_lost` ──────────────────────────────────
