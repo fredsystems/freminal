@@ -9,7 +9,7 @@ use crate::{
     ansi_components::{
         apc::ApcParser,
         csi::{AnsiCsiParser, CsiBuffers, CsiIntroducer},
-        dcs::DcsParser,
+        dcs::{DcsParser, ReplayModes},
         osc::AnsiOscParser,
         standard::StandardParser,
         tracer::SequenceTraceable,
@@ -383,6 +383,11 @@ pub struct FreminalAnsiParser {
     /// The UTF-8 character in progress in ground-state text under S8C1T, so
     /// that a continuation byte in `0x80`–`0x9F` is text, not a C1 control.
     ground_utf8: Utf8Tracker,
+    /// A lowered DCS cap handed to every DCS sub-parser this parser creates,
+    /// so tests can drive the over-cap path end to end. Production always uses
+    /// the default cap, so the field does not exist outside tests.
+    #[cfg(test)]
+    dcs_cap: Option<usize>,
 }
 
 impl SequenceTraceable for FreminalAnsiParser {
@@ -414,7 +419,35 @@ impl FreminalAnsiParser {
             s8c1t_mode: S8c1t::SevenBit,
             string_utf8: Utf8Tracker::NONE,
             ground_utf8: Utf8Tracker::NONE,
+            #[cfg(test)]
+            dcs_cap: None,
         }
+    }
+
+    /// A parser whose DCS sequences are capped at `max_bytes` instead of
+    /// [`MAX_DCS_BYTES`](crate::ansi_components::dcs::MAX_DCS_BYTES).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_dcs_cap(max_bytes: usize) -> Self {
+        Self {
+            dcs_cap: Some(max_bytes),
+            ..Self::new()
+        }
+    }
+
+    /// A fresh DCS sub-parser, under the test cap when one is set, told the
+    /// DECANM / S8C1T modes in force where the sequence starts (the modes a
+    /// `DCS tmux;` payload in it is replayed under).
+    fn new_dcs_parser(&self) -> DcsParser {
+        let replay_modes = ReplayModes {
+            vt52_mode: self.vt52_mode,
+            s8c1t_mode: self.s8c1t_mode,
+        };
+        #[cfg(test)]
+        if let Some(max_bytes) = self.dcs_cap {
+            return DcsParser::with_cap(max_bytes).with_replay_modes(replay_modes);
+        }
+        DcsParser::new().with_replay_modes(replay_modes)
     }
 
     /// Enter the CSI state, lending the parser's spare buffers to the new
@@ -536,7 +569,7 @@ impl FreminalAnsiParser {
                 0x8D => output.push(TerminalOutput::ReverseIndex),
                 // DCS (0x90) ≡ ESC P — Device Control String
                 0x90 => {
-                    self.inner = ParserInner::Dcs(DcsParser::new());
+                    self.inner = ParserInner::Dcs(self.new_dcs_parser());
                 }
                 // CSI (0x9B) ≡ ESC [ — Control Sequence Introducer (8-bit C1)
                 0x9B => {
@@ -594,7 +627,7 @@ impl FreminalAnsiParser {
                 self.inner = ParserInner::Osc(AnsiOscParser::new());
             }
             b'P' => {
-                self.inner = ParserInner::Dcs(DcsParser::new());
+                self.inner = ParserInner::Dcs(self.new_dcs_parser());
             }
             b'_' => {
                 self.inner = ParserInner::Apc(ApcParser::new());

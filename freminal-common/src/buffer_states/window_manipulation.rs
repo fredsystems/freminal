@@ -50,13 +50,15 @@ pub enum WindowManipulationError {
 ///
 /// **Report queries** (implemented) — routing is split between two sites:
 /// - **GUI-side** (`handle_window_manipulation`): `ReportWindowState`,
-///   `ReportWindowPosition*`, `ReportWindowSize*`, `ReportIconLabel`,
-///   `ReportTitle` — the GUI measures viewport geometry and sends a
-///   formatted escape-sequence response directly to the PTY.
+///   `ReportWindowPosition*`, `ReportWindowSizeInPixels`,
+///   `ReportRootWindowSizeInPixels`, `ReportIconLabel`, `ReportTitle` — the
+///   GUI measures viewport geometry and sends a typed reply that the PTY
+///   thread frames.
 /// - **PTY-side** (`TerminalHandler::handle_window_manipulation`):
-///   `ReportCharacterSizeInPixels`, `ReportTerminalSizeInCharacters`,
-///   `ReportRootWindowSizeInCharacters` — handled synchronously on the PTY
-///   thread so that responses arrive in the same batch as DA1.
+///   `ReportWindowTextAreaSizeInPixels`, `ReportCharacterSizeInPixels`,
+///   `ReportTerminalSizeInCharacters`, `ReportRootWindowSizeInCharacters` —
+///   handled synchronously on the PTY thread so that responses arrive in the
+///   same batch as DA1.
 ///
 /// **OSC 52 clipboard** (fully implemented) — handled in
 /// `handle_window_manipulation` via dedicated match arms:
@@ -93,8 +95,15 @@ pub enum WindowManipulation {
     ReportWindowState,
     ReportWindowPositionWholeWindow,
     ReportWindowPositionTextArea,
+    /// `CSI 14 ; 2 t`: the OS window's inner size in physical pixels.
+    /// Answered by the GUI, which owns the window.
     ReportWindowSizeInPixels,
+    /// `CSI 14 t`, `CSI 14 ; 0 t`, `CSI 14 ; 1 t`: the pane's text area in
+    /// pixels (rows x cell height by columns x cell width). Answered on the
+    /// PTY thread from the handler's grid and cell size.
     ReportWindowTextAreaSizeInPixels,
+    /// `CSI 15 t`: the screen (monitor) size in physical pixels. Answered by
+    /// the GUI.
     ReportRootWindowSizeInPixels,
     ReportCharacterSizeInPixels,
     ReportTerminalSizeInCharacters,
@@ -196,8 +205,10 @@ impl TryFrom<(usize, usize, usize)> for WindowManipulation {
             (11, _, _) => Ok(Self::ReportWindowState),
             (13, 0 | 1, _) => Ok(Self::ReportWindowPositionWholeWindow),
             (13, 2, 0) => Ok(Self::ReportWindowPositionTextArea),
-            (14, 0 | 1, _) => Ok(Self::ReportWindowSizeInPixels),
-            (14, 2, _) => Ok(Self::ReportWindowTextAreaSizeInPixels),
+            // xterm ctlseqs: `CSI 14 t` (and `14;0`, `14;1`) is the text area,
+            // `CSI 14 ; 2 t` the whole window.
+            (14, 0 | 1, _) => Ok(Self::ReportWindowTextAreaSizeInPixels),
+            (14, 2, _) => Ok(Self::ReportWindowSizeInPixels),
             (15, _, _) => Ok(Self::ReportRootWindowSizeInPixels),
             (16, _, _) => Ok(Self::ReportCharacterSizeInPixels),
             (18, _, _) => Ok(Self::ReportTerminalSizeInCharacters),

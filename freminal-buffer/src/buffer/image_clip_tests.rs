@@ -18,6 +18,7 @@ use crate::{
     image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
     row::Row,
 };
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 fn alt_buf(width: usize, height: usize) -> Buffer {
     let mut buf = Buffer::new(width, height);
@@ -37,6 +38,7 @@ fn place_at(
     let image = InlineImage {
         id: next_image_id(),
         pixels: Arc::new(vec![0u8; cols * rows * 4]),
+        pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
         display_cols: cols,
@@ -45,6 +47,7 @@ fn place_at(
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
     };
     let id = image.id;
     buf.set_cursor_pos(Some(col), Some(row));

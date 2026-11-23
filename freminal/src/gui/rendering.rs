@@ -307,6 +307,50 @@ fn count_to_f32(count: usize) -> f32 {
     count.approx_as::<f32>().unwrap_or(f32::MAX)
 }
 
+/// A size in egui points as whole physical pixels. Non-finite or negative
+/// values (which no real window has) become `0`, "unknown".
+fn points_to_physical(size_points: Vec2, pixels_per_point: f32) -> (usize, usize) {
+    let axis = |points: f32| {
+        (points * pixels_per_point)
+            .round()
+            .approx_as::<usize>()
+            .unwrap_or(0)
+    };
+    (axis(size_points.x), axis(size_points.y))
+}
+
+/// The OS window's inner size in physical pixels, as `(width, height)`.
+///
+/// Uses the viewport's inner rectangle when the windowing layer has reported
+/// one, and `viewport_rect` (the same window area, derived from the window's
+/// physical inner size) otherwise. Both are in points, so the result is scaled
+/// by `pixels_per_point`.
+fn window_inner_physical_size(
+    inner_rect: Option<egui::Rect>,
+    viewport_rect: egui::Rect,
+    pixels_per_point: f32,
+) -> (usize, usize) {
+    let rect = inner_rect.unwrap_or(viewport_rect);
+    points_to_physical(rect.size(), pixels_per_point)
+}
+
+/// The screen size in physical pixels, as `(width, height)`.
+///
+/// `monitor_size` is the current monitor in points and `native_pixels_per_point`
+/// the factor that produced it. When the monitor is unknown (some Wayland
+/// compositors) or unusable (a zero axis), `window_physical_size` is returned
+/// instead.
+fn screen_physical_size(
+    monitor_size: Option<Vec2>,
+    native_pixels_per_point: f32,
+    window_physical_size: (usize, usize),
+) -> (usize, usize) {
+    monitor_size
+        .map(|size| points_to_physical(size, native_pixels_per_point))
+        .filter(|&(width, height)| width > 0 && height > 0)
+        .unwrap_or(window_physical_size)
+}
+
 /// Clamp a requested window size (logical pixels) to the monitor, never below
 /// 1x1.  `bounds` comes from [`monitor_bounds`].
 ///
@@ -437,14 +481,17 @@ pub(super) fn osc52_toast_text(event: &Osc52ToastEvent) -> (&'static str, Option
 ///    variants:
 ///    - `ReportWindowState` → `GuiReply::WindowState` (`CSI 1 t` / `CSI 2 t`)
 ///    - `ReportWindowPosition*` → `GuiReply::WindowPosition` (`CSI 3 ; x ; y t`)
-///    - `ReportWindowSize*` → `GuiReply::WindowSizePixels` (`CSI 4 ; h ; w t`)
+///    - `ReportWindowSizeInPixels` → `GuiReply::WindowSizePixels`
+///      (`CSI 4 ; h ; w t`, the window's physical inner size)
 ///    - `ReportRootWindowSizeInPixels` → `GuiReply::ScreenSizePixels`
-///      (`CSI 5 ; h ; w t`)
+///      (`CSI 5 ; h ; w t`, the monitor's physical size, or the window's
+///      when the monitor is unknown)
 ///    - `ReportIconLabel` → `GuiReply::IconLabel` (`OSC L <label> ST`)
 ///    - `ReportTitle` → `GuiReply::WindowTitle` (`OSC l <title> ST`)
 ///
 ///    **Not handled here** (no-ops in this function):
-///    - `ReportCharacterSizeInPixels`, `ReportTerminalSizeInCharacters`,
+///    - `ReportWindowTextAreaSizeInPixels`, `ReportCharacterSizeInPixels`,
+///      `ReportTerminalSizeInCharacters`,
 ///      `ReportRootWindowSizeInCharacters` — these are handled synchronously
 ///      on the PTY thread by `TerminalHandler::handle_window_manipulation` so
 ///      that responses arrive in the same batch as DA1.  They never reach the
@@ -667,69 +714,41 @@ pub(super) fn handle_window_manipulation(
                 send_gui_reply(reply_tx, GuiReply::WindowPosition { x: pos_x, y: pos_y });
             }
             WindowManipulation::ReportWindowSizeInPixels => {
-                let rect = ui.ctx().input(|i| {
-                    i.raw.viewport().outer_rect.unwrap_or_else(|| {
-                        error!("Failed to get viewport position. Using 0 as default");
-                        egui::Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(0.0, 0.0))
-                    })
-                });
-
-                let width = (rect.max.x - rect.min.x)
-                    .approx_as::<usize>()
-                    .unwrap_or_else(|e| {
-                        error!("Failed to convert width to usize: {e}. Using 0 as default");
-                        0
-                    });
-                let height = (rect.max.y - rect.min.y)
-                    .approx_as::<usize>()
-                    .unwrap_or_else(|e| {
-                        error!("Failed to convert height to usize: {e}. Using 0 as default");
-                        0
-                    });
-
-                send_gui_reply(reply_tx, GuiReply::WindowSizePixels { height, width });
-            }
-            WindowManipulation::ReportWindowTextAreaSizeInPixels => {
-                let size = ui.ctx().content_rect().max;
-                let width = size.x.approx_as::<usize>().unwrap_or_else(|e| {
-                    error!("Failed to convert width to usize: {e}. Using 0 as default");
-                    0
-                });
-                let height = size.y.approx_as::<usize>().unwrap_or_else(|e| {
-                    error!("Failed to convert height to usize: {e}. Using 0 as default");
-                    0
-                });
+                // `CSI 14 ; 2 t`: the OS window's inner size in physical pixels.
+                let inner_rect = ui.ctx().input(|i| i.raw.viewport().inner_rect);
+                let (width, height) = window_inner_physical_size(
+                    inner_rect,
+                    ui.ctx().viewport_rect(),
+                    ui.ctx().pixels_per_point(),
+                );
 
                 send_gui_reply(reply_tx, GuiReply::WindowSizePixels { height, width });
             }
             WindowManipulation::ReportRootWindowSizeInPixels => {
-                let rect = ui.ctx().input(|i| {
-                    i.raw.viewport().outer_rect.unwrap_or_else(|| {
-                        error!("Failed to get viewport position. Using 0 as default");
-                        egui::Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(0.0, 0.0))
-                    })
-                });
-
-                let width = (rect.max.x - rect.min.x)
-                    .approx_as::<usize>()
-                    .unwrap_or_else(|e| {
-                        error!("Failed to convert width to usize: {e}. Using 0 as default");
-                        0
-                    });
-                let height = (rect.max.y - rect.min.y)
-                    .approx_as::<usize>()
-                    .unwrap_or_else(|e| {
-                        error!("Failed to convert height to usize: {e}. Using 0 as default");
-                        0
-                    });
+                // `CSI 15 t`: the screen. Where the monitor is not known, the
+                // window's physical inner size stands in for it.
+                let inner_rect = ui.ctx().input(|i| i.raw.viewport().inner_rect);
+                let window = window_inner_physical_size(
+                    inner_rect,
+                    ui.ctx().viewport_rect(),
+                    ui.ctx().pixels_per_point(),
+                );
+                let monitor_size = ui.ctx().input(|i| i.viewport().monitor_size);
+                let native_ppp = ui
+                    .ctx()
+                    .native_pixels_per_point()
+                    .unwrap_or_else(|| ui.ctx().pixels_per_point());
+                let (width, height) = screen_physical_size(monitor_size, native_ppp, window);
 
                 send_gui_reply(reply_tx, GuiReply::ScreenSizePixels { height, width });
             }
-            // ReportCharacterSizeInPixels, ReportTerminalSizeInCharacters, and
+            // ReportWindowTextAreaSizeInPixels, ReportCharacterSizeInPixels,
+            // ReportTerminalSizeInCharacters, and
             // ReportRootWindowSizeInCharacters are handled synchronously by the
             // PTY thread (TerminalHandler::handle_window_manipulation) so that
             // responses arrive in the same batch as DA1.  They never reach here.
-            WindowManipulation::ReportCharacterSizeInPixels
+            WindowManipulation::ReportWindowTextAreaSizeInPixels
+            | WindowManipulation::ReportCharacterSizeInPixels
             | WindowManipulation::ReportTerminalSizeInCharacters
             | WindowManipulation::ReportRootWindowSizeInCharacters => {}
             WindowManipulation::ReportIconLabel => {
@@ -942,7 +961,8 @@ mod window_manipulation_reply_tests {
     use super::{
         FALLBACK_MONITOR_EXTENT, Osc52ToastEvent, WindowManipFlags, WindowOpsPolicy,
         cells_to_window_size, clamp_move_target, clamp_resize_target, clipboard_write_permitted,
-        handle_window_manipulation, is_mutating_window_op, monitor_bounds,
+        handle_window_manipulation, is_mutating_window_op, monitor_bounds, screen_physical_size,
+        window_inner_physical_size,
     };
     use crate::gui::frame_drain::WindowFocus;
     use crate::gui::osc99::{
@@ -2114,6 +2134,112 @@ mod window_manipulation_reply_tests {
         assert_eq!(
             clamp_move_target(1.0e9, 1.0e9, fallback),
             egui::Pos2::new(FALLBACK_MONITOR_EXTENT - 1.0, FALLBACK_MONITOR_EXTENT - 1.0)
+        );
+    }
+
+    // ── Window and screen size reports ──────────────
+
+    #[test]
+    fn window_inner_size_is_physical_pixels_from_the_inner_rect() {
+        let inner = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 600.0));
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0));
+        assert_eq!(
+            window_inner_physical_size(Some(inner), viewport, 2.0),
+            (1600, 1200),
+            "points scale by pixels_per_point; the position does not matter"
+        );
+    }
+
+    #[test]
+    fn window_inner_size_falls_back_to_the_viewport_rect() {
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.5, 480.0));
+        assert_eq!(
+            window_inner_physical_size(None, viewport, 1.0),
+            (641, 480),
+            "fractional points round to whole pixels"
+        );
+    }
+
+    #[test]
+    fn unusable_sizes_become_unknown() {
+        let nan = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(f32::NAN, -5.0));
+        assert_eq!(window_inner_physical_size(Some(nan), nan, 1.0), (0, 0));
+    }
+
+    #[test]
+    fn screen_size_is_the_monitor_in_physical_pixels() {
+        assert_eq!(
+            screen_physical_size(Some(egui::vec2(1920.0, 1080.0)), 1.5, (800, 600)),
+            (2880, 1620)
+        );
+    }
+
+    #[test]
+    fn screen_size_falls_back_to_the_window_without_a_monitor() {
+        assert_eq!(screen_physical_size(None, 2.0, (800, 600)), (800, 600));
+        assert_eq!(
+            screen_physical_size(Some(egui::vec2(0.0, 1080.0)), 2.0, (800, 600)),
+            (800, 600),
+            "a monitor with a zero axis is not a usable size"
+        );
+    }
+
+    #[test]
+    fn screen_report_answers_the_monitor_not_the_window() {
+        let (_, replies) = run_window_op_frame(
+            vec![WindowManipulation::ReportRootWindowSizeInPixels],
+            WindowOpsPolicy::Refused,
+            Some(egui::vec2(1920.0, 1080.0)),
+        );
+        assert_eq!(
+            replies,
+            vec![GuiReply::ScreenSizePixels {
+                height: 1080,
+                width: 1920
+            }]
+        );
+    }
+
+    #[test]
+    fn screen_report_without_a_monitor_matches_the_window_report() {
+        let (_, replies) = run_window_op_frame(
+            vec![
+                WindowManipulation::ReportWindowSizeInPixels,
+                WindowManipulation::ReportRootWindowSizeInPixels,
+            ],
+            WindowOpsPolicy::Refused,
+            None,
+        );
+        let [
+            GuiReply::WindowSizePixels {
+                height: window_height,
+                width: window_width,
+            },
+            GuiReply::ScreenSizePixels {
+                height: screen_height,
+                width: screen_width,
+            },
+        ] = replies.as_slice()
+        else {
+            panic!("expected a window reply then a screen reply, got {replies:?}");
+        };
+        assert_eq!(
+            (window_width, window_height),
+            (screen_width, screen_height),
+            "the documented fallback is the window's physical inner size"
+        );
+    }
+
+    #[test]
+    fn window_report_replies_with_the_window_size_variant() {
+        let (_, replies) = run_window_op_frame(
+            vec![WindowManipulation::ReportWindowSizeInPixels],
+            WindowOpsPolicy::Refused,
+            None,
+        );
+        assert!(
+            matches!(replies.as_slice(), [GuiReply::WindowSizePixels { .. }]),
+            "{replies:?}"
         );
     }
 }

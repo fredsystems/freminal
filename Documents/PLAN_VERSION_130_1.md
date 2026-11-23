@@ -440,7 +440,7 @@ Verification: `cargo xtask lint-markdown`.
 
 Filled in by 134.2, 134.3 and 134.13.
 
-## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
+## Task 135 — Graphics Protocol Conformance (v0.13.1)
 
 **Goal.** Fix every protocol-level graphics deviation that does not need the placement-model
 rewrite.
@@ -569,6 +569,225 @@ Deliverable, a report that fixes every remaining parameter of 135.2–135.11:
 
 Stop after reporting. The orchestrator writes the findings into 135.2–135.11.
 
+**Done (2026-11-21).** Findings below; their parameters are folded into 135.2–135.10, and
+135.13–135.14 were added by orchestrator decision.
+
+**Findings (2026-11-21, against kitty master after 0.51.0 and the code at `6e02968a`).**
+kitty was read for behaviour only; everything below is prose. kitty functions are cited by
+name (`graphics.c` unless noted). Every kitty choice below is a tie-breaker where the spec is
+silent, so it is binding for 135.2–135.11 unless marked "(differs from kitty)".
+
+_Item 1, the response matrix._
+
+- **Reply gate.** A reply is built only when `i` or `I` is non-zero. With neither, every
+  action is silent, errors included. Freminal today replies `i=0;…` everywhere and
+  `i=<auto id>;OK` on an id-less `a=t`.
+- **Quiet.** `q=1` suppresses `OK` only; `q>=2` suppresses errors too (freminal already does
+  this). For a chunked command the first chunk's `q` applies, replaced by the last chunk's
+  `q` when that is non-zero. The reply ids (`i`, `I`, `p`) come from the first chunk.
+- **Wire form.** `G` + `i=<i>` + `,I=<I>` + `,p=<p>` + `,r=<r>` + `;` + `OK` or
+  `CODE:text`. Each key appears only when non-zero. kitty emits a stray leading comma when
+  only `I` is set (`G,I=94;…`); freminal emits `GI=94;…` (differs from kitty). `r=` appears
+  only on `a=f` (the resolved 1-based frame number) and on `a=a` errors.
+- **`i` and `I` together**, on any action (including `a=d` and a continuation chunk):
+  `EINVAL:…`, echoing `i`, `I` and `p`, subject to `q=2`. It is checked first.
+- **Parse errors in the control data** (unknown key, bad value, bad flag letter, bad base64)
+  drop the command silently in kitty (`parse_graphics_code`). Freminal is already silent; no
+  change. 135.3's "parse errors replied where the matrix says so" is therefore empty.
+- **Intermediate chunks** get no reply on success; they reply on an error (`EFBIG` overflow,
+  `EILSEQ` when the continuation's target is gone). Freminal abandons an over-cap transfer
+  silently; it replies `EFBIG` instead (subject to the first chunk's `q`).
+
+| Action  | Success reply                                 | Failure codes (kitty)                                                                    |
+| ------- | --------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `t`/`T` | `OK` once fully loaded; ids `i`,`I`,`p`       | `EINVAL`, `EFBIG`, `ENOMEM`, `ENODATA`, `EILSEQ`, `EBADF`, `EBADPNG`, `ENOSPC`           |
+| `q`     | `OK`; only when `i` is given; echoes `i` only | as `t`, without `ENOSPC`; with `I` only or neither id, silent                            |
+| `p`     | `OK`; ids `i`,`I`,`p`                         | `ENOENT`, `ENOPARENT`, `EINVAL` (virtual with parent, self parent), `ECYCLE`, `ETOODEEP` |
+| `f`     | `OK` with `r=<frame>`                         | `ENOENT`, `EINVAL`, `ENODATA`, `ENOSPC`, `ENOMEM`, plus the file codes                   |
+| `a`     | none, ever                                    | `ENOENT` (echoes `i`,`I`,`p`,`r`); bad `r`/`c`/`s` ignored silently                      |
+| `c`     | `OK`; echoes `I` if given, never `r`          | `ENOENT` (image, source `r`, destination `c`; 0 counts as missing), `EINVAL`             |
+| `d`     | none, ever                                    | none (only the both-ids `EINVAL`)                                                        |
+
+- `a=T` replies with the transmit result; a placement failure after a successful transmit is
+  not reported.
+- **Codes.** Freminal sends `EBADF`, `ENODATA`, `ENOENT`, `EINVAL`, `EFBIG`, `ENOPARENT`,
+  `ECYCLE`, `ETOODEEP` (kept); `EPERM`, `EIO` and `ENOTSUP` (removed: kitty never sends them;
+  `ENOTSUP` is unreachable, `EPERM`/`EIO` only arise in shm paths that the `EBADF` collapse
+  already hides). To add: `EFBIG` for chunk overflow, `ENOMEM` for a PNG over the dimension
+  limit, `EILSEQ` for a continuation whose target is gone, `EBADPNG` for an image decode
+  failure on direct transmission, `ENODATA` for too little raw data (kitty; freminal sends
+  `EINVAL:payload size mismatch`) with `EFBIG` for too much.
+- **The host-medium collapse stays.** kitty collapses only read failures to
+  `EBADF:Failed to read image file` and reports a decode failure of a file it read as
+  `EBADPNG`/`EINVAL`. Freminal keeps collapsing every `t=f`/`t=t`/`t=s` failure, decode
+  included, so a remote party cannot tell "exists and readable" from "missing" (differs from
+  kitty; trust boundary).
+- Message text after the colon is free-form; only the code, `OK`, and the exact
+  `EBADF:Failed to read image file` are contract.
+
+_Item 2, ids._ The GUI texture cache (`freminal/src/gui/renderer/gpu.rs`,
+`image_textures: HashMap<u64, ImageTexture>`) and the animation clocks (`view_state.rs`) are
+per pane and keyed by the image id alone. A per-store numeric allocator would therefore not
+collide across panes, but it would let the primary and alternate stores of one pane hold the
+same id, which the cache can only tell apart by `Arc` address (an ABA hazard) and the
+animation clocks cannot tell apart at all. **Decision: separate the two id spaces instead of
+moving the counter.** The store's internal key stays a process-unique `u64` from the global
+counter (never reused, never client-chosen; sixel and iTerm2 use only this). Kitty's
+client-visible id becomes a separate `u32` mapped to the internal id per `ImageStore`
+(`client_id -> internal id`). A client `i=` can then never overwrite a sixel, iTerm2 or other
+store's image, and the GUI keying is unchanged (no GUI file is touched). An `I=`-only
+transmit gets the smallest positive client id not in use in that store (kitty's
+`get_free_client_id`), never a value from the global counter, so the echoed `i=` is always a
+`u32`. "Newest image with number N" is the greatest internal id associated with N.
+Re-transmitting an existing client id (`a=t`/`a=T`, not `a=q`) frees the old image's
+placements (cells, real and virtual placements), frames and animation state before the new
+data is validated, so a failed re-transmit leaves the id gone (kitty, `free_image_resources`).
+(Superseded in mechanism by the revised 135.4 parameters: the spaces are separated by id
+range, not by a map, so the placeholder path needs no change.)
+
+_Item 3, `a=q`._ kitty runs the full load: path policy, open, read with `S`/`O`, inflate,
+decode, dimension and size checks; it stores nothing (the image has id 0 and cannot replace an
+existing one). A marked `t=t` file and a `t=s` object are consumed exactly as for a transmit.
+The reply is `i=N;OK` or `i=N;<code>`, silent without `i`. An ordinary load query arriving
+mid-transfer keeps freminal's current behaviour (it discards the transfer); a feature query
+(`e=`, 135.14) must not touch it (spec).
+
+_Item 4, limits._
+
+- **Dimensions:** `s` or `v` over 10000 is `EINVAL` for raw formats and for `a=f`; exactly
+  10000 is allowed. A PNG whose header exceeds 10000 in either dimension is `ENOMEM` (use
+  `image::ImageReader` with `Limits { max_image_width: Some(10000), max_image_height:
+Some(10000), .. }`, which rejects before allocation).
+- **Data size:** kitty's single-image cap is 400,000,000 bytes; freminal's
+  `MAX_KITTY_DATA_BYTES` is 400 MiB (419,430,400). Kept (differs from kitty; the difference
+  is under 5% and only loosens nothing that matters).
+- **`o=z`:** inflate into at most the expected size: `s × v × bpp` for raw data, `S` (if
+  given, else `MAX_KITTY_DATA_BYTES`) for PNG. Overflow or a size that differs from the
+  expected raw size is `EINVAL`. (kitty assumes 100 KB for PNG without `S`; freminal keeps
+  the larger cap, differs from kitty.)
+- **`S`/`O` for `t=f`/`t=t`:** read from offset `O`; `S=0` means to end of file; raw reads
+  are clamped to the expected size. A short read, or `O` at or past end of file, fails with
+  the collapsed `EBADF`.
+- **Shared memory names without a leading `/`:** kitty **accepts** them (0.50.0 restored this
+  deliberately for sandboxed macOS clients), and so does the spec. Freminal accepts them but
+  rejects an interior `/` (`shm_name_is_safe`), which the spec allows. See Q2 below.
+- Storage quota: kitty's is 320 MiB per screen, evicting, as freminal's already is. The frame
+  pool (5× quota) is a rejection in kitty (`ENOSPC` for a new frame); freminal evicts.
+  Unchanged in part A.
+
+_Item 5, animation._
+
+1. **`a=f,r=N` (edit):** the canvas is frame N itself, fully composed; `c=` and `Y=` are not
+   used. The edited frame becomes a standalone full frame. A non-zero `z` changes its gap.
+   `r` beyond frame count + 1 is clamped (creates a new frame); `r=1` edits the root. A new
+   frame (no `r`) uses frame `c` as base, else a `Y` canvas, else transparent black (freminal
+   already does this).
+2. **`I=` on `a=a` and `a=c`:** resolves to the newest image with that number, as for `a=f`.
+3. **`a=a,c=N`:** a one-shot seek. It sets the current frame and restarts its timer only when
+   `N` is in range and differs from the current frame. A running animation continues from N
+   after N's gap; a stopped one stays on N. Order within one command: gap (`r`+`z`), then
+   `c`, then `s`, then `v`. Freminal's sticky `AnimationControl.current_frame` makes the GUI
+   tick snap back to N on every tick; the fix conveys the seek as a one-shot (a seek
+   generation the tick compares, not a sticky frame).
+4. **Gaps:** a new frame gets 40 ms when `z` is absent or 0, `z>0` ms, and 0 (gapless) for
+   `z<0`. On an edit or `a=a`, `z=0` leaves the gap unchanged. **Gapless frames are skipped
+   during playback** (still reachable by `a=a,c=`); freminal plays them for 40 ms. Playback
+   advances one gapful frame per tick (no catch-up). The root frame's default gap: see the
+   follow-up note below.
+5. **`s` and `v`:** any non-zero `s` resets the loop counter (so `s=1` stops and resets
+   loops without moving the frame). `s=2` stops at the last frame and resumes when frames
+   arrive; `s=3` loops. `v=0` is ignored; `v=1` is infinite, `v=N` plays N−1 loops (freminal's
+   `loop_count` arithmetic already matches).
+
+`d=f`/`d=F` (`handle_delete_frame_command`): needs `i` or `I` and an existing image,
+otherwise nothing happens and nothing is replied. The target is frame `r`, clamped to the last
+frame; `r` absent or 0 means frame 1 (the root). Deleting the root promotes frame 2. Later
+frames renumber down by one; a frame composed on the deleted one is first made standalone. The
+gap total shrinks. The current frame clamps to the last frame if past the end, decrements if
+after the deleted one, and redisplays if equal. Placements are untouched. With only the root
+frame, `d=F` deletes the whole image and its placements and `d=f` does nothing; otherwise case
+makes no difference.
+
+_Item 6, window size._ xterm `ctlseqs`: `CSI 14 t` is the **text area** in pixels;
+`CSI 14 ; 2 t` is the whole window. Both reply `CSI 4 ; height ; width t`. kitty
+(`screen_report_size`): `14` = cell height × rows by cell width × columns of the pane, `14;2`
+= the OS window framebuffer size. TIOCGWINSZ (`window.py` `set_geometry`): pixel size =
+columns × cell width by rows × cell height, the same as `CSI 14 t`. Freminal today:
+
+- `freminal-common/src/buffer_states/window_manipulation.rs:199` maps `14`/`14;0`/`14;1` to
+  `ReportWindowSizeInPixels` and `14;2` to `ReportWindowTextAreaSizeInPixels`: reversed.
+- `freminal/src/gui/rendering.rs:669-704` answers `14` from the OS outer rectangle in egui
+  points (not physical pixels, not per pane) and `14;2` from `content_rect().max`.
+- Paths sending a zero pixel size: DECCOLM via `send_pty_resize`
+  (`terminal_handler/scroll_ops.rs:319-326`, called from `terminal_handler/mod.rs` at the
+  132-column switch, its restore and `full_reset`); first spawn in
+  `freminal/src/gui/tab_spawning.rs` (no `last_sent_size`), `layout_ops.rs:530`, and
+  `compute_initial_size` (`gui/mod.rs:848-875`, which uses the window size rather than
+  columns × cell); the fallback in `freminal-terminal-emulator/src/io/pty.rs:792-796`.
+
+_Item 7, `t=t` read failure._ kitty (`load_image_data`) deletes a marked temp file whenever
+`open()` succeeded, whatever the read's outcome: short read, size cap, read error, recheck
+denial, offset past end, and later decode errors. It does not delete when the path policy
+refuses before the open or the open fails. **This matches the maintainer decision**; no stop.
+Freminal unix keeps the file on any failure after the open (`read_kitty_file`); Windows
+deletes it (delete-on-close).
+
+_Item 8, Windows file identity._ No new dependency is needed. `winapi` 0.3.9 is already a
+dependency of `freminal-terminal-emulator` (features `handleapi`, `memoryapi`, `winbase`,
+`winnt`); `GetFileInformationByHandle` and `GetFinalPathNameByHandleW` are in its `fileapi`
+feature, `SetFileInformationByHandle` / `FILE_DISPOSITION_INFO` in `winbase`, and
+`FileDispositionInfo` in `minwinbase`. `windows-sys` is not a direct dependency of any crate.
+**The minimal safe check:** open with `DELETE | GENERIC_READ` and
+`FILE_FLAG_OPEN_REPARSE_POINT` but **without** `FILE_FLAG_DELETE_ON_CLOSE` (a delete-on-close
+flag cannot be withdrawn once the open succeeded). Require a regular, non-reparse-point file,
+then compare `GetFinalPathNameByHandleW` on the handle with the canonicalised path. Only when
+they match, and the read has run (whatever its outcome), mark the handle for deletion with
+`SetFileInformationByHandle(FileDispositionInfo, DeleteFile = TRUE)` before it is closed. The
+object deleted is then by construction the object read, which is what unix's `(dev, ino)` check
+guarantees.
+
+_Item 9, kitty changelog since 0.49.2._ 0.51.0 changes no graphics semantics (rendering fixes,
+RIS clearing the alternate screen). **0.50.0 changes the protocol:** two new indexed-colour
+formats `f=8` and `f=16` (palette indices that recolour with the colour scheme), a new `e=`
+key on `a=q` for querying which keys an action supports, and shared-memory names without a
+leading `/` accepted again. Neither new feature exists in freminal. See the open questions.
+
+The spec agrees with kitty on the root frame: it "has no gap" until `a=a,r=1,z=…` sets one,
+so in a running animation the root is gapless and skipped (spec, "Controlling animations";
+the `z` row of the key table). After `a=a,c=N` onto a gapless frame of a running animation,
+the next tick advances past it at once.
+
+**Questions raised by 135.1, and the orchestrator decision 2026-11-21 (maintainer-approved,
+binding).**
+
+- **Q1, the 0.50.0 additions.** `f=8`/`f=16` and `a=q,e=` were in neither part A nor any
+  other task. Today freminal's parser drops `f=8`/`f=16` as an unknown format and treats
+  `a=q,e=…` as an ordinary load query. **Decision: in scope for part A**, as new subtasks
+  135.13 (indexed pixel formats) and 135.14 (`e=` feature query), written from the current
+  spec. They run **before** 135.11 and 135.12, so the conformance suite and the docs cover
+  them. Execution order: 135.2–135.10, 135.13, 135.14, 135.11, 135.12 (135.15, added later, runs
+  after 135.14).
+- **Q2, shared-memory names (135.6).** 135.6 said to reject a name without a leading `/`.
+  kitty 0.50.0 deliberately accepts one, and freminal already does. **Decision: follow the
+  spec.** Its `t=s` row requires terminals to accept names with or without a leading `/`
+  (for example the macOS sandbox form `app-group-id/name`) and to pass the name unmodified
+  to `shm_open()` and `shm_unlink()`. Names must be no longer than the OS maximum. 135.6 is
+  rewritten to match. Its "leading `/` rejected" clause is withdrawn and kept struck through,
+  with the reason.
+
+**Maintainer decision 2026-11-21 (binding) on the questions raised while writing 135.13 and
+135.14, and on the recorded divergences.**
+
+- **135.13, index 254:** ANSI blue, `palette[4]` of the pane's active palette (follows theme
+  and OSC 4). Divergence from kitty (its `url_color` config).
+- **135.14, host media in a feature-query reply:** `t=f`/`t=t` are omitted while the
+  `[security]` policy refuses kitty file transmission and reported when it allows it, tested
+  in both states. Divergence from the spec and kitty, for the truthful-capability rule.
+- **Every divergence recorded above is accepted as written:** no stray comma on an `I`-only
+  reply; the uniform `EBADF` for host-medium failures including decode errors; the 400 MiB
+  data cap; the `MAX_KITTY_DATA_BYTES` inflate cap for PNG without `S`; default-valued keys
+  omitted from feature-query replies; a `..` path component rejected in shm names.
+
 #### 135.2 — `KittyGraphicsError` (refactor, no behaviour change)
 
 Scope: `GK`, `freminal-common/src/buffer_states/kitty_graphics.rs`, and tests.
@@ -578,6 +797,17 @@ What: a typed `KittyGraphicsError` enum, one variant per wire code currently sen
 `quiet` policy. Every string literal call site moves to it. The host-medium collapse to one
 `EBADF` reply is a single variant used by every host-medium failure. Byte-for-byte identical
 replies; existing tests pass unchanged.
+
+Parameters (from 135.1): the variants cover today's wire strings, including the ones 135.3
+removes (`EPERM`, `EIO`, `ENOTSUP`), so this subtask changes no byte. Message text stays
+free-form per variant; the code before the colon is the contract. `send_kitty_reply` takes
+the reply ids (`i`, `I`, `p`, and an `r` slot that 135.3 starts filling) and an
+`Ok`/`Err(KittyGraphicsError)` outcome, and applies `q` (`q>=1` drops `OK`, `q>=2` drops
+errors) in one place; `a=q`'s special quiet rule moves into it unchanged.
+
+**Done.** 33-variant `KittyGraphicsError` (`thiserror` Display = wire text), `send_kitty_reply`
+owns `q`; no reply byte changed. One test-only string (`ENOENT:file not found`) became the
+real `ImageNotFound` text.
 
 #### 135.3 — Response policy conformance
 
@@ -589,6 +819,33 @@ for `i`+`I`, `r=` echoed on `a=f` / `a=a`, the final chunk's `q` governs, parse 
 replied where the matrix says so, and the code set corrected (invented codes removed, missing
 ones added as variants). Tests that pinned the old replies are rewritten to the matrix.
 
+Parameters (from 135.1, item 1 table and bullets):
+
+- No reply at all when both `i` and `I` are zero (every action, success and error).
+- `i` and `I` both non-zero: `EINVAL`, checked before anything else on every action
+  (including `a=d` and a continuation chunk), echoing `i`, `I`, `p`, subject to `q=2`.
+- Key order `i`, `I`, `p`, `r`; each only when non-zero; no stray leading comma when `i` is
+  zero (differs from kitty).
+- `a=f` `OK` carries `r=<resolved 1-based frame number>`; `a=a` never replies `OK`, its
+  `ENOENT` echoes `r` when given; `a=c` `OK` echoes `I` but not `r`; `a=d` never replies
+  (except the both-ids `EINVAL`); `a=q` replies only when `i` is given and echoes `i` only;
+  `a=T` replies with the transmit result only.
+- Chunked: reply ids from the first chunk; `q` from the first chunk, replaced by the last
+  chunk's when that is non-zero. An over-cap transfer replies `EFBIG` (once, subject to
+  `q`) instead of abandoning silently.
+- Codes: remove `EPERM`, `EIO`, `ENOTSUP`; add `ENODATA` (too little raw data), `EFBIG` (too
+  much raw data, chunk overflow), `EBADPNG` (image decode failure, direct medium only),
+  `ENOMEM` (used by 135.6 for the PNG dimension limit), `EILSEQ` (continuation whose target
+  is gone). The host-medium collapse to `EBADF:Failed to read image file` covers decode
+  failures too (differs from kitty, trust boundary).
+- Parse errors stay silent; the `ansi_components/` part of the scope is not needed.
+
+**Done.** Reply gate on client-sent ids (`KittyResponseId::for_command`), both-ids `EINVAL`
+first on every action, `r=` on `a=f`, chunk `q` rule, `EFBIG` on chunk overflow, codes
+corrected (`ENODATA`/`EFBIG` raw length, `EBADPNG`; `EPERM`/`EIO`/`ENOTSUP` removed). Zero
+`s`/`v` is `EINVAL` before the length check. `EILSEQ` not added: no reachable site (a
+transfer's target cannot vanish between chunks in freminal's model).
+
 #### 135.4 — Image id model
 
 Scope: `IS`, `GK`, `freminal-terminal-emulator/src/terminal_handler/graphics_sixel.rs`,
@@ -599,6 +856,32 @@ What: the allocator 135.1 recommends replaces `NEXT_IMAGE_ID`, so auto-assigned 
 collide with client-chosen ids; re-transmitting an existing id deletes that id's placements
 (through the current cell-level clear, which Task 136 later replaces).
 
+Parameters (from 135.1 item 2; **revised by the task lead before implementation**). The
+client-id map design in the 135.1 finding needs the placeholder path to translate ids:
+`handle_placeholder_char` in `terminal_handler/mod.rs` stamps the client id it decodes from
+the foreground colour straight into the cell. That function is outside this scope and is
+rewritten by Tasks 134 and 136. The allocator therefore separates the two spaces by **range**
+instead of by map, which keeps the store key equal to the kitty client id:
+
+- Kitty client ids are the store keys `1..=u32::MAX` (`u64::from(i)`), as today.
+- The global counter (`NEXT_IMAGE_ID`, used by sixel, iTerm2 and nothing else) starts at
+  `2^32` (a named constant), so its ids can never equal a client id.
+- An `I`-only transmit gets the smallest positive `u32` not in use as a key in that
+  `ImageStore` (kitty's `get_free_client_id`), never a counter id, so the echoed `i=` is always
+  a `u32`. Freed ids are reusable. `number_to_id` keeps "newest id for `I`".
+- A re-transmit of an existing client id (`a=t`/`a=T`, never `a=q`) clears that image's cells,
+  real and virtual placements, frames and animation before the new data is validated
+  (kitty's order; a failed re-transmit leaves the id gone).
+
+No GUI or `mod.rs` change. Tests: a client `i=1` cannot replace a sixel or iTerm2 image (their
+ids are at or above `2^32`); `I`-only allocation fills gaps and reuses freed ids; re-transmit
+clears cells and placements, and a failed re-transmit leaves the id gone. The primary and
+alternate stores of one pane can still hold the same client id, as today; see 135.C1.
+
+**Done.** `FIRST_AUTO_IMAGE_ID = 1 << 32` for the counter (sixel, iTerm2, id-less kitty);
+`ImageStore::smallest_free_client_id` for `I`-only; re-transmit runs the `d=I` clear first.
+Placeholder cells are wiped by it as by `d=i` (135.C9, Task 136).
+
 #### 135.5 — `a=q` full load path; `a=f` continuation
 
 Scope: `GK` and tests (including `kitty_query_*` and
@@ -608,14 +891,71 @@ What: `a=q` runs the medium, decode and limits of 135.1 item 3 without storing. 
 `a=f` continuation chunk that carries `a=f` continues the transfer instead of restarting it
 (the dispatch at `GK` ~1036–1060). The two enshrining tests are rewritten to the spec shape.
 
+Parameters (from 135.1 item 3): `a=q` runs consent, the medium read (with `S`/`O` once
+135.6 lands), inflate, decode, and the size and dimension checks, then drops the result
+without touching the store, the quota or any existing image with that id. A marked `t=t`
+file and a `t=s` object are consumed as for a transmit. Reply per 135.3 (only with `i`).
+`query_for_an_allowed_or_direct_medium_still_answers_ok` and `kitty_query_rgb_format_*`
+are rewritten: a missing file answers the collapsed `EBADF`, a short raw payload answers
+`ENODATA`. Continuation: while `Receiving`, a chunk whose action equals the transfer's
+action (`a=f` here, and likewise `a=t`/`a=T`) continues the transfer; a different explicit
+action still discards it.
+
+**Done.** `a=q` (including chunked) goes through `decode_kitty_payload` and stores nothing;
+`continues_kitty_transfer` accepts an actionless or same-action chunk. Decision (spec
+silent, kitty as tie-breaker): a mid-transfer chunk repeating the transfer's action is
+appended to it even when it carries other keys, including a different `i=`; kitty's
+`handle_add_command` likewise appends a direct transmit that arrives mid-load. Two integration
+tests (`string_bare_esc.rs`, `tmux_passthrough.rs`) now send a valid query. The
+`Discarding` tail gap found in review is 135.C10.
+
 #### 135.6 — Transmission limits
 
 Scope: `GK`, `kitty_graphics.rs`, and tests; `fuzz/regressions/` for each new limit.
 
-What: `S` / `O` honoured for `t=f` / `t=t`; a shm name without a leading `/` rejected; the
-10000-pixel dimension limit for raw and PNG data (PNG through `image` `Limits`); `o=z`
-inflation capped at the size implied by `s`, `v` and `f`. Each with a regression test and a
-fuzz reproducer.
+What: `S` / `O` honoured for `t=f` / `t=t`; ~~a shm name without a leading `/`
+rejected~~ (**withdrawn** by the orchestrator decision of 2026-11-21: the spec requires
+terminals to accept names without a leading `/` and kitty 0.50.0 does; replaced by the
+shm-name item below); the 10000-pixel dimension limit for raw and PNG data (PNG through
+`image` `Limits`); `o=z` inflation capped at the size implied by `s`, `v` and `f`. Each with
+a regression test and a fuzz reproducer.
+
+Parameters (from 135.1 item 4 and 6):
+
+- `S`/`O` for `t=f`/`t=t`: read from offset `O`; `S=0` (or absent) reads to end of file;
+  raw formats read at most `s × v × bpp`; everything stays under `MAX_KITTY_FILE_BYTES`. A
+  short read or `O` at or past end of file fails with the collapsed `EBADF`. No allocation
+  sized from `S` before the read confirms the bytes exist.
+- Dimensions: `MAX_KITTY_IMAGE_DIMENSION = 10000` (kitty's value); `s` or `v` above it is
+  `EINVAL` for raw formats and for `a=f`; exactly 10000 is accepted. PNG (and the other
+  `f=100` decoders) decode through `image::ImageReader` with `Limits` setting
+  `max_image_width` and `max_image_height` to 10000, so the header is rejected before
+  allocation, with `ENOMEM` (kitty's code) on direct transmission and the collapsed `EBADF`
+  on a host medium.
+- `o=z`: the inflate limit is `s × v × bpp` for raw formats (a result of any other length is
+  `EINVAL`), and `S` when given (else `MAX_KITTY_DATA_BYTES`) for PNG.
+- Shared-memory names (`shm_name_is_safe`): accept a name with or without a leading `/`,
+  including an interior `/` (the macOS sandbox form `app-group-id/name`), and pass it to
+  `shm_open()` / `shm_unlink()` (and the Windows mapping open) unmodified. Keep rejecting an
+  empty name, a name containing NUL, a name with a `..` path component (defence in depth;
+  no sandbox form needs one), and a name longer than the platform maximum: a named constant
+  per platform (Linux `NAME_MAX` 255 bytes after the optional leading `/`, macOS
+  `PSHMNAMLEN` 31, Windows `MAX_PATH` 260), cited in its doc comment. Tests: `/name`,
+  `name`, `group/name` accepted by the check; empty, NUL, `..` component, at the limit and
+  one past it rejected. A rejected name answers the collapsed `EBADF`.
+
+**Done (with 135.C7).** `MAX_KITTY_IMAGE_DIMENSION = 10_000` (`EINVAL:image dimensions too
+large`, raw and `a=f`); PNG decoded as PNG only (`ImageReader::with_format`) with `Limits`
+(10000 per side, `max_alloc` 512 MiB, the `image` default made explicit), over-limit
+`ENOMEM:image too large to decode`; `o=z` inflates to at most `s × v × bpp` (raw) or `S`
+(PNG); `t=f`/`t=t` honour `S`/`O` through `Read::take` on the verified handle; shm names per
+the orchestrator decision (`MAX_SHM_NAME_BYTES` 255 / 31 / 260). Decisions: raw dimensions
+are now checked before the medium is read (they bound the read); for `o=z` the file read is
+bounded by `S` and the file cap only (a compressed stream is not bounded by the pixel count);
+for PNG + `o=z` from a file, `S` is both the read length and the inflate bound, as in kitty
+(the spec defines `S` as the PNG size under compression and as the read size for files,
+without reconciling them). Five reproducers in `fuzz/regressions/terminal_state/`; see
+135.C11 and 135.C12.
 
 Verification adds: `nix develop .#fuzz --command cargo xtask fuzz-replay`.
 
@@ -629,13 +969,73 @@ the existing frame as canvas; `a=a` / `a=c` honour `I=`; a forced current frame 
 re-snap each tick; gapless frames are skipped rather than shown for 40 ms; `s=1` resets
 loops.
 
+Parameters (from 135.1 item 5): an edit (`r=N`, N ≤ frame count) composes onto frame N
+itself and stores the result as a full frame; `r` beyond count + 1 appends; `z=0` on an edit
+or `a=a` leaves the gap unchanged. A stored gap of 0 means gapless (the root's default, and
+`z<0`); the tick skips gapless frames (bounded by the frame count, so an all-gapless image
+does not spin) and advances one gapful frame per tick; the 40 ms default applies only when a
+new frame is created without `z`, so the GUI's `0 → 40 ms` mapping and the duplicate
+constant in `view_state.rs` go. `a=a,c=N` is a one-shot seek (a seek generation on
+`AnimationControl` that the tick consumes once), applied only when N is in range and
+different; processing order gap, `c`, `s`, `v`. Any non-zero `s` resets the loop counter
+(the GUI clock's `loops_done` too, through the same generation or an equivalent one-shot).
+`I=` on `a=a`/`a=c` resolves to the newest image with that number.
+
 Verification adds: the `bench_image_animation_tick` benchmark before and after (15% rule).
+
+**Rulings (orchestrator, 2026-11-21).** Catch-up: the GUI tick advances at most one gapful
+frame per tick, with no wall-clock catch-up (spec silent, kitty as tie-breaker: kitty's
+`scan_active_animations` advances one frame per scan); a test pins it. Scope extensions:
+`..AnimationControl::default()` in three test literals (`freminal/src/gui/terminal/frame_dirty.rs`
+twice, `widget.rs` once), and a setup-only rewrite of two `frame_dirty.rs` tests
+(`image_frame_change_alongside_a_row_change_still_yields_reevaluate_not_rows`,
+`image_frame_change_beats_cursor_change`) so each still tests what its name says. Runs after
+135.10 is committed (both edit `GK`).
+
+**Baseline (2026-11-21, quiet machine, `systemd-inhibit --what=sleep:idle`).** Captured at
+`bcc7d130` with the uncommitted 135.9 diff in the tree; that diff touches only window-size and
+PTY-resize files, none on the bench's path (`ViewState::tick_image_animations`,
+`image_store.rs`). Command: `cargo bench -p freminal --bench render_loop_bench --
+image_animation_tick --sample-size 200 --measurement-time 20 --save-baseline before_135_7`.
+
+| Benchmark                                      | Baseline (mean, 95% CI)    | No-op re-run                 |
+| ---------------------------------------------- | -------------------------- | ---------------------------- |
+| `image_animation_tick/tick_8_images_10_frames` | 276.71 ns [273.73, 279.51] | 273.41 ns (−0.44%, p = 0.34) |
+
+**Done (with 135.C8, 135.C14); benchmark after-capture pending a quiet slot.**
+`FrameWrite::{Edit, Append}` for `a=f`; gaps per the parameters (40 ms only in `GK`); the GUI
+tick takes at most one step to the next gapful frame (no catch-up, all-gapless holds);
+`AnimationControl` carries one-shot `seek`, `loop_reset_generation` and `deletion`
+(`FrameDeletion::renumber` shared by both sides) instead of the sticky `current_frame`;
+`a=a`/`a=c` resolve `I=`; frame data no longer evicts other images and a growing change past
+the frame pool answers `ENOSPC:animation frame storage is full`. Mechanical literal fixes in
+`frame_dirty.rs`, `widget.rs` and the bench; the two `frame_dirty.rs` tests changed setup only
+(50 ms back-date, frame-2 pointer). Only the latest deletion is carried to the GUI: 135.C17.
+
+**After-capture (2026-11-21, quiet machine, at `1d55c292`, which includes 135.C17):**
+`image_animation_tick/tick_8_images_10_frames` 342.55 ns [341.90, 343.23], +28.3% against
+`before_135_7`; re-run 342.31 ns, +28.9%. **Over the 15% gate: stopped and reported.** Attribution
+(detached worktree at `0ed1625f`, 135.7 without 135.C17, same flags): 311.39 ns and 317.79 ns
+(+12.5% and +14.8% on the baseline mean). So 135.7 alone costs about 35-40 ns and 135.C17
+adds about 25-30 ns more. Remediation: 135.C23. After 135.C23: 278.7 ns (+3%), **within the gate**.
 
 #### 135.8 — `d=f` / `d=F` delete frame `r`
 
 Scope: `GK` (the `d=f/F` arm) and tests.
 
 What: delete only frame `r` (and renumber per 135.1), instead of every frame.
+
+Parameters (from 135.1, `d=f`/`d=F`): needs `i` or `I` and an existing image, else nothing
+(no reply). Frame `r`, clamped to the last frame; `r` absent or 0 is frame 1. Deleting the
+root promotes frame 2 to root (keeping its own gap). Later frames renumber down; frames are
+already stored as full canvases in freminal, so no re-basing is needed. Current frame: clamp
+to the last if past the end, decrement if after the deleted one, redisplay if equal.
+Placements untouched. With only the root frame left, `d=F` deletes the image (through the
+existing free path) and `d=f` does nothing.
+
+**Done.** `remove_image_frame` / `frame_after_delete`; `AnimationControl` is no longer reset
+(run mode and loops survive; a forced frame shifts). With only the root, `d=F` runs the
+`d=I` clear. The GUI animation clock does not follow a deleted frame: 135.C14.
 
 #### 135.9 — `CSI 14 t` and TIOCGWINSZ pixel sizes
 
@@ -646,6 +1046,32 @@ Scope: `freminal-terminal-emulator/src/terminal_handler/window_manipulation.rs`,
 What: `CSI 14 t` reports the pane's text area; `CSI 14;2 t` the window; TIOCGWINSZ carries
 real pixel sizes at first spawn and after DECCOLM.
 
+Parameters (from 135.1 item 6). Scope correction: the parse table is
+`freminal-common/src/buffer_states/window_manipulation.rs` and the PTY-side answers are in
+`freminal-terminal-emulator/src/terminal_handler/window_ops.rs` (the path above does not
+exist); the zero-pixel paths are `terminal_handler/scroll_ops.rs` (`send_pty_resize`) with
+its callers in `terminal_handler/mod.rs`, `freminal/src/gui/tab_spawning.rs`,
+`freminal/src/gui/layout_ops.rs`, `compute_initial_size` in `freminal/src/gui/mod.rs`, and
+the fallback in `freminal-terminal-emulator/src/io/pty.rs`. All are in scope.
+
+- `CSI 14 t`, `CSI 14;0 t`, `CSI 14;1 t`: the pane's text area, `CSI 4 ; rows × cell height ;
+columns × cell width t`, answered on the PTY thread from the handler's cell pixel size and
+  grid (like `CSI 16 t`), so it is ordered before a following DA1.
+- `CSI 14;2 t`: the OS window's inner (framebuffer) size in physical pixels, answered by the
+  GUI as today but from the physical inner size, not egui points or the outer rectangle.
+- TIOCGWINSZ pixel size is always columns × cell width by rows × cell height (the same as
+  `CSI 14 t`): at first spawn, on splits and new tabs, and after DECCOLM (the handler
+  computes it from its cell size; zero only when the cell size is genuinely unknown).
+- `CSI 15 t` is out of scope (record only if it is wrong, as a cleanup entry).
+
+**Done (with 135.C4, 135.C6).** Parse table corrected (`14`/`14;0`/`14;1` text area,
+`14;2` window); the text area is answered on the PTY thread (`grid_pixel_size`), `14;2` and
+`15` by the GUI in physical pixels (`window_inner_physical_size`, `screen_physical_size`);
+`send_pty_resize`, the spawn paths and `compute_initial_size` send columns × cell by rows ×
+cell; an over-`u16` pixel size is sent as 0. No change to `terminal_handler/mod.rs`; one
+test and one classification entry in `freminal/src/gui/pty.rs`. Placeholder cell size:
+135.C15; in-band resize overflow: 135.C16.
+
 #### 135.10 — `t=t` deletion on read failure; Windows file identity
 
 Scope: `GK` (`load_kitty_file`, `read_kitty_file`, the Windows open), `Cargo.toml` /
@@ -654,7 +1080,28 @@ Scope: `GK` (`load_kitty_file`, `read_kitty_file`, the Windows open), `Cargo.tom
 What: unix deletes a marked `t=t` file when the read fails after the open, matching Windows.
 The Windows delete-on-close open verifies the opened file's identity as 135.1 item 8 fixes.
 
+Parameters (from 135.1 items 7 and 8): unix deletes a marked file (fate `Delete`) on every
+failure after a successful open (too large, read error, `ChangedDuringOpen`), through the
+existing identity-checked `delete_kitty_temp_file`; nothing is deleted when the policy
+refuses before the open or the open fails. Windows: no new crate; add the `fileapi` and
+`minwinbase` features to the existing `winapi` dependency in
+`freminal-terminal-emulator/Cargo.toml`. Open with `GENERIC_READ | DELETE` and
+`FILE_FLAG_OPEN_REPARSE_POINT`, **without** `FILE_FLAG_DELETE_ON_CLOSE`; require a regular,
+non-reparse-point file; compare `GetFinalPathNameByHandleW` on the handle with the
+canonicalised path; after the read has run (any outcome), and only if the paths matched,
+set `FILE_DISPOSITION_INFO { DeleteFile: TRUE }` with `SetFileInformationByHandle` before
+the handle closes. A mismatch reads nothing and deletes nothing (collapsed `EBADF`). The
+`ACCESS_DENIED` / `SHARING_VIOLATION` fallback to a plain read with `Keep` stays.
+
 Verification adds: `cargo xtask check-windows`.
+
+**Done.** Unix `read_opened_kitty_file` deletes a `Delete`-fate file on any failure after
+the open through the identity-checked `delete_kitty_temp_entry` (a swapped entry is not
+deleted); the read cap is a parameter so too-large is tested. Windows opens without
+`FILE_FLAG_DELETE_ON_CLOSE`, compares `GetFinalPathNameByHandleW` (exact, case-sensitive)
+with the canonical path, and marks the handle for deletion with `FILE_DISPOSITION_INFO` after
+the read. `winapi` gains `fileapi` and `minwinbase`. The Windows path is compiled and linted
+locally (`check-windows`); it first runs in the Windows CI job.
 
 #### 135.11 — Conformance suite
 
@@ -665,6 +1112,20 @@ What: an integration suite written from the spec (clean room: kitty's
 response matrix, ids, transmission, limits, animation and `d=f`. Part B adds its delete cases
 later.
 
+Rulings (orchestrator, 2026-11-22): a short-inflated raw payload answers `ENODATA` (135.C29,
+fixed if needed before this suite is committed, and pinned by it); the self-parent mismatch is
+135.C30 (Task 136; not pinned here). Not testable through the byte path, and named with their
+unit-test coverage in the suite's header: base-quota eviction order for transient images (the
+320 MiB quota; `image_store.rs` tests), the chunked-total `EFBIG` over 400 MiB (the oversize-APC
+`EFBIG` is tested instead), and GUI-side playback (gapless skip, no catch-up, seek
+continuation; `view_state.rs` tests).
+
+**Done.** `tests/kitty_graphics_conformance.rs`, 209 cases in 11 areas (response matrix 43, ids
+12, transmission 24, host media 21, shared memory 9 (unix), limits 7, feature query 21, usage
+hint 10, animation 40, `d=f` 12, framing and ordering 10); all pass against the code, so 135.C29
+needs no code change (a short inflate already answers `ENODATA`). Unix-only cases (symlinks,
+`/proc`, `/dev`, shm) are gated; `check-windows` is clean.
+
 #### 135.12 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md`, `Documents/ESCAPE_SEQUENCE_COVERAGE.md`,
@@ -673,6 +1134,895 @@ Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md`, `Documents/ESCAPE_SEQUENCE_COVER
 What: refresh the graphics section to the 135.1 baseline; the `CSI 14 t` rows.
 
 Verification: `cargo xtask lint-markdown`.
+
+**Done.** The graphics section of `KITTY_PROTOCOL_REFERENCE.md` rewritten against kitty 0.51.0
+(as-built behaviour, "Documented differences from kitty (graphics)", "Known gaps (placement
+model)"); the APC `_G`, CSI `t` and XTSMGRAPHICS rows and the gaps table updated. No plan/code
+contradiction found; one wrong source comment: 135.C33.
+
+#### Execution order of the 0.50.0 subtasks
+
+**Reorder (orchestrator, 2026-11-21):** the 135.7 benchmark baseline needs a quiet machine
+while Task 134 is compiling, so 135.8, 135.9, 135.10 and 135.C13 run before 135.7; the 135.7
+baseline is the state just before 135.7's own changes.
+
+135.13 and 135.14 were added after activation (orchestrator decision 2026-11-21, under
+135.1). They run after 135.10 and **before** 135.11 and 135.12, so the conformance suite and
+the documentation cover them: 135.2–135.10, 135.13, 135.14, 135.15, 135.11, 135.12. 135.11's suite
+and 135.12's docs include indexed formats and feature queries.
+
+#### 135.13 — Indexed pixel formats `f=8` / `f=16`
+
+Scope: `kitty_graphics.rs` (the format enum), `GK`, `IS` (pixel storage and quota), the
+snapshot image hand-off (`freminal-terminal-emulator/src/interface.rs`
+`collect_visible_images`, `snapshot.rs`), the GUI image texture upload
+(`freminal/src/gui/renderer/gpu.rs` `sync_image_textures` and its caller), and tests.
+
+**Scope and design (orchestrator rulings 2026-11-21, after the scope audit).** Committed as two
+commits: storage and protocol, then GUI.
+
+- **File list W.** Core: `IS`, `kitty_graphics.rs`, `GK`, the re-export in
+  `freminal-terminal-emulator/src/lib.rs`. Struct literals (a typed pixel-format field on
+  `InlineImage`, which has no `Default`): `graphics_sixel.rs`, `graphics_iterm2.rs`, the test
+  literal in `terminal_handler/mod.rs` (only that), the `freminal-buffer` test and source files
+  holding literals, `freminal/benches/render_loop_bench.rs`,
+  `freminal-buffer/benches/buffer_row_bench.rs`, and the test literals in `view_state.rs`,
+  `renderer/vertex.rs` and `renderer/gpu.rs`. GUI: `renderer/gpu.rs`, `renderer/headless.rs`,
+  `terminal/widget.rs` (render-state colours, cache baseline, `decide_full_rebuild`, the two
+  draw call sites), `terminal/frame_dirty.rs` (one new signal), and a new
+  `freminal/src/gui/renderer/image_palette.rs` (index to RGBA).
+- **D1:** the colours reach the renderer as a bundle struct next to `PaneBackground`
+  (`ImagePaletteColors`); headless and pixel-harness callers pass a trivial value. The texture
+  cache keeps a colour fingerprint and re-uploads indexed images when it changes.
+- **D2:** a new `frame_dirty` signal fires only when a visible indexed image exists and the
+  cursor or cursor-text colour changed since the last full rebuild; it forces a whole-pane
+  rebuild, vetoing the cursor-only and bounded paths. `freminal-damage-model` classification:
+  BOUNDABLE-WITH-WORK (could be bounded to the image quads); whole-pane chosen on cost (OSC 12
+  is rare, and the signal is gated on indexed images being present). A test pins that panes
+  without indexed images keep the cursor-only path.
+- Index 248 needs no shader change (images draw last and are not scaled by window opacity).
+- **Interim guard (orchestrator ruling 2026-11-21, option (a)):** the storage-and-protocol commit
+  also adds a minimal guard in `renderer/gpu.rs` that skips uploading any image whose pixel
+  format is not RGBA (with a test), because the uploader hands `img.pixels` to `tex_image_2d`
+  as `w × h × 4` bytes with no length check (an out-of-bounds read for 1- or 2-byte pixels).
+  The GUI commit replaces the guard with the resolver.
+
+What (spec, "Indexed color data"): `f=8` is one byte per pixel, a palette index, fully
+opaque; `f=16` is two bytes per pixel, index then straight alpha. `s` and `v` are required
+and data must be exactly `s × v × 1` or `× 2` bytes (`ENODATA` short, `EFBIG` long, as for
+raw formats). Every medium, `o=z`, `S`/`O`, the dimension limit and `a=q` work as for raw
+formats (an `a=q` with valid `f=8` data answers `OK`). The image is drawn with the pane's
+**current** colours and redrawn when they change (theme switch, OSC 4/10/11/12/17/19):
+
+| Index | Colour                                                     |
+| ----- | ---------------------------------------------------------- |
+| 0–247 | `ResolvedColors.palette[index]` (OSC 4 overrides apply)    |
+| 248   | default background (always opaque, ignores window opacity) |
+| 249   | default foreground                                         |
+| 250   | selection background                                       |
+| 251   | selection foreground                                       |
+| 252   | cursor colour (OSC 12 override, else the theme's cursor)   |
+| 253   | the theme's cursor text colour                             |
+| 254   | ANSI blue, `palette[4]` (see below)                        |
+| 255   | default foreground (reserved)                              |
+
+Freminal has no "none" setting for the selection or cursor colours, so the spec's
+taken-from-the-cell fallback never applies. Design: the store keeps the indices (quota
+counts 1 or 2 bytes per pixel); the snapshot carries them unchanged; the GUI resolves them to
+RGBA at texture upload from the pane's colours and re-uploads when the resolved colour set
+changes. Animation and composition are refused (kitty's codes): `a=f` onto an indexed image
+or with `f=8`/`f=16` data is `EINVAL`; `a=c` on an indexed image is `EINVAL` after the
+`ENOENT` check. Re-transmitting an indexed id with a non-indexed format (and the reverse)
+replaces it normally. Tests: byte-exact length checks, each medium, recolour on a palette and
+a default-colour change, refusal codes, quota accounting.
+
+Index 254 (maintainer decision 2026-11-21): ANSI blue, `palette[4]` of the pane's active
+palette, so it follows theme and OSC 4 changes like any palette entry. The spec names "the
+color used to highlight URLs on mouse hover"; freminal has no such colour (a hovered URL
+gets a tooltip and pointer only), and blue is the colour its chrome already uses for
+hyperlinks (differs from kitty, which uses its `url_color` config).
+
+**Done** (two commits). Storage and protocol: `ImagePixelFormat` on `InlineImage`,
+`KittyFormat::{Indexed8, IndexedAlpha16}`, the raw-format decode path for both, `EINVAL`
+refusals for `a=f`/`a=c` (`IndexedAnimationUnsupported`, `IndexedCompositionUnsupported`), the
+interim upload guard. GUI: `image_palette.rs` (`ImagePaletteColors`, `ImagePalette` with an
+exact-equality generation, `resolve_indexed`), indexed textures re-uploaded when the
+generation changes, `indexed_image_colors_changed` in `frame_dirty.rs` (D2). A file holding
+more than `s × v × bpp` is read up to that length (as for RGB/RGBA); a longer direct payload is
+`EFBIG`. `draw_with_verts` grew to 17 parameters: 135.C25.
+Benchmark confirmation pending (orchestrator, 2026-11-21): the RGBA image path is claimed
+unchanged; `render_loop_bench` instanced, shaping and render groups are to be captured before
+(parent of `e9adbdf0`) and after on the next quiet slot.
+Captured 2026-11-22 (quiet machine; base worktree at `84fd1138`, HEAD `f5121cdc`): every
+group within ±5% after re-runs except `instanced_bg_decorated` (80x24 18.07 → 22.78 µs, 200x50
+99.95 → 120.24 µs) and `instanced_bg_decorated_dhl` (24.84 → 29.43 µs, 136.16 → 157.00 µs),
++15–26%, confirmed on re-run. **Over the 5% gate: stopped and reported.** No production line
+of `vertex.rs` or `decorations.rs` changed in that range. Bisected to `dd5a9dd4`: 135.C26,
+whose fix passes (see that entry).
+
+#### 135.14 — `e=` feature query
+
+Scope: `kitty_graphics.rs` (the `e` key), `GK` (the query branch), and tests.
+
+What (spec, "Querying support for protocol features"): `a=q` with `e=<action letter>` is a
+feature query. It requires `i` (with `I` only, or neither, it is silent; `i` and `I` both is
+the 135.3 `EINVAL`), honours `q`, ignores the payload and `m`, performs no action, and leaves
+the store and any in-progress chunked transfer untouched. The reply is `i=N,e=X,<keys>;OK`:
+`e` itself plus every other key of the query whose value is not the default and that
+freminal supports for action X with that value, the other keys interpreted as for action X.
+`a`, `i`, `I`, `m`, `q` and default-valued keys are never echoed. Decisions:
+
+- Default-valued keys are omitted even when sent explicitly (`t=d`, `f=32`, `x=0`): the spec
+  says so; kitty echoes an explicit `t=d`/`f=32` (differs from kitty).
+- `e` with an ASCII letter that is not an action freminal supports: `i=N;OK` without `e`
+  (kitty; consistent with the spec's "missing `e` means unsupported"). A non-letter value is
+  a parse error and the command is dropped silently (kitty's parser).
+- `e` on any action other than `q` is ignored and the command runs normally (kitty; the spec
+  only says `e` is allowed in queries).
+- The supported-key table is truthful to the code at the time 135.14 starts: before the
+  implementer is launched, the task lead audits each action's keys and values against the
+  implementation (after 135.2–135.13) and writes the table into this subtask. A key whose
+  behaviour Task 136 has not yet delivered (for example placement `z` layering, if still
+  approximate) is not reported.
+
+**Supported-key table (task-lead audit 2026-11-21, code at `95b8dec3`; evidence in the audit
+report).** Keys never echoed: `a`, `i`, `I`, `m`, `q`, and default-valued keys.
+
+| `e=`     | Reported keys and values                                                                                                                             |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `t`, `q` | `f` (8, 16, 24, 32, 100), `t` (`f`, `t`, `s` only while the policy allows host media), `o=z`, `s`, `v`, `S`, `O`, `N=1` (after 135.15)               |
+| `T`      | the `t` set, plus `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`, `p`, and `c`, `r`, `U=1`, `P`, `Q`, `H`, `V`; never `z`                                       |
+| `p`      | `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`, `p`, and `c`, `r`, `U=1`, `P`, `Q`, `H`, `V`; never `z`, never `N`                                              |
+| `f`      | `f` (24, 32, 100; not 8 or 16), `t` (policy as above), `o=z`, `s`, `v`, `S`, `O`, `x`, `y`, `c`, `r`, `z` (signed), `X=1`, `Y`, `N=1` (after 135.15) |
+| `a`      | `s` (1-3), `r`, `z` (signed), `c`, `v`                                                                                                               |
+| `c`      | `r`, `c`, `x`, `y`, `w`, `h`, `X`, `Y`, `C=1`                                                                                                        |
+| `d`      | `d` (all eleven targets, both cases), `x`, `y`, `z`                                                                                                  |
+
+Placement `z` is withheld: layering against text is not implemented until Task 136 (images
+always draw over text). The `d=` docstring in `GK` that calls some targets unsupported is
+stale (every target is implemented) and is corrected in 135.14.
+
+Ruling (orchestrator, 2026-11-21, option (a)): `c`/`r`, `U=1` and `P`/`Q`/`H`/`V` are
+reported on `T`/`p`: they are understood and functional, and their conformance gaps are owned
+by Task 136, which must re-audit this table when it closes them. `z` stays withheld (ignored,
+not partial). The gaps: Each works, but with gaps Task 136 owns: `c` or `r` alone does not derive
+the other axis from the aspect ratio (`c` and `r` together stretch, as ruled); `U=1` stretches
+instead of aspect-fitting and inherits placeholder diacritics from the last placeholder rather
+than the cell to the left; relative children do not follow a moved parent and lowercase
+deletes do not cascade.
+
+Host media under the `[security]` policy (maintainer decision 2026-11-21): while the policy
+refuses kitty file transmission, `t=f` and `t=t` are omitted from an `e=t`/`e=T`/`e=q`/`e=f`
+reply; when it allows it, they are reported. `t=s` is gated by the same policy in freminal
+(`medium_reads_host`), so it follows the same rule. Reason: the truthful-capability rule
+(`freminal-kitty-protocol-work`): a value the running config always refuses is not
+supported (differs from the spec's "understood" reading and from kitty, which reports them
+unconditionally). Tests cover both policy states.
+
+**Done.** `FeatureQueryTarget` on `KittyControlData.feature_query`; the reply body is built by
+`format_feature_query_reply_body` (the table above) and sent through
+`send_kitty_reply_formatted`, the single owner of `q`. Order: `i`, `e`, then the keys in ASCII
+order, uppercase first (matches the spec example). `N`, `C`, `U` (and `X` on `e=f`) are reported
+only when sent as exactly 1 (`SentFlagValues` keeps the raw values). The query runs before any
+chunk handling and leaves a transfer untouched; a continuation chunk carrying `e=` or raw
+flag values still continues the transfer. Stale `d=` docstring fixed.
+
+#### 135.15 — Usage hint `N` (transient)
+
+Added by orchestrator ruling 2026-11-21 (option (c), maintainer-approved). Runs before 135.14 (reorder approved
+by the orchestrator 2026-11-21, so 135.14's table can report `N=1`), and before 135.11 and 135.12.
+
+Scope: `kitty_graphics.rs` (the `N` key), `IS` (the hint on images and frames, eviction
+order), `GK` (transmit, `a=f`, `a=c`, the `e=` table), and tests.
+
+What (spec, "Usage hints"): `N` is a bitmask given when image or frame data is transmitted;
+the only defined bit is transient (`N == 1`). Freminal:
+
+- parses `N` into a typed value on the control data (a named domain enum or bitflag newtype,
+  never a `bool`); a non-numeric `N` is a parse error like any other bad numeric value;
+- stores the hint on the image (root frame) and on each frame; `N` has no effect on
+  placement commands;
+- base-quota eviction order becomes: transient images without placements first, then other
+  images without placements, then the oldest (the spec's existing order otherwise
+  unchanged; the just-inserted image stays protected);
+- a frame composited by `a=f` with a base frame, or by `a=c`, is transient if any frame
+  involved is transient;
+- the `e=` reply (135.14) reports `N=1` for `t`, `T`, `q` and `f`, never for `p` (other `N`
+  values are not reported);
+- the hint never bypasses 135.C8's frame-pool rule: a transient frame (composited or new)
+  that does not fit is refused with `ENOSPC` like any other.
+
+Storage (orchestrator ruling 2026-11-21, option (a)): a typed hint field on `InlineImage` and
+on `ImageFrame`; the scope extends to their struct-literal sites, field addition only.
+
+**Done** (`e=` reporting left to 135.14). `ImageUsageHint { Persistent, Transient }` (bit 0 of
+`N`; other bits ignored); `EvictionTier` orders unplaced transient, unplaced persistent, then
+placed, oldest first in each; `a=f` merges `N` with the base or edited frame's hint, `a=c`
+merges source and destination; `a=p` ignores `N`; deleting the root carries the promoted
+frame's hint. (A report that `cargo clippy --workspace --all-targets --all-features` fails was
+checked and does not reproduce; 135.C3 stays closed.)
+
+Tests: `N=1` on a transmit still stores the image; under base-quota pressure a transient
+unplaced image is evicted before an older non-transient unplaced one, and a placed transient
+image is not preferred; a composited frame inherits the hint (both `a=f`-with-base and
+`a=c`); the `e=` reply includes `N=1` for `e=t`/`e=T`/`e=q`/`e=f` and not for `e=p`; a
+transient frame over the frame pool is `ENOSPC`; `N=x` drops the command like other bad
+numerics.
+
+### Cleanup entries (Task 135)
+
+#### 135.C1 — Same image id in a pane's primary and alternate stores
+
+- **Surfaced:** 135.1 audit and the 135.4 design (task-135/graphics-conformance).
+- **Impact:** a kitty client may use the same `i=` on both screens of one pane. The GUI
+  texture cache (`freminal/src/gui/renderer/gpu.rs`) tells the two apart only by the pixel
+  `Arc` address and dimensions (an ABA case if an allocation is reused), and the per-pane
+  animation clocks (`freminal/src/gui/view_state.rs`) are keyed by id alone, so a screen
+  switch can carry one image's current frame and loop count over to the other. Pre-existing;
+  135.4 does not make it worse.
+- **Scope of fix:** key the GUI cache and the animation clocks by screen and id, or carry a
+  per-image generation in the snapshot that the GUI compares.
+- **Verification:** a test that switches screens between two animated images with the same
+  id and checks each keeps its own frame; a texture re-upload test across the switch.
+- **Scheduling:** Task 136 (not Task 135), which rewrites the placement model and the image
+  snapshot and is the next task to touch both GUI files.
+
+#### 135.C2 — `format_kitty_response_body` takes a bare `bool`
+
+- **Surfaced:** 135.2 review (`6c9488a6`).
+- **Impact:** `format_kitty_response_body(id, ok: bool, message)` is a bool parameter, which
+  `freminal-state-representation` forbids; call sites pass bare `true`/`false`.
+- **Scope:** `freminal-common/src/buffer_states/kitty_graphics.rs` and its callers in `GK`.
+- **Approach:** take `Result<(), KittyGraphicsError>` (the outcome `send_kitty_reply`
+  already has) and derive `OK` or the error text from it.
+- **Verification:** reply bytes unchanged; existing format tests pass.
+- **Scheduling:** Task 135, executed after 135.14 and before the final review.
+
+- **Done.** `format_kitty_response_body(id, Result<(), KittyGraphicsError>)`; bytes unchanged.
+
+#### 135.C3 — `cargo test -p freminal-terminal-emulator` does not compile alone
+
+- **Surfaced:** 135.2 and 135.3 implementer reports.
+- **Impact:** building the crate's tests on their own fails with type-inference errors in test
+  code (`assert_eq!(x, [])`, `serde_json`) in `ansi.rs` / `dcs.rs` tests, apparently through
+  feature unification; `cargo xtask test` (workspace) passes. A developer iterating on one
+  crate gets a red build. Pre-existing.
+- **Scope:** the failing test assertions only.
+- **Approach:** reproduce, then give the ambiguous assertions explicit types.
+- **Verification:** `cargo test -p freminal-terminal-emulator --no-run` and `cargo xtask test`
+  both pass.
+- **Scheduling:** Task 135, executed after 135.14 and before the final review.
+
+- **Closed, not reproducible** at `605ac1ec`: `cargo test -p freminal-terminal-emulator`
+  (with and without `--no-run`, a fresh target dir, `--all-features`, `--release`) and
+  `cargo test -p freminal-common -p freminal-terminal-emulator --no-run` all compile and pass;
+  `serde_json` is not in that crate's graph. The reports came from intermediate states of
+  135.2/135.3/135.7.
+
+#### 135.C4 — `CSI 15 t` reports the window, not the screen
+
+- **Surfaced:** 135.1 audit (`freminal/src/gui/rendering.rs` ~705-727).
+- **Impact:** `CSI 15 t` (xterm: size of the screen in pixels) answers the window's outer
+  rectangle in egui points.
+- **Scope:** `freminal/src/gui/rendering.rs`, the `ReportRootWindowSizeInPixels` arm.
+- **Approach:** answer the current monitor's size in physical pixels where winit/egui expose
+  it; if it is unavailable, the window's physical inner size (documented fallback).
+- **Verification:** a unit test of the size computation; manual check.
+- **Scheduling:** Task 135, executed with 135.9 (same file and reply path).
+
+- **Done** with 135.9.
+
+#### 135.C5 — An oversize kitty APC mid-transfer leaves the transfer receiving
+
+- **Surfaced:** 135.1 audit (`ansi_components/apc.rs` ~101-153, `GK` chunk state).
+- **Impact:** an APC over `MAX_APC_BYTES` is dropped by the parser before the handler sees it,
+  so a chunked transfer stays `Receiving` and the next chunk is appended after a hole: the
+  image is assembled from non-adjacent data (or fails its length check with a misleading
+  code).
+- **Scope:** the APC drop path and `GK`'s transfer state.
+- **Approach:** have the parser report a dropped oversize kitty APC to the handler (a typed
+  event, no payload), which abandons the transfer with `EFBIG` under the transfer's ids and
+  `q`, and swallows its remaining chunks.
+- **Verification:** a test that sends chunk 1, an oversize chunk 2 and a final chunk 3, and
+  checks one `EFBIG`, no stored image, and that the next command works.
+- **Scope extension approved** (orchestrator, 2026-11-21): `freminal-terminal-emulator/src/ansi_components/apc.rs`,
+  only for this change. A fuzz reproducer goes in `fuzz/regressions/` if the stuck state is
+  reachable from raw bytes (`freminal-trust-boundary`).
+- **Wider scope approved** (orchestrator, 2026-11-21): `freminal-common/src/buffer_states/terminal_output.rs`
+  (one payload-free variant), `apc.rs` (remember the `G` introducer across overflow),
+  `terminal_handler/mod.rs` (one arm in `process_outputs` only), `GK`, and a mechanical arm in
+  any exhaustive `TerminalOutput` match that stops compiling. Fuzz reproducer for the
+  oversize-mid-transfer case.
+- **Scheduling:** Task 135, executed after 135.C10 and before 135.7.
+- **Done.** `TerminalOutput::KittyGraphicsDropped` (payload-free) is emitted at the terminator of an
+  oversize `_G` APC; `handle_kitty_graphics_dropped` answers one `EFBIG` under the transfer's
+  ids and first-chunk `q` and enters `Discarding` (the dropped chunk may have been the last);
+  while idle or discarding it does nothing. `mod.rs`: one arm in `process_output_in_batch`.
+  Reproducer `kitty-oversize-chunk-mid-transfer` (1 MiB+; replay-only, since fuzzing runs with
+  `-max_len=65536`). Two tmux paths can still drop a wrapped chunk silently: 135.C13.
+
+#### 135.C6 — A pixel size over 65535 drops the whole PTY resize
+
+- **Surfaced:** 135.1 audit (`freminal-terminal-emulator/src/io/pty.rs`
+  `pty_size_from_terminal_size`).
+- **Impact:** if either pixel dimension exceeds `u16::MAX` the conversion fails and the
+  rows/columns change is lost too, so the child keeps the old grid.
+- **Scope:** `pty_size_from_terminal_size`.
+- **Approach:** a pixel dimension that does not fit is sent as 0 (unknown), never failing the
+  resize; rows and columns keep their checked conversion.
+- **Verification:** unit test with a 70000-pixel width: rows/cols set, pixel width 0.
+- **Scheduling:** Task 135, executed with 135.9 (same file).
+
+- **Done** with 135.9.
+
+#### 135.C7 — `f=100` decodes any format the `image` crate sniffs
+
+- **Surfaced:** 135.1 audit (`GK` `image::load_from_memory`).
+- **Impact:** the spec defines `f=100` as PNG; freminal also decodes GIF, JPEG and WebP sent
+  as `f=100`, widening the decoder attack surface reachable from terminal output.
+- **Scope:** `GK`'s PNG decode.
+- **Approach:** decode with the format fixed to PNG (`ImageReader::with_format`), in the same
+  change that adds 135.6's `Limits`; a non-PNG payload answers `EBADPNG` (direct) or the
+  collapsed `EBADF`.
+- **Verification:** a JPEG payload sent with `f=100` is refused.
+- **Scheduling:** Task 135, executed with 135.6.
+
+- **Done** with 135.6 (`26ff9eef`): `f=100` decodes as PNG only (`ImageReader::with_format`).
+
+#### 135.C8 — Animation-frame pool: refuse with `ENOSPC` instead of evicting
+
+- **Surfaced:** 135.1 audit (item 4). Ruled a defect by the orchestrator, 2026-11-21: the spec
+  describes only kitty's `ENOSPC` for frame storage, so kitty's behaviour is the tie-breaker.
+- **Impact:** when frames 2..N would exceed the frame pool (five times the base quota),
+  freminal evicts other images and answers `OK`; kitty refuses the new frame with `ENOSPC`.
+- **Scope:** `IS` (the animation pool accounting) and `GK` (`a=f`, `a=c`).
+- **Approach:** an `a=f` that would add a frame, or an `a=c` that would grow the stored frame
+  data, beyond the frame pool answers `ENOSPC` (a new `KittyGraphicsError` variant) and stores
+  nothing; other images are not evicted for frame data. Base-image quota eviction stays as
+  is: it matches the spec's "Image persistence and storage quotas" ("delete older images to
+  make space for the new one") and its delete-command note that images without placements
+  are deleted preferentially (freminal evicts unplaced images first, then the oldest).
+- **Verification:** tests at the pool boundary: a frame that exactly fills the pool is stored;
+  one byte over is `ENOSPC` with no image evicted; the same for a growing `a=c`.
+- **Scheduling:** Task 135, executed with 135.7 (animation).
+
+- **Done** with 135.7 (`0ed1625f`): a growing frame change past the pool answers `ENOSPC`;
+  frame data never evicts other images.
+
+#### 135.C9 — Deleting an image wipes its Unicode-placeholder cells
+
+- **Surfaced:** 135.4 implementer report (re-transmit reuses the `d=I` clear).
+- **Impact:** freminal stamps a U+10EEEE placeholder as an image cell, so `d=i`/`d=I` and a
+  re-transmit erase the placeholder cells. In kitty they stay text and show the image again
+  once a new virtual placement for that id exists. Pre-existing for `d=i`; 135.4 extends it
+  to re-transmit.
+- **Scope:** the placeholder representation in the handler and buffer.
+- **Approach:** keep placeholder cells as text that resolves against the virtual placement
+  at render time (part of 136's placement model).
+- **Verification:** place via placeholders, re-transmit the id, add a new `a=p,U=1`, and the
+  old placeholder cells show the new image.
+- **Scheduling:** Task 136 (not Task 135); it replaces placeholder stamping.
+
+#### 135.C10 — An abandoned transfer's spec-shaped tail chunks are not swallowed
+
+- **Surfaced:** 135.5 review.
+- **Impact:** `KittyTransfer::Discarding` swallows only actionless continuations. After an
+  abandoned transfer (chunk overflow, both-ids `EINVAL`), tail chunks that repeat the action
+  (`a=f,m=1` ... `a=f,m=0`, the spec's shape for frames) are taken as new commands, and the
+  last can store a partial frame or image.
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/mod.rs` (the `KittyTransfer`
+  enum: `Discarding` carries the abandoned `KittyAction`) and `GK` (the four abandon sites and
+  the dispatch). `mod.rs` is outside 135.5's scope; **approved by the orchestrator (2026-11-21)**, limited to
+  the `KittyTransfer` enum definition and any direct construction/match sites in `mod.rs`;
+  nothing else in `mod.rs` (Task 134 edits its text path concurrently).
+- **Approach:** `Discarding(KittyAction)`; swallow a chunk `continues_kitty_transfer` would
+  accept for that action, through its `m=0` chunk; a different explicit action is processed
+  normally.
+- **Verification:** after an over-cap `a=f` transfer (one `EFBIG`), tail chunks `a=f,m=1` and
+  `a=f,m=0` give no reply and no frame, and the next command works; the same for `a=t`.
+- **Scheduling:** Task 135, executed together with 135.C5 (same abandonment path), after 135.6.
+- **Done.** `KittyTransfer::Discarding(KittyAction)`; `continues_discarded_transfer` swallows a
+  chunk that is bare apart from a repeated `a=` of the abandoned action. `mod.rs`: the import
+  and the enum only.
+
+#### 135.C11 — Host-medium limits are not reachable from the fuzz targets
+
+- **Surfaced:** 135.6 (two of its five reproducers, `kitty-shm-name-over-max` and
+  `kitty-file-window-past-end`, replay only the refusal path, because `terminal_state` runs
+  with the default capabilities, which refuse `t=f`/`t=t`/`t=s`).
+- **Impact:** the shm-name and file-window limits are covered by unit tests only, not by
+  fuzzing.
+- **Scope:** the `terminal_state` fuzz target (or a new target) and its corpus.
+- **Approach:** a fuzz target that allows host media against a sandboxed fixture (a private
+  temporary directory and shm namespace created by the harness), never the real filesystem.
+- **Verification:** the two reproducers reach `read_file_window` / `shm_name_is_safe` under
+  coverage; `fuzz-replay` green.
+- **Scope** (orchestrator, 2026-11-21): `fuzz/fuzz_targets/`, `fuzz/Cargo.toml`, the fuzz
+  target registry in xtask if one exists, `fuzz/README.md`. A sandboxing design choice (for
+  example how to isolate shm names in CI) is a stop-and-propose.
+- **Scheduling:** Task 135 (orchestrator ruling 2026-11-21), executed before the final review.
+
+- **Design (orchestrator ruling 2026-11-22).** The required CI `fuzz-replay` runs with
+  `--sandbox none`, and a raw stream under `Allowed` chooses its own paths, so the sandbox
+  cannot be relied on. A new target `terminal_state_host_media` never feeds raw stream bytes:
+  it enables host media through `set_host_capabilities`, builds the kitty commands itself from
+  the decoded input (medium, fixture slot, `S`/`O`/`s`/`v`/`f`), and names only files and shm
+  objects inside a private per-iteration fixture (RAII guard; names limited to `[a-z0-9-]`),
+  so it is safe under `--sandbox none` by construction. Unit tests in the fuzz crate gate CI.
+  The two reproducers are re-expressed for it; the raw originals stay. Scope extension:
+  `terminal_state_host_media 10` in `fuzz/nightly-plan.txt`. No dictionary. Verification adds a
+  300 s run of the new target.
+- **Done.** `fuzz/src/host_media.rs` (decoder, `Fixture` RAII guard, 11 unit tests) and the
+  `terminal_state_host_media` target; reproducers re-expressed; 300 s run: 740,082 execs, no
+  crash, `cov: 7928`; PC-level coverage confirms `read_file_window` and `shm_name_is_safe` are
+  reached; no fixture files left behind. Raw-byte path traversal is deliberately not fuzzed by
+  this target (documented in `fuzz/README.md`).
+
+#### 135.C12 — `fuzz/Cargo.lock` still names version 0.13.0
+
+- **Surfaced:** 135.6 verification: `cargo xtask fuzz-replay` rewrites `fuzz/Cargo.lock`
+  (the `freminal-*` package versions) from `0.13.0` to `0.13.1-beta.1`.
+- **Impact:** every fuzz run leaves a modified tracked file; the version bump on the
+  integration branch did not refresh the fuzz lock file. Not caused by Task 135.
+- **Scope:** `fuzz/Cargo.lock`.
+- **Approach:** commit the regenerated lock file with the version bump.
+- **Verification:** `fuzz-replay` leaves the tree clean.
+- **Scheduling:** the integration branch `v0.13.1-conformance`, by the orchestrator (it
+  belongs with the version bump, not with a task branch); Task 135 restores the file after
+  each fuzz run meanwhile.
+- **Resolved** on the integration branch in `047ef8c3` (lock refreshed; `cargo xtask
+bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz runs until the
+  integration branch is merged into it.
+
+#### 135.C13 — A wrapped kitty chunk dropped on the tmux path leaves the transfer receiving
+
+- **Surfaced:** 135.C5 implementer report.
+- **Impact:** the 135.C5 fix covers an oversize kitty APC wherever the APC parser sees it,
+  including inside tmux passthrough (the unwrapped payload is re-parsed). Two other drops are
+  still silent: a `DCS tmux;` wrapper over `MAX_DCS_BYTES` (64 MiB) is dropped by the DCS
+  parser, and a payload nested deeper than `MAX_TMUX_PASSTHROUGH_DEPTH` is dropped in
+  `process_tmux_passthrough_queue`. A chunked transfer then appends the next chunk after a
+  hole, as in 135.C5.
+- **Scope** (approved by the orchestrator, 2026-11-21): the DCS parser's overflow path and
+  `state/internal.rs` (the dropped-wrapper path only).
+- **Approach:** when a dropped DCS is a tmux wrapper whose inner sequence starts with a kitty
+  APC (`ESC ESC _ G` after `tmux;`), or a too-deep passthrough payload is a kitty APC, emit
+  the same `TerminalOutput::KittyGraphicsDropped` event in stream order.
+- **Verification:** the 135.C5 handler tests repeated through a tmux wrapper over the DCS cap
+  and through over-deep nesting: one `EFBIG`, no image, the next command works; a fuzz
+  reproducer for each.
+- **Scheduling:** Task 135, after 135.7 and before 135.11, subject to the scope approval.
+
+- **Done.** `DcsKind` recorded at DCS overflow (bounded 4096-byte prefix, nested wrappers
+  followed); the depth drop in `process_tmux_passthrough_queue` emits `KittyGraphicsDropped`
+  for a kitty payload. Reproducer `kitty-chunk-dropped-for-tmux-nesting-depth`. The >64 MiB
+  case is covered at parser level only (the cap is a plain `const`). Follow-ups: 135.C18
+  (duplicate `undouble_esc`).
+
+#### 135.C14 — The GUI animation clock does not follow a deleted frame
+
+- **Surfaced:** 135.8 implementer report (`freminal/src/gui/view_state.rs`,
+  `tick_image_animations`).
+- **Impact:** the displayed frame lives in the GUI's per-image clock. After `d=f` removes an
+  earlier frame, the clock keeps its frame number, so it shows the wrong logical frame (the
+  old frame N+1); after a shrink it can also sit past the new last frame (a stopped image
+  then selects a frame that no longer exists). Only a forced frame (`a=a,c=`) is corrected,
+  because the tick re-snaps to it.
+- **Scope:** `IS` (`AnimationControl`) and `view_state.rs` (animation tick only), both already
+  in 135.7's scope.
+- **Approach:** with 135.7's one-shot seek generation, also publish a one-shot "frame deleted"
+  event (generation plus the deleted frame number) that the tick applies with the same rule
+  as the PTY side (shift down if after, keep if equal, clamp to the last); and clamp the clock
+  to the frame count on every tick.
+- **Verification:** tick tests: a clock on frame 4, frame 2 deleted, shows the old frame 4
+  (now 3); a clock on the last frame, that frame deleted, clamps; a stopped image never
+  selects a missing frame.
+- **Scheduling:** Task 135, executed with 135.7.
+
+- **Done** with 135.7 (`0ed1625f`): one-shot deletion events and a per-tick clamp; the
+  pending-deletion history followed in 135.C17.
+
+#### 135.C15 — The handler's cell size is a placeholder until the GUI's first resize
+
+- **Surfaced:** 135.9 implementer report.
+- **Impact:** `cell_pixel_width` / `cell_pixel_height` start at 8 × 16 and are replaced by
+  the GUI's first resize. A `CSI 14 t`, `CSI 16 t` or DECCOLM handled before that frame
+  reports pixel sizes computed from the placeholder instead of 0 (unknown).
+- **Scope** (approved by the orchestrator, 2026-11-21): one typed field on the handler struct
+  in `terminal_handler/mod.rs` (an enum, cell size known or unknown; no `bool`) and its uses
+  (`window_ops.rs`, `scroll_ops.rs`, the resize handler); nothing else in `mod.rs`.
+- **Approach:** the cell size is unknown until the first resize carries one; while unknown,
+  pixel sizes in replies and in the PTY size are 0.
+- **Verification:** a handler that has not been resized answers `CSI 14 t` with `4;0;0` and
+  sends a 0 pixel size on DECCOLM; after a resize both carry real values.
+- **Scheduling:** Task 135, executed after 135.10.
+
+- **Done.** `CellSizeKnowledge { Unknown, Reported }` (set when one resize carries both
+  dimensions non-zero; survives RIS/DECSTR like the metrics); `grid_pixel_size` is `(0, 0)`
+  while unknown, so `CSI 14 t`, DECCOLM and the in-band report send 0; image layout keeps the
+  8 × 16 fallback. `mod.rs`: the field and its initialiser only. `CSI 16 t` and the
+  XTSMGRAPHICS sixel geometry still use the placeholder: 135.C21.
+
+#### 135.C16 — `send_in_band_resize` multiplies without saturating
+
+- **Surfaced:** 135.9 implementer report (`terminal_handler/scroll_ops.rs`).
+- **Impact:** the in-band resize report (`CSI 48 ; …`) computes pixel sizes with unchecked
+  `u32` multiplication; a large grid times a large cell size could overflow (a panic in debug
+  builds, a wrapped value in release).
+- **Scope:** `send_in_band_resize` in `scroll_ops.rs`.
+- **Approach:** reuse the saturating `grid_pixel_size` helper 135.9 added.
+- **Verification:** a unit test with values whose product exceeds `u32::MAX` reports a
+  saturated value and does not panic.
+- **Scheduling:** Task 135, executed with 135.C15.
+
+- **Done** with 135.C15 (`send_in_band_resize` uses `grid_pixel_size`, saturating to
+  `u32::MAX`).
+
+#### 135.C17 — Two frame deletions between GUI ticks lose the first renumbering
+
+- **Surfaced:** 135.7 implementer report.
+- **Impact:** `AnimationControl.deletion` holds only the latest `d=f`. If two arrive before
+  the GUI ticks, the clock applies only the second renumbering; the per-tick clamp keeps it in
+  range, but it can show the wrong logical frame until the next seek or loop.
+- **Scope:** `IS` (`AnimationControl`) and `view_state.rs` (the tick).
+- **Approach:** carry a small bounded list of pending deletions (generation and frame each,
+  capped with a named constant; on overflow fall back to a reset to frame 1), applied in
+  order by the tick.
+- **Verification:** two deletions before one tick leave the clock on the same logical frame
+  as two ticks would; the overflow case resets to frame 1.
+- **Scheduling:** Task 135, executed after 135.C16.
+
+- **Done.** `AnimationControl` stays `Copy`: `deletion` plus `earlier_deletions` (the last
+  `MAX_PENDING_FRAME_DELETIONS` = 8), `record_deletion` / `pending_deletions(seen)`; the clock
+  replays them in order with a seek at its position, and resets to frame 1 when more than 8
+  behind (a seek issued after the newest deletion is still applied then; an older one is
+  dropped as unplaceable).
+
+#### 135.C18 — `undouble_esc` exists twice
+
+- **Surfaced:** 135.C13 implementer report.
+- **Impact:** a private copy of the tmux ESC-undoubling helper was added in
+  `ansi_components/dcs.rs` because the handler's (`terminal_handler/dcs.rs`, `pub(super)`) was
+  out of scope; two copies of one rule can drift.
+- **Scope:** both files; the shared helper moves to `ansi_components/dcs.rs` (`pub(crate)`)
+  and the handler uses it.
+- **Approach:** delete the handler copy and import the parser one; no behaviour change.
+- **Verification:** tmux passthrough tests and `fuzz-replay` unchanged.
+- **Scheduling:** Task 135, executed with 135.C19 and 135.C20, after 135.15 and before 135.C2.
+
+- **Done.** One `pub(crate) undouble_esc` in `ansi_components/dcs.rs`; the handler copy and
+  its tests moved there.
+
+#### 135.C19 — The dropped-chunk detectors miss an 8-bit C1 APC
+
+- **Surfaced:** 135.C13 implementer report; made a numbered entry by the orchestrator,
+  2026-11-21 (trust-boundary detector gap of the same class as 135.C13).
+- **Impact:** the APC overflow kind (`ApcKind`), the DCS overflow kind (`DcsKind`) and
+  `passthrough_payload_is_kitty_graphics` recognise a kitty command only as `ESC _ G`. A kitty
+  chunk introduced by the 8-bit C1 APC (`0x9F G`, accepted when 8-bit controls are in force)
+  inside a tmux payload or an oversize wrapper is dropped silently, leaving the transfer
+  receiving.
+- **Scope:** `ansi_components/dcs.rs` (`DcsKind`, `passthrough_payload_is_kitty_graphics`),
+  `ansi_components/apc.rs` if its kind detection is affected, and tests.
+- **Approach:** recognise both introducers wherever the parser itself would accept them as an
+  APC in that context (check how the re-parsed tmux payload handles C1: if the payload parser
+  does not accept `0x9F` as APC, a `0x9F G` payload is not a kitty command and must not be
+  reported; document the result).
+- **Verification:** tests for the 7-bit and 8-bit forms in both detectors (oversize wrapper and
+  depth drop), each asserting exactly one `EFBIG` where the parser would have run the chunk and
+  no event where it would not.
+- **Scheduling:** Task 135, executed with 135.C18.
+
+- **Done.** Finding (accepted by the orchestrator): no 8-bit detection is needed at a payload's
+  start (the handler requires a payload to start with ESC, and `ESC 0x9F` is not an APC to the
+  replay parser); the top-level 8-bit APC and `0x90 tmux;` were already covered. Tests pin
+  both. An 8-bit APC later in a payload under S8C1T: 135.C24.
+
+#### 135.C20 — No end-to-end test of the over-cap DCS drop
+
+- **Surfaced:** 135.C13 (the `DCS tmux;` wrapper over `MAX_DCS_BYTES` is tested only at the
+  parser level, because the 64 MiB cap is a plain `const`); made a numbered entry by the
+  orchestrator, 2026-11-21.
+- **Impact:** the handler's reaction to a wrapper dropped for size is untested end to end.
+- **Scope:** `ansi_components/dcs.rs` (the cap becomes injectable: a parameter or a test-only
+  constructor, production unchanged), the code that constructs the DCS parser if needed, and
+  a new end-to-end test (`tests/tmux_passthrough.rs` or `state/internal.rs` tests).
+- **Approach:** as 135.10 did for the file-read cap: production passes `MAX_DCS_BYTES`; a test
+  builds the parser chain with a small cap and runs chunk 1, an over-cap tmux-wrapped chunk, and
+  the final chunk through the handler.
+- **Verification:** exactly one `i=7;EFBIG:…` reply, no image, the next command works;
+  production cap unchanged (a test asserts the default).
+- **Scheduling:** Task 135, executed with 135.C18 and 135.C19.
+
+- **Done.** `DcsParser::with_cap` and a `#[cfg(test)]` cap on `FreminalAnsiParser`
+  (`ansi.rs`, approved; production unchanged, a test asserts the 64 MiB default); end-to-end
+  test with a 256-byte cap.
+- `bench_parse_sixel/400x300` (the DCS parser's per-byte `cap()`): 217.59 µs before
+  (`cb22a145^` sources), 215.16 µs and 214.65 µs after (−1.2%, −1.5%); no regression.
+
+#### 135.C21 — `CSI 16 t` and XTSMGRAPHICS geometry answer from the placeholder cell size
+
+- **Surfaced:** 135.C15 implementer report.
+- **Impact:** before the GUI's first resize, `CSI 16 t` answers `6;16;8` and the
+  XTSMGRAPHICS sixel-geometry read (`reports.rs`) answers a text-area size from the 8 × 16
+  placeholder, so a fast client can size images from invented metrics.
+- **Scope:** `terminal_handler/window_ops.rs` (`ReportCharacterSizeInPixels`) and
+  `terminal_handler/reports.rs` (sixel geometry).
+- **Approach** (orchestrator ruling 2026-11-21, option (a)): while the cell size is unknown,
+  `CSI 16 t` replies `CSI 6;0;0 t` and the XTSMGRAPHICS sixel-geometry read returns its failure
+  status; both use real values after the first resize. (Rejected: silence until known, and the
+  placeholder.)
+- **Verification:** for both replies, a test on an unresized handler and one after a resize.
+- **Scheduling:** Task 135, executed with 135.C17 once decided.
+
+- **Done** (`14d53733`): `CSI 16 t` answers `6;0;0` and the XTSMGRAPHICS geometry read `?2;3S` until
+  the cell size is known.
+
+#### 135.C22 — Dropped-chunk detection looks only at the start of a tmux payload
+
+- **Surfaced:** 135.C18–C20 implementer analysis.
+- **Impact:** `passthrough_payload_is_kitty_graphics` and `DcsKind` test only the payload's
+  first sequence. A kitty chunk that follows another sequence in the same tmux payload
+  (`ESC [ m ESC _ G…`) is not reported when that payload is dropped (depth or size), so the
+  transfer is left receiving with a hole.
+- **Scope:** `ansi_components/dcs.rs` (both detectors) and tests.
+- **Approach:** scan a bounded prefix of the payload for an `ESC _ G` (as the un-doubling for
+  its depth leaves it) at any sequence start, not only at offset 0; the bound is a named
+  constant.
+- **Verification:** a dropped payload `ESC [ m` + kitty chunk reports one drop; a payload with
+  no kitty APC within the bound reports none.
+- **Scheduling:** Task 135, executed with 135.C18–C20.
+
+- **Done.** Both detectors scan the first `KIND_PREFIX_BYTES` (4096) for `ESC _ G` at any
+  sequence start, following nested wrappers; bound tests at and past the prefix.
+
+#### 135.C23 — The animation tick regressed 28% on `image_animation_tick`
+
+- **Surfaced:** the 135.7 after-capture (see the numbers under 135.7). Gate: 15%.
+- **Impact:** about +13% from 135.7 (per-tick one-shot event checks and the gapful-frame
+  scan) and about +9% from 135.C17 (`AnimationControl` grew by the 7-entry deletion history
+  and is copied per image per tick).
+- **Scope:** `IS` (`AnimationControl` layout) and `freminal/src/gui/view_state.rs` (the tick),
+  plus `GK` if the deletion history moves.
+- **Approach:** borrow `AnimationControl` instead of copying it; short-circuit the event
+  checks when no generation changed (the common case); compute gaps only when a frame is due;
+  keep the deletion history out of the per-tick hot data if borrowing alone is not enough. Any
+  approach that changes ruled behaviour is proposed first.
+- **Verification:** all animation tests unchanged and green; `image_animation_tick` within 15%
+  of `before_135_7` (276.71 ns) on a quiet machine.
+- **Scheduling:** Task 135, next (before 135.C18–C20); the re-capture waits for a quiet slot.
+
+- **Done** (`40bb6598`). Re-capture (2026-11-21, quiet machine, HEAD `652b764a` code):
+  278.72 ns and 278.69 ns, +3.2% / +2.8% against `before_135_7` (276.71 ns); within the gate.
+  The gap is not cached in the clock (a stored gap can change with no generation change).
+
+#### 135.C24 — An 8-bit APC later in a dropped tmux payload is not detected under S8C1T
+
+- **Surfaced:** 135.C18–C22 implementer report.
+- **Impact:** a dropped payload such as `ESC [ m` + `0x9F G…`, replayed under S8C1T, would
+  have run the kitty chunk, but the detectors do not know the 8-bit mode, so the drop is not
+  reported and the transfer is left receiving.
+- **Scope:** `ansi_components/dcs.rs` (`passthrough_payload_is_kitty_graphics`, `DcsKind`),
+  `state/internal.rs` (pass the wire modes into the depth-drop check), and the DCS parser's
+  view of the S8C1T state for the oversize case; tests.
+- **Approach:** pass the 8-bit-controls state in force into both detectors; recognise `0x9F G`
+  at a sequence start after the first only when 8-bit controls are in force and the byte is
+  not a UTF-8 continuation, as the replay parser does.
+- **Ruling (orchestrator, 2026-11-22):** the detectors carry the DECANM (VT52) state as well
+  as S8C1T (VT52 mode disables 8-bit C1 controls), as a small `Copy` pair of the existing
+  typed enums. The 8-bit check replays the bounded prefix through a fresh parser seeded with
+  the modes in force, so it matches the replay parser exactly; it runs only when a chunk is
+  dropped.
+- **Verification:** under S8C1T a dropped `ESC [ m` + `0x9F G` payload reports one drop; in
+  7-bit mode it reports none; both detectors.
+- **Scheduling:** Task 135, executed after 135.15 and before 135.C2.
+
+- **Done.** `ReplayModes { vt52_mode, s8c1t_mode }`; the 8-bit scan replays the prefix through a
+  seeded parser (only when it holds a `0x9F`); `DcsParser::with_replay_modes`, set from
+  `new_dcs_parser` (`ansi.rs`); the depth drop passes `wire_modes`. Reproducer
+  `kitty-8bit-apc-dropped-for-tmux-nesting-depth`. Follow-ups: 135.C27.
+
+#### 135.C25 — `draw_with_verts` has 17 parameters
+
+- **Surfaced:** 135.13 GUI half (the image-palette argument made it 17, under an existing
+  `too_many_arguments` allow).
+- **Impact:** `freminal-extend-or-extract`: the draw entry point keeps growing in place; every
+  new per-frame input adds a parameter to it and its callers (`widget.rs` twice, `headless.rs`).
+- **Scope:** `freminal/src/gui/renderer/gpu.rs` (`draw_with_verts` and its tests),
+  `renderer/headless.rs`, `terminal/widget.rs` (the two call sites).
+- **Approach:** group the per-frame inputs into one borrowed struct (vertex slices, viewport and
+  cell size, background, image palette, images), remove the allow; no behaviour change.
+- **Verification:** tests unchanged and green; `check-gl-pixel` green; the allow is gone.
+- **Scheduling:** Task 135, executed after 135.C11 and before 135.11.
+- **Done** (no behaviour change): `FrameDrawInputs<'a>` (`Copy`, 14 fields); the allow is gone.
+  **Pending render-path confirmation** (`render_loop_bench` instanced and render groups, parent
+  of the C25 commit against HEAD, 5% gate) in the next quiet slot. `draw_with_cursor_only_update`
+  (15 parameters, same allow): 135.C28.
+- **Render-path confirmation (2026-11-22, quiet, base `1a6d0f06^`, HEAD `2ef811b8`, two interleaved
+  passes + a confirming pair):** all `render_terminal_text*` and `instanced_*` groups within ±3%
+  except `instanced_bg_partial_dirty` sparse 10% all rows 5.31 → 5.76 µs (+8%) and one row 110 →
+  120 ns (+8%), and `instanced_bg` 80x24 ~50 → ~55 ns (+10%, nanosecond-scale). **Over the 5%
+  gate: stopped and reported.** `vertex.rs` (the benchmarked builder) is unchanged in the range;
+  the same sparse cases moved the other way (5.80 → 5.32 µs) at 135.C26, so this looks like the
+  same layout/codegen sensitivity.
+- **Render-path confirmation passed** (see 135.C31).
+
+#### 135.C26 — `instanced_bg_decorated` regressed about 20% at the 135.13 GUI commit
+
+- **Surfaced:** the 135.13 render-path confirmation (2026-11-22). Interleaved bisection, two
+  passes, same session (µs; 80x24 / 200x50 / dhl 80x24 / dhl 200x50):
+  base `84fd1138` 19.41/99.11/25.09/132.71 and 18.38/101.54/24.90/138.27; storage half
+  `e9adbdf0` 18.70/100.75/24.94/136.46 and 18.17/98.99/24.65/133.51; GUI half `dd5a9dd4`
+  22.51/118.46/29.40/159.40 and 22.33/119.24/29.72/157.41; `23aa164d` and HEAD equal to
+  `dd5a9dd4`. The step is at `dd5a9dd4`, the 135.13 GUI commit.
+- **Attribution:** that commit changes no line of the bench's code path
+  (`decorations::push_run_decorations`, `vertex.rs` production, `colors.rs`). `perf record`
+  shows a codegen change in the unchanged function: `internal_color_to_gl` is no longer a
+  separate symbol (inlined), and the libm `fmaf` share doubles (4.5% to 9.6%) — the
+  `f32::mul_add` calls in `decorations.rs` compile to software `fmaf` calls on this target,
+  and the new inlining around them costs more. A layout/codegen artifact of crate-level
+  inlining decisions, not new work. (`perf stat` with `--profile-time` was inconclusive:
+  instructions include setup and the iteration count differs.)
+- **Impact:** about +20% on decorated background-instance builds (underlines, strikethrough,
+  curly underlines), a render hot path; RGBA images and plain text are unaffected.
+- **Scope:** `freminal/src/gui/renderer/decorations.rs` (and `colors.rs` if inlining
+  attributes are needed).
+- **Approach** (orchestrator ruling 2026-11-22; `clippy::nursery` is denied, so
+  `suboptimal_flops` is a hard lint and no `#[expect]`/`#[allow]` is added for it), in order:
+  (1) stabilise inlining: `#[inline]` on `internal_color_to_gl` and the decoration helpers, or
+  restructure so the hot loop does not depend on that inlining decision; (2) if the profile
+  shows the software `fmaf` call itself dominates, restructure the geometry so it needs fewer
+  fused operations (hoist invariant products out of the loop), clippy-clean. A remedy needing a
+  lint suppression or changing rendered output is proposed first. Re-measure all `instanced_*`
+  groups in a quiet slot (requested from the orchestrator).
+- **Verification:** `instanced_bg_decorated` and `_dhl` within 5% of base on a quiet machine;
+  decoration tests, `check-gl-pixel` and the pixel-harness output unchanged.
+- **Scheduling:** Task 135, next after 135.14, needs a quiet slot to verify.
+
+- **Done** (`ec6c56d4`): the four underline-style helpers are `#[inline(never)]`; curly strips reuse
+  each edge; dotted offsets are cached per run; output bit-identical. Re-measured 2026-11-22 against
+  `84fd1138`: `instanced_bg_decorated` −7.1% / −9.0%, `_dhl` −6.1% / −6.5%, every other
+  `instanced_*` group within ±3%. Passes the gate.
+
+#### 135.C27 — Dropped-chunk detector mode tracking: VT52, nested wrappers, duplicate type
+
+- **Surfaced:** 135.C24 implementer report (three findings, one entry, one fix).
+- **Impact:**
+  - The 7-bit `ESC _ G` scan ignores VT52 mode, where `ESC _` is not an APC: a dropped payload
+    in VT52 mode can abandon a transfer the replay would never have touched (false positive).
+  - A nested `DCS tmux;` wrapper inside a payload is classified under the modes at the outer
+    payload's start; an S8C1T or DECANM change earlier in the same payload is not carried in.
+  - `ReplayModes` (`ansi_components/dcs.rs`) duplicates the private `WireModes`
+    (`state/internal.rs`).
+- **Scope:** `ansi_components/dcs.rs` (the scans), `state/internal.rs` (`WireModes`), tests.
+- **Approach:** make the 7-bit scan honour `Decanm` (no APC in VT52); classify a nested wrapper
+  with the modes the seeded replay parser holds at that point (the 8-bit scan already runs
+  one; extend it to report the nested wrapper's start state); replace `WireModes` with
+  `ReplayModes` (or the reverse) so one type carries the pair.
+- **Verification:** a VT52-mode dropped `ESC _ G` payload reports nothing; a payload that sets
+  S8C1T and then nests a wrapper around `0x9F G` reports one drop; existing tests green.
+- **Scheduling:** Task 135, executed after 135.C25 and before 135.11.
+- **Done.** `ModesAlongStream` tracks DECANM/S8C1T through the payload for the 7-bit scan and
+  nested wrappers; `WireModes` removed in favour of `ReplayModes`. Mode changes inside an earlier
+  wrapper's own payload are not applied to a later sibling, which matches the replay parser
+  (it does not read into a wrapper's payload either).
+
+#### 135.C28 — `draw_with_cursor_only_update` has 15 parameters
+
+- **Surfaced:** 135.C25 implementer report.
+- **Impact:** the cursor-only draw path keeps a `too_many_arguments` allow, as do the test
+  helpers `draw` / `draw_with_colors` in `gpu.rs`'s `upload_byte_attribution_tests`.
+- **Scope:** `freminal/src/gui/renderer/gpu.rs` (the function, the test helpers),
+  `terminal/widget.rs` (its two call sites), `renderer/headless.rs` if it calls it.
+- **Approach:** its own borrowed `CursorOnlyDrawInputs<'a>` (it shares only `deco_verts` and
+  `image_draw_order` with `FrameDrawInputs`, and adds three float totals); the test helpers
+  take `FrameDrawInputs`; remove the three allows. No behaviour change.
+- **Verification:** tests and `check-gl-pixel` green; no `too_many_arguments` allow left in
+  `gpu.rs`; included in the C25 render-path confirmation run.
+- **Scheduling:** Task 135, executed after 135.C27 and before 135.11.
+- **Render-path confirmation passed** (see 135.C31).
+
+#### 135.C29 — A compressed raw payload that inflates short: `ENODATA`
+
+- **Surfaced:** 135.11 audit: the plan said `ENODATA` in the 135.3 matrix and "any other length
+  is `EINVAL`" in the 135.6 parameters.
+- **Ruling (orchestrator, 2026-11-22):** `ENODATA` (the 135.3 matrix, and kitty's "insufficient
+  image data"); an inflate past the `s × v × bpp` limit stays `EINVAL`. The 135.6 parameter text
+  is superseded on this point.
+- **Scope:** `GK` (the `o=z` raw path) and its tests, only if the code does not already answer
+  `ENODATA` for a short result (the 135.13 report says it does; verify).
+- **Verification:** a unit test, and the 135.11 suite pins it (direct medium: `ENODATA`; host
+  medium: the collapsed `EBADF`).
+- **Scheduling:** Task 135, before 135.11 is committed.
+- **Closed, no code change:** the code already answers `ENODATA` for a short inflate on a
+  direct medium; pinned by `compressed_data_that_inflates_short_is_enodata` in the 135.11 suite.
+
+#### 135.C30 — A self-parent relative placement answers `ECYCLE`, not `EINVAL`
+
+- **Surfaced:** 135.11 audit (the 135.1 matrix lists a placement made its own parent as
+  `EINVAL`; the code reports `ECYCLE`, because the case falls out of the ancestor-chain walk).
+- **Impact:** a client sees the wrong error code for one relative-placement misuse.
+- **Scope:** the relative-placement validation in `GK`, which Task 136 rewrites.
+- **Approach:** check `P`/`Q` against the placement's own image and placement id before the
+  cycle walk and answer `EINVAL`.
+- **Verification:** a test for `a=p,i=1,p=1,P=1,Q=1` answering `EINVAL`.
+- **Scheduling:** Task 136 (not Task 135), with the placement model rewrite; 135.11 does not pin
+  this case.
+
+#### 135.C31 — Background-instance build regressed about 8% at the 135.C28 commit
+
+- **Surfaced:** the 135.C25/C28 render-path confirmation. Interleaved bisection (2026-11-22,
+  quiet; base `1a6d0f06^`, C25 `1a6d0f06`, C28's parent `0cdedc43^`, HEAD; two passes):
+  `instanced_bg_partial_dirty` sparse 10% all rows 5.38/5.34, 5.45/5.40, 5.42/5.40,
+  5.83/5.75 µs: the step is at `0cdedc43` (135.C28). The one-row sparse case and
+  `instanced_bg` 80x24 (nanoseconds) move by a few ns between every point and are within noise
+  of the step.
+- **Attribution:** C28 changes no line of `vertex.rs`. `perf record` on the sparse case: at
+  C28's parent `internal_color_to_gl` is inlined into `build_background_instances` (90.7%) with
+  `ResolvedColors::rgb` out of line (5.7%); at HEAD `internal_color_to_gl` is an out-of-line call
+  taking 21.3% (`build_background_instances` 75.0%). A crate-level inlining decision flipped, as
+  in 135.C26, not new work.
+- **Impact:** about +8% on sparse background-instance builds (the common case of a mostly
+  default-background screen with some coloured cells).
+- **Scope:** `freminal/src/gui/colors.rs` (`internal_color_to_gl`) and
+  `freminal/src/gui/renderer/vertex.rs` (`build_background_instances`), with their tests.
+- **Approach** (no lint suppression, no behaviour change): (1) `#[inline]` on
+  `internal_color_to_gl`, then confirm the decorated benches do not regress (135.C26 measured
+  `#[inline]` there as worse, but before the decoration style loops were taken out of line);
+  (2) if that is not stable, make `build_background_instances` independent of the decision:
+  convert a run's colour once (the previous cell's colour and its converted value are reused
+  when unchanged) so the call leaves the per-cell hot path. Output bit-identical.
+- **Verification:** `instanced_*` and `render_terminal_text*` within 5% of base `1a6d0f06^` on a
+  quiet machine (decorated cases included); vertex tests unchanged and green.
+- **Scheduling:** Task 135, now (before 135.11 is resumed); the confirmation needs a quiet slot.
+
+**Confirmed (2026-11-22, quiet machine; base `1a6d0f06^`, HEAD `bd3a85cb`, two interleaved passes):** every
+`render_terminal_text*` and `instanced_*` group within ±5% or faster; `bg_partial_dirty` sparse
+−23.0% (all rows) and −24.7% (one row), `instanced_bg_indexed` −4.8% / −3.4%, `instanced_bg`
+80x24 +0.3%, decorated −1.6% to −2.8%. 135.C25, 135.C28 and 135.C31 pass the gate.
+
+#### 135.C32 — `cargo xtask check-docs` failed on the feature-query docs
+
+- **Surfaced:** 135.C31 amendment implementer report; introduced by 135.14.
+- **Impact:** the public doc of `format_feature_query_reply_body` linked the private
+  `FEATURE_REPORT_KEYS` and `feature_query_value`, so `check-docs` (`-D warnings`) failed.
+- **Done:** the two links became code spans; `check-docs` clean.
+
+#### 135.C33 — `MAX_KITTY_DATA_BYTES` docs claim to match kitty's value
+
+- **Surfaced:** 135.12 implementer report.
+- **Impact:** the doc comments on `MAX_KITTY_DATA_BYTES` and `MAX_KITTY_FILE_BYTES` in `GK` say
+  they match kitty's `MAX_DATA_SZ` (400 MiB); kitty's value is 400,000,000 bytes and freminal's
+  400 MiB (419,430,400) is a recorded, accepted difference.
+- **Scope:** the two doc comments in `GK`.
+- **Approach:** state freminal's value and that kitty's is 400,000,000 bytes (the difference is
+  under 5% and only loosens the cap slightly); cite the spec/kitty limit, no plan reference.
+- **Verification:** `check-docs` and clippy clean.
+- **Scheduling:** Task 135, right after 135.12.
+
+#### 135.C34 — Older images with the same number become unreachable by `I=`
+
+- **Surfaced:** the final branch review (R10); pre-existing.
+- **Impact:** `ImageStore::remove` drops the `number_to_id` entry, so deleting or replacing the
+  newest image with number N leaves older stored images with that number unreachable by `I=N`;
+  kitty finds the newest image that still exists with that number.
+- **Scope:** `freminal-buffer/src/image_store.rs` (`number_to_id`, `remove`,
+  `newest_id_for_number`) and the delete-by-number paths in `GK`.
+- **Approach:** keep every image's number on the image (or a number-to-ids multimap) and resolve
+  "newest existing" at lookup time.
+- **Verification:** two images with `I=7`; delete the newer; `a=p,I=7` places the older.
+- **Scheduling:** Task 136 (not Task 135): it rewrites the delete family (`d=n/N`) and the
+  placement lookups that depend on this.
+
+### Final review (2026-11-23)
+
+A reviewer over `6e02968a..HEAD` against this section found no blocking defects. Dispositions:
+R1 (chunked `a=q` failure reply ids), R2 (chunked re-transmit frees the old image at the first
+chunk), R3 (`t=s` raw reads capped at the pixel size), R4 (`t=s,S=0` reads the whole object, per
+the spec's single `S` definition; Windows still requires `S`), R6, R7, R11 and R12 fixed in the
+final-review commit; R5 (closing notes for C7, C8, C14, C21, C26) and R8 (heading) fixed in this
+section; R9 linked in Task 136's activation note (orchestrator-authorised); R10 is 135.C34
+(Task 136).
 
 ## Task 136 — Graphics Placement Model & Z-Layers (stub, v0.13.1)
 
@@ -745,7 +2095,10 @@ the new image's own rows when the cursor is mid-screen.
 **Activation note (2026-11-21).** Decomposed when Phase 2 starts, after Task 134 merges: both
 rewrite `Buffer::insert_text` (the text-over-image sweep at `buffer/mod.rs` ~1039–1052), the
 `Cell` struct (`image` field) and the handler's placeholder path. 136 absorbs Task 135 part B
-(the delete family). Recon facts to carry into the decomposition:
+(the delete family). Recon facts to carry into the decomposition: It must also re-audit the 135.14 feature-query table (`c`/`r`, `U=1`, `P`/`Q`/`H`/`V`, and
+placement `z`) once it closes their gaps (added with orchestrator authorisation, 2026-11-21). Its decomposition must also take up cleanup entries 135.C1, 135.C9, 135.C30 and 135.C34,
+recorded in Task 135's section and scheduled here (added with orchestrator authorisation,
+2026-11-23).
 
 - A partial handler-side placement store already exists: `RealPlacement` and
   `VirtualPlacement` in `real_placements` / `virtual_placements`
@@ -859,6 +2212,58 @@ Phase 2 against the seam as built, on `task-137/keyboard-encoder`.
 ### Subtasks (Phase 1: harness and seam)
 
 Verification, prohibitions and stop condition are as for Task 134's subtasks.
+
+- **Done.** `CSI 16 t` answers `6;0;0` and the XTSMGRAPHICS geometry read `?2;3S` while
+  `CellSizeKnowledge::Unknown`; real values after the first resize (the geometry read now
+  uses `grid_pixel_size`).
+
+- **Done** (`ec6c56d4`): `#[inline(never)]` on the four underline-style helpers (adding
+  `#[inline]` made it 14% worse in instructions, so the loops were taken out of line instead),
+  curly strips reuse each edge, dotted offsets cached per run (16-entry stack cache); output
+  bit-identical (hash over all styles and metrics). Re-measure 2026-11-22, quiet machine, two
+  interleaved passes against the `84fd1138` base: `instanced_bg_decorated` 80x24 −7.1%,
+  200x50 −9.0%, `_dhl` −6.1% / −6.5%; every other `instanced_*` group within ±3% (the sparse
+  background cases −6 to −9%). **Passes the gate**; 135.13's render-path confirmation passes.
+- **Done** (no behaviour change): `CursorOnlyDrawInputs`, `BackgroundInstanceUniforms`, test helpers
+  on `FrameDrawInputs`, the stale `draw_images` allow removed; no `too_many_arguments` left in
+  `gpu.rs`. Pending render-path confirmation together with 135.C25.
+- **Implemented** (step 2; `#[inline]` alone made the decorated build +9.7% in instructions, as
+  in 135.C26, and was reverted): `build_background_instances` converts a run's colour only when
+  the colour or faintness changes; bit-identical (a test compares against per-cell conversion).
+  Instructions per iteration: sparse −6.0%, decorated −1.8%, decorated DHL −0.4%; the decorated
+  profile keeps its C26 shape. **Pending the quiet-slot confirmation** with 135.C25 and C28.
+- **Confirmation (2026-11-22, quiet; base `1a6d0f06^`, HEAD `8ff26afc`; two interleaved passes plus a
+  confirming pair):** sparse −8.8% / −8.6% and the decorated cases −1.4% to −2.0% (fixed), but
+  `instanced_bg_indexed` 80x24 4.21 → 4.42 µs (+5.0%) and 200x50 20.81 → 22.14 µs (+6.4%), and
+  `instanced_bg` 80x24 50.6 → 54.0 ns (+6.8%, nanosecond-scale, the step bisected to C25).
+  Everything else within ±5% after the confirming pair (`ansi_heavy`/`bursty` first-pass outliers
+  did not repeat). **Over the 5% gate: stopped and reported.**
+- **Amendment (orchestrator ruling 2026-11-22):** profile `instanced_bg_indexed` and
+  `instanced_bg` 80x24 at base and HEAD with `perf` (no quiet slot needed); if the memo is the
+  cause, replace it with a small per-call palette cache (option (b)) unless the profile shows a
+  per-row memo (option (a)) is clearly better, with the evidence reported; no lint suppression,
+  bit-identical output (the equivalence test extended to indexed palettes). Runs after 135.11 is
+  committed (one implementer at a time); then one quiet slot for the full `instanced`/`render`
+  confirmation against `1a6d0f06^`.
+- **Profile and ruling (2026-11-22):** at base `internal_color_to_gl` is inlined into
+  `build_background_instances`; at HEAD it is an out-of-line call (2.9% of `instanced_bg_indexed`,
+  whose runs change colour almost every run), so the memo saves nothing there and adds a
+  compare-and-store. Fix (orchestrator ruling, option c′): a private `#[inline]` core conversion
+  holding the body; `pub fn internal_color_to_gl` stays out of line as a thin wrapper (the
+  decoration path keeps its 135.C26 shape); `build_background_instances` calls the core directly.
+  `perf` must show it inlined into the background builder; if the compiler declines the hint, stop
+  and report (no `#[inline(always)]`: `clippy::inline_always` is denied). The memo stays only if
+  the profile shows it still pays on the sparse case.
+- **Amendment done** (`63f2b7e4`): `internal_color_to_gl_core` (`pub(super)`, `#[inline]`) holds the
+  body; `pub fn internal_color_to_gl` is an `#[inline(never)]` wrapper (without it LLVM inlined
+  the wrapper into `push_run_decorations`, +2.5% instructions on the decorated build). `perf`: no
+  conversion symbol left in `instanced_bg_indexed` or sparse. Instructions per iteration against
+  the previous HEAD: sparse −8.8%, indexed 200x50 −4.5%, indexed 80x24 −4.3%, `instanced_bg`
+  80x24 −3.1%, decorated +0.1%. The memo is kept (it pays about 9% on sparse; without it indexed
+  would be about 4% lower still). Equivalence test covers all 256 palette indices, faint and not.
+  Wall-clock confirmation against `1a6d0f06^` pending a quiet slot.
+- **Done.** Both comments state 400 MiB against kitty's 400,000,000 bytes; the file-cap comment
+  also says the read is limited to the `S` window or the raw pixel size first.
 
 #### 137.1 — Audit: golden vectors, egui-winit emission, side modifiers (READ-ONLY)
 

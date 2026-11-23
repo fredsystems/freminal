@@ -49,6 +49,20 @@ pub(super) enum AltScreenAction {
     Leave,
 }
 
+/// Whether the handler's cell pixel size came from the GUI.
+///
+/// The stored cell size starts at a placeholder so image layout has something
+/// to divide by; the placeholder must not be mistaken for the real font
+/// metrics when telling the child a pixel size, so the child is told 0
+/// (unknown) until a resize carries a real cell size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CellSizeKnowledge {
+    /// No resize has carried a cell size yet; the stored size is a placeholder.
+    Unknown,
+    /// A resize carried a non-zero cell width and height.
+    Reported,
+}
+
 impl TerminalHandler {
     /// Handle LF (Line Feed) — advance cursor to the next line, scrolling if needed.
     pub fn handle_newline(&mut self) {
@@ -242,7 +256,9 @@ impl TerminalHandler {
     ///
     /// Also updates the stored pixel-per-cell dimensions used for building
     /// `PtyWrite::Resize` payloads.  Zero values for the pixel dimensions are
-    /// ignored (the stored value is not overwritten).
+    /// ignored (the stored value is not overwritten).  The cell size counts as
+    /// known once a single call carries both a non-zero width and a non-zero
+    /// height; a call with a zero dimension leaves that knowledge unchanged.
     ///
     /// `scroll_offset` is **always `0`** here — it is owned by `ViewState` on
     /// the GUI side.  The PTY thread never holds a scroll offset.  `set_size`
@@ -268,6 +284,9 @@ impl TerminalHandler {
         if cell_pixel_height > 0 {
             self.cell_pixel_height = cell_pixel_height;
         }
+        if cell_pixel_width > 0 && cell_pixel_height > 0 {
+            self.cell_size_knowledge = CellSizeKnowledge::Reported;
+        }
         // scroll_offset is owned by ViewState on the GUI side; the PTY thread
         // always passes 0 when resizing.
         let _new_offset = self.buffer.set_size(width, height, 0);
@@ -292,15 +311,35 @@ impl TerminalHandler {
         let Ok(height_u32) = u32::value_from(height) else {
             return;
         };
-        let px_w = width_u32 * self.cell_pixel_width;
-        let px_h = height_u32 * self.cell_pixel_height;
+        let (grid_px_w, grid_px_h) = self.grid_pixel_size(width, height);
+        let px_w = u32::value_from(grid_px_w).unwrap_or(u32::MAX);
+        let px_h = u32::value_from(grid_px_h).unwrap_or(u32::MAX);
         self.write_csi_response(&format!("48;{height_u32};{width_u32};{px_h};{px_w}t"));
+    }
+
+    /// The pixel size of a `cols` x `rows` grid at the handler's cell size:
+    /// `(cols x cell width, rows x cell height)`, saturating.
+    ///
+    /// This is the size `CSI 14 t` reports and the pixel size the kernel's
+    /// window size (`TIOCGWINSZ`) carries. The cell size is the one the GUI
+    /// last reported; until its first resize the size is unknown and both
+    /// dimensions are 0, which is how the window size ioctl and the report
+    /// sequences express "no pixel size".
+    pub(super) fn grid_pixel_size(&self, cols: usize, rows: usize) -> (usize, usize) {
+        match self.cell_size_knowledge {
+            CellSizeKnowledge::Unknown => (0, 0),
+            CellSizeKnowledge::Reported => {
+                let cell_w = usize::value_from(self.cell_pixel_width).unwrap_or(usize::MAX);
+                let cell_h = usize::value_from(self.cell_pixel_height).unwrap_or(usize::MAX);
+                (cols.saturating_mul(cell_w), rows.saturating_mul(cell_h))
+            }
+        }
     }
 
     /// Notify the PTY of a column-mode resize (DECCOLM).
     ///
-    /// Pixel dimensions are set to 0 -- the PTY thread will use the character
-    /// dimensions to compute the actual pixel size.
+    /// The pixel size is the new grid at the handler's cell size (see
+    /// [`Self::grid_pixel_size`]), matching what every other resize path sends.
     ///
     /// With a shared pending-resize slot the size is coalesced to the latest
     /// value: the slot is overwritten and a `PtyWrite::ApplyPendingResize`
@@ -318,11 +357,12 @@ impl TerminalHandler {
     /// that lands after finds the slot empty and queues a fresh marker.
     pub(super) fn send_pty_resize(&self, new_width: usize) {
         let height = self.buffer.terminal_height();
+        let (pixel_width, pixel_height) = self.grid_pixel_size(new_width, height);
         let size = FreminalTerminalSize {
             width: new_width,
             height,
-            pixel_width: 0,
-            pixel_height: 0,
+            pixel_width,
+            pixel_height,
         };
         // Not a reply: prefer the unbounded control channel so a full reply
         // queue cannot stall the PTY thread on this blocking send.
@@ -372,9 +412,11 @@ pub enum PtyResizeSend {
 
 #[cfg(test)]
 mod tests {
-    use super::{AltScreenAction, AltScreenMode, TerminalHandler};
+    use super::{AltScreenAction, AltScreenMode, CellSizeKnowledge, TerminalHandler};
     use crate::terminal_handler::PrevPlaceholder;
+    use freminal_common::buffer_states::modes::in_band_resize_mode::InBandResizeMode;
     use freminal_common::colors::TerminalColor;
+    use freminal_common::pty_write::PtyWrite;
 
     fn placeholder() -> PrevPlaceholder {
         PrevPlaceholder {
@@ -428,5 +470,146 @@ mod tests {
         // Already on the alternate screen: entering again is not a switch.
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         assert!(handler.prev_placeholder.is_some());
+    }
+
+    #[test]
+    fn grid_pixel_size_is_cells_times_cell_size() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_resize(80, 24, 9, 17);
+        assert_eq!(handler.grid_pixel_size(132, 24), (132 * 9, 24 * 17));
+        assert_eq!(handler.grid_pixel_size(0, 0), (0, 0));
+    }
+
+    #[test]
+    fn column_mode_resize_carries_the_grid_pixel_size() {
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.set_write_tx(tx);
+        handler.handle_resize(80, 24, 9, 17);
+
+        handler.send_pty_resize(132);
+
+        let Ok(PtyWrite::Resize(size)) = rx.try_recv() else {
+            panic!("DECCOLM must send a PtyWrite::Resize");
+        };
+        assert_eq!(size.width, 132);
+        assert_eq!(size.height, 24);
+        assert_eq!(size.pixel_width, 132 * 9, "columns x cell width");
+        assert_eq!(size.pixel_height, 24 * 17, "rows x cell height");
+    }
+
+    #[test]
+    fn column_mode_resize_before_any_cell_size_carries_no_pixel_size() {
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.set_write_tx(tx);
+
+        handler.send_pty_resize(132);
+
+        let Ok(PtyWrite::Resize(size)) = rx.try_recv() else {
+            panic!("DECCOLM must send a PtyWrite::Resize");
+        };
+        assert_eq!(size.width, 132);
+        assert_eq!(size.height, 24);
+        assert_eq!(size.pixel_width, 0, "the placeholder cell size is not sent");
+        assert_eq!(
+            size.pixel_height, 0,
+            "the placeholder cell size is not sent"
+        );
+    }
+
+    #[test]
+    fn grid_pixel_size_is_zero_until_a_cell_size_is_reported() {
+        let mut handler = TerminalHandler::new(80, 24);
+        assert_eq!(handler.grid_pixel_size(80, 24), (0, 0));
+
+        handler.handle_resize(80, 24, 9, 17);
+        assert_eq!(handler.grid_pixel_size(80, 24), (80 * 9, 24 * 17));
+    }
+
+    #[test]
+    fn a_resize_without_a_full_cell_size_keeps_the_pixel_size_unknown() {
+        for (cell_w, cell_h) in [(0, 0), (9, 0), (0, 17)] {
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.handle_resize(100, 30, cell_w, cell_h);
+            assert_eq!(
+                handler.grid_pixel_size(100, 30),
+                (0, 0),
+                "cell size {cell_w}x{cell_h} must not count as reported"
+            );
+        }
+    }
+
+    #[test]
+    fn a_resize_with_a_zero_cell_size_keeps_a_reported_cell_size() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_resize(80, 24, 9, 17);
+
+        handler.handle_resize(100, 30, 0, 0);
+
+        assert_eq!(handler.cell_size_knowledge, CellSizeKnowledge::Reported);
+        assert_eq!(handler.grid_pixel_size(100, 30), (100 * 9, 30 * 17));
+    }
+
+    #[test]
+    fn the_stored_cell_size_for_image_layout_stays_the_placeholder_while_unknown() {
+        let handler = TerminalHandler::new(80, 24);
+        assert_eq!(handler.cell_size_knowledge, CellSizeKnowledge::Unknown);
+        assert_eq!(
+            (handler.cell_pixel_width, handler.cell_pixel_height),
+            (8, 16)
+        );
+    }
+
+    /// The bytes of the one reply a handler wrote.
+    fn only_reply(rx: &crossbeam_channel::Receiver<PtyWrite>) -> String {
+        let mut bytes = Vec::new();
+        for msg in rx.try_iter() {
+            if let PtyWrite::Write(b) = msg {
+                bytes.extend(b);
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn in_band_resize_carries_the_grid_pixel_size() {
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.set_write_tx(tx);
+        handler.in_band_resize_enabled = InBandResizeMode::Set;
+
+        handler.handle_resize(100, 30, 9, 17);
+
+        assert_eq!(
+            only_reply(&rx),
+            format!("\x1b[48;30;100;{};{}t", 30 * 17, 100 * 9)
+        );
+    }
+
+    #[test]
+    fn in_band_resize_before_any_cell_size_reports_zero_pixels() {
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.set_write_tx(tx);
+        handler.in_band_resize_enabled = InBandResizeMode::Set;
+
+        handler.handle_resize(100, 30, 0, 0);
+
+        assert_eq!(only_reply(&rx), "\x1b[48;30;100;0;0t");
+    }
+
+    #[test]
+    fn in_band_resize_saturates_instead_of_overflowing() {
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.set_write_tx(tx);
+        handler.in_band_resize_enabled = InBandResizeMode::Set;
+
+        // 100 columns x u32::MAX pixels exceeds u32::MAX.
+        handler.handle_resize(100, 30, u32::MAX, u32::MAX);
+
+        let max = u32::MAX;
+        assert_eq!(only_reply(&rx), format!("\x1b[48;30;100;{max};{max}t"));
     }
 }

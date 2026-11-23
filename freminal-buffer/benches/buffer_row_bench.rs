@@ -19,6 +19,7 @@ use freminal_buffer::image_store::{
     AnimationControl, ImageProtocol, ImageSizeMode, ImageStore, InlineImage,
 };
 use freminal_buffer::row::Row;
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::{
     cursor::StateColors,
     fonts::{FontDecorationFlags, FontWeight},
@@ -1319,6 +1320,7 @@ fn make_bench_image(id: u64) -> InlineImage {
     InlineImage {
         id,
         pixels: std::sync::Arc::new(vec![0u8; 4096]),
+        pixel_format: freminal_buffer::image_store::ImagePixelFormat::Rgba8,
         width_px: 32,
         height_px: 32,
         display_cols: 4,
@@ -1327,6 +1329,7 @@ fn make_bench_image(id: u64) -> InlineImage {
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
     }
 }
 

@@ -18,6 +18,7 @@ use crate::{
     cell::Cell,
     image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
 };
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 use std::sync::Arc;
 
@@ -57,6 +58,7 @@ fn image(cols: usize, rows: usize) -> InlineImage {
     InlineImage {
         id: next_image_id(),
         pixels: Arc::new(vec![0u8; cols * rows * 4]),
+        pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
         display_cols: cols,
@@ -65,6 +67,7 @@ fn image(cols: usize, rows: usize) -> InlineImage {
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
     }
 }
 

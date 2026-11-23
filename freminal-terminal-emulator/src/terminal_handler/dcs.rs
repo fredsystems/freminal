@@ -17,8 +17,9 @@
 use freminal_common::{buffer_states::modes::s8c1t::S8c1t, cursor::CursorVisualStyle};
 
 use super::TerminalHandler;
-use crate::ansi_components::tracer::{
-    escape_sequence_for_log_bounded, lossy_sequence_for_log_bounded,
+use crate::ansi_components::{
+    dcs::undouble_esc,
+    tracer::{escape_sequence_for_log_bounded, lossy_sequence_for_log_bounded},
 };
 
 /// Most capability names answered for one XTGETTCAP request; extra names are
@@ -89,26 +90,6 @@ impl TerminalHandler {
         if start <= end { &dcs[start..end] } else { &[] }
     }
 
-    /// Un-double ESC bytes in a tmux passthrough payload.
-    ///
-    /// tmux DCS passthrough encodes the inner escape sequence with every `ESC`
-    /// (`0x1b`) byte doubled to `ESC ESC`.  This function reverses that
-    /// encoding: consecutive pairs of `0x1b` are collapsed to a single `0x1b`.
-    pub(super) fn undouble_esc(data: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(data.len());
-        let mut i = 0;
-        while i < data.len() {
-            if data[i] == 0x1b && i + 1 < data.len() && data[i + 1] == 0x1b {
-                out.push(0x1b);
-                i += 2;
-            } else {
-                out.push(data[i]);
-                i += 1;
-            }
-        }
-        out
-    }
-
     /// Handle a tmux DCS passthrough payload.
     ///
     /// The `payload` is the content after the `tmux;` prefix, with ESC bytes
@@ -131,7 +112,7 @@ impl TerminalHandler {
             return;
         }
 
-        let inner = Self::undouble_esc(payload);
+        let inner = undouble_esc(payload);
 
         if inner.len() < 2 || inner[0] != 0x1b {
             tracing::warn!(
@@ -665,54 +646,6 @@ mod tests {
         let dcs = b"P$qm\x1b\\";
         let inner = TerminalHandler::strip_dcs_envelope(dcs);
         assert_eq!(inner, b"$qm");
-    }
-
-    // ── undouble_esc tests ────────────────────────────────────────────────
-
-    #[test]
-    fn undouble_esc_no_esc_bytes() {
-        let data = b"hello world";
-        let result = TerminalHandler::undouble_esc(data);
-        assert_eq!(result, b"hello world");
-    }
-
-    #[test]
-    fn undouble_esc_single_pair() {
-        // ESC ESC → ESC
-        let data = b"\x1b\x1b";
-        let result = TerminalHandler::undouble_esc(data);
-        assert_eq!(result, b"\x1b");
-    }
-
-    #[test]
-    fn undouble_esc_multiple_pairs() {
-        // Two doubled pairs with content between
-        let data = b"\x1b\x1b_G\x1b\x1b\\";
-        let result = TerminalHandler::undouble_esc(data);
-        assert_eq!(result, b"\x1b_G\x1b\\");
-    }
-
-    #[test]
-    fn undouble_esc_lone_esc_at_end() {
-        // A single ESC at the end (not doubled) stays as-is
-        let data = b"abc\x1b";
-        let result = TerminalHandler::undouble_esc(data);
-        assert_eq!(result, b"abc\x1b");
-    }
-
-    #[test]
-    fn undouble_esc_empty() {
-        let result = TerminalHandler::undouble_esc(b"");
-        assert_eq!(result, []);
-    }
-
-    #[test]
-    fn undouble_esc_triple_esc() {
-        // Three consecutive ESC bytes: first two form a pair → ESC, the third
-        // remains as a lone ESC.
-        let data = b"\x1b\x1b\x1b";
-        let result = TerminalHandler::undouble_esc(data);
-        assert_eq!(result, b"\x1b\x1b");
     }
 
     // ── tmux passthrough: handler side queues the whole inner payload ─────

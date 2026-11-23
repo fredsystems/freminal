@@ -19,7 +19,7 @@ use conv2::ConvUtil;
 use egui::Rect;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
-use crate::gui::renderer::CursorBlinkPhase;
+use crate::gui::renderer::{CursorBlinkPhase, CursorImageColors};
 use crate::gui::view_state::{ImageAnimationTick, LogicalCell, ViewState};
 
 use super::cursor_appearance::{CursorAppearance, CursorFocus};
@@ -62,6 +62,10 @@ pub(super) struct FrameDirtyObservations {
     /// in place since the last full rebuild (e.g. a Kitty `a=c` animation
     /// compose) without any accompanying cell or `run_mode` change.
     pub(super) image_pixels_changed: bool,
+    /// Whether a visible palette-indexed image was uploaded under cursor
+    /// colours that are no longer the pane's. False whenever no visible image
+    /// is palette-indexed, so a pane without one keeps its cursor-only path.
+    pub(super) indexed_image_colors_changed: bool,
     /// Whether text-blink visibility (slow or fast phase) changed since the
     /// last full rebuild.
     pub(super) text_blink_changed: bool,
@@ -100,7 +104,7 @@ pub(super) struct FrameDirtyObservations {
 /// and no row change at all. `ChangedRows::All`, `theme_changed`,
 /// `resolved_colors_changed`, `screen_inversion_changed`, `dims_changed`, `folds_changed`, and every other independently-global
 /// trigger (`text_blink_changed`, `image_frame_changed`,
-/// `image_pixels_changed`) still yield [`Self::ReevaluateFullRebuild`]
+/// `image_pixels_changed`, `indexed_image_colors_changed`) still yield [`Self::ReevaluateFullRebuild`]
 /// (the exhaustive audit of genuinely-global triggers in
 /// `Documents/DESIGN_DECISIONS.md`, "Damage Model"; image pixel mutation
 /// has no known row extent and must stay unbounded until one exists).
@@ -943,6 +947,42 @@ pub(super) fn evaluate_frame_dirty_state(
         &cache.last_rendered_image_pixel_ptrs,
     );
 
+    // ── Palette-indexed image recolour ────────────────
+    // A palette-indexed image resolves indices 252 and 253 to the cursor and
+    // cursor-text colours when its texture is uploaded. The cursor colour
+    // (OSC 12) is carried separately from the resolved content colours, so a
+    // change to it takes no content trigger: without this signal it would
+    // run the cursor-only path, which never uploads image textures, and the
+    // image would keep its old colours. Theme and resolved-colour (OSC 4, 10,
+    // 11, 17, 19) changes reach the image through `content_changed` already.
+    //
+    // The comparison is against the colours as of the last FULL rebuild
+    // (`last_rebuild_cursor_colors`), not the previous frame's, because the
+    // cursor-only path advances the previous-frame baselines and would hide
+    // the difference. It is gated on a visible indexed image so every pane
+    // without one pays only an empty-or-RGBA scan of its visible images and
+    // keeps the cursor-only path for any cursor-colour change.
+    //
+    // Damage classification (`freminal-damage-model`): BOUNDABLE-WITH-WORK.
+    // The complete extent is the quads of the indexed images, but their
+    // placement rects are not available at this decision point as damage
+    // rects, so bounding them needs geometry nobody has built. It takes the
+    // pane full-rebuild path (reported as the pane's own region, never
+    // `PaneFrameDamage::Full`) because OSC 12 is rare and the signal only
+    // fires while an indexed image is on screen, which makes the over-report
+    // cheap.
+    // The colour comparison is a few bytes and usually equal, so it runs
+    // first and the image scan only when the cursor colours did change.
+    let indexed_image_colors_changed = cache.last_rebuild_cursor_colors
+        != Some(CursorImageColors::of(
+            snap.theme,
+            snap.cursor_color_override,
+        ))
+        && snap
+            .images
+            .values()
+            .any(|img| img.pixel_format.is_indexed());
+
     // Determine whether we can take the cursor-only fast path.
     //
     // Cursor-only: content has not changed, the selection has not
@@ -995,6 +1035,7 @@ pub(super) fn evaluate_frame_dirty_state(
         && !hover_changed
         && !image_frame_changed
         && !image_pixels_changed
+        && !indexed_image_colors_changed
         && cursor_state_changed
         && !never_built;
 
@@ -1022,8 +1063,9 @@ pub(super) fn evaluate_frame_dirty_state(
     // `search_highlights` at the `widget.rs` call site rather than
     // re-translating `MatchSpan`s a second time -- and the caller unions
     // all three into `changed_rows` rather than treating any of them as
-    // full-repaint-forcing). `image_frame_changed` and
-    // `image_pixels_changed` are explicitly excluded.
+    // full-repaint-forcing). `image_frame_changed`,
+    // `image_pixels_changed` and `indexed_image_colors_changed` are
+    // explicitly excluded.
     // `text_blink_changed` has no per-row bitmap. Both stay full-repaint
     // triggers here, deliberately.
     //
@@ -1060,6 +1102,7 @@ pub(super) fn evaluate_frame_dirty_state(
         && !text_blink_changed
         && !image_frame_changed
         && !image_pixels_changed
+        && !indexed_image_colors_changed
         && (rows_changed.any() || selection_changed || hover_changed || search_changed);
 
     DirtyTrackingOutcome {
@@ -1077,6 +1120,7 @@ pub(super) fn evaluate_frame_dirty_state(
             hover_changed,
             image_frame_changed,
             image_pixels_changed,
+            indexed_image_colors_changed,
             text_blink_changed,
         },
         changed_rows: rows_changed,
@@ -1121,7 +1165,7 @@ mod evaluate_frame_dirty_state_tests {
     use freminal_common::cursor::CursorVisualStyle;
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
     use freminal_terminal_emulator::{
-        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, InlineImage,
+        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, ImageUsageHint, InlineImage,
     };
 
     /// The appearance of an ordinary focused, visible cursor: the default
@@ -1201,6 +1245,12 @@ mod evaluate_frame_dirty_state_tests {
         cache.previous_cursor_pos = snap.cursor_pos;
         cache.previous_cursor_appearance = cursor_appearance;
         cache.previous_cursor_color_override = snap.cursor_color_override;
+        // The cursor colours the last full rebuild resolved indexed images
+        // under, so a settled cache agrees with `snap`'s own.
+        cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
+            snap.theme,
+            snap.cursor_color_override,
+        ));
         cache.previous_text_blink_slow_visible = true;
         cache.previous_text_blink_fast_visible = true;
         cache
@@ -2464,6 +2514,7 @@ mod evaluate_frame_dirty_state_tests {
         let image = InlineImage {
             id: 1,
             pixels: Arc::new(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,
@@ -2472,6 +2523,7 @@ mod evaluate_frame_dirty_state_tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, image);
@@ -2523,6 +2575,7 @@ mod evaluate_frame_dirty_state_tests {
         let image = InlineImage {
             id: 1,
             pixels: Arc::new(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,
@@ -2532,18 +2585,21 @@ mod evaluate_frame_dirty_state_tests {
                 ImageFrame {
                     pixels: Arc::clone(&frame2_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
                 ImageFrame {
                     pixels: Arc::clone(&frame3_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
             ],
             root_gap_ms: 40,
             animation: AnimationControl {
                 run_mode: AnimationRunMode::Running,
                 loop_count: 1,
-                current_frame: 0,
+                ..AnimationControl::default()
             },
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, image);
@@ -2552,13 +2608,13 @@ mod evaluate_frame_dirty_state_tests {
         let mut cache = settled_cache(&snap, true, solid());
         cache
             .last_rendered_image_pixel_ptrs
-            .insert(1, Arc::as_ptr(&frame3_pixels).addr());
+            .insert(1, Arc::as_ptr(&frame2_pixels).addr());
 
         let mut changed = snap;
         bump_one_row_epoch(&mut changed);
 
         let mut view_state = ViewState::new();
-        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
+        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(50), 0);
         let render_state = render_state_with_deco_verts(true);
         let outcome = call(
             &changed,
@@ -3352,6 +3408,7 @@ mod evaluate_frame_dirty_state_tests {
         let image = InlineImage {
             id: 1,
             pixels: Arc::new(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,
@@ -3360,6 +3417,7 @@ mod evaluate_frame_dirty_state_tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, image);
@@ -3385,9 +3443,9 @@ mod evaluate_frame_dirty_state_tests {
     #[test]
     fn image_frame_change_beats_cursor_change() {
         // An animated image (3 frames, 40ms gap) ticks from frame 1 to
-        // frame 3 in 100ms (mirroring `tick_running_advances_by_wall_clock`
-        // in `view_state.rs`) AND the cursor blinked on the same frame.
-        // `last_rendered_image_pixel_ptrs` is pre-seeded with frame 3's
+        // frame 2 (a tick takes one step, so a clock 50ms into a 40ms gap
+        // advances exactly once) AND the cursor blinked on the same frame.
+        // `last_rendered_image_pixel_ptrs` is pre-seeded with frame 2's
         // pixel pointer so the pixel-mutation detector agrees with what
         // the tick lands on and only `image_frame_changed` fires.
         let mut snap = base_snapshot();
@@ -3396,6 +3454,7 @@ mod evaluate_frame_dirty_state_tests {
         let image = InlineImage {
             id: 1,
             pixels: Arc::new(vec![1u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,
@@ -3405,18 +3464,21 @@ mod evaluate_frame_dirty_state_tests {
                 ImageFrame {
                     pixels: Arc::clone(&frame2_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
                 ImageFrame {
                     pixels: Arc::clone(&frame3_pixels),
                     gap_ms: 40,
+                    usage_hint: ImageUsageHint::Persistent,
                 },
             ],
             root_gap_ms: 40,
             animation: AnimationControl {
                 run_mode: AnimationRunMode::Running,
                 loop_count: 1,
-                current_frame: 0,
+                ..AnimationControl::default()
             },
+            usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, image);
@@ -3425,10 +3487,10 @@ mod evaluate_frame_dirty_state_tests {
         let mut cache = settled_cache(&snap, true, solid());
         cache
             .last_rendered_image_pixel_ptrs
-            .insert(1, Arc::as_ptr(&frame3_pixels).addr());
+            .insert(1, Arc::as_ptr(&frame2_pixels).addr());
 
         let mut view_state = ViewState::new();
-        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
+        view_state.seed_anim_clock_for_test(1, 1, Duration::from_millis(50), 0);
         let render_state = render_state_with_deco_verts(true);
 
         let outcome = call(
@@ -3443,6 +3505,320 @@ mod evaluate_frame_dirty_state_tests {
         assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
         assert!(outcome.observations.image_frame_changed);
         assert!(!outcome.observations.image_pixels_changed);
+    }
+
+    // ── palette-indexed image recolour ─────────────────────
+
+    /// A 1x1 still image in `format`, with one pixel buffer of the matching
+    /// size.
+    fn still_image(format: freminal_terminal_emulator::ImagePixelFormat) -> InlineImage {
+        InlineImage {
+            id: 1,
+            pixels: Arc::new(vec![5u8; format.bytes_per_pixel()]),
+            pixel_format: format,
+            width_px: 1,
+            height_px: 1,
+            display_cols: 1,
+            display_rows: 1,
+            size_mode: ImageSizeMode::NativePixels,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        }
+    }
+
+    /// `base_snapshot` showing one still image in `format`, plus a settled
+    /// cache that has already uploaded exactly that image, so nothing but the
+    /// test's own change can fire a trigger.
+    fn snapshot_and_cache_with_image(
+        format: freminal_terminal_emulator::ImagePixelFormat,
+    ) -> (TerminalSnapshot, PaneRenderCache) {
+        let mut snap = base_snapshot();
+        let image = still_image(format);
+        let ptr = Arc::as_ptr(&image.pixels).addr();
+        let mut images = std::collections::HashMap::new();
+        images.insert(1, image);
+        snap.images = Arc::new(images);
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.last_rendered_image_pixel_ptrs.insert(1, ptr);
+        (snap, cache)
+    }
+
+    /// `snap` with its OSC 12 cursor colour set, nothing else touched.
+    fn with_cursor_colour(snap: &TerminalSnapshot) -> TerminalSnapshot {
+        let mut recoloured = snap.clone();
+        recoloured.cursor_color_override = Some((1, 2, 3));
+        recoloured
+    }
+
+    #[test]
+    fn a_cursor_colour_change_forces_a_full_rebuild_while_an_indexed_image_is_visible() {
+        use super::super::widget::{FullRebuildDamage, PriorVertexState, decide_full_rebuild};
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        for format in [ImagePixelFormat::Indexed8, ImagePixelFormat::IndexedAlpha16] {
+            let (snap, cache) = snapshot_and_cache_with_image(format);
+            let mut view_state = ViewState::new();
+            let render_state = render_state_with_deco_verts(true);
+
+            // Control: a blink alone, with the image visible, is still a
+            // cursor-only frame, so the change below is attributable to the
+            // colour and nothing else.
+            let control = call(
+                &snap,
+                &mut view_state,
+                &cache,
+                &render_state,
+                false,
+                solid(),
+            );
+            assert_eq!(control.rebuild, VertexRebuild::CursorOnly, "{format:?}");
+            assert!(!control.observations.indexed_image_colors_changed);
+
+            let recoloured = with_cursor_colour(&snap);
+            let outcome = call(
+                &recoloured,
+                &mut view_state,
+                &cache,
+                &render_state,
+                true,
+                solid(),
+            );
+
+            assert!(outcome.cursor_state_changed, "{format:?}");
+            assert!(
+                outcome.observations.indexed_image_colors_changed,
+                "{format:?}"
+            );
+            assert!(!outcome.observations.content_changed, "{format:?}");
+            assert!(!outcome.observations.image_pixels_changed, "{format:?}");
+            assert_eq!(
+                outcome.rebuild,
+                VertexRebuild::ReevaluateFullRebuild,
+                "{format:?}: the cursor-only path never uploads image textures"
+            );
+            assert_eq!(
+                decide_full_rebuild(
+                    outcome.rebuild,
+                    outcome.observations,
+                    PriorVertexState::Built
+                ),
+                Some(FullRebuildDamage::Full),
+                "{format:?}: the signal alone must run the full rebuild"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cursor_colour_change_stays_cursor_only_without_an_indexed_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        // No images at all, and a direct-colour image: neither may leave
+        // the cursor-only path for an OSC 12 change.
+        let (rgba_snap, rgba_cache) = snapshot_and_cache_with_image(ImagePixelFormat::Rgba8);
+        let plain_snap = base_snapshot();
+        let plain_cache = settled_cache(&plain_snap, true, solid());
+
+        for (name, snap, cache) in [
+            ("no images", plain_snap, plain_cache),
+            ("rgba image", rgba_snap, rgba_cache),
+        ] {
+            let recoloured = with_cursor_colour(&snap);
+            let mut view_state = ViewState::new();
+            let render_state = render_state_with_deco_verts(true);
+
+            let outcome = call(
+                &recoloured,
+                &mut view_state,
+                &cache,
+                &render_state,
+                true,
+                solid(),
+            );
+
+            assert!(outcome.cursor_state_changed, "{name}");
+            assert!(!outcome.observations.indexed_image_colors_changed, "{name}");
+            assert_eq!(outcome.rebuild, VertexRebuild::CursorOnly, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_cursor_colour_change_vetoes_a_bounded_rebuild_while_an_indexed_image_is_visible() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        let mut view_state = ViewState::new();
+        let render_state = render_state_built_with_empty_deco_verts();
+
+        // Control: the one changed row alone is bounded.
+        let mut rows_only = snap.clone();
+        bump_one_row_epoch(&mut rows_only);
+        let control = call(
+            &rows_only,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+        assert_eq!(control.rebuild, VertexRebuild::Bounded);
+
+        let mut changed = with_cursor_colour(&snap);
+        bump_one_row_epoch(&mut changed);
+        let outcome = call(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert!(outcome.observations.indexed_image_colors_changed);
+        assert_eq!(
+            outcome.rebuild,
+            VertexRebuild::ReevaluateFullRebuild,
+            "the image quads sit outside the changed row, so the row bound is incomplete"
+        );
+    }
+
+    #[test]
+    fn a_missing_cursor_colour_baseline_counts_as_changed_for_an_indexed_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, mut cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        cache.last_rebuild_cursor_colors = None;
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(outcome.observations.indexed_image_colors_changed);
+    }
+
+    #[test]
+    fn invalidating_content_clears_the_cursor_colour_baseline() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        assert!(cache.last_rebuild_cursor_colors.is_some());
+
+        cache.invalidate_content();
+
+        assert!(cache.last_rebuild_cursor_colors.is_none());
+    }
+
+    #[test]
+    fn the_cursor_only_path_does_not_advance_the_indexed_image_baseline() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, mut cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        let baseline = cache.last_rebuild_cursor_colors;
+        let recoloured = with_cursor_colour(&snap);
+
+        // The frame is drawn (cursor-only paths record the cursor baselines
+        // exactly like this), which moves `previous_cursor_color_override`...
+        cache.record_cursor_frame(drawn_frame(&recoloured, solid(), CursorFocus::Focused));
+        assert_eq!(cache.previous_cursor_color_override, Some((1, 2, 3)));
+
+        // ...but not the colours the image was uploaded under, so the image
+        // is still seen as stale on the next frame.
+        assert_eq!(cache.last_rebuild_cursor_colors, baseline);
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+        let outcome = call(
+            &recoloured,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+        assert!(
+            !outcome.cursor_state_changed,
+            "the cursor itself is settled"
+        );
+        assert!(outcome.observations.indexed_image_colors_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_rebuild_that_records_the_new_cursor_colours_settles_the_indexed_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, mut cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        let recoloured = with_cursor_colour(&snap);
+        // What the full-rebuild block records.
+        cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
+            recoloured.theme,
+            recoloured.cursor_color_override,
+        ));
+        cache.previous_cursor_color_override = recoloured.cursor_color_override;
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(
+            &recoloured,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert!(!outcome.observations.indexed_image_colors_changed);
+    }
+
+    #[test]
+    fn a_resolved_colour_change_forces_a_full_rebuild_for_an_indexed_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        let changed = with_recoloured_palette(&snap);
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert!(
+            outcome.observations.content_changed,
+            "OSC 4/10/11/17/19 reach an indexed image through the existing trigger"
+        );
+        assert!(!outcome.observations.indexed_image_colors_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_theme_change_forces_a_full_rebuild_for_an_indexed_image() {
+        use freminal_terminal_emulator::ImagePixelFormat;
+
+        let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
+        let mut changed = snap;
+        changed.theme = &freminal_common::themes::CATPPUCCIN_LATTE;
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert!(
+            outcome.observations.content_changed,
+            "a theme switch reaches an indexed image through the existing trigger"
+        );
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
     }
 
     /// A focus switch (here: the pane lost focus) changes the cursor's shape

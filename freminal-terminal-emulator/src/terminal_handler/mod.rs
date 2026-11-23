@@ -19,7 +19,7 @@ use freminal_common::{
         cursor::CursorPos,
         format_tag::FormatTag,
         ftcs::FtcsState,
-        kitty_graphics::KittyControlData,
+        kitty_graphics::{KittyAction, KittyControlData},
         mode::{Mode, SetMode},
         modes::ReportMode,
         modes::allow_alt_screen::AllowAltScreen,
@@ -145,9 +145,12 @@ struct KittyImageState {
 /// produce an error reply for a transfer the terminal already dropped.
 ///
 /// Only a *bare continuation* is swallowed: per the kitty graphics spec a
-/// continuation chunk carries nothing but `m` and optionally `q`.  An actionless
-/// command carrying any other key (`i=`, `f=`, `s=`, `v=`, ...) is a new
-/// command (`a=t` is the default action) and ends the discard.
+/// continuation chunk carries nothing but `m` and optionally `q`.  A client may
+/// also repeat the transfer's own `a=` on each continuation chunk (the shape
+/// the spec shows for animation frames), so a chunk that is bare apart from an
+/// explicit `a=` equal to the abandoned transfer's action is swallowed too.
+/// Any other command (a different `a=`, or any key such as `i=`, `f=`, `s=`,
+/// `v=`; `a=t` is the default action) ends the discard and is processed.
 #[derive(Debug, Default)]
 enum KittyTransfer {
     /// No chunked transfer in progress.
@@ -157,10 +160,12 @@ enum KittyTransfer {
     ///
     /// Boxed: the state is much larger than the other variants.
     Receiving(Box<KittyImageState>),
-    /// The transfer was abandoned; bare continuation chunks (no explicit `a=`
-    /// and no key besides `m` and `q`) are dropped silently until the final
-    /// `m=0` chunk.  Any other command ends the discard and is processed.
-    Discarding,
+    /// The transfer was abandoned; carries the abandoned transfer's action.
+    ///
+    /// Chunks with no key besides `m` and `q`, optionally with an explicit `a=`
+    /// equal to that action, are dropped silently until the final `m=0` chunk.
+    /// Any other command ends the discard and is processed.
+    Discarding(KittyAction),
 }
 
 /// Tracked state for diacritic inheritance between consecutive placeholder cells.
@@ -415,6 +420,9 @@ pub struct TerminalHandler {
     /// dimensions to cell counts.  Defaults to 16 until the first resize
     /// event provides real font metrics.
     cell_pixel_height: u32,
+    /// Whether the cell size above came from the GUI or is the construction
+    /// placeholder.  Pixel sizes sent to the child are 0 while unknown.
+    cell_size_knowledge: scroll_ops::CellSizeKnowledge,
     /// Un-doubled inner payloads from tmux DCS passthrough, awaiting the
     /// real parser.
     ///
@@ -559,6 +567,7 @@ impl TerminalHandler {
             prev_placeholder: None,
             cell_pixel_width: 8,
             cell_pixel_height: 16,
+            cell_size_knowledge: scroll_ops::CellSizeKnowledge::Unknown,
             tmux_passthrough_queue: Vec::new(),
             modify_other_keys_level: 0,
             application_escape_key: ApplicationEscapeKey::Reset,
@@ -2309,6 +2318,9 @@ impl TerminalHandler {
             }
             TerminalOutput::ApplicationProgramCommand(apc) => {
                 self.handle_application_program_command(apc);
+            }
+            TerminalOutput::KittyGraphicsDropped => {
+                self.handle_kitty_graphics_dropped();
             }
             TerminalOutput::RequestTertiaryDeviceAttributes => {
                 self.handle_tertiary_device_attributes();
@@ -5695,6 +5707,7 @@ mod tests {
         let img = freminal_buffer::image_store::InlineImage {
             id: 1,
             pixels: std::sync::Arc::new(vec![0; 4]),
+            pixel_format: freminal_buffer::image_store::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,
@@ -5703,6 +5716,7 @@ mod tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: freminal_buffer::image_store::AnimationControl::default(),
+            usage_hint: freminal_common::buffer_states::kitty_graphics::ImageUsageHint::Persistent,
         };
         handler.buffer.image_store_mut().insert(img);
 

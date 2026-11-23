@@ -782,6 +782,7 @@ mod image_count_tests {
         image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
         row::Row,
     };
+    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
     use super::*;
 
@@ -795,6 +796,7 @@ mod image_count_tests {
         let image = InlineImage {
             id: next_image_id(),
             pixels: Arc::new(vec![0u8; 4]),
+            pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: 8,
             height_px: 16,
             display_cols: 1,
@@ -803,6 +805,7 @@ mod image_count_tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         };
         let _ = buf.place_image(
             image,

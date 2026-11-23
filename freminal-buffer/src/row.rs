@@ -1347,6 +1347,7 @@ mod tests {
         image_store::{ImagePlacement, ImageProtocol, InlineImage},
         response::InsertResponse,
     };
+    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
     use super::{LineWidth, Row, RowStorage};
 
@@ -1998,6 +1999,7 @@ mod tests {
         store.insert(InlineImage {
             id: image_id,
             pixels: Arc::new(pixels),
+            pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: 8,
             height_px: 16,
             display_cols: 1,
@@ -2006,6 +2008,7 @@ mod tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: crate::image_store::AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         });
 
         let mut row = Row::new(80);

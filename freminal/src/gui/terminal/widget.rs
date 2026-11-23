@@ -42,10 +42,11 @@ use super::{
         frame_drain::WindowFocus,
         ligature_shaping::LigatureShaping,
         renderer::{
-            BackgroundFrame, CursorBlinkPhase, CursorDrawParams, CursorVertRange, FgRenderOptions,
-            GlRetireQueue, ImageDrawEntry, MatchHighlight, PaneBackground, TerminalRenderer,
-            WindowPostRenderer, build_background_instances, build_cursor_verts_only,
-            build_foreground_instances, build_image_verts, gl_facade::Gl,
+            BackgroundFrame, CursorBlinkPhase, CursorDrawParams, CursorImageColors,
+            CursorOnlyDrawInputs, CursorVertRange, FgRenderOptions, FrameDrawInputs, GlRetireQueue,
+            ImageDrawEntry, ImagePalette, ImagePaletteColors, MatchHighlight, PaneBackground,
+            TerminalRenderer, WindowPostRenderer, build_background_instances,
+            build_cursor_verts_only, build_foreground_instances, build_image_verts, gl_facade::Gl,
         },
         search::{
             SearchBarAction, matches_to_highlights, run_search, scroll_to_match_and_send,
@@ -1282,6 +1283,21 @@ pub struct RenderState {
     /// Snapshot image map from the last full rebuild, cloned into `RenderState`
     /// so the `PaintCallback` closure (`Send`+`Sync`) can pass it to `draw_with_verts`.
     pub(super) snap_images: std::collections::HashMap<u64, InlineImage>,
+    /// The pane's colours as of the last full rebuild, which palette-indexed
+    /// images in [`Self::snap_images`] resolve through at texture upload,
+    /// with a generation that advances exactly when they change (see
+    /// [`ImagePalette`]).
+    ///
+    /// Updated by the full-rebuild block alongside `snap_images` and, like
+    /// it, retained for cursor-only frames (which never upload image
+    /// textures). The block compares the new colours with the current ones
+    /// exactly, so a rebuild that changed no colour leaves every indexed
+    /// texture current.
+    /// A colour change that reaches an indexed image therefore always arrives
+    /// through a full rebuild: theme and resolved-colour changes already force
+    /// one, and a cursor-colour change does too whenever an indexed image is
+    /// visible (`indexed_image_colors_changed`).
+    pub(super) image_palette: ImagePalette,
     /// The exact float range (not byte range) the cursor occupies in
     /// `deco_verts`; always the buffer's final region.  Set after every full
     /// vertex rebuild from [`build_background_instances`]'s return value, and
@@ -1408,6 +1424,7 @@ pub fn new_render_state(window_post: Arc<Mutex<WindowPostRenderer>>) -> Arc<Mute
         image_verts: Vec::new(),
         image_draw_order: Vec::new(),
         snap_images: std::collections::HashMap::new(),
+        image_palette: ImagePalette::default(),
         cursor_vert_range: None,
         cell_width_px: 0.0,
         cell_height_px: 0.0,
@@ -1767,6 +1784,17 @@ pub struct PaneRenderCache {
     /// detects the change and forces a full rebuild + texture re-upload even
     /// though `content_changed`/`image_frame_changed` stay false.
     pub(super) last_rendered_image_pixel_ptrs: std::collections::HashMap<u64, usize>,
+    /// The cursor and cursor-text colours that the last full rebuild resolved
+    /// palette-indexed images against, or `None` before the first rebuild (and
+    /// after [`Self::invalidate_content`]).
+    ///
+    /// Recorded only by the full-rebuild block, never by the cursor-only path:
+    /// the cursor-only path advances `previous_cursor_color_override` every
+    /// frame, so comparing against that would lose the difference between the
+    /// colours the image texture was last uploaded under and the colours now.
+    /// Compared in `evaluate_frame_dirty_state` to decide whether a visible
+    /// indexed image has gone stale.
+    pub(super) last_rebuild_cursor_colors: Option<CursorImageColors>,
     /// Damage report for the frame just rendered.
     ///
     /// Records which render path this pane took, so the per-window
@@ -1879,6 +1907,7 @@ impl PaneRenderCache {
             previous_fold_epoch: 0,
             placeholder_hit_rects: Vec::new(),
             last_rendered_image_pixel_ptrs: std::collections::HashMap::new(),
+            last_rebuild_cursor_colors: None,
             last_frame_cursor_damage: crate::gui::renderer::PaneFrameDamage::Unchanged,
             pending_repaint_delay: None,
             pointer_report_inputs: PanePointerReportInputs::default(),
@@ -1973,6 +2002,7 @@ impl PaneRenderCache {
         self.last_rendered_row_epochs = None;
         self.shaping_cache.clear();
         self.last_rendered_image_pixel_ptrs.clear();
+        self.last_rebuild_cursor_colors = None;
     }
 
     /// Record that some in-frame animation (bell flash, cursor trail,
@@ -2407,6 +2437,7 @@ pub(super) const fn decide_full_rebuild(
                 || observations.hover_changed
                 || observations.image_frame_changed
                 || observations.image_pixels_changed
+                || observations.indexed_image_colors_changed
                 || matches!(prior, PriorVertexState::NeverBuilt)
             {
                 Some(FullRebuildDamage::Full)
@@ -3970,6 +4001,19 @@ impl FreminalTerminalWidget {
                     // Clone the image map into RenderState so the PaintCallback
                     // (which must be Send+Sync+'static) can pass it to the renderer.
                     rs_ref.snap_images.clone_from(snap.images.as_ref());
+                    // The colours palette-indexed images resolve through at
+                    // upload. Built here, once per full rebuild, so a
+                    // direct-colour pane pays one small copy and compare per
+                    // rebuild and nothing per frame. Replaced (and the
+                    // generation bumped) only when they differ exactly.
+                    let cursor_colors =
+                        CursorImageColors::of(snap.theme, snap.cursor_color_override);
+                    rs_ref
+                        .image_palette
+                        .replace_if_changed(ImagePaletteColors::new(
+                            &snap.resolved_colors,
+                            cursor_colors,
+                        ));
                     // Overwrite each animated image's pixels with the frame
                     // currently selected by the GUI-side wall-clock playback
                     // clock. `build_image_verts` above only reads
@@ -4049,6 +4093,10 @@ impl FreminalTerminalWidget {
                     // the full-rebuild path forever.
                     cache.last_rendered_image_pixel_ptrs =
                         build_image_pixel_ptrs(&snap.images, |id| view_state.selected_frame(id));
+                    // The cursor colours the indexed-image textures resolve
+                    // under as of this rebuild; see the field's doc for why
+                    // only this block records it.
+                    cache.last_rebuild_cursor_colors = Some(cursor_colors);
 
                     cache.last_frame_cursor_damage = match full_rebuild_damage {
                         // Report this pane's OWN rect
@@ -4285,6 +4333,20 @@ impl FreminalTerminalWidget {
                 #[cfg(feature = "frame-profiling")]
                 let frame_uploads: UploadByteCounts;
 
+                let cw = rs.cell_width_px;
+                let ch = rs.cell_height_px;
+                let background = PaneBackground {
+                    opacity: rs.bg_opacity,
+                    base_fill: rs.base_fill,
+                };
+                let bg_image_opacity = rs.bg_image_opacity;
+                let bg_image_mode = rs.bg_image_mode;
+                // Split borrow: renderer + atlas are disjoint from the
+                // scalar fields, the vertex buffers, and image_draw_order.
+                let rs_ref: &mut RenderState = &mut rs;
+                let renderer = &mut rs_ref.renderer;
+                let atlas = &mut rs_ref.atlas;
+
                 if is_cursor_only {
                     // Cursor-only fast path: bg/fg/image are unchanged and
                     // simply redrawn from the last full rebuild's slot.
@@ -4294,30 +4356,27 @@ impl FreminalTerminalWidget {
                     // safe orphan-then-write into its own double-buffer slot
                     // — never patched live with `glBufferSubData` into a
                     // buffer a pending GPU read may still be using.
-                    let bg_len = rs.bg_instances.len();
-                    let fg_len = rs.fg_instances.len();
-                    let img_len = rs.image_verts.len();
-                    let cw = rs.cell_width_px;
-                    let ch = rs.cell_height_px;
-                    let background = PaneBackground {
-                        opacity: rs.bg_opacity,
-                        base_fill: rs.base_fill,
+                    let cursor_only_inputs = CursorOnlyDrawInputs {
+                        // The full, current decoration data — already
+                        // patched in place with the cursor quad above.
+                        deco_verts: &rs_ref.deco_verts,
+                        bg_inst_total_floats: rs_ref.bg_instances.len(),
+                        fg_total_floats: rs_ref.fg_instances.len(),
+                        image_total_floats: rs_ref.image_verts.len(),
+                        // Reuse the draw order retained from the last full
+                        // rebuild — the cursor-only path does not recompute
+                        // image state, so this is the same list
+                        // `draw_images` used to emit `rs_ref.image_verts`
+                        // last time.
+                        image_draw_order: &rs_ref.image_draw_order,
+                        viewport_width: vp.width_px,
+                        viewport_height: vp.height_px,
+                        cell_width: cw,
+                        cell_height: ch,
+                        background,
+                        bg_image_opacity,
+                        bg_image_mode,
                     };
-                    let bg_image_opacity = rs.bg_image_opacity;
-                    let bg_image_mode = rs.bg_image_mode;
-                    // Split borrow: renderer + atlas are disjoint from the
-                    // scalar fields, deco_verts, and image_draw_order.
-                    let rs_ref: &mut RenderState = &mut rs;
-                    let renderer = &mut rs_ref.renderer;
-                    let atlas = &mut rs_ref.atlas;
-                    // The full, current decoration data — already patched
-                    // in place with the cursor quad above.
-                    let deco_verts = &rs_ref.deco_verts;
-                    // Reuse the draw order retained from the last full
-                    // rebuild — the cursor-only path does not recompute
-                    // image state, so this is the same list `draw_images`
-                    // used to emit `rs_ref.image_verts` last time.
-                    let draw_order = &rs_ref.image_draw_order;
 
                     // The `frame-profiling` arm captures
                     // `draw_with_cursor_only_update`'s returned upload-byte
@@ -4334,18 +4393,7 @@ impl FreminalTerminalWidget {
                             renderer.draw_with_cursor_only_update(
                                 gl,
                                 atlas,
-                                deco_verts,
-                                bg_len,
-                                fg_len,
-                                img_len,
-                                draw_order,
-                                vp.width_px,
-                                vp.height_px,
-                                cw,
-                                ch,
-                                background,
-                                bg_image_opacity,
-                                bg_image_mode,
+                                cursor_only_inputs,
                                 restore_fbo,
                             )
                         });
@@ -4355,36 +4403,14 @@ impl FreminalTerminalWidget {
                         renderer.draw_with_cursor_only_update(
                             gl,
                             atlas,
-                            deco_verts,
-                            bg_len,
-                            fg_len,
-                            img_len,
-                            draw_order,
-                            vp.width_px,
-                            vp.height_px,
-                            cw,
-                            ch,
-                            background,
-                            bg_image_opacity,
-                            bg_image_mode,
+                            cursor_only_inputs,
                             restore_fbo,
                         );
                     });
                 } else {
-                    // Full draw path: split-borrow RenderState to pass
-                    // vertex slices by reference (no cloning) alongside
-                    // the mutable renderer and atlas.
-                    let cw = rs.cell_width_px;
-                    let ch = rs.cell_height_px;
-                    let background = PaneBackground {
-                        opacity: rs.bg_opacity,
-                        base_fill: rs.base_fill,
-                    };
-                    let bg_image_opacity = rs.bg_image_opacity;
-                    let bg_image_mode = rs.bg_image_mode;
-                    let rs_ref: &mut RenderState = &mut rs;
-                    let renderer = &mut rs_ref.renderer;
-                    let atlas = &mut rs_ref.atlas;
+                    // Full draw path: the vertex slices are passed by
+                    // reference (no cloning) alongside the mutable
+                    // renderer and atlas.
                     // See the `is_cursor_only` arm above for
                     // why the two cfg arms differ only in whether the
                     // closure's return value is bound.
@@ -4394,19 +4420,22 @@ impl FreminalTerminalWidget {
                             renderer.draw_with_verts(
                                 gl,
                                 atlas,
-                                &rs_ref.bg_instances,
-                                &rs_ref.deco_verts,
-                                &rs_ref.fg_instances,
-                                &rs_ref.image_verts,
-                                &rs_ref.image_draw_order,
-                                &rs_ref.snap_images,
-                                vp.width_px,
-                                vp.height_px,
-                                cw,
-                                ch,
-                                background,
-                                bg_image_opacity,
-                                bg_image_mode,
+                                FrameDrawInputs {
+                                    bg_instances: &rs_ref.bg_instances,
+                                    deco_verts: &rs_ref.deco_verts,
+                                    fg_instances: &rs_ref.fg_instances,
+                                    image_verts: &rs_ref.image_verts,
+                                    image_draw_order: &rs_ref.image_draw_order,
+                                    snap_images: &rs_ref.snap_images,
+                                    image_colors: &rs_ref.image_palette,
+                                    viewport_width: vp.width_px,
+                                    viewport_height: vp.height_px,
+                                    cell_width: cw,
+                                    cell_height: ch,
+                                    background,
+                                    bg_image_opacity,
+                                    bg_image_mode,
+                                },
                                 restore_fbo,
                             )
                         });
@@ -4416,19 +4445,22 @@ impl FreminalTerminalWidget {
                         renderer.draw_with_verts(
                             gl,
                             atlas,
-                            &rs_ref.bg_instances,
-                            &rs_ref.deco_verts,
-                            &rs_ref.fg_instances,
-                            &rs_ref.image_verts,
-                            &rs_ref.image_draw_order,
-                            &rs_ref.snap_images,
-                            vp.width_px,
-                            vp.height_px,
-                            cw,
-                            ch,
-                            background,
-                            bg_image_opacity,
-                            bg_image_mode,
+                            FrameDrawInputs {
+                                bg_instances: &rs_ref.bg_instances,
+                                deco_verts: &rs_ref.deco_verts,
+                                fg_instances: &rs_ref.fg_instances,
+                                image_verts: &rs_ref.image_verts,
+                                image_draw_order: &rs_ref.image_draw_order,
+                                snap_images: &rs_ref.snap_images,
+                                image_colors: &rs_ref.image_palette,
+                                viewport_width: vp.width_px,
+                                viewport_height: vp.height_px,
+                                cell_width: cw,
+                                cell_height: ch,
+                                background,
+                                bg_image_opacity,
+                                bg_image_mode,
+                            },
                             restore_fbo,
                         );
                     });
@@ -6357,6 +6389,7 @@ mod render_state_tests {
             image_verts: Vec::new(),
             image_draw_order: Vec::new(),
             snap_images: std::collections::HashMap::new(),
+            image_palette: ImagePalette::default(),
             cell_width_px: 0.0,
             cell_height_px: 0.0,
             bg_opacity: 1.0,
@@ -6695,7 +6728,7 @@ mod image_pixels_changed_tests {
     //! this by comparing selected-frame pixel `Arc` pointers across frames.
     use super::*;
     use freminal_terminal_emulator::{
-        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode,
+        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, ImageUsageHint,
     };
 
     /// Build a 1x1-pixel `InlineImage`. `frame_pixels` (frames 2..N) share
@@ -6704,6 +6737,7 @@ mod image_pixels_changed_tests {
         InlineImage {
             id,
             pixels: Arc::new(vec![0u8; 4]),
+            pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
             display_cols: 1,
@@ -6714,8 +6748,9 @@ mod image_pixels_changed_tests {
             animation: AnimationControl {
                 run_mode: AnimationRunMode::Running,
                 loop_count: 1,
-                current_frame: 0,
+                ..AnimationControl::default()
             },
+            usage_hint: ImageUsageHint::Persistent,
         }
     }
 
@@ -6726,6 +6761,7 @@ mod image_pixels_changed_tests {
             frames: vec![ImageFrame {
                 pixels: Arc::new(vec![0u8; 4]),
                 gap_ms: 40,
+                usage_hint: ImageUsageHint::Persistent,
             }],
             ..still_image(id)
         }
@@ -7509,6 +7545,7 @@ mod full_rebuild_decision_tests {
             hover_changed: false,
             image_frame_changed: false,
             image_pixels_changed: false,
+            indexed_image_colors_changed: false,
             text_blink_changed: false,
         }
     }
@@ -7572,6 +7609,7 @@ mod full_rebuild_decision_tests {
             hover_changed: true,
             image_frame_changed: true,
             image_pixels_changed: true,
+            indexed_image_colors_changed: true,
             text_blink_changed: true,
         };
         assert_eq!(
@@ -7614,7 +7652,7 @@ mod full_rebuild_decision_tests {
 
     #[test]
     fn reevaluate_rebuilds_in_full_for_each_trigger_individually() {
-        let triggers: [(&str, FrameDirtyObservations); 7] = [
+        let triggers: [(&str, FrameDirtyObservations); 8] = [
             (
                 "content_changed",
                 FrameDirtyObservations {
@@ -7654,6 +7692,13 @@ mod full_rebuild_decision_tests {
                 "image_pixels_changed",
                 FrameDirtyObservations {
                     image_pixels_changed: true,
+                    ..quiet()
+                },
+            ),
+            (
+                "indexed_image_colors_changed",
+                FrameDirtyObservations {
+                    indexed_image_colors_changed: true,
                     ..quiet()
                 },
             ),

@@ -522,14 +522,15 @@ impl FreminalGui {
         {
             let repaint_handle = Arc::clone(&win.repaint_handle);
             let window_post = Arc::clone(&win.window_post);
+            let (cell_w, cell_h) = win.terminal_widget.cell_size();
             // `win` borrow ends here; we can now call &self methods.
 
-            let initial_size = freminal_common::pty_write::FreminalTerminalSize {
-                width: usize::from(DEFAULT_WIDTH),
-                height: usize::from(DEFAULT_HEIGHT),
-                pixel_width: 0,
-                pixel_height: 0,
-            };
+            let initial_size = super::tab_spawning::terminal_size_for_grid(
+                usize::from(DEFAULT_WIDTH),
+                usize::from(DEFAULT_HEIGHT),
+                cell_w,
+                cell_h,
+            );
 
             let (new_tabs_opt, cmds) = self.build_tabs_for_window(
                 first_window,

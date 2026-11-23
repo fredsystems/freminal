@@ -42,9 +42,13 @@ extern crate tracing;
 // Re-export image types so the `freminal` binary crate can use them without
 // taking a direct dependency on `freminal-buffer`.
 pub use freminal_buffer::image_store::{
-    AnimationControl, AnimationRunMode, ImageFrame, ImagePlacement, ImageProtocol, ImageSizeMode,
-    InlineImage, SourceCrop, SubCellOffset, next_placement_instance_id,
+    AnimationControl, AnimationRunMode, ImageFrame, ImagePixelFormat, ImagePlacement,
+    ImageProtocol, ImageSizeMode, InlineImage, SourceCrop, SubCellOffset,
+    next_placement_instance_id,
 };
+
+// The usage hint stored on images and frames; re-exported alongside them.
+pub use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 // Re-export `LineWidth` for the renderer to apply DECDWL / DECDHL scaling.
 pub use freminal_buffer::row::LineWidth;

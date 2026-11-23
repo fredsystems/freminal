@@ -1704,7 +1704,7 @@ fn bench_build_visuals(c: &mut Criterion) {
 fn bench_image_animation_tick(c: &mut Criterion) {
     use freminal::gui::view_state::ViewState;
     use freminal_terminal_emulator::{
-        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, InlineImage,
+        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, ImageUsageHint, InlineImage,
     };
     use std::collections::HashMap;
 
@@ -1718,6 +1718,7 @@ fn bench_image_animation_tick(c: &mut Criterion) {
             .map(|_| ImageFrame {
                 pixels: Arc::new(vec![0u8; 4]),
                 gap_ms: GAP_MS,
+                usage_hint: ImageUsageHint::Persistent,
             })
             .collect();
         images.insert(
@@ -1725,6 +1726,7 @@ fn bench_image_animation_tick(c: &mut Criterion) {
             InlineImage {
                 id,
                 pixels: Arc::new(vec![0u8; 4]),
+                pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
                 width_px: 1,
                 height_px: 1,
                 display_cols: 1,
@@ -1735,8 +1737,9 @@ fn bench_image_animation_tick(c: &mut Criterion) {
                 animation: AnimationControl {
                     run_mode: AnimationRunMode::Running,
                     loop_count: 1,
-                    current_frame: 0,
+                    ..AnimationControl::default()
                 },
+                usage_hint: ImageUsageHint::Persistent,
             },
         );
     }
@@ -1765,7 +1768,7 @@ fn bench_image_animation_tick(c: &mut Criterion) {
 fn bench_build_image_verts(c: &mut Criterion) {
     use freminal::gui::renderer::build_image_verts;
     use freminal_terminal_emulator::{
-        AnimationControl, ImagePlacement, ImageProtocol, ImageSizeMode, InlineImage,
+        AnimationControl, ImagePlacement, ImageProtocol, ImageSizeMode, ImageUsageHint, InlineImage,
     };
     use std::collections::HashMap;
 
@@ -1784,6 +1787,7 @@ fn bench_build_image_verts(c: &mut Criterion) {
             InlineImage {
                 id,
                 pixels: Arc::new(vec![0u8; 4]),
+                pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
                 width_px: 20,
                 height_px: 40,
                 display_cols: IMG_COLS,
@@ -1792,6 +1796,7 @@ fn bench_build_image_verts(c: &mut Criterion) {
                 frames: Vec::new(),
                 root_gap_ms: 0,
                 animation: AnimationControl::default(),
+                usage_hint: ImageUsageHint::Persistent,
             },
         );
     }

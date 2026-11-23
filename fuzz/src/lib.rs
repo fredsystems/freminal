@@ -1,7 +1,10 @@
 //! Shared helpers for the freminal fuzz targets.
 //!
 //! The fuzz targets themselves live in `fuzz_targets/`. This library only holds
-//! logic that more than one target needs, so it is written once.
+//! logic that more than one target needs, so it is written once, and logic
+//! that needs unit tests (the fuzz binaries are `test = false`).
+
+pub mod host_media;
 
 /// Split `data` into consecutive, non-empty chunks whose lengths are derived
 /// from `seed`.

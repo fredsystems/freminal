@@ -19,10 +19,22 @@ use std::{
     },
 };
 
-use freminal_common::buffer_states::row_number::RowNumber;
+use conv2::ValueFrom;
+use freminal_common::buffer_states::{kitty_graphics::ImageUsageHint, row_number::RowNumber};
+
+/// The first id the global image counter hands out.
+///
+/// Kitty client image ids are `u32` values and are the `ImageStore` keys
+/// unchanged, so they occupy `1..=u32::MAX`. Images the terminal numbers
+/// itself (sixel, iTerm2, and kitty images sent without an id or number)
+/// start above that range, so an id a client chooses can never collide with
+/// one of them, and a kitty command can never address one of them.
+pub const FIRST_AUTO_IMAGE_ID: u64 = 1 << 32;
 
 /// Global monotonic counter for generating unique image IDs.
-static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
+///
+/// Starts at [`FIRST_AUTO_IMAGE_ID`], above every kitty client image id.
+static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(FIRST_AUTO_IMAGE_ID);
 
 /// Global monotonic counter for generating unique placement INSTANCE ids.
 ///
@@ -39,13 +51,18 @@ static NEXT_PLACEMENT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 pub const KITTY_IMAGE_BASE_QUOTA_BYTES: usize = 320 * 1024 * 1024;
 
 /// Animation-frame storage budget per buffer, in bytes (kitty's reference
-/// value, 5x the base pool). Animation frame pixel data (frames 2..N) is
-/// charged against this separate pool.
+/// value, 5x the base pool).
+///
+/// Animation frame pixel data (frames 2..N) is charged against this separate
+/// pool. Unlike the base pool it never evicts: a frame that would not fit is
+/// refused (see [`ImageStore::admits_animation_change`]).
 pub const KITTY_IMAGE_ANIM_QUOTA_BYTES: usize = 5 * KITTY_IMAGE_BASE_QUOTA_BYTES;
 
-/// Generate a unique image ID.
+/// Generate a unique image ID outside the kitty client id range.
 ///
-/// IDs are monotonically increasing and never reused within a process.
+/// IDs are monotonically increasing, never reused within a process, and
+/// always at or above [`FIRST_AUTO_IMAGE_ID`]. For an id the client chose or
+/// that must be a `u32`, see [`ImageStore::smallest_free_client_id`].
 pub fn next_image_id() -> u64 {
     NEXT_IMAGE_ID.fetch_add(1, Ordering::Relaxed)
 }
@@ -64,19 +81,36 @@ pub fn next_placement_instance_id() -> u64 {
 ///
 /// Frame 1 (the root frame) is the base image's `InlineImage.pixels`; these
 /// are the frames added by kitty `a=f` animation-frame commands. Frame pixels
-/// are RGBA (4 bytes/pixel), the same width/height as the root image, behind
-/// an `Arc` so snapshots clone by refcount, not deep copy.
+/// use the root image's pixel format and the same width/height, behind an
+/// `Arc` so snapshots clone by refcount, not deep copy.
 ///
 /// This type carries NO wall-clock timing — only the per-frame gap in
 /// milliseconds. Frame *selection* by elapsed time is a GUI-side concern
 /// (`freminal`'s `ViewState`), never the buffer's.
 #[derive(Debug, Clone)]
 pub struct ImageFrame {
-    /// Decoded pixel data for this frame (RGBA, 4 bytes per pixel).
+    /// Decoded pixel data for this frame, in the owning image's pixel format.
     pub pixels: Arc<Vec<u8>>,
-    /// Gap to the next frame, in milliseconds (kitty `z=`, root default handled
-    /// separately). `0` means "use the protocol default".
+    /// Gap to the next frame, in milliseconds (kitty `z=`). `0` means
+    /// gapless: playback skips the frame.
     pub gap_ms: u32,
+    /// The usage hint this frame's data was transmitted with, or inherited
+    /// from the frames it was composited from.
+    pub usage_hint: ImageUsageHint,
+}
+
+/// How eagerly base-quota eviction picks an image, lowest first.
+///
+/// Derived `Ord` follows declaration order, so the order here is the order
+/// images are evicted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EvictionTier {
+    /// No placement references the image and the client marked it transient.
+    UnplacedTransient,
+    /// No placement references the image.
+    Unplaced,
+    /// A placement references the image.
+    Placed,
 }
 
 /// Animation run mode requested by `a=a s=` control commands.
@@ -92,12 +126,94 @@ pub enum AnimationRunMode {
     Running,
 }
 
+/// A one-shot request to show a given frame (`a=a,c=N`).
+///
+/// The PTY side bumps `generation` each time a seek is accepted; the GUI's
+/// playback clock remembers the last generation it applied and applies a new
+/// one once, so the frame is not re-forced on every tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrameSeek {
+    /// Incremented on every accepted seek. Compared for inequality only.
+    pub generation: u32,
+    /// The 1-based frame to show. Meaningful only while `generation` is new.
+    pub frame: u32,
+}
+
+/// A one-shot notice that a frame was deleted (`d=f` / `d=F`).
+///
+/// The displayed frame lives in the GUI's playback clock, so the clock has to
+/// be told which frame disappeared to renumber itself the way the PTY side
+/// renumbered the stored frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrameDeletion {
+    /// Incremented on every frame deletion. Compared for inequality only.
+    pub generation: u32,
+    /// The 1-based number the deleted frame had.
+    pub frame: u32,
+    /// The [`FrameSeek::generation`] in force when the frame was deleted.
+    /// A seek issued before the deletion is in the old numbering and one
+    /// issued after it is in the new, so a clock that sees both at once uses
+    /// this to apply them in the order they happened.
+    pub seek_generation: u32,
+}
+
+impl FrameDeletion {
+    /// The frame number `current` becomes once this deletion has happened,
+    /// leaving `remaining` frames.
+    ///
+    /// A frame after the deleted one moves down by one; the deleted frame's
+    /// own number now names the frame that followed it (a redisplay); an
+    /// earlier frame is unchanged. The result is clamped to
+    /// `1..=remaining` (and is `1` if no frame remains).
+    #[must_use]
+    pub fn renumber(self, current: u32, remaining: u32) -> u32 {
+        let shifted = if current > self.frame {
+            current - 1
+        } else {
+            current
+        };
+        shifted.clamp(1, remaining.max(1))
+    }
+}
+
+/// How many frame deletions an [`AnimationControl`] remembers for a playback
+/// clock that has not looked at it since they happened.
+///
+/// The GUI clock only looks once per tick, and a program can delete several
+/// frames in between. Each deletion renumbers the frames after it, so the
+/// clock has to replay all of them, in order, to land on the same logical
+/// frame; a clock that is further behind than this gives up and starts over
+/// from the root frame rather than guess. Eight is far more than a program
+/// issues within one frame interval, and keeps the control a small `Copy`
+/// value that travels in the snapshot.
+pub const MAX_PENDING_FRAME_DELETIONS: usize = 8;
+
+/// The frame deletions a playback clock has not applied yet, oldest first.
+///
+/// Produced by [`AnimationControl::pending_deletions`]; holds at most
+/// [`MAX_PENDING_FRAME_DELETIONS`] entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingDeletions {
+    entries: [FrameDeletion; MAX_PENDING_FRAME_DELETIONS],
+    len: usize,
+}
+
+impl PendingDeletions {
+    /// The pending deletions in the order they happened. Empty when the
+    /// clock is up to date.
+    #[must_use]
+    pub fn as_slice(&self) -> &[FrameDeletion] {
+        self.entries.get(..self.len).unwrap_or(&[])
+    }
+}
+
 /// Declarative animation-playback state carried on an animated image.
 ///
 /// Set by kitty `a=a` control commands on the PTY thread; shipped in the
 /// snapshot; consumed by the GUI's wall-clock frame selector. Holds
 /// only *declared* parameters — NOT the wall-clock playback cursor (that is
-/// GUI-side, ephemeral, and never in the buffer or snapshot).
+/// GUI-side, ephemeral, and never in the buffer or snapshot). The
+/// generation-carrying fields are one-shot events, not sticky state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnimationControl {
     /// Run/stop mode (`s=`).
@@ -105,10 +221,18 @@ pub struct AnimationControl {
     /// Loop count (`v=`): `0` ignored (keep prior), `1` = infinite (default),
     /// `N>=2` = play `N-1` loops then stop.
     pub loop_count: u32,
-    /// App-forced current frame (`a=a c=`, 1-based). `0` = not forced; the GUI
-    /// advances by wall-clock. When non-zero, the GUI shows this frame and (if
-    /// running) resumes advancing from it.
-    pub current_frame: u32,
+    /// App-requested current frame (`a=a c=`), applied once per generation.
+    pub seek: FrameSeek,
+    /// Incremented whenever a non-zero `s=` arrives: the GUI restarts its
+    /// completed-loop count when it sees a new value.
+    pub loop_reset_generation: u32,
+    /// The most recent frame deletion.
+    pub deletion: FrameDeletion,
+    /// The deletions before [`Self::deletion`], newest first, so that a
+    /// clock which missed several can replay them (see
+    /// [`MAX_PENDING_FRAME_DELETIONS`]). Entry `n` has generation
+    /// `deletion.generation - (n + 1)`.
+    pub earlier_deletions: [FrameDeletion; MAX_PENDING_FRAME_DELETIONS - 1],
 }
 
 impl Default for AnimationControl {
@@ -116,8 +240,64 @@ impl Default for AnimationControl {
         Self {
             run_mode: AnimationRunMode::Stopped,
             loop_count: 1,
-            current_frame: 0,
+            seek: FrameSeek::default(),
+            loop_reset_generation: 0,
+            deletion: FrameDeletion::default(),
+            earlier_deletions: [FrameDeletion::default(); MAX_PENDING_FRAME_DELETIONS - 1],
         }
+    }
+}
+
+impl AnimationControl {
+    /// Record that frame `frame` (1-based, in the numbering before the
+    /// deletion) was deleted, remembering the deletions that came before it.
+    pub const fn record_deletion(&mut self, frame: u32) {
+        let previous = self.deletion;
+        self.earlier_deletions.rotate_right(1);
+        if let Some(newest) = self.earlier_deletions.first_mut() {
+            *newest = previous;
+        }
+        self.deletion = FrameDeletion {
+            generation: previous.generation.wrapping_add(1),
+            frame,
+            seek_generation: self.seek.generation,
+        };
+    }
+
+    /// The deletions made since a clock last applied generation `seen`,
+    /// oldest first.
+    ///
+    /// `None` means the clock cannot be brought up to date: it is more than
+    /// [`MAX_PENDING_FRAME_DELETIONS`] deletions behind, or its `seen`
+    /// generation does not belong to this control's history at all (the image
+    /// was replaced). The caller then restarts from the root frame.
+    #[must_use]
+    pub fn pending_deletions(&self, seen: u32) -> Option<PendingDeletions> {
+        let mut newest_first = [FrameDeletion::default(); MAX_PENDING_FRAME_DELETIONS];
+        let mut len = 0;
+        let mut expected = self.deletion.generation;
+        let history = std::iter::once(&self.deletion).chain(self.earlier_deletions.iter());
+        for entry in history {
+            if expected == seen {
+                break;
+            }
+            // An entry out of sequence means the history was not recorded
+            // through `record_deletion`; refuse to replay it.
+            if entry.generation != expected {
+                return None;
+            }
+            *newest_first.get_mut(len)? = *entry;
+            len += 1;
+            expected = expected.wrapping_sub(1);
+        }
+        if expected != seen {
+            return None;
+        }
+        newest_first.get_mut(..len)?.reverse();
+        Some(PendingDeletions {
+            entries: newest_first,
+            len,
+        })
     }
 }
 
@@ -137,6 +317,41 @@ pub enum ImageSizeMode {
     ExplicitCells,
 }
 
+/// How the bytes of an image's pixel buffers are laid out.
+///
+/// Every frame of one image shares a format. `Rgba8` buffers are ready to
+/// upload; the indexed formats hold palette indices that the renderer resolves
+/// against the pane's current colours, so the stored image keeps following
+/// theme and palette changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImagePixelFormat {
+    /// Four bytes per pixel: straight (non-premultiplied) R, G, B, A.
+    #[default]
+    Rgba8,
+    /// One byte per pixel: a palette index. Fully opaque.
+    Indexed8,
+    /// Two bytes per pixel: a palette index, then straight alpha.
+    IndexedAlpha16,
+}
+
+impl ImagePixelFormat {
+    /// Number of bytes one pixel occupies in a pixel buffer of this format.
+    #[must_use]
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgba8 => 4,
+            Self::Indexed8 => 1,
+            Self::IndexedAlpha16 => 2,
+        }
+    }
+
+    /// `true` when the buffer holds palette indices rather than colours.
+    #[must_use]
+    pub const fn is_indexed(self) -> bool {
+        matches!(self, Self::Indexed8 | Self::IndexedAlpha16)
+    }
+}
+
 /// An inline image stored in the terminal buffer.
 ///
 /// The pixel data is behind an `Arc` so that snapshots can reference it without
@@ -146,8 +361,12 @@ pub struct InlineImage {
     /// Unique image ID (auto-assigned or from Kitty protocol).
     pub id: u64,
 
-    /// Decoded pixel data (RGBA, 4 bytes per pixel).
+    /// Decoded pixel data, laid out as `pixel_format` says (4 bytes per
+    /// pixel for RGBA, 1 or 2 for the indexed formats).
     pub pixels: Arc<Vec<u8>>,
+
+    /// Layout of `pixels` and of every frame's pixel buffer.
+    pub pixel_format: ImagePixelFormat,
 
     /// Image width in pixels.
     pub width_px: u32,
@@ -175,12 +394,18 @@ pub struct InlineImage {
     pub frames: Vec<ImageFrame>,
 
     /// Gap to the next frame for the ROOT frame (frame 1), in milliseconds
-    /// (kitty root-frame gap, set via `a=a` control; default `0`).
+    /// (kitty root-frame gap, set via `a=a` control). `0`, the default, is
+    /// gapless: playback skips the root until a gap is set.
     pub root_gap_ms: u32,
 
     /// Declarative animation-playback state (set by `a=a`). Default for a
     /// still image; only meaningful once `frames` is non-empty.
     pub animation: AnimationControl,
+
+    /// The usage hint the ROOT frame's data was transmitted with. Each later
+    /// frame carries its own on [`ImageFrame::usage_hint`]. Base-quota
+    /// eviction reads this one.
+    pub usage_hint: ImageUsageHint,
 }
 
 impl InlineImage {
@@ -212,19 +437,74 @@ impl InlineImage {
         }
     }
 
-    /// Number of RGBA bytes one full frame occupies
-    /// (`width_px * height_px * 4`).
+    /// Number of bytes one full frame occupies
+    /// (`width_px * height_px * bytes_per_pixel`).
     #[must_use]
     pub fn frame_byte_len(&self) -> usize {
         let w = usize::try_from(self.width_px).unwrap_or(0);
         let h = usize::try_from(self.height_px).unwrap_or(0);
-        w.saturating_mul(h).saturating_mul(4)
+        w.saturating_mul(h)
+            .saturating_mul(self.pixel_format.bytes_per_pixel())
+    }
+
+    /// Bytes of pixel data held by frames 2..N (the root frame is not
+    /// counted: it belongs to the base pool).
+    #[must_use]
+    pub fn animation_bytes(&self) -> usize {
+        self.frames.iter().fold(0usize, |total, frame| {
+            total.saturating_add(frame.pixels.len())
+        })
     }
 
     /// Append a new frame (its frame number becomes `frame_count() + 1`
     /// as observed before this call).
+    ///
+    /// The frame starts [`ImageUsageHint::Persistent`]; see
+    /// [`Self::set_frame_usage_hint`].
     pub fn push_frame(&mut self, pixels: Arc<Vec<u8>>, gap_ms: u32) {
-        self.frames.push(ImageFrame { pixels, gap_ms });
+        self.frames.push(ImageFrame {
+            pixels,
+            gap_ms,
+            usage_hint: ImageUsageHint::Persistent,
+        });
+    }
+
+    /// The usage hint of a frame by 1-based frame number (1 = root).
+    ///
+    /// Returns `None` if the frame does not exist.
+    #[must_use]
+    pub fn frame_usage_hint(&self, frame_1based: u32) -> Option<ImageUsageHint> {
+        match frame_1based {
+            0 => None,
+            1 => Some(self.usage_hint),
+            n => {
+                let idx = usize::try_from(n - 2).ok()?;
+                self.frames.get(idx).map(|f| f.usage_hint)
+            }
+        }
+    }
+
+    /// Set the usage hint of an existing frame by 1-based frame number
+    /// (1 = root). Returns `false` if the frame does not exist.
+    pub fn set_frame_usage_hint(&mut self, frame_1based: u32, hint: ImageUsageHint) -> bool {
+        match frame_1based {
+            0 => false,
+            1 => {
+                self.usage_hint = hint;
+                true
+            }
+            n => {
+                let Ok(idx) = usize::try_from(n - 2) else {
+                    return false;
+                };
+                if let Some(frame) = self.frames.get_mut(idx) {
+                    frame.usage_hint = hint;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     /// Replace an existing frame's pixel data by 1-based frame number
@@ -376,9 +656,13 @@ pub struct ImagePlacement {
 /// scan cells to decide that: each image carries a stamp horizon (see
 /// [`ImageStore::stamp_row`]) and [`ImageStore::evict_below`] releases the
 /// images whose horizon has been evicted.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ImageStore {
     images: HashMap<u64, InlineImage>,
+
+    /// Byte budget for animation frames 2..N across every stored image.
+    /// Defaults to [`KITTY_IMAGE_ANIM_QUOTA_BYTES`].
+    animation_pool_cap: usize,
 
     /// Maps a kitty image *number* (`I=`) to the id of the NEWEST image
     /// transmitted with that number. kitty resolves later by-number references
@@ -432,12 +716,19 @@ pub struct ImageStore {
     by_horizon: BTreeSet<(RowNumber, u64)>,
 }
 
+impl Default for ImageStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ImageStore {
     /// Create an empty image store.
     #[must_use]
     pub fn new() -> Self {
         Self {
             images: HashMap::new(),
+            animation_pool_cap: KITTY_IMAGE_ANIM_QUOTA_BYTES,
             number_to_id: HashMap::new(),
             next_seq: 0,
             seq: HashMap::new(),
@@ -458,11 +749,12 @@ impl ImageStore {
     /// use [`Self::insert_protocol_retained`] so their data survives
     /// scroll-out per the graphics protocol.
     ///
-    /// After inserting, enforces the kitty graphics storage quota
-    /// (`KITTY_IMAGE_BASE_QUOTA_BYTES` / `KITTY_IMAGE_ANIM_QUOTA_BYTES`),
-    /// evicting the least-recently-inserted, placement-less image(s) as
-    /// needed until the store is back under both caps (or only one image
-    /// remains — a single over-quota image is never evicted to zero).
+    /// After inserting, enforces the kitty graphics base storage quota
+    /// (`KITTY_IMAGE_BASE_QUOTA_BYTES`), evicting the least-recently-inserted,
+    /// placement-less image(s) as needed until the store is back under it (or
+    /// only one image remains — a single over-quota image is never evicted to
+    /// zero). Animation frames are not part of this: they have their own
+    /// refuse-don't-evict pool.
     pub fn insert(&mut self, image: InlineImage) {
         let id = image.id;
         self.insert_inner(image);
@@ -507,52 +799,41 @@ impl ImageStore {
         self.enforce_quota_protecting(Some(id));
     }
 
-    /// Enforce the real kitty graphics storage quota constants, never
-    /// evicting `protected_id` (the just-inserted image) while any other
-    /// image is available as a victim.
+    /// Enforce the real kitty graphics base storage quota, never evicting
+    /// `protected_id` (the just-inserted image) while any other image is
+    /// available as a victim.
     fn enforce_quota_protecting(&mut self, protected_id: Option<u64>) {
-        self.enforce_quota_with_caps(
-            KITTY_IMAGE_BASE_QUOTA_BYTES,
-            KITTY_IMAGE_ANIM_QUOTA_BYTES,
-            protected_id,
-        );
+        self.enforce_base_quota(KITTY_IMAGE_BASE_QUOTA_BYTES, protected_id);
     }
 
-    /// Evict images until both the base (root-frame) and animation-frame
-    /// byte totals are at or under the given caps, or only one image
-    /// remains in the store.
+    /// Evict images until the base (root-frame) byte total is at or under
+    /// `base_cap`, or only one image remains in the store.
+    ///
+    /// Animation frames are deliberately not counted: evicting an unrelated
+    /// image to make room for frame data would delete data the client never
+    /// asked to lose. Frames are admitted or refused up front instead
+    /// ([`Self::admits_animation_change`]).
     ///
     /// Eviction order: images NOT known to be currently placed (see
-    /// `placed`) are preferred over placed ones; within that preference,
-    /// the oldest insertion (`seq`) is evicted first. Because a newly
-    /// inserted image always holds the highest `seq` in the store, it is
-    /// never chosen as the victim unless it is the sole remaining image —
-    /// which the "never evict to zero" floor below already prevents.
-    fn enforce_quota_with_caps(
-        &mut self,
-        base_cap: usize,
-        anim_cap: usize,
-        protected_id: Option<u64>,
-    ) {
+    /// `placed`) are preferred over placed ones, and among those the ones
+    /// the client marked transient go first (see [`EvictionTier`]); within a
+    /// tier, the oldest insertion (`seq`) is evicted first. The just-inserted
+    /// image (`protected_id`) is never a candidate, even when it is transient
+    /// and so would otherwise rank first; the "never evict to zero" floor
+    /// below keeps the store from emptying.
+    fn enforce_base_quota(&mut self, base_cap: usize, protected_id: Option<u64>) {
         let mut base_bytes: usize = 0;
-        let mut anim_bytes: usize = 0;
         for image in self.images.values() {
             base_bytes = base_bytes.saturating_add(image.pixels.len());
-            for frame in &image.frames {
-                anim_bytes = anim_bytes.saturating_add(frame.pixels.len());
-            }
         }
 
-        while (base_bytes > base_cap || anim_bytes > anim_cap) && self.images.len() > 1 {
+        while base_bytes > base_cap && self.images.len() > 1 {
             let Some(victim) = self.pick_eviction_victim(protected_id) else {
                 break;
             };
 
             if let Some(removed) = self.images.remove(&victim) {
                 base_bytes = base_bytes.saturating_sub(removed.pixels.len());
-                for frame in &removed.frames {
-                    anim_bytes = anim_bytes.saturating_sub(frame.pixels.len());
-                }
             }
             self.seq.remove(&victim);
             self.placed.remove(&victim);
@@ -562,24 +843,86 @@ impl ImageStore {
         }
     }
 
-    /// Choose the eviction victim: prefer an id NOT in `placed`, then the
-    /// oldest (lowest `seq`) among the preferred set. `protected_id` (the
+    /// The animation-frame byte budget (frames 2..N, all images together).
+    #[must_use]
+    pub const fn animation_pool_cap(&self) -> usize {
+        self.animation_pool_cap
+    }
+
+    /// Replace the animation-frame byte budget. Nothing is evicted or dropped
+    /// if the new budget is already exceeded; only later growth is refused.
+    pub const fn set_animation_pool_cap(&mut self, cap: usize) {
+        self.animation_pool_cap = cap;
+    }
+
+    /// Bytes of animation frame data (frames 2..N) held by every stored image.
+    #[must_use]
+    pub fn animation_bytes(&self) -> usize {
+        self.images.values().fold(0usize, |total, image| {
+            total.saturating_add(image.animation_bytes())
+        })
+    }
+
+    /// Whether storing `image` in place of the stored image with the same id
+    /// keeps the animation pool within its budget.
+    ///
+    /// A change that does not grow the pool is always admitted, even when the
+    /// pool is already over budget (a smaller budget set later must not make
+    /// a harmless edit fail). A change that grows it is admitted only if the
+    /// grown total fits. An id with no stored image is treated as having no
+    /// frames yet.
+    #[must_use]
+    pub fn admits_animation_change(&self, image: &InlineImage) -> bool {
+        let current = self.animation_bytes();
+        let stored = self
+            .images
+            .get(&image.id)
+            .map_or(0, InlineImage::animation_bytes);
+        let projected = current
+            .saturating_sub(stored)
+            .saturating_add(image.animation_bytes());
+        projected <= self.animation_pool_cap || projected <= current
+    }
+
+    /// Replace the stored image that has `image.id` with `image`, in place.
+    ///
+    /// Unlike [`Self::insert_protocol_retained`] this neither refreshes the
+    /// image's age nor runs any eviction: it is for edits (animation control,
+    /// frame edits, frame deletion) whose caller has already checked
+    /// [`Self::admits_animation_change`]. Returns `false`, storing nothing, if
+    /// no image with that id is stored.
+    pub fn replace_image(&mut self, image: InlineImage) -> bool {
+        let Some(slot) = self.images.get_mut(&image.id) else {
+            return false;
+        };
+        *slot = image;
+        true
+    }
+
+    /// Choose the eviction victim by [`EvictionTier`] (unplaced transient,
+    /// then other unplaced, then placed), oldest (lowest `seq`) first within
+    /// a tier. `protected_id` (the
     /// just-inserted image) is skipped while any other image is available.
     /// Returns `None` only if the store is empty or every remaining image is
     /// the protected one.
     fn pick_eviction_victim(&self, protected_id: Option<u64>) -> Option<u64> {
         self.images
-            .keys()
-            .copied()
-            .filter(|id| protected_id != Some(*id))
-            .min_by_key(|id| {
+            .iter()
+            .filter(|(id, _)| protected_id != Some(**id))
+            .min_by_key(|(id, image)| {
                 // `horizon` is kept current by the buffer as cells are
                 // stamped, so an image with a horizon is (or recently was)
                 // on screen; `placed` is the whole-store refresh's view.
                 let is_placed = self.placed.contains(id) || self.horizon.contains_key(id);
+                let tier = match (is_placed, image.usage_hint) {
+                    (false, ImageUsageHint::Transient) => EvictionTier::UnplacedTransient,
+                    (false, ImageUsageHint::Persistent) => EvictionTier::Unplaced,
+                    (true, _) => EvictionTier::Placed,
+                };
                 let age = self.seq.get(id).copied().unwrap_or(0);
-                (is_placed, age)
+                (tier, age)
             })
+            .map(|(id, _)| *id)
     }
 
     /// Look up an image by ID.
@@ -622,6 +965,37 @@ impl ImageStore {
         } else {
             None
         }
+    }
+
+    /// The smallest positive `u32` that is not the key of a stored image.
+    ///
+    /// This is the id the terminal assigns to a kitty image the client
+    /// numbered with `I=` but gave no `i=`: kitty hands out the smallest id not
+    /// currently in use, so ids freed by a delete are reused and the echoed
+    /// `i=` is always a valid client id. Keys at or above
+    /// [`FIRST_AUTO_IMAGE_ID`] are not client ids and are ignored.
+    ///
+    /// Cost is bounded by the number of stored images (quota-limited), never by
+    /// a client-supplied number. Returns `None` only if every `u32` id is in
+    /// use, which the storage quota makes unreachable.
+    #[must_use]
+    pub fn smallest_free_client_id(&self) -> Option<u32> {
+        let mut used: Vec<u32> = self
+            .images
+            .keys()
+            .filter_map(|&key| u32::value_from(key).ok())
+            .collect();
+        used.sort_unstable();
+
+        let mut candidate: u32 = 1;
+        for key in used {
+            match key.cmp(&candidate) {
+                std::cmp::Ordering::Less => {}
+                std::cmp::Ordering::Equal => candidate = candidate.checked_add(1)?,
+                std::cmp::Ordering::Greater => break,
+            }
+        }
+        Some(candidate)
     }
 
     /// Returns `true` if the store contains an image with the given ID.
@@ -847,6 +1221,7 @@ mod tests {
         InlineImage {
             id,
             pixels: Arc::new(pixels),
+            pixel_format: ImagePixelFormat::Rgba8,
             width_px: u32::try_from(cols * 8).unwrap(),
             height_px: u32::try_from(rows * 16).unwrap(),
             display_cols: cols,
@@ -855,6 +1230,7 @@ mod tests {
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
         }
     }
 
@@ -876,6 +1252,7 @@ mod tests {
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![0u8; frame_bytes]),
             gap_ms: 0,
+            usage_hint: ImageUsageHint::Persistent,
         });
         img
     }
@@ -947,6 +1324,50 @@ mod tests {
 
         assert!(id2 > id1);
         assert!(id3 > id2);
+    }
+
+    #[test]
+    fn counter_ids_are_above_every_kitty_client_id() {
+        assert!(next_image_id() >= FIRST_AUTO_IMAGE_ID);
+        assert!(FIRST_AUTO_IMAGE_ID > u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn smallest_free_client_id_of_an_empty_store_is_one() {
+        assert_eq!(ImageStore::new().smallest_free_client_id(), Some(1));
+    }
+
+    #[test]
+    fn smallest_free_client_id_fills_gaps_and_reuses_freed_ids() {
+        let mut store = ImageStore::new();
+        for id in [4, 1, 2] {
+            store.insert_protocol_retained(make_test_image(id, 1, 1));
+        }
+        assert_eq!(store.smallest_free_client_id(), Some(3));
+
+        store.insert_protocol_retained(make_test_image(3, 1, 1));
+        assert_eq!(store.smallest_free_client_id(), Some(5));
+
+        store.remove(1);
+        assert_eq!(store.smallest_free_client_id(), Some(1));
+    }
+
+    #[test]
+    fn smallest_free_client_id_ignores_counter_ids() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image(FIRST_AUTO_IMAGE_ID, 1, 1));
+        store.insert(make_test_image(FIRST_AUTO_IMAGE_ID + 1, 1, 1));
+        assert_eq!(store.smallest_free_client_id(), Some(1));
+    }
+
+    #[test]
+    fn smallest_free_client_id_at_the_top_of_the_range() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image(u64::from(u32::MAX), 1, 1));
+        assert_eq!(store.smallest_free_client_id(), Some(1));
+
+        store.insert(make_test_image(1, 1, 1));
+        assert_eq!(store.smallest_free_client_id(), Some(2));
     }
 
     #[test]
@@ -1168,7 +1589,7 @@ mod tests {
 
         // 200 bytes over a 150-byte cap: one unplaced retained image is
         // evicted, and its retention entry is cleared with it.
-        store.enforce_quota_with_caps(150, usize::MAX, None);
+        store.enforce_base_quota(150, None);
 
         assert_eq!(store.len(), 1, "quota must still bound retained images");
     }
@@ -1282,10 +1703,12 @@ mod tests {
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![0u8; 16]),
             gap_ms: 100,
+            usage_hint: ImageUsageHint::Persistent,
         });
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![0u8; 16]),
             gap_ms: 100,
+            usage_hint: ImageUsageHint::Persistent,
         });
 
         assert_eq!(img.frame_count(), 3, "root frame + 2 additional frames");
@@ -1306,6 +1729,7 @@ mod tests {
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![1u8; 16]),
             gap_ms: 50,
+            usage_hint: ImageUsageHint::Persistent,
         });
 
         let cloned = img.clone();
@@ -1326,7 +1750,9 @@ mod tests {
         let ctrl = AnimationControl::default();
         assert_eq!(ctrl.run_mode, AnimationRunMode::Stopped);
         assert_eq!(ctrl.loop_count, 1);
-        assert_eq!(ctrl.current_frame, 0);
+        assert_eq!(ctrl.seek, FrameSeek::default());
+        assert_eq!(ctrl.deletion, FrameDeletion::default());
+        assert_eq!(ctrl.loop_reset_generation, 0);
     }
 
     #[test]
@@ -1341,10 +1767,12 @@ mod tests {
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![1u8; 16]),
             gap_ms: 40,
+            usage_hint: ImageUsageHint::Persistent,
         });
         img.frames.push(ImageFrame {
             pixels: Arc::new(vec![2u8; 16]),
             gap_ms: 40,
+            usage_hint: ImageUsageHint::Persistent,
         });
 
         assert!(
@@ -1382,6 +1810,66 @@ mod tests {
     fn frame_byte_len_computes_width_times_height_times_4() {
         let img = make_test_image(1, 4, 3); // width_px = 32, height_px = 48
         assert_eq!(img.frame_byte_len(), 32 * 48 * 4);
+    }
+
+    #[test]
+    fn bytes_per_pixel_follows_the_pixel_format() {
+        assert_eq!(ImagePixelFormat::Rgba8.bytes_per_pixel(), 4);
+        assert_eq!(ImagePixelFormat::Indexed8.bytes_per_pixel(), 1);
+        assert_eq!(ImagePixelFormat::IndexedAlpha16.bytes_per_pixel(), 2);
+        assert_eq!(ImagePixelFormat::default(), ImagePixelFormat::Rgba8);
+    }
+
+    #[test]
+    fn only_the_palette_index_formats_are_indexed() {
+        assert!(!ImagePixelFormat::Rgba8.is_indexed());
+        assert!(ImagePixelFormat::Indexed8.is_indexed());
+        assert!(ImagePixelFormat::IndexedAlpha16.is_indexed());
+    }
+
+    #[test]
+    fn frame_byte_len_uses_the_formats_bytes_per_pixel() {
+        for (format, bytes_per_pixel) in [
+            (ImagePixelFormat::Rgba8, 4),
+            (ImagePixelFormat::Indexed8, 1),
+            (ImagePixelFormat::IndexedAlpha16, 2),
+        ] {
+            let mut img = make_test_image(1, 4, 3); // 32 x 48 pixels
+            img.pixel_format = format;
+            assert_eq!(
+                img.frame_byte_len(),
+                32 * 48 * bytes_per_pixel,
+                "{format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn base_quota_counts_the_stored_bytes_of_indexed_images() {
+        // Two indexed images of 100 stored bytes each: the quota sees 200
+        // bytes, whatever the pixel format, and evicts the older one.
+        let mut store = ImageStore::new();
+        for (id, format) in [
+            (1, ImagePixelFormat::Indexed8),
+            (2, ImagePixelFormat::IndexedAlpha16),
+        ] {
+            let mut img = make_test_image_with_pixel_bytes(id, 100);
+            img.pixel_format = format;
+            store.insert(img);
+        }
+
+        store.enforce_base_quota(199, None);
+        assert!(!store.contains(1), "200 stored bytes exceed a cap of 199");
+        assert!(store.contains(2));
+
+        let mut store = ImageStore::new();
+        for id in [1, 2] {
+            let mut img = make_test_image_with_pixel_bytes(id, 100);
+            img.pixel_format = ImagePixelFormat::Indexed8;
+            store.insert(img);
+        }
+        store.enforce_base_quota(200, None);
+        assert_eq!(store.len(), 2, "200 stored bytes fit a cap of 200");
     }
 
     #[test]
@@ -1554,7 +2042,7 @@ mod tests {
 
         // Cap only allows one image's worth of base bytes; must evict the
         // two oldest first, in age order, and stop at the floor of 1 image.
-        store.enforce_quota_with_caps(150, usize::MAX, None);
+        store.enforce_base_quota(150, None);
 
         assert_eq!(store.len(), 1, "should evict down to the floor of 1 image");
         assert!(
@@ -1601,7 +2089,7 @@ mod tests {
         store.insert(make_test_image_with_pixel_bytes(id_unplaced, 100));
 
         // Force eviction: total base bytes (200) exceeds the cap (150).
-        store.enforce_quota_with_caps(150, usize::MAX, None);
+        store.enforce_base_quota(150, None);
 
         assert_eq!(store.len(), 1);
         assert!(
@@ -1614,13 +2102,143 @@ mod tests {
         );
     }
 
+    /// Build an image of `byte_len` root bytes that the client marked
+    /// transient.
+    fn make_transient_image(id: u64, byte_len: usize) -> InlineImage {
+        InlineImage {
+            usage_hint: ImageUsageHint::Transient,
+            ..make_test_image_with_pixel_bytes(id, byte_len)
+        }
+    }
+
+    /// Record `id` as referenced by an on-screen placement, the way the
+    /// whole-store reachability pass does.
+    fn mark_placed(store: &mut ImageStore, id: u64) {
+        use crate::cell::Cell;
+        use freminal_common::buffer_states::format_tag::FormatTag;
+
+        let placement = ImagePlacement {
+            image_id: id,
+            col_in_image: 0,
+            row_in_image: 0,
+            protocol: ImageProtocol::Kitty,
+            image_number: None,
+            placement_id: None,
+            z_index: 0,
+            source_crop: None,
+            placement_instance: 1,
+            subcell_offset: None,
+        };
+        let row_data: Vec<Cell> = vec![Cell::image_cell(placement, FormatTag::default())];
+        let rows: Vec<&[Cell]> = vec![row_data.as_slice()];
+        store.retain_referenced(rows.into_iter());
+    }
+
+    #[test]
+    fn enforce_quota_evicts_transient_unplaced_before_an_older_persistent_unplaced() {
+        let mut store = ImageStore::new();
+        store.insert_protocol_retained(make_test_image_with_pixel_bytes(1, 100)); // oldest
+        store.insert_protocol_retained(make_transient_image(2, 100));
+        store.insert_protocol_retained(make_test_image_with_pixel_bytes(3, 100)); // newest
+
+        // The cap leaves room for two images, so exactly one is evicted: the
+        // transient one, although the persistent image 1 is older.
+        store.enforce_base_quota(250, None);
+
+        assert!(!store.contains(2), "the transient image goes first");
+        assert!(store.contains(1), "the older persistent image is kept");
+        assert!(store.contains(3));
+    }
+
+    #[test]
+    fn enforce_quota_evicts_oldest_transient_first_among_transient_images() {
+        let mut store = ImageStore::new();
+        store.insert(make_transient_image(1, 100)); // oldest
+        store.insert(make_transient_image(2, 100));
+        store.insert(make_test_image_with_pixel_bytes(3, 100));
+
+        store.enforce_base_quota(250, None);
+
+        assert!(!store.contains(1), "the oldest transient image goes first");
+        assert!(store.contains(2));
+        assert!(store.contains(3));
+    }
+
+    #[test]
+    fn enforce_quota_does_not_prefer_a_placed_transient_over_an_unplaced_persistent() {
+        let mut store = ImageStore::new();
+        store.insert(make_transient_image(1, 100));
+        mark_placed(&mut store, 1);
+        store.insert(make_test_image_with_pixel_bytes(2, 100)); // unplaced, persistent
+
+        store.enforce_base_quota(150, None);
+
+        assert!(
+            store.contains(1),
+            "a placed image is never evicted ahead of an unplaced one, transient or not"
+        );
+        assert!(!store.contains(2));
+    }
+
+    #[test]
+    fn enforce_quota_evicts_a_placed_transient_by_age_among_placed_images() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_pixel_bytes(1, 100)); // older, persistent
+        store.insert(make_transient_image(2, 100)); // newer, transient
+        store.placed.insert(1);
+        store.placed.insert(2);
+
+        store.enforce_base_quota(150, None);
+
+        assert!(
+            !store.contains(1),
+            "among placed images the hint does not reorder eviction: oldest first"
+        );
+        assert!(store.contains(2));
+    }
+
+    #[test]
+    fn enforce_quota_never_evicts_the_protected_image_even_when_transient() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_pixel_bytes(1, 100));
+        store.insert(make_transient_image(2, 100));
+
+        store.enforce_base_quota(150, Some(2));
+
+        assert!(
+            store.contains(2),
+            "the just-inserted transient image is protected"
+        );
+        assert!(!store.contains(1));
+    }
+
+    #[test]
+    fn frame_usage_hint_reads_and_writes_the_root_and_later_frames() {
+        let mut img = make_test_image(1, 1, 1);
+        img.push_frame(Arc::new(vec![0u8; 4]), 40);
+
+        assert_eq!(img.frame_usage_hint(0), None);
+        assert_eq!(img.frame_usage_hint(1), Some(ImageUsageHint::Persistent));
+        assert_eq!(img.frame_usage_hint(2), Some(ImageUsageHint::Persistent));
+        assert_eq!(img.frame_usage_hint(3), None);
+
+        assert!(img.set_frame_usage_hint(1, ImageUsageHint::Transient));
+        assert!(img.set_frame_usage_hint(2, ImageUsageHint::Transient));
+        assert!(!img.set_frame_usage_hint(0, ImageUsageHint::Transient));
+        assert!(!img.set_frame_usage_hint(3, ImageUsageHint::Transient));
+
+        assert_eq!(img.usage_hint, ImageUsageHint::Transient);
+        assert_eq!(img.frames[0].usage_hint, ImageUsageHint::Transient);
+        assert_eq!(img.frame_usage_hint(2), Some(ImageUsageHint::Transient));
+    }
+
     #[test]
     fn enforce_quota_never_evicts_the_last_remaining_image() {
         let mut store = ImageStore::new();
         store.insert(make_test_image_with_pixel_bytes(1, 100_000));
 
-        // Wildly over both caps, but only one image exists — must be kept.
-        store.enforce_quota_with_caps(10, 10, None);
+        // Wildly over the cap, but only one image exists — must be kept.
+        store.enforce_base_quota(10, None);
 
         assert_eq!(
             store.len(),
@@ -1638,7 +2256,7 @@ mod tests {
         // A tiny quota so any second image forces eviction.
         // We cannot pass caps into `insert`, so use images sized to exceed
         // the real base cap only in aggregate is impractical here; instead we
-        // exercise the protection directly via `enforce_quota_with_caps`.
+        // exercise the protection directly via `enforce_base_quota`.
         let mut store = ImageStore::new();
 
         // id_placed inserted first and marked placed.
@@ -1668,7 +2286,7 @@ mod tests {
         // placed older image is evicted instead.
         let id_new = 2;
         store.insert(make_test_image_with_pixel_bytes(id_new, 100));
-        store.enforce_quota_with_caps(150, usize::MAX, Some(id_new));
+        store.enforce_base_quota(150, Some(id_new));
 
         assert_eq!(store.len(), 1);
         assert!(
@@ -1682,25 +2300,276 @@ mod tests {
     }
 
     #[test]
-    fn enforce_quota_anim_pool_triggers_eviction_independent_of_base_pool() {
+    fn animation_frame_bytes_never_evict_other_images() {
         let mut store = ImageStore::new();
-        // Both images have tiny base (root-frame) pixels but large animation
-        // frames, so only the anim pool cap can trigger eviction here.
-        store.insert(make_test_image_with_frame(1, 10, 1000)); // seq 0 (oldest)
-        store.insert(make_test_image_with_frame(2, 10, 1000)); // seq 1 (newest)
+        store.set_animation_pool_cap(1500);
+        // Tiny base pixels, large frames: the combined frame bytes (2000)
+        // exceed the pool, but frame data is refused up front, never paid for
+        // by evicting an unrelated image.
+        store.insert(make_test_image_with_frame(1, 10, 1000));
+        store.insert(make_test_image_with_frame(2, 10, 1000));
+        store.enforce_base_quota(usize::MAX, None);
 
-        // Base cap is effectively unlimited; anim cap (1500) is exceeded by
-        // the combined frame bytes (2000).
-        store.enforce_quota_with_caps(usize::MAX, 1500, None);
+        assert_eq!(store.len(), 2, "frame bytes must not evict any image");
+        assert!(store.contains(1) && store.contains(2));
+    }
+
+    #[test]
+    fn deletion_renumber_shifts_down_keeps_equal_and_clamps() {
+        let deleted_two = FrameDeletion {
+            frame: 2,
+            ..FrameDeletion::default()
+        };
+        // Frame 4 of 5, frame 2 deleted: the old frame 4 is now 3.
+        assert_eq!(deleted_two.renumber(4, 4), 3);
+        // The deleted number now names the frame that followed it.
+        assert_eq!(deleted_two.renumber(2, 4), 2);
+        // An earlier frame is unchanged.
+        assert_eq!(deleted_two.renumber(1, 4), 1);
+
+        // The last frame deleted: a clock on it clamps to the new last.
+        let deleted_last = FrameDeletion {
+            frame: 5,
+            ..FrameDeletion::default()
+        };
+        assert_eq!(deleted_last.renumber(5, 4), 4);
+
+        // Never zero, even for a degenerate input.
+        let deleted_root = FrameDeletion {
+            frame: 1,
+            ..FrameDeletion::default()
+        };
+        assert_eq!(deleted_root.renumber(1, 1), 1);
+        assert_eq!(deleted_root.renumber(2, 1), 1);
+        assert_eq!(deleted_root.renumber(1, 0), 1);
+    }
+
+    /// The `(generation, frame)` pairs of a pending list, oldest first.
+    fn pending_pairs(pending: PendingDeletions) -> Vec<(u32, u32)> {
+        pending
+            .as_slice()
+            .iter()
+            .map(|deletion| (deletion.generation, deletion.frame))
+            .collect()
+    }
+
+    #[test]
+    fn record_deletion_numbers_each_deletion_and_notes_the_seek_it_followed() {
+        let mut control = AnimationControl::default();
+        control.record_deletion(3);
+        control.seek.generation = 7;
+        control.record_deletion(2);
 
         assert_eq!(
-            store.len(),
-            1,
-            "anim pool overage alone should force eviction"
+            control.deletion,
+            FrameDeletion {
+                generation: 2,
+                frame: 2,
+                seek_generation: 7,
+            }
         );
+        assert_eq!(
+            control.earlier_deletions.first().copied(),
+            Some(FrameDeletion {
+                generation: 1,
+                frame: 3,
+                seek_generation: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn pending_deletions_is_empty_for_a_clock_that_is_up_to_date() {
+        let mut control = AnimationControl::default();
+        assert_eq!(
+            control.pending_deletions(0).map(pending_pairs),
+            Some(vec![])
+        );
+
+        control.record_deletion(2);
+        assert_eq!(
+            control.pending_deletions(1).map(pending_pairs),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn pending_deletions_lists_the_unseen_ones_oldest_first() {
+        let mut control = AnimationControl::default();
+        control.record_deletion(4);
+        control.record_deletion(2);
+        control.record_deletion(1);
+
+        assert_eq!(
+            control.pending_deletions(0).map(pending_pairs),
+            Some(vec![(1, 4), (2, 2), (3, 1)])
+        );
+        assert_eq!(
+            control.pending_deletions(1).map(pending_pairs),
+            Some(vec![(2, 2), (3, 1)]),
+            "a clock that applied the first one only needs the rest"
+        );
+    }
+
+    #[test]
+    fn pending_deletions_covers_exactly_the_window_and_no_more() {
+        let mut control = AnimationControl::default();
+        for frame in 1..=9 {
+            control.record_deletion(frame);
+        }
+
+        let in_window = control
+            .pending_deletions(1)
+            .expect("eight behind is within the window");
+        assert_eq!(in_window.as_slice().len(), MAX_PENDING_FRAME_DELETIONS);
+        assert_eq!(
+            in_window.as_slice().first().map(|d| d.generation),
+            Some(2),
+            "oldest first"
+        );
+        assert_eq!(
+            control.pending_deletions(0),
+            None,
+            "nine behind cannot be replayed"
+        );
+    }
+
+    #[test]
+    fn pending_deletions_survives_generation_wraparound() {
+        let mut control = AnimationControl::default();
+        control.deletion.generation = u32::MAX - 1;
+        control.record_deletion(5);
+        control.record_deletion(3);
+
+        assert_eq!(control.deletion.generation, 0, "the counter wrapped");
+        assert_eq!(
+            control.pending_deletions(u32::MAX - 1).map(pending_pairs),
+            Some(vec![(u32::MAX, 5), (0, 3)])
+        );
+    }
+
+    #[test]
+    fn pending_deletions_refuses_a_generation_outside_its_history() {
+        let mut control = AnimationControl::default();
+        control.record_deletion(2);
+
+        // A clock that saw a later generation than this control has (the
+        // image was replaced by a fresh one).
+        assert_eq!(control.pending_deletions(5), None);
+
+        // A history that was not recorded in sequence is not replayed.
+        let mut forged = AnimationControl::default();
+        forged.deletion.generation = 3;
+        assert_eq!(forged.pending_deletions(0), None);
+    }
+
+    #[test]
+    fn animation_bytes_counts_only_frames_two_onward() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_frame(1, 777, 100));
+        store.insert(make_test_image_with_frame(2, 555, 40));
+
+        assert_eq!(store.animation_bytes(), 140, "root pixels are base bytes");
+        assert_eq!(store.get(1).unwrap().animation_bytes(), 100);
+    }
+
+    #[test]
+    fn animation_pool_admits_a_frame_that_exactly_fills_it() {
+        let mut store = ImageStore::new();
+        store.set_animation_pool_cap(1000);
+        store.insert(make_test_image_with_frame(1, 10, 600));
+
+        let mut grown = store.get(1).unwrap().clone();
+        grown.frames.push(ImageFrame {
+            pixels: Arc::new(vec![0u8; 400]),
+            gap_ms: 0,
+            usage_hint: ImageUsageHint::Persistent,
+        });
+
         assert!(
-            store.contains(2),
-            "the oldest image (id 1) should be evicted first"
+            store.admits_animation_change(&grown),
+            "a change that lands exactly on the cap fits"
+        );
+    }
+
+    #[test]
+    fn animation_pool_refuses_growth_one_byte_past_the_cap() {
+        let mut store = ImageStore::new();
+        store.set_animation_pool_cap(1000);
+        store.insert(make_test_image_with_frame(1, 10, 600));
+
+        let mut grown = store.get(1).unwrap().clone();
+        grown.frames.push(ImageFrame {
+            pixels: Arc::new(vec![0u8; 401]),
+            gap_ms: 0,
+            usage_hint: ImageUsageHint::Persistent,
+        });
+
+        assert!(!store.admits_animation_change(&grown));
+    }
+
+    #[test]
+    fn animation_pool_counts_every_image_not_just_the_edited_one() {
+        let mut store = ImageStore::new();
+        store.set_animation_pool_cap(1000);
+        store.insert(make_test_image_with_frame(1, 10, 600));
+        store.insert(make_test_image_with_frame(2, 10, 300));
+
+        let mut grown = store.get(2).unwrap().clone();
+        grown.frames[0].pixels = Arc::new(vec![0u8; 401]);
+
+        assert!(
+            !store.admits_animation_change(&grown),
+            "600 (image 1) + 401 (image 2) is one byte over 1000"
+        );
+        grown.frames[0].pixels = Arc::new(vec![0u8; 400]);
+        assert!(store.admits_animation_change(&grown));
+    }
+
+    #[test]
+    fn animation_pool_admits_a_non_growing_change_even_when_over_budget() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_frame(1, 10, 600));
+        store.set_animation_pool_cap(100);
+
+        let same_size = store.get(1).unwrap().clone();
+        assert!(
+            store.admits_animation_change(&same_size),
+            "an edit that stores no more than before must not fail"
+        );
+
+        let mut smaller = same_size;
+        smaller.frames[0].pixels = Arc::new(vec![0u8; 10]);
+        assert!(store.admits_animation_change(&smaller));
+    }
+
+    #[test]
+    fn replace_image_keeps_the_image_without_evicting_anything() {
+        let mut store = ImageStore::new();
+        store.insert_protocol_retained(make_test_image_with_pixel_bytes(1, 100));
+        store.insert_protocol_retained(make_test_image_with_pixel_bytes(2, 100));
+
+        let mut edited = store.get(1).unwrap().clone();
+        edited.root_gap_ms = 77;
+        assert!(store.replace_image(edited));
+
+        assert_eq!(store.get(1).unwrap().root_gap_ms, 77);
+        assert_eq!(store.len(), 2);
+        assert!(store.is_protocol_retained(1), "retention is untouched");
+    }
+
+    #[test]
+    fn replace_image_without_a_stored_image_stores_nothing() {
+        let mut store = ImageStore::new();
+        assert!(!store.replace_image(make_test_image(9, 1, 1)));
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn default_store_has_the_real_animation_pool() {
+        assert_eq!(
+            ImageStore::default().animation_pool_cap(),
+            KITTY_IMAGE_ANIM_QUOTA_BYTES
         );
     }
 
@@ -1933,7 +2802,7 @@ mod tests {
         store.stamp_row(1, row(1));
         store.stamp_row(2, row(2));
         // Cap of 150 bytes: one image must go. Image 2 is protected.
-        store.enforce_quota_with_caps(150, usize::MAX, Some(2));
+        store.enforce_base_quota(150, Some(2));
         assert!(!store.contains(1));
         assert_eq!(store.horizon_of(1), None);
         assert_eq!(store.horizon_of(2), Some(row(2)));
