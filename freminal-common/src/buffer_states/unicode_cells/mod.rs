@@ -1386,9 +1386,15 @@ mod tests {
     }
 
     #[test]
-    fn segmentation_library_is_unicode_17() {
-        assert_eq!(unicode_segmentation::UNICODE_VERSION, (17, 0, 0));
-        assert_eq!(UNICODE_VERSION, (17, 0, 0));
+    fn tables_and_segmentation_library_agree_on_unicode_version() {
+        // The width tables and the grapheme-cluster rules must come from the same
+        // Unicode version. A `unicode-segmentation` bump that moves its version
+        // fails here until the tables are regenerated (or the bump is held).
+        let (major, minor, patch) = UNICODE_VERSION;
+        assert_eq!(
+            (u64::from(major), u64::from(minor), u64::from(patch)),
+            unicode_segmentation::UNICODE_VERSION
+        );
     }
 
     /// Strings that exercise every width effect and a spread of cluster shapes.

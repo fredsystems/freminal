@@ -1138,6 +1138,15 @@ What:
 Verification: the standard suite, `cargo xtask lint-markdown`, the pre-commit hooks
 (`actionlint`) on commit. The workflow itself cannot be run locally.
 
+**Done (134.16).** `tables_and_segmentation_library_agree_on_unicode_version` compares the
+tables' version with `unicode_segmentation::UNICODE_VERSION`; the watcher is
+`.github/workflows/unicode-version-watch.yaml` calling `assets/ci/unicode-version-watch.sh`
+(next to the repo's other CI scripts), with a `DRY_RUN=1` switch. Issues are deduplicated by
+exact title across open and closed issues, so a deliberately closed issue is not reopened
+weekly (titles carry both versions). The workflow was not run locally; a dry run against the
+live pages reports kitty 17 and UCD 18.0.0, so its first run opens the "Unicode 18.0.0 is
+released" issue. Skill `freminal-unicode-tables` and its `agents.md` row added.
+
 ### Cleanup entries (Task 134)
 
 #### 134.C1 — Does the 18 -> 16-byte `TChar` change affect freminal's own heap trimming?
