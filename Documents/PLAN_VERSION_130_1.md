@@ -1065,6 +1065,9 @@ buffer_benches.rs` in the base worktree (`f171cf67`) for the comparison; the dif
 line-identical. `seq_200_burst` gets a scoped quiet re-capture with higher samples; if still over
 5% confirmed, a deeper investigation of the criterion binary follows.
 
+**Done (134.13 line).** 134.13 captured; 134.13b (`e236947d`) and 134.13c (`333eed19`) fixed
+and re-measured; the final scoped gate passed (benchmark record).
+
 #### 134.14 — Fuzz targets and corpus
 
 Scope: `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/fuzz_targets/compact_row.rs`,
@@ -2178,6 +2181,23 @@ count fell (~410M base, ~343M after; 134.13b findings). `alt_screen_transition_e
 | shaping_ligatures/shape_visible/ligatures_on                                 | 1.555 ms       | 1.466 ms      | -5.8%      |                                       |
 | shaping_ligatures/shape_visible_cache_hit                                    | 5.877 us       | 5.964 us      | +1.5%      |                                       |
 | shaping_ligatures/shape_visible_partial_dirty_200x50                         | 26.351 us      | 26.765 us     | +1.6%      |                                       |
+
+**134.13c capture (quiet machine, Task 137 paused; scoped).** Both sides with the corrected
+alternate-screen bench (`iter_batched_ref`), `MALLOC_TRIM_THRESHOLD_=2147483648`, 200 samples,
+20 s; `before_134_13c` at `f171cf67` (+ the identical bench edit), `after_134_13c` at
+`333eed19`.
+
+| Benchmark (group/id)                                       | before     | after      | change | re-run (base -> HEAD)          |
+| ---------------------------------------------------------- | ---------- | ---------- | ------ | ------------------------------ |
+| bench_alt_screen_transition_e2e/alt_roundtrip_80x24        | 3.652 us   | 3.358 us   | -8.1%  |                                |
+| bench_alt_screen_transition_e2e/enter_alt_80x24            | 3.061 us   | 2.919 us   | -4.6%  |                                |
+| bench_alt_screen_transition_e2e/leave_alt_to_primary_80x24 | 838.9 ns   | 869.9 ns   | +3.7%  |                                |
+| bench_sustained_output_at_capacity/seq_200_burst           | 96.489 us  | 103.813 us | +7.6%  | 104.841 us -> 100.121 us (-4.5%) |
+
+Gate passed: no row over 5% on both runs. `seq_200_burst` is not confirmed on re-run (+7.6%
+then -4.5%); together with 134.13b's +7.4% / +11.0% and 134.13c's counters (equal instructions
+and allocations, fewer cache misses, sign flipping with glibc's tcache setting), it is recorded
+as heap-state-sensitive. The 134.13 regression line (134.13, 134.13b, 134.13c) is closed.
 
 ## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
 
