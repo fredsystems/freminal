@@ -2801,6 +2801,13 @@ Open semantic questions (Phase 2 decisions; 137.2 lists them under `OPEN`):
   ignoring).
 - **Q14.** Modified Enter, Tab and Backspace under flag 1.
 
+- **Q15.** A lone Ctrl+V: the paste shortcut consumes it (today), or under the active
+  encoding the key reaches the application. Found by 137.2.
+- **Q16.** The exact bytes xterm sends for a modified application-keypad key (P17); not
+  recorded by 137.1.
+- **Q17.** The code xterm reports for Ctrl+Shift+a under `modifyOtherKeys` 2 (O05): 65 or
+  97; unverified.
+
 (Q5, the empty-modifier normalisation, is resolved above.)
 
 Checked and not a defect: `modifier_tracker::to_egui_modifiers` decides the `command` split
@@ -2857,6 +2864,41 @@ Parameters from 137.1 (D4):
   - Bytes are compared after normalising an empty modifier field (`;;`) to `;1;`.
 - **Coverage.** Every row of "137.1 golden vectors" appears. A row that lists several keys or
   flags expands to one vector each.
+
+**Done** (2026-11-23).
+
+- **The harness.** `tests/kitty_keyboard_vectors.rs` plus `model`, `lowering`, `vectors`
+  and `deviations` beside it.
+  - 722 vectors, of which 20 are encoder-direct.
+  - The lists:
+
+    | List                   | Entries |
+    | ---------------------- | ------- |
+    | `KNOWN_DEVIATIONS`     | 238     |
+    | `OPEN`                 | 43      |
+    | `ACCEPTED_DIVERGENCES` | 8       |
+    | `UNREPRESENTABLE`      | 20      |
+
+  - Two tests check that every audit row is present and that no other row exists.
+  - The ratchet is self-tested on fake tables.
+- **The test is now the source of truth for today's bytes.** Corrections to the "today"
+  column above:
+  - E02 and E07 repeat send `\e[13;1:2u` and similar.
+  - R02 sends nothing (egui names the `!` key with several characters).
+  - X02 is a press under flags 31 (B4).
+  - X08 is `\e[97;1;97u`.
+  - C27 is an ordinary `Event::Key` (`\x18` legacy, `\e[120;5u` under flags 1 and 8).
+  - C10 under flag 8 sends code points.
+  - C21 falls back to the physical key.
+  - U07 is reported as Copy (`\e[99;5u`).
+  - A16, A19, E04 and E07 release: the GUI matches. The plan's bytes there are
+    encoder-only, now tagged N2 or B9 as encoder-direct vectors.
+- **Reclassified.** F13 and N05 under flag 2 alone are open question Q6, and E13 is Q9.
+- **B14 stays.** M03 and M08 pass, because plain data cannot express the stale-modifier
+  ordering. B14 remains open for the seam tests (137.3's tracker) and Phase 2.
+- **Default bindings ignored.** The lowering assumes the binding map consumes nothing.
+  Default bindings on Ctrl+0, Ctrl+`-`, Ctrl+`=`, Ctrl+Tab and others are deliberately
+  ignored, so the vectors test encoding rather than configuration.
 
 #### 137.3 — The windowing `KeyRecord` seam
 
