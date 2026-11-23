@@ -971,15 +971,17 @@ pub(super) fn evaluate_frame_dirty_state(
     // `PaneFrameDamage::Full`) because OSC 12 is rare and the signal only
     // fires while an indexed image is on screen, which makes the over-report
     // cheap.
-    let indexed_image_colors_changed = snap
-        .images
-        .values()
-        .any(|img| img.pixel_format.is_indexed())
-        && cache.last_rebuild_cursor_colors
-            != Some(CursorImageColors::of(
-                snap.theme,
-                snap.cursor_color_override,
-            ));
+    // The colour comparison is a few bytes and usually equal, so it runs
+    // first and the image scan only when the cursor colours did change.
+    let indexed_image_colors_changed = cache.last_rebuild_cursor_colors
+        != Some(CursorImageColors::of(
+            snap.theme,
+            snap.cursor_color_override,
+        ))
+        && snap
+            .images
+            .values()
+            .any(|img| img.pixel_format.is_indexed());
 
     // Determine whether we can take the cursor-only fast path.
     //
