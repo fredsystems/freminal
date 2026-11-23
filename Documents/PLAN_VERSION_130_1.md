@@ -1055,6 +1055,16 @@ stable +3% on `leave_alt` that the harness does not, and it follows glibc's tcac
 pins or function alignment; `seq_200_burst`'s sign flips across settings (-7.7% to +5.4%).
 Conclusion: free-list / heap-state sensitivity of the drop path. Proposal to the maintainer.
 
+**Rulings (maintainer, 2026-11-23).** `bench_alt_screen_transition_e2e` (all three ids) moves
+to `iter_batched_ref`, so the emulator drop leaves the timed span: the old figures measured
+mostly the drop (about 85% of the timed region was `Vec<Cell>` drop glue and glibc `free`,
+above). The identical edit is applied, uncommitted, to `freminal-terminal-emulator/benches/
+buffer_benches.rs` in the base worktree (`f171cf67`) for the comparison; the diff is the
+`test: 134.13c` commit's (both changes: `b.iter_batched(` -> `b.iter_batched_ref(` and
+`|mut emulator| {` -> `|emulator| {` in the three ids, plus a three-line comment), verified
+line-identical. `seq_200_burst` gets a scoped quiet re-capture with higher samples; if still over
+5% confirmed, a deeper investigation of the criterion binary follows.
+
 #### 134.14 — Fuzz targets and corpus
 
 Scope: `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/fuzz_targets/compact_row.rs`,

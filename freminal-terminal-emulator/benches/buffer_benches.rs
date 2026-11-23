@@ -1144,10 +1144,13 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_alt_screen_transition_e2e");
     group.throughput(Throughput::Elements((80 * 24) as u64));
+    // `iter_batched_ref` keeps dropping the emulator out of the timed span:
+    // with `iter_batched` the routine consumed it by value, and the drop of
+    // its rows dominated what was measured.
 
     // ── Enter alternate screen ───────────────────────────────────────────────
     group.bench_function("enter_alt_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
@@ -1158,7 +1161,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 let _ = emulator.build_snapshot();
                 emulator
             },
-            |mut emulator| {
+            |emulator| {
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049h");
                 emulator.internal.handler.process_outputs(&parsed);
                 std::hint::black_box(emulator.build_snapshot());
@@ -1169,7 +1172,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
 
     // ── Leave alternate screen, restore primary ──────────────────────────────
     group.bench_function("leave_alt_to_primary_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
@@ -1190,7 +1193,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 let _ = emulator.build_snapshot();
                 emulator
             },
-            |mut emulator| {
+            |emulator| {
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049l");
                 emulator.internal.handler.process_outputs(&parsed);
                 std::hint::black_box(emulator.build_snapshot());
@@ -1201,7 +1204,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
 
     // ── Full round trip: enter alt, snapshot, leave alt, snapshot ────────────
     group.bench_function("alt_roundtrip_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
@@ -1212,7 +1215,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 let _ = emulator.build_snapshot();
                 emulator
             },
-            |mut emulator| {
+            |emulator| {
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049h");
                 emulator.internal.handler.process_outputs(&parsed);
                 std::hint::black_box(emulator.build_snapshot());
