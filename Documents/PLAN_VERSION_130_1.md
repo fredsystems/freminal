@@ -1043,6 +1043,18 @@ maintainer; otherwise the fix stays within the ruled design.
 Gate: a scoped quiet-machine capture of both groups, 134.3c's settings, the 5% hot-path rule
 confirmed on re-run.
 
+**Findings (134.13c).** No code cause; no code change. A standalone harness (fixed iterations,
+counters gated to the timed region with `perf stat --control`) on the base and HEAD, pinned:
+`seq_200_burst` instructions -0.4%, cycles -1.1%, cache misses -14%, L1 misses -10%, dTLB
+misses -5%, page faults and allocations (610 / 610) equal; `leave_alt_to_primary` instructions
+-0.3%, cycles +0.3%, cache misses -15%, dTLB misses -19%, live memory 11% lower. The
+`leave_alt` timed region is about 85% the emulator drop (`Vec<Cell>` drop glue and glibc `free`),
+because `iter_batched` drops the input inside the timed span. The criterion binaries show a
+stable +3% on `leave_alt` that the harness does not, and it follows glibc's tcache setting
+(`GLIBC_TUNABLES=glibc.malloc.tcache_count=0` -0.5%, `=65535` -27.7%) and not the `MALLOC_*`
+pins or function alignment; `seq_200_burst`'s sign flips across settings (-7.7% to +5.4%).
+Conclusion: free-list / heap-state sensitivity of the drop path. Proposal to the maintainer.
+
 #### 134.14 — Fuzz targets and corpus
 
 Scope: `fuzz/fuzz_targets/terminal_state.rs`, `fuzz/fuzz_targets/compact_row.rs`,
