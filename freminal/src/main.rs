@@ -326,22 +326,6 @@ fn main() {
         );
     }
 
-    // Resolve the first tab's directory once, here, so the GUI only reads
-    // `args.working_directory`. A directory that does not exist would make
-    // the PTY spawn fail, so fall back to the default instead.
-    args.working_directory = args
-        .initial_cwd(std::env::current_dir().ok())
-        .filter(|dir| {
-            let ok = dir.is_dir();
-            if !ok {
-                warn!(
-                    "Working directory {} is not a directory; starting in the default directory",
-                    dir.display()
-                );
-            }
-            ok
-        });
-
     // Propagate the merged shell path back into args so that
     // TerminalEmulator::new (which reads args.shell) gets the effective
     // value from the CLI > TOML > default precedence chain.

@@ -48,8 +48,9 @@ pub struct Args {
     /// launched from when a command is given (so `freminal nvim notes.md`
     /// opens `notes.md` relative to where you ran it), and in your home
     /// directory otherwise. Skips restoring the last session, like a
-    /// command does; a startup layout (`--layout` or `startup.layout`)
-    /// still applies.
+    /// command does. A startup layout (`--layout` or `startup.layout`) still
+    /// applies, and every layout pane without its own `directory` starts
+    /// here.
     #[arg(long = "working-directory", value_name = "DIR")]
     pub working_directory: Option<PathBuf>,
 
@@ -145,16 +146,22 @@ impl Args {
     /// The directory the first tab should start in, or `None` for the
     /// default (the home directory).
     ///
-    /// `--working-directory` wins. Otherwise a command inherits
-    /// `launch_dir`, the directory freminal was started from, as every
-    /// launcher that `cd`s before running `<terminal> -e <command>` expects
-    /// (xdg-terminal-exec, desktop entries with `Path=`). A plain shell keeps
-    /// starting in the home directory, because launchers and app bundles
-    /// commonly start freminal from `/`.
+    /// A `--working-directory` that `usable` accepts wins. Otherwise a
+    /// command inherits `launch_dir`, the directory freminal was started
+    /// from, as every launcher that `cd`s before running
+    /// `<terminal> -e <command>` expects (xdg-terminal-exec, desktop entries
+    /// with `Path=`), and a plain shell gets the default, because launchers
+    /// and app bundles commonly start freminal from `/`. A rejected
+    /// `--working-directory` falls through to the same choice rather than to
+    /// the home directory, so a command still starts where it was launched.
     #[must_use]
-    pub fn initial_cwd(&self, launch_dir: Option<PathBuf>) -> Option<PathBuf> {
-        if self.working_directory.is_some() {
-            return self.working_directory.clone();
+    pub fn resolve_initial_cwd(
+        &self,
+        launch_dir: Option<PathBuf>,
+        usable: impl Fn(&std::path::Path) -> bool,
+    ) -> Option<PathBuf> {
+        if let Some(dir) = self.working_directory.as_deref().filter(|d| usable(d)) {
+            return Some(dir.to_path_buf());
         }
         if self.command.is_empty() {
             return None;

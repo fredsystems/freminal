@@ -4567,6 +4567,8 @@ impl FreminalGui {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next_id();
 
+        let first_tab_cwd = self.first_tab_cwd();
+
         let channels = match super::pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
@@ -4585,7 +4587,7 @@ impl FreminalGui {
             &repaint_handle,
             initial_size,
             super::pty::PtyTabConfig {
-                cwd: self.args.working_directory.as_deref(),
+                cwd: first_tab_cwd.as_deref(),
                 shell_override: None,
                 extra_env: None,
                 term: TermName::resolve(&self.config.shell, TermPlatform::current(), None),
@@ -4899,7 +4901,10 @@ impl FreminalGui {
                         );
                         None
                     }
-                    Ok(resolved) => Some(resolved),
+                    Ok(mut resolved) => {
+                        self.apply_cli_working_directory(&mut resolved);
+                        Some(resolved)
+                    }
                     Err(e) => {
                         error!("Failed to resolve layout '{}': {e}", path.display());
                         self.push_error_toast(

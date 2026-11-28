@@ -260,11 +260,19 @@ fn missing_working_directory_value_is_error() {
     assert!(parse_from(["freminal", "--working-directory"]).is_err());
 }
 
+const fn always_usable(_: &std::path::Path) -> bool {
+    true
+}
+
+const fn never_usable(_: &std::path::Path) -> bool {
+    false
+}
+
 #[test]
-fn initial_cwd_prefers_working_directory() {
+fn initial_cwd_prefers_usable_working_directory() {
     let args = parse_folded(["freminal", "--working-directory", "/a", "-e", "nvim"]).unwrap();
     assert_eq!(
-        args.initial_cwd(Some("/launch".into())),
+        args.resolve_initial_cwd(Some("/launch".into()), always_usable),
         Some(std::path::PathBuf::from("/a"))
     );
 }
@@ -273,7 +281,7 @@ fn initial_cwd_prefers_working_directory() {
 fn initial_cwd_command_inherits_launch_dir() {
     let args = parse_folded(["freminal", "-e", "nvim", "notes.md"]).unwrap();
     assert_eq!(
-        args.initial_cwd(Some("/launch".into())),
+        args.resolve_initial_cwd(Some("/launch".into()), always_usable),
         Some(std::path::PathBuf::from("/launch"))
     );
 }
@@ -281,13 +289,43 @@ fn initial_cwd_command_inherits_launch_dir() {
 #[test]
 fn initial_cwd_plain_shell_uses_default() {
     let args = parse_folded(["freminal"]).unwrap();
-    assert_eq!(args.initial_cwd(Some("/launch".into())), None);
+    assert_eq!(
+        args.resolve_initial_cwd(Some("/launch".into()), always_usable),
+        None
+    );
 }
 
 #[test]
 fn initial_cwd_command_without_launch_dir_uses_default() {
     let args = parse_folded(["freminal", "btop"]).unwrap();
-    assert_eq!(args.initial_cwd(None), None);
+    assert_eq!(args.resolve_initial_cwd(None, always_usable), None);
+}
+
+#[test]
+fn initial_cwd_rejected_override_keeps_command_launch_dir() {
+    let args = parse_folded([
+        "freminal",
+        "--working-directory",
+        "/missing",
+        "nvim",
+        "notes.md",
+    ])
+    .unwrap();
+    assert_eq!(
+        args.resolve_initial_cwd(Some("/project".into()), never_usable),
+        Some(std::path::PathBuf::from("/project"))
+    );
+    // The flag stays recorded, so session restore is still skipped.
+    assert!(args.working_directory.is_some());
+}
+
+#[test]
+fn initial_cwd_rejected_override_shell_uses_default() {
+    let args = parse_folded(["freminal", "--working-directory", "/missing"]).unwrap();
+    assert_eq!(
+        args.resolve_initial_cwd(Some("/project".into()), never_usable),
+        None
+    );
 }
 
 // ------------------------

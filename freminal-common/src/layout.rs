@@ -747,6 +747,39 @@ pub struct ResolvedLayout {
     pub windows: Vec<ResolvedWindow>,
 }
 
+impl ResolvedNode {
+    /// Set `dir` as the directory of every leaf under this node that has
+    /// none. Leaves with their own directory keep it.
+    fn fill_default_directory(&mut self, dir: &str) {
+        match self {
+            Self::Leaf(leaf) => {
+                if leaf.directory.is_none() {
+                    leaf.directory = Some(dir.to_owned());
+                }
+            }
+            Self::Split { first, second, .. } => {
+                first.fill_default_directory(dir);
+                second.fill_default_directory(dir);
+            }
+        }
+    }
+}
+
+impl ResolvedLayout {
+    /// Set `dir` as the directory of every pane that does not name its own,
+    /// in every window and tab. A pane's own `directory` takes precedence.
+    pub fn fill_default_directory(&mut self, dir: &str) {
+        for node in self
+            .windows
+            .iter_mut()
+            .flat_map(|w| w.tabs.iter_mut())
+            .filter_map(|t| t.root.as_mut())
+        {
+            node.fill_default_directory(dir);
+        }
+    }
+}
+
 impl Layout {
     /// Validate and resolve this layout into a [`ResolvedLayout`].
     ///
@@ -1007,6 +1040,63 @@ project_dir = "~/default"
   directory = "${project_dir}"
   command = "echo $1"
 "#;
+
+    #[test]
+    fn fill_default_directory_only_fills_panes_without_one() {
+        fn collect(node: &ResolvedNode, out: &mut Vec<(String, Option<String>)>) {
+            match node {
+                ResolvedNode::Leaf(l) => out.push((l.id.clone(), l.directory.clone())),
+                ResolvedNode::Split { first, second, .. } => {
+                    collect(first, out);
+                    collect(second, out);
+                }
+            }
+        }
+        const MIXED: &str = r#"
+[layout]
+name = "Mixed"
+
+[[tabs]]
+
+  [[tabs.panes]]
+  id = "root"
+  split = "vertical"
+
+  [[tabs.panes]]
+  id = "own"
+  parent = "root"
+  position = "first"
+  directory = "/own"
+
+  [[tabs.panes]]
+  id = "none"
+  parent = "root"
+  position = "second"
+
+[[tabs]]
+
+  [[tabs.panes]]
+  id = "solo"
+"#;
+        let mut resolved = Layout::from_str_content(Path::new("test.toml"), MIXED)
+            .expect("parse failed")
+            .resolve()
+            .expect("resolve failed");
+        resolved.fill_default_directory("/cli");
+
+        let mut dirs = Vec::new();
+        for tab in &resolved.windows[0].tabs {
+            collect(tab.root.as_ref().expect("tab has panes"), &mut dirs);
+        }
+        assert_eq!(
+            dirs,
+            vec![
+                ("own".to_owned(), Some("/own".to_owned())),
+                ("none".to_owned(), Some("/cli".to_owned())),
+                ("solo".to_owned(), Some("/cli".to_owned())),
+            ]
+        );
+    }
 
     #[test]
     fn parse_simple_layout() {
