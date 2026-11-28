@@ -112,10 +112,13 @@
               exec = "freminal";
             };
 
-            # xdg-terminal-exec spec: the flag that precedes a command, used by
-            # launchers opening Terminal=true entries (vicinae, xdg-terminal-exec,
-            # GLib). Keep in sync with assets/freminal.desktop.
-            extraConfig."X-TerminalArgExec" = "-e";
+            # xdg-terminal-exec spec: the flags launchers opening Terminal=true
+            # entries use for the command and the start directory (vicinae,
+            # xdg-terminal-exec, GLib). Keep in sync with assets/freminal.desktop.
+            extraConfig = {
+              "X-TerminalArgExec" = "-e";
+              "X-TerminalArgDir" = "--working-directory";
+            };
           };
 
           # Only the compiled `xterm-freminal` / `freminal` entries, both

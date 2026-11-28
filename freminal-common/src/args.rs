@@ -42,6 +42,17 @@ pub struct Args {
     #[arg(long = "hide-menu-bar")]
     pub hide_menu_bar: bool,
 
+    /// Directory the first tab starts in.
+    ///
+    /// Without this flag the first tab starts in the directory freminal was
+    /// launched from when a command is given (so `freminal nvim notes.md`
+    /// opens `notes.md` relative to where you ran it), and in your home
+    /// directory otherwise. Skips restoring the last session, like a
+    /// command does; a startup layout (`--layout` or `startup.layout`)
+    /// still applies.
+    #[arg(long = "working-directory", value_name = "DIR")]
+    pub working_directory: Option<PathBuf>,
+
     /// Path to write a FREC v2 recording file.
     ///
     /// When specified, all PTY I/O, keyboard/mouse input, and topology events
@@ -129,6 +140,26 @@ impl Args {
             self.command = std::mem::take(&mut self.execute);
         }
         self
+    }
+
+    /// The directory the first tab should start in, or `None` for the
+    /// default (the home directory).
+    ///
+    /// `--working-directory` wins. Otherwise a command inherits
+    /// `launch_dir`, the directory freminal was started from, as every
+    /// launcher that `cd`s before running `<terminal> -e <command>` expects
+    /// (xdg-terminal-exec, desktop entries with `Path=`). A plain shell keeps
+    /// starting in the home directory, because launchers and app bundles
+    /// commonly start freminal from `/`.
+    #[must_use]
+    pub fn initial_cwd(&self, launch_dir: Option<PathBuf>) -> Option<PathBuf> {
+        if self.working_directory.is_some() {
+            return self.working_directory.clone();
+        }
+        if self.command.is_empty() {
+            return None;
+        }
+        launch_dir
     }
 
     /// Parse the `--var NAME=VALUE` overrides into a `HashMap`.

@@ -217,6 +217,79 @@ fn dash_e_after_positional_command_belongs_to_the_command() {
     assert_eq!(args.execute, Vec::<String>::new());
 }
 
+#[test]
+fn parses_working_directory() {
+    let args = parse_from(["freminal", "--working-directory", "/tmp/project"]).unwrap();
+    assert_eq!(
+        args.working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp/project"))
+    );
+}
+
+#[test]
+fn parses_working_directory_with_equals() {
+    // The `X-TerminalArgDir=--working-directory=` form some launchers use.
+    let args = parse_from(["freminal", "--working-directory=/tmp/project"]).unwrap();
+    assert_eq!(
+        args.working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp/project"))
+    );
+}
+
+#[test]
+fn working_directory_before_execute() {
+    // The order xdg-terminal-exec and vicinae build: dir flag, then -e.
+    let args = parse_folded([
+        "freminal",
+        "--working-directory",
+        "/tmp/p",
+        "-e",
+        "nvim",
+        "notes.md",
+    ])
+    .unwrap();
+    assert_eq!(
+        args.working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp/p"))
+    );
+    assert_eq!(args.command, vec!["nvim", "notes.md"]);
+}
+
+#[test]
+fn missing_working_directory_value_is_error() {
+    assert!(parse_from(["freminal", "--working-directory"]).is_err());
+}
+
+#[test]
+fn initial_cwd_prefers_working_directory() {
+    let args = parse_folded(["freminal", "--working-directory", "/a", "-e", "nvim"]).unwrap();
+    assert_eq!(
+        args.initial_cwd(Some("/launch".into())),
+        Some(std::path::PathBuf::from("/a"))
+    );
+}
+
+#[test]
+fn initial_cwd_command_inherits_launch_dir() {
+    let args = parse_folded(["freminal", "-e", "nvim", "notes.md"]).unwrap();
+    assert_eq!(
+        args.initial_cwd(Some("/launch".into())),
+        Some(std::path::PathBuf::from("/launch"))
+    );
+}
+
+#[test]
+fn initial_cwd_plain_shell_uses_default() {
+    let args = parse_folded(["freminal"]).unwrap();
+    assert_eq!(args.initial_cwd(Some("/launch".into())), None);
+}
+
+#[test]
+fn initial_cwd_command_without_launch_dir_uses_default() {
+    let args = parse_folded(["freminal", "btop"]).unwrap();
+    assert_eq!(args.initial_cwd(None), None);
+}
+
 // ------------------------
 // Property-based tests
 // ------------------------

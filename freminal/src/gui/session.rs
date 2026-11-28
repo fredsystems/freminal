@@ -259,9 +259,45 @@ impl FreminalGui {
         if !self.config.startup.restore_last_session {
             return false;
         }
-        if !self.args.command.is_empty() {
+        if !self.args.command.is_empty() || self.args.working_directory.is_some() {
             return false;
         }
         Self::last_session_path().is_some_and(|p| p.exists())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use freminal_common::config::Config;
+
+    use crate::gui::test_support::gui_with_windows;
+
+    fn restoring_config() -> Config {
+        let mut config = Config::default();
+        config.startup.restore_last_session = true;
+        config.startup.layout = None;
+        config
+    }
+
+    #[test]
+    fn working_directory_skips_session_restore() {
+        let (mut gui, _) = gui_with_windows(&restoring_config(), &[]);
+        gui.args.working_directory = Some("/tmp".into());
+        assert!(!gui.will_layout_or_restore_apply());
+    }
+
+    #[test]
+    fn command_skips_session_restore() {
+        let (mut gui, _) = gui_with_windows(&restoring_config(), &[]);
+        gui.args.command = vec!["btop".to_owned()];
+        assert!(!gui.will_layout_or_restore_apply());
+    }
+
+    #[test]
+    fn explicit_layout_applies_with_working_directory() {
+        let (mut gui, _) = gui_with_windows(&restoring_config(), &[]);
+        gui.args.working_directory = Some("/tmp".into());
+        gui.args.layout = Some("dev".to_owned());
+        assert!(gui.will_layout_or_restore_apply());
     }
 }

@@ -4585,7 +4585,7 @@ impl FreminalGui {
             &repaint_handle,
             initial_size,
             super::pty::PtyTabConfig {
-                cwd: None,
+                cwd: self.args.working_directory.as_deref(),
                 shell_override: None,
                 extra_env: None,
                 term: TermName::resolve(&self.config.shell, TermPlatform::current(), None),
@@ -4858,7 +4858,8 @@ impl FreminalGui {
     /// 1. `--layout` CLI flag
     /// 2. `startup.layout` in config
     /// 3. `last_session.toml` when `startup.restore_last_session` is on
-    ///    and no positional command was supplied.
+    ///    and neither a positional command nor `--working-directory` was
+    ///    supplied.
     ///
     /// Returns `None` if no source applies or if loading/resolution
     /// fails.  On failure, pushes an error toast so the caller can fall
