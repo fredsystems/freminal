@@ -8,3 +8,4 @@ Name=Freminal
 Terminal=false
 Type=Application
 StartupWMClass=freminal
+X-TerminalArgExec=-e

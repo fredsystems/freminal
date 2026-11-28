@@ -163,6 +163,60 @@ fn command_with_flags_uses_double_dash() {
     assert_eq!(args.command, vec!["htop", "-d", "10"]);
 }
 
+/// Helper: parse and fold `-e` into `command`, as `Args::parse_args` does.
+fn parse_folded<I: IntoIterator<Item = S>, S: Into<std::ffi::OsString> + Clone>(
+    args: I,
+) -> Result<Args, clap::Error> {
+    parse_from(args).map(Args::with_execute_folded)
+}
+
+#[test]
+fn execute_flag_sets_command() {
+    let args = parse_folded(["freminal", "-e", "btop"]).unwrap();
+    assert_eq!(args.command, vec!["btop"]);
+    assert_eq!(args.execute, Vec::<String>::new());
+}
+
+#[test]
+fn execute_flag_takes_hyphenated_arguments() {
+    // The exact shape Noctalia uses to open `Terminal=true` desktop entries.
+    let args = parse_folded(["freminal", "-e", "sh", "-lc", "yazi %f"]).unwrap();
+    assert_eq!(args.command, vec!["sh", "-lc", "yazi %f"]);
+}
+
+#[test]
+fn execute_flag_swallows_freminal_flag_names() {
+    let args = parse_folded(["freminal", "-e", "nvim", "--shell", "-u", "NONE"]).unwrap();
+    assert!(args.shell.is_none());
+    assert_eq!(args.command, vec!["nvim", "--shell", "-u", "NONE"]);
+}
+
+#[test]
+fn execute_flag_after_other_flags() {
+    let args = parse_folded(["freminal", "--hide-menu-bar", "-e", "htop", "-d", "10"]).unwrap();
+    assert!(args.hide_menu_bar);
+    assert_eq!(args.command, vec!["htop", "-d", "10"]);
+}
+
+#[test]
+fn execute_flag_without_command_is_error() {
+    assert!(parse_from(["freminal", "-e"]).is_err());
+}
+
+#[test]
+fn positional_command_is_unchanged_by_folding() {
+    let args = parse_folded(["freminal", "nvim", "file.txt"]).unwrap();
+    assert_eq!(args.command, vec!["nvim", "file.txt"]);
+    assert_eq!(args.execute, Vec::<String>::new());
+}
+
+#[test]
+fn dash_e_after_positional_command_belongs_to_the_command() {
+    let args = parse_folded(["freminal", "grep", "-e", "pattern"]).unwrap();
+    assert_eq!(args.command, vec!["grep", "-e", "pattern"]);
+    assert_eq!(args.execute, Vec::<String>::new());
+}
+
 // ------------------------
 // Property-based tests
 // ------------------------

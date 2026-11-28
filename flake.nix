@@ -111,6 +111,11 @@
               name = "New Terminal";
               exec = "freminal";
             };
+
+            # xdg-terminal-exec spec: the flag that precedes a command, used by
+            # launchers opening Terminal=true entries (vicinae, xdg-terminal-exec,
+            # GLib). Keep in sync with assets/freminal.desktop.
+            extraConfig."X-TerminalArgExec" = "-e";
           };
 
           # Only the compiled `xterm-freminal` / `freminal` entries, both
