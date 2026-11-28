@@ -93,9 +93,44 @@ pub struct Args {
     ///   freminal htop
     #[arg(trailing_var_arg = true)]
     pub command: Vec<String>,
+
+    /// Program to run, given with `-e` (same effect as a positional command).
+    ///
+    /// `-e` takes everything after it as the command and its arguments, which
+    /// is the convention application launchers, `$TERMINAL` users and
+    /// `x-terminal-emulator` callers rely on when opening `Terminal=true`
+    /// desktop entries.
+    ///
+    /// Example:
+    ///   freminal -e nvim -u NONE file.txt
+    #[arg(
+        short = 'e',
+        value_name = "COMMAND",
+        num_args = 1..,
+        allow_hyphen_values = true,
+        conflicts_with = "command"
+    )]
+    pub execute: Vec<String>,
 }
 
 impl Args {
+    /// Parse the process arguments, folding `-e COMMAND...` into
+    /// [`Args::command`] so the rest of the program only reads one field.
+    #[must_use]
+    pub fn parse_args() -> Self {
+        Self::parse().with_execute_folded()
+    }
+
+    /// Fold `-e COMMAND...` into [`Args::command`], leaving
+    /// [`Args::execute`] empty.
+    #[must_use]
+    pub fn with_execute_folded(mut self) -> Self {
+        if !self.execute.is_empty() {
+            self.command = std::mem::take(&mut self.execute);
+        }
+        self
+    }
+
     /// Parse the `--var NAME=VALUE` overrides into a `HashMap`.
     ///
     /// Values that do not contain `=` are silently ignored.

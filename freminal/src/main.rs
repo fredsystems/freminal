@@ -51,8 +51,6 @@ use freminal_terminal_emulator::recording::{
     RecordingMetadata, RecordingSwap, TopologySnapshot, empty_recording_swap, start_recording,
 };
 
-use clap::Parser;
-
 /// Run the PTY-backed terminal path.
 ///
 /// Starts the GUI event loop.  The initial terminal tab's PTY is spawned
@@ -122,7 +120,7 @@ fn main() {
     // example
     // RUST_LOG=none,freminal=debug cargo run
 
-    let args = Args::parse();
+    let args = Args::parse_args();
 
     // Collect warnings that occur before the tracing subscriber is
     // initialised.  They are replayed as `warn!()` once logging is ready.
