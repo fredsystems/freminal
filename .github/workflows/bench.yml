@@ -1,9 +1,10 @@
 name: Benchmark Regression Check
 
 on:
-  schedule:
-    - cron: "0 6 * * 1" # Monday 6am UTC
-  workflow_dispatch: {} # Manual trigger
+  # Dispatched weekly, Monday 06:00 UTC, by github-ci-exporter's scheduler
+  # (freminal-bench in fredsystems/nixos
+  # modules/monitoring/master/github-ci-exporter.nix).
+  workflow_dispatch: {}
 
 permissions:
   contents: read

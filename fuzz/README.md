@@ -343,8 +343,10 @@ the hosted runners, which are disposable VMs anyway.
 
 ### Nightly run
 
-`fuzz-nightly.yml` runs on `schedule` (01:07 UTC) and `workflow_dispatch` (inputs:
-`minutes_per_target`, empty by default; `jobs`, default 8). It must **never** be
+`fuzz-nightly.yml` runs on `workflow_dispatch` only (inputs: `window`, `none` by
+default; `minutes_per_target`, empty by default; `jobs`, default 8).
+github-ci-exporter's scheduler, configured in fredsystems/nixos, dispatches it
+daily at 01:00 UTC with `window: nightly`. It must **never** be
 triggered by `pull_request` or `pull_request_target`: the repository is public
 and the job runs on a self-hosted machine, so only maintainer-controlled code may
 reach it.
@@ -356,12 +358,14 @@ and plateaued ones get a short top-up run. Retune it after long runs: compare
 dispatch with `minutes_per_target` set gives every target that many minutes
 instead.
 
-**Quiet window.** The runner shares fredhub with the NixOS fleet's CI, which
-uses every core from about 08:00 UTC onward (see the SCHEDULING comment in the
-workflow). A scheduled run must finish by 07:30 UTC. If it starts late, every
+**Nightly window.** The runner shares fredhub with the NixOS fleet's CI. That
+CI is light (most builds come from the binary cache), and the runner's systemd
+unit runs at the lowest CPU and I/O priority, so fleet builds win the CPU
+whenever they overlap. A `window: nightly` run must finish by 08:00 UTC, which
+keeps its memory out of the afternoon CI peak. If it starts late, every
 target's time is scaled down proportionally, and it skips when less than a
-quarter of the plan fits. Manual dispatches are not limited. The runner's
-systemd unit also runs at the lowest CPU and I/O priority.
+quarter of the plan fits. A `window: none` dispatch is not limited. The
+SCHEDULING comment in the workflow has the measurements.
 
 Runner contract:
 
@@ -379,7 +383,7 @@ then runs `fuzz-corpus push` (`if: always()` after a successful pull, so progres
 is published even when a target had an infrastructure failure, but never after a
 failed pull). Both steps authenticate with the `PAT` repository secret as
 `FREMINAL_FUZZ_CORPUS_TOKEN`, set on those two steps only. Secrets are
-available because the workflow runs only on `schedule` and `workflow_dispatch`.
+available because the workflow runs only on `workflow_dispatch`.
 `PAT` needs read/write access to the corpus repository.
 
 Each target runs with `--on-crash keep-going --sandbox none` (the hardened

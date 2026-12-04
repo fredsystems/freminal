@@ -2,8 +2,9 @@
 #
 # Format: `<target> <minutes>`, one per line; `#` starts a comment. Every name
 # must be a target in fuzz/Cargo.toml; a target missing here gets 10 minutes
-# (with a warning). The total must leave room in the quiet window: the
-# workflow scales every entry down proportionally when a run starts late.
+# (with a warning). The total must leave room in the nightly window (01:00 to
+# 08:00 UTC): the workflow scales every entry down proportionally when a run
+# starts late.
 #
 # Weights come from the 2026-10-18 long run (20 min per target, 8 workers),
 # measured as coverage growth in the last quarter of each target's run:
