@@ -4,10 +4,6 @@
   inputs = {
     precommit.url = "github:FredSystems/pre-commit-checks";
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     # cargo-bundle is only used inside the dev shell to produce the Linux
     # deb/appimage artifacts locally.  nixpkgs is pinned at 0.9.0, which predates
     # SVG-icon and `appimage` support; we build from upstream master so the dev
@@ -25,13 +21,24 @@
       self,
       precommit,
       nixpkgs,
-      rust-overlay,
       cargo-bundle-src,
       ...
     }:
     let
       inherit (nixpkgs) lib;
       systems = precommit.lib.supportedSystems;
+
+      # nixpkgs with pre-commit-checks' rust-overlay (`rust-bin`).
+      pkgsFor =
+        system:
+        import nixpkgs {
+          inherit system;
+          overlays = [ precommit.overlays.rust ];
+        };
+
+      # The one Rust toolchain, from rust-toolchain.toml: package build, dev
+      # shells and lint hooks.
+      rustToolchainFor = system: (pkgsFor system).rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
     in
     {
       ##########################################################################
@@ -52,12 +59,9 @@
       packages = lib.genAttrs systems (
         system:
         let
-          pkgs = import nixpkgs {
-            inherit system;
-            overlays = [ rust-overlay.overlays.default ];
-          };
+          pkgs = pkgsFor system;
 
-          rustToolchain = pkgs.rust-bin.stable.latest.default;
+          rustToolchain = rustToolchainFor system;
 
           rustPlatform = pkgs.makeRustPlatform {
             cargo = rustToolchain;
@@ -273,87 +277,31 @@
       ##########################################################################
       ## CHECKS — unified base+rust via mkCheck
       ##########################################################################
-      checks = builtins.listToAttrs (
-        map (
-          system:
-          let
-            pkgs = import nixpkgs { inherit system; };
-
-            # git-hooks.nix, reached transitively through the shared precommit
-            # flake.  Used to re-run the hook generation with our extra TOML
-            # hook merged in (mkCheck has no extraHooks parameter, so we
-            # reconstruct the merged hook set the same way mkCheck does).
-            gitHooks = precommit.inputs.git-hooks;
-
-            extraExcludes = [
-              "^speed_tests/"
-              "^Documents/reference"
-              "^res/"
-              "typos.toml"
-              "\\.bin$"
-              "assets/"
-              # Fuzz inputs are exact byte sequences (CR/LF, NUL, trailing
-              # whitespace and binary FREC/CompactRow encodings are the point);
-              # text fixers must never rewrite them.
-              "^fuzz/seeds/"
-              "^fuzz/regressions/"
-            ];
-
-            # The shared base + rust modules, exactly as mkCheck would build
-            # them.  We merge their hooks/excludes/passthru ourselves so we can
-            # add the tombi hook before handing the result to git-hooks.
-            baseModule = precommit.lib.mkBaseCheck {
-              inherit system extraExcludes;
-              # Self-hosted runner used by fuzz-nightly.yml.
-              extraActionlintRunnerLabels = [ "freminal-fuzz" ];
-            };
-            rustModule = precommit.lib.mkRustCheck {
-              inherit system extraExcludes;
-              enableXtask = true;
-              xtaskType = "pc";
-            };
-
-            # Custom hook: lint every staged TOML file with tombi, failing the
-            # commit on warnings as well as errors.  TOML files are the Cargo
-            # manifests and config_example.toml; `--error-on-warnings` makes
-            # tombi exit non-zero on lint warnings (verified: clean files exit
-            # 0, any warning exits 1), so this gates the commit.
-            tombiHook = {
-              tombi = {
-                enable = true;
-                name = "tombi (TOML lint)";
-                description = "Lint TOML files with tombi, failing on warnings.";
-                entry = "${pkgs.tombi}/bin/tombi lint --error-on-warnings";
-                files = "\\.toml$";
-                language = "system";
-                pass_filenames = true;
-              };
-            };
-
-            mergedHooks = baseModule.hooks // rustModule.hooks // tombiHook;
-            mergedExcludes = (baseModule.excludes or [ ]) ++ (rustModule.excludes or [ ]) ++ extraExcludes;
-
-            run = gitHooks.lib.${system}.run {
-              src = ./.;
-              hooks = mergedHooks;
-              excludes = mergedExcludes;
-            };
-          in
-          {
-            name = system;
-            value = {
-              pre-commit-check = run // {
-                passthru = {
-                  devPackages = (baseModule.passthru.devPackages or [ ]) ++ (rustModule.passthru.devPackages or [ ]);
-                  libPath = (baseModule.passthru.libPath or [ ]) ++ (rustModule.passthru.libPath or [ ]);
-                };
-                shellHook = run.shellHook or "";
-                enabledPackages = run.enabledPackages or [ ];
-              };
-            };
-          }
-        ) systems
-      );
+      checks = lib.genAttrs systems (system: {
+        pre-commit-check = precommit.lib.mkCheck {
+          inherit system;
+          src = ./.;
+          check_rust = true;
+          rustToolchain = rustToolchainFor system;
+          enableXtask = true;
+          rust_options.xtaskCheck = "pc";
+          # Self-hosted runner used by fuzz-nightly.yml.
+          extraActionlintRunnerLabels = [ "freminal-fuzz" ];
+          extraExcludes = [
+            "^speed_tests/"
+            "^Documents/reference"
+            "^res/"
+            "typos.toml"
+            "\\.bin$"
+            "assets/"
+            # Fuzz inputs are exact byte sequences (CR/LF, NUL, trailing
+            # whitespace and binary FREC/CompactRow encodings are the point);
+            # text fixers must never rewrite them.
+            "^fuzz/seeds/"
+            "^fuzz/regressions/"
+          ];
+        };
+      });
 
       ##########################################################################
       ## DEV SHELLS — merged env + your extra Rust goodies
@@ -364,15 +312,10 @@
 
           value =
             let
-              pkgs = import nixpkgs { inherit system; };
+              pkgs = pkgsFor system;
 
-              # nixpkgs with the rust-overlay applied, for the toolchains that
-              # are NOT the mkRustCheck/CI one (the Windows cross-check
-              # toolchain and the `fuzz` shell's nightly).
-              rustPkgs = import nixpkgs {
-                inherit system;
-                overlays = [ rust-overlay.overlays.default ];
-              };
+              # The toolchain the package builds with and the hooks lint with.
+              rustToolchain = rustToolchainFor system;
 
               # ---------------------------------------------------------------
               # Windows cross-CHECK toolchain (dev-shell only; NEVER in `ci`).
@@ -392,13 +335,16 @@
               # CI toolchain is untouched.
               windowsCheck =
                 let
-                  # A stable toolchain that also carries the windows-gnu target's
-                  # std. Kept as its own toolchain (not shadowing the CI/default
+                  # rust-toolchain.toml's toolchain plus the windows-gnu target's
+                  # std. Kept as its own toolchain (not shadowing the default
                   # cargo) and only invoked explicitly via `xtask check-windows`.
-                  toolchain = rustPkgs.rust-bin.stable.latest.default.override {
-                    targets = [ "x86_64-pc-windows-gnu" ];
-                  };
-                  cc = rustPkgs.pkgsCross.mingwW64.stdenv.cc;
+                  toolchain = pkgs.rust-bin.fromRustupToolchain (
+                    (lib.importTOML ./rust-toolchain.toml).toolchain
+                    // {
+                      targets = [ "x86_64-pc-windows-gnu" ];
+                    }
+                  );
+                  cc = pkgs.pkgsCross.mingwW64.stdenv.cc;
                 in
                 {
                   inherit toolchain cc;
@@ -466,7 +412,6 @@
               # coverage / docs lint).  Kept deliberately lean so the CI `ci`
               # devShell does not build heavy dev-only tools.
               ciRustTools = [
-                pkgs.tombi
                 # Test runner behind `cargo xtask test` / `pc`.
                 pkgs.cargo-nextest
                 pkgs.cargo-deny
@@ -549,19 +494,14 @@
                 pkgs.xvfb-run
               ];
 
-              # Extra dev packages provided by mkCheck (includes rustToolchain)
-              extraDev = chk.passthru.devPackages or [ ];
-
-              # Library path packages: whatever mkCheck wants + your GL/Wayland bits
-              libPkgs =
-                (chk.passthru.libPath or [ ])
-                ++ [
-                  pkgs.libGL
-                  pkgs.libxkbcommon
-                ]
-                ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-                  pkgs.wayland
-                ];
+              # GL/Wayland libraries for the dev shells' LD_LIBRARY_PATH.
+              libPkgs = [
+                pkgs.libGL
+                pkgs.libxkbcommon
+              ]
+              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                pkgs.wayland
+              ];
 
               # Windows cross-check env, set ONLY in the `default` shell (Linux).
               # Tells cargo which linker to use for the windows-gnu target and
@@ -570,7 +510,7 @@
               # CI toolchain.
               #
               # `FREMINAL_WINDOWS_CARGO` is required because two toolchains are
-              # on PATH: the mkRustCheck/CI toolchain (no windows-gnu std) and
+              # on PATH: the default toolchain (no windows-gnu std) and
               # `windowsCheck.toolchain` (with it). PATH order would otherwise
               # pick the wrong one, so `check_windows` invokes this cargo
               # explicitly rather than relying on `which cargo`.
@@ -622,11 +562,12 @@
               # for `-Zsanitizer=address` and libFuzzer instrumentation.  The
               # date is pinned (never `latest`) so a `nix flake update` cannot
               # silently move the fuzz toolchain; bumping it is a deliberate
-              # edit to this one binding.  The date must exist in the locked
-              # rust-overlay revision (manifests/nightly/<year>/<date>.nix);
+              # edit to this one binding.  The date must exist in the
+              # rust-overlay revision pre-commit-checks pins (`precommit/
+              # rust-overlay` in flake.lock; manifests/nightly/<year>/<date>.nix);
               # if it does not, evaluation fails with a missing-attribute error.
               fuzzNightlyDate = "2026-11-14";
-              fuzzToolchain = rustPkgs.rust-bin.nightly.${fuzzNightlyDate}.default;
+              fuzzToolchain = pkgs.rust-bin.nightly.${fuzzNightlyDate}.default;
 
               # Shared shell builder.  `extraTools` and `extraEnv` are the only
               # axes on which the `default` and `ci` shells differ.
@@ -634,7 +575,7 @@
                 extraTools: extraEnv:
                 pkgs.mkShell (
                   {
-                    buildInputs = extraDev ++ corePkgs ++ ciRustTools ++ extraTools;
+                    buildInputs = [ rustToolchain ] ++ corePkgs ++ ciRustTools ++ extraTools;
 
                     LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath libPkgs;
 
@@ -683,8 +624,7 @@
               # compiler must never be what `cargo` resolves to there.
               #
               # Deliberately NOT built with `mkFreminalShell`.  That builder puts
-              # the stable toolchain from `extraDev` (the pre-commit module's
-              # devPackages) on PATH, and cargo-fuzz invokes whatever `cargo` is
+              # the stable toolchain on PATH, and cargo-fuzz invokes whatever `cargo` is
               # first on PATH, so nightly must be the ONLY cargo here.  Nightly
               # is pinned by date (see `fuzzNightlyDate`) so fuzz builds are
               # reproducible across `nix flake update`.
