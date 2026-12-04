@@ -2385,7 +2385,8 @@ and add a second ignore list to keep in sync.
   runner with `--on-crash keep-going` and a **persistent corpus** (pulled from
   and pushed to the corpus repository, below), because coverage accumulates
   over days and a fresh run starts from nothing otherwise. It is triggered only
-  by `schedule` and `workflow_dispatch`, never `pull_request`, since a
+  by `workflow_dispatch` (nightly, by github-ci-exporter's scheduler), never
+  `pull_request`, since a
   self-hosted runner on a public repository must not execute fork-controlled
   code.
 - **The persistent corpus lives in a separate private git repository**

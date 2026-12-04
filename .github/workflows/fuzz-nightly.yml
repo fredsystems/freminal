@@ -14,10 +14,10 @@
 # SECURITY: this workflow must NEVER be triggered by `pull_request` or
 # `pull_request_target`. The repository is public and the job runs on a
 # self-hosted runner, so any trigger that can execute fork-controlled code
-# would hand that code a machine on the maintainer's network. Only `schedule`
-# and `workflow_dispatch` (which requires write access) are allowed. This is
-# also what keeps the `PAT` secret (used only by the pull and push steps) out
-# of reach: secrets are never available to fork pull requests.
+# would hand that code a machine on the maintainer's network. Only
+# `workflow_dispatch` (which requires write access) is allowed. This is also
+# what keeps the `PAT` secret (used only by the pull and push steps) out of
+# reach: secrets are never available to fork pull requests.
 #
 # RUNNER CONTRACT. The runner must:
 #   * carry the labels `self-hosted`, `Linux` and `freminal-fuzz`;
@@ -40,36 +40,48 @@
 #     next job pays one cold build and nothing else is lost, because the
 #     corpus comes from the corpus repository, not from this machine.
 #
-# SCHEDULING. The runner shares fredhub with the NixOS fleet's self-hosted CI,
-# which burns every core. Observed load there (UTC; fredhub's own timers run
-# on America/Denver time):
-#   * 08:00-13:10 -- the automated update workflows (opencode, syncclipboard,
-#     apple fonts, weekly flake bump) open PRs that trigger fleet builds; their
-#     crons say 03:30-06:00 but GitHub starts them 4-8 h late;
-#   * 09:15-10:45 -- nix gc / optimise (03:15 / 03:45 local);
-#   * Mon 13:00-16:30 -- cve-scan, which has run for up to 7 h;
-#   * 15:00-21:00 and around 00:00 -- interactive PR / merge-queue builds.
-# The quiet window is about 01:00-08:00 UTC, and a run takes about 4 h, so it
-# starts at 01:07 (off the top of the hour, where GitHub's schedule delays are
-# worst) and must END by 07:30. Because the cron start cannot be trusted, the
-# "Fit into the quiet window" step enforces that end: a late scheduled run
-# scales every target's time down proportionally and skips when less than a
-# quarter of the plan would fit. Manual dispatches are not limited.
+# SCHEDULING. github-ci-exporter's scheduler dispatches this daily at 01:00
+# UTC with `window: nightly` (freminal-fuzz-nightly in fredsystems/nixos
+# modules/monitoring/master/github-ci-exporter.nix). It replaced a `schedule:`
+# trigger that GitHub started 4-21 h late: 45 of the 46 scheduled runs from
+# 2026-10-19 to 2026-12-04 started past the cutoff and skipped.
+#
+# The runner shares fredhub (32 cores, 125 GiB) with the NixOS fleet's
+# self-hosted CI. Measured over the 28 days to 2026-12-04, that CI used more
+# than 8 cores only 1.1% of the time, in bursts of an hour or less: most
+# builds substitute from the binary cache. 02:00-09:00 UTC never passed 34%.
+# The busy hours are 14:00-23:00 UTC (interactive PRs and the merge queue),
+# and the lowest MemAvailable, 38 GiB, fell in them (2026-12-01 14:23). The
+# nixos updaters now fire at 04:35-05:00 UTC, inside this run; on 2026-12-04
+# they and three flake-update CI cycles overlapped it and the fleet peaked at
+# 16% CPU.
+#
+# So there is no quiet window to hide in, and none is needed: the runner's
+# systemd unit runs at the lowest CPU and I/O priority, so fleet builds win
+# the CPU. What `window: nightly` enforces is an END by 08:00 UTC, which keeps
+# the run's memory (up to 40 GiB) out of the afternoon peak. A run dispatched
+# late (the scheduler catches up missed occurrences for 6 h) scales every
+# target's time down proportionally and skips when less than a quarter of the
+# plan would fit. A manual dispatch defaults to `window: none`: no limit.
 #
 # TIME PLAN. Minutes per target come from `fuzz/nightly-plan.txt` (weighted
 # by measured coverage growth: targets still finding new code get more time,
 # plateaued ones a short top-up). A manual dispatch may override it with one
-# uniform `minutes_per_target`. As a second layer,
-# the runner's systemd unit runs at the lowest CPU and I/O priority, so the
-# fleet builds win if anything still overlaps.
+# uniform `minutes_per_target`.
 name: Fuzz (nightly)
 
 on:
-  schedule:
-    # 01:07 UTC = 19:07 MDT / 18:07 MST. See SCHEDULING above.
-    - cron: "7 1 * * *"
+  # Dispatched daily at 01:00 UTC by github-ci-exporter's scheduler. See
+  # SCHEDULING above.
   workflow_dispatch:
     inputs:
+      window:
+        description: "nightly: scale to finish by 08:00 UTC, skip if under 25% fits; none: no limit"
+        type: choice
+        options:
+          - none
+          - nightly
+        default: none
       minutes_per_target:
         description: "Uniform minutes per target (empty: use fuzz/nightly-plan.txt)"
         type: string
@@ -113,14 +125,14 @@ jobs:
             exit 1
           fi
 
-      # Enforces the quiet window (see SCHEDULING). Outputs `skip` and
+      # Enforces the nightly end time (see SCHEDULING). Outputs `skip` and
       # `scale` (percent applied to every target's planned minutes).
-      - name: Fit into the quiet window
+      - name: Fit into the nightly window
         id: window
         env:
-          EVENT: ${{ github.event_name }}
+          WINDOW: ${{ inputs.window }}
           OVERRIDE: ${{ inputs.minutes_per_target }}
-          WINDOW_END_UTC: "07:30"
+          WINDOW_END_UTC: "08:00"
           # Pull + cold build + push (45) plus a 10 min reporting margin; the
           # same allowance as the time budget check in the fuzz step.
           OVERHEAD_MIN: "55"
@@ -142,7 +154,7 @@ jobs:
             # count them here too, or a late run could overrun the window.
             planned="$(awk -v targets="${targets}" '!/^#/ && NF { s += $2; n++ } END { m = targets - n; if (m < 0) m = 0; print s + m * 10 }' fuzz/nightly-plan.txt)"
           fi
-          if [ "${EVENT}" != "schedule" ]; then
+          if [ "${WINDOW}" != "nightly" ]; then
             echo "skip=false" >> "${GITHUB_OUTPUT}"
             echo "scale=100" >> "${GITHUB_OUTPUT}"
             exit 0
@@ -158,7 +170,7 @@ jobs:
             fi
           fi
           if [ "${scale}" -lt "${MIN_SCALE}" ]; then
-            msg="Started at $(date -u +%H:%M) UTC: only ${scale}% of the ${planned} min plan fits before ${WINDOW_END_UTC} UTC (minimum ${MIN_SCALE}%); skipping so the run does not overlap the fleet's CI window."
+            msg="Started at $(date -u +%H:%M) UTC: only ${scale}% of the ${planned} min plan fits before ${WINDOW_END_UTC} UTC (minimum ${MIN_SCALE}%); skipping so the run does not reach the afternoon CI peak."
             echo "::notice::${msg}"
             echo "${msg}" >> "${GITHUB_STEP_SUMMARY}"
             echo "skip=true" >> "${GITHUB_OUTPUT}"
@@ -186,7 +198,7 @@ jobs:
       # corpus by accident must not be published over the real one).
       #
       # Secrets are only available here because this workflow runs on
-      # `schedule` / `workflow_dispatch`, never `pull_request`. The token is
+      # `workflow_dispatch` only, never `pull_request`. The token is
       # given to this step only and reaches git through an inline credential
       # helper that reads it from the environment: it is never put on a command
       # line or written to disk (`persist-credentials: false` above likewise

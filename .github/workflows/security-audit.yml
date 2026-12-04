@@ -1,8 +1,9 @@
 name: Security Audit
 
 on:
-  schedule:
-    - cron: "30 7 * * *"
+  # Dispatched daily at 07:30 UTC by github-ci-exporter's scheduler
+  # (freminal-security-audit in fredsystems/nixos
+  # modules/monitoring/master/github-ci-exporter.nix).
   workflow_dispatch:
 
 permissions:

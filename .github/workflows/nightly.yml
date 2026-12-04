@@ -1,9 +1,9 @@
 name: Nightly
 
 on:
-  schedule:
-    # Run at 06:00 UTC every day (midnight US Central)
-    - cron: "0 6 * * *"
+  # Dispatched daily at 06:00 UTC by github-ci-exporter's scheduler
+  # (freminal-nightly in fredsystems/nixos
+  # modules/monitoring/master/github-ci-exporter.nix).
   workflow_dispatch:
 
 permissions:
@@ -36,7 +36,7 @@ jobs:
           DATE=$(date -u +%Y%m%d)
           BASE_TAG="nightly-${DATE}"
 
-          # If a nightly tag for today already exists (e.g. the scheduled
+          # If a nightly tag for today already exists (e.g. the scheduler's
           # run already built one and this is a manual re-run after
           # merging more changes), append an incrementing ".N" suffix so
           # each same-day build gets its own unique tag/release instead of
