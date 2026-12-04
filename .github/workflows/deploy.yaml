@@ -14,6 +14,11 @@ jobs:
   build-linux-amd64:
     name: Build Linux AMD64
     runs-on: ubuntu-26.04
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -79,6 +84,11 @@ jobs:
   build-linux-arm64:
     name: Build Linux ARM64
     runs-on: ubuntu-26.04-arm
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -144,6 +154,11 @@ jobs:
   build-windows:
     name: Build Windows
     runs-on: windows-latest
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -213,6 +228,7 @@ jobs:
     name: Build macOS
     runs-on: macos-latest
     env:
+      RUSTUP_TOOLCHAIN: stable
       MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
     steps:
       - name: Checkout

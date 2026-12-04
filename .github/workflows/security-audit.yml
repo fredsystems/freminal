@@ -17,6 +17,11 @@ jobs:
   audit:
     name: cargo-deny advisories
     runs-on: ubuntu-latest
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
     permissions:
       contents: read
       issues: write
