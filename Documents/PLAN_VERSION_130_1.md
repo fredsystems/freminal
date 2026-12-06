@@ -6331,14 +6331,173 @@ Done (2026-12-06): `Args::app_id` / `window_app_id()` (fallback `DEFAULT_APP_ID`
 empty value) feeds every terminal-window `WindowConfig`; Settings keeps `freminal-settings`.
 `desktop-file-validate` is not in the dev shell, so the entry was not machine-validated.
 
+#### 154.1b — Only the startup pane runs the command-line command
+
+Added 2026-12-06 (maintainer, option 2), before 154.2. Recon for 154.2 found that
+`TerminalEmulator::new` (`freminal-terminal-emulator/src/interface.rs`) reads `args.command`
+on **every** spawn, and every spawn site passes `&self.args`: after `freminal btop`, a new tab,
+a split, New Window and every layout leaf run `btop` again, ignoring `--shell`, the config
+shell and a layout leaf's `shell`. kitty and Alacritty open the normal shell there. Ruling C
+(`--hold` holds only the command's pane) is not well-defined until this is fixed.
+
+Scope:
+
+- `freminal-terminal-emulator/src/io/pane_spawn_env.rs` (the new type lives beside
+  `PaneSpawnEnv`, whose doc it changes) and `freminal-terminal-emulator/src/interface.rs`
+  (`TerminalEmulator::new` and its tests).
+- `freminal/src/gui/pty.rs` (`PtyTabConfig`, `spawn_pty_tab`), `freminal/src/gui/tab_spawning.rs`
+  (`spawn_new_tab`, `spawn_split_pane`, `spawn_pane_from_leaf`), `freminal/src/gui/layout_ops.rs`,
+  `freminal/src/gui/app_impl.rs` (the subsequent-window spawn and
+  `create_first_window_with_default_pty`, `resolve_startup_layout_or_session`),
+  `freminal/src/gui/session.rs` (`will_layout_or_restore_apply`).
+- Every other caller of `TerminalEmulator::new` / `spawn_pty_tab` that must compile (tests,
+  benches, fuzz targets), changed mechanically.
+- `README.md` ("Command line"), and tests.
+
+What:
+
+- A named enum `PaneProgram<'a>` (`Shell` / `Command(&'a [String])`) is a field of
+  `PaneSpawnEnv`. `TerminalEmulator::new` runs the command only for `Command`; for `Shell` it
+  uses the pane's shell override, then `--shell`, then the default, exactly as a no-command
+  launch does today. `args.command` is no longer read by `TerminalEmulator::new`.
+- `PtyTabConfig` carries the `PaneProgram`. `create_first_window_with_default_pty` passes
+  `Command(&args.command)` when the command line gave one; every other spawn site passes
+  `Shell`: new tab, split, New Window (the subsequent-window spawn), a layout loaded from the
+  menu, and session restore.
+- Startup `--layout` leaves follow rule (a) below (ruled). If the startup layout fails to
+  resolve and the default first pane is spawned instead, that pane is `Shell` when `--layout`
+  was given (its trailing arguments are layout positionals, not a command).
+- README: one sentence under "Command line" that a command runs only in the first pane; new
+  tabs, splits and windows open your shell; and the `--layout` positionals. The user-visible
+  changes go in "Release-notes material (Task 154)" below.
+
+Tests: `TerminalEmulator::new` (or the helper that derives the program) picks the command for
+`Command` and the shell chain for `Shell`, including a shell override and `--shell` with a
+command line present; each GUI spawn path passes the expected `PaneProgram` (asserted on the
+value handed to `spawn_pty_tab`, through a pure helper per path if the spawn itself needs a
+real PTY: the helpers must be the code the spawn path calls, not a test-only copy).
+
+**Layout positionals (154.1b; ruled (a) by the maintainer, 2026-12-06).** The positional arguments after
+`--layout` are documented as layout positionals `$1`, `$2` (`Documents/LAYOUT_FORMAT.md`,
+"Substitution Forms", and the `--layout` doc in `freminal-common/src/args.rs`). The code does
+not do that: clap puts them in `args.command`, so `freminal --layout dev ~/proj` runs
+`~/proj` as the program in every leaf, and `$1` is built only from `--var` values without `=`
+(`resolve_startup_layout_or_session`, `freminal/src/gui/app_impl.rs`). That is 154.C1.
+
+- Rule (a), ruled: with `--layout`, the startup leaves never get the command-line command.
+  Each leaf runs its own `shell` (or the shell chain) and its `command` is typed into it, as
+  `LAYOUT_FORMAT.md` defines; the trailing positionals become `$1`, `$2` (fixing 154.C1 in
+  this subtask, `app_impl.rs`, with the `args.rs` doc kept accurate). This aligns the code with
+  `LAYOUT_FORMAT.md` and the `--layout` help text. `--layout` with `-e` is a parse error with a
+  clear message (a parse test), since a layout has no single command pane.
+- Rule (b), not taken: keep today's code semantics for startup leaves.
+
+Under (a), 154.2's "first shell pane" with `--layout` is the first pane of the first tab of
+the first window.
+
+**A command with only `[startup] layout` configured (ruled by the maintainer, 2026-12-06).**
+Today `will_layout_or_restore_apply` (`freminal/src/gui/session.rs`) applies a configured
+`startup.layout` even when a command is given, and every leaf runs the command. Ruled: a
+command-line command skips the configured `startup.layout`, exactly as it already skips session
+restore, so `freminal -e btop` opens btop alone in the default first pane; an explicit
+`--layout` keeps rule (a). `session.rs` (`will_layout_or_restore_apply`) and
+`resolve_startup_layout_or_session` (`app_impl.rs`) implement it, with tests for: command plus
+config layout (layout skipped, command pane), `--layout` plus positionals (layout applied,
+positionals as `$1`), and no command (config layout applied). The fallback addition above (a
+failed startup `--layout` opens the default pane with the shell) was accepted the same day.
+
+**Release-notes material (Task 154).** Collected for the final PR description (there is no
+release-notes file; GitHub generates release notes from pull-request titles).
+
+- `--app-id <ID>` sets the Wayland `app_id` / X11 `WM_CLASS` of every terminal window (the
+  Settings window keeps `freminal-settings`); the desktop entry declares
+  `X-TerminalArgAppId=--app-id` for xdg-terminal-exec launchers.
+- A command given on the command line (`freminal btop`, `freminal -e btop`) now runs only in
+  the first pane. New tabs, splits and windows open your shell (honouring `--shell` and the
+  config) instead of running the command again.
+- `--layout <name> a b` now passes `a`, `b` to the layout as `$1`, `$2`, as documented, instead
+  of running `a` as the program in every pane. `--layout` together with `-e` is an error.
+- A command on the command line skips a configured `[startup] layout`, as it already skipped
+  session restore: `freminal -e btop` opens btop alone instead of running btop in every pane of
+  the configured layout.
+- `--hold` keeps the command's pane open after it exits, with its output and a dim
+  `[process exited with status N]` line; any key or paste closes it. The desktop entry
+  declares `X-TerminalArgHold=--hold`.
+
 #### 154.2 — `--hold` with `X-TerminalArgHold`
 
-Scope: `args.rs`, the pane-death path (`freminal/src/gui/pty.rs` and the GUI code that closes
-a dead pane), the desktop file and flake, the README, and tests.
+Scope (widened by the rulings above):
 
-What: with `--hold`, a pane whose child exits stays open with its output, as decided above;
-the desktop key lands in the same commit. Tests: a held pane survives child exit and closes on
-the decided key; without `--hold`, behaviour is unchanged.
+- `freminal-common/src/args.rs` and `freminal-common/tests/arg_tests.rs` (`--hold`).
+- `portable-pty/src/lib.rs` (`ExitStatus::signal_number`, with tests) and
+  `freminal-terminal-emulator/Cargo.toml` (nix `signal` feature, `cfg(unix)` table).
+- `freminal-terminal-emulator/src/io/pty.rs`: the child watcher sends portable-pty's
+  `ExitStatus` instead of `()`; `RunTerminalResult`, `FreminalPtyInputOutput` and
+  `TerminalEmulator::child_exit_rx` (`interface.rs`) carry it; their tests (`SpawnedChild`,
+  `kill_and_reap`, the headless test) follow.
+- `freminal/src/gui/pty.rs`: `PtyTabConfig` gains the hold choice; `spawn_pty_consumer_thread`
+  child-exit and read-closed arms; the `pty_dead` channel carries a named enum.
+- `freminal/src/gui/panes/mod.rs` (`Pane`, `from_channels`) and every `Pane { .. }` fixture
+  (`panes/mod.rs` tests, `tabs.rs`, `test_support.rs`, `app_impl/window_bench.rs`,
+  `frame_drain.rs`, `actions.rs`, `freminal/benches/pane_resolution_bench.rs`).
+- `freminal/src/gui/frame_drain.rs` (`process_dead_panes`).
+- Send paths that close a held pane instead of sending: `freminal/src/gui/input.rs` (typed key
+  sends, the raw-key drain, the kitty key-release send, `send_mouse_report`),
+  `freminal/src/gui/actions.rs` (`send_paste_to_pane_ref`), `freminal/src/gui/terminal/widget.rs`
+  (`handle_file_drop`), `freminal/src/gui/command_history.rs`, and the dispatch in
+  `freminal/src/gui/app_impl.rs` that applies the close.
+- `freminal/src/gui/app_impl.rs` / `tab_spawning.rs` only to pass the hold choice to the startup
+  pane (the same sites 154.1b changes).
+- `assets/freminal.desktop`, `flake.nix` (`X-TerminalArgHold=--hold`, same commit), `README.md`.
+
+What:
+
+- `--hold` (bool flag in `Args`; clap bool is the TOML/CLI-toggle exception) maps to a named
+  enum `PaneExitPolicy` (`Close` / `Hold`) passed to the startup pane(s) only (ruling C): the
+  pane running the command-line command, or with no command the first shell pane. Every other
+  spawn passes `Close`.
+- Child exit on a `Hold` pane: the PTY thread drains output as today (200 ms), then feeds the
+  emulator, locally (never the PTY), `\r\n` + SGR 2 + the line from ruling D + SGR 0. The
+  status comes from the watcher's `ExitStatus`: `[process exited with status N]` for an exit
+  code; `[process exited with signal NAME]` for a signal; `[process exited]` when unknown.
+  The vendored portable-pty keeps only the `strsignal` description ("Terminated"), not the
+  number, and its Unix child hides the raw `std::process::ExitStatus`. The contract therefore
+  adds (approved 2026-12-06; minimal and tested) `ExitStatus::signal_number() -> Option<i32>`
+  to `portable-pty/src/lib.rs` (set in the Unix `From` impl, `None` elsewhere) and resolves
+  the name with `nix::sys::signal::Signal::try_from(n).as_str()` ("SIGTERM"), adding nix's
+  `signal` feature to the `cfg(unix)` target dependency table of
+  `freminal-terminal-emulator/Cargo.toml` (Windows must not pull nix; `cargo machete` and
+  `cargo xtask check-windows` verify). A number nix does not name prints as `signal N`.
+  When the read
+  channel closes before the child-exit message, the thread waits a bounded time for the status
+  (falling back to "unknown"). It posts a snapshot, signals the GUI `PaneDeath::Held`, replaces
+  the two exhausted receivers with `crossbeam_channel::never()` and keeps serving `input_rx`
+  (resize, scroll, theme, search, selection) until the input channel closes. `Close` panes
+  behave exactly as today (`PaneDeath::Closed`).
+- GUI: `process_dead_panes` closes on `Closed`; on `Held` it marks the pane held (a named enum
+  on `Pane`) and leaves it open. On a held pane, any key, text or paste that would be sent to
+  the program closes the pane instead of being sent; freminal's bindings (copy, scroll, search,
+  new tab, ...) are matched first and keep working. Mouse reports and focus events for a held
+  pane are dropped without closing it. Closing reuses the existing pane-close path (last pane
+  closes the tab, last tab closes the window).
+- Desktop key and README row land in the same commit.
+
+Tests: the status-line formatter (code, signal, unknown); a consumer-thread test with a
+`Hold` policy and a fake child-exit status shows the line in the snapshot, the thread still
+answers a resize afterwards, and `PaneDeath::Held` is signalled; with `Close` the old sequence
+is unchanged; the GUI gate closes a held pane on a typed key and a paste, keeps a bound action
+working, and drops a mouse report without closing; `--hold` parse tests including the
+xdg-terminal-exec order; without `--hold` behaviour is unchanged.
+
+#### 154.C1 — `--layout` positionals become the command (pre-existing)
+
+Surface: 154.2 recon (2026-12-06). Impact: `freminal --layout dev ~/proj` runs `~/proj` as the
+program in every layout leaf and leaves `$1` empty, contrary to `LAYOUT_FORMAT.md` and the
+`--layout` help text. Scope of fix: `freminal/src/gui/app_impl.rs`
+(`resolve_startup_layout_or_session` positionals), `freminal-common/src/args.rs`. Approach:
+with `--layout`, trailing positionals feed `apply_variables` and are not a command.
+Verification: a test that `--layout x a b` yields positionals `[a, b]` and no command, and that
+the layout's `$1` resolves to `a`. Scheduling: fixed in 154.1b (rule (a) ruled).
 
 ## Task 155 — Every display change repaints promptly (issue #570 and audit)
 
