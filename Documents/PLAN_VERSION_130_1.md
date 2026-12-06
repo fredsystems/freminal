@@ -1722,6 +1722,13 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   check-first via a non-mutating `wrap_landing_row`; F7; F12 (`rebase_into` pointer/capacity
   unchanged); F13; F15; F14 `shaping.rs` 5,706 -> 3,891 lines, `shaping/placement.rs` (`pub(super)`
   only), shared test helpers in `gui/test_support.rs`.
+- **134.C36 (F4 capture) — `shape_visible_cache_hit` over the gate from code layout.** The
+  per-line hash dispatches each `TChar` through a jump table; its branch-miss count depends on
+  the function's alignment (see the F4 capture). Candidates: (1) test `Ascii` / `Space` first
+  with plain branches, the rest through the match, same hashed bytes (low risk, about 5–15% of
+  the row, unmeasured); (2) skip hashing rows whose content cannot have changed (row epochs or
+  `Arc` identity; a design decision). Schedule: awaiting the orchestrator's ruling; Task 134
+  cannot pass its gate until then.
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 
@@ -2772,6 +2779,45 @@ placement about +75k; the one avoidable item is re-reading units-per-em per run-
 | shaping_ligatures/shape_visible_cache_hit                               | 5.999 us   | 6.003 us   | +0.1%       | 5.812 us   | 6.043 us   | +4.0%       |
 | shaping_ligatures/shape_visible_clusters                                | 466.101 us | 574.133 us | +23.2% OVER | 461.281 us | 581.727 us | +26.1% OVER |
 | shaping_ligatures/shape_visible_partial_dirty_200x50                    | 26.650 us  | 27.325 us  | +2.5%       | 26.651 us  | 27.718 us  | +4.0%       |
+
+**134.C35 F4 capture (2026-12-06).** Base `f171cf67` against HEAD `0ac90256`, prebuilt
+executables, interleaved, twice per side (`u`, `v`), 200 samples, 20 s, in an orchestrator-scheduled
+quiet slot (an earlier side `s` started while another lane was building and is discarded). Every
+side started and ended at CPU pressure avg10 0.00–0.19 and `vmstat` idle 95–96%; load 3.5–7 from
+the file indexer's I/O. `handle_incoming_data` -24% to +2%, `seq_200_burst` -13.5% / -9.7%.
+**The gate fails on `shaping_ligatures/shape_visible_cache_hit`: +9.8% / +10.2%** (5.79 -> 6.35 us;
++0.1% / +4.0% at `e279ceae`). Stopped; no fix applied.
+
+Profile (data; counters per iteration, median of 3; builds of `e279ceae` and `d82a652a` exported
+with `git archive`): `cache_hit` cycles 32.3k base / 33.3k `e279ceae` / 35.4k `d82a652a` / 35.1k
+HEAD, with instructions (99.2k vs 99.7k base), L1 misses and mallocs unchanged. The hot function
+(`ShapingCache::shape_visible`, the per-line hash inlined) is byte-identical at all three commits;
+only its start address mod 64 moved (0, 48, 32), and branch misses went 11 -> 56 -> 55 (base 62)
+on the per-`TChar` jump-table dispatch in the line hash. A code-layout effect, not added work;
+`e279ceae` was the favourable layout. The placement-module move, the `rebase_into` split and the
+C31 lookup are not on the hit path. `partial_dirty` is -0.3% at HEAD (within spread);
+`scroll_by_one`'s +7% is the 134.17 work, unchanged since `e279ceae`. C31 on the cluster row:
+swash metrics share about 80k -> 10k profile cycles; end to end 3.19M -> 3.18M cycles (within
+spread). Fix candidates are with the orchestrator (134.C36).
+
+| Benchmark (group/id)                                                 | base u     | HEAD u     | change u    | base v     | HEAD v     | change v    |
+| -------------------------------------------------------------------- | ---------- | ---------- | ----------- | ---------- | ---------- | ----------- |
+| bench_handle_incoming_data/handle_incoming_data_4096                 | 132.266 us | 100.211 us | -24.2%      | 132.161 us | 99.790 us  | -24.5%      |
+| bench_handle_incoming_data/handle_incoming_data_cjk/3960             | 143.583 us | 142.508 us | -0.7%       | 144.571 us | 143.431 us | -0.8%       |
+| bench_handle_incoming_data/handle_incoming_data_combining/4028       | 170.138 us | 163.152 us | -4.1%       | 171.037 us | 164.636 us | -3.7%       |
+| bench_handle_incoming_data/handle_incoming_data_emoji_zwj_flags/4050 | 130.019 us | 132.810 us | +2.1%       | 130.869 us | 130.993 us | +0.1%       |
+| bench_handle_incoming_data/handle_incoming_data_mixed/3920           | 156.591 us | 135.152 us | -13.7%      | 156.734 us | 134.439 us | -14.2%      |
+| bench_sustained_output_at_capacity/seq_200_burst                     | 31.071 us  | 26.864 us  | -13.5%      | 30.360 us  | 27.426 us  | -9.7%       |
+| shape_placeholder_line/typical_w80                                   | 63.002 us  | 63.119 us  | +0.2%       | 62.280 us  | 60.617 us  | -2.7%       |
+| shape_placeholder_line/wide_w200                                     | 61.666 us  | 61.051 us  | -1.0%       | 61.544 us  | 64.291 us  | +4.5%       |
+| shaping_crossframe/shape_visible_identical_redraw                    | 14.839 us  | 15.397 us  | +3.8%       | 14.819 us  | 15.283 us  | +3.1%       |
+| shaping_crossframe/shape_visible_persistent_fm_cache                 | 389.070 us | 401.301 us | +3.1%       | 390.386 us | 403.435 us | +3.3%       |
+| shaping_crossframe/shape_visible_scroll_by_one_line                  | 206.286 us | 211.282 us | +2.4%       | 203.363 us | 213.947 us | +5.2% OVER  |
+| shaping_ligatures/shape_visible/ligatures_off                        | 192.378 us | 198.344 us | +3.1%       | 191.947 us | 195.442 us | +1.8%       |
+| shaping_ligatures/shape_visible/ligatures_on                         | 581.452 us | 585.687 us | +0.7%       | 581.925 us | 596.264 us | +2.5%       |
+| shaping_ligatures/shape_visible_cache_hit                            | 5.787 us   | 6.352 us   | +9.8% OVER  | 5.849 us   | 6.447 us   | +10.2% OVER |
+| shaping_ligatures/shape_visible_clusters                             | 465.038 us | 576.563 us | +24.0% OVER | 459.223 us | 572.670 us | +24.7% OVER |
+| shaping_ligatures/shape_visible_partial_dirty_200x50                 | 27.637 us  | 28.560 us  | +3.3%       | 26.864 us  | 29.139 us  | +8.5% OVER  |
 
 ## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
 
