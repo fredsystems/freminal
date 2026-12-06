@@ -22,7 +22,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | --- | ---------------------------------------- | --------- | ----- | ----------- | ------------------------------ |
 | 134 | Unicode Width & Segmentation Conformance | v0.13.1   | XL    | Complete    | None                           |
 | 135 | Graphics Protocol Conformance            | v0.13.1   | L     | In progress | 126.2, 129, 130, 131           |
-| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Planned     | 134, 135 part A                |
+| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | In progress | 134, 135 part A                |
 | 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | In progress | 128, 131; option (b) (decided) |
 | 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Complete    | 147; 137.3–137.4 (the seam)    |
 | 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Complete    | 134 (merge order only)         |
@@ -4547,9 +4547,9 @@ section; R9 linked in Task 136's activation note (orchestrator-authorised); R10 
 
 ## Task 136 — Graphics Placement Model & Z-Layers (v0.13.1)
 
-**Status:** Planned. Decomposed 2026-12-06 on `task-136/placement-model` (cut from
-`v0.13.1-conformance` at `2eb2e1da`); implementation waits for the maintainer decisions
-D1–D6 under "Decisions needed before implementation". Absorbs Task 135 part B.
+**Status:** In progress. Decomposed 2026-12-06 on `task-136/placement-model` (cut from
+`v0.13.1-conformance` at `2eb2e1da`); the maintainer ruled D1–D6 on 2026-12-06 (see
+"Maintainer rulings" below) and implementation started from 136.1. Absorbs Task 135 part B.
 
 **Goal.** Give kitty placements a first-class model, independent of text cells, so that
 text and images coexist, erases leave images alone, z-index layering works and placements
@@ -4794,6 +4794,18 @@ recommendation is reported back before implementation.
   DECLRMM columns when DECLRMM is set. (b) Rows only. **Recommend (a)**, which matches how
   freminal already confines SU/SD/IND/RI to DECSLRM columns (Task 117).
 
+### Maintainer rulings (2026-12-06, binding)
+
+- **D1:** (a). Sixel and iTerm2 move onto the placement store with a per-protocol policy that keeps today's whole-image deletion on text and erase; `Cell::image` is deleted.
+- **D2:** (c). The spec is silent, so kitty's observed behaviour is the tie-breaker; 136.1 establishes it from kitty's docs and observable behaviour (clean room, no copied code). If kitty has no clear rule, fall back to (a): the anchor follows its origin cell through `ReflowRemap::map_cell` and the image is clipped at the right edge.
+- **D3:** (a). Over the cap the oldest placement is evicted; `MAX_PLACEMENTS_PER_SCREEN = 4096`, `MAX_VIRTUAL_PLACEMENTS_PER_SCREEN = 4096`.
+- **D4:** (b). The base fill is drawn per cell, only under default-background cells and outside the grid. Revisit if 136.1 shows kitty's opacity handling differs.
+- **D5:** (b). **The spec's rule wins over kitty's:** after a placement the cursor moves right by the placement rectangle's columns and down by its rows (spec, "Controlling displayed image layout": "the cursor must be moved to the right by the number of cols in the image placement rectangle and down by the number of rows"). kitty's down-by-rows − 1 is recorded as a deliberate difference in `KITTY_PROTOCOL_REFERENCE.md`. `C=1` and relative placements still do not move the cursor.
+- **D6:** (a). The page area is the DECSTBM rows intersected with the DECLRMM columns (when DECLRMM is set).
+
+Benchmarks: the 136.2 baseline and the 136.20 after-capture each need a quiet slot; the task
+lead reports "ready for capture" and waits for the orchestrator's go.
+
 ### Subtasks (Task 136)
 
 Every implementation subtask's verification is
@@ -4832,7 +4844,7 @@ in the recon above.
 
 Deliverable, a report fixing every parameter 136.4–136.17 leave to it:
 
-1. Cursor after a placement (D5): kitty's exact rule; the right-edge case (`x + cols` past the
+1. Cursor after a placement (D5 rules the spec's rule): kitty's behaviour only where the spec says "undefined": the right-edge case (`x + cols` past the
    last column); a placement taller than the space below the cursor, with and without DECSTBM;
    `C=1`; `a=T` versus `a=p`.
 2. Scrolling: which of IND, RI, LF, SU, SD, IL, DL move placements in kitty, the "entirely
