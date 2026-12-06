@@ -1398,6 +1398,91 @@ mod tests {
         assert_eq!(spans, [(0, 2, 2), (1, 1, 1)]);
     }
 
+    /// A cell holding several code points yields all of them as row text, both
+    /// inline and from the cluster table, and spends only its own columns.
+    #[test]
+    fn extract_row_string_emits_every_code_point_of_a_cell() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+        let stacked = "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let mut table = ClusterTable::new();
+        let chars = vec![
+            TChar::Ascii(b'a'),
+            TChar::from_cluster("e\u{0301}", &mut table),
+            TChar::from_cluster("\u{0915}\u{093F}", &mut table),
+            TChar::from_cluster(family, &mut table),
+            TChar::from_cluster(stacked, &mut table),
+            TChar::Ascii(b'b'),
+        ];
+        assert!(matches!(chars[1], TChar::Utf8(..)));
+        assert!(matches!(chars[3], TChar::Cluster(_)));
+        assert!(matches!(chars[4], TChar::Cluster(_)));
+        let widths = [1, 1, 1, 2, 1, 1];
+
+        let row = extract_row_string(&chars, &widths, &table);
+        assert_eq!(
+            row.text,
+            format!("ae\u{0301}\u{0915}\u{093F}{family}{stacked}b")
+        );
+        assert_eq!(row.byte_to_col.len(), row.text.len());
+        assert_eq!(row.byte_to_col.last().copied(), Some(6), "b is at column 6");
+    }
+
+    /// Selection copy and search, end to end through a real emulator, see
+    /// every code point of a cell: a mark attached to its base, an Indic vowel
+    /// sign, and a ZWJ emoji (a cluster-table cell) all come back whole, and a
+    /// search for the whole cell matches it at its own columns.
+    #[test]
+    fn selection_and_search_text_keep_every_code_point_of_a_cell() {
+        use freminal_terminal_emulator::interface::TerminalEmulator;
+
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+        let line = format!("ae\u{0301}\u{0915}\u{093F}{family}b");
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        emu.handle_incoming_data(line.as_bytes());
+
+        let corpus = emu.internal.handler.search_corpus(0);
+        let row = corpus.extent.row_base;
+        assert_eq!(
+            emu.extract_selection_text(row, 0, row, 19, false),
+            line,
+            "stream selection"
+        );
+        assert_eq!(
+            emu.extract_selection_text(row, 0, row, 19, true),
+            line,
+            "block selection"
+        );
+
+        for needle in ["e\u{0301}", "\u{0915}\u{093F}", family] {
+            let (found, err) = run_search(
+                needle,
+                false,
+                true,
+                &corpus.chars,
+                &corpus.widths,
+                &corpus.clusters,
+                corpus.extent.row_base,
+            );
+            assert!(err.is_none());
+            assert_eq!(found.len(), 1, "{needle:?} is found whole");
+        }
+        let (found, _) = run_search(
+            family,
+            false,
+            true,
+            &corpus.chars,
+            &corpus.widths,
+            &corpus.clusters,
+            corpus.extent.row_base,
+        );
+        assert_eq!(
+            (found[0].col_start, found[0].col_end),
+            (3, 4),
+            "the family emoji spans its two columns after a, e+acute, ka+i"
+        );
+    }
+
     /// A grapheme held in the cluster table is searched by its text, resolved
     /// through the corpus's table, and keeps the column its recorded width
     /// gives it. Without the table the cell is only U+FFFD.

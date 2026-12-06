@@ -1206,6 +1206,18 @@ Amendments (maintainer, 2026-12-05):
 
 Verification: the standard suite, `cargo xtask check-windows`, the captures above.
 
+**Done (134.17, capture pending).** `segment_line` appends every code point of a cell (width on
+the first, 0 on the rest); a glyph belongs to the cell its cluster's char starts (handles merged
+and unmerged harfrust clusters and right-to-left mark-before-base output); later glyphs of a
+cell get width 0 and sit at the cell origin plus earlier advances and their own offsets (stored
+in the run cache as em fractions, rebased with the rasterisation ppem); the renderer now applies
+`ShapedGlyph::y_offset` on both glyph paths. Single-glyph cells are unchanged (pinned). Bench row
+`shaping_ligatures/shape_visible_clusters` (50 rows of mark / Indic / Thai / Hebrew / ZWJ cells
+alternating with ASCII), identical workload uncommitted in the base worktree (API-only
+differences). Selection copy (`Buffer::extract_text`) and search (`extract_row_string`) already
+emit whole clusters (tests added). Known limits: tall stacked marks can be clipped at the cell
+top; a ZWJ sequence the face does not ligate draws its parts side by side.
+
 ### Cleanup entries (Task 134)
 
 #### 134.C1 — Does the 18 -> 16-byte `TChar` change affect freminal's own heap trimming?
@@ -1475,6 +1487,19 @@ Verification: the standard suite, `cargo xtask check-windows`, the captures abov
   ASCII-on-ASCII chunks; keep `RowStore::push` from copying the entry out of line. Estimated a
   few percent combined; not shown to close the gap. `tcache_count=0`: no stable delta (counter
   sets disagree in sign). Decision is with the maintainer and user.
+- **User ruling (2026-12-05): fix pass with candidates 1, 3 and 4**, after 134.17 is committed,
+  one implementer at a time. (1) Row-cache entry back to 152 bytes or less: URL-mirror fields
+  behind `Option<Box<..>>`, `wide_heads` compact (narrower element type, or folded into the same
+  optional box when empty in the common case); a test pins the entry size. (3) ASCII fast
+  path: skip the previous-cell lookup and `Segmenter` assembly when the chunk and the previous
+  cell are both ASCII, with an equivalence test against the general path (attach / VS / mark
+  at the chunk boundary, a previous `Cluster` cell, a wide previous cell). (4) `RowStore::push`
+  must not copy the entry out of line (verified with perf or the assembly; no
+  `inline(always)`). Not authorised: boxing the whole entry, allocator pins. Then per-burst
+  counters (data) and a quiet capture of `bench_sustained_output_at_capacity`,
+  `bench_lf_flatten_at_capacity`, `render_terminal_text/feed_data_incremental` and
+  `bench_lf_eviction_*`, twice per side against `f171cf67`, same pins; a hot-path regression
+  over 5% confirmed on clean runs is a stop.
 
 #### Final review findings (reviewer pass, 2026-12-05) and proposed dispositions
 

@@ -40,7 +40,7 @@ use freminal::gui::renderer::{
 };
 use freminal::gui::shaping::ShapingCache;
 use freminal::gui::terminal::cursor_appearance::CursorAppearance;
-use freminal_common::buffer_states::cluster_table::ClusterTableView;
+use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
 use freminal_common::buffer_states::cursor::StateColors;
 use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations, UnderlineStyle};
 use freminal_common::buffer_states::format_tag::FormatTag;
@@ -459,6 +459,72 @@ fn ascii_widths(chars: &[freminal_common::buffer_states::tchar::TChar]) -> Vec<u
         .collect()
 }
 
+/// One cell's `TChar`.
+fn cell_tchar(cell: &str) -> TChar {
+    TChar::from_cluster(cell, &mut ClusterTable::new())
+}
+
+/// The column span of each entry, as the snapshot's `visible_widths` carries
+/// it: the cell's natural width, none for the row separator.
+fn natural_cell_widths(chars: &[TChar]) -> Vec<u8> {
+    chars
+        .iter()
+        .map(|c| match c {
+            TChar::NewLine => 0,
+            other => u8::try_from(other.natural_width().columns()).unwrap(),
+        })
+        .collect()
+}
+
+/// The cells of the cluster-bearing shaping workload, one entry per cell: base
+/// letters with combining marks, Indic and Thai vowel signs, a Hebrew point and
+/// ZWJ sequences. Every cell is at most 14 UTF-8 bytes, so it is stored inline
+/// on both sides of a before/after comparison.
+const CLUSTER_CELL_POOL: [&str; 10] = [
+    "e\u{301}",
+    "a\u{308}\u{304}",
+    "n\u{303}",
+    "\u{915}\u{93F}",
+    "\u{928}\u{94D}",
+    "\u{E01}\u{E34}",
+    "\u{E17}\u{E35}\u{E48}",
+    "\u{5E9}\u{5BC}",
+    "\u{1F468}\u{200D}\u{1F4BB}",
+    "\u{1F469}\u{200D}\u{1F680}",
+];
+
+/// The text of one row of the cluster-bearing workload: a cluster cell from
+/// [`CLUSTER_CELL_POOL`] alternating with an ASCII letter, 40 cells per row.
+fn cluster_row_cells(line: usize) -> Vec<String> {
+    (0..40)
+        .map(|k| {
+            if k % 2 == 0 {
+                CLUSTER_CELL_POOL[(k / 2 + line) % CLUSTER_CELL_POOL.len()].to_owned()
+            } else {
+                char::from(b'a' + u8::try_from((k + line) % 26).unwrap()).to_string()
+            }
+        })
+        .collect()
+}
+
+/// Lines of mixed cluster-bearing and ASCII cells, `height` rows separated by
+/// `NewLine`, with one format tag covering them all.
+fn cluster_heavy_visible_chars(height: usize) -> (Vec<TChar>, Vec<FormatTag>) {
+    let mut chars = Vec::new();
+    for line in 0..height {
+        if line > 0 {
+            chars.push(TChar::NewLine);
+        }
+        chars.extend(cluster_row_cells(line).iter().map(|c| cell_tchar(c)));
+    }
+    let tags = vec![FormatTag {
+        start: 0,
+        end: chars.len(),
+        ..FormatTag::default()
+    }];
+    (chars, tags)
+}
+
 /// Build a ligature-heavy payload: lines containing `->`, `=>`, `!=`, `==`,
 /// `<=`, `>=`, `::`, `//`, `&&`, `||` interspersed with regular text.
 fn ligature_heavy_visible_chars(
@@ -672,6 +738,36 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
     });
 
     bench_shape_partial_dirty(&mut group);
+
+    // Cluster-bearing lines: marks, Indic and Thai vowel signs, ZWJ
+    // sequences, mixed with ASCII. A cold shape, like the `shape_visible` rows
+    // above.
+    let (cluster_chars, cluster_tags) = cluster_heavy_visible_chars(height);
+    let cluster_widths = natural_cell_widths(&cluster_chars);
+    group.bench_function("shape_visible_clusters", |b| {
+        b.iter_batched(
+            || {
+                let fm = FontManager::new(&Config::default(), 1.0).unwrap();
+                let cache = ShapingCache::new();
+                (fm, cache)
+            },
+            |(mut fm, mut cache)| {
+                let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+                std::hint::black_box(cache.shape_visible(
+                    &cluster_chars,
+                    &cluster_widths,
+                    &cluster_tags,
+                    &ClusterTableView::default(),
+                    width,
+                    &mut fm,
+                    cell_w,
+                    LigatureShaping::Disabled,
+                    &[],
+                ));
+            },
+            BatchSize::SmallInput,
+        );
+    });
 
     group.finish();
 }
