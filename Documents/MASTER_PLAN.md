@@ -25,7 +25,7 @@ and plan document maintenance rules.
 | v0.11.1 | Correctness Fixes                        | (retired — see DESIGN_DECISIONS.md)                                   | 115–117                   | Complete    |
 | v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                   | Complete    |
 | v0.13.0 | Kitty: Foundations & Safety              | `PLAN_VERSION_130_0.md`, `PLAN_VERSION_130_0_b.md`                    | 126–132, 138–140, 147–151 | Complete    |
-| v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–156          | In progress |
+| v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–157          | In progress |
 | v0.13.2 | Kitty: Small & Medium New Protocols      | `PLAN_VERSION_130_2.md`                                               | 103, 141–145              | Planned     |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102, 104, 133, 146        | Planned     |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105                       | Planned     |
@@ -264,6 +264,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 154 | xdg-terminal-exec: --app-id, --hold (#593)  | `PLAN_VERSION_130_1.md` (Task 154)            | Planned     | `main` merged (#594, #595)    |
 | 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | Planned     | None                          |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | `PLAN_VERSION_130_1.md` (Task 156)            | Planned     | None                          |
+| 157 | Replies While a Window Is Hidden            | `PLAN_VERSION_130_1.md` (Task 157)            | Planned     | Task 155                      |
 
 ---
 
@@ -889,7 +890,7 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130.md` — v0.13.x "Kitty: Full Protocol Compliance" overview (audit, milestones, cross-milestone decisions)
 - `Documents/PLAN_VERSION_130_0.md` — v0.13.0 foundation tasks (126–132; complete)
 - `Documents/PLAN_VERSION_130_0_b.md` — v0.13.0 tasks 138–140, 147–151 (complete)
-- `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–156)
+- `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–157)
 - `Documents/PLAN_VERSION_130_2.md` — v0.13.2 stubs (103, 141–145)
 - `Documents/PLAN_VERSION_130_3.md` — v0.13.3 stubs (102, 104, 133, 146)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stub (105)

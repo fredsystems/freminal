@@ -29,6 +29,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Planned     | `main` merged (#594, #595)     |
 | 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Planned     | None                           |
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
+| 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Planned     | 155 (windowing scheduler)      |
 
 ## Activation record (2026-11-21)
 
@@ -77,6 +78,7 @@ Lane B: 135 part A ─► 137.1–137.4 ─► 152 ─► 137 K2–K14 ───
                                       └──► 153 ─► 136 + 135 part B (after 134 merges)
 Lane C: 155 ─► 154 (after `main` is merged in)
 Quiet slots: 156 Phase 1 ─► 156 Phase 2 (decomposed from its findings)
+After 155 merges: 157
 ```
 
 Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
@@ -98,19 +100,20 @@ Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
 
 ### Branches
 
-| Branch                          | Holds                        |
-| ------------------------------- | ---------------------------- |
-| `v0.13.1-conformance`           | Integration; version bump    |
-| `task-134/unicode-width`        | 134.1–134.15                 |
-| `task-135/graphics-conformance` | 135.1–135.12 (part A)        |
-| `task-137/keyboard-seam`        | 137.1–137.4                  |
-| `task-152/macos-option-as-alt`  | 152.1–152.4                  |
-| `task-136/placement-model`      | 136 and 135 part B (Phase 2) |
-| `task-137/keyboard-encoder`     | 137 K2–K14 (Phase 2)         |
-| `task-153/cursor-trail-damage`  | 153 (after 134 merges)       |
-| `task-154/xdg-terminal-exec`    | 154 (after `main` merge)     |
-| `task-155/repaint-audit`        | 155                          |
-| `task-156/steady-load-cpu`      | 156                          |
+| Branch                           | Holds                        |
+| -------------------------------- | ---------------------------- |
+| `v0.13.1-conformance`            | Integration; version bump    |
+| `task-134/unicode-width`         | 134.1–134.15                 |
+| `task-135/graphics-conformance`  | 135.1–135.12 (part A)        |
+| `task-137/keyboard-seam`         | 137.1–137.4                  |
+| `task-152/macos-option-as-alt`   | 152.1–152.4                  |
+| `task-136/placement-model`       | 136 and 135 part B (Phase 2) |
+| `task-137/keyboard-encoder`      | 137 K2–K14 (Phase 2)         |
+| `task-153/cursor-trail-damage`   | 153 (after 134 merges)       |
+| `task-154/xdg-terminal-exec`     | 154 (after `main` merge)     |
+| `task-155/repaint-audit`         | 155                          |
+| `task-156/steady-load-cpu`       | 156                          |
+| `task-157/hidden-window-replies` | 157 (after 155 merges)       |
 
 ---
 
@@ -3615,3 +3618,26 @@ Scope: this plan document.
 What: a ranked list of causes with measured shares, laptop results included, and a proposed
 Phase 2 fix list with estimated gains and risks. Stop: the maintainer rules on the fix list,
 then Phase 2 is decomposed.
+
+## Task 157 — Replies are sent while a window is hidden (155.C6)
+
+**Goal.** A program waiting for a reply from freminal (a terminal query answer, or anything
+else the GUI side writes back to the PTY) gets it while freminal's window is hidden, minimised
+or on another workspace. Added to v0.13.1 on 2026-12-06 (maintainer decision), from the Task
+155 audit, entry 155.C6.
+
+**Finding (155.C6, see that entry for the sizing).** Part of the per-window drain that sends
+replies runs only inside a frame. On Wayland a hidden (occluded) window receives no redraws,
+so a program waiting on such a reply hangs until the window is shown again. X11 and macOS keep
+delivering redraws; Windows is unverified.
+
+**Approach (from the 155.C6 sizing; decided at decomposition).** A windowing-side watchdog
+that keeps an occluded window's non-frame work running, and a new `App` hook so the part of the
+drain that needs no frame runs without one. `freminal-architecture` applies (windowing must not
+grow GUI policy), and so do `freminal-reply-path` (reply ordering, the bounded queue) and
+`freminal-windows-crosscheck`.
+
+**Placement.** After Task 155 merges, because 155.2a reworks the windowing scheduler this task
+builds on. Lane C, after 154. Decomposed when it starts, against the code 155 leaves. Needs a
+Wayland reproduction first (this machine runs Hyprland); the first subtask writes it as a test
+where the windowing layer allows, and as a recorded manual procedure otherwise.
