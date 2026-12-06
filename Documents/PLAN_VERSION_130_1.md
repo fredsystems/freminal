@@ -5338,6 +5338,31 @@ virtual parent's position follows 136.1 item 8.
 Tests: parent moved, re-put, scrolled, reflowed; child re-put; self-parent `EINVAL`; chain of
 8 and 9; virtual parent partly scrolled off.
 
+**Parameters (task lead, before implementation).** The GUI still draws from cells until 136.9,
+so the cell side stays in step: a child is still stamped once at its position at creation (and
+its old cells are cleared when it is re-put or its parent's removal cascades to it), while the
+store holds the real anchor. `inject_virtual_parent_relatives` stays for the per-cell vector
+until 136.9 deletes that vector, rewritten to read the store's `RelativeToVirtual` placements
+(136.C9 closes in 136.9). A virtual parent's origin comes, until 136.12, from the image cells in
+the window carrying the parent's image id (and placement id when non-zero), minimum row and
+minimum column, through one buffer resolution function shared by the snapshot list and the row
+basis. `Q` absent or 0 names the parent image's oldest placement or virtual placement (lowest
+instance). Cascade-deleting a child no longer goes through the handler: every store removal
+returns its cascaded children and the buffer clears their cells. Freeing an image left without
+placements after a cascade is 136.13's.
+
+**Done.** The handler's `RealPlacement` bookkeeping (map, prune base, ancestor chain, cascades,
+reflow remap, prunes) is deleted; relative children are `RelativeToPlacement` /
+`RelativeToVirtual` store anchors inserted through `Buffer::place_relative_image` (validates in
+the store, keeps a named key's instance, clears the old cells, stamps once at the resolved
+position); every store removal clears the cells of the children it cascaded; one
+`Buffer::resolve_placements` serves the snapshot list and the row basis (virtual parents from
+window image cells until 136.12). Validation order per 136.1 with a new
+`KittyGraphicsError::RelativePlacementSelfParent` (`EINVAL`, approved scope extension); the depth
+boundary is unchanged (root plus 8 links accepted, the 9th `ETOODEEP`). A named absolute re-put
+also keeps its instance now. `finish_output_batch` became empty and was deleted with its call
+(clippy refuses an empty `&mut self` hook). Two cleanup entries: 136.C11, 136.C12.
+
 #### 136.12 — Unicode placeholders as text
 
 Scope: `MOD` (`handle_data_with_placeholders`, `handle_placeholder_char`,
@@ -5426,7 +5451,7 @@ against the delivered behaviour (135.14 ruling) and record the table here.
 
 #### 136.18 — Cleanup entries
 
-Scope: per entry (136.C5, 136.C7).
+Scope: per entry (136.C5, 136.C7, 136.C11).
 
 #### 136.19 — Fuzz coverage
 
@@ -5528,6 +5553,30 @@ Verification: `cargo xtask lint-markdown`.
 - **Approach:** replace it with `active_screen: BufferType` and update its readers.
 - **Verification:** standard suite; the 135.C1 keying (136.9) reads it.
 - **Scheduling:** 136.9.
+
+#### 136.C11 — The reflow remap is produced only to be dropped
+
+- **Surfaced:** 136.11 (the handler's only consumer of `Buffer::take_reflow_remap` was its
+  placement map; it now calls `discard_reflow_remap`).
+- **Impact:** every reflow builds and chains a `ReflowRemap` that nothing reads after the buffer
+  has applied it to its own row numbers; wasted work and memory until the next take.
+- **Approach:** stop keeping `pending_reflow_remap` once the buffer has applied the remap
+  internally (or keep it only under `cfg(test)` for the tests that inspect it), and delete
+  `discard_reflow_remap`.
+- **Verification:** reflow tests unchanged; `reflow_full_depth` holds.
+- **Scheduling:** 136.18.
+
+#### 136.C12 — A virtual-parent child's list entry lags a placeholder-only change
+
+- **Surfaced:** 136.11 report. The snapshot list and the row basis are refreshed on a store
+  generation or window change; a virtual parent's origin comes from window cells, so text written
+  over its placeholders (no generation change) leaves the child's entry and marks stale until the
+  next generation or window change. The GUI still draws from cells (which update), so nothing is
+  visible yet.
+- **Approach:** 136.12 derives virtual origins from flattened placeholder text, which re-runs with
+  the row merge; add a test that overwriting a parent's placeholder moves its child's list entry
+  and bumps the child's rows.
+- **Scheduling:** 136.12 (must be closed before 136.9 switches the GUI to the list).
 
 ### Size
 

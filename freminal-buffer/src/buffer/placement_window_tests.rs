@@ -450,3 +450,147 @@ fn a_cell_change_alone_keeps_the_placement_rows_stable() {
     let after = epochs(&mut buf, 0);
     assert_eq!(bumped(&before, &after), vec![5]);
 }
+
+// ----- placements relative to a virtual placement --------------------------------
+
+/// Stamp a `rows x cols` block of placeholder cells of `(image_id, placement_id)`
+/// with its top-left cell at `(row, col)`.
+fn stamp_placeholders(
+    buf: &mut Buffer,
+    (image_id, placement_id): (u64, u32),
+    (row, col): (usize, usize),
+    (rows, cols): (usize, usize),
+) {
+    use freminal_common::buffer_states::format_tag::FormatTag;
+
+    use crate::image_store::ImagePlacement;
+
+    for row_in_image in 0..rows {
+        for col_in_image in 0..cols {
+            buf.set_image_cell_at(
+                row + row_in_image,
+                col + col_in_image,
+                ImagePlacement {
+                    image_id,
+                    col_in_image,
+                    row_in_image,
+                    protocol: ImageProtocol::Kitty,
+                    image_number: None,
+                    placement_id: Some(placement_id),
+                    z_index: 0,
+                    source_crop: None,
+                    placement_instance: 1,
+                    subcell_offset: None,
+                },
+                FormatTag::default(),
+            );
+        }
+    }
+}
+
+/// Register the virtual placement `(image_id, placement_id)` and store a
+/// 1x`rows` placement of image `child` `(h, v)` from its placeholder cells.
+fn store_child_of_virtual(
+    buf: &mut Buffer,
+    child: u64,
+    (image_id, placement_id): (u64, u32),
+    (h, v): (i32, i32),
+    rows: u32,
+) -> PlacementInstance {
+    let parent = PlacementKey {
+        image_id,
+        placement_id,
+    };
+    let size = PlacementSize {
+        cols: 1,
+        rows,
+        mode: ImageSizeMode::ExplicitCells,
+    };
+    let _ = buf.register_virtual_placement(parent, size, 0);
+    buf.place_relative_image(Placement {
+        anchor: PlacementAnchor::RelativeToVirtual { parent, h, v },
+        size,
+        ..placement(child, RowNumber::ZERO, rows)
+    })
+    .expect("a relative-to-virtual anchor is always accepted")
+}
+
+#[test]
+fn a_child_of_a_virtual_placement_is_listed_from_the_minimum_placeholder_cell() {
+    let mut buf = screen(10, 8);
+    stamp_placeholders(&mut buf, (50, 2), (2, 4), (2, 3));
+    let child = store_child_of_virtual(&mut buf, 9, (50, 2), (1, 3), 1);
+
+    let list = buf.placements_in_window(0, 0);
+
+    let listed = list
+        .iter()
+        .find(|p| p.instance == child)
+        .expect("the child is listed");
+    assert_eq!(
+        (listed.origin_row, listed.origin_col),
+        (RowNumber::new(5), 5),
+        "minimum row 2 + V=3, minimum column 4 + H=1"
+    );
+    assert_eq!(
+        buf.resolved_placements()
+            .iter()
+            .find(|p| p.instance == child)
+            .map(|p| (p.origin_row, p.origin_col)),
+        Some((RowNumber::new(5), 5)),
+        "the whole-buffer list agrees"
+    );
+}
+
+#[test]
+fn a_placement_id_of_zero_names_a_placeholder_of_any_placement_id() {
+    let mut buf = screen(10, 8);
+    stamp_placeholders(&mut buf, (50, 7), (3, 1), (1, 1));
+    let child = store_child_of_virtual(&mut buf, 9, (50, 0), (0, 0), 1);
+
+    let listed = buf
+        .placements_in_window(0, 0)
+        .iter()
+        .find(|p| p.instance == child)
+        .map(|p| (p.origin_row, p.origin_col));
+
+    assert_eq!(listed, Some((RowNumber::new(3), 1)));
+}
+
+#[test]
+fn a_child_of_a_virtual_placement_marks_its_rows_in_the_row_basis() {
+    let mut buf = screen(10, 8);
+    stamp_placeholders(&mut buf, (50, 2), (1, 0), (1, 1));
+    let before = epochs(&mut buf, 0);
+
+    // Origin row 1 + V=3 = row 4; a two-row placement covers rows 4 and 5.
+    store_child_of_virtual(&mut buf, 9, (50, 2), (0, 3), 2);
+    let after = epochs(&mut buf, 0);
+
+    assert_eq!(
+        bumped(&before, &after),
+        vec![4, 5],
+        "the row basis resolves the child from the same placeholder cells as the list"
+    );
+}
+
+#[test]
+fn a_child_of_a_virtual_placement_with_no_placeholder_in_the_window_is_not_listed() {
+    // The placeholders sit in scrollback, above the 3-row window.
+    let mut buf = screen_with_scrollback(10, 3, 10);
+    stamp_placeholders(&mut buf, (50, 2), (1, 0), (1, 1));
+    let child = store_child_of_virtual(&mut buf, 9, (50, 2), (0, 0), 1);
+
+    assert!(
+        buf.placements_in_window(0, 0)
+            .iter()
+            .all(|p| p.instance != child),
+        "window-only: the placeholders are not in the window"
+    );
+    assert!(
+        buf.placements_in_window(0, 12)
+            .iter()
+            .any(|p| p.instance == child),
+        "a window extended up to them positions it"
+    );
+}

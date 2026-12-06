@@ -860,9 +860,12 @@ impl Buffer {
     /// The placement marks of the flatten window spanning retained row indices
     /// `[start, end)`, with the store generation they come from.
     ///
-    /// Resolves the store's placements afresh: a merge only runs when something
-    /// in the window changed, and a store with no placements (the common case)
-    /// is not resolved at all.
+    /// Resolves the store's placements afresh, through the same
+    /// `Buffer::resolve_placements` the snapshot's placement list uses (a
+    /// placement relative to a virtual placement takes its origin from the
+    /// window's placeholder cells): a merge only runs when something in the
+    /// window changed, and a store with no placements (the common case) is not
+    /// resolved at all.
     fn placement_basis(&self, start: usize, end: usize) -> PlacementBasis {
         let generation = self.placements.generation();
         if self.placements.is_empty() {
@@ -871,7 +874,7 @@ impl Buffer {
                 marks: Vec::new(),
             };
         }
-        let resolved = self.placements.resolve_all(|_| None);
+        let resolved = self.resolve_placements(start..end);
         PlacementBasis {
             generation,
             marks: placement_marks(

@@ -53,7 +53,6 @@ use freminal_common::{
         osc::ITerm2InlineImageData,
         pointer_shape::PointerShape,
         progress::ProgressReport,
-        row_number::RowNumber,
         tchar::TChar,
         terminal_output::{TabClearMode, TerminalOutput},
         terminal_sections::TerminalSections,
@@ -76,7 +75,6 @@ use reset::ResetKind;
 use screen_scoped::ScreenScoped;
 use scroll_ops::{AltScreenAction, AltScreenMode};
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
@@ -84,6 +82,7 @@ use std::time::Instant;
 
 use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef};
 use freminal_buffer::image_store::{ImagePlacement, ImageProtocol};
+use freminal_buffer::placement_store::PlacementAnchor;
 
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
@@ -190,54 +189,6 @@ struct PrevPlaceholder {
     fg_color: TerminalColor,
     /// The underline color used for comparison.
     underline_color: TerminalColor,
-}
-
-/// A first-class record of a real (cell-stamped) kitty image placement.
-///
-/// Unlike per-cell `ImagePlacement` stamps, this records the placement's screen
-/// origin (top-left cell) and, for a relative placement, its parent — so a
-/// child can be positioned at `parent_origin + (H, V)` and the group can be
-/// cascade-deleted. Keyed by `(image_id, placement_id)` in
-/// `TerminalHandler::real_placements`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RealPlacement {
-    /// The image this placement displays.
-    pub image_id: u64,
-    /// This placement's id (`p=`; 0 if unspecified).
-    pub placement_id: u32,
-    /// Screen origin: the top-left cell row where the image was stamped, as a
-    /// stable logical row number. It stays attached to that row
-    /// as scrollback is evicted, and is translated through a reflow by
-    /// `TerminalHandler::apply_buffer_reflow_remap`. Convert to a retained
-    /// buffer index with `Buffer::row_index_of`; `None` means the row has
-    /// been evicted.
-    pub origin_row: RowNumber,
-    /// Screen origin: the top-left cell column.
-    pub origin_col: usize,
-    /// Display size in cells.
-    pub cols: u32,
-    /// Display size in cells.
-    pub rows: u32,
-    /// Parent placement `(image_id, placement_id)` for a relative placement,
-    /// else `None`.
-    pub parent: Option<(u64, u32)>,
-    /// z-index (`z=`).
-    pub z_index: i32,
-    /// Horizontal cell offset (`H=`) from the parent, for a relative
-    /// placement. `0` for a non-relative placement. Retained so a
-    /// virtual-parent child's position can be re-derived at render time
-    /// from the parent's live placeholder cells.
-    pub h_offset: i32,
-    /// Vertical cell offset (`V=`) from the parent. `0` for non-relative.
-    pub v_offset: i32,
-    /// Unique placement-instance id, minted once when this
-    /// placement was first stamped/registered. Stable across frames — a
-    /// virtual-parent relative child re-derives its per-cell stamps on
-    /// every call to `inject_virtual_parent_relatives`, and must reuse
-    /// this SAME instance id each time rather than minting a fresh one, or
-    /// the renderer would treat every frame's re-derivation as a new,
-    /// distinct placement.
-    pub placement_instance: u64,
 }
 
 /// Most cells the printable-ASCII chunk buffer keeps between chunks; a longer
@@ -399,17 +350,6 @@ pub struct TerminalHandler {
     /// subsequent `m=1` chunks, and consumed by a final `m=0` chunk. A cap
     /// error moves it to `Discarding` until the transfer's final chunk.
     kitty_transfer: KittyTransfer,
-    /// First-class real (cell-stamped) placements, one map per screen, keyed by
-    /// (`image_id`, `placement_id`). Enables relative placements (parent link)
-    /// and cascade delete.  Per screen because kitty keeps one graphics
-    /// manager per screen.
-    real_placements: ScreenScoped<HashMap<(u64, u32), RealPlacement>>,
-    /// Per screen, the buffer's row base when that screen's `real_placements`
-    /// map was last pruned of entries whose origin row has been evicted.
-    /// Pruning only runs when the active screen's base has moved off this
-    /// value; see `TerminalHandler::prune_evicted_real_placements`.  Starts at
-    /// each screen's namespace origin.
-    placement_prune_base: ScreenScoped<RowNumber>,
     /// State of the most recent placeholder cell, for diacritic inheritance.
     ///
     /// Reset to `None` on any non-placeholder text insertion, newline, or
@@ -569,8 +509,6 @@ impl TerminalHandler {
             progress_updated_at: None,
             multipart_state: None,
             kitty_transfer: KittyTransfer::Idle,
-            real_placements: ScreenScoped::default(),
-            placement_prune_base: ScreenScoped::new(RowNumber::ZERO, RowNumber::ALTERNATE_BASE),
             prev_placeholder: None,
             cell_pixel_width: 8,
             cell_pixel_height: 16,
@@ -793,7 +731,7 @@ impl TerminalHandler {
             && prev_width != restore_width
         {
             self.buffer.set_column_mode(restore_width);
-            self.apply_buffer_reflow_remap();
+            self.discard_reflow_remap();
             self.send_pty_resize(restore_width);
         }
     }
@@ -1612,27 +1550,10 @@ impl TerminalHandler {
         self.buffer.visible_image_placements(scroll_offset)
     }
 
-    /// The active screen's real (cell-stamped) placements.
-    ///
-    /// The kitty placement maps are per screen (kitty keeps one graphics
-    /// manager per screen), so every placement operation goes through the
-    /// active screen's map, selected by the buffer's own notion of which
-    /// screen is active.
-    const fn active_real_placements(&self) -> &HashMap<(u64, u32), RealPlacement> {
-        self.real_placements.get(self.buffer.kind())
-    }
-
-    /// Mutable form of [`Self::active_real_placements`].
-    const fn active_real_placements_mut(&mut self) -> &mut HashMap<(u64, u32), RealPlacement> {
-        self.real_placements.get_mut(self.buffer.kind())
-    }
-
-    /// Blank the alternate screen and drop the real kitty placements recorded
-    /// against it.
+    /// Blank the alternate screen.
     ///
     /// The buffer clear empties the alternate image store and placement store
-    /// (virtual placements included), so a placement map entry that survived
-    /// would name an image that no longer exists.  Both
+    /// (relative and virtual placements included).  Both
     /// alternate-screen clears (`?1049` enter, `?1047` leave) go through here.
     /// Valid only while the alternate screen is active, like the buffer's own
     /// clear; on the primary screen it does nothing.
@@ -1641,24 +1562,20 @@ impl TerminalHandler {
             return;
         }
         self.buffer.clear_alternate_screen();
-        self.real_placements.get_mut(BufferType::Alternate).clear();
     }
 
-    /// Switch to the alternate screen and blank it, dropping the real kitty
-    /// placements recorded against it: [`Self::clear_alternate_screen`]'s
-    /// bookkeeping around the buffer's single-store
+    /// Switch to the alternate screen and blank it: the buffer's single-store
     /// [`Buffer::switch_to_alternate_cleared`]. This is the `?1049` entry.
     pub(super) fn switch_to_alternate_cleared(&mut self) {
         self.buffer.switch_to_alternate_cleared();
-        self.real_placements.get_mut(BufferType::Alternate).clear();
     }
 
     /// Like [`Self::visible_image_placements`] but extends the window upward by
     /// `extra_rows` (command-block fold support). The returned vector matches
     /// the extended `visible_chars` layout.
     ///
-    /// Also derives and injects the per-cell stamps for every relative
-    /// placement whose parent is a VIRTUAL (Unicode placeholder) placement
+    /// Also derives and injects the per-cell stamps for every placement that
+    /// is relative to a VIRTUAL (Unicode placeholder) placement
     /// — these are never written into the buffer itself, so
     /// they must be computed fresh from the parent's current placeholder
     /// cell positions on every call. This makes such a child follow its
@@ -1673,28 +1590,28 @@ impl TerminalHandler {
             .buffer
             .visible_image_placements_extended(scroll_offset, extra_rows);
         let term_width = self.win_size().0;
-        if term_width > 0 && !self.active_real_placements().is_empty() {
+        if term_width > 0 && !self.buffer.placements().is_empty() {
             self.inject_virtual_parent_relatives(&mut placements, term_width);
         }
         placements
     }
 
-    /// Derive and inject the per-cell placement stamps for every
-    /// `real_placements` entry whose parent is a VIRTUAL (Unicode
-    /// placeholder) placement.
+    /// Derive and inject the per-cell placement stamps for every placement in
+    /// the store that is relative to a VIRTUAL (Unicode placeholder)
+    /// placement.
     ///
-    /// A real-parent relative child was already stamped into the buffer and
-    /// appears in `placements` from the base call; this only
-    /// handles the virtual-parent case, which is registered with a
-    /// placeholder origin and no stamped cells.
+    /// A child of a real placement was already stamped into the buffer and
+    /// appears in `placements` from the base call; this only handles the
+    /// virtual-parent case, which is stored with a following anchor and has no
+    /// stamped cells.
     ///
     /// For each such child, scans `placements` for the parent's live
     /// placeholder cells (matched by `image_id`/`placement_id`), takes the
     /// minimum row and column among them as the parent's current origin
-    /// (per spec), offsets by the child's stored `(h_offset, v_offset)`, and
-    /// writes the child's cell grid into `placements` at that position. If
-    /// the parent has no visible placeholder cells in the current window
-    /// (e.g. scrolled off), the child is skipped for this frame.
+    /// (per spec), offsets by the child's `(h, v)`, and writes the child's cell
+    /// grid into `placements` at that position. If the parent has no visible
+    /// placeholder cells in the current window (e.g. scrolled off), or its
+    /// virtual placement no longer exists, the child is skipped for this frame.
     fn inject_virtual_parent_relatives(
         &self,
         placements: &mut [Option<ImagePlacement>],
@@ -1708,17 +1625,15 @@ impl TerminalHandler {
             return;
         }
 
-        for (&(child_img, child_pid), child) in self.active_real_placements() {
-            let Some(parent_key) = child.parent else {
+        for child in self.buffer.placements().iter() {
+            let PlacementAnchor::RelativeToVirtual { parent, h, v } = child.anchor else {
                 continue;
             };
             if self
                 .buffer
-                .virtual_placement_for(parent_key.0, parent_key.1)
+                .virtual_placement_for(parent.image_id, parent.placement_id)
                 .is_none()
             {
-                // Real-parent child — already stamped into the buffer;
-                // nothing to derive here.
                 continue;
             }
 
@@ -1728,13 +1643,14 @@ impl TerminalHandler {
             let mut min_col: Option<usize> = None;
             for (idx, cell) in placements.iter().enumerate() {
                 let Some(p) = cell else { continue };
-                if p.image_id != parent_key.0 {
+                if p.image_id != parent.image_id {
                     continue;
                 }
-                // A parent key with `placement_id == 0` was resolved from an
-                // unspecified `Q=`; match any placeholder placement id for
-                // that image. Otherwise require an exact placement id match.
-                let pid_matches = parent_key.1 == 0 || p.placement_id == Some(parent_key.1);
+                // A parent key with `placement_id == 0` names the image's
+                // unnamed virtual placement: match any placeholder placement
+                // id for that image. Otherwise require an exact match.
+                let pid_matches =
+                    parent.placement_id == 0 || p.placement_id == Some(parent.placement_id);
                 if !pid_matches {
                     continue;
                 }
@@ -1750,11 +1666,11 @@ impl TerminalHandler {
                 continue;
             };
 
-            let child_row = signed_cell_offset(min_row, child.v_offset);
-            let child_col = signed_cell_offset(min_col, child.h_offset);
+            let child_row = signed_cell_offset(min_row, v);
+            let child_col = signed_cell_offset(min_col, h);
 
-            let child_cols = usize::value_from(child.cols).unwrap_or(0);
-            let child_rows = usize::value_from(child.rows).unwrap_or(0);
+            let child_cols = usize::value_from(child.size.cols).unwrap_or(0);
+            let child_rows = usize::value_from(child.size.rows).unwrap_or(0);
 
             for img_row in 0..child_rows {
                 let row = child_row + img_row;
@@ -1771,25 +1687,22 @@ impl TerminalHandler {
                         continue;
                     }
                     placements[idx] = Some(ImagePlacement {
-                        image_id: child_img,
+                        image_id: child.key.image_id,
                         col_in_image: img_col,
                         row_in_image: img_row,
                         protocol: ImageProtocol::Kitty,
                         image_number: None,
-                        placement_id: Some(child_pid),
+                        placement_id: Some(child.key.placement_id),
                         z_index: child.z_index,
                         // Virtual-parent relative placements don't currently
-                        // carry crop data (source-crop is not supported
-                        // there — see `stamp_relative_placement_at_real_parent`
-                        // for the real-parent path, which does).
+                        // carry crop data in the per-cell form.
                         source_crop: None,
-                        // Stable across frames: this child's `RealPlacement`
-                        // was minted its own `placement_instance` once, at
-                        // registration time, so re-deriving its synthetic
-                        // per-cell stamp on every frame here does not create
-                        // a new (and therefore re-bucketed) instance each
-                        // call.
-                        placement_instance: child.placement_instance,
+                        // Stable across frames: the child's instance is minted
+                        // once, when it is stored, so re-deriving its
+                        // synthetic per-cell stamp on every frame here does
+                        // not create a new (and therefore re-bucketed)
+                        // instance each call.
+                        placement_instance: child.instance.get(),
                         subcell_offset: None,
                     });
                 }
@@ -1819,22 +1732,24 @@ impl TerminalHandler {
         for output in outputs {
             self.process_output_in_batch(output);
         }
-        self.finish_output_batch();
     }
 
-    /// End-of-batch housekeeping for callers that drive
-    /// [`Self::process_output_in_batch`] one output at a time.
+    /// Drop the translation a reflow left in the buffer.
     ///
-    /// Runs once per batch, not per line feed: see the cost note on
-    /// `prune_evicted_real_placements`.
-    pub(crate) fn finish_output_batch(&mut self) {
-        self.prune_evicted_real_placements();
+    /// The buffer applies a reflow's remap to every row number it holds
+    /// itself (marks, command blocks, placements); it keeps the remap only for
+    /// a consumer that holds row numbers elsewhere. The handler holds none, so
+    /// it takes the remap after every operation that may reflow (a resize,
+    /// DECCOLM) and discards it: left alone, the remaps of successive reflows
+    /// would accumulate in the buffer.
+    fn discard_reflow_remap(&mut self) {
+        let _ = self.buffer.take_reflow_remap();
     }
 
     /// Process a single `TerminalOutput` command as part of a batch.
     ///
-    /// The caller must call [`Self::finish_output_batch`] once after the last
-    /// output of the batch.
+    /// Nothing needs settling after the last output of a batch: the buffer
+    /// prunes the placements of evicted rows as it evicts them.
     // Inherently large: exhaustive match over all `TerminalOutput` variants. Each arm is
     // tightly coupled to buffer state. Splitting would require passing the full handler context
     // to sub-functions without any reduction in complexity.
@@ -2112,7 +2027,7 @@ impl TerminalHandler {
                         self.pre_deccolm_width = Some(self.buffer.terminal_width());
                     }
                     self.buffer.set_column_mode(132);
-                    self.apply_buffer_reflow_remap();
+                    self.discard_reflow_remap();
                     self.send_pty_resize(132);
                 }
                 Mode::Deccolm(Deccolm::Column80)
@@ -2124,7 +2039,7 @@ impl TerminalHandler {
                     // preceding CSI?3h).
                     let restore_width = self.pre_deccolm_width.take().unwrap_or(80);
                     self.buffer.set_column_mode(restore_width);
-                    self.apply_buffer_reflow_remap();
+                    self.discard_reflow_remap();
                     self.send_pty_resize(restore_width);
                 }
                 Mode::Deccolm(Deccolm::Query) => {
@@ -2588,6 +2503,7 @@ mod tests {
     use super::*;
     use freminal_common::buffer_states::charset::{CharacterSet, CharsetSlot};
     use freminal_common::buffer_states::osc_color::{ColorRequest, PaletteColorOp, PaletteReset};
+    use freminal_common::buffer_states::row_number::RowNumber;
 
     /// OSC 4 set of one palette entry.
     fn set_palette_osc(index: u8, r: u8, g: u8, b: u8) -> AnsiOscType {

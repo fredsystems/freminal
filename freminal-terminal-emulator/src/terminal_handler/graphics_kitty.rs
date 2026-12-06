@@ -23,27 +23,25 @@
 //!   the `q=` quiet policy
 //! - Delete (`handle_kitty_delete`) — removes images by various targets
 
-use std::collections::HashSet;
-
 use conv2::ValueFrom;
-use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::kitty_graphics::{
     FeatureQueryTarget, ImageUsageHint, KittyAction, KittyControlData, KittyFormat,
     KittyGraphicsCommand, KittyGraphicsError, KittyResponseId, KittyTransmission, SentFlagValues,
     format_feature_query_reply_body, format_kitty_response_body,
 };
-use freminal_common::buffer_states::row_number::RowNumber;
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
 use freminal_buffer::image_store::{
     AnimationRunMode, FrameSeek, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage,
     SourceCrop, SubCellOffset, next_image_id, next_placement_instance_id,
 };
-use freminal_buffer::placement_store::{PlacementKey, PlacementSize};
+use freminal_buffer::placement_store::{
+    MAX_RELATIVE_PLACEMENT_DEPTH, Placement, PlacementAnchor, PlacementError, PlacementInstance,
+    PlacementKey, PlacementRef, PlacementSize, PlacementsGeneration, RowClip,
+};
 
 use freminal_common::host_capabilities::KittyFileTransmission;
 
-use super::RealPlacement;
 use super::TerminalHandler;
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
 use super::{KittyImageState, KittyTransfer};
@@ -136,12 +134,6 @@ impl From<bool> for ImageDataDisposition {
         }
     }
 }
-
-/// Maximum relative-placement chain depth (`ETOODEEP`).
-///
-/// The kitty spec requires implementations to support a chain depth of at
-/// least 8; a 9th link is rejected.
-const MAX_RELATIVE_PLACEMENT_DEPTH: usize = 8;
 
 /// Maximum number of decoded bytes accepted for one Kitty graphics image.
 ///
@@ -2230,79 +2222,6 @@ impl TerminalHandler {
         );
     }
 
-    /// Record a plain (non-relative) real (cell-stamped) placement's origin
-    /// so future relative placements can reference it as a parent.
-    // All parameters are required placement fields; grouping into a struct
-    // would obscure the data flow without reducing coupling, matching the
-    // established convention for `place_kitty_image`-adjacent methods.
-    #[allow(clippy::too_many_arguments)]
-    fn record_real_placement(
-        &mut self,
-        image_id: u64,
-        placement_id: u32,
-        origin_row: RowNumber,
-        origin_col: usize,
-        display_cols: usize,
-        display_rows: usize,
-        z_index: i32,
-        placement_instance: u64,
-    ) {
-        self.insert_real_placement(
-            image_id,
-            placement_id,
-            origin_row,
-            origin_col,
-            display_cols,
-            display_rows,
-            None,
-            z_index,
-            0,
-            0,
-            placement_instance,
-        );
-    }
-
-    /// Insert (or overwrite) a `real_placements` entry, real (cell-stamped)
-    /// or a virtual-parent registration. Shared by [`Self::record_real_placement`]
-    /// (plain placements, `parent: None`) and
-    /// [`Self::handle_kitty_relative_placement`] (relative placements,
-    /// `parent: Some(..)`).
-    // All parameters are required placement fields; grouping into a struct
-    // would obscure the data flow without reducing coupling, matching the
-    // established convention for `place_kitty_image`-adjacent methods.
-    #[allow(clippy::too_many_arguments)]
-    fn insert_real_placement(
-        &mut self,
-        image_id: u64,
-        placement_id: u32,
-        origin_row: RowNumber,
-        origin_col: usize,
-        display_cols: usize,
-        display_rows: usize,
-        parent: Option<(u64, u32)>,
-        z_index: i32,
-        h_offset: i32,
-        v_offset: i32,
-        placement_instance: u64,
-    ) {
-        self.active_real_placements_mut().insert(
-            (image_id, placement_id),
-            crate::terminal_handler::RealPlacement {
-                image_id,
-                placement_id,
-                origin_row,
-                origin_col,
-                cols: u32::try_from(display_cols).unwrap_or(u32::MAX),
-                rows: u32::try_from(display_rows).unwrap_or(u32::MAX),
-                parent,
-                z_index,
-                h_offset,
-                v_offset,
-                placement_instance,
-            },
-        );
-    }
-
     /// Handle `a=p` (Put) — display a previously transmitted image.
     ///
     /// Looks up the image by `i=<image_id>` (or, if absent, resolves `I=`
@@ -2314,6 +2233,17 @@ impl TerminalHandler {
         const MAX_LISTED_IDS: usize = 16;
 
         let miss_id = KittyResponseId::for_command(&cmd.control, image_id);
+
+        // `U=1` with `P=` is refused before anything is looked up: the answer
+        // does not depend on which images exist.
+        if cmd.control.unicode_placeholder && cmd.control.parent_image_id.is_some() {
+            self.send_kitty_reply(
+                miss_id,
+                quiet,
+                Err(KittyGraphicsError::RelativePlacementVirtual),
+            );
+            return;
+        }
 
         let Some(id) = self.resolve_kitty_reference_id(&cmd.control, image_id, miss_id, quiet)
         else {
@@ -2378,8 +2308,8 @@ impl TerminalHandler {
     }
 
     /// Stamp a non-virtual (cell-materialized) `a=p` placement at the
-    /// cursor, restoring the cursor afterward if `C=1` was requested, and
-    /// record it as a real placement so it can act as a future relative-
+    /// cursor, restoring the cursor afterward if `C=1` was requested. The
+    /// buffer records it in its placement store, so it can act as a relative-
     /// placement parent. Resolves the `x=`/`y=`/`w=`/`h=`
     /// source-crop against the image's own pixel dimensions.
     ///
@@ -2411,16 +2341,17 @@ impl TerminalHandler {
         // Kitty spec REPLACE semantics: a second `a=p` put
         // with the SAME non-zero `p=` replaces that one placement; `p=0`/
         // unspecified means multiple, independently-coexisting placements,
-        // so it must NOT clear anything here.
-        if let Some(pid) = cmd.control.placement_id
-            && pid != 0
-        {
-            self.buffer.clear_image_placements_by_placement(id, pid);
+        // so it must NOT clear anything here. Only the old cells go: the
+        // store entry is replaced in place and keeps its identity, so the
+        // placements relative to it keep following it.
+        if let Some(pid) = cmd.control.placement_id {
+            self.buffer.clear_named_placement_cells(id, pid);
         }
 
         // Mint a fresh placement-instance id for this DISPLAY put — every
         // `a=p` put is a distinct on-screen placement, even a `p=0`/
-        // unspecified one that shares an image id with another placement.
+        // unspecified one that shares an image id with another placement. A
+        // re-put of a named placement keeps the instance the buffer holds.
         let placement_instance = next_placement_instance_id();
         let place_result = self.buffer.place_image(
             image_to_place,
@@ -2443,25 +2374,6 @@ impl TerminalHandler {
         if cmd.control.no_cursor_movement {
             self.buffer.restore_cursor_to_image_origin(&place_result);
         }
-
-        // Record this real (cell-stamped) placement's origin so future
-        // relative placements can reference it as a parent.
-        //
-        // Use the TRUE stamped origin from `place_result`, not the
-        // pre-call `cursor` read above: `place_image` may drain scrollback
-        // rows during placement, which shifts the image's actual row
-        // upward relative to the cursor position captured before the call.
-        let pid = cmd.control.placement_id.unwrap_or(0);
-        self.record_real_placement(
-            id,
-            pid,
-            place_result.origin_row,
-            place_result.origin_col,
-            display_cols,
-            display_rows,
-            cmd.control.z_index.unwrap_or(0),
-            place_result.placement_instance,
-        );
     }
 
     /// Decode a Kitty graphics payload into pixel data.
@@ -3191,8 +3103,8 @@ impl TerminalHandler {
 
     /// Stamp a non-virtual, non-relative `a=T` (transmit-and-display) or
     /// `a=t` immediately-displayed placement at the cursor, restoring the
-    /// cursor afterward if `C=1` was requested, and record it as a real
-    /// placement so it can act as a future relative-placement parent.
+    /// cursor afterward if `C=1` was requested. The buffer records it in its
+    /// placement store, so it can act as a relative-placement parent.
     /// Mirrors [`Self::stamp_kitty_put`]'s handling of source-crop, sub-cell
     /// offset, and REPLACE semantics for the `a=p` (Put) path.
     ///
@@ -3224,11 +3136,8 @@ impl TerminalHandler {
         // with the SAME non-zero `p=` replaces that one placement;
         // `p=0`/unspecified means multiple, independently-coexisting
         // placements, so it must NOT clear anything here.
-        if let Some(pid) = control.placement_id
-            && pid != 0
-        {
-            self.buffer
-                .clear_image_placements_by_placement(assigned_id, pid);
+        if let Some(pid) = control.placement_id {
+            self.buffer.clear_named_placement_cells(assigned_id, pid);
         }
 
         // Mint a fresh placement-instance id for this DISPLAY put —
@@ -3259,45 +3168,23 @@ impl TerminalHandler {
         if control.no_cursor_movement {
             self.buffer.restore_cursor_to_image_origin(&place_result);
         }
-
-        // Record this real (cell-stamped) placement's origin so future
-        // relative placements can reference it as a parent.
-        //
-        // Use the TRUE stamped origin from `place_result`, not a
-        // pre-call cursor read: `place_image` may drain scrollback rows
-        // during placement, which shifts the image's actual row
-        // upward relative to the cursor position captured before the
-        // call. This is unaffected by the `C=1` cursor
-        // restore above — the recorded origin always reflects where the
-        // image was actually stamped, regardless of where the cursor
-        // ends up afterward.
-        let pid = control.placement_id.unwrap_or(0);
-        self.record_real_placement(
-            assigned_id,
-            pid,
-            place_result.origin_row,
-            place_result.origin_col,
-            display_cols,
-            display_rows,
-            control.z_index.unwrap_or(0),
-            place_result.placement_instance,
-        );
     }
 
     /// Handle a Kitty relative placement (`P=`/`Q=`/`H=`/`V=` present on
     /// `a=p` or `a=T`).
     ///
-    /// Validates the parent reference (`ENOPARENT`), rejects a relative
-    /// placement that is itself virtual (`EINVAL`), rejects chains deeper
-    /// than [`MAX_RELATIVE_PLACEMENT_DEPTH`] (`ETOODEEP`), and rejects
-    /// cycles (`ECYCLE`). If the resolved parent is a REAL (cell-stamped)
-    /// placement, the child is stamped at `parent_origin + (H, V)` cells
-    /// via [`freminal_buffer::buffer::Buffer::place_image_at`] — which does
-    /// NOT move the cursor, matching the spec's positioning-by-parent
-    /// semantics. If the resolved parent is a VIRTUAL (Unicode placeholder)
-    /// placement, the child is registered in `real_placements` with the
-    /// parent link but is NOT stamped — positioning a child of a virtual
-    /// parent happens at render time and is deferred to render time.
+    /// The checks run in the order the protocol gives: `EINVAL` for a
+    /// placement that is also virtual, `ENOPARENT` when the parent cannot be
+    /// found (see [`Self::resolve_kitty_parent`]), `EINVAL` when the parent is
+    /// the placement itself, `ECYCLE` when the placement would become its own
+    /// ancestor, then `ETOODEEP` when the chain would pass
+    /// [`MAX_RELATIVE_PLACEMENT_DEPTH`] links.
+    ///
+    /// The child is then stored in the buffer's placement store with an anchor
+    /// relative to its parent (see
+    /// [`freminal_buffer::buffer::Buffer::place_relative_image`]): it follows
+    /// the parent wherever the parent goes and goes with it. The cursor never
+    /// moves for a relative placement, whatever `C=` says.
     ///
     /// Sends no reply. Whether a failure is reported depends on the command:
     /// an `a=p` answers it, an `a=T` does not (its reply is the transmit's).
@@ -3312,11 +3199,8 @@ impl TerminalHandler {
         display_cols: usize,
         display_rows: usize,
     ) -> Result<(), KittyGraphicsError> {
-        let child_pid = control.placement_id.unwrap_or(0);
-
-        // Rule: EINVAL — a relative placement cannot itself be virtual.
-        // (A virtual placement MAY be a parent; it just can't also be `U=1`
-        // while carrying `P=`.)
+        // A relative placement cannot itself be virtual. (A virtual placement
+        // MAY be a parent; it just can't also be `U=1` while carrying `P=`.)
         if control.unicode_placeholder {
             return Err(KittyGraphicsError::RelativePlacementVirtual);
         }
@@ -3328,121 +3212,41 @@ impl TerminalHandler {
         let parent_img = u64::from(parent_image_id);
         let parent_pid = control.parent_placement_id.unwrap_or(0);
 
-        // Rule: ENOPARENT — resolve the parent (real or virtual placement).
-        let Some(parent_key) = self.resolve_kitty_parent_key(parent_img, parent_pid) else {
+        let Some(parent) = self.resolve_kitty_parent(parent_img, parent_pid) else {
             return Err(KittyGraphicsError::ParentPlacementNotFound);
         };
 
-        // Walk the ancestor chain from the parent upward through
-        // `real_placements` (a virtual placement is always a root — it has
-        // no `parent` link, so the walk stops there).
-        let chain = self.real_placement_ancestor_chain(parent_key);
-
-        // Rule: ECYCLE — this child would appear in its own ancestor chain.
-        let child_key = (child_image_id, child_pid);
-        if chain.contains(&child_key) {
-            return Err(KittyGraphicsError::RelativePlacementCycle);
+        let child_key = PlacementKey {
+            image_id: child_image_id,
+            placement_id: control.placement_id.unwrap_or(0),
+        };
+        let store = self.buffer.placements();
+        if let PlacementRef::Real(parent_instance) = parent {
+            // The named placement being re-put is its own parent.
+            if store.instance_for_key(child_key) == Some(parent_instance) {
+                return Err(KittyGraphicsError::RelativePlacementSelfParent);
+            }
+            if store.would_cycle(child_key, parent_instance) {
+                return Err(KittyGraphicsError::RelativePlacementCycle);
+            }
         }
 
-        // Rule: ETOODEEP — adding this child would exceed the max depth.
-        //
-        // `chain.len()` is the parent's depth (a root's own chain has
-        // length 1, i.e. depth 0; its first child has parent-chain length 1
-        // so the child reaches depth 1, and so on). The new child's depth
-        // equals `chain.len()`. The spec requires implementations to
-        // support depth >= `MAX_RELATIVE_PLACEMENT_DEPTH` (8), so only a
-        // child that would reach depth 9 (the 9th link) is rejected —
-        // i.e. `chain.len() > MAX_RELATIVE_PLACEMENT_DEPTH`.
-        if chain.len() > MAX_RELATIVE_PLACEMENT_DEPTH {
+        // The new child sits one link below its parent. A virtual parent ends
+        // a chain, so it adds none of its own.
+        let parent_links = match parent {
+            PlacementRef::Real(instance) => store.relative_depth(instance).unwrap_or(0),
+            PlacementRef::Virtual(_) => 0,
+        };
+        if parent_links + 1 > MAX_RELATIVE_PLACEMENT_DEPTH {
             return Err(KittyGraphicsError::RelativePlacementTooDeep);
         }
 
-        let h_offset = control.h_offset.unwrap_or(0);
-        let v_offset = control.v_offset.unwrap_or(0);
-        let z_index = control.z_index.unwrap_or(0);
-
-        if let Some(parent_real) = self.active_real_placements().get(&parent_key).copied() {
-            self.stamp_relative_placement_at_real_parent(
-                control,
-                child_image_id,
-                child_pid,
-                display_cols,
-                display_rows,
-                parent_key,
-                parent_real,
-                h_offset,
-                v_offset,
-                z_index,
-            );
-        } else {
-            self.register_relative_placement_against_virtual_parent(
-                child_image_id,
-                child_pid,
-                display_cols,
-                display_rows,
-                parent_key,
-                h_offset,
-                v_offset,
-                z_index,
-            );
-        }
-
-        Ok(())
-    }
-
-    /// Stamp a relative placement's child cells at `parent_origin + (H, V)`
-    /// when the resolved parent is a REAL (cell-stamped) placement.
-    ///
-    /// `place_image_at` does not move the cursor, so a relative placement
-    /// never moves the cursor regardless of `C=`. Also records the child in
-    /// `real_placements` so it can itself act as a parent, be cascade-
-    /// deleted, or be re-derived if a future refactor changes it to a
-    /// virtual-parent chain.
-    #[allow(clippy::too_many_arguments)]
-    fn stamp_relative_placement_at_real_parent(
-        &mut self,
-        control: &KittyControlData,
-        child_image_id: u64,
-        child_pid: u32,
-        display_cols: usize,
-        display_rows: usize,
-        parent_key: (u64, u32),
-        parent_real: RealPlacement,
-        h_offset: i32,
-        v_offset: i32,
-        z_index: i32,
-    ) {
-        // The parent's origin is a stable row number, so it still names the
-        // parent's row however far the buffer has scrolled since the parent
-        // was placed.
-        //
-        // A `V=` that would carry the child above the first row of the
-        // parent's screen has no row to land on. It is a checked offset on
-        // purpose: saturating would plant the child on row 0 (or on a row of
-        // the other screen), a row the application never addressed.
-        let Some(origin_row) = parent_real.origin_row.checked_offset(i64::from(v_offset)) else {
-            tracing::debug!(
-                "Kitty graphics: relative placement child (image_id={child_image_id}, \
-                 placement_id={child_pid}) falls outside its screen (parent row {}, V={v_offset}); \
-                 accepted but neither stamped nor registered",
-                parent_real.origin_row,
-            );
-            // Nothing of this placement exists on screen, so a stale entry
-            // left by an earlier placement under the same key must not survive
-            // to name rows this one does not occupy.
-            self.active_real_placements_mut()
-                .remove(&(child_image_id, child_pid));
-            return;
+        let h = control.h_offset.unwrap_or(0);
+        let v = control.v_offset.unwrap_or(0);
+        let anchor = match parent {
+            PlacementRef::Real(parent) => PlacementAnchor::RelativeToPlacement { parent, h, v },
+            PlacementRef::Virtual(parent) => PlacementAnchor::RelativeToVirtual { parent, h, v },
         };
-        let origin_col = signed_cell_offset(parent_real.origin_col, h_offset);
-
-        tracing::debug!(
-            "Kitty graphics: relative placement child (image_id={child_image_id}, \
-             placement_id={child_pid}) stamped at (row {origin_row},col {origin_col}) \
-             (parent origin (row {},col {}) + H={h_offset},V={v_offset})",
-            parent_real.origin_row,
-            parent_real.origin_col,
-        );
 
         // Resolve the crop against the CHILD image's own pixel dimensions —
         // `x=`/`y=`/`w=`/`h=` on a relative `a=p` crop the child, not the
@@ -3455,337 +3259,65 @@ impl TerminalHandler {
         let source_crop = resolve_source_crop(control, child_width_px, child_height_px);
         let subcell_offset = self.resolve_subcell_offset(control);
 
-        // Mint a fresh placement-instance id for the child — it is a
-        // DISTINCT on-screen placement from its parent, even
-        // though it shares the parent's origin plus an offset.
-        let placement_instance = next_placement_instance_id();
-
-        // A child whose origin row is no longer retained (the parent was
-        // evicted, or a negative `V=` points above the oldest row) has
-        // nothing visible to stamp; it is still registered below so it can be
-        // cascade-deleted with its parent.
-        if let Some(origin_row_index) = self.buffer.row_index_of(origin_row) {
-            self.buffer.place_image_at(
-                child_image_id,
-                origin_row_index,
-                origin_col,
-                display_cols,
-                display_rows,
-                ImageProtocol::Kitty,
-                control.image_number,
-                control.placement_id,
-                z_index,
-                source_crop,
-                placement_instance,
-                subcell_offset,
-            );
-        }
-
-        self.insert_real_placement(
-            child_image_id,
-            child_pid,
-            origin_row,
-            origin_col,
-            display_cols,
-            display_rows,
-            Some(parent_key),
-            z_index,
-            h_offset,
-            v_offset,
-            placement_instance,
-        );
-    }
-
-    /// Register a relative placement's child in `real_placements` with a
-    /// placeholder origin when the resolved parent is a VIRTUAL (Unicode
-    /// placeholder) placement.
-    ///
-    /// No cells are stamped here — positioning at render time from the
-    /// parent's live placeholder cells is handled by
-    /// `TerminalHandler::inject_virtual_parent_relatives`,
-    /// which reads the `h_offset`/`v_offset` recorded here.
-    #[allow(clippy::too_many_arguments)]
-    fn register_relative_placement_against_virtual_parent(
-        &mut self,
-        child_image_id: u64,
-        child_pid: u32,
-        display_cols: usize,
-        display_rows: usize,
-        parent_key: (u64, u32),
-        h_offset: i32,
-        v_offset: i32,
-        z_index: i32,
-    ) {
         tracing::debug!(
             "Kitty graphics: relative placement child (image_id={child_image_id}, \
-             placement_id={child_pid}) registered against virtual parent \
-             (image_id={}, placement_id={}); positioned at render time",
-            parent_key.0,
-            parent_key.1,
+             placement_id={}) anchored at {anchor:?}",
+            child_key.placement_id,
         );
-        // Mint the child's placement-instance id now, at registration time
-        // — no cells are stamped here, but the id must
-        // be minted ONCE and stay stable across every subsequent
-        // `inject_virtual_parent_relatives` re-derivation (`RealPlacement`
-        // is a first-class, persistent record; a per-frame mint would make
-        // each frame's re-derived cells look like a brand-new placement).
-        let placement_instance = next_placement_instance_id();
-        self.insert_real_placement(
-            child_image_id,
-            child_pid,
-            // Placeholder origin: nothing is stamped for a virtual-parent
-            // child, so its row is never read.
-            RowNumber::ZERO,
-            0,
-            display_cols,
-            display_rows,
-            Some(parent_key),
-            z_index,
-            h_offset,
-            v_offset,
-            placement_instance,
-        );
+        let placed = self.buffer.place_relative_image(Placement {
+            key: child_key,
+            instance: PlacementInstance::new(),
+            protocol: ImageProtocol::Kitty,
+            image_number: control.image_number,
+            anchor,
+            size: PlacementSize {
+                cols: u32::try_from(display_cols).unwrap_or(u32::MAX),
+                rows: u32::try_from(display_rows).unwrap_or(u32::MAX),
+                mode: kitty_image_size_mode(control),
+            },
+            z_index: control.z_index.unwrap_or(0),
+            source_crop,
+            subcell_offset,
+            clip: RowClip::default(),
+            revision: PlacementsGeneration::default(),
+        });
+        match placed {
+            Ok(_) => Ok(()),
+            // Both were checked above; the store's own refusal is the same
+            // answer should the two ever disagree.
+            Err(PlacementError::MissingParent) => Err(KittyGraphicsError::ParentPlacementNotFound),
+            Err(PlacementError::WouldCycle) => Err(KittyGraphicsError::RelativePlacementCycle),
+        }
     }
 
-    /// Resolve a relative-placement parent reference (`P=`/`Q=`) to the key
-    /// of an existing placement, real or virtual.
+    /// Resolve a relative-placement parent reference (`P=`/`Q=`) to a
+    /// placement on the active screen.
     ///
-    /// Tries the exact `(parent_img, parent_pid)` key first; if
-    /// `parent_pid == 0` (unspecified), falls back to any placement (real
-    /// or virtual) for that image id.
-    fn resolve_kitty_parent_key(&self, parent_img: u64, parent_pid: u32) -> Option<(u64, u32)> {
-        let exact = (parent_img, parent_pid);
-        if self.active_real_placements().contains_key(&exact) {
-            return Some(exact);
-        }
-        // The virtual placement a placeholder with this id would name: the
-        // exact key for a non-zero id, the image's newest for an id of 0.
-        let virtual_key = self
-            .buffer
-            .virtual_placement_for(parent_img, parent_pid)
-            .map(|vp| (vp.key.image_id, vp.key.placement_id));
-        if let Some(key) = virtual_key
-            && (parent_pid != 0 || key == exact)
-        {
-            return Some(key);
+    /// With a non-zero `Q`: the placement the store holds under the named key
+    /// `(P, Q)`, else the virtual placement `(P, Q)`. With `Q` absent or 0:
+    /// the parent image's oldest placement, real or virtual (the lowest
+    /// instance; the spec leaves the choice open). `None` when there is no
+    /// such placement or the parent image is not stored.
+    fn resolve_kitty_parent(&self, parent_img: u64, parent_pid: u32) -> Option<PlacementRef> {
+        if !self.buffer.image_store().contains(parent_img) {
+            return None;
         }
         if parent_pid == 0 {
-            if let Some(&key) = self
-                .active_real_placements()
-                .keys()
-                .find(|&&(img, _)| img == parent_img)
-            {
-                return Some(key);
-            }
-            return virtual_key;
+            return self.buffer.placements().oldest_of_image(parent_img);
         }
-        None
-    }
-
-    /// Walk the ancestor chain starting at `start` (inclusive) via the
-    /// `real_placements` `parent` link.
-    ///
-    /// Stops when a key has no entry in `real_placements` (either it's a
-    /// virtual placement, which is always a root, or the chain is broken),
-    /// or defensively if a cycle is somehow already present in existing
-    /// data (new cycles are rejected before insertion by the caller).
-    fn real_placement_ancestor_chain(&self, start: (u64, u32)) -> Vec<(u64, u32)> {
-        let mut chain = Vec::new();
-        let mut visited = HashSet::new();
-        let mut current = Some(start);
-        while let Some(key) = current {
-            if !visited.insert(key) {
-                break;
-            }
-            chain.push(key);
-            current = self
-                .active_real_placements()
-                .get(&key)
-                .and_then(|rp| rp.parent);
-        }
-        chain
-    }
-
-    /// Cascade-delete a set of root `real_placements` keys and all
-    /// descendants reachable via the `parent` link.
-    ///
-    /// For each key (root or descendant), clears the stamped image cells
-    /// for its image id (coarse — matches the existing by-id delete
-    /// behaviour elsewhere in this handler, which clears all cells for an
-    /// image id rather than a single placement's cells) and removes the
-    /// entry from `real_placements`. Used by `a=d` (delete) so a deleted
-    /// placement's relative children never reference a pruned parent.
-    fn cascade_delete_real_placements(&mut self, roots: &[(u64, u32)]) {
-        let mut to_delete: Vec<(u64, u32)> = roots.to_vec();
-        let mut i = 0;
-        while i < to_delete.len() {
-            let key = to_delete[i];
-            let children: Vec<(u64, u32)> = self
-                .active_real_placements()
-                .iter()
-                .filter(|(_, rp)| rp.parent == Some(key))
-                .map(|(&k, _)| k)
-                .collect();
-            for child in children {
-                if !to_delete.contains(&child) {
-                    to_delete.push(child);
-                }
-            }
-            i += 1;
-        }
-
-        for key in &to_delete {
-            self.buffer.clear_image_placements_by_id(key.0);
-            self.active_real_placements_mut().remove(key);
-        }
-    }
-
-    /// Translate the row numbers in the primary screen's `real_placements`
-    /// through any reflow the buffer has just performed (a resize, DECCOLM),
-    /// then prune both screens' maps against their stores.
-    ///
-    /// Reflow renumbers every row, so an untranslated placement origin would
-    /// fall below the buffer's row base and stop resolving to its row. Only the
-    /// primary screen reflows (the alternate never does), and a resize while
-    /// the alternate screen is active reflows the *parked* primary, so the
-    /// remap always translates the primary map, whichever screen is active.
-    /// A placement whose origin row the remap cannot translate (its row was
-    /// already evicted) is left as is -- it is already below the base and
-    /// resolves to nothing -- and is then pruned.
-    ///
-    /// The active screen's map is pruned by
-    /// [`Self::prune_evicted_real_placements`] and
-    /// [`Self::prune_unissued_real_placements`]; the parked screen's map is
-    /// pruned by [`Self::prune_parked_real_placements`], because a resize
-    /// can trim or evict rows of the parked store too.
-    pub(super) fn apply_buffer_reflow_remap(&mut self) {
-        if let Some(remap) = self.buffer.take_reflow_remap() {
-            for placement in self
-                .real_placements
-                .get_mut(BufferType::Primary)
-                .values_mut()
-            {
-                if let Some(row) = remap.map_start(placement.origin_row) {
-                    placement.origin_row = row;
-                }
-            }
-        }
-        // Whether or not a reflow happened, a resize can have removed rows
-        // from the tail.
-        self.prune_unissued_real_placements();
-        // A reflow installs its rows at a new base, so placements the remap
-        // could not translate now sit below it.
-        self.prune_evicted_real_placements();
-        self.prune_parked_real_placements();
-    }
-
-    /// Drop the active screen's `real_placements` entries whose origin row has
-    /// been evicted.
-    ///
-    /// An entry below the buffer's row base resolves to nothing -- its cells
-    /// are gone -- but nothing else removes it, so a long session of image
-    /// placements under scrollback eviction would grow the map without bound.
-    ///
-    /// **Cost and trigger.** Pruning is `O(placements)`, and it runs only when
-    /// the buffer's row base has moved since the last prune of this screen's
-    /// map and the map is not empty: at most once per input batch (and once per
-    /// reflow), never per line feed, and for a terminal that shows no images it
-    /// is a single comparison. The map holds only live placements plus those
-    /// evicted during one batch, so the cost is bounded by the number of
-    /// placements currently on screen or in scrollback. An ordering-based
-    /// `O(pruned)` scheme was rejected: entries are keyed by
-    /// `(image_id, placement_id)`, are overwritten in place, are renumbered by
-    /// reflow, and relative children sit at parent origin plus an offset, so
-    /// insertion order is not row order and there is no sorted prefix to pop.
-    ///
-    /// The maps are per screen, so every entry is already in the active
-    /// screen's row namespace. An entry registered against a virtual (Unicode
-    /// placeholder) parent carries a placeholder origin that is never read, so
-    /// it is kept: it is positioned from the parent's live placeholder cells
-    /// instead. Children of a pruned entry keep their own rows; their dangling
-    /// `parent` link already ends the ancestor walk.
-    pub(super) fn prune_evicted_real_placements(&mut self) {
-        let base = self.buffer.row_base();
-        let prune_base = self.placement_prune_base.get_mut(self.buffer.kind());
-        if base == *prune_base {
-            return;
-        }
-        *prune_base = base;
-        self.retain_real_placements(|origin| origin >= base);
-    }
-
-    /// Drop the active screen's `real_placements` entries whose origin row does
-    /// not exist yet: at or past the number the buffer will issue next.
-    ///
-    /// Shrinking the buffer's tail (a height grow reclaims blank padding rows)
-    /// removes rows whose numbers are then issued again to unrelated new rows,
-    /// so a placement recorded against a removed row would name whatever is
-    /// written there next. Runs after every resize; resizes are rare, so it is
-    /// not gated.
-    pub(super) fn prune_unissued_real_placements(&mut self) {
-        let next = self.buffer.next_row_number();
-        self.retain_real_placements(|origin| origin < next);
-    }
-
-    /// Prune the parked screen's `real_placements` against the live row span
-    /// of its parked store.
-    ///
-    /// A resize while the other screen is active can trim the parked store's
-    /// tail or evict its head (a height shrink pushes rows into scrollback and
-    /// past the limit), so a parked placement survives iff its origin row still
-    /// lies in `base <= origin < next`. A screen that is not parked (never
-    /// entered) has no map entries worth judging and is skipped. The virtual-
-    /// parent exemption of [`Self::retain_real_placements`] applies.
-    fn prune_parked_real_placements(&mut self) {
-        let parked = match self.buffer.kind() {
-            BufferType::Primary => BufferType::Alternate,
-            BufferType::Alternate => BufferType::Primary,
+        let key = PlacementKey {
+            image_id: parent_img,
+            placement_id: parent_pid,
         };
-        let Some((base, next)) = self.buffer.parked_row_span(parked) else {
-            return;
-        };
-        *self.placement_prune_base.get_mut(parked) = base;
-        self.retain_real_placements_on(parked, |origin| origin >= base && origin < next);
-    }
-
-    /// Keep the active screen's `real_placements` entries whose origin row
-    /// satisfies `keep`; see [`Self::retain_real_placements_on`].
-    fn retain_real_placements(&mut self, keep: impl Fn(RowNumber) -> bool) {
-        self.retain_real_placements_on(self.buffer.kind(), keep);
-    }
-
-    /// Keep `screen`'s `real_placements` entries whose origin row satisfies
-    /// `keep`, except that an entry registered against a virtual (Unicode
-    /// placeholder) parent is always kept: its origin is a placeholder that is
-    /// never read (see
-    /// [`Self::register_relative_placement_against_virtual_parent`]).
-    fn retain_real_placements_on(&mut self, screen: BufferType, keep: impl Fn(RowNumber) -> bool) {
-        let real_placements = self.real_placements.get_mut(screen);
-        if real_placements.is_empty() {
-            return;
-        }
-        let buffer = &self.buffer;
-        real_placements.retain(|_, placement| {
-            placement.parent.is_some_and(|(image_id, placement_id)| {
-                buffer
-                    .virtual_placement_on_screen(screen, image_id, placement_id)
-                    .is_some()
-            }) || keep(placement.origin_row)
-        });
-    }
-
-    /// Convenience wrapper: cascade-delete every `real_placements` entry for
-    /// the given image id (across all its placement ids), plus their
-    /// relative children. Used by the `a=d` (delete) by-id and by-number
-    /// arms.
-    fn cascade_delete_real_placements_for_image(&mut self, image_id: u64) {
-        let roots: Vec<(u64, u32)> = self
-            .active_real_placements()
-            .keys()
-            .filter(|&&(img_id, _)| img_id == image_id)
-            .copied()
-            .collect();
-        self.cascade_delete_real_placements(&roots);
+        self.buffer
+            .placements()
+            .instance_for_key(key)
+            .map(PlacementRef::Real)
+            .or_else(|| {
+                self.buffer
+                    .virtual_placement_for(parent_img, parent_pid)
+                    .map(|virtual_placement| PlacementRef::Virtual(virtual_placement.key))
+            })
     }
 
     /// Decode the transmitted rectangle for an `a=f` animation-frame
@@ -4353,12 +3885,10 @@ impl TerminalHandler {
             "Kitty graphics: deleting {} VISIBLE placement(s) (free_data={free_data:?})",
             ids.len(),
         );
-        // Virtual (Unicode placeholder) and real-placement bookkeeping is
-        // not tracked per visible row, so `d=a`/`d=A` clears it in full —
-        // only the CELL clear above is scoped to the visible window, per
-        // spec.
+        // Virtual (Unicode placeholder) placements are not tracked per
+        // visible row, so `d=a`/`d=A` clears them in full — only the CELL
+        // clear above is scoped to the visible window, per spec.
         self.buffer.remove_all_virtual_placements();
-        self.active_real_placements_mut().clear();
         if free_data.frees_data() {
             for id in ids {
                 self.free_image_if_unreferenced(id);
@@ -4726,10 +4256,10 @@ impl TerminalHandler {
         if !still_referenced {
             self.buffer.image_store_mut().remove(id);
             self.buffer.remove_virtual_placements_of_image(id);
-            // Cascade-delete this image's real placements and their
-            // relative children — safe now that no cell
-            // references the image anywhere.
-            self.cascade_delete_real_placements_for_image(id);
+            // The image's placements go with its data; removing them from the
+            // store takes the placements relative to them along, and the
+            // buffer clears those children's cells.
+            self.buffer.remove_placements_of_image(id);
         }
     }
 
@@ -4837,7 +4367,7 @@ impl TerminalHandler {
     ///
     /// Must be called ONLY from the DISPLAY sites ([`Self::stamp_kitty_put`],
     /// [`Self::place_kitty_image`]'s display branch, and
-    /// [`Self::stamp_relative_placement_at_real_parent`]) — `cell_x_offset`/
+    /// [`Self::handle_kitty_relative_placement`]) — `cell_x_offset`/
     /// `cell_y_offset` are the SAME control-data fields read by
     /// [`resolve_compose_rect`] for `a=c` (compose) with different meaning
     /// (source top-left there, not a display sub-cell shift), and are not
@@ -5244,6 +4774,7 @@ mod tests {
 
     use super::ImageDataDisposition;
     use super::ImagePixelFormat;
+    use super::ImageProtocol;
     use super::ImageSizeMode;
     use super::ImageUsageHint;
     use super::SourceCrop;
@@ -5251,11 +4782,15 @@ mod tests {
     use freminal_buffer::cell::Cell;
     use freminal_buffer::row::Row;
 
-    use super::super::RealPlacement;
     use super::super::{
         AltScreenAction, AltScreenMode, KittyImageState, KittyTransfer, TerminalHandler,
     };
     use super::{KITTY_FILE_ERROR_RESPONSE, KittyGraphicsError, medium_error_reply};
+    use super::{
+        Placement, PlacementAnchor, PlacementInstance, PlacementKey, PlacementSize,
+        PlacementsGeneration, RowClip,
+    };
+    use freminal_buffer::placement_store::ResolvedPlacement;
     use freminal_common::buffer_states::buffer_type::BufferType;
     use freminal_common::buffer_states::kitty_graphics::KittyDeleteTarget;
     use freminal_common::buffer_states::kitty_graphics::{KittyFormat, KittyTransmission};
@@ -6905,23 +6440,61 @@ mod tests {
             .count()
     }
 
+    /// The first placement of `image_id` in the active screen's store.
+    fn stored_placement(handler: &TerminalHandler, image_id: u64) -> Option<Placement> {
+        handler
+            .buffer()
+            .placements()
+            .iter()
+            .find(|placement| placement.key.image_id == image_id)
+            .copied()
+    }
+
+    /// The first placement of `image_id` with its anchors followed.
+    fn resolved_placement(handler: &TerminalHandler, image_id: u64) -> Option<ResolvedPlacement> {
+        handler
+            .buffer()
+            .resolved_placements()
+            .iter()
+            .find(|placement| placement.image_id == image_id)
+            .copied()
+    }
+
+    /// The origin of an absolutely anchored placement.
+    fn absolute_origin(placement: &Placement) -> (RowNumber, usize) {
+        match placement.anchor {
+            PlacementAnchor::Absolute {
+                origin_row,
+                origin_col,
+            } => (
+                origin_row,
+                usize::try_from(origin_col).expect("a column fits usize"),
+            ),
+            other @ (PlacementAnchor::RelativeToPlacement { .. }
+            | PlacementAnchor::RelativeToVirtual { .. }) => {
+                panic!("expected an absolute anchor, got {other:?}")
+            }
+        }
+    }
+
+    /// The origin of a resolved placement, as a row number and a column.
+    fn resolved_origin(placement: &ResolvedPlacement) -> (RowNumber, usize) {
+        (
+            placement.origin_row,
+            usize::try_from(placement.origin_col).expect("a resolved column is not negative"),
+        )
+    }
+
     #[test]
-    fn kitty_plain_put_registers_real_placement_with_correct_origin() {
+    fn kitty_plain_put_is_stored_with_the_stamped_origin() {
         let (mut handler, _rx) = kitty_handler();
         handler.buffer_mut().set_cursor_pos(Some(3), Some(5));
 
         let cmd = kitty_rgba_2x2_cmd(KittyAction::TransmitAndDisplay);
         handler.handle_kitty_graphics(cmd);
 
-        let placement = handler
-            .active_real_placements()
-            .get(&(42, 0))
-            .copied()
-            .expect("expected a RealPlacement for (42, 0)");
-        assert_eq!(placement.image_id, 42);
-        assert_eq!(placement.origin_row, RowNumber::new(5));
-        assert_eq!(placement.origin_col, 3);
-        assert_eq!(placement.parent, None);
+        let placement = stored_placement(&handler, 42).expect("a stored placement for image 42");
+        assert_eq!(absolute_origin(&placement), (RowNumber::new(5), 3));
     }
 
     /// Two `a=p`/`a=T` puts of the SAME image with `p=0`/unspecified are
@@ -7024,15 +6597,11 @@ mod tests {
             "the new placement's cells must be present"
         );
 
-        // Exactly one entry in real_placements for (42, 5), pointing at
-        // the NEW origin.
-        let placement = handler
-            .active_real_placements()
-            .get(&(42, 5))
-            .copied()
-            .expect("expected a RealPlacement for (42, 5)");
-        assert_eq!(placement.origin_row, RowNumber::new(5));
-        assert_eq!(placement.origin_col, 3);
+        // Exactly one stored placement for (42, 5), at the NEW origin.
+        assert_eq!(handler.buffer().placements().len(), 1);
+        let placement = stored_placement(&handler, 42).expect("a stored placement for (42, 5)");
+        assert_eq!(placement.key.placement_id, 5);
+        assert_eq!(absolute_origin(&placement), (RowNumber::new(5), 3));
     }
 
     #[test]
@@ -7050,11 +6619,8 @@ mod tests {
         cmd_a.control.display_rows = Some(10);
         handler.handle_kitty_graphics(cmd_a);
         let _ = recv_response(&rx); // A's OK response.
-        let parent = handler
-            .active_real_placements()
-            .get(&(42, 0))
-            .copied()
-            .expect("parent A registered");
+        let parent = stored_placement(&handler, 42).expect("parent A stored");
+        let (parent_row, parent_col) = absolute_origin(&parent);
 
         // Child image B (id=99), transmitted but not displayed yet.
         transmit_only(&mut handler, 99);
@@ -7079,32 +6645,45 @@ mod tests {
             "expected success response, got: {response}"
         );
 
-        let child = handler
-            .active_real_placements()
-            .get(&(99, 0))
-            .copied()
-            .expect("child B registered in real_placements");
-        assert_eq!(child.parent, Some((42, 0)));
-        assert_eq!(child.origin_row, parent.origin_row.offset(1));
-        assert_eq!(child.origin_col, parent.origin_col + 2);
+        let stored = stored_placement(&handler, 99).expect("child B stored");
+        assert_eq!(
+            stored.anchor,
+            PlacementAnchor::RelativeToPlacement {
+                parent: parent.instance,
+                h: 2,
+                v: 1,
+            },
+            "the child is stored relative to its parent, not at a fixed cell"
+        );
+        let child = resolved_placement(&handler, 99).expect("child B resolves");
+        assert_eq!(
+            resolved_origin(&child),
+            (parent_row.offset(1), parent_col + 2)
+        );
 
         // The child's image cells are actually stamped at that offset.
         let child_row = handler
             .buffer()
             .row_index_of(child.origin_row)
             .expect("child origin row is retained");
-        let cell = &handler.buffer().rows()[child_row].cells()[child.origin_col];
+        let (_, child_col) = resolved_origin(&child);
+        let cell = &handler.buffer().rows()[child_row].cells()[child_col];
         assert!(cell.has_image(), "expected an image cell at child origin");
         assert_eq!(
             cell.image_placement().map(|p| p.image_id),
             Some(99),
             "expected the stamped cell to reference image id 99"
         );
+        assert_eq!(
+            cell.image_placement().map(|p| p.placement_instance),
+            Some(stored.instance.get()),
+            "the cell carries the store's instance"
+        );
     }
 
-    /// Regression test: `place_kitty_image` used to capture the
-    /// cursor row/col *before* calling `Buffer::place_image`, then pass that
-    /// stale position straight to `record_real_placement`. But
+    /// Regression test: the stored placement's origin must be the TRUE
+    /// stamped origin, not the cursor row/col read *before* calling
+    /// `Buffer::place_image`. But
     /// `Buffer::place_image` may call `enforce_scrollback_limit` internally,
     /// which drains rows from the top of the buffer and shifts the image's
     /// TRUE stamped origin upward by the drained row count. Small,
@@ -7112,7 +6691,7 @@ mod tests {
     /// scrollback — it only bites in a live session with real scrollback
     /// history. This test forces a drain to happen *during* the same
     /// `place_image` call that stamps a real placement, and asserts the
-    /// recorded `RealPlacement::origin_row` matches the row where the
+    /// stored placement's origin row matches the row where the
     /// image's cells were *actually* stamped (ground truth), not the stale
     /// pre-call cursor row.
     ///
@@ -7131,7 +6710,7 @@ mod tests {
     /// cursor and the true `origin_row` differ by a fixed amount rather than
     /// by however many rows `grow_buffer_rows` happened to produce).
     #[test]
-    fn kitty_real_placement_origin_survives_scrollback_drain() {
+    fn kitty_stored_placement_origin_survives_scrollback_drain() {
         let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let mut handler = TerminalHandler::new(80, 24).with_scrollback_limit(3);
         handler.set_write_tx(tx);
@@ -7158,11 +6737,8 @@ mod tests {
         cmd.control.display_rows = Some(15);
         handler.handle_kitty_graphics(cmd);
 
-        let placement = handler
-            .active_real_placements()
-            .get(&(77, 0))
-            .copied()
-            .expect("expected a RealPlacement for (77, 0)");
+        let placement = stored_placement(&handler, 77).expect("a stored placement for image 77");
+        let (placement_origin_row, placement_origin_col) = absolute_origin(&placement);
 
         // Stage 1: stamping the image grows the buffer to
         // stale_cursor_row(19) + display_rows(15) = 34 rows, then
@@ -7191,12 +6767,12 @@ mod tests {
         // stable, still names the image's top row; that row's retained index
         // after the drains is what this test compares.
         assert_eq!(
-            placement.origin_row,
+            placement_origin_row,
             RowNumber::new(19),
             "origin_row must be the number of the row the image was stamped on"
         );
         assert_eq!(
-            handler.buffer().row_index_of(placement.origin_row),
+            handler.buffer().row_index_of(placement_origin_row),
             Some(expected_origin_row),
             "origin_row must resolve to the post-drain stamped row, not \
              the stale pre-call cursor row"
@@ -7207,15 +6783,15 @@ mod tests {
             "sanity: origin_row = stale_cursor_row - total rows drained \
              across both drain stages"
         );
-        assert_eq!(placement.origin_col, 0);
+        assert_eq!(placement_origin_col, 0);
 
         // Ground truth: the image's cells are actually stamped at the
         // recorded origin.
         let origin_index = handler
             .buffer()
-            .row_index_of(placement.origin_row)
+            .row_index_of(placement_origin_row)
             .expect("origin row is retained");
-        let cell = &handler.buffer().rows()[origin_index].cells()[placement.origin_col];
+        let cell = &handler.buffer().rows()[origin_index].cells()[placement_origin_col];
         assert!(
             cell.has_image(),
             "expected an image cell at the recorded origin_row/origin_col"
@@ -7231,7 +6807,7 @@ mod tests {
     /// keeps naming the image's row when LATER output evicts rows above it
     /// (the old physical origin drifted onto a different row).
     #[test]
-    fn kitty_real_placement_stays_attached_to_its_row_across_eviction() {
+    fn kitty_stored_placement_stays_attached_to_its_row_across_eviction() {
         let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let mut handler = TerminalHandler::new(80, 24).with_scrollback_limit(3);
         handler.set_write_tx(tx);
@@ -7242,14 +6818,11 @@ mod tests {
         cmd.control.display_cols = Some(1);
         cmd.control.display_rows = Some(1);
         handler.handle_kitty_graphics(cmd);
-        let placement = handler
-            .active_real_placements()
-            .get(&(61, 0))
-            .copied()
-            .expect("expected a RealPlacement for (61, 0)");
+        let (placement_row, placement_col) =
+            absolute_origin(&stored_placement(&handler, 61).expect("a stored placement"));
         let index_at_placement = handler
             .buffer()
-            .row_index_of(placement.origin_row)
+            .row_index_of(placement_row)
             .expect("origin row is retained at placement time");
 
         // Later output evicts rows above the image (max 27 rows retained).
@@ -7259,22 +6832,19 @@ mod tests {
             "setup must evict rows"
         );
 
-        let placement_after = handler
-            .active_real_placements()
-            .get(&(61, 0))
-            .copied()
-            .expect("placement still recorded");
+        let placement_after = stored_placement(&handler, 61).expect("placement still stored");
         assert_eq!(
-            placement_after.origin_row, placement.origin_row,
+            absolute_origin(&placement_after).0,
+            placement_row,
             "eviction must not rewrite the recorded origin"
         );
         let index_now = handler
             .buffer()
-            .row_index_of(placement.origin_row)
+            .row_index_of(placement_row)
             .expect("the image's row is still retained");
         assert!(index_now < index_at_placement, "eviction shifted the index");
         assert!(
-            handler.buffer().rows()[index_now].cells()[placement.origin_col].has_image(),
+            handler.buffer().rows()[index_now].cells()[placement_col].has_image(),
             "the recorded origin must still name the row holding the image"
         );
     }
@@ -7294,11 +6864,8 @@ mod tests {
         cmd_a.control.display_rows = Some(3);
         handler.handle_kitty_graphics(cmd_a);
         let _ = recv_response(&rx);
-        let parent = handler
-            .active_real_placements()
-            .get(&(62, 0))
-            .copied()
-            .expect("parent registered");
+        let parent = stored_placement(&handler, 62).expect("parent stored");
+        let (parent_row, _) = absolute_origin(&parent);
 
         grow_buffer_rows(&mut handler, 20);
         assert!(
@@ -7317,23 +6884,20 @@ mod tests {
         }));
         let _ = recv_response(&rx);
 
-        let child = handler
-            .active_real_placements()
-            .get(&(63, 0))
-            .copied()
-            .expect("child registered");
-        assert_eq!(child.origin_row, parent.origin_row.offset(1));
+        let child = resolved_placement(&handler, 63).expect("child resolves");
+        assert_eq!(child.origin_row, parent_row.offset(1));
         let child_index = handler
             .buffer()
             .row_index_of(child.origin_row)
             .expect("child's row is retained");
         let parent_index = handler
             .buffer()
-            .row_index_of(parent.origin_row)
+            .row_index_of(parent_row)
             .expect("parent's row is retained");
         assert_eq!(child_index, parent_index + 1);
+        let (_, child_col) = resolved_origin(&child);
         assert_eq!(
-            handler.buffer().rows()[child_index].cells()[child.origin_col]
+            handler.buffer().rows()[child_index].cells()[child_col]
                 .image_placement()
                 .map(|p| p.image_id),
             Some(63),
@@ -7376,12 +6940,24 @@ mod tests {
         parent: u32,
         v: i32,
     ) -> String {
+        place_relative_child_at(handler, rx, child, parent, (0, v))
+    }
+
+    /// Place a relative child of `parent` at offset `(h, v)` and return the
+    /// APC response.
+    fn place_relative_child_at(
+        handler: &mut TerminalHandler,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        child: u32,
+        parent: u32,
+        (h, v): (i32, i32),
+    ) -> String {
         transmit_only(handler, child);
         let _ = recv_response(rx);
         handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
             image_id: Some(child),
             parent_image_id: Some(parent),
-            h_offset: Some(0),
+            h_offset: Some(h),
             v_offset: Some(v),
             ..KittyControlData::default()
         }));
@@ -7398,8 +6974,9 @@ mod tests {
     }
 
     /// A negative `V=` that carries the child above row 0 used to
-    /// saturate onto row 0. It has no row to land on: accepted, but neither
-    /// stamped nor registered.
+    /// saturate onto row 0. It has no row to land on: accepted and stored (it
+    /// still goes with its parent), but it resolves to nothing and stamps
+    /// nothing.
     #[test]
     fn kitty_relative_child_above_row_zero_is_not_clamped_onto_row_zero() {
         let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
@@ -7408,8 +6985,12 @@ mod tests {
 
         // Parent on the very first row of a fresh primary buffer (number 0).
         place_at_cursor(&mut handler, &rx, 70);
-        let parent = handler.active_real_placements()[&(70, 0)];
-        assert_eq!(parent.origin_row, RowNumber::ZERO, "setup: parent on row 0");
+        let parent = stored_placement(&handler, 70).expect("parent stored");
+        assert_eq!(
+            absolute_origin(&parent).0,
+            RowNumber::ZERO,
+            "setup: parent on row 0"
+        );
 
         let response = place_relative_child(&mut handler, &rx, 71, 70, -1);
         assert!(
@@ -7417,8 +6998,12 @@ mod tests {
             "the placement is accepted, got {response:?}"
         );
         assert!(
-            !handler.active_real_placements().contains_key(&(71, 0)),
-            "no row exists above row 0, so nothing is registered"
+            stored_placement(&handler, 71).is_some(),
+            "the child is stored so it can follow its parent"
+        );
+        assert!(
+            resolved_placement(&handler, 71).is_none(),
+            "no row exists above row 0, so it resolves to nothing"
         );
         assert!(
             !any_cell_shows_image(&handler, 71),
@@ -7437,12 +7022,12 @@ mod tests {
         handler.handle_carriage_return();
         place_at_cursor(&mut handler, &rx, 72);
         assert_eq!(
-            handler.active_real_placements()[&(72, 0)].origin_row,
+            absolute_origin(&stored_placement(&handler, 72).expect("parent stored")).0,
             RowNumber::new(1)
         );
 
         let _ = place_relative_child(&mut handler, &rx, 73, 72, -1);
-        let child = handler.active_real_placements()[&(73, 0)];
+        let child = resolved_placement(&handler, 73).expect("child resolves");
         assert_eq!(child.origin_row, RowNumber::ZERO);
         assert!(handler.buffer().rows()[0].cells()[0].has_image());
     }
@@ -7451,18 +7036,18 @@ mod tests {
     /// the first alternate row must not saturate into (or across to) the
     /// primary namespace.
     #[test]
-    fn kitty_relative_child_above_the_first_alternate_row_is_not_registered() {
+    fn kitty_relative_child_above_the_first_alternate_row_does_not_resolve() {
         let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let mut handler = TerminalHandler::new(80, 24);
         handler.set_write_tx(tx);
 
         handler.handle_alternate_screen(AltScreenMode::SaveClear1049, AltScreenAction::Enter);
         place_at_cursor(&mut handler, &rx, 74);
-        let parent = handler.active_real_placements()[&(74, 0)];
+        let (parent_row, _) = absolute_origin(&stored_placement(&handler, 74).expect("stored"));
         // Entering clears the alternate screen into a fresh store, so the
         // first alternate row is the store's base, not `ALTERNATE_BASE`.
-        assert_eq!(parent.origin_row, handler.buffer().row_base());
-        assert!(parent.origin_row.is_alternate());
+        assert_eq!(parent_row, handler.buffer().row_base());
+        assert!(parent_row.is_alternate());
 
         // The clear on entry issued 24 rows (numbers `ALTERNATE_BASE..+24`)
         // ahead of the store, so the parent's offset must reach 25 rows up to
@@ -7470,16 +7055,16 @@ mod tests {
         let response = place_relative_child(&mut handler, &rx, 75, 74, -25);
         assert!(response.contains("OK"), "accepted, got {response:?}");
         assert!(
-            !handler.active_real_placements().contains_key(&(75, 0)),
-            "an entry saturated to the last primary number would alias a primary row"
+            resolved_placement(&handler, 75).is_none(),
+            "an origin saturated to the last primary number would alias a primary row"
         );
         assert!(!any_cell_shows_image(&handler, 75));
     }
 
-    /// A stale entry under the child's key must not outlive a placement that
-    /// no longer occupies any row.
+    /// Re-putting a named child at a position that holds no row replaces it in
+    /// place: the old cells go, nothing is stamped, and one placement remains.
     #[test]
-    fn kitty_unrepresentable_relative_placement_replaces_a_stale_entry() {
+    fn kitty_relative_reput_to_an_unrepresentable_position_clears_the_old_cells() {
         let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let mut handler = TerminalHandler::new(80, 24);
         handler.set_write_tx(tx);
@@ -7487,17 +7072,41 @@ mod tests {
         handler.handle_newline();
         handler.handle_carriage_return();
         place_at_cursor(&mut handler, &rx, 76);
-        let _ = place_relative_child(&mut handler, &rx, 77, 76, 0);
-        assert!(handler.active_real_placements().contains_key(&(77, 0)));
-
-        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
-            image_id: Some(77),
-            parent_image_id: Some(76),
-            v_offset: Some(-5),
-            ..KittyControlData::default()
-        }));
+        transmit_only(&mut handler, 77);
         let _ = recv_response(&rx);
-        assert!(!handler.active_real_placements().contains_key(&(77, 0)));
+        let put = |v: i32| {
+            kitty_put_cmd(&KittyControlData {
+                image_id: Some(77),
+                placement_id: Some(1),
+                parent_image_id: Some(76),
+                v_offset: Some(v),
+                ..KittyControlData::default()
+            })
+        };
+        handler.handle_kitty_graphics(put(0));
+        let _ = recv_response(&rx);
+        assert!(any_cell_shows_image(&handler, 77), "setup: stamped");
+        let instance = stored_placement(&handler, 77).expect("stored").instance;
+
+        handler.handle_kitty_graphics(put(-5));
+        let _ = recv_response(&rx);
+
+        assert!(
+            !any_cell_shows_image(&handler, 77),
+            "the old cells are cleared and none are stamped"
+        );
+        let kept = stored_placement(&handler, 77).expect("still stored");
+        assert_eq!(kept.instance, instance, "replaced in place");
+        assert_eq!(
+            handler
+                .buffer()
+                .placements()
+                .iter()
+                .filter(|p| p.key.image_id == 77)
+                .count(),
+            1
+        );
+        assert!(resolved_placement(&handler, 77).is_none());
     }
 
     // ── Pruning placements whose origin was evicted ────────────
@@ -7511,13 +7120,13 @@ mod tests {
     }
 
     #[test]
-    fn real_placements_with_evicted_origins_are_pruned_per_batch() {
+    fn placements_with_evicted_origins_leave_the_store() {
         let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let mut handler = TerminalHandler::new(80, 4).with_scrollback_limit(3);
         handler.set_write_tx(tx);
 
         place_at_cursor(&mut handler, &rx, 80);
-        let origin = handler.active_real_placements()[&(80, 0)].origin_row;
+        let (origin, _) = absolute_origin(&stored_placement(&handler, 80).expect("stored"));
 
         // A batch that scrolls but does not reach the origin keeps the entry.
         push_newlines(&mut handler, 3);
@@ -7525,7 +7134,7 @@ mod tests {
             handler.buffer().row_base() <= origin,
             "setup: origin still retained"
         );
-        assert!(handler.active_real_placements().contains_key(&(80, 0)));
+        assert!(stored_placement(&handler, 80).is_some());
 
         // Enough further output evicts the origin row.
         push_newlines(&mut handler, 20);
@@ -7534,13 +7143,13 @@ mod tests {
             "setup: origin evicted"
         );
         assert!(
-            !handler.active_real_placements().contains_key(&(80, 0)),
-            "an evicted origin must not stay in the map forever"
+            stored_placement(&handler, 80).is_none(),
+            "an evicted origin must not stay in the store forever"
         );
     }
 
     #[test]
-    fn eviction_pruning_keeps_placements_that_are_still_retained() {
+    fn eviction_keeps_placements_that_are_still_retained() {
         let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let mut handler = TerminalHandler::new(80, 4).with_scrollback_limit(3);
         handler.set_write_tx(tx);
@@ -7550,18 +7159,18 @@ mod tests {
         // Placed late: its origin is inside the retained window.
         place_at_cursor(&mut handler, &rx, 82);
         push_newlines(&mut handler, 1);
-        let late = handler.active_real_placements()[&(82, 0)].origin_row;
+        let (late, _) = absolute_origin(&stored_placement(&handler, 82).expect("stored"));
         assert!(handler.buffer().row_base() <= late);
 
-        assert!(!handler.active_real_placements().contains_key(&(81, 0)));
-        assert!(handler.active_real_placements().contains_key(&(82, 0)));
+        assert!(stored_placement(&handler, 81).is_none());
+        assert!(stored_placement(&handler, 82).is_some());
     }
 
-    /// A child of a virtual parent carries a placeholder origin of row 0 that
-    /// is never read; judging it by that origin would delete it as soon as any
-    /// row is evicted.
+    /// A child of a virtual parent has no row of its own to evict: it is
+    /// positioned from the parent's placeholder cells, so evicting row 0 must
+    /// not delete it.
     #[test]
-    fn eviction_pruning_keeps_children_of_virtual_parents() {
+    fn eviction_keeps_children_of_virtual_parents() {
         let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let mut handler = TerminalHandler::new(80, 4).with_scrollback_limit(3);
         handler.set_write_tx(tx);
@@ -7586,95 +7195,24 @@ mod tests {
             ..KittyControlData::default()
         }));
         let _ = recv_response(&rx);
-        let child = handler.active_real_placements()[&(91, 0)];
-        assert_eq!(
-            child.origin_row,
-            RowNumber::ZERO,
-            "setup: placeholder origin"
+        let child = stored_placement(&handler, 91).expect("stored");
+        assert!(
+            matches!(child.anchor, PlacementAnchor::RelativeToVirtual { .. }),
+            "setup: anchored on the virtual placement"
         );
 
         push_newlines(&mut handler, 30);
         assert!(handler.buffer().row_base() > RowNumber::ZERO);
         assert!(
-            handler.active_real_placements().contains_key(&(91, 0)),
+            stored_placement(&handler, 91).is_some(),
             "a virtual-parent child must survive eviction of row 0"
         );
     }
 
-    /// Growing the window reclaims blank padding rows, whose numbers are then
-    /// issued again to unrelated rows; a placement recorded against one must
-    /// not survive to name them.
+    /// A width-changing reflow renumbers every row; the buffer carries the
+    /// placement origins through its `ReflowRemap`.
     #[test]
-    fn real_placements_on_reclaimed_padding_rows_are_pruned_after_a_resize() {
-        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
-        let mut handler = TerminalHandler::new(80, 5);
-        handler.set_write_tx(tx);
-
-        place_at_cursor(&mut handler, &rx, 85);
-        let kept = handler.active_real_placements()[&(85, 0)];
-        // A placement recorded on a padding row three rows down (no cells: the
-        // padding row must stay pristine for the grow to pop it).
-        handler.buffer_mut().set_cursor_pos(Some(0), Some(3));
-        let padding_row = handler.buffer().cursor_row_number();
-        handler.active_real_placements_mut().insert(
-            (86, 0),
-            crate::terminal_handler::RealPlacement {
-                image_id: 86,
-                origin_row: padding_row,
-                ..kept
-            },
-        );
-        handler.buffer_mut().set_cursor_pos(Some(0), Some(0));
-        assert_eq!(
-            handler.buffer().rows().len(),
-            4,
-            "setup: padding rows exist"
-        );
-
-        handler.handle_resize(80, 8, 0, 0);
-
-        assert!(
-            handler.buffer().row_index_of(padding_row).is_none(),
-            "setup: the padding row was popped"
-        );
-        assert!(
-            !handler.active_real_placements().contains_key(&(86, 0)),
-            "a placement on a popped row would alias the row issued next"
-        );
-        assert!(
-            handler.active_real_placements().contains_key(&(85, 0)),
-            "a placement on a surviving row stays"
-        );
-    }
-
-    #[test]
-    fn pruning_does_nothing_without_a_base_change() {
-        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
-        let mut handler = TerminalHandler::new(80, 24);
-        handler.set_write_tx(tx);
-        place_at_cursor(&mut handler, &rx, 83);
-        // Tamper: an entry below the base that pruning WOULD remove; with the
-        // base unchanged since the last prune it must be left alone (the
-        // gate is what keeps the per-batch cost at one comparison).
-        let template = handler.active_real_placements()[&(83, 0)];
-        handler.active_real_placements_mut().insert(
-            (84, 0),
-            crate::terminal_handler::RealPlacement {
-                origin_row: RowNumber::ZERO,
-                ..template
-            },
-        );
-        let base = handler.buffer().row_base();
-        *handler.placement_prune_base.get_mut(BufferType::Primary) = base;
-        push_newlines(&mut handler, 1);
-        assert!(handler.active_real_placements().contains_key(&(84, 0)));
-        assert!(handler.active_real_placements().contains_key(&(83, 0)));
-    }
-
-    /// A width-changing reflow renumbers every row; the handler
-    /// carries its placement origins through the buffer's `ReflowRemap`.
-    #[test]
-    fn kitty_real_placement_follows_its_image_through_reflow() {
+    fn kitty_placement_follows_its_image_through_reflow() {
         let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let mut handler = TerminalHandler::new(40, 6);
         handler.set_write_tx(tx);
@@ -7689,30 +7227,23 @@ mod tests {
         cmd.control.display_cols = Some(1);
         cmd.control.display_rows = Some(1);
         handler.handle_kitty_graphics(cmd);
-        let before = handler
-            .active_real_placements()
-            .get(&(64, 0))
-            .copied()
-            .expect("placement recorded");
+        let (before_row, _) = absolute_origin(&stored_placement(&handler, 64).expect("stored"));
 
         handler.handle_resize(20, 6, 0, 0);
 
         assert!(
-            handler.buffer().row_index_of(before.origin_row).is_none(),
+            handler.buffer().row_index_of(before_row).is_none(),
             "reflow renumbers rows, so the old number no longer resolves"
         );
-        let after = handler
-            .active_real_placements()
-            .get(&(64, 0))
-            .copied()
-            .expect("placement still recorded");
-        assert_ne!(after.origin_row, before.origin_row, "origin was remapped");
+        let after = stored_placement(&handler, 64).expect("placement still stored");
+        let (after_row, after_col) = absolute_origin(&after);
+        assert_ne!(after_row, before_row, "origin was remapped");
         let index = handler
             .buffer()
-            .row_index_of(after.origin_row)
+            .row_index_of(after_row)
             .expect("the remapped origin resolves to a retained row");
         assert!(
-            handler.buffer().rows()[index].cells()[after.origin_col].has_image(),
+            handler.buffer().rows()[index].cells()[after_col].has_image(),
             "the remapped origin must name the row now holding the image"
         );
         assert!(
@@ -7730,11 +7261,6 @@ mod tests {
         cmd.control.display_cols = Some(1);
         cmd.control.display_rows = Some(1);
         handler.handle_kitty_graphics(cmd);
-    }
-
-    /// Whether `screen`'s real-placement map holds `(id, 0)`, active or not.
-    fn real_on(handler: &TerminalHandler, screen: BufferType, id: u64) -> bool {
-        handler.real_placements.get(screen).contains_key(&(id, 0))
     }
 
     /// Whether the active screen's visible window shows a cell of image `id`.
@@ -7765,25 +7291,28 @@ mod tests {
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         place_real(&mut handler, 66);
-        assert!(real_on(&handler, BufferType::Alternate, 66));
         assert!(
-            handler.active_real_placements()[&(66, 0)]
-                .origin_row
+            absolute_origin(&stored_placement(&handler, 66).expect("stored"))
+                .0
                 .is_alternate()
         );
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
-        assert!(real_on(&handler, BufferType::Alternate, 66), "parked");
-        assert!(handler.active_real_placements().contains_key(&(65, 0)));
-        assert!(!handler.active_real_placements().contains_key(&(66, 0)));
+        assert!(stored_placement(&handler, 65).is_some());
+        assert!(stored_placement(&handler, 66).is_none());
         assert!(!visible_shows_image(&handler, 66));
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
-        assert!(handler.active_real_placements().contains_key(&(66, 0)));
-        assert!(!handler.active_real_placements().contains_key(&(65, 0)));
+        assert!(stored_placement(&handler, 66).is_some());
+        assert!(stored_placement(&handler, 65).is_none());
         assert!(any_cell_shows_image(&handler, 66));
         assert!(visible_shows_image(&handler, 66));
-        assert!(real_on(&handler, BufferType::Primary, 65), "parked");
+
+        handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
+        assert!(
+            stored_placement(&handler, 65).is_some(),
+            "the primary's placement was parked, not lost"
+        );
     }
 
     /// `?1049` enter blanks the alternate screen, so it drops the placements
@@ -7796,20 +7325,23 @@ mod tests {
         handler.handle_alternate_screen(AltScreenMode::SaveClear1049, AltScreenAction::Enter);
         place_real(&mut handler, 66);
         handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
-        assert!(real_on(&handler, BufferType::Alternate, 66));
+        assert!(stored_placement(&handler, 66).is_some());
         assert!(handler.buffer().virtual_placement_for(42, 0).is_some());
 
         handler.handle_alternate_screen(AltScreenMode::SaveClear1049, AltScreenAction::Leave);
+        handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         assert!(
-            real_on(&handler, BufferType::Alternate, 66),
+            stored_placement(&handler, 66).is_some(),
             "leaving does not clear the parked alternate screen"
         );
+        handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
 
         handler.handle_alternate_screen(AltScreenMode::SaveClear1049, AltScreenAction::Enter);
-        assert!(handler.active_real_placements().is_empty());
+        assert!(handler.buffer().placements().is_empty());
         assert!(!handler.buffer().has_virtual_placements());
         assert!(!any_cell_shows_image(&handler, 66));
-        assert!(real_on(&handler, BufferType::Primary, 65));
+        handler.handle_alternate_screen(AltScreenMode::SaveClear1049, AltScreenAction::Leave);
+        assert!(stored_placement(&handler, 65).is_some());
     }
 
     /// `?1047` leave clears the alternate screen, and with it the placements.
@@ -7823,21 +7355,20 @@ mod tests {
         handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
         handler.handle_alternate_screen(AltScreenMode::Clearing1047, AltScreenAction::Leave);
 
-        assert!(!real_on(&handler, BufferType::Alternate, 66));
         assert!(
             handler
                 .buffer()
                 .virtual_placement_on_screen(BufferType::Alternate, 42, 0)
                 .is_none()
         );
-        assert!(handler.active_real_placements().contains_key(&(65, 0)));
+        assert!(stored_placement(&handler, 65).is_some());
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
-        assert!(handler.active_real_placements().is_empty());
+        assert!(handler.buffer().placements().is_empty());
         assert!(!visible_shows_image(&handler, 66));
     }
 
-    /// RIS clears the placement maps of both screens, parked or not.
+    /// RIS clears the placement stores of both screens, parked or not.
     #[test]
     fn full_reset_clears_the_placements_of_both_screens() {
         let (mut handler, _rx) = kitty_handler();
@@ -7849,8 +7380,8 @@ mod tests {
 
         handler.full_reset();
 
+        assert!(handler.buffer().placements().is_empty());
         for screen in [BufferType::Primary, BufferType::Alternate] {
-            assert!(handler.real_placements.get(screen).is_empty());
             assert!(
                 handler
                     .buffer()
@@ -7858,6 +7389,8 @@ mod tests {
                     .is_none()
             );
         }
+        handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
+        assert!(handler.buffer().placements().is_empty());
     }
 
     /// A `?1047` leave while already on the primary screen is a no-op, so it
@@ -7871,7 +7404,8 @@ mod tests {
 
         handler.handle_alternate_screen(AltScreenMode::Clearing1047, AltScreenAction::Leave);
 
-        assert!(real_on(&handler, BufferType::Alternate, 66));
+        handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
+        assert!(stored_placement(&handler, 66).is_some());
     }
 
     /// `d=a` acts on the active screen's placements only, in both directions.
@@ -7884,11 +7418,11 @@ mod tests {
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         place_real(&mut handler, 66);
         handler.handle_kitty_graphics(delete_all_cmd());
-        assert!(handler.active_real_placements().is_empty());
+        assert!(handler.buffer().placements().is_empty());
         assert!(!any_cell_shows_image(&handler, 66));
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
-        assert!(handler.active_real_placements().contains_key(&(65, 0)));
+        assert!(stored_placement(&handler, 65).is_some());
         assert!(handler.buffer().virtual_placement_for(42, 0).is_some());
         assert!(any_cell_shows_image(&handler, 65));
     }
@@ -7903,9 +7437,8 @@ mod tests {
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
 
         handler.handle_kitty_graphics(delete_all_cmd());
-        assert!(handler.active_real_placements().is_empty());
+        assert!(handler.buffer().placements().is_empty());
 
-        assert!(real_on(&handler, BufferType::Alternate, 66));
         assert!(
             handler
                 .buffer()
@@ -7913,6 +7446,7 @@ mod tests {
                 .is_some()
         );
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
+        assert!(stored_placement(&handler, 66).is_some());
         assert!(any_cell_shows_image(&handler, 66));
     }
 
@@ -7955,32 +7489,32 @@ mod tests {
         handler.handle_newline();
         handler.handle_carriage_return();
         place_real(&mut handler, 64);
-        let primary_before = handler.active_real_placements()[&(64, 0)];
+        let (primary_before, _) = absolute_origin(&stored_placement(&handler, 64).expect("stored"));
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         place_real(&mut handler, 66);
-        let alt_before = handler.active_real_placements()[&(66, 0)];
+        let alt_before = absolute_origin(&stored_placement(&handler, 66).expect("stored"));
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
 
         handler.handle_resize(20, 6, 0, 0);
 
-        let primary_after = handler.active_real_placements()[&(64, 0)];
+        let (primary_after, _) = absolute_origin(&stored_placement(&handler, 64).expect("stored"));
         assert_ne!(
-            primary_after.origin_row, primary_before.origin_row,
+            primary_after, primary_before,
             "the primary placement was remapped"
-        );
-        let alt_after = handler.real_placements.get(BufferType::Alternate)[&(66, 0)];
-        assert_eq!(
-            alt_after.origin_row, alt_before.origin_row,
-            "the alternate never reflows, so its placement keeps its row"
         );
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
+        let alt_after = absolute_origin(&stored_placement(&handler, 66).expect("stored"));
+        assert_eq!(
+            alt_after, alt_before,
+            "the alternate never reflows, so its placement keeps its row"
+        );
         let index = handler
             .buffer()
-            .row_index_of(alt_after.origin_row)
+            .row_index_of(alt_after.0)
             .expect("the parked alternate placement still resolves to a row");
-        assert!(handler.buffer().rows()[index].cells()[alt_after.origin_col].has_image());
+        assert!(handler.buffer().rows()[index].cells()[alt_after.1].has_image());
     }
 
     /// A resize while the alternate screen is active reflows the parked
@@ -7994,56 +7528,26 @@ mod tests {
         handler.handle_newline();
         handler.handle_carriage_return();
         place_real(&mut handler, 64);
-        let before = handler.active_real_placements()[&(64, 0)];
+        let (before, _) = absolute_origin(&stored_placement(&handler, 64).expect("stored"));
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         handler.handle_resize(20, 6, 0, 0);
-
-        let after = handler.real_placements.get(BufferType::Primary)[&(64, 0)];
-        assert_ne!(after.origin_row, before.origin_row, "origin was remapped");
-
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
+
+        let (after_row, after_col) =
+            absolute_origin(&stored_placement(&handler, 64).expect("stored"));
+        assert_ne!(after_row, before, "origin was remapped");
         let index = handler
             .buffer()
-            .row_index_of(after.origin_row)
+            .row_index_of(after_row)
             .expect("the remapped origin resolves to a retained row");
         assert!(
-            handler.buffer().rows()[index].cells()[after.origin_col].has_image(),
+            handler.buffer().rows()[index].cells()[after_col].has_image(),
             "the remapped origin names the row now holding the image"
         );
     }
 
-    /// A parked primary placement whose row a resize on the alternate screen
-    /// trimmed is pruned; one on a surviving row stays.
-    #[test]
-    fn resize_on_the_alternate_prunes_trimmed_parked_primary_placements() {
-        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
-        let mut handler = TerminalHandler::new(80, 5);
-        handler.set_write_tx(tx);
-        place_real(&mut handler, 85);
-        let kept = handler.active_real_placements()[&(85, 0)];
-        // A placement on a blank padding row three rows down: growing the
-        // window reclaims it.
-        handler.buffer_mut().set_cursor_pos(Some(0), Some(3));
-        let padding_row = handler.buffer().cursor_row_number();
-        handler.active_real_placements_mut().insert(
-            (86, 0),
-            RealPlacement {
-                image_id: 86,
-                origin_row: padding_row,
-                ..kept
-            },
-        );
-        handler.buffer_mut().set_cursor_pos(Some(0), Some(0));
-
-        handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
-        handler.handle_resize(80, 8, 0, 0);
-
-        assert!(!real_on(&handler, BufferType::Primary, 86));
-        assert!(real_on(&handler, BufferType::Primary, 85));
-    }
-
-    /// Shrinking the height while the primary is active prunes a parked
+    /// Shrinking the height while the primary is active drops a parked
     /// alternate placement whose row the resize evicted from the parked store.
     #[test]
     fn shrinking_height_prunes_parked_alternate_placements_on_evicted_rows() {
@@ -8055,8 +7559,6 @@ mod tests {
         handler.buffer_mut().set_cursor_pos(Some(0), Some(4));
         place_real(&mut handler, 67);
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
-        assert!(real_on(&handler, BufferType::Alternate, 66));
-        assert!(real_on(&handler, BufferType::Alternate, 67));
 
         handler.handle_resize(80, 3, 0, 0);
 
@@ -8064,13 +7566,14 @@ mod tests {
             .buffer()
             .parked_row_span(BufferType::Alternate)
             .expect("the alternate screen is parked");
+        handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         assert!(
-            !real_on(&handler, BufferType::Alternate, 66),
+            stored_placement(&handler, 66).is_none(),
             "its row left the parked store"
         );
-        assert!(real_on(&handler, BufferType::Alternate, 67));
-        let survivor = handler.real_placements.get(BufferType::Alternate)[&(67, 0)];
-        assert!(base <= survivor.origin_row && survivor.origin_row < next);
+        let survivor = stored_placement(&handler, 67).expect("the surviving row's placement");
+        let (survivor_row, _) = absolute_origin(&survivor);
+        assert!(base <= survivor_row && survivor_row < next);
     }
 
     #[test]
@@ -8166,21 +7669,22 @@ mod tests {
     }
 
     #[test]
-    fn kitty_relative_placement_ecycle_on_self_reference() {
+    fn kitty_relative_placement_ecycle_when_a_parent_is_re_put_under_its_child() {
         let (mut handler, rx) = kitty_handler();
 
-        // Root placement (image=42, placement=0), no parent.
-        let cmd_root = kitty_rgba_2x2_cmd(KittyAction::TransmitAndDisplay);
+        // Root placement (image=42, placement=1), no parent.
+        let mut cmd_root = kitty_rgba_2x2_cmd(KittyAction::TransmitAndDisplay);
+        cmd_root.control.placement_id = Some(1);
         handler.handle_kitty_graphics(cmd_root);
         let _ = recv_response(&rx);
 
-        // A second placement of the SAME image (42, placement=1), relative
-        // to (42, 0).
+        // A second placement of the SAME image (42, placement=2), relative
+        // to (42, 1).
         let put_child = kitty_put_cmd(&KittyControlData {
             image_id: Some(42),
-            placement_id: Some(1),
+            placement_id: Some(2),
             parent_image_id: Some(42),
-            parent_placement_id: Some(0),
+            parent_placement_id: Some(1),
             h_offset: Some(1),
             v_offset: Some(0),
             ..KittyControlData::default()
@@ -8188,18 +7692,17 @@ mod tests {
         handler.handle_kitty_graphics(put_child);
         let response = recv_response(&rx);
         assert!(
-            !response.contains("ECYCLE"),
-            "expected success registering (42,1), got: {response}"
+            response.contains("OK"),
+            "expected success storing (42,2), got: {response}"
         );
 
-        // Now attempt to redefine (42, 0) as relative to (42, 1) — since
-        // (42, 1)'s ancestor chain already contains (42, 0), this forms a
-        // cycle.
+        // Now attempt to re-put (42, 1) as relative to (42, 2) — since
+        // (42, 2) is already relative to (42, 1), this forms a cycle.
         let put_cycle = kitty_put_cmd(&KittyControlData {
             image_id: Some(42),
-            placement_id: Some(0),
+            placement_id: Some(1),
             parent_image_id: Some(42),
-            parent_placement_id: Some(1),
+            parent_placement_id: Some(2),
             h_offset: Some(1),
             v_offset: Some(0),
             ..KittyControlData::default()
@@ -8209,6 +7712,464 @@ mod tests {
         assert!(
             response.contains("ECYCLE"),
             "expected ECYCLE, got: {response}"
+        );
+        assert!(
+            matches!(
+                stored_placement(&handler, 42)
+                    .expect("root still stored")
+                    .anchor,
+                PlacementAnchor::Absolute { .. }
+            ),
+            "the refused put changed nothing"
+        );
+    }
+
+    /// `a=p` of an already-stored image at `(col, row)`, one cell large.
+    fn put_again(
+        handler: &mut TerminalHandler,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        image_id: u32,
+        (col, row): (usize, usize),
+    ) {
+        handler.buffer_mut().set_cursor_pos(Some(col), Some(row));
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(image_id),
+            display_cols: Some(1),
+            display_rows: Some(1),
+            ..KittyControlData::default()
+        }));
+        let _ = recv_response(rx);
+    }
+
+    /// A relative put of image 2 naming only the parent image 1 (no `Q=`), at
+    /// `V=1`, and its reply.
+    fn put_child_of_image_one_without_q(
+        handler: &mut TerminalHandler,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+    ) -> String {
+        transmit_only(handler, 2);
+        let _ = recv_response(rx);
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(2),
+            parent_image_id: Some(1),
+            v_offset: Some(1),
+            ..KittyControlData::default()
+        }));
+        recv_response(rx)
+    }
+
+    /// `Q` absent names the parent image's OLDEST placement, not the newest
+    /// and not an arbitrary one.
+    #[test]
+    fn kitty_relative_child_without_q_follows_the_oldest_real_placement() {
+        let (mut handler, rx) = kitty_handler();
+        grow_buffer_rows(&mut handler, 8);
+        transmit_only(&mut handler, 1);
+        let _ = recv_response(&rx);
+        put_again(&mut handler, &rx, 1, (0, 1));
+        put_again(&mut handler, &rx, 1, (0, 4));
+        let older = stored_placement(&handler, 1).expect("the older placement");
+
+        let response = put_child_of_image_one_without_q(&mut handler, &rx);
+
+        assert!(response.contains("OK"), "got {response:?}");
+        let child = stored_placement(&handler, 2).expect("child stored");
+        assert_eq!(
+            child.anchor,
+            PlacementAnchor::RelativeToPlacement {
+                parent: older.instance,
+                h: 0,
+                v: 1,
+            }
+        );
+        assert_eq!(
+            resolved_origin(&resolved_placement(&handler, 2).expect("child resolves")),
+            (RowNumber::new(2), 0),
+            "one row below the older placement (row 1), not the newer one (row 4)"
+        );
+    }
+
+    /// With both a real and a virtual placement of the parent image, the one
+    /// created first is the parent, in either order.
+    #[test]
+    fn kitty_relative_child_without_q_compares_real_and_virtual_placements_by_age() {
+        // The virtual placement is older.
+        let (mut handler, rx) = kitty_handler();
+        grow_buffer_rows(&mut handler, 6);
+        transmit_only(&mut handler, 1);
+        let _ = recv_response(&rx);
+        register_virtual(&mut handler, 1, 4);
+        put_again(&mut handler, &rx, 1, (0, 1));
+        let response = put_child_of_image_one_without_q(&mut handler, &rx);
+        assert!(response.contains("OK"), "got {response:?}");
+        assert_eq!(
+            stored_placement(&handler, 2).expect("child stored").anchor,
+            PlacementAnchor::RelativeToVirtual {
+                parent: PlacementKey {
+                    image_id: 1,
+                    placement_id: 4,
+                },
+                h: 0,
+                v: 1,
+            },
+            "the older virtual placement is the parent"
+        );
+
+        // The real placement is older.
+        let (mut handler, rx) = kitty_handler();
+        grow_buffer_rows(&mut handler, 6);
+        transmit_only(&mut handler, 1);
+        let _ = recv_response(&rx);
+        put_again(&mut handler, &rx, 1, (0, 1));
+        let real = stored_placement(&handler, 1).expect("the real placement");
+        register_virtual(&mut handler, 1, 4);
+        let response = put_child_of_image_one_without_q(&mut handler, &rx);
+        assert!(response.contains("OK"), "got {response:?}");
+        assert_eq!(
+            stored_placement(&handler, 2).expect("child stored").anchor,
+            PlacementAnchor::RelativeToPlacement {
+                parent: real.instance,
+                h: 0,
+                v: 1,
+            },
+            "the older real placement is the parent"
+        );
+    }
+
+    /// A named parent is looked up by `(P, Q)`: the real placement first,
+    /// else the virtual placement.
+    #[test]
+    fn kitty_relative_child_with_q_names_the_real_then_the_virtual_placement() {
+        let (mut handler, rx) = kitty_handler();
+        grow_buffer_rows(&mut handler, 6);
+        transmit_only(&mut handler, 1);
+        let _ = recv_response(&rx);
+        register_virtual(&mut handler, 1, 8);
+        handler.buffer_mut().set_cursor_pos(Some(0), Some(0));
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(1),
+            placement_id: Some(7),
+            display_cols: Some(1),
+            display_rows: Some(1),
+            ..KittyControlData::default()
+        }));
+        let _ = recv_response(&rx);
+        let real = stored_placement(&handler, 1).expect("real (1, 7)");
+
+        transmit_only(&mut handler, 2);
+        let _ = recv_response(&rx);
+        for (q, expect_virtual) in [(7, false), (8, true)] {
+            handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+                image_id: Some(2),
+                placement_id: Some(q),
+                parent_image_id: Some(1),
+                parent_placement_id: Some(q),
+                ..KittyControlData::default()
+            }));
+            let response = recv_response(&rx);
+            assert!(response.contains("OK"), "Q={q}: {response:?}");
+            let anchor = handler
+                .buffer()
+                .placements()
+                .iter()
+                .find(|p| p.key.image_id == 2 && p.key.placement_id == q)
+                .expect("child stored")
+                .anchor;
+            match (anchor, expect_virtual) {
+                (PlacementAnchor::RelativeToPlacement { parent, .. }, false) => {
+                    assert_eq!(parent, real.instance);
+                }
+                (PlacementAnchor::RelativeToVirtual { parent, .. }, true) => {
+                    assert_eq!(parent.placement_id, 8);
+                }
+                other => panic!("Q={q}: unexpected anchor {other:?}"),
+            }
+        }
+    }
+
+    /// The parent image has to exist in the image store: a placement left
+    /// over from an image that is gone is no parent.
+    #[test]
+    fn kitty_relative_placement_to_a_parent_image_without_placements_is_enoparent() {
+        let (mut handler, rx) = kitty_handler();
+        transmit_only(&mut handler, 1);
+        let _ = recv_response(&rx);
+        let response = put_child_of_image_one_without_q(&mut handler, &rx);
+        assert!(response.contains("ENOPARENT"), "got {response:?}");
+    }
+
+    /// A placement made its own parent: `EINVAL` when it exists, `ENOPARENT`
+    /// when it does not exist yet (the parent lookup comes first).
+    #[test]
+    fn kitty_relative_placement_that_is_its_own_parent_is_einval_only_once_it_exists() {
+        let (mut handler, rx) = kitty_handler();
+        transmit_only(&mut handler, 1);
+        let _ = recv_response(&rx);
+        let self_parent = kitty_put_cmd(&KittyControlData {
+            image_id: Some(1),
+            placement_id: Some(1),
+            parent_image_id: Some(1),
+            parent_placement_id: Some(1),
+            ..KittyControlData::default()
+        });
+
+        handler.handle_kitty_graphics(self_parent.clone());
+        let response = recv_response(&rx);
+        assert!(
+            response.contains("ENOPARENT"),
+            "(1, 1) does not exist yet, got {response:?}"
+        );
+        assert!(stored_placement(&handler, 1).is_none(), "nothing stored");
+
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(1),
+            placement_id: Some(1),
+            ..KittyControlData::default()
+        }));
+        let _ = recv_response(&rx);
+        let before = stored_placement(&handler, 1).expect("(1, 1) now exists");
+
+        handler.handle_kitty_graphics(self_parent);
+        let response = recv_response(&rx);
+        assert!(
+            response.contains("EINVAL"),
+            "(1, 1) is its own parent, got {response:?}"
+        );
+        assert!(
+            !response.contains("ECYCLE"),
+            "not reported as a cycle, got {response:?}"
+        );
+        assert_eq!(
+            stored_placement(&handler, 1).expect("still stored"),
+            before,
+            "the refused put changed nothing"
+        );
+    }
+
+    /// `U=1` with `P=` is `EINVAL` before any lookup: even an image that does
+    /// not exist and a parent that does not exist.
+    #[test]
+    fn kitty_virtual_relative_placement_is_einval_before_any_lookup() {
+        let (mut handler, rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(7),
+            parent_image_id: Some(99),
+            parent_placement_id: Some(1),
+            unicode_placeholder: true,
+            ..KittyControlData::default()
+        }));
+        let response = recv_response(&rx);
+        assert!(
+            response.contains("EINVAL") && !response.contains("ENOENT"),
+            "got {response:?}"
+        );
+    }
+
+    /// A cycle is reported before the chain is measured: a chain that is both
+    /// a cycle and too deep is `ECYCLE`.
+    #[test]
+    fn kitty_relative_cycle_is_reported_before_the_chain_is_too_deep() {
+        let (mut handler, rx) = kitty_handler();
+        // Image 1 is the root; images 2..=9 each hang off the one before:
+        // image 9 sits eight links down.
+        for id in 1..=9 {
+            transmit_only(&mut handler, id);
+            let _ = recv_response(&rx);
+        }
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(1),
+            placement_id: Some(1),
+            ..KittyControlData::default()
+        }));
+        let _ = recv_response(&rx);
+        for id in 2..=9 {
+            handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+                image_id: Some(id),
+                placement_id: Some(1),
+                parent_image_id: Some(id - 1),
+                parent_placement_id: Some(1),
+                ..KittyControlData::default()
+            }));
+            let response = recv_response(&rx);
+            assert!(response.contains("OK"), "image {id}: {response:?}");
+        }
+
+        // Re-putting the root under image 9 closes a loop (and the loop is nine
+        // links long).
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(1),
+            placement_id: Some(1),
+            parent_image_id: Some(9),
+            parent_placement_id: Some(1),
+            ..KittyControlData::default()
+        }));
+        let response = recv_response(&rx);
+        assert!(response.contains("ECYCLE"), "got {response:?}");
+        assert!(!response.contains("ETOODEEP"), "got {response:?}");
+    }
+
+    /// Re-putting a named parent elsewhere keeps its identity, so a relative
+    /// child follows it: the child's store entry is untouched and its resolved
+    /// origin moves with the parent.
+    #[test]
+    fn kitty_relative_child_follows_a_named_parent_that_is_re_put_elsewhere() {
+        let (mut handler, rx) = kitty_handler();
+        grow_buffer_rows(&mut handler, 10);
+        transmit_only(&mut handler, 1);
+        let _ = recv_response(&rx);
+        transmit_only(&mut handler, 2);
+        let _ = recv_response(&rx);
+        let parent_put = KittyControlData {
+            image_id: Some(1),
+            placement_id: Some(1),
+            display_cols: Some(1),
+            display_rows: Some(1),
+            ..KittyControlData::default()
+        };
+        handler.buffer_mut().set_cursor_pos(Some(1), Some(2));
+        handler.handle_kitty_graphics(kitty_put_cmd(&parent_put));
+        let _ = recv_response(&rx);
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(2),
+            placement_id: Some(1),
+            parent_image_id: Some(1),
+            parent_placement_id: Some(1),
+            h_offset: Some(2),
+            v_offset: Some(1),
+            ..KittyControlData::default()
+        }));
+        let _ = recv_response(&rx);
+        let parent_before = stored_placement(&handler, 1).expect("parent");
+        let child_before = stored_placement(&handler, 2).expect("child");
+        assert_eq!(
+            resolved_origin(&resolved_placement(&handler, 2).expect("child resolves")),
+            (RowNumber::new(3), 3)
+        );
+
+        handler.buffer_mut().set_cursor_pos(Some(5), Some(6));
+        handler.handle_kitty_graphics(kitty_put_cmd(&parent_put));
+        let _ = recv_response(&rx);
+
+        let parent_after = stored_placement(&handler, 1).expect("parent");
+        assert_eq!(
+            parent_after.instance, parent_before.instance,
+            "a named re-put keeps its identity"
+        );
+        assert_eq!(absolute_origin(&parent_after), (RowNumber::new(6), 5));
+        let child_after = stored_placement(&handler, 2).expect("child still stored");
+        assert_eq!(child_after.instance, child_before.instance);
+        assert_eq!(
+            child_after.anchor, child_before.anchor,
+            "the child's anchor is relative, so it was not touched"
+        );
+        assert_eq!(
+            resolved_origin(&resolved_placement(&handler, 2).expect("child resolves")),
+            (RowNumber::new(7), 7),
+            "the child follows its parent"
+        );
+    }
+
+    /// Re-putting a relative child at a new offset replaces its placement in
+    /// place and leaves no stale cells.
+    #[test]
+    fn kitty_relative_child_reput_at_a_new_offset_leaves_no_stale_cells() {
+        let (mut handler, rx) = kitty_handler();
+        grow_buffer_rows(&mut handler, 10);
+        handler.buffer_mut().set_cursor_pos(Some(1), Some(2));
+        place_at_cursor(&mut handler, &rx, 1);
+        transmit_only(&mut handler, 2);
+        let _ = recv_response(&rx);
+        let put = |h: i32, v: i32| {
+            kitty_put_cmd(&KittyControlData {
+                image_id: Some(2),
+                placement_id: Some(3),
+                parent_image_id: Some(1),
+                display_cols: Some(1),
+                display_rows: Some(1),
+                h_offset: Some(h),
+                v_offset: Some(v),
+                ..KittyControlData::default()
+            })
+        };
+        handler.handle_kitty_graphics(put(1, 1));
+        let _ = recv_response(&rx);
+        let first = stored_placement(&handler, 2).expect("child stored");
+        assert_eq!(cells_showing_image(&handler, 2), 1);
+
+        handler.handle_kitty_graphics(put(3, 4));
+        let _ = recv_response(&rx);
+
+        assert_eq!(
+            handler
+                .buffer()
+                .placements()
+                .iter()
+                .filter(|p| p.key.image_id == 2)
+                .count(),
+            1,
+            "one stored placement"
+        );
+        let second = stored_placement(&handler, 2).expect("child stored");
+        assert_eq!(second.instance, first.instance);
+        assert_eq!(cells_showing_image(&handler, 2), 1, "no stale cells remain");
+        let child = resolved_placement(&handler, 2).expect("child resolves");
+        assert_eq!(resolved_origin(&child), (RowNumber::new(6), 4));
+        let index = handler
+            .buffer()
+            .row_index_of(child.origin_row)
+            .expect("retained");
+        assert!(handler.buffer().rows()[index].cells()[4].has_image());
+        let old_index = handler
+            .buffer()
+            .row_index_of(RowNumber::new(3))
+            .expect("retained");
+        assert!(!handler.buffer().rows()[old_index].cells()[2].has_image());
+    }
+
+    /// A virtual parent partly scrolled out of the window: the child is
+    /// positioned from the placeholder cells the window still holds (the
+    /// minimum row among those), and not at all when it holds none.
+    #[test]
+    fn virtual_parent_partly_out_of_the_window_resolves_from_the_visible_placeholders() {
+        let (mut handler, _rx) = kitty_handler();
+        // 24-row screen; 30 rows retained, so rows 0..=5 are scrollback.
+        grow_buffer_rows(&mut handler, 30);
+        register_virtual(&mut handler, 42, 0);
+        // A 2x2 placeholder block whose first row (5) is above the window and
+        // whose second row (6) is the window's first.
+        stamp_parent_placeholder_block(&mut handler, 42, 0, 5, 3, 2, 2);
+        store_virtual_child(&mut handler, 99, (42, 0), (1, 1));
+
+        let in_window = handler.buffer().placements_in_window(0, 0);
+        let child = in_window
+            .iter()
+            .find(|p| p.image_id == 99)
+            .expect("the visible placeholder row positions the child");
+        assert_eq!(
+            resolved_origin(child),
+            (RowNumber::new(7), 4),
+            "minimum visible row (6) + V=1, minimum column (3) + H=1; not the \
+             scrolled-off row 5"
+        );
+
+        // A window that also holds the scrolled-off row sees the whole block.
+        let extended = handler.buffer().placements_in_window(0, 1);
+        let child = extended
+            .iter()
+            .find(|p| p.image_id == 99)
+            .expect("the extended window holds the whole block");
+        assert_eq!(resolved_origin(child), (RowNumber::new(6), 4));
+
+        // The same placeholders, all in scrollback: nothing positions the child.
+        handler.buffer_mut().clear_image_placements_by_id(42);
+        stamp_parent_placeholder_block(&mut handler, 42, 0, 1, 3, 2, 2);
+        assert!(
+            handler
+                .buffer()
+                .placements_in_window(0, 0)
+                .iter()
+                .all(|p| p.image_id != 99),
+            "no placeholder cell in the window, so the child is not listed"
         );
     }
 
@@ -8244,20 +8205,23 @@ mod tests {
         );
     }
 
-    #[test]
-    fn kitty_delete_by_id_cascades_to_relative_children() {
+    /// Place a parent (image 42) and one relative child (image 99) of it, then
+    /// delete the parent's placements by id with `free_data` as given.
+    fn delete_parent_of_relative_child(
+        handler: &mut TerminalHandler,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        free_data: bool,
+    ) {
         use freminal_common::buffer_states::kitty_graphics::{KittyAction, KittyDeleteTarget};
-
-        let (mut handler, rx) = kitty_handler();
 
         // Parent A (id=42).
         let cmd_a = kitty_rgba_2x2_cmd(KittyAction::TransmitAndDisplay);
         handler.handle_kitty_graphics(cmd_a);
-        let _ = recv_response(&rx);
+        let _ = recv_response(rx);
 
         // Child B (id=99) relative to A.
-        transmit_only(&mut handler, 99);
-        let _ = recv_response(&rx);
+        transmit_only(handler, 99);
+        let _ = recv_response(rx);
         let put_cmd = kitty_put_cmd(&KittyControlData {
             image_id: Some(99),
             parent_image_id: Some(42),
@@ -8266,43 +8230,60 @@ mod tests {
             ..KittyControlData::default()
         });
         handler.handle_kitty_graphics(put_cmd);
-        let _ = recv_response(&rx);
+        let _ = recv_response(rx);
 
-        assert!(handler.active_real_placements().contains_key(&(42, 0)));
-        assert!(handler.active_real_placements().contains_key(&(99, 0)));
+        assert!(stored_placement(handler, 42).is_some());
+        assert!(stored_placement(handler, 99).is_some());
+        assert!(any_cell_shows_image(handler, 99), "setup: child stamped");
 
-        // Delete A by id, uppercase `I` — the cascade to relative children
-        // (real_placements pruning + child cell clearing) only fires on the
-        // data-freeing path, so this must use the uppercase
-        // form rather than lowercase `i`.
         let delete_cmd = KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::Delete),
                 delete_target: Some(KittyDeleteTarget::ById),
                 image_id: Some(42),
-                delete_free_data: true,
+                delete_free_data: free_data,
                 ..KittyControlData::default()
             },
             payload: Vec::new(),
         };
         handler.handle_kitty_graphics(delete_cmd);
+    }
+
+    /// Both cases of `d=i` remove the parent's placements, and with them the
+    /// relative child and its cells. The case only decides whether image data
+    /// is freed.
+    #[test]
+    fn kitty_delete_by_id_cascades_to_relative_children_lowercase() {
+        let (mut handler, rx) = kitty_handler();
+        delete_parent_of_relative_child(&mut handler, &rx, false);
 
         assert!(
-            !handler.active_real_placements().contains_key(&(42, 0)),
-            "deleted parent must be removed from real_placements"
+            stored_placement(&handler, 42).is_none(),
+            "deleted parent must leave the store"
         );
         assert!(
-            !handler.active_real_placements().contains_key(&(99, 0)),
-            "cascade-deleted child must be removed from real_placements"
+            stored_placement(&handler, 99).is_none(),
+            "the child goes with its parent, even for a lowercase delete"
         );
+        assert!(
+            !any_cell_shows_image(&handler, 99),
+            "cascade delete must clear the child's stamped cells"
+        );
+        assert!(
+            handler.buffer().image_store().contains(99),
+            "lowercase keeps the child's image data"
+        );
+    }
 
-        let has_image_99 = handler.buffer().rows().iter().any(|row| {
-            row.cells()
-                .iter()
-                .any(|c| c.image_placement().is_some_and(|p| p.image_id == 99))
-        });
+    #[test]
+    fn kitty_delete_by_id_cascades_to_relative_children() {
+        let (mut handler, rx) = kitty_handler();
+        delete_parent_of_relative_child(&mut handler, &rx, true);
+
+        assert!(stored_placement(&handler, 42).is_none());
+        assert!(stored_placement(&handler, 99).is_none());
         assert!(
-            !has_image_99,
+            !any_cell_shows_image(&handler, 99),
             "cascade delete must clear the child's stamped cells"
         );
     }
@@ -8336,22 +8317,23 @@ mod tests {
             "expected success (register-only), got: {response}"
         );
 
-        let child = handler
-            .active_real_placements()
-            .get(&(99, 0))
-            .copied()
-            .expect("child B registered against virtual parent");
-        assert_eq!(child.parent, Some((42, 0)));
+        let child = stored_placement(&handler, 99).expect("child B stored against virtual parent");
+        assert_eq!(
+            child.anchor,
+            PlacementAnchor::RelativeToVirtual {
+                parent: PlacementKey {
+                    image_id: 42,
+                    placement_id: 0,
+                },
+                h: 0,
+                v: 0,
+            }
+        );
 
         // No image cells were stamped for B — positioning is deferred to
         // render time.
-        let has_image_99 = handler.buffer().rows().iter().any(|row| {
-            row.cells()
-                .iter()
-                .any(|c| c.image_placement().is_some_and(|p| p.image_id == 99))
-        });
         assert!(
-            !has_image_99,
+            !any_cell_shows_image(&handler, 99),
             "a child of a virtual parent must not be stamped yet"
         );
     }
@@ -8433,6 +8415,47 @@ mod tests {
         handler.register_virtual_placement(&control, image_id, 2, 2);
     }
 
+    /// Store a one-cell placement of `child_image` relative to the virtual
+    /// placement `(parent_image, parent_placement)`, `h` columns and `v` rows
+    /// from its placeholder cells.
+    fn store_virtual_child(
+        handler: &mut TerminalHandler,
+        child_image: u64,
+        (parent_image, parent_placement): (u64, u32),
+        (h, v): (i32, i32),
+    ) -> PlacementInstance {
+        handler
+            .buffer_mut()
+            .place_relative_image(Placement {
+                key: PlacementKey {
+                    image_id: child_image,
+                    placement_id: 0,
+                },
+                instance: PlacementInstance::new(),
+                protocol: ImageProtocol::Kitty,
+                image_number: None,
+                anchor: PlacementAnchor::RelativeToVirtual {
+                    parent: PlacementKey {
+                        image_id: parent_image,
+                        placement_id: parent_placement,
+                    },
+                    h,
+                    v,
+                },
+                size: PlacementSize {
+                    cols: 1,
+                    rows: 1,
+                    mode: ImageSizeMode::ExplicitCells,
+                },
+                z_index: 0,
+                source_crop: None,
+                subcell_offset: None,
+                clip: RowClip::default(),
+                revision: PlacementsGeneration::default(),
+            })
+            .expect("a relative-to-virtual anchor is always accepted")
+    }
+
     /// Find every cell in `placements` carrying `image_id`, returning
     /// `(min_row, min_col)` among them, or `None` if no such cell exists.
     fn min_row_col_for_image(
@@ -8464,8 +8487,8 @@ mod tests {
         // (min row=2, min col=5).
         stamp_parent_placeholder_block(&mut handler, 42, 0, 2, 5, 2, 2);
 
-        // Child (99, 0), a single cell, registered with H=1, V=1.
-        handler.insert_real_placement(99, 0, RowNumber::new(0), 0, 1, 1, Some((42, 0)), 0, 1, 1, 1);
+        // Child (99, 0), a single cell, stored with H=1, V=1.
+        store_virtual_child(&mut handler, 99, (42, 0), (1, 1));
 
         let term_width = handler.win_size().0;
         let placements = handler.visible_image_placements_extended(0, 0);
@@ -8474,6 +8497,11 @@ mod tests {
             .expect("child (99) should be injected");
         assert_eq!(row, 3, "child row = parent min row (2) + V=1");
         assert_eq!(col, 6, "child col = parent min col (5) + H=1");
+
+        // The snapshot's placement list resolves the same child to the same
+        // cell, from the same placeholder cells.
+        let resolved = resolved_placement(&handler, 99).expect("child resolves in the list");
+        assert_eq!(resolved_origin(&resolved), (RowNumber::new(3), 6));
     }
 
     #[test]
@@ -8485,7 +8513,7 @@ mod tests {
         stamp_parent_placeholder_block(&mut handler, 42, 0, 2, 5, 2, 2);
 
         // Child with H=0, V=0.
-        handler.insert_real_placement(99, 0, RowNumber::new(0), 0, 1, 1, Some((42, 0)), 0, 0, 0, 1);
+        store_virtual_child(&mut handler, 99, (42, 0), (0, 0));
 
         let term_width = handler.win_size().0;
         let placements = handler.visible_image_placements_extended(0, 0);
@@ -8505,7 +8533,7 @@ mod tests {
         // cells for it — simulates it having scrolled entirely out of the
         // visible window.
         register_virtual(&mut handler, 42, 0);
-        handler.insert_real_placement(99, 0, RowNumber::new(0), 0, 1, 1, Some((42, 0)), 0, 1, 1, 1);
+        store_virtual_child(&mut handler, 99, (42, 0), (1, 1));
 
         let term_width = handler.win_size().0;
         let placements = handler.visible_image_placements_extended(0, 0);
@@ -8514,25 +8542,31 @@ mod tests {
             min_row_col_for_image(&placements, term_width, 99).is_none(),
             "child of a fully-scrolled-off parent must not be injected"
         );
+        assert!(
+            resolved_placement(&handler, 99).is_none(),
+            "nor listed: its parent's placeholder cells are not in the window"
+        );
+        assert!(
+            stored_placement(&handler, 99).is_some(),
+            "but it stays stored, and shows again when the placeholders return"
+        );
     }
 
     #[test]
     fn real_parent_child_not_double_injected() {
         // A real-parent relative child is already stamped into the buffer
-        // at placement time; since its parent key lives in `real_placements`
-        // (not a virtual placement), `inject_virtual_parent_relatives`
-        // must skip it entirely rather than moving or duplicating it.
-        let (mut handler, _rx) = kitty_handler();
+        // at placement time; its anchor is relative to a placement (not a
+        // virtual placement), so `inject_virtual_parent_relatives` must skip
+        // it entirely rather than moving or duplicating it.
+        let (mut handler, rx) = kitty_handler();
         grow_buffer_rows(&mut handler, 3);
 
-        // Real (non-virtual) parent placement (42, 0).
-        handler.insert_real_placement(42, 0, RowNumber::new(0), 0, 1, 1, None, 0, 0, 0, 1);
+        // Real (non-virtual) parent placement of image 42 at (0, 0).
+        handler.buffer_mut().set_cursor_pos(Some(0), Some(0));
+        place_at_cursor(&mut handler, &rx, 42);
 
-        // Child (99, 0) already stamped at (1, 0) — as placement would have
-        // done via `place_image_at` — with parent = (42, 0), h=1, v=1
-        // (irrelevant here since the parent is real, not virtual).
-        stamp_parent_placeholder_block(&mut handler, 99, 0, 1, 0, 1, 1);
-        handler.insert_real_placement(99, 0, RowNumber::new(1), 0, 1, 1, Some((42, 0)), 0, 1, 1, 1);
+        // Child image 99 at H=1, V=1 from it: stamped once, at (1, 1).
+        let _ = place_relative_child_at(&mut handler, &rx, 99, 42, (1, 1));
 
         let term_width = handler.win_size().0;
         let placements = handler.visible_image_placements_extended(0, 0);
@@ -8548,7 +8582,7 @@ mod tests {
             .collect();
         assert_eq!(
             matches,
-            vec![(1, 0)],
+            vec![(1, 1)],
             "real-parent child must remain exactly where it was stamped, not moved/duplicated"
         );
     }
@@ -8559,7 +8593,7 @@ mod tests {
         grow_buffer_rows(&mut handler, 10);
 
         register_virtual(&mut handler, 42, 0);
-        handler.insert_real_placement(99, 0, RowNumber::new(0), 0, 1, 1, Some((42, 0)), 0, 1, 0, 1);
+        store_virtual_child(&mut handler, 99, (42, 0), (1, 0));
 
         // First position: parent placeholder at (2, 5).
         stamp_parent_placeholder_block(&mut handler, 42, 0, 2, 5, 1, 1);
@@ -8568,6 +8602,10 @@ mod tests {
         let (row_before, col_before) = min_row_col_for_image(&placements_before, term_width, 99)
             .expect("child should be injected at first parent position");
         assert_eq!((row_before, col_before), (2, 6), "child follows H=1,V=0");
+        assert_eq!(
+            resolved_origin(&resolved_placement(&handler, 99).expect("listed")),
+            (RowNumber::new(2), 6)
+        );
 
         // Simulate scroll/reflow moving the parent's placeholder cell to a
         // different position (7, 1) — clear the old cell first so it isn't
@@ -8582,6 +8620,11 @@ mod tests {
             (row_after, col_after),
             (7, 2),
             "child must be re-derived from the parent's new position, not cached"
+        );
+        assert_eq!(
+            resolved_origin(&resolved_placement(&handler, 99).expect("listed")),
+            (RowNumber::new(7), 2),
+            "the list follows the parent too"
         );
     }
 
@@ -14239,7 +14282,7 @@ mod tests {
     }
 
     /// Regression test: `place_kitty_image`'s `a=T`/Put display
-    /// branch used to call `Buffer::place_image` + `record_real_placement`
+    /// branch used to call `Buffer::place_image`
     /// without ever checking `control.no_cursor_movement` — only the `a=p`
     /// path (`stamp_kitty_put`) implemented the C=1 save/restore. This test
     /// previously passed for the WRONG reason: with a 1-row image, the old
@@ -17540,7 +17583,7 @@ mod tests {
             .image_store_mut()
             .insert_protocol_retained(with_frame);
         assert!(cells_showing_image(&handler, 5) > 0);
-        assert!(handler.active_real_placements().contains_key(&(5, 0)));
+        assert!(stored_placement(&handler, 5).is_some());
         assert!(handler.buffer().virtual_placement_for(5, 3).is_some());
         let _ = drain_pty_text(&rx);
 
@@ -17555,7 +17598,7 @@ mod tests {
 
         assert_eq!(drain_pty_text(&rx), vec![apc("i=5;OK")]);
         assert_eq!(cells_showing_image(&handler, 5), 0);
-        assert!(!handler.active_real_placements().contains_key(&(5, 0)));
+        assert!(stored_placement(&handler, 5).is_none());
         assert!(handler.buffer().virtual_placement_for(5, 3).is_none());
         let stored = handler.buffer().image_store().get(5).expect("new image");
         assert_eq!((stored.width_px, stored.height_px), (1, 1));
@@ -17576,14 +17619,14 @@ mod tests {
         }));
         let _ = drain_pty_text(&rx);
         assert!(cells_showing_image(&handler, 99) > 0);
-        assert!(handler.active_real_placements().contains_key(&(99, 0)));
+        assert!(stored_placement(&handler, 99).is_some());
 
         let mut cmd = kitty_rgba_2x2_cmd(KittyAction::Transmit);
         cmd.control.image_id = Some(5);
         handler.handle_kitty_graphics(cmd);
 
         assert_eq!(cells_showing_image(&handler, 99), 0);
-        assert!(!handler.active_real_placements().contains_key(&(99, 0)));
+        assert!(stored_placement(&handler, 99).is_none());
         assert!(
             handler.buffer().image_store().contains(99),
             "the child image's data stays; only its placement hangs off the parent"
@@ -17608,7 +17651,7 @@ mod tests {
         );
         assert!(!handler.buffer().image_store().contains(5));
         assert_eq!(cells_showing_image(&handler, 5), 0);
-        assert!(!handler.active_real_placements().contains_key(&(5, 0)));
+        assert!(stored_placement(&handler, 5).is_none());
     }
 
     #[test]

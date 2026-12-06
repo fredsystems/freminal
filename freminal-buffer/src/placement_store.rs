@@ -358,6 +358,17 @@ impl fmt::Display for PlacementError {
 
 impl std::error::Error for PlacementError {}
 
+/// A placement a relative placement can be positioned from: a placement on
+/// screen, or a virtual placement whose Unicode placeholder cells are on
+/// screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacementRef {
+    /// A placement the store holds.
+    Real(PlacementInstance),
+    /// A virtual placement, named by its key.
+    Virtual(PlacementKey),
+}
+
 /// What [`PlacementStore::insert`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InsertOutcome {
@@ -790,6 +801,79 @@ impl PlacementStore {
                 .get(&key)
                 .and_then(|instance| self.virtuals.get(instance))
         }
+    }
+
+    /// The oldest placement of `image_id`, real or virtual: the one with the
+    /// lowest instance among both kinds. `None` if the image has neither.
+    ///
+    /// This is the placement a relative placement is positioned from when it
+    /// names its parent by image alone: the spec leaves the choice open, and
+    /// the oldest is deterministic.
+    #[must_use]
+    pub fn oldest_of_image(&self, image_id: u64) -> Option<PlacementRef> {
+        let real = self
+            .placements
+            .values()
+            .find(|p| p.key.image_id == image_id)
+            .map(|p| p.instance);
+        let virtual_ = self
+            .virtuals
+            .values()
+            .find(|v| v.key.image_id == image_id)
+            .map(|v| (v.instance, v.key));
+        match (real, virtual_) {
+            (Some(real), Some((instance, key))) => Some(if instance < real {
+                PlacementRef::Virtual(key)
+            } else {
+                PlacementRef::Real(real)
+            }),
+            (Some(real), None) => Some(PlacementRef::Real(real)),
+            (None, Some((_, key))) => Some(PlacementRef::Virtual(key)),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether storing a placement named `key` relative to the placement
+    /// `parent` would make it its own ancestor: `key` names a stored placement
+    /// that is `parent` or one of `parent`'s ancestors. This is the refusal
+    /// [`PlacementStore::insert`] makes
+    /// ([`PlacementError::WouldCycle`]), answered without storing anything. An
+    /// unnamed key never cycles: its placement is new and nothing is relative
+    /// to it yet.
+    #[must_use]
+    pub fn would_cycle(&self, key: PlacementKey, parent: PlacementInstance) -> bool {
+        self.instance_for_key(key)
+            .is_some_and(|target| self.chain_reaches(parent, target))
+    }
+
+    /// How many relative links lie above `instance`: each relative anchor is
+    /// one link, whether it names a placement or a virtual placement, and a
+    /// virtual placement ends the chain. An absolutely anchored placement is
+    /// at 0. `None` if there is no such placement.
+    ///
+    /// The count stops at [`MAX_RELATIVE_PLACEMENT_DEPTH`] `+ 1`: a caller
+    /// bounding the chain only needs to know that it is past the limit.
+    #[must_use]
+    pub fn relative_depth(&self, instance: PlacementInstance) -> Option<usize> {
+        let mut current = self.placements.get(&instance)?;
+        let mut links = 0;
+        while links <= MAX_RELATIVE_PLACEMENT_DEPTH {
+            match current.anchor {
+                PlacementAnchor::Absolute { .. } => break,
+                PlacementAnchor::RelativeToVirtual { .. } => {
+                    links += 1;
+                    break;
+                }
+                PlacementAnchor::RelativeToPlacement { parent, .. } => {
+                    links += 1;
+                    let Some(next) = self.placements.get(&parent) else {
+                        break;
+                    };
+                    current = next;
+                }
+            }
+        }
+        Some(links)
     }
 
     /// Remove every placement and virtual placement. The generation advances
@@ -1953,5 +2037,165 @@ mod tests {
         store.update(instance, |p| p.clip.bottom = 1).unwrap();
         let resolved = store.resolve(instance, no_virtuals).unwrap();
         assert_eq!(resolved.clip, RowClip { top: 1, bottom: 1 });
+    }
+
+    // ----- oldest_of_image and relative_depth ---------------------------
+
+    #[test]
+    fn oldest_of_image_is_none_without_a_placement() {
+        let mut store = PlacementStore::new();
+        assert_eq!(store.oldest_of_image(1), None);
+        insert_ok(&mut store, put(2, 0, abs(0, 0)));
+        store.insert_virtual(virt(3, 0));
+        assert_eq!(store.oldest_of_image(1), None, "other images do not count");
+    }
+
+    #[test]
+    fn oldest_of_image_picks_the_lowest_instance_among_real_placements() {
+        let mut store = PlacementStore::new();
+        let first = insert_ok(&mut store, put(1, 0, abs(0, 0))).instance;
+        insert_ok(&mut store, put(1, 4, abs(1, 0)));
+        insert_ok(&mut store, put(1, 0, abs(2, 0)));
+        assert_eq!(
+            store.oldest_of_image(1),
+            Some(PlacementRef::Real(first)),
+            "the oldest, not the newest and not the lowest placement id"
+        );
+    }
+
+    #[test]
+    fn oldest_of_image_compares_real_and_virtual_placements_together() {
+        let mut store = PlacementStore::new();
+        let key = PlacementKey {
+            image_id: 1,
+            placement_id: 6,
+        };
+        // A virtual placement made first is older than the real one after it.
+        store.insert_virtual(virt(1, 6));
+        insert_ok(&mut store, put(1, 0, abs(0, 0)));
+        assert_eq!(store.oldest_of_image(1), Some(PlacementRef::Virtual(key)));
+
+        // A real placement made first is older than the virtual one after it.
+        let mut store = PlacementStore::new();
+        let real_first = insert_ok(&mut store, put(1, 0, abs(0, 0))).instance;
+        store.insert_virtual(virt(1, 6));
+        assert_eq!(
+            store.oldest_of_image(1),
+            Some(PlacementRef::Real(real_first))
+        );
+    }
+
+    #[test]
+    fn oldest_of_image_follows_removal() {
+        let mut store = PlacementStore::new();
+        let first = insert_ok(&mut store, put(1, 0, abs(0, 0))).instance;
+        let second = insert_ok(&mut store, put(1, 0, abs(1, 0))).instance;
+        let _ = store.remove(first);
+        assert_eq!(store.oldest_of_image(1), Some(PlacementRef::Real(second)));
+    }
+
+    #[test]
+    fn relative_depth_counts_links_and_stops_at_a_virtual_parent() {
+        let mut store = PlacementStore::new();
+        let instances = chain(&mut store, 3, 0, 1);
+        for (depth, instance) in instances.iter().enumerate() {
+            assert_eq!(store.relative_depth(*instance), Some(depth));
+        }
+
+        let key = PlacementKey {
+            image_id: 50,
+            placement_id: 2,
+        };
+        let on_virtual = put(
+            1,
+            0,
+            PlacementAnchor::RelativeToVirtual {
+                parent: key,
+                h: 0,
+                v: 0,
+            },
+        );
+        insert_ok(&mut store, on_virtual);
+        assert_eq!(
+            store.relative_depth(on_virtual.instance),
+            Some(1),
+            "the virtual parent is one link and ends the chain"
+        );
+        let below = put(1, 0, rel(on_virtual.instance, 0, 0));
+        insert_ok(&mut store, below);
+        assert_eq!(store.relative_depth(below.instance), Some(2));
+    }
+
+    #[test]
+    fn relative_depth_is_bounded_and_none_for_a_missing_placement() {
+        let mut store = PlacementStore::new();
+        let instances = chain(&mut store, MAX_RELATIVE_PLACEMENT_DEPTH + 3, 0, 1);
+        assert_eq!(
+            store.relative_depth(*instances.last().expect("non-empty")),
+            Some(MAX_RELATIVE_PLACEMENT_DEPTH + 1),
+            "the walk gives up once the chain is past the limit"
+        );
+        assert_eq!(store.relative_depth(PlacementInstance::new()), None);
+    }
+
+    #[test]
+    fn would_cycle_names_an_ancestor_or_the_parent_itself() {
+        let mut store = PlacementStore::new();
+        let root = put(1, 1, abs(0, 0));
+        insert_ok(&mut store, root);
+        let mid = put(2, 2, rel(root.instance, 0, 1));
+        insert_ok(&mut store, mid);
+        let leaf = put(3, 3, rel(mid.instance, 0, 1));
+        insert_ok(&mut store, leaf);
+
+        let key_of = |p: &Placement| p.key;
+        assert!(
+            store.would_cycle(key_of(&root), leaf.instance),
+            "the root under its own grandchild"
+        );
+        assert!(store.would_cycle(key_of(&mid), leaf.instance));
+        assert!(
+            store.would_cycle(key_of(&leaf), leaf.instance),
+            "a placement under itself"
+        );
+        assert!(
+            !store.would_cycle(key_of(&leaf), root.instance),
+            "a descendant moving up is fine"
+        );
+        assert!(
+            !store.would_cycle(
+                PlacementKey {
+                    image_id: 9,
+                    placement_id: 9
+                },
+                leaf.instance
+            ),
+            "a key that names nothing cannot cycle"
+        );
+        assert!(
+            !store.would_cycle(
+                PlacementKey {
+                    image_id: 1,
+                    placement_id: 0
+                },
+                leaf.instance
+            ),
+            "an unnamed key never cycles"
+        );
+    }
+
+    #[test]
+    fn would_cycle_agrees_with_what_insert_refuses() {
+        let mut store = PlacementStore::new();
+        let root = put(1, 1, abs(0, 0));
+        insert_ok(&mut store, root);
+        let child = put(2, 2, rel(root.instance, 0, 1));
+        insert_ok(&mut store, child);
+        assert!(store.would_cycle(root.key, child.instance));
+        let reput_root = put(1, 1, rel(child.instance, 0, 0));
+        assert_eq!(
+            store.insert(reput_root).unwrap_err(),
+            PlacementError::WouldCycle
+        );
     }
 }

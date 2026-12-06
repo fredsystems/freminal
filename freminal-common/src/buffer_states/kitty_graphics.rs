@@ -853,6 +853,9 @@ pub enum KittyGraphicsError {
     /// A relative placement was also marked virtual (`U=1`).
     #[error("EINVAL:relative placement cannot be virtual")]
     RelativePlacementVirtual,
+    /// A relative placement names itself as its own parent.
+    #[error("EINVAL:a placement cannot be its own parent")]
+    RelativePlacementSelfParent,
     /// The parent placement of a relative placement does not exist.
     #[error("ENOPARENT:parent placement not found")]
     ParentPlacementNotFound,
@@ -1585,6 +1588,10 @@ mod tests {
                 "EINVAL:relative placement cannot be virtual",
             ),
             (
+                E::RelativePlacementSelfParent,
+                "EINVAL:a placement cannot be its own parent",
+            ),
+            (
                 E::ParentPlacementNotFound,
                 "ENOPARENT:parent placement not found",
             ),
@@ -1618,6 +1625,21 @@ mod tests {
         ];
         for (error, wire) in table {
             assert_eq!(error.to_string(), wire, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_self_parent_refusal_is_einval_and_distinct_from_the_other_relative_errors() {
+        use KittyGraphicsError as E;
+        let self_parent = E::RelativePlacementSelfParent.to_string();
+        assert!(self_parent.starts_with("EINVAL:"), "{self_parent}");
+        for other in [
+            E::RelativePlacementVirtual,
+            E::ParentPlacementNotFound,
+            E::RelativePlacementCycle,
+            E::RelativePlacementTooDeep,
+        ] {
+            assert_ne!(self_parent, other.to_string(), "{other:?}");
         }
     }
 

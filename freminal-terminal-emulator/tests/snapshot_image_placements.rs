@@ -244,3 +244,152 @@ fn a_put_bumps_only_the_rows_it_covers() {
         .collect();
     assert_eq!(bumped, vec![1, 2], "rows 2 and 3 (0-based 1 and 2)");
 }
+
+// ---- Relative placements follow their parent -----------------------------
+
+/// Store image `id` (a 1x1 RGB image) without displaying it.
+fn transmit(emu: &mut TerminalEmulator, id: u32) {
+    let bytes = format!("\x1b_Ga=t,f=24,s=1,v=1,i={id},q=2;AAAA\x1b\\");
+    emu.handle_incoming_data(bytes.as_bytes());
+}
+
+/// Put the stored image `id` at the cursor, one cell large, with `keys`
+/// (extra control keys, comma-separated, may be empty).
+fn put_stored(emu: &mut TerminalEmulator, id: u32, keys: &str) {
+    let bytes = format!("\x1b_Ga=p,i={id},c=1,r=1,q=2{keys}\x1b\\");
+    emu.handle_incoming_data(bytes.as_bytes());
+}
+
+/// `(row, column)` of the listed placement of image `id`.
+fn listed_origin(snap: &TerminalSnapshot, id: u64) -> (u64, i64) {
+    let placement = snap
+        .image_placements
+        .iter()
+        .find(|p| p.image_id == id)
+        .unwrap_or_else(|| panic!("image {id} is not in the list"));
+    (placement.origin_row.get(), placement.origin_col)
+}
+
+fn listed_instance(snap: &TerminalSnapshot, id: u64) -> u64 {
+    snap.image_placements
+        .iter()
+        .find(|p| p.image_id == id)
+        .unwrap_or_else(|| panic!("image {id} is not in the list"))
+        .instance
+        .get()
+}
+
+/// Image 1 as a named parent at screen `(row, col)` (1-based, as CUP takes
+/// them) and image 2 as its named child at offset `(h, v)`, on a screen whose
+/// rows all exist already.
+fn parent_and_child(emu: &mut TerminalEmulator, (row, col): (u32, u32), (h, v): (i32, i32)) {
+    scroll(emu, 5);
+    transmit(emu, 1);
+    transmit(emu, 2);
+    emu.handle_incoming_data(format!("\x1b[{row};{col}H").as_bytes());
+    put_stored(emu, 1, ",p=1");
+    put_stored(emu, 2, &format!(",p=1,P=1,Q=1,H={h},V={v}"));
+}
+
+#[test]
+fn a_child_follows_its_parent_when_the_parent_is_re_put_elsewhere() {
+    let (mut emu, _rx) = emulator();
+    parent_and_child(&mut emu, (2, 3), (2, 1));
+    let before = emu.build_snapshot();
+    let (parent_row, parent_col) = listed_origin(&before, 1);
+    assert_eq!(listed_origin(&before, 2), (parent_row + 1, parent_col + 2));
+    let child_instance = listed_instance(&before, 2);
+    let parent_instance = listed_instance(&before, 1);
+
+    emu.handle_incoming_data(b"\x1b[4;6H");
+    put_stored(&mut emu, 1, ",p=1");
+    let after = emu.build_snapshot();
+
+    let (new_row, new_col) = listed_origin(&after, 1);
+    assert_ne!((new_row, new_col), (parent_row, parent_col), "it moved");
+    assert_eq!(listed_instance(&after, 1), parent_instance, "same identity");
+    assert_eq!(
+        listed_origin(&after, 2),
+        (new_row + 1, new_col + 2),
+        "the child's list entry moved with the parent"
+    );
+    assert_eq!(listed_instance(&after, 2), child_instance);
+}
+
+#[test]
+fn a_child_follows_its_parent_through_a_margin_scroll() {
+    let (mut emu, _rx) = emulator();
+    // Parent in screen row 3 (1-based), its child one row below.
+    parent_and_child(&mut emu, (3, 1), (1, 1));
+    let before = emu.build_snapshot();
+    let (parent_row, parent_col) = listed_origin(&before, 1);
+
+    // Margins on rows 2..=4; a line feed at the bottom margin scrolls the
+    // region up and carries the parent (wholly inside it) up one row.
+    emu.handle_incoming_data(b"\x1b[2;4r\x1b[4;1H\n");
+    let after = emu.build_snapshot();
+
+    assert_eq!(
+        listed_origin(&after, 1),
+        (parent_row - 1, parent_col),
+        "the parent scrolled up"
+    );
+    assert_eq!(
+        listed_origin(&after, 2),
+        (parent_row, parent_col + 1),
+        "the child is one row and one column from the parent's new origin"
+    );
+}
+
+#[test]
+fn a_child_follows_its_parent_through_a_reflow() {
+    let (mut emu, _rx) = emulator();
+    // A line that wraps differently at the new width, above the parent.
+    emu.handle_incoming_data("x".repeat(25).as_bytes());
+    emu.handle_incoming_data(b"\r\n");
+    transmit(&mut emu, 1);
+    transmit(&mut emu, 2);
+    put_stored(&mut emu, 1, ",p=1");
+    put_stored(&mut emu, 2, ",p=1,P=1,Q=1,H=1,V=0");
+    let before = emu.build_snapshot();
+    let parent_before = listed_origin(&before, 1);
+
+    let _ = emu.set_win_size(10, 5, 8, 16);
+    let after = emu.build_snapshot();
+
+    let (parent_row, parent_col) = listed_origin(&after, 1);
+    assert_ne!(
+        (parent_row, parent_col),
+        parent_before,
+        "the reflow moved the parent"
+    );
+    assert_eq!(
+        listed_origin(&after, 2),
+        (parent_row, parent_col + 1),
+        "the child is still one column right of its parent"
+    );
+}
+
+#[test]
+fn deleting_a_parent_removes_its_child_whatever_the_case_of_the_delete() {
+    for delete in ["a=d,d=i,i=1,q=2", "a=d,d=I,i=1,q=2"] {
+        let (mut emu, _rx) = emulator();
+        parent_and_child(&mut emu, (2, 1), (1, 1));
+        let before = emu.build_snapshot();
+        assert_eq!(listed_ids(&before), vec![1, 2], "setup");
+        assert_eq!(cell_placement_count(&before), 2, "setup: both stamped");
+
+        emu.handle_incoming_data(format!("\x1b_G{delete}\x1b\\").as_bytes());
+        let after = emu.build_snapshot();
+
+        assert!(
+            after.image_placements.is_empty(),
+            "{delete}: the parent and its child are gone from the list"
+        );
+        assert_eq!(
+            cell_placement_count(&after),
+            0,
+            "{delete}: the child's cells are cleared too"
+        );
+    }
+}

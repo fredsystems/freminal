@@ -15,8 +15,6 @@
 //! `TerminalState` owns a further slice of reset state (DECCKM, DECNKM, the
 //! parser) and resets it itself.
 
-use std::collections::HashMap;
-
 use freminal_buffer::buffer::Buffer;
 use freminal_common::buffer_states::{
     charset::CharsetState,
@@ -31,12 +29,9 @@ use freminal_common::buffer_states::{
         s8c1t::S8c1t, xt_rev_wrap2::XtRevWrap2,
     },
     progress::ProgressReport,
-    row_number::RowNumber,
 };
 
-use super::{
-    KittyTransfer, RealPlacement, ScreenScoped, TerminalHandler, cursor_ops::SavedDecscState,
-};
+use super::{KittyTransfer, ScreenScoped, TerminalHandler, cursor_ops::SavedDecscState};
 
 /// Which reset [`TerminalHandler::reset`] performs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,19 +41,6 @@ pub enum ResetKind {
     /// DECSTR (`CSI ! p`): the Table 5-9 subset of modes and attributes; the
     /// screen content and the live cursor position are left alone.
     Soft,
-}
-
-/// Drop the real Kitty placements of both screens and re-base the prune
-/// cursors. The virtual placements live in the buffer's placement stores,
-/// which `Buffer::full_reset` empties.
-fn clear_kitty_placements(
-    real_placements: &mut ScreenScoped<HashMap<(u64, u32), RealPlacement>>,
-    placement_prune_base: &mut ScreenScoped<RowNumber>,
-) {
-    for placements in real_placements.both_mut() {
-        placements.clear();
-    }
-    *placement_prune_base = ScreenScoped::new(RowNumber::ZERO, RowNumber::ALTERNATE_BASE);
 }
 
 /// RIS returns the parser-facing modes to their defaults: ANSI mode (dropping
@@ -112,11 +94,6 @@ impl TerminalHandler {
     ///
     /// `Hard` does not restore the DECCOLM width; [`Self::full_reset`] does,
     /// because that needs the buffer's pre-reset width.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the exhaustive destructuring has one line per field, so that classifying \
-                  a new field is a compile error; splitting it would defeat that check"
-    )]
     pub(crate) fn reset(&mut self, kind: ResetKind) {
         // No `..`: adding a field without classifying it is a compile error.
         let Self {
@@ -152,8 +129,6 @@ impl TerminalHandler {
             progress_updated_at,
             multipart_state,
             kitty_transfer,
-            real_placements,
-            placement_prune_base,
             prev_placeholder,
             cell_pixel_width: _, // font metrics, not terminal state: survives both
             cell_pixel_height: _, // font metrics, not terminal state: survives both
@@ -212,7 +187,8 @@ impl TerminalHandler {
                 color_state.reset_dynamic_all();
                 *multipart_state = None;
                 *kitty_transfer = KittyTransfer::Idle;
-                clear_kitty_placements(real_placements, placement_prune_base);
+                // Both screens' placement stores (relative and virtual
+                // placements included) are emptied by `buffer.full_reset()`.
                 *prev_placeholder = None;
                 *application_escape_key = ApplicationEscapeKey::Reset;
                 *in_band_resize_enabled = InBandResizeMode::Reset;

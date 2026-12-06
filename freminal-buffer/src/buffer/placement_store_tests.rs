@@ -200,7 +200,7 @@ fn two_unnamed_puts_of_one_image_are_two_placements() {
 }
 
 #[test]
-fn a_named_re_put_keeps_one_placement_with_the_new_cell_instance() {
+fn a_named_re_put_keeps_one_placement_and_its_instance_on_the_new_cells() {
     let mut buf = alt_buf(20, 10);
     let id = next_image_id();
     let mut first = Put::kitty(id, 10, 2, 2);
@@ -212,7 +212,11 @@ fn a_named_re_put_keeps_one_placement_with_the_new_cell_instance() {
     place(&mut buf, &second, (4, 6));
 
     let stored = only_placement(&buf);
-    assert_eq!(stored.instance, PlacementInstance::from_raw(11));
+    assert_eq!(
+        stored.instance,
+        PlacementInstance::from_raw(10),
+        "the placement keeps its identity, so placements relative to it follow it"
+    );
     assert_eq!(
         origin_of(stored),
         (buf.rows.number_of(6), 4),
@@ -224,14 +228,15 @@ fn a_named_re_put_keeps_one_placement_with_the_new_cell_instance() {
     };
     assert_eq!(
         buf.placements().instance_for_key(key),
-        Some(PlacementInstance::from_raw(11))
+        Some(PlacementInstance::from_raw(10))
     );
-    // The instance in the store is the one the new cells carry.
+    // The new cells carry the instance the store kept, not the one the put
+    // minted.
     let stamped = buf.rows[6].cells_for_image_scan()[4]
         .image_placement()
         .unwrap()
         .placement_instance;
-    assert_eq!(stamped, 11);
+    assert_eq!(stamped, 10);
 }
 
 #[test]
@@ -1073,4 +1078,334 @@ fn the_alternate_clears_and_ris_empty_the_virtual_placements() {
     assert!(!buf.has_virtual_placements());
     buf.switch_to_alternate();
     assert!(!buf.has_virtual_placements());
+}
+
+// ----- relative placements ----------------------------------------------
+
+use crate::placement_store::PlacementError;
+
+/// A relative placement of `image_id` (a one-cell tile), `placement_id`
+/// naming it (0 leaves it unnamed), `(h, v)` from `parent`.
+fn relative(
+    image_id: u64,
+    placement_id: u32,
+    parent: PlacementInstance,
+    (h, v): (i32, i32),
+) -> Placement {
+    Placement {
+        key: PlacementKey {
+            image_id,
+            placement_id,
+        },
+        instance: PlacementInstance::new(),
+        protocol: ImageProtocol::Kitty,
+        image_number: None,
+        anchor: PlacementAnchor::RelativeToPlacement { parent, h, v },
+        size: PlacementSize {
+            cols: 1,
+            rows: 1,
+            mode: ImageSizeMode::ExplicitCells,
+        },
+        z_index: 0,
+        source_crop: None,
+        subcell_offset: None,
+        clip: crate::placement_store::RowClip::default(),
+        revision: crate::placement_store::PlacementsGeneration::default(),
+    }
+}
+
+/// How many cells of the buffer show image `image_id`.
+fn cells_of(buf: &Buffer, image_id: u64) -> usize {
+    buf.rows
+        .iter()
+        .flat_map(|row| row.cells_for_image_scan().iter())
+        .filter(|cell| {
+            cell.image_placement()
+                .is_some_and(|p| p.image_id == image_id)
+        })
+        .count()
+}
+
+/// A screen holding a parent placement of image `parent_image` at
+/// `(col, row)` and a child of image `child_image` `(h, v)` from it.
+fn parent_and_child(
+    buf: &mut Buffer,
+    (parent_image, child_image): (u64, u64),
+    parent_put: &Put,
+    at: (usize, usize),
+    offset: (i32, i32),
+) -> (PlacementInstance, PlacementInstance) {
+    place(buf, parent_put, at);
+    let parent = buf
+        .placements()
+        .iter()
+        .find(|p| p.key.image_id == parent_image)
+        .expect("the parent was recorded")
+        .instance;
+    store_image(buf, child_image, 1, 1);
+    let child = buf
+        .place_relative_image(relative(child_image, 0, parent, offset))
+        .expect("the parent is stored");
+    (parent, child)
+}
+
+#[test]
+fn a_relative_placement_is_stored_with_its_anchor_and_stamped_at_the_resolved_cell() {
+    let mut buf = alt_buf(20, 10);
+    let (parent_id, child_id) = (next_image_id(), next_image_id());
+    let (parent, child) = parent_and_child(
+        &mut buf,
+        (parent_id, child_id),
+        &Put::kitty(parent_id, 30, 2, 2),
+        (3, 2),
+        (4, 3),
+    );
+
+    let stored = buf.placements().get(child).expect("the child is stored");
+    assert_eq!(
+        stored.anchor,
+        PlacementAnchor::RelativeToPlacement { parent, h: 4, v: 3 }
+    );
+    let resolved = buf
+        .resolved_placements()
+        .iter()
+        .find(|p| p.instance == child)
+        .copied()
+        .expect("the child resolves");
+    assert_eq!(
+        (resolved.origin_row, resolved.origin_col),
+        (buf.rows.number_of(5), 7),
+        "the parent's origin (row 2, column 3) plus (4, 3)"
+    );
+    // Stamped once at that cell, under the store's instance.
+    let stamped = buf.rows[5].cells_for_image_scan()[7]
+        .image_placement()
+        .expect("the child's cell");
+    assert_eq!(stamped.image_id, child_id);
+    assert_eq!(stamped.placement_instance, child.get());
+    assert_eq!(cells_of(&buf, child_id), 1);
+}
+
+#[test]
+fn a_relative_re_put_replaces_in_place_and_leaves_no_stale_cells() {
+    let mut buf = alt_buf(20, 10);
+    let (parent_id, child_id) = (next_image_id(), next_image_id());
+    let (parent, first) = parent_and_child(
+        &mut buf,
+        (parent_id, child_id),
+        &Put::kitty(parent_id, 30, 2, 2),
+        (3, 2),
+        (1, 1),
+    );
+    // A named child, so a second put names the same placement.
+    let named = buf
+        .place_relative_image(relative(child_id, 6, parent, (1, 1)))
+        .expect("stored");
+    assert_ne!(named, first, "an unnamed child is a placement of its own");
+    let before = cells_of(&buf, child_id);
+
+    let again = buf
+        .place_relative_image(relative(child_id, 6, parent, (5, 4)))
+        .expect("stored");
+
+    assert_eq!(again, named, "a named re-put keeps its instance");
+    assert_eq!(
+        buf.placements()
+            .iter()
+            .filter(|p| p.key.image_id == child_id && p.key.placement_id == 6)
+            .count(),
+        1
+    );
+    assert_eq!(
+        cells_of(&buf, child_id),
+        before,
+        "the old cells went and the new ones took their place"
+    );
+    assert!(
+        buf.rows[3].cells_for_image_scan()[4]
+            .image_placement()
+            .is_none_or(|p| p.placement_instance != named.get()),
+        "the old cell is clear"
+    );
+    assert!(
+        buf.rows[6].cells_for_image_scan()[8]
+            .image_placement()
+            .is_some_and(|p| p.placement_instance == named.get()),
+        "the new cell carries the kept instance"
+    );
+}
+
+#[test]
+fn a_relative_placement_with_a_missing_parent_or_a_cycle_is_refused_and_changes_nothing() {
+    let mut buf = alt_buf(20, 10);
+    let id = next_image_id();
+    store_image(&mut buf, id, 1, 1);
+    let generation = buf.placements().generation();
+
+    assert_eq!(
+        buf.place_relative_image(relative(id, 0, PlacementInstance::new(), (0, 0))),
+        Err(PlacementError::MissingParent)
+    );
+    assert_eq!(buf.placements().generation(), generation);
+    assert_eq!(cells_of(&buf, id), 0);
+
+    // A cycle: re-put a parent under its own child.
+    let mut put = Put::kitty(id, 50, 1, 1);
+    put.placement_id = Some(1);
+    place(&mut buf, &put, (0, 0));
+    let root = buf.placements().iter().next().unwrap().instance;
+    let child = buf
+        .place_relative_image(relative(id + 1, 2, root, (1, 1)))
+        .expect("stored");
+    let cells = cells_of(&buf, id);
+    assert_eq!(
+        buf.place_relative_image(relative(id, 1, child, (0, 0))),
+        Err(PlacementError::WouldCycle)
+    );
+    assert_eq!(cells_of(&buf, id), cells, "no cell was touched");
+}
+
+/// Every way the buffer removes a parent's placement takes its relative
+/// children's cells with it.
+#[test]
+fn removing_a_parent_clears_the_cells_of_its_relative_children() {
+    type Remove = fn(&mut Buffer, u64);
+    let removals: [(&str, Remove); 5] = [
+        ("by image id", |buf, id| {
+            buf.clear_image_placements_by_id(id);
+        }),
+        ("by placement", |buf, id| {
+            buf.clear_image_placements_by_placement(id, 5);
+        }),
+        ("by z-index", |buf, _| {
+            buf.clear_image_placements_by_z_index(-3);
+        }),
+        ("of the image", |buf, id| buf.remove_placements_of_image(id)),
+        ("erase display", |buf, _| buf.erase_display()),
+    ];
+    for (name, remove) in removals {
+        let mut buf = alt_buf(20, 10);
+        let (parent_id, child_id) = (next_image_id(), next_image_id());
+        let mut put = Put::kitty(parent_id, 30, 2, 2);
+        put.placement_id = Some(5);
+        put.z_index = -3;
+        let (_, child) = parent_and_child(&mut buf, (parent_id, child_id), &put, (3, 2), (1, 1));
+        assert_eq!(cells_of(&buf, child_id), 1, "{name}: setup");
+
+        remove(&mut buf, parent_id);
+
+        assert!(
+            buf.placements().get(child).is_none(),
+            "{name}: the child left the store"
+        );
+        assert_eq!(
+            cells_of(&buf, child_id),
+            0,
+            "{name}: and its cells are cleared"
+        );
+        assert_eq!(buf.image_cell_count, cells_of_all(&buf), "{name}: count");
+    }
+}
+
+/// Every image cell the buffer holds, for the cell-count invariant.
+fn cells_of_all(buf: &Buffer) -> usize {
+    buf.rows
+        .iter()
+        .flat_map(|row| row.cells_for_image_scan().iter())
+        .filter(|cell| cell.has_image())
+        .count()
+}
+
+#[test]
+fn evicting_a_parents_rows_clears_its_relative_children() {
+    let mut buf = Buffer::new(20, 4);
+    // Every screen row exists, so the child's row can be stamped.
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.set_cursor_pos(Some(0), Some(0));
+    let (parent_id, child_id) = (next_image_id(), next_image_id());
+    // The parent on the first row, its child below it.
+    let (_, child) = parent_and_child(
+        &mut buf,
+        (parent_id, child_id),
+        &Put::kitty(parent_id, 30, 1, 1),
+        (0, 0),
+        (0, 2),
+    );
+    assert_eq!(cells_of(&buf, child_id), 1, "setup");
+
+    // Scroll until the parent's row is evicted from the scrollback.
+    for _ in 0..20_000 {
+        buf.handle_lf();
+        if buf.placements().get(child).is_none() {
+            break;
+        }
+    }
+
+    assert!(
+        buf.placements().iter().all(|p| p.key.image_id != parent_id),
+        "setup: the parent was evicted"
+    );
+    assert!(
+        buf.placements().get(child).is_none(),
+        "the child went with its parent"
+    );
+    assert_eq!(buf.image_cell_count, cells_of_all(&buf));
+}
+
+#[test]
+fn a_parent_re_put_elsewhere_keeps_its_children_following() {
+    let mut buf = alt_buf(20, 10);
+    let (parent_id, child_id) = (next_image_id(), next_image_id());
+    let mut put = Put::kitty(parent_id, 30, 2, 2);
+    put.placement_id = Some(5);
+    let (parent, child) = parent_and_child(&mut buf, (parent_id, child_id), &put, (3, 2), (1, 1));
+
+    // The same named placement again, elsewhere, with a newly minted instance.
+    let mut again = Put::kitty(parent_id, 31, 2, 2);
+    again.placement_id = Some(5);
+    buf.clear_named_placement_cells(parent_id, 5);
+    place(&mut buf, &again, (8, 6));
+
+    assert_eq!(
+        buf.placements().instance_for_key(PlacementKey {
+            image_id: parent_id,
+            placement_id: 5
+        }),
+        Some(parent),
+        "the parent kept its identity"
+    );
+    let resolved = buf
+        .resolved_placements()
+        .iter()
+        .find(|p| p.instance == child)
+        .copied()
+        .expect("the child still resolves");
+    assert_eq!(
+        (resolved.origin_row, resolved.origin_col),
+        (buf.rows.number_of(7), 9),
+        "the child follows: the parent's new origin (row 6, column 8) plus (1, 1)"
+    );
+    assert_eq!(
+        buf.image_cell_count,
+        cells_of_all(&buf),
+        "the cell count agrees with the cells"
+    );
+}
+
+#[test]
+fn clearing_named_placement_cells_leaves_the_store_alone() {
+    let mut buf = alt_buf(20, 10);
+    let id = next_image_id();
+    let mut put = Put::kitty(id, 30, 2, 2);
+    put.placement_id = Some(5);
+    place(&mut buf, &put, (3, 2));
+    let generation = buf.placements().generation();
+
+    buf.clear_named_placement_cells(id, 5);
+
+    assert_eq!(cells_of(&buf, id), 0);
+    assert_eq!(buf.placements().len(), 1, "the placement is still stored");
+    assert_eq!(buf.placements().generation(), generation);
+    buf.clear_named_placement_cells(id, 0);
+    assert_eq!(buf.placements().len(), 1, "an unnamed id names nothing");
 }

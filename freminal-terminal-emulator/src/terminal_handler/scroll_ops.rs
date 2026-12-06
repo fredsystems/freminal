@@ -155,11 +155,10 @@ impl TerminalHandler {
     /// while already on the primary screen performs a DECRC from the primary
     /// slot.
     ///
-    /// The kitty placement maps are per screen, so a switch does not touch
+    /// The kitty placement stores are per screen, so a switch does not touch
     /// them: the alternate screen's placements persist with its image store
     /// across `?47` and `?1047` re-entry.  They are cleared together with the
-    /// screen ([`Self::clear_alternate_screen`]), and a resize prunes the
-    /// parked screen's map against its parked store.
+    /// screen ([`Self::clear_alternate_screen`]).
     ///
     /// A switch that actually changes the active screen also ends the live
     /// OSC 8 hyperlink and drops the kitty unicode-placeholder continuity
@@ -290,9 +289,9 @@ impl TerminalHandler {
         // scroll_offset is owned by ViewState on the GUI side; the PTY thread
         // always passes 0 when resizing.
         let _new_offset = self.buffer.set_size(width, height, 0);
-        // A width change reflows the buffer; carry the row numbers the
-        // handler itself holds (kitty placements) through the same remap.
-        self.apply_buffer_reflow_remap();
+        // A width change reflows the buffer, which leaves its row translation
+        // behind; the handler holds no row numbers, so it only drops it.
+        self.discard_reflow_remap();
 
         if self.in_band_resize_enabled == InBandResizeMode::Set
             && (old_width != width || old_height != height)

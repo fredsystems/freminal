@@ -799,6 +799,65 @@ mod response_matrix {
     }
 
     #[test]
+    fn a_relative_placement_that_is_its_own_parent_is_einval() {
+        let mut term = Term::refusing();
+        assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+        assert_ok(&term.command("a=p,i=1,p=1"), "i=1,p=1");
+        assert_error(&term.command("a=p,i=1,p=1,P=1,Q=1"), "i=1,p=1", "EINVAL");
+    }
+
+    #[test]
+    fn a_relative_placement_naming_a_parent_that_does_not_exist_yet_is_enoparent() {
+        let mut term = Term::refusing();
+        assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+        // (1, 1) is not a placement yet, so the parent lookup fails before the
+        // placement could be recognised as its own parent.
+        assert_error(&term.command("a=p,i=1,p=1,P=1,Q=1"), "i=1,p=1", "ENOPARENT");
+    }
+
+    #[test]
+    fn a_parent_image_without_placements_is_enoparent() {
+        let mut term = Term::refusing();
+        for id in 1..=2 {
+            assert_ok(
+                &term.send(&format!("a=t,i={id},f=32,s=1,v=1"), &PIXEL),
+                &format!("i={id}"),
+            );
+        }
+        assert_error(&term.command("a=p,i=2,P=1"), "i=2", "ENOPARENT");
+    }
+
+    #[test]
+    fn a_virtual_relative_placement_is_einval_before_the_image_is_looked_up() {
+        let mut term = Term::refusing();
+        // Neither image 7 nor image 99 exists: the `U=1` with `P=` refusal
+        // does not depend on either.
+        assert_error(&term.command("a=p,i=7,U=1,P=99,Q=1"), "i=7", "EINVAL");
+    }
+
+    #[test]
+    fn a_cycle_is_reported_before_the_chain_is_too_deep() {
+        let mut term = Term::refusing();
+        for id in 1..=9 {
+            assert_ok(
+                &term.send(&format!("a=t,i={id},f=32,s=1,v=1"), &PIXEL),
+                &format!("i={id}"),
+            );
+        }
+        assert_ok(&term.command("a=p,i=1,p=1"), "i=1,p=1");
+        for id in 2..=9 {
+            let parent = id - 1;
+            assert_ok(
+                &term.command(&format!("a=p,i={id},p=1,P={parent},Q=1")),
+                &format!("i={id},p=1"),
+            );
+        }
+        // Image 9 is eight links below image 1, so putting image 1 under it
+        // both closes a loop and would be a ninth link: the loop is named.
+        assert_error(&term.command("a=p,i=1,p=1,P=9,Q=1"), "i=1,p=1", "ECYCLE");
+    }
+
+    #[test]
     fn transmit_and_display_acknowledges_the_transmit_even_when_placing_fails() {
         let mut term = Term::refusing();
         assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1,P=99,Q=1", &PIXEL), "i=1");
