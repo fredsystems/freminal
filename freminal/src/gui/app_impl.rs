@@ -911,6 +911,8 @@ impl freminal_windowing::App for FreminalGui {
                         "Failed to open new window",
                         Some(format!("The shell could not be started: {e}")),
                     );
+                    // No frame follows this callback by itself.
+                    self.wake_toast_displays(handle);
                 }
             }
         }
@@ -1501,6 +1503,9 @@ impl freminal_windowing::App for FreminalGui {
                 self.settings_owner = None;
                 handle.close_window(window_id);
             }
+            // The Settings window's test buttons push to the shared toast
+            // stack, which only the terminal windows draw.
+            self.wake_toast_displays(handle);
             return;
         }
 
@@ -1547,6 +1552,7 @@ impl freminal_windowing::App for FreminalGui {
             if self.fatal_error.is_some() {
                 self.render_fatal_error(ctx);
             }
+            self.wake_toast_displays(handle);
             return;
         };
 
@@ -1767,9 +1773,14 @@ impl freminal_windowing::App for FreminalGui {
                             wpr.pending_shader = Some(Some(src.clone()));
                         }
                         // Propagate to all other windows (win is removed from map).
-                        for other_win in self.windows.values() {
+                        // A window handed a shader gets no frame from that alone,
+                        // and its paint callback is what compiles it, so each one
+                        // is woken. This window's own hand-off is covered by its
+                        // follow-up frame request.
+                        for (other_id, other_win) in &self.windows {
                             if let Ok(mut wpr) = other_win.window_post.lock() {
                                 wpr.pending_shader = Some(Some(src.clone()));
+                                handle.request_repaint(*other_id);
                             }
                         }
                     }
@@ -1824,6 +1835,7 @@ impl freminal_windowing::App for FreminalGui {
                 // moot here anyway, since this window is closing.
                 self.windows.insert(window_id, win);
                 ctx.send_viewport_cmd(ViewportCommand::Close);
+                self.wake_toast_displays(handle);
                 return;
             }
         }
@@ -1847,6 +1859,7 @@ impl freminal_windowing::App for FreminalGui {
                 // so nothing pending can be lost — it survives on `win` and is
                 // drained on the next frame.
                 self.windows.insert(window_id, win);
+                self.wake_toast_displays(handle);
                 return;
             };
             (
@@ -2679,6 +2692,10 @@ impl freminal_windowing::App for FreminalGui {
             // `win.published` forever.
             win.published.clear_pane_pointer_report_inputs();
 
+            // The history loaders wake this window through its repaint
+            // handle, cloned here because the loop below borrows `win.tabs`.
+            let history_wake_handle = Arc::clone(&win.repaint_handle);
+
             for (pane_id, pane_rect) in &pane_layout {
                 // Shrink the pane rect slightly to leave room for borders.
                 // Each pane edge that is interior (shared with another pane)
@@ -2832,6 +2849,9 @@ impl freminal_windowing::App for FreminalGui {
                                 program,
                                 path,
                                 std::sync::Arc::clone(&pane.history_seed),
+                                crate::gui::shell_history::repaint_wake(Arc::clone(
+                                    &history_wake_handle,
+                                )),
                             );
                             pane.shell_histfile_last_seen
                                 .clone_from(&pane_snap.shell_histfile);
@@ -3963,6 +3983,28 @@ impl freminal_windowing::App for FreminalGui {
             }
         }
 
+        // The shader mtime poll (near the top of `update()`) runs only on
+        // frames. An active shader keeps a 16ms cadence, so it is polled; a
+        // shader that failed to compile is not active, nothing else asks for
+        // frames, and fixing the file would go unnoticed. In exactly that
+        // state ask for a slow frame. Requested like the toast and OSC 99
+        // delays: re-armed by every frame and replaced by the next frame's
+        // own scheduling, not a persistent deadline (which every frame would
+        // pile up another of), and folded into the published delay so the
+        // suppressed-pointer substitution sees it.
+        let shader_state = WindowShaderState::of(
+            &win.window_post
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if let Some(delay) = shader_hot_reload_poll_delay(&self.config.shader, shader_state) {
+            win.pending_terminal_requested_delay = Some(
+                win.pending_terminal_requested_delay
+                    .map_or(delay, |prev| prev.min(delay)),
+            );
+            ctx.request_repaint_after(delay);
+        }
+
         // Expire OSC 99 notifications past their `w=` deadline. Once per
         // window frame, here, because every window runs this point every
         // frame and it precedes the delivery below: the `Closed` events the
@@ -4278,6 +4320,10 @@ impl freminal_windowing::App for FreminalGui {
         // (a closing window, a window with no active pane) run before any
         // step that raises it, so they have nothing to deliver.
         self.flush_follow_up_frame(window_id, handle);
+
+        // A toast pushed anywhere in this frame (including after the stack was
+        // drawn) is shown by a frame in every window that displays toasts.
+        self.wake_toast_displays(handle);
     }
 
     fn raw_input_hook(&mut self, _window_id: WindowId, raw_input: &mut egui::RawInput) {
@@ -4991,11 +5037,60 @@ impl FreminalGui {
     }
 }
 
+/// How often a window whose hot-reload shader is configured but not running
+/// re-checks the file. A failed compile leaves the window idle with no active
+/// shader (so no 16ms cadence polls the file); one second is slow enough to be
+/// negligible and fast enough that saving a fixed shader takes effect promptly.
+const SHADER_HOT_RELOAD_RETRY_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a window's post-processing renderer is doing with its shader, as far
+/// as the hot-reload poll cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowShaderState {
+    /// A shader is compiled and running; its `u_time` animation already keeps
+    /// the window at a 16ms frame cadence.
+    Active,
+    /// A shader (or its removal) is waiting for the paint callback to consume
+    /// it; a follow-up frame is already owed.
+    HandOffPending,
+    /// No shader is running and none is on its way: it was never loaded, or
+    /// the last compile or renderer init failed.
+    Inactive,
+}
+
+impl WindowShaderState {
+    const fn of(post: &WindowPostRenderer) -> Self {
+        if post.is_active() {
+            Self::Active
+        } else if post.pending_shader.is_some() {
+            Self::HandOffPending
+        } else {
+            Self::Inactive
+        }
+    }
+}
+
+/// The delay after which a window must run a frame to re-check a hot-reload
+/// shader file, or `None` when no poll is needed.
+///
+/// Only a configured hot-reload shader that is not running needs one: an
+/// active shader is polled by its own frames, a pending hand-off by the
+/// follow-up frame it already owes, and without a configured path or with
+/// hot-reload off there is nothing to watch.
+fn shader_hot_reload_poll_delay(
+    shader: &freminal_common::config::ShaderConfig,
+    state: WindowShaderState,
+) -> Option<std::time::Duration> {
+    (shader.hot_reload && shader.path.is_some() && state == WindowShaderState::Inactive)
+        .then_some(SHADER_HOT_RELOAD_RETRY_POLL)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        SettingsOwnerCloseDecision, cursor_blink_wants_repaint, cursor_wants_blink_wake,
-        pointer_forces_full_present, settings_owner_close_decision,
+        SHADER_HOT_RELOAD_RETRY_POLL, SettingsOwnerCloseDecision, WindowShaderState,
+        cursor_blink_wants_repaint, cursor_wants_blink_wake, pointer_forces_full_present,
+        settings_owner_close_decision, shader_hot_reload_poll_delay,
     };
     use crate::gui::frame_damage::{self, PaneDamageInput};
     use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
@@ -5004,6 +5099,85 @@ mod tests {
     };
     use freminal_common::config::UnfocusedCursorStyle;
     use freminal_common::cursor::CursorVisualStyle;
+
+    fn shader_config(
+        path: Option<&str>,
+        hot_reload: bool,
+    ) -> freminal_common::config::ShaderConfig {
+        freminal_common::config::ShaderConfig {
+            path: path.map(std::path::PathBuf::from),
+            hot_reload,
+        }
+    }
+
+    #[test]
+    fn a_hot_reload_shader_that_is_not_running_is_polled_at_the_bounded_cadence() {
+        assert_eq!(
+            shader_hot_reload_poll_delay(
+                &shader_config(Some("/s.glsl"), true),
+                WindowShaderState::Inactive
+            ),
+            Some(SHADER_HOT_RELOAD_RETRY_POLL),
+            "a failed compile leaves nothing else to notice the file being fixed"
+        );
+        assert!(
+            SHADER_HOT_RELOAD_RETRY_POLL >= std::time::Duration::from_millis(500),
+            "the poll is slow: it is a retry, not an animation cadence"
+        );
+    }
+
+    #[test]
+    fn an_active_or_handed_off_shader_needs_no_poll() {
+        let config = shader_config(Some("/s.glsl"), true);
+        assert_eq!(
+            shader_hot_reload_poll_delay(&config, WindowShaderState::Active),
+            None,
+            "the active shader's own 16ms frames poll the file"
+        );
+        assert_eq!(
+            shader_hot_reload_poll_delay(&config, WindowShaderState::HandOffPending),
+            None,
+            "the hand-off already owes a follow-up frame"
+        );
+    }
+
+    #[test]
+    fn no_poll_without_a_configured_hot_reload_shader() {
+        assert_eq!(
+            shader_hot_reload_poll_delay(&shader_config(None, true), WindowShaderState::Inactive),
+            None,
+            "no path: nothing to watch"
+        );
+        assert_eq!(
+            shader_hot_reload_poll_delay(
+                &shader_config(Some("/s.glsl"), false),
+                WindowShaderState::Inactive
+            ),
+            None,
+            "hot reload off: the file is never re-read"
+        );
+    }
+
+    #[test]
+    fn shader_state_follows_the_renderers_pending_hand_off() {
+        let mut post = crate::gui::renderer::WindowPostRenderer::new();
+        assert_eq!(
+            WindowShaderState::of(&post),
+            WindowShaderState::Inactive,
+            "a fresh renderer runs no shader"
+        );
+        post.pending_shader = Some(Some("void main() {}".to_owned()));
+        assert_eq!(
+            WindowShaderState::of(&post),
+            WindowShaderState::HandOffPending
+        );
+        post.pending_shader = Some(None);
+        assert_eq!(
+            WindowShaderState::of(&post),
+            WindowShaderState::HandOffPending,
+            "a pending clear is a hand-off too"
+        );
+    }
 
     /// Ask the scheduler gate through the same entry point the call site uses.
     fn wants_repaint(

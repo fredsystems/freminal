@@ -773,6 +773,31 @@ impl FreminalGui {
         }
     }
 
+    /// Wake every terminal window that displays the toast stack, if a producer
+    /// changed it since the last call.
+    ///
+    /// The stack is shared, but each terminal window draws it only inside its
+    /// own frame. A producer that ran where the stack is not drawn (the
+    /// Settings window's test buttons, another window's frame, a window
+    /// creation failure) or after this window's draw would otherwise leave the
+    /// toast invisible until some unrelated frame. Called at the end of every
+    /// `update()` and window callback that can push; a stack nobody changed
+    /// wakes nothing, so an idle frame never requests another.
+    ///
+    /// The window being updated is in `self.windows` by then (it is reinserted
+    /// before the frame ends), so one pass over the map covers it. The
+    /// Settings window is not in the map and never draws toasts.
+    pub(super) fn wake_toast_displays(&self, handle: &freminal_windowing::WindowHandle<'_>) {
+        let change = match self.toasts.try_borrow_mut() {
+            Ok(mut stack) => stack.take_change(),
+            // Contended: leave the record for the next call rather than lose it.
+            Err(_) => return,
+        };
+        for window_id in change.windows_to_wake(self.windows.keys().copied()) {
+            handle.request_repaint(window_id);
+        }
+    }
+
     /// Returns `true` when at least one open window currently holds a live
     /// [`PerWindowState`] (i.e. there is something renderable with a PTY).
     ///

@@ -632,6 +632,40 @@ impl ToastPlacement {
     }
 }
 
+/// Whether the toast stack was changed by a producer since the end of the last
+/// `update()` took the record ([`ToastStack::take_change`]).
+///
+/// The stack is one shared object, but each terminal window draws it in its own
+/// frame, and a producer can run where no window draws it: the Settings
+/// window's test buttons, or a window that is not the one being updated. The
+/// stack records that a producer changed what it shows so the end of
+/// `update()` can wake the windows that display it. Expiry, fades and clicks
+/// are not recorded: each window's own `show` delay already schedules those.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ToastChange {
+    /// No producer has changed the stack since it was last taken.
+    #[default]
+    Unchanged,
+    /// A producer pushed, replaced or started closing a toast, so every window
+    /// that displays toasts needs a frame to show it.
+    Changed,
+}
+
+impl ToastChange {
+    /// The windows to wake for this change, out of `displaying` (every window
+    /// that draws the toast stack): all of them when a producer changed the
+    /// stack, none otherwise.
+    pub(super) fn windows_to_wake(
+        self,
+        displaying: impl IntoIterator<Item = WindowId>,
+    ) -> Vec<WindowId> {
+        match self {
+            Self::Unchanged => Vec::new(),
+            Self::Changed => displaying.into_iter().collect(),
+        }
+    }
+}
+
 /// Ordered stack of active toasts, rendered top-to-bottom from the most
 /// recent.  Capped at [`MAX_TOASTS`] entries; older entries are evicted
 /// when the cap is exceeded.
@@ -659,6 +693,11 @@ pub(super) struct ToastStack {
     /// release lands on the same part. `None` when no press is in progress, or
     /// the press began outside every toast.
     press: Option<ToastTarget>,
+    /// Whether a producer changed the stack since [`Self::take_change`] last
+    /// ran. Set by [`Self::push_entry`], a content-changing
+    /// [`Self::replace_keyed`] and [`Self::close_keyed`]; never by
+    /// [`Self::show`] or [`Self::sweep_expired`].
+    change: ToastChange,
 }
 
 /// Maximum simultaneous toasts.  Older ones are evicted (see
@@ -908,6 +947,7 @@ impl ToastStack {
             // opacity; neither is visible to the pointer-motion repaint gate
             // until the next `show`, so re-arm it now (as `push_entry` does).
             self.cached_is_animating = true;
+            self.change = ToastChange::Changed;
         }
     }
 
@@ -939,6 +979,7 @@ impl ToastStack {
             // The fade is an animation the pointer-motion repaint gate must
             // see before the next `show` recomputes the flag.
             self.cached_is_animating = true;
+            self.change = ToastChange::Changed;
         }
     }
 
@@ -950,6 +991,12 @@ impl ToastStack {
     #[cfg(test)]
     pub(super) fn finish_closing_fades(&mut self) {
         self.sweep_expired(Instant::now() + ANIM_OUT);
+    }
+
+    /// Take the record of producer changes since the last call, leaving
+    /// [`ToastChange::Unchanged`] behind so a change is delivered once.
+    pub(super) const fn take_change(&mut self) -> ToastChange {
+        std::mem::replace(&mut self.change, ToastChange::Unchanged)
     }
 
     /// Drain the events recorded by keyed toasts since the last call.
@@ -1057,6 +1104,7 @@ impl ToastStack {
         // the stack had been empty -- and wrongly suppress a repaint the
         // entry animation's first frames need.
         self.cached_is_animating = true;
+        self.change = ToastChange::Changed;
     }
 
     /// Font size (physical pixels, pre-`pixels_per_point` scaling) the toast
@@ -2531,5 +2579,122 @@ mod tests {
             "no re-entry animation and no leftover fade"
         );
         assert!(toast.is_expired(fading + Duration::from_millis(10_001)));
+    }
+
+    // ---- producer-change record (what wakes the displaying windows) ----
+
+    #[test]
+    fn a_new_stack_records_no_change() {
+        let mut s = ToastStack::default();
+        assert_eq!(s.take_change(), ToastChange::Unchanged);
+    }
+
+    #[test]
+    fn every_push_path_records_a_change_and_take_clears_it() {
+        let mut s = ToastStack::default();
+        s.info("a", None);
+        assert_eq!(s.take_change(), ToastChange::Changed, "info");
+        assert_eq!(s.take_change(), ToastChange::Unchanged, "taken once");
+
+        s.error("b", None);
+        assert_eq!(s.take_change(), ToastChange::Changed, "error");
+
+        s.push_positioned(
+            ToastKind::Warning,
+            "c",
+            None,
+            ToastPlacement::WINDOW_CENTERED,
+        );
+        assert_eq!(s.take_change(), ToastChange::Changed, "positioned");
+
+        push_keyed_info(&mut s, 1, ToastLifetime::KindDefault);
+        assert_eq!(s.take_change(), ToastChange::Changed, "keyed");
+    }
+
+    #[test]
+    fn sweeping_an_expired_toast_records_no_change() {
+        let mut s = ToastStack::default();
+        s.info("a", None);
+        let _ = s.take_change();
+        s.sweep_expired(Instant::now() + Duration::from_secs(3600));
+        assert!(s.is_empty(), "the toast expired");
+        assert_eq!(
+            s.take_change(),
+            ToastChange::Unchanged,
+            "expiry is scheduled by each window's own delay, not by a wake"
+        );
+    }
+
+    #[test]
+    fn a_click_records_no_change() {
+        let mut s = ToastStack::default();
+        s.info("a", None);
+        let id = s.entries[0].id;
+        let _ = s.take_change();
+        s.apply_click(id, ToastClickPart::Body);
+        assert_eq!(s.take_change(), ToastChange::Unchanged);
+    }
+
+    #[test]
+    fn closing_a_keyed_toast_records_a_change_but_closing_an_absent_key_does_not() {
+        let mut s = ToastStack::default();
+        push_keyed_info(&mut s, 1, ToastLifetime::UntilDismissed);
+        let _ = s.take_change();
+
+        s.close_keyed(ToastKey(2));
+        assert_eq!(s.take_change(), ToastChange::Unchanged, "absent key");
+
+        s.close_keyed(ToastKey(1));
+        assert_eq!(s.take_change(), ToastChange::Changed, "fade started");
+    }
+
+    #[test]
+    fn replacing_with_identical_content_records_no_change() {
+        let mut s = ToastStack::default();
+        push_keyed_info(&mut s, 1, ToastLifetime::UntilDismissed);
+        let _ = s.take_change();
+
+        s.replace_keyed(
+            ToastKey(1),
+            ToastKey(1),
+            info_content("toast 1"),
+            ToastLifetime::UntilDismissed,
+        );
+        assert_eq!(
+            s.take_change(),
+            ToastChange::Unchanged,
+            "nothing displayed differs, so no window needs a frame"
+        );
+
+        s.replace_keyed(
+            ToastKey(1),
+            ToastKey(1),
+            info_content("different"),
+            ToastLifetime::UntilDismissed,
+        );
+        assert_eq!(s.take_change(), ToastChange::Changed, "new text");
+    }
+
+    #[test]
+    fn an_unchanged_stack_wakes_no_window() {
+        let windows = [WindowId::for_test(1), WindowId::for_test(2)];
+        assert_eq!(
+            ToastChange::Unchanged.windows_to_wake(windows),
+            Vec::<WindowId>::new()
+        );
+    }
+
+    #[test]
+    fn a_changed_stack_wakes_every_displaying_window() {
+        let windows = [WindowId::for_test(1), WindowId::for_test(2)];
+        assert_eq!(
+            ToastChange::Changed.windows_to_wake(windows),
+            windows.to_vec()
+        );
+        assert_eq!(
+            ToastChange::Changed.windows_to_wake(std::iter::empty()),
+            Vec::<WindowId>::new(),
+            "no terminal window displays toasts: nothing to wake"
+        );
     }
 }

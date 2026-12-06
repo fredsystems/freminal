@@ -3717,6 +3717,15 @@ history loader wakes through `RepaintProxy`; Reload Config wakes the Settings wi
 search corpus throttle schedules its trailing request; confirm the debounce wake fires after
 155.2a.
 
+Done: `ToastChange` on the stack (set by pushes, keyed replaces that change content, fades
+started by `close_keyed`; never by sweep or show) and `wake_toast_displays` at every `update()`
+return, waking every terminal window once per change; shader hot-reload wakes the windows it
+hands a shader to and, while a hot-reload shader is configured but not running, re-arms a 1 s
+frame-derived poll (one frame per second in that error state only); both history loaders take a
+`repaint_wake`; Reload Config wakes the Settings window; `CorpusRequest::RetryAfter` schedules
+the throttled request. The debounce wake needed no change (at-or-after deadlines). Covered only
+indirectly: the `WindowHandle` / `RepaintProxy` calls themselves.
+
 #### 155.2e — Pointer-motion gate follows the hover resolver (R11)
 
 Scope: `freminal/src/gui/pointer_motion.rs`, `app_impl.rs` (`pointer_motion_needs_repaint`),

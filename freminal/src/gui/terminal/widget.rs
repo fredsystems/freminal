@@ -3415,14 +3415,23 @@ impl FreminalTerminalWidget {
             // evicted row, so a reply that must equal the live extent is never
             // accepted.
             let reply = search_buffer_rx.try_iter().last();
-            if view_state
+            match view_state
                 .search_state
                 .step_corpus(reply, snap.extent(), time)
-                == crate::gui::view_state::CorpusRequest::Send
-                && let Err(e) = input_tx.send(InputEvent::RequestSearchBuffer)
             {
-                error!("Failed to request search buffer from PTY: {e}");
-                view_state.search_state.corpus_request_failed();
+                crate::gui::view_state::CorpusRequest::Send => {
+                    if let Err(e) = input_tx.send(InputEvent::RequestSearchBuffer) {
+                        error!("Failed to request search buffer from PTY: {e}");
+                        view_state.search_state.corpus_request_failed();
+                    }
+                }
+                // The corpus is stale but the throttle holds the request back.
+                // Nothing else wakes an idle window, so ask for the frame that
+                // makes the trailing request.
+                crate::gui::view_state::CorpusRequest::RetryAfter(remaining) => {
+                    cache.request_repaint_after(remaining);
+                }
+                crate::gui::view_state::CorpusRequest::NotNeeded => {}
             }
 
             // Run search if query/mode changed or we just got a new buffer.

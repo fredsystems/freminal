@@ -460,6 +460,12 @@ impl FreminalGui {
         // Re-sync the Settings modal's draft so opening Settings after a
         // reload shows the now-live values, not a stale draft.
         self.settings_modal.sync_from_config(&self.config);
+        // The reload came from a terminal window, but it just overwrote the
+        // draft an open Settings window is showing; that window gets no frame
+        // of its own from a reload.
+        if let Some(settings_window_id) = self.settings_window_id {
+            handle.request_repaint(settings_window_id);
+        }
         // Surface any config deprecation warnings as a toast so an
         // interactive reload makes them visible (they are also logged).
         for warning in &config_warnings {

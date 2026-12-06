@@ -687,8 +687,13 @@ pub enum BufferRequestState {
 /// What [`SearchState::step_corpus`] wants the caller to do this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorpusRequest {
-    /// Nothing to send.
+    /// Nothing to send, and nothing owed later.
     NotNeeded,
+    /// The corpus is stale but the last request is inside the throttle, so
+    /// nothing is sent this frame. The caller must arrange a frame after the
+    /// contained duration: with no further input or output the search would
+    /// otherwise never get the trailing request that catches it up.
+    RetryAfter(std::time::Duration),
     /// Send an `InputEvent::RequestSearchBuffer` to the PTY thread. The state
     /// already records the request as in flight; report a failed send with
     /// [`SearchState::corpus_request_failed`].
@@ -816,7 +821,8 @@ impl SearchState {
     /// no reply ever matched.) A new request is made only when the live extent
     /// has moved past the accepted one *and* the last request is at least
     /// [`Self::CORPUS_REFRESH_INTERVAL_SECONDS`] old; the very first request is
-    /// not delayed.
+    /// not delayed. A request that is due but held back by the throttle is
+    /// reported as [`CorpusRequest::RetryAfter`] with the time still to run.
     #[must_use]
     pub fn step_corpus(
         &mut self,
@@ -829,18 +835,23 @@ impl SearchState {
             self.last_known_extent = Some(reply.extent);
             self.buffer_request_state = BufferRequestState::Idle;
         }
-        let due = self
-            .last_corpus_request_at
-            .is_none_or(|at| now - at >= Self::CORPUS_REFRESH_INTERVAL_SECONDS);
-        if self.buffer_request_state == BufferRequestState::Idle
-            && self.corpus_is_stale(live)
-            && due
-        {
-            self.buffer_request_state = BufferRequestState::Pending;
-            self.last_corpus_request_at = Some(now);
-            CorpusRequest::Send
-        } else {
-            CorpusRequest::NotNeeded
+        if self.buffer_request_state != BufferRequestState::Idle || !self.corpus_is_stale(live) {
+            return CorpusRequest::NotNeeded;
+        }
+        let elapsed = self.last_corpus_request_at.map(|at| now - at);
+        match elapsed {
+            Some(elapsed) if elapsed < Self::CORPUS_REFRESH_INTERVAL_SECONDS => {
+                let remaining = Self::CORPUS_REFRESH_INTERVAL_SECONDS - elapsed;
+                CorpusRequest::RetryAfter(
+                    std::time::Duration::try_from_secs_f64(remaining)
+                        .unwrap_or(std::time::Duration::ZERO),
+                )
+            }
+            _ => {
+                self.buffer_request_state = BufferRequestState::Pending;
+                self.last_corpus_request_at = Some(now);
+                CorpusRequest::Send
+            }
         }
     }
 
@@ -3767,20 +3778,78 @@ mod tests {
         let mut st = SearchState::default();
         let _ = st.step_corpus(None, extent(100, 1000), 0.0);
         // Reply accepted at once, but the live extent has already moved on.
-        assert_eq!(
-            st.step_corpus(Some(corpus(extent(100, 1000))), extent(101, 1000), 0.016),
-            CorpusRequest::NotNeeded,
+        assert!(
+            matches!(
+                st.step_corpus(Some(corpus(extent(100, 1000))), extent(101, 1000), 0.016),
+                CorpusRequest::RetryAfter(_)
+            ),
             "rate-limited: the last request was 16 ms ago"
         );
         let due = SearchState::CORPUS_REFRESH_INTERVAL_SECONDS;
-        assert_eq!(
+        assert!(matches!(
             st.step_corpus(None, extent(120, 1000), due - 0.001),
-            CorpusRequest::NotNeeded
-        );
+            CorpusRequest::RetryAfter(_)
+        ));
         assert_eq!(
             st.step_corpus(None, extent(120, 1000), due),
             CorpusRequest::Send,
             "the interval has elapsed and the extent advanced"
+        );
+    }
+
+    /// A stale corpus held back by the throttle owes a trailing request: the
+    /// state reports how long until it is due, so the caller can schedule the
+    /// frame that makes it. Without that frame an idle window would never
+    /// catch the search up.
+    #[test]
+    fn a_throttled_request_reports_the_time_remaining() {
+        let mut st = SearchState::default();
+        assert_eq!(
+            st.step_corpus(None, extent(100, 1000), 1.0),
+            CorpusRequest::Send
+        );
+        let _ = st.step_corpus(Some(corpus(extent(100, 1000))), extent(100, 1000), 1.01);
+
+        let CorpusRequest::RetryAfter(remaining) = st.step_corpus(None, extent(105, 1000), 1.1)
+        else {
+            panic!("a stale corpus inside the throttle must report the wait");
+        };
+        let expected = SearchState::CORPUS_REFRESH_INTERVAL_SECONDS - 0.1;
+        assert!(
+            (remaining.as_secs_f64() - expected).abs() < 1e-6,
+            "remaining {remaining:?} should be the throttle left after 0.1 s"
+        );
+
+        // Once that time has passed the request is made, not deferred again.
+        assert_eq!(
+            st.step_corpus(
+                None,
+                extent(105, 1000),
+                1.0 + SearchState::CORPUS_REFRESH_INTERVAL_SECONDS
+            ),
+            CorpusRequest::Send
+        );
+    }
+
+    /// Nothing is owed while a request is in flight or when the corpus is
+    /// current, so an idle search schedules no wake.
+    #[test]
+    fn no_wake_is_owed_when_nothing_is_stale_or_a_request_is_in_flight() {
+        let mut st = SearchState::default();
+        assert_eq!(
+            st.step_corpus(None, extent(0, 50), 0.0),
+            CorpusRequest::Send
+        );
+        assert_eq!(
+            st.step_corpus(None, extent(9, 50), 0.01),
+            CorpusRequest::NotNeeded,
+            "in flight: the reply is what wakes the window"
+        );
+        let _ = st.step_corpus(Some(corpus(extent(9, 50))), extent(9, 50), 0.02);
+        assert_eq!(
+            st.step_corpus(None, extent(9, 50), 0.03),
+            CorpusRequest::NotNeeded,
+            "current corpus: nothing to catch up"
         );
     }
 
@@ -3838,10 +3907,10 @@ mod tests {
         st.corpus_request_failed();
         assert_eq!(st.buffer_request_state, BufferRequestState::Idle);
         // The failed attempt still counts against the rate limit.
-        assert_eq!(
+        assert!(matches!(
             st.step_corpus(None, extent(0, 5), 0.01),
-            CorpusRequest::NotNeeded
-        );
+            CorpusRequest::RetryAfter(_)
+        ));
         assert_eq!(st.step_corpus(None, extent(0, 5), 1.0), CorpusRequest::Send);
     }
 

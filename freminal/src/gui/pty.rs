@@ -852,6 +852,7 @@ pub fn spawn_pty_tab(
                 program.clone(),
                 env_snapshot,
                 Arc::clone(&history_seed),
+                crate::gui::shell_history::repaint_wake(Arc::clone(repaint_handle)),
             );
         }
         resolved_shell
