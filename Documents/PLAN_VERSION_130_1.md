@@ -1387,11 +1387,18 @@ released" issue. Skill `freminal-unicode-tables` and its `agents.md` row added.
   is byte-identical in both trees; the rest of the file differs only by HEAD's corpus-helper
   API changes). Criterion now collects 200 samples of 643k–704k iterations in about 20 s (about
   3,500 bursts per sample). Interleaved, twice per side, `MALLOC_TRIM_THRESHOLD_=2147483648`,
-  200 samples, 20 s: 29.286 -> 30.546 us (+4.3%), 29.093 -> 30.617 us (+5.2%). Load average 14.5
+  200 samples, 20 s: e 29.286 -> 30.546 us (+4.3%), f 29.093 -> 30.617 us (+5.2%). Load average 14.5
   at the start of the first base run, falling to 5 by the last (the bench binaries were rebuilt
-  after the edit inside the first runs; nothing else was running). **Gate passed:** not over 5%
-  on both runs. 134.C12 is closed. Earlier comparisons of this row (134.2 through this entry's
-  previous captures) were single-burst samples on a freshly built heap.
+  after the edit inside the first runs; nothing else was running). Read at the time as passing
+  (not over 5% on both runs); superseded below. Earlier comparisons of this row (134.2 through this entry's previous captures)
+  were single-burst samples on a freshly built heap.
+- **Clean re-capture (2026-12-05, orchestrator ruling).** Run e above is **contaminated** (the
+  bench binaries rebuilt inside it; load 14.5). Both binaries confirmed built (`cargo bench
+  --no-run` recompiles nothing), each side started only once the 1-minute load was under 3
+  (2.58–3.25 across g and h), interleaved, same pins and settings; 643k–704k iterations per run.
+  Clean runs: f 29.093 -> 30.617 us (+5.2%), g 29.377 -> 30.975 us (+5.4%), h 29.147 ->
+  31.181 us (+7.0%); mean +5.9%. **The gate fails:** all three clean runs are over 5%.
+  Stopped; no fix applied. 134.C12 stays open.
 
 ### 134 benchmark record
 
