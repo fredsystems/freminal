@@ -6807,6 +6807,18 @@ place (equal length, then every pointer equal), sharing one `selected_pixel_ptr`
 reading the next capture: this also removes a pre-existing per-frame allocation the bases still
 pay.
 
+**Fourth capture, dirty ids only (2026-12-06, 23:16:30Z–23:18:03Z).** Same method (quiet check
+before every side: PSI `some avg10` 0.00–0.88, vmstat idle 95.8–96.6%; the one-minute load
+average was 23.6 at the start and fell to 7.2). Head `f3da7eb1`. Criterion mean, run 1 / run 2:
+
+| ID                                  | Base 46a0 (ns) | Base153 (ns)  | Head (ns)     | vs 46a0       | vs base153    |
+| ----------------------------------- | -------------- | ------------- | ------------- | ------------- | ------------- |
+| `evaluate_dirty_steady_frame`       | 61.50 / 62.22  | 62.96 / 61.76 | 64.35 / 63.73 | +4.6% / +2.4% | +2.2% / +3.2% |
+| `evaluate_dirty_image_style_change` | 62.41 / 62.45  | 62.82 / 62.04 | 63.12 / 62.93 | +1.1% / +0.8% | +0.5% / +1.4% |
+
+With the third capture's pointer-check (+3–5%) and chrome-staging (−44–45%) results, every
+gated id is now inside the 5% gate. The benchmark gate is closed.
+
 **Cleanup entries (Task 155).**
 
 - **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,
