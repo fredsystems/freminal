@@ -1361,6 +1361,12 @@ released" issue. Skill `freminal-unicode-tables` and its `agents.md` row added.
   fixed: `decode_terminal_text` ran `String::from_utf8_lossy` before the printable-ASCII
   shortcut; the scan now runs first (covered by the exhaustive shortcut test); the timed gap
   moved from +4.1% to +3.5%. A quiet re-capture follows.
+- **Quiet re-capture (2026-12-05, Task 137 paused).** Base `f171cf67` and HEAD `dd24090d`,
+  `MALLOC_TRIM_THRESHOLD_=2147483648`, 200 samples, 20 s, two interleaved runs per side:
+  126.267 -> 133.535 us (+5.8%), 123.592 -> 135.635 us (+9.7%). Still over 5% on both runs;
+  stopped for the maintainer's ruling (options: judge under a pinned allocator setting such as
+  `GLIBC_TUNABLES=glibc.malloc.tcache_count=0` on both sides, or make the eviction drop cheaper,
+  a design change).
 
 ### 134 benchmark record
 
