@@ -6298,6 +6298,13 @@ burst 30 times and failed 5/5 against the old order.
 
 Scope and fix as in 155.C9.
 
+Done: `test-utils` feature on `freminal-terminal-emulator` exposing
+`TerminalEmulator::backdate_time_driven_clocks` (cfg `test` or the feature; enabled only from
+`freminal`'s dev-dependencies). Four `pty.rs` tests drive the real paths: a `NoRepaint` publish
+after the sync timeout and after progress staleness each wake the GUI; the idle deadline equals
+the remaining sync time and fires at once when expired. Release clippy without the feature and
+`cargo machete` are clean.
+
 #### 155.2m — Popup close, divider, bell clear and REC dot damage (155.C10–155.C13)
 
 Scope: the GUI files those entries name, tests. What: the fixes they describe; the
@@ -6369,7 +6376,7 @@ at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
   a running ?2026 equals the remaining time. Files: `freminal-terminal-emulator/Cargo.toml`,
   `interface.rs`, `freminal/Cargo.toml` (dev-dependency feature), `freminal/src/gui/pty.rs`
   tests. Scheduled (orchestrator ruling): 155.2l, after 155.2g, following the `test-utils`
-  precedent in `freminal-common` / `freminal-notify`.
+  precedent in `freminal-common` / `freminal-notify`. Fixed in 155.2l.
 - **155.C10** — Closing a popup is not damaged. Surface: 155.2g (`popup_and_geometry_damage_tests`).
   Closing the terminal context menu, the command-history palette, a menu-bar dropdown or the
   tab rename editor leaves the next frame at `FrameDamage::None`, because "overlay open" is

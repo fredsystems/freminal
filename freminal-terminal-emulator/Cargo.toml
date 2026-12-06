@@ -58,6 +58,10 @@ vergen.workspace = true
 
 [features]
 default = []
+# `test-utils` exposes `TerminalEmulator::backdate_time_driven_clocks`, which
+# ages the `?2026` and OSC 9;4 clocks so wake-path tests need not sleep;
+# production builds never enable it.
+test-utils = []
 
 [lints]
 workspace = true

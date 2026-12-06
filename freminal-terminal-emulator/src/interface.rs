@@ -1185,6 +1185,24 @@ impl TerminalEmulator {
         Some(Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS).saturating_sub(entered_at.elapsed()))
     }
 
+    /// Test support: age both time-driven clocks by `by`, so the `?2026`
+    /// auto-resume and OSC 9;4 progress-staleness paths can be driven without
+    /// sleeping.
+    ///
+    /// Each clock moves only if it has started: the sync-update clock starts in
+    /// the first snapshot built while `DontDraw` is active, and the progress
+    /// clock when an OSC 9;4 report is received. A clock that has not started,
+    /// or that the platform cannot represent `by` earlier, is left untouched.
+    /// Compiled only for this crate's tests and the `test-utils` feature, which
+    /// production builds never enable.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn backdate_time_driven_clocks(&mut self, by: Duration) {
+        self.dont_draw_entered_at = self
+            .dont_draw_entered_at
+            .and_then(|entered_at| entered_at.checked_sub(by));
+        self.internal.handler.backdate_progress_clock(by);
+    }
+
     /// Enforce the 200 ms auto-resume timeout for `SynchronizedUpdates::DontDraw`.
     ///
     /// DEC ?2026 lets programs suppress rendering while composing a frame.  A

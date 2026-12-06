@@ -2936,4 +2936,115 @@ mod tests {
             "a silent program holding DontDraw must leave the arm armed for the timeout"
         );
     }
+
+    #[test]
+    fn no_repaint_publish_after_the_sync_timeout_wakes_and_resumes_drawing() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026hhello");
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+
+        // The first publish starts the clock; nothing has expired yet.
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+        assert!(arc_swap.load().skip_draw, "drawing is still suppressed");
+
+        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(
+            request,
+            RepaintRequest::Requested,
+            "the timeout resuming drawing must wake the GUI even though the caller did not ask"
+        );
+        assert!(
+            !arc_swap.load().skip_draw,
+            "the stored snapshot carries the resumed drawing state"
+        );
+
+        // The timeout was applied once: the next publish is silent again.
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+    }
+
+    #[test]
+    fn no_repaint_publish_after_progress_goes_stale_wakes_and_clears_it() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b]9;4;1;40\x07");
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+        assert!(arc_swap.load().progress.is_active());
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+
+        emu.backdate_time_driven_clocks(
+            TerminalHandler::PROGRESS_STALE_TIMEOUT + std::time::Duration::from_secs(1),
+        );
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(
+            request,
+            RepaintRequest::Requested,
+            "an expired progress bar must wake the GUI even though the caller did not ask"
+        );
+        assert!(
+            !arc_swap.load().progress.is_active(),
+            "the stored snapshot no longer shows the stale progress report"
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_a_running_sync_update_is_the_remaining_time() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+
+        let fresh = emu
+            .time_until_sync_updates_timeout()
+            .expect("the first snapshot started the clock");
+        emu.backdate_time_driven_clocks(MS_100);
+        let aged = emu
+            .time_until_sync_updates_timeout()
+            .expect("the clock is still running");
+
+        assert!(
+            aged <= fresh.saturating_sub(MS_100),
+            "backdating by 100 ms must shorten the remaining time by at least 100 ms \
+             (was {fresh:?}, now {aged:?})"
+        );
+        assert!(
+            aged <= MS_100,
+            "no more than 100 ms of the 200 ms can remain"
+        );
+
+        // The idle delay the wake arm would choose is exactly that remaining time.
+        let progress = emu.internal.handler.time_until_progress_stale();
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, progress, Some(aged)),
+            Some(aged)
+        );
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, SEC_15).capacity(),
+            Some(1),
+            "the live emulator arms the idle timer for the running timeout"
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_an_expired_sync_update_fires_immediately() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+
+        assert_eq!(
+            emu.time_until_sync_updates_timeout(),
+            Some(std::time::Duration::ZERO),
+            "the timeout has elapsed but no snapshot has applied it"
+        );
+        let deadline = idle_deadline_for(&emu, CompactionBacklog::Drained, SEC_15);
+        assert!(
+            deadline.try_recv().is_ok(),
+            "a due timeout arms the idle timer for an immediate wake, not the 15 s cadence"
+        );
+    }
 }
