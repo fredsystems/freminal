@@ -6311,9 +6311,14 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
 
 ##### 137.10 — K3: navigation, function and system keys
 
-- **Scope:** `key_event.rs`, `input.rs` (removed `to_payload` arms only when unreachable), the
-  emulator tests, `res/freminal.ti`, `res/terminfo/`, `res/terminfo.tar` and
-  `terminal_handler/dcs/terminfo_truth_tests.rs`.
+- **Scope:** `key_event.rs` and the emulator tests (the encoder-level harness lists).
+- **Sequencing correction (task lead, at 137.10 launch).** `to_payload` stays as it is until
+  137.23, because the GUI sends through it until 137.17. Therefore:
+  - the terminfo changes (`kf15` … `kf63` here, `kcbt` in 137.11) move to 137.17, where the GUI
+    starts sending those bytes; declaring them earlier would make the entry claim bytes the
+    shipped GUI does not send (`freminal-terminfo`: implement first, declare second);
+  - the 137.1-named `to_payload` pin tests are not edited; they are deleted with `to_payload`'s
+    key arms in 137.23, and the spec bytes are pinned now by new `key_event.rs` tests.
 - **What.** Native `encode` for the arrows, Home, End, Insert, Delete, PageUp, PageDown, F1–F35,
   PrintScreen, Pause, Menu and the media keys.
   - **Legacy (flags 0).** Use the spec's "Legacy functional encoding" table.
@@ -6327,15 +6332,13 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
     Event types under flag 2.
   - **Release or repeat without flag 2.** A release sends nothing; a repeat is encoded as a
     press (N2, spec "Report event types").
-  - **Terminfo.** `kf15`, `kf27`, `kf39`, `kf51` and `kf63` become `\E[13;2~`, `\E[13;5~`, `\E[13;6~`,
-    `\E[13;3~` and `\E[13;4~`. Run
-    `cargo xtask terminfo`, and the table of truth stays green (`freminal-terminfo`).
 - **Ratchet.** At encoder level: B8 ×26, N4 ×2, and the N2 functional rows. Resolve OPEN Q6 ×6
   and Q10 ×1. Resolve ACCEPTED F19 and Y02 if P2-D7 is (a).
-- **Tests.** Update the pinned tests named in 137.1: B8 (`kkp_function_keys_f1_f4_ss3_form`,
-  `kkp_f1_no_modifier`, `kkp_f1_no_mods`, the `kkp_*_application_mode` group) and B13
-  (`f3_with_modifier_legacy`). Each is changed to the spec bytes and named for them.
-- **Benchmark:** `bench_encode_key` is run and the numbers reported (no gate until 137.24).
+- **Tests.** New `key_event.rs` tests pin the spec bytes for every case above (legacy and
+  each flag, DECCKM, S8C1T introducers, modified F3, Menu, F13–F35, media, release and repeat
+  with and without flag 2). The 137.1 B8 and B13 pins on `to_payload` stay until 137.23.
+- **Benchmark:** no measurement here; benchmarks run only in orchestrator-granted quiet slots
+  (137.24 captures). `cargo bench --no-run` must build.
 
 ##### 137.11 — K4: Enter, Tab, Backspace and Escape
 
@@ -6351,8 +6354,6 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
     sends the legacy bytes (B9).
   - **Flag 8.** Always `CSI u`, with event types under flag 2.
   - **modifyOtherKeys 2.** Modified Tab, Enter and Backspace become `CSI 27;m;<code>~` (O04).
-  - **Terminfo.** Move `kcbt` from `DECLARED_NOT_SENT` to the checked set
-    (`encoder_key_capabilities`).
 - **Ratchet.** At encoder level: B3, B9, and O04. Resolve OPEN Q14 ×18 and Q9 ×1.
 
 ##### 137.12 — K5: modifier, lock and keypad keys
@@ -6390,8 +6391,8 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
 
 ##### 137.14 — K6: text keys and the Ctrl mapping
 
-- **Scope:** `key_event.rs`, the emulator tests, and `tests/terminal_input_payload.rs` (the
-  Q1 pins only).
+- **Scope:** `key_event.rs` and the emulator tests (encoder-level lists and the vector table
+  edit below).
 - **What.** Native `encode` for `KeyId::Text`.
   - **Legacy.** Apply the spec's "Legacy text keys" algorithm to the listed ASCII keys with
     Shift, Alt, Ctrl, Shift+Alt and Ctrl+Alt.
@@ -6411,26 +6412,29 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
     This is a vector-table change, and it is the only table edit allowed in this subtask.
 - **Ratchet.** At encoder level: B1, B6, B7 and N1, plus MOK-ALT. Resolve OPEN Q1 ×1, Q2 ×5 and
   Q17 ×1.
-- **Tests.** `ctrl_minus_ascii_is_0x1f` is replaced by a test pinning `-`.
+- **Tests.** New `key_event.rs` tests pin `-` for legacy Ctrl+`-` and the rest of the legacy
+  table; `ctrl_minus_ascii_is_0x1f` (a `to_payload` pin) goes in 137.23 (see the 137.10
+  sequencing correction).
 
 ##### 137.15 — K7: alternate keys, associated text and pure text
 
-- **Scope:** `key_event.rs` and the emulator tests, including the pinned B5 tests.
+- **Scope:** `key_event.rs` and the emulator tests.
 - **What.**
   - **Flag 4** uses `TextKey`. The shifted key is present only when Shift is held and it
     differs from the key. The base layout is present only when it differs, with `::` when there
-    is no shifted key (B5, Q8). `us_qwerty_shifted` is deleted once it is unreachable.
+    is no shifted key (B5, Q8).
   - **Flag 16** text drops code points below U+0020 and in the C0 and C1 blocks. Multiple code
     points are colon-joined in a single event (N6).
   - **`KeyId::PureText`** follows P2-D5.
   - **Composed text** follows P2-D10. The GUI drops the composing modifiers, and the encoder
     needs nothing special.
 - **Ratchet.** At encoder level: B5 ×5 and TEXT-MULTICHAR ×1. Resolve OPEN Q7 ×1.
-- **Tests.** Change the four pinned B5 tests to the spec bytes:
-  - `kkp_flag_4_uppercase_a`;
-  - `kkp_flags_8_4_16_uppercase_a_with_text`;
-  - `build_csi_u_reports_the_shifted_key_only_when_shift_is_held`;
-  - `alt_text_with_all_kitty_flags_reports_alternates_for_ascii_only`.
+- **Tests.** New `key_event.rs` tests pin the spec bytes for flag 4 (shifted, base layout,
+  `::`), flag 16 (filtering, multi-code-point) and pure text. The four B5 pins on `to_payload`
+  (`kkp_flag_4_uppercase_a`, `kkp_flags_8_4_16_uppercase_a_with_text`,
+  `build_csi_u_reports_the_shifted_key_only_when_shift_is_held`,
+  `alt_text_with_all_kitty_flags_reports_alternates_for_ascii_only`) go in 137.23.
+  `us_qwerty_shifted` stays until then too (still used by `to_payload`).
 
 ##### 137.16 — K8: the GUI `KeyEvent` builder
 
@@ -6494,6 +6498,12 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
   - **137.C3.** `key_identity` becomes `pub(crate)`. The table stores record indices, not cloned
     records (`Vec<KeyRecord>` owned once per pass, `identities: Vec<Option<usize>>`). Clippy must
     be clean.
+- **Terminfo (moved here from 137.10 and 137.11).** `kf15`, `kf27`, `kf39`, `kf51` and `kf63`
+  become `\E[13;2~`, `\E[13;5~`, `\E[13;6~`, `\E[13;3~` and `\E[13;4~`; `kcbt` moves from
+  `DECLARED_NOT_SENT` to the checked set. The table-of-truth test checks the entry against
+  `KeyEvent::encode` (scope adds `res/freminal.ti`, `res/terminfo/`, `res/terminfo.tar`,
+  `terminal_handler/dcs/terminfo_truth_tests.rs` and any matching `lookup_termcap` arm in
+  `terminal_handler/dcs.rs`). Run `cargo xtask terminfo` (`freminal-terminfo`).
 - **Ratchet.** At GUI level: flip B2, B3, B4, B7, N5, B12, B16, and every entry whose encoder
   half was fixed in 137.10–137.15. Report the list.
 - **Benchmarks.** None are mandated (the 137.4 ruling). The encoder is unchanged by this
@@ -6600,6 +6610,8 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
   - The `bench_to_payload` IDs that measured removed variants are retired, and the
     `bench_encode_key` IDs stay. The benchmark record notes the retirement.
   - The `too_many_arguments` allow on `to_payload` goes.
+  - The 137.1 pin tests on `to_payload` key arms (B5, B8, B13, Q1) go with those arms; their
+    spec-correct replacements already exist in `key_event.rs`.
 - **Stop:** if a production caller of a removed variant remains outside scope.
 
 ##### 137.24 — After-capture and gate
