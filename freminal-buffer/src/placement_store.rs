@@ -235,6 +235,28 @@ impl ImageLayer {
     }
 }
 
+/// Rows of a placement's rectangle cut from its top and bottom.
+///
+/// A scroll that moves a placement partly out of the page area clips it
+/// permanently: the rows that left stay cut even if later scrolls would bring
+/// the rectangle back. The rows still shown are
+/// `origin_row + top ..= origin_row + rows - 1 - bottom`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RowClip {
+    /// Rows cut from the top of the rectangle.
+    pub top: u32,
+    /// Rows cut from the bottom of the rectangle.
+    pub bottom: u32,
+}
+
+impl RowClip {
+    /// Whether the clip leaves none of a placement `rows` rows tall.
+    #[must_use]
+    pub const fn covers_all_of(self, rows: u32) -> bool {
+        self.top.saturating_add(self.bottom) >= rows
+    }
+}
+
 /// One displayed image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placement {
@@ -257,6 +279,8 @@ pub struct Placement {
     pub source_crop: Option<SourceCrop>,
     /// The pixel offset within the top-left cell, if any.
     pub subcell_offset: Option<SubCellOffset>,
+    /// The rows of the rectangle a scroll has cut away; none when unclipped.
+    pub clip: RowClip,
     /// The store generation at which this placement was last inserted or
     /// updated. The store sets it; a caller's value is overwritten.
     pub revision: PlacementsGeneration,
@@ -308,6 +332,8 @@ pub struct ResolvedPlacement {
     pub source_crop: Option<SourceCrop>,
     /// The pixel offset within the top-left cell, if any.
     pub subcell_offset: Option<SubCellOffset>,
+    /// The rows of the rectangle a scroll has cut away.
+    pub clip: RowClip,
     /// The store generation at which the placement was last changed.
     pub revision: PlacementsGeneration,
 }
@@ -843,6 +869,7 @@ impl PlacementStore {
             size: placement.size,
             source_crop: placement.source_crop,
             subcell_offset: placement.subcell_offset,
+            clip: placement.clip,
             revision: placement.revision,
         })
     }
@@ -898,6 +925,7 @@ mod tests {
             z_index: 0,
             source_crop: None,
             subcell_offset: None,
+            clip: RowClip::default(),
             revision: PlacementsGeneration::default(),
         }
     }
@@ -1886,5 +1914,44 @@ mod tests {
 
         let with_virtual = store.resolve_all(|_| Some((RowNumber::ZERO, 0)));
         assert_eq!(with_virtual.len(), 3);
+    }
+
+    #[test]
+    fn a_new_clip_cuts_nothing() {
+        let clip = RowClip::default();
+        assert_eq!((clip.top, clip.bottom), (0, 0));
+        assert!(!clip.covers_all_of(1));
+        assert!(
+            clip.covers_all_of(0),
+            "a zero-row rectangle has nothing left"
+        );
+    }
+
+    #[test]
+    fn a_clip_covers_all_rows_exactly_when_top_plus_bottom_reaches_them() {
+        let clip = RowClip { top: 1, bottom: 1 };
+        assert!(!clip.covers_all_of(3), "one row is left");
+        assert!(clip.covers_all_of(2));
+        assert!(clip.covers_all_of(1));
+        let huge = RowClip {
+            top: u32::MAX,
+            bottom: u32::MAX,
+        };
+        assert!(huge.covers_all_of(u32::MAX), "the sum saturates, not wraps");
+    }
+
+    #[test]
+    fn resolving_copies_the_clip_and_an_update_can_change_it() {
+        let mut store = PlacementStore::new();
+        let mut p = put(1, 0, abs(4, 0));
+        p.clip = RowClip { top: 1, bottom: 0 };
+        let instance = insert_ok(&mut store, p).instance;
+
+        let resolved = store.resolve(instance, no_virtuals).unwrap();
+        assert_eq!(resolved.clip, RowClip { top: 1, bottom: 0 });
+
+        store.update(instance, |p| p.clip.bottom = 1).unwrap();
+        let resolved = store.resolve(instance, no_virtuals).unwrap();
+        assert_eq!(resolved.clip, RowClip { top: 1, bottom: 1 });
     }
 }

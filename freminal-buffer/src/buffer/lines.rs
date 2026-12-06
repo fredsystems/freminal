@@ -304,6 +304,7 @@ impl Buffer {
                             self.scroll_region_top,
                             self.scroll_region_bottom,
                         );
+                        self.scroll_placements_up(1);
                     }
                 } else if self.cursor.pos.y + 1 < self.height {
                     self.cursor.pos.y += 1;
@@ -380,6 +381,7 @@ impl Buffer {
                             self.scroll_region_top,
                             self.scroll_region_bottom,
                         );
+                        self.scroll_placements_down(1);
                     }
                 } else if self.cursor.pos.y > 0 {
                     self.cursor.pos.y -= 1;

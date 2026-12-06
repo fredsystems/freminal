@@ -52,7 +52,7 @@ pub use freminal_buffer::placement_store::{
     BELOW_BACKGROUND_Z_THRESHOLD, ImageLayer, InsertOutcome, MAX_PLACEMENTS_PER_SCREEN,
     MAX_RELATIVE_PLACEMENT_DEPTH, MAX_VIRTUAL_PLACEMENTS_PER_SCREEN, Placement, PlacementAnchor,
     PlacementError, PlacementInstance, PlacementKey, PlacementSize, PlacementStore,
-    PlacementsGeneration, ResolvedPlacement, VirtualInsertOutcome, VirtualPlacement,
+    PlacementsGeneration, ResolvedPlacement, RowClip, VirtualInsertOutcome, VirtualPlacement,
 };
 
 // The usage hint stored on images and frames; re-exported alongside them.

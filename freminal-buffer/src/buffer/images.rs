@@ -23,7 +23,7 @@ use crate::{
     },
     placement_store::{
         Placement, PlacementAnchor, PlacementInstance, PlacementKey as StorePlacementKey,
-        PlacementSize, PlacementStore, PlacementsGeneration, VirtualPlacement,
+        PlacementSize, PlacementStore, PlacementsGeneration, RowClip, VirtualPlacement,
     },
     row::{Row, RowJoin, RowOrigin},
 };
@@ -118,15 +118,131 @@ fn saturating_u32(n: usize) -> u32 {
     u32::value_from(n).unwrap_or(u32::MAX)
 }
 
+/// The first row an absolutely anchored placement covers: its origin row
+/// moved down by the rows a scroll clipped from its top. `None` for a relative
+/// anchor, whose rows depend on its parent.
+fn first_covered_row(placement: &Placement) -> Option<RowNumber> {
+    let PlacementAnchor::Absolute { origin_row, .. } = placement.anchor else {
+        return None;
+    };
+    let clipped = usize::value_from(placement.clip.top).unwrap_or(usize::MAX);
+    Some(origin_row.saturating_add(clipped))
+}
+
 /// The last row an absolutely anchored placement covers (its origin row for a
-/// placement no taller than one row), or `None` for a relative anchor, whose
-/// rows depend on its parent.
+/// placement no taller than one row), after the rows a scroll clipped from its
+/// bottom, or `None` for a relative anchor, whose rows depend on its parent.
 fn last_covered_row(placement: &Placement) -> Option<RowNumber> {
     let PlacementAnchor::Absolute { origin_row, .. } = placement.anchor else {
         return None;
     };
-    let extra_rows = usize::value_from(placement.size.rows.saturating_sub(1)).unwrap_or(usize::MAX);
+    let extra_rows = placement
+        .size
+        .rows
+        .saturating_sub(1)
+        .saturating_sub(placement.clip.bottom);
+    let extra_rows = usize::value_from(extra_rows).unwrap_or(usize::MAX);
     Some(origin_row.saturating_add(extra_rows))
+}
+
+/// Which way an index command moves the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IndexDirection {
+    /// Text moves up (LF or IND at the bottom margin, SU).
+    Up,
+    /// Text moves down (RI at the top margin, SD).
+    Down,
+}
+
+/// The part of the screen an index command scrolls, when margins confine it.
+#[derive(Debug, Clone, Copy)]
+struct PageArea {
+    /// The row at the top margin.
+    top: RowNumber,
+    /// The row at the bottom margin.
+    bottom: RowNumber,
+    /// The DECLRMM left and right margin columns, inclusive, when set.
+    columns: Option<(u64, u64)>,
+}
+
+/// What an index command does to one placement.
+#[derive(Debug, Clone, Copy)]
+enum PlacementMove {
+    /// The placement left the page area entirely.
+    Remove,
+    /// The placement moves to this origin row and keeps this clip.
+    Set(RowNumber, RowClip),
+}
+
+impl PageArea {
+    /// Whether `placement` lies entirely inside the page area: all its covered
+    /// rows between the margins and, with left/right margins, all its columns
+    /// between them.
+    fn contains(&self, placement: &Placement) -> bool {
+        let (Some(first), Some(last)) = (first_covered_row(placement), last_covered_row(placement))
+        else {
+            return false;
+        };
+        if first.is_alternate() != self.top.is_alternate() || first < self.top || last > self.bottom
+        {
+            return false;
+        }
+        let PlacementAnchor::Absolute { origin_col, .. } = placement.anchor else {
+            return false;
+        };
+        self.columns.is_none_or(|(left, right)| {
+            let first_col = u64::from(origin_col);
+            let last_col =
+                first_col.saturating_add(u64::from(placement.size.cols.max(1)).saturating_sub(1));
+            first_col >= left && last_col <= right
+        })
+    }
+
+    /// Where a placement inside the page area goes when the text scrolls
+    /// `delta` rows (negative is up). The rows that leave through a margin are
+    /// clipped for good; a placement with none left is removed.
+    fn move_inside(
+        &self,
+        placement: &Placement,
+        direction: IndexDirection,
+        delta: i64,
+    ) -> PlacementMove {
+        let (Some(first), Some(last)) = (first_covered_row(placement), last_covered_row(placement))
+        else {
+            return PlacementMove::Remove;
+        };
+        let PlacementAnchor::Absolute { origin_row, .. } = placement.anchor else {
+            return PlacementMove::Remove;
+        };
+        let (Some(origin), Some(first), Some(last)) = (
+            origin_row.checked_offset(delta),
+            first.checked_offset(delta),
+            last.checked_offset(delta),
+        ) else {
+            return PlacementMove::Remove;
+        };
+        let mut clip = placement.clip;
+        match direction {
+            IndexDirection::Up if first < self.top => {
+                let cut = self.top.get() - first.get();
+                clip.top = clip
+                    .top
+                    .saturating_add(u32::value_from(cut).unwrap_or(u32::MAX));
+            }
+            IndexDirection::Down if last > self.bottom => {
+                let cut = last.get() - self.bottom.get();
+                clip.bottom = clip
+                    .bottom
+                    .saturating_add(u32::value_from(cut).unwrap_or(u32::MAX));
+            }
+            IndexDirection::Up | IndexDirection::Down => {}
+        }
+        if clip.covers_all_of(placement.size.rows) {
+            PlacementMove::Remove
+        } else {
+            PlacementMove::Set(origin, clip)
+        }
+    }
 }
 
 impl Buffer {
@@ -223,7 +339,11 @@ impl Buffer {
     /// The old one is removed first, rather than letting the store replace it
     /// in place, so the stored instance is always the one the new cells were
     /// stamped with. An unnamed key never collides.
-    fn record_placement(&mut self, placement: Placement) {
+    pub(in crate::buffer) fn record_placement(&mut self, placement: Placement) {
+        // A placement with no row left shows nothing and is never stored.
+        if placement.clip.covers_all_of(placement.size.rows) {
+            return;
+        }
         if let Some(existing) = self.placements.instance_for_key(placement.key) {
             let _ = self.placements.remove(existing);
         }
@@ -259,6 +379,7 @@ impl Buffer {
             z_index: request.z_index,
             source_crop: request.source_crop,
             subcell_offset: request.subcell_offset,
+            clip: RowClip::default(),
             revision: PlacementsGeneration::default(),
         });
     }
@@ -310,25 +431,37 @@ impl Buffer {
         });
     }
 
-    /// Move every absolutely anchored placement's origin row through a reflow's
-    /// `remap`, so the placement stays on the row of text it was put on.
+    /// Move every absolutely anchored placement's origin through a reflow's
+    /// `remap`, so the placement stays on the cell it was put on.
     ///
-    /// The origin follows the first cell of its old row
-    /// ([`ReflowRemap::map_start`]), as prompt marks do. A placement whose
-    /// origin row no longer maps (it was evicted) is removed.
+    /// The origin follows its own cell ([`ReflowRemap::map_cell`]): a row that
+    /// re-wraps sends each of its cells to the piece that now holds it, so the
+    /// origin takes the new row and the new column. The size is unchanged; a
+    /// placement that now reaches past the right edge is clipped when drawn. A
+    /// placement whose origin cell no longer maps (its row was evicted) is
+    /// removed.
     pub(in crate::buffer) fn remap_placements(&mut self, remap: &ReflowRemap) {
         if self.placements.is_empty() {
             return;
         }
-        let mut moved: Vec<(PlacementInstance, RowNumber)> = Vec::new();
+        let mut moved: Vec<(PlacementInstance, RowNumber, u32)> = Vec::new();
         let mut lost: HashSet<PlacementInstance> = HashSet::new();
         for placement in self.placements.iter() {
-            let PlacementAnchor::Absolute { origin_row, .. } = placement.anchor else {
+            let PlacementAnchor::Absolute {
+                origin_row,
+                origin_col,
+            } = placement.anchor
+            else {
                 continue;
             };
-            match remap.map_start(origin_row) {
-                Some(new_row) if new_row == origin_row => {}
-                Some(new_row) => moved.push((placement.instance, new_row)),
+            let old_col = usize::value_from(origin_col).unwrap_or(usize::MAX);
+            match remap.map_cell(origin_row, old_col) {
+                Some((new_row, new_col)) => {
+                    let new_col = saturating_u32(new_col);
+                    if new_row != origin_row || new_col != origin_col {
+                        moved.push((placement.instance, new_row, new_col));
+                    }
+                }
                 None => {
                     lost.insert(placement.instance);
                 }
@@ -337,11 +470,131 @@ impl Buffer {
         if !lost.is_empty() {
             let _ = self.placements.remove_where(|p| lost.contains(&p.instance));
         }
-        for (instance, new_row) in moved {
+        for (instance, new_row, new_col) in moved {
+            let _ = self.placements.update(instance, |p| {
+                if let PlacementAnchor::Absolute {
+                    origin_row,
+                    origin_col,
+                } = &mut p.anchor
+                {
+                    *origin_row = new_row;
+                    *origin_col = new_col;
+                }
+            });
+        }
+    }
+
+    /// Move the placements for a scroll of the text up by `n` rows (LF or IND
+    /// at the bottom margin, SU). Call once per scroll, after the cells moved.
+    pub(in crate::buffer) fn scroll_placements_up(&mut self, n: usize) {
+        self.scroll_placements(IndexDirection::Up, n);
+    }
+
+    /// Move the placements for a scroll of the text down by `n` rows (RI at the
+    /// top margin, SD). Call once per scroll, after the cells moved.
+    pub(in crate::buffer) fn scroll_placements_down(&mut self, n: usize) {
+        self.scroll_placements(IndexDirection::Down, n);
+    }
+
+    /// Move the placements along with an index command that shifted the text
+    /// of the scroll region `n` rows. IL and DL are not index commands and do
+    /// not come through here.
+    ///
+    /// *Margins are active* when the region is not the whole screen or the
+    /// DECLRMM margins are narrower than the screen. Then the page area is the
+    /// region's rows, intersected with the DECLRMM columns when those margins
+    /// are narrower than the screen, and only placements entirely inside it
+    /// move, clipped or removed as they leave it.
+    ///
+    /// With no margins every placement touching the visible window moves by
+    /// the scroll, because these scrolls shift the cells between fixed row
+    /// slots. Going up, the line that leaves the top is discarded rather than
+    /// added to the scrollback, so the visible window's first row is the top
+    /// edge: the part of an image over that line goes with it (clipped, or the
+    /// placement removed when none is left), and it never lands on unrelated
+    /// scrollback text. Going down, nothing leaves through the top; a
+    /// placement pushed off the bottom is kept and shows again when a later
+    /// scroll brings its rows back.
+    fn scroll_placements(&mut self, direction: IndexDirection, n: usize) {
+        if n == 0 || self.placements.is_empty() {
+            return;
+        }
+        let window_start = self.rows.number_of(self.visible_window_start(0));
+        let step = i64::value_from(n).unwrap_or(i64::MAX);
+        let delta = match direction {
+            IndexDirection::Up => -step,
+            IndexDirection::Down => step,
+        };
+
+        let margins_active = self.scroll_region_top > 0
+            || self.scroll_region_bottom < self.height.saturating_sub(1)
+            || self.declrmm_margins_are_partial();
+
+        let mut moves: Vec<(PlacementInstance, PlacementMove)> = Vec::new();
+        if margins_active {
+            let page = PageArea {
+                top: window_start.saturating_add(self.scroll_region_top),
+                bottom: window_start.saturating_add(self.scroll_region_bottom),
+                columns: self.declrmm_margins_are_partial().then(|| {
+                    (
+                        u64::value_from(self.scroll_region_left).unwrap_or(u64::MAX),
+                        u64::value_from(self.scroll_region_right).unwrap_or(u64::MAX),
+                    )
+                }),
+            };
+            for placement in self.placements.iter().filter(|p| page.contains(p)) {
+                moves.push((
+                    placement.instance,
+                    page.move_inside(placement, direction, delta),
+                ));
+            }
+        } else {
+            // Only the top edge matters going up; the bottom is the window's.
+            let window = PageArea {
+                top: window_start,
+                bottom: window_start.saturating_add(self.height.saturating_sub(1)),
+                columns: None,
+            };
+            for placement in self.placements.iter() {
+                let (Some(last), PlacementAnchor::Absolute { origin_row, .. }) =
+                    (last_covered_row(placement), placement.anchor)
+                else {
+                    continue;
+                };
+                if last.is_alternate() != window_start.is_alternate() || last < window_start {
+                    continue;
+                }
+                let outcome = match direction {
+                    IndexDirection::Up => window.move_inside(placement, direction, delta),
+                    IndexDirection::Down => origin_row
+                        .checked_offset(delta)
+                        .map_or(PlacementMove::Remove, |origin| {
+                            PlacementMove::Set(origin, placement.clip)
+                        }),
+                };
+                moves.push((placement.instance, outcome));
+            }
+        }
+
+        let removed: HashSet<PlacementInstance> = moves
+            .iter()
+            .filter(|(_, outcome)| matches!(outcome, PlacementMove::Remove))
+            .map(|(instance, _)| *instance)
+            .collect();
+        if !removed.is_empty() {
+            let _ = self
+                .placements
+                .remove_where(|p| removed.contains(&p.instance));
+        }
+        for (instance, outcome) in moves {
+            let PlacementMove::Set(new_row, clip) = outcome else {
+                continue;
+            };
             let _ = self.placements.update(instance, |p| {
                 if let PlacementAnchor::Absolute { origin_row, .. } = &mut p.anchor {
                     *origin_row = new_row;
                 }
+                p.clip = clip;
             });
         }
     }
@@ -1458,6 +1711,7 @@ impl Buffer {
                 z_index,
                 source_crop,
                 subcell_offset,
+                clip: RowClip::default(),
                 revision: PlacementsGeneration::default(),
             });
         }

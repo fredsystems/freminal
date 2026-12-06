@@ -76,6 +76,8 @@ mod images;
 mod lifecycle;
 mod lines;
 #[cfg(test)]
+mod placement_scroll_tests;
+#[cfg(test)]
 mod placement_store_tests;
 #[cfg(test)]
 mod primary_wrap_below_margin_tests;

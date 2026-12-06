@@ -330,6 +330,7 @@ impl Buffer {
         let (t, b) = self.scroll_region_rows();
         if t < b {
             self.scroll_slice_up_confined(t, b);
+            self.scroll_placements_up(1);
         }
     }
 
@@ -338,6 +339,7 @@ impl Buffer {
         let (t, b) = self.scroll_region_rows();
         if t < b {
             self.scroll_slice_down_confined(t, b);
+            self.scroll_placements_down(1);
         }
     }
 
@@ -385,6 +387,7 @@ impl Buffer {
                     } else {
                         self.scroll_slice_up(self.scroll_region_top, self.scroll_region_bottom);
                     }
+                    self.scroll_placements_up(1);
                 }
             }
         }
@@ -404,6 +407,7 @@ impl Buffer {
         for _ in 0..clamped {
             self.scroll_slice_up_confined(t, b);
         }
+        self.scroll_placements_up(clamped);
     }
 
     /// SD — Scroll the scroll region DOWN by `n` lines.
@@ -418,6 +422,7 @@ impl Buffer {
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
         self.scroll_slice_down_confined_n(t, b, clamped);
+        self.scroll_placements_down(clamped);
     }
 
     /// Scroll a contiguous vertical slice [first, last] UP by one line.

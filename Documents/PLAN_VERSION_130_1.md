@@ -4705,13 +4705,15 @@ New defects found by recon are cleanup entries 136.C1–136.C9 below.
     `AboveText` (spec, "Controlling displayed image layout").
   - `Placement { key, instance, protocol, image_number, anchor, size, z_index, source_crop,
     subcell_offset, revision: PlacementsGeneration }`; `revision` is set from the store's
-    generation by every mutation of that placement. There is no clip field: a margin clip
-    rewrites the placement's crop, rows and origin permanently (136.1).
+    generation by every mutation of that placement. A margin clip is permanent (136.1), but the
+    buffer knows no cell pixel size, so it cannot rewrite a pixel crop the way kitty does: it
+    records `clip: RowClip { top: u32, bottom: u32 }`, the rectangle's rows cut from the top and
+    bottom (136.6), and the GUI crops the source to the remaining rows.
   - `VirtualPlacement { key, instance, size, z_index }`.
   - `PlacementsGeneration`: a process-global monotonic counter stamped on every store
     mutation (the `command_block_log.rs` `CommandBlocksGeneration` pattern).
   - `ResolvedPlacement { instance, image_id, layer, z_index, origin_row: RowNumber,
-    origin_col: i64, size, source_crop, subcell_offset }`: an absolute placement after
+    origin_col: i64, size, source_crop, subcell_offset, clip }`: an absolute placement after
     relative anchors are followed; the snapshot and the row basis are built from these.
 - **Every input is capped** (`freminal-trust-boundary`): `MAX_PLACEMENTS_PER_SCREEN` and
   `MAX_VIRTUAL_PLACEMENTS_PER_SCREEN` (values and over-cap policy: decision D3), each with a
@@ -5183,18 +5185,45 @@ its instance, and `resolve_kitty_parent_key` with `Q=0` can now pick a named vir
 
 #### 136.6 — Row movement: reflow and margin scrolling
 
-Scope: `B/buffer/resize_and_alt.rs` (reflow), `B/buffer/reflow_remap.rs`, `B/buffer/scroll.rs`,
-`B/buffer/lines.rs`, `B/placement_store.rs`, and tests.
+Scope: `B/placement_store.rs` (the `RowClip` type and field), `B/buffer/images.rs`,
+`B/buffer/resize_and_alt.rs` (reflow), `B/buffer/scroll.rs`, `B/buffer/lines.rs`, struct-literal
+sites of `Placement` / `ResolvedPlacement`, and tests.
 
-What: placements follow the rules of D2 (reflow, through `ReflowRemap`) and D6 plus the spec's
-margin rule: a scroll of the page area moves placements entirely inside it and clips them as
-they leave (the clip representation from 136.1 item 2); placements outside or straddling stay.
-IL/DL follow 136.1's finding. The image-line "not rewrapped" special case and
-`OldRowMeta.new_row` are removed only if D2 is (a).
+What (136.1 "Scrolling" and "Reflow", D2 fallback (a), D6):
 
-Tests (`freminal-row-addressing`): survive narrowing and widening reflow; survive eviction at
-full capacity; invalid after ED 3 and RIS and on the other screen; region scroll inside, across
-and outside DECSTBM (and DECLRMM per D6); scrollback present.
+- `RowClip { top: u32, bottom: u32 }` on `Placement` and `ResolvedPlacement` (default zero); the
+  covered rows are `origin + top .. origin + rows - bottom`; a placement whose clip reaches its
+  height is deleted.
+- Reflow: an absolute origin follows its origin **cell** through `ReflowRemap::map_cell` (row and
+  column), replacing 136.4's `map_start`; the size is unchanged (clipped at the right edge when
+  drawn). The cell-side "image lines are not rewrapped" special case stays until 136.15 (sixel and
+  iTerm2 still draw from cells until then); 136.15 removes it and `OldRowMeta.new_row`.
+- Index-up and index-down with margins (LF/IND at the bottom margin, RI at the top margin, SU,
+  SD, inside DECSTBM, and inside the DECLRMM columns when set): placements entirely inside the
+  page area move by the scroll; one moved wholly outside is deleted; one moved partly outside
+  gains a permanent `RowClip`; others are untouched.
+- Without margins: scrolling up already moves placements (rows carry `RowNumber`s); scrolling down
+  (RI at the top, SD) moves every placement that touches the screen down by the scroll, keeping
+  one pushed wholly below the screen (kitty).
+- IL and DL never move placements (kitty). The shared row-shift helpers serve both IL/DL and the
+  index commands, so the placement move lives in the index-command entry points, not in them.
+
+Tests (`freminal-row-addressing`): narrowing and widening reflow keep the origin on its cell;
+eviction at full capacity; ED 3, RIS, other screen; SU/SD/IND/RI with DECSTBM inside, straddling
+and outside; a partial move clips and a second scroll clips further; a wholly-out move deletes;
+DECLRMM columns (a placement crossing the left margin does not move); IL/DL leave placements; SD
+without margins keeps a placement pushed below the screen and LF brings it back.
+
+**Done.** `RowClip` on `Placement`/`ResolvedPlacement`; reflow follows the origin cell
+(`map_cell`); placements move in `scroll_region_up_primary`, `scroll_region_down_primary`,
+`scroll_region_up_n`/`scroll_region_down_n` (SU/SD), the alternate-screen LF/RI branches and the
+autowrap scrolls (which scroll the region exactly as LF at the bottom margin does); IL/DL and the
+shared row-shift helpers are not hooked. "Margins active" includes DECLRMM only when its margins
+are narrower than the screen. Review fix: full-screen up-scrolls that shift text between fixed
+slots (SU, the alternate LF) discard the line leaving the top instead of adding it to the
+scrollback, so a placement moved off the top is clipped or removed on both screens (kitty keeps
+it, because its SU adds the line to the scrollback; freminal's does not). The primary LF push
+path leaves the store untouched (rows carry their numbers).
 
 #### 136.7 — Per-placement size; `c`/`r` aspect derivation
 
@@ -5337,7 +5366,8 @@ release), `graphics_sixel.rs`, `graphics_iterm2.rs`, benches and tests with stru
 
 What: sixel and iTerm2 placements in the store with the per-protocol policy (text or an erase
 over any covered cell deletes the whole placement and frees its data); `Cell::image`,
-`image_cell_count`, the sweep helpers and the image-row compaction opt-out are deleted. If D1
+`image_cell_count`, the sweep helpers and the image-row compaction opt-out are deleted, as are reflow's
+"image lines are not rewrapped" special case and `OldRowMeta.new_row` (136.6). If D1
 is (b), this subtask is replaced by keeping the cell path for sixel and iTerm2 only.
 
 Tests (rewritten): the sixel tests in `B/buffer/mod.rs`, `eviction.rs`,
