@@ -24,7 +24,7 @@ use freminal_common::{
         progress::ProgressState, row_number::RowNumber, tchar::TChar, url::Url,
     },
     colors::ResolvedColors,
-    config::{Config, UnfocusedCursorStyle},
+    config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
     send_or_log,
     themes::ThemePalette,
 };
@@ -55,13 +55,14 @@ use super::{
             show_search_bar,
         },
     },
+    alt_text::HostPlatform,
     coords::{encode_egui_mouse_pos_as_usize, flat_index_for_cell, running_block_extent},
     cursor_appearance::{CursorAppearance, CursorFocus, CursorVisibility, EchoState},
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
     frame_dirty::{
         BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame, CursorFrameInputs,
-        DrawnCursor, FrameDirtyContext, FrameDirtyGeometry, FrameDirtyObservations, VertexRebuild,
-        evaluate_frame_dirty_state,
+        CursorQuadRect, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry, FrameDirtyObservations,
+        VertexRebuild, evaluate_frame_dirty_state,
     },
     input::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
@@ -88,6 +89,9 @@ use super::super::renderer::profiling::{
 use super::super::renderer::gpu_profiling::LOG_TARGET as GPU_TIMING_LOG_TARGET;
 use std::time::Duration;
 use tracing::error;
+
+#[doc(hidden)]
+pub mod damage_bench;
 
 // ─── Fold-placeholder helpers ────────────────────────────────────
 
@@ -1549,9 +1553,12 @@ pub struct PaneRenderCache {
     pub(super) previous_cursor_focus: CursorFocus,
     /// Cursor position from the most recently rendered frame.
     pub(super) previous_cursor_pos: freminal_common::buffer_states::cursor::CursorPos,
-    /// Cursor screen row from the most recently drawn frame. This advances
-    /// only after damage has consumed the old row and never on `skip_draw`.
-    pub(super) previous_cursor_screen_row: Option<usize>,
+    /// The pixel rect of the cursor quad on screen after the most recently
+    /// drawn frame, or `None` when that frame drew no cursor (hidden, or a
+    /// blinking cursor in its off phase). Advances only on a drawn frame, never
+    /// on `skip_draw`, and is the extent the *next* frame must repaint when the
+    /// cursor moves or disappears.
+    pub(super) previous_cursor_quad: Option<CursorQuadRect>,
     /// How the cursor was drawn in the most recently rendered frame
     /// (visibility and focus-driven shape together: a hidden-to-hollow or
     /// solid-to-hollow switch is a change even when the cursor did not move).
@@ -1886,7 +1893,7 @@ impl PaneRenderCache {
             previous_cursor_blink_phase: CursorBlinkPhase::On,
             previous_cursor_focus: CursorFocus::Focused,
             previous_cursor_pos: freminal_common::buffer_states::cursor::CursorPos::default(),
-            previous_cursor_screen_row: None,
+            previous_cursor_quad: None,
             previous_cursor_appearance: CursorAppearance::Hidden,
             previous_cursor_color_override: None,
             last_rendered_visible: None,
@@ -2385,7 +2392,9 @@ pub(super) enum FullRebuildDamage {
     /// `changed_rows` row list, the current/previous
     /// selection's screen-row span, the current/previous
     /// command-block hover span, or any combination of
-    /// the three -- and no other full-repaint trigger fired. Build
+    /// the three -- and no other full-repaint trigger fired. The cursor's
+    /// previous and current drawn quads join those row runs as cell-sized
+    /// rects of their own, never as rows. Build
     /// [`crate::gui::renderer::PaneFrameDamage::Region`] from it once the
     /// rebuild completes (or fall back to `Full` if every contributing row
     /// maps to nothing, e.g. collapsed inside a fold).
@@ -2491,6 +2500,54 @@ pub(super) fn pane_damage_for_full_rebuild(
     })
 }
 
+/// The pane-level damage of a frame that rebuilt only the cursor quad.
+///
+/// `current` is the quad about to be drawn; `previous` is the quad actually
+/// drawn last frame (`PaneRenderCache::previous_cursor_quad`). The result is
+/// one union rect over both, in the viewport-relative pixel space
+/// [`crate::gui::renderer::PaneDamageRect::from_cursor_cells`] takes.
+///
+/// The previous quad is used because it is the pixels really on screen: it is
+/// at the animated (glide) position rather than the real cursor cell, it is
+/// already in post-fold, post-extra-rows screen space, and it carries the
+/// x-scale of the row it was drawn on. It is added on every frame, whether or
+/// not the real cursor position moved, so a glide step that leaves the real
+/// position unchanged still repaints the pixels the last step covered. There
+/// is no previous quad when nothing was drawn last frame (hidden, or blink
+/// off), and then there is nothing to erase.
+///
+/// The current cell is included even when nothing is drawn this frame (hidden
+/// or blink-off) on purpose: an empty cell list would resolve to
+/// `CursorOnly(None)` (degenerate, a whole-window `Full`), and the over-report
+/// of one cell is harmless.
+///
+/// Extracted from `show()` so the damage decision can be tested without a
+/// live egui `Ui`.
+pub(super) fn cursor_only_damage(
+    current: CursorQuadRect,
+    previous: Option<CursorQuadRect>,
+    vp_left_px: f32,
+    vp_top_px: f32,
+    fb_height_px: i32,
+) -> crate::gui::renderer::PaneFrameDamage {
+    let current_cell = current.as_damage_cell();
+    // Stack storage: `current` first, then `previous` when one was drawn. With
+    // no previous quad the placeholder second slot is left out of the slice.
+    let pair = [
+        current_cell,
+        previous.map_or(current_cell, CursorQuadRect::as_damage_cell),
+    ];
+    let cells: &[(f32, f32, f32, f32)] = previous.map_or(&pair[..1], |_| &pair[..]);
+    crate::gui::renderer::PaneFrameDamage::CursorOnly(
+        crate::gui::renderer::PaneDamageRect::from_cursor_cells(
+            vp_left_px,
+            vp_top_px,
+            fb_height_px,
+            cells,
+        ),
+    )
+}
+
 /// The current/previous screen-row span for each of [`build_bounded_damage`]'s
 /// selection and hover union sources. Every field is already screen-row
 /// space -- see the hover fields' doc comments for why no
@@ -2533,10 +2590,16 @@ struct BoundedDamageSpans<'a> {
     /// ([`super::search_damage::SearchDamageState::replace_highlight_rows`]'s
     /// return value), sorted and deduplicated.
     previous_search_rows: &'a [usize],
-    /// This frame's cursor row when cursor state changed.
-    current_cursor_row: Option<usize>,
-    /// Last drawn cursor row when cursor state changed.
-    previous_cursor_row: Option<usize>,
+    /// The quad the cursor is drawn as this frame, when cursor state changed
+    /// and a cursor is drawn at all. It is a pixel rect, not a row: the
+    /// cursor is painted at its trail-animated fractional position, which
+    /// need not sit on the real cursor row, so a row-shaped bound would both
+    /// miss the drawn pixels and over-report a full-width band.
+    current_cursor_quad: Option<CursorQuadRect>,
+    /// The quad left on screen by the last drawn frame, when cursor state
+    /// changed and that frame drew a cursor. Repainting it erases the old
+    /// cursor.
+    previous_cursor_quad: Option<CursorQuadRect>,
 }
 
 /// Whether an empty bounded-damage row union should fall
@@ -2593,7 +2656,8 @@ const fn empty_bounded_fallback(
 /// bounded damage source a [`VertexRebuild::Bounded`] outcome may carry,
 /// falling back to `empty_fallback` when no bound can be established.
 ///
-/// Nine sources are unioned into one row set before any rect is built:
+/// Seven row sources are unioned into one row set before any row rect is
+/// built; the cursor's two quads then join the result as rects of their own:
 ///
 /// - `changed_rows` -- the window rows named by
 ///   [`super::frame_dirty::ChangedRows::Rows`], translated snapshot ->
@@ -2613,9 +2677,19 @@ const fn empty_bounded_fallback(
 /// - `spans.current_search_rows` / `spans.previous_search_rows` -- the search-match tint's current and previous frame rows,
 ///   for the same erase-the-old/draw-the-new reason as selection and
 ///   hover.
-/// - `spans.current_cursor_row` / `spans.previous_cursor_row` -- the cursor's
-///   current and previous screen rows when cursor state changed. Both are
-///   needed to draw the new cursor and erase the old one.
+///
+/// The cursor is deliberately not a row source:
+///
+/// - `spans.current_cursor_quad` / `spans.previous_cursor_quad` -- the quads
+///   the cursor is drawn as this frame and was drawn as last frame, when
+///   cursor state changed. Both are needed to draw the new cursor and erase
+///   the old one. Each becomes its own cell-sized rect (the outward-rounded
+///   pixel extent of the quad, up to 2x2 cells at a fractional trail
+///   position), never a full-width row: the cursor is painted at the
+///   animated position rather than the real cursor row, and a full-width row
+///   per cursor move over-reports. A quad whose rect does not resolve
+///   (degenerate, or clamped away by the framebuffer) cannot be bounded, so
+///   the result is `Full` rather than silently dropping the cursor.
 ///
 /// `evaluate_frame_dirty_state` selects [`VertexRebuild::Bounded`] only when
 /// `changed_rows` is [`super::frame_dirty::ChangedRows::Rows`] or
@@ -2637,7 +2711,7 @@ const fn empty_bounded_fallback(
 /// that survived the union but produced no convertible rect) stays `Full`
 /// unconditionally, per that field's own doc comment.
 ///
-/// All nine sources are merged into one sorted, deduplicated row set
+/// All seven row sources are merged into one sorted, deduplicated row set
 /// **before** run-merging runs, so overlapping sources (e.g. a changed row
 /// that sits inside the selection, or a hover span that overlaps either)
 /// collapse into one rect rather than several overlapping ones. Contiguous
@@ -2684,14 +2758,45 @@ fn build_bounded_damage(
     }
     screen_rows.extend_from_slice(spans.current_search_rows);
     screen_rows.extend_from_slice(spans.previous_search_rows);
-    if let Some(row) = spans.current_cursor_row {
-        screen_rows.push(row);
-    }
-    if let Some(row) = spans.previous_cursor_row {
-        screen_rows.push(row);
-    }
 
-    // Merge all nine sources into one sorted, deduplicated set BEFORE
+    // One rect per drawn cursor quad (previous and current stay separate, so
+    // a long glide is not widened to the box spanning both). A quad that
+    // does not resolve to a rect is the unresolvable-cursor-bound case: it
+    // must escalate rather than be dropped, or stale cursor pixels would
+    // survive.
+    //
+    // Damage-model classification of that `Full`: it is the audited GLOBAL
+    // "degenerate/unresolvable cursor damage" category, the same one
+    // `CursorOnly(None)` belongs to. The cursor bound cannot be established,
+    // so no smaller complete extent exists, and dropping it would
+    // under-report (stale pixels). In practice it is unreachable for an
+    // on-screen pane: a drawn quad lies inside the viewport, and therefore
+    // inside the framebuffer.
+    //
+    // The rects are written straight into the result below (no intermediate
+    // collection), so the outer `Option` of `resolve` carries "did not
+    // resolve" and the inner one "no quad was drawn".
+    let resolve = |quad: Option<CursorQuadRect>| {
+        quad.map_or(Some(None), |quad| {
+            crate::gui::renderer::PaneDamageRect::from_cursor_cells(
+                geometry.vp_left_px,
+                geometry.vp_top_px,
+                geometry.fb_height_px,
+                &[quad.as_damage_cell()],
+            )
+            .map(Some)
+        })
+    };
+    let Some(previous_rect) = resolve(spans.previous_cursor_quad) else {
+        return crate::gui::renderer::PaneFrameDamage::Full;
+    };
+    let Some(current_rect) = resolve(spans.current_cursor_quad) else {
+        return crate::gui::renderer::PaneFrameDamage::Full;
+    };
+    let cursor_rect_count =
+        usize::from(previous_rect.is_some()) + usize::from(current_rect.is_some());
+
+    // Merge all seven row sources into one sorted, deduplicated set BEFORE
     // run-merging, so a row contributed by more than one source (e.g. a
     // changed row inside the selection, or a hover span overlapping either)
     // collapses to a single entry rather than emitting overlapping rects
@@ -2700,13 +2805,24 @@ fn build_bounded_damage(
     screen_rows.dedup();
 
     let Some(&first) = screen_rows.first() else {
-        return match empty_fallback {
-            EmptyBoundedDamage::Full => crate::gui::renderer::PaneFrameDamage::Full,
-            EmptyBoundedDamage::Unchanged => crate::gui::renderer::PaneFrameDamage::Unchanged,
+        // No row source named a row: the cursor quads, if any, are the whole
+        // bound. With none either, nothing row-shaped changed and the
+        // caller's fallback decides.
+        return if cursor_rect_count == 0 {
+            match empty_fallback {
+                EmptyBoundedDamage::Full => crate::gui::renderer::PaneFrameDamage::Full,
+                EmptyBoundedDamage::Unchanged => crate::gui::renderer::PaneFrameDamage::Unchanged,
+            }
+        } else {
+            let mut rects = Vec::with_capacity(cursor_rect_count);
+            rects.extend(previous_rect);
+            rects.extend(current_rect);
+            crate::gui::renderer::PaneFrameDamage::Region(rects)
         };
     };
 
-    let mut rects = Vec::new();
+    // Worst case every surviving row is its own run, plus the cursor rects.
+    let mut rects = Vec::with_capacity(screen_rows.len() + cursor_rect_count);
     let mut run_start = first;
     let mut run_end = first;
     for &row in &screen_rows[1..] {
@@ -2731,6 +2847,8 @@ fn build_bounded_damage(
         // when `empty_fallback` is `Unchanged`.
         crate::gui::renderer::PaneFrameDamage::Full
     } else {
+        rects.extend(previous_rect);
+        rects.extend(current_rect);
         crate::gui::renderer::PaneFrameDamage::Region(rects)
     }
 }
@@ -2768,6 +2886,10 @@ pub struct FreminalTerminalWidget {
     /// `[cursor] unfocused_style`). Cached like `cursor_trail_duration` so
     /// `show()` reads it each frame without touching the config.
     unfocused_cursor_style: UnfocusedCursorStyle,
+    /// Which macOS Option keys act as the Alt prefix key for typed text
+    /// (config `[keyboard] macos_option_as_alt`). Cached like
+    /// `unfocused_cursor_style` and handed to the input path each frame.
+    macos_option_as_alt: MacosOptionAsAlt,
     /// The base egui `FontDefinitions` (without any preview font registered).
     /// Captured at construction and updated on `apply_config_changes`. Used by
     /// the settings modal to register a temporary preview font without losing
@@ -2868,6 +2990,7 @@ impl FreminalTerminalWidget {
                 config.cursor.trail_duration_ms,
             )),
             unfocused_cursor_style: config.cursor.unfocused_style,
+            macos_option_as_alt: config.keyboard.macos_option_as_alt,
             base_font_defs,
             egui_fonts_dirty: false,
             key_identities: KeyIdentityTable::default(),
@@ -3384,6 +3507,8 @@ impl FreminalTerminalWidget {
                     placeholder_rects: &cache.placeholder_hit_rects,
                     key_broadcast_targets,
                     key_identities: &self.key_identities,
+                    macos_option_as_alt: self.macos_option_as_alt,
+                    host_platform: HostPlatform::CURRENT,
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         previous_key: cache.previous_key,
@@ -3652,6 +3777,11 @@ impl FreminalTerminalWidget {
             };
             let cursor_animating = dirty.cursor_animating;
             let anim_tick = dirty.image_anim_tick;
+            // The cursor quad on screen after this frame. The no-op reuse
+            // branch redraws nothing, so the previous quad stays on screen;
+            // each arm that rebuilds cursor geometry overwrites this with what
+            // it actually emitted.
+            let mut drawn_quad = cache.previous_cursor_quad;
 
             // Default: this pane rendered no change (the no-op reuse branch).
             // The cursor-only and full-rebuild branches below overwrite this
@@ -3744,49 +3874,22 @@ impl FreminalTerminalWidget {
                 let cursor_verts = build_cursor_verts_only(cell_w, cell_h, &cursor_draw);
                 is_cursor_only = true;
 
-                // Compute the frame-damage rect: the region that
-                // actually changed this frame, so the windowing layer can
-                // skip the full clear and present only this rect. The changed
-                // region is the union of the cursor's *previous* cell (whose
-                // glyph is revealed when the cursor moves or blinks off) and
-                // its *current* cell. Coordinates are physical framebuffer
-                // pixels; `PaneDamageRect` handles the Y-flip to GL origin.
-                let cell_w_px = cell_w_f * cursor_x_scale;
-                // Current cursor cell, relative to the viewport top-left.
-                let (cur_x, cur_y) = cursor_draw.pixel_origin(cell_w, cell_h);
-                let mut damage_cells: Vec<(f32, f32, f32, f32)> =
-                    vec![(cur_x, cur_y, cell_w_px, row_h_f)];
-                // If the cursor moved since last frame, also damage the old
-                // cell so the present covers the revealed glyph there.
-                let prev = cache.previous_cursor_pos;
-                if prev != snap.cursor_pos {
-                    // The vacated cell's horizontal scale is the PREVIOUS
-                    // row's line width, not the current row's — they can
-                    // differ (DECDWL/DECDHL), and using the current row's
-                    // scale would under-cover a revealed double-width glyph.
-                    let prev_x_scale = snap
-                        .visible_line_widths
-                        .get(prev.y)
-                        .copied()
-                        .unwrap_or(freminal_terminal_emulator::LineWidth::Normal);
-                    let prev_scale = if prev_x_scale.is_double_width() {
-                        2.0
-                    } else {
-                        1.0
-                    };
-                    let prev_x = prev.x.approx_as::<f32>().unwrap_or(0.0) * cell_w_f * prev_scale;
-                    let prev_y = prev.y.approx_as::<f32>().unwrap_or(0.0) * row_h_f;
-                    let prev_cell_w = cell_w_f * prev_scale;
-                    damage_cells.push((prev_x, prev_y, prev_cell_w, row_h_f));
-                }
-                let cursor_damage = crate::gui::renderer::PaneDamageRect::from_cursor_cells(
+                // The frame-damage rect: the region that actually changed
+                // this frame, so the windowing layer can skip the full clear
+                // and present only this rect. It is the union of the quad
+                // drawn last frame (its pixels are erased or replaced, and
+                // the glyph under it revealed) and the quad drawn now. The
+                // previous quad is taken from what was actually drawn, not
+                // re-derived from the real cursor position, so a glide step
+                // that leaves the real position unchanged still repaints
+                // the pixels the last step covered.
+                cache.last_frame_cursor_damage = cursor_only_damage(
+                    CursorQuadRect::of(&cursor_draw, cell_w, cell_h),
+                    cache.previous_cursor_quad,
                     vp_left_px,
                     vp_top_px,
                     fb_height_px,
-                    &damage_cells,
                 );
-                cache.last_frame_cursor_damage =
-                    crate::gui::renderer::PaneFrameDamage::CursorOnly(cursor_damage);
 
                 let mut rs = render_state
                     .lock()
@@ -3797,11 +3900,11 @@ impl FreminalTerminalWidget {
                 // (`None` cannot reach here -- see
                 // `patch_cursor_only_deco_verts`.)
                 let range = rs.cursor_vert_range;
-                rs.cursor_vert_range = Some(patch_cursor_only_deco_verts(
-                    &mut rs.deco_verts,
-                    range,
-                    &cursor_verts,
-                ));
+                let patched =
+                    patch_cursor_only_deco_verts(&mut rs.deco_verts, range, &cursor_verts);
+                rs.cursor_vert_range = Some(patched);
+                drop(rs);
+                drawn_quad = CursorQuadRect::drawn(&cursor_draw, cell_w, cell_h, patched);
             } else if let Some(full_rebuild_damage) = full_rebuild {
                 // Full rebuild path: the whole pane changed, so the frame
                 // must clear + present fully -- or, when the change is
@@ -4089,6 +4192,7 @@ impl FreminalTerminalWidget {
                         }
                     }
                     rs_ref.cursor_vert_range = Some(cursor_range);
+                    drawn_quad = CursorQuadRect::drawn(&cursor_draw, cell_w, cell_h, cursor_range);
                     rs_ref.cell_width_px = f32::approx_from(cell_w).unwrap_or(0.0);
                     rs_ref.cell_height_px = f32::approx_from(cell_h).unwrap_or(0.0);
                     rs_ref.bg_opacity = bg_opacity;
@@ -4193,14 +4297,15 @@ impl FreminalTerminalWidget {
                                     previous_hover: previous_hover_screen_rows,
                                     current_search_rows: &current_search_screen_rows,
                                     previous_search_rows: &previous_search_screen_rows,
-                                    // Cursor rows contribute only when cursor
-                                    // state changed; otherwise search-only
-                                    // empty damage must remain `Unchanged`.
-                                    current_cursor_row: cursor_state_changed
-                                        .then_some(dirty.cursor_screen_row)
+                                    // The cursor's quads contribute only when
+                                    // cursor state changed; otherwise
+                                    // search-only empty damage must remain
+                                    // `Unchanged`.
+                                    current_cursor_quad: cursor_state_changed
+                                        .then_some(drawn_quad)
                                         .flatten(),
-                                    previous_cursor_row: cursor_state_changed
-                                        .then_some(cache.previous_cursor_screen_row)
+                                    previous_cursor_quad: cursor_state_changed
+                                        .then_some(cache.previous_cursor_quad)
                                         .flatten(),
                                 },
                                 row_map,
@@ -4237,15 +4342,15 @@ impl FreminalTerminalWidget {
             }
 
             // Everything above has consumed the prior baselines (damage reads
-            // the previous cursor row), so it is now safe to replace them with
+            // the previous cursor quad), so it is now safe to replace them with
             // what this frame drew.
             CursorFrame::Drawn(DrawnCursor {
                 blink_phase: dirty.cursor_blink_phase,
                 focus: cursor_focus_now,
                 pos: snap.cursor_pos,
-                screen_row: dirty.cursor_screen_row,
                 appearance: cursor_appearance,
                 color_override: snap.cursor_color_override,
+                quad: drawn_quad,
             })
         };
 
@@ -5245,6 +5350,7 @@ impl FreminalTerminalWidget {
         self.cursor_trail_duration =
             Duration::from_millis(u64::from(new_config.cursor.trail_duration_ms));
         self.unfocused_cursor_style = new_config.cursor.unfocused_style;
+        self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
 
         // Keep egui font infrastructure updated for chrome (menu bar, settings
         // modal).  This is retained from the old pipeline; it can be cleaned
@@ -5292,6 +5398,7 @@ impl FreminalTerminalWidget {
         self.cursor_trail_duration =
             Duration::from_millis(u64::from(new_config.cursor.trail_duration_ms));
         self.unfocused_cursor_style = new_config.cursor.unfocused_style;
+        self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
 
         // Mark egui chrome fonts as needing update — will be applied on the
         // next frame when this window's update() runs with a real ctx.
@@ -7012,10 +7119,35 @@ mod build_bounded_damage_tests {
             previous_hover: None,
             current_search_rows: &[],
             previous_search_rows: &[],
-            current_cursor_row: None,
-            previous_cursor_row: None,
+            current_cursor_quad: None,
+            previous_cursor_quad: None,
         }
     }
+
+    /// A drawn cursor quad at the given fractional pixel extent (relative to
+    /// the viewport's top-left, top-left origin).
+    const fn quad((x, y, width, height): (f32, f32, f32, f32)) -> CursorQuadRect {
+        CursorQuadRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// The rect the cursor quad `(x, y, width, height)` must damage under
+    /// [`geometry`], worked out from the literal pixel extent through the
+    /// sanctioned transform rather than through [`build_bounded_damage`].
+    fn expected_cursor_rect(cell: (f32, f32, f32, f32)) -> PaneDamageRect {
+        PaneDamageRect::from_cursor_cells(0.0, 0.0, 200, &[cell])
+            .expect("the literal quad lies inside the framebuffer")
+    }
+
+    /// A cursor mid-glide at fractional positions, previously drawn around
+    /// row 2.4 / column 3.6 and now around row 3.7 / column 3.2.
+    const PREVIOUS_QUAD: (f32, f32, f32, f32) = (35.6, 24.4, 10.0, 10.0);
+    /// See [`PREVIOUS_QUAD`].
+    const CURRENT_QUAD: (f32, f32, f32, f32) = (32.2, 36.8, 10.0, 10.0);
 
     /// Fixed geometry shared by every test: 10px-tall rows, a 100px-wide
     /// viewport, and a 200px-tall framebuffer (20 rows) with the viewport
@@ -7414,26 +7546,24 @@ mod build_bounded_damage_tests {
         assert_eq!(damage, PaneFrameDamage::Full);
     }
 
-    // ── Cursor screen-row extents ────────────────────────────────────────
+    // ── Cursor quad rects ────────────────────────────────────────────────
 
-    /// A frame with a changed content row (8) AND a cursor that moved from
-    /// screen row 15 (last frame) to screen row 2 (this frame) must damage
-    /// all three rows -- the changed content row, the cursor's new row,
-    /// and the cursor's old row -- as three separate, non-contiguous rects,
-    /// sorted and deduplicated. Mirrors the selection/hover/search
-    /// "current and previous" pattern: erasing the OLD cursor row matters
-    /// exactly as much as damaging the NEW one, since a bounded rebuild's
-    /// presented damage must not leave stale cursor pixels behind on the
-    /// row the cursor just vacated.
+    /// A mid-glide frame: a content row changed (10) while the cursor moved
+    /// between two fractional positions on rows 2-4. The result is the row
+    /// run for the content row, then one cell-sized rect for the quad drawn
+    /// last frame and one for the quad drawn this frame. No full-width rect
+    /// may cover the rows only the cursor touched: the cursor is painted at
+    /// the animated position, and a full-width band per cursor move would
+    /// over-report (and miss the drawn pixels when the real row differs).
     #[test]
-    fn changed_row_and_cursor_move_damages_all_three_rows() {
+    fn mid_glide_frame_carries_both_quad_rects_and_no_full_width_cursor_row() {
         let layout = identity_layout(20);
 
         let damage = build_bounded_damage(
-            &ChangedRows::Rows(vec![8]),
+            &ChangedRows::Rows(vec![10]),
             BoundedDamageSpans {
-                current_cursor_row: Some(2),
-                previous_cursor_row: Some(15),
+                previous_cursor_quad: Some(quad(PREVIOUS_QUAD)),
+                current_cursor_quad: Some(quad(CURRENT_QUAD)),
                 ..no_spans()
             },
             &layout.row_map,
@@ -7442,16 +7572,378 @@ mod build_bounded_damage_tests {
             EmptyBoundedDamage::Full,
         );
 
+        let previous = expected_cursor_rect(PREVIOUS_QUAD);
+        let current = expected_cursor_rect(CURRENT_QUAD);
+        // Worked by hand for the previous quad: x 35.6..45.6 and y 24.4..34.4
+        // round outward to 35..46 / 24..35 and gain the 1px pad, giving a
+        // 13x13 rect whose bottom-left y is 200 - 36.
+        assert_eq!(
+            previous,
+            PaneDamageRect {
+                x: 34,
+                y: 164,
+                width: 13,
+                height: 13,
+            }
+        );
+        let PaneFrameDamage::Region(rects) = &damage else {
+            panic!("expected a Region, got {damage:?}");
+        };
+        assert_eq!(
+            rects,
+            &vec![expected_run(10, 10), previous, current],
+            "the content row's run, then the previous and current quads as \
+             two separate rects"
+        );
+        let full_width: Vec<_> = rects.iter().filter(|r| r.width == 101).collect();
+        assert_eq!(
+            full_width,
+            vec![&expected_run(10, 10)],
+            "only the changed row may span the viewport; rows 2-4 are \
+             touched by the cursor alone and must not be widened to full rows"
+        );
+    }
+
+    /// With no row source at all the cursor quads are the whole bound:
+    /// `Region` of exactly the previous and current rects, even though the
+    /// empty-row fallback would otherwise have said `Unchanged`.
+    #[test]
+    fn cursor_quads_alone_bound_the_frame_even_when_the_fallback_is_unchanged() {
+        let layout = identity_layout(20);
+
+        let damage = build_bounded_damage(
+            &ChangedRows::None,
+            BoundedDamageSpans {
+                previous_cursor_quad: Some(quad(PREVIOUS_QUAD)),
+                current_cursor_quad: Some(quad(CURRENT_QUAD)),
+                ..no_spans()
+            },
+            &layout.row_map,
+            &layout,
+            geometry(),
+            EmptyBoundedDamage::Unchanged,
+        );
+
         assert_eq!(
             damage,
             PaneFrameDamage::Region(vec![
-                expected_run(2, 2),
-                expected_run(8, 8),
-                expected_run(15, 15)
-            ]),
-            "damage must name the cursor's new row (2), the changed \
-             content row (8), and the cursor's old row (15) as three \
-             separate, sorted, deduplicated rects"
+                expected_cursor_rect(PREVIOUS_QUAD),
+                expected_cursor_rect(CURRENT_QUAD),
+            ])
+        );
+    }
+
+    /// Search-only empty damage stays `Unchanged` when the cursor state did
+    /// not change (both quads are `None`, which is what the caller passes
+    /// when `cursor_state_changed` is false).
+    #[test]
+    fn no_cursor_quads_leave_search_only_empty_damage_unchanged() {
+        let layout = identity_layout(20);
+
+        let damage = build_bounded_damage(
+            &ChangedRows::None,
+            no_spans(),
+            &layout.row_map,
+            &layout,
+            geometry(),
+            EmptyBoundedDamage::Unchanged,
+        );
+
+        assert_eq!(damage, PaneFrameDamage::Unchanged);
+    }
+
+    /// A cursor that just appeared (nothing was drawn last frame) damages
+    /// only the current quad; there is no previous rect to invent.
+    #[test]
+    fn a_newly_visible_cursor_damages_only_its_current_quad() {
+        let layout = identity_layout(20);
+
+        let damage = build_bounded_damage(
+            &ChangedRows::None,
+            BoundedDamageSpans {
+                previous_cursor_quad: None,
+                current_cursor_quad: Some(quad(CURRENT_QUAD)),
+                ..no_spans()
+            },
+            &layout.row_map,
+            &layout,
+            geometry(),
+            EmptyBoundedDamage::Unchanged,
+        );
+
+        assert_eq!(
+            damage,
+            PaneFrameDamage::Region(vec![expected_cursor_rect(CURRENT_QUAD)])
+        );
+    }
+
+    /// A cursor that just disappeared (hidden, or blinked off) damages only
+    /// the quad it left on screen, which is what erases it.
+    #[test]
+    fn a_newly_hidden_cursor_damages_only_its_previous_quad() {
+        let layout = identity_layout(20);
+
+        let damage = build_bounded_damage(
+            &ChangedRows::None,
+            BoundedDamageSpans {
+                previous_cursor_quad: Some(quad(PREVIOUS_QUAD)),
+                current_cursor_quad: None,
+                ..no_spans()
+            },
+            &layout.row_map,
+            &layout,
+            geometry(),
+            EmptyBoundedDamage::Unchanged,
+        );
+
+        assert_eq!(
+            damage,
+            PaneFrameDamage::Region(vec![expected_cursor_rect(PREVIOUS_QUAD)])
+        );
+    }
+
+    /// A drawn quad whose rect does not resolve (here entirely below the
+    /// framebuffer) cannot be bounded and must escalate to `Full`, with or
+    /// without other bounded sources; dropping it would leave stale cursor
+    /// pixels on screen.
+    #[test]
+    fn an_unresolvable_cursor_quad_escalates_to_full() {
+        let layout = identity_layout(20);
+        let off_screen = quad((0.0, 1000.0, 10.0, 10.0));
+
+        for (changed_rows, current, previous) in [
+            (ChangedRows::None, Some(off_screen), None),
+            (ChangedRows::None, None, Some(off_screen)),
+            (
+                ChangedRows::Rows(vec![10]),
+                Some(quad(CURRENT_QUAD)),
+                Some(off_screen),
+            ),
+        ] {
+            let damage = build_bounded_damage(
+                &changed_rows,
+                BoundedDamageSpans {
+                    current_cursor_quad: current,
+                    previous_cursor_quad: previous,
+                    ..no_spans()
+                },
+                &layout.row_map,
+                &layout,
+                geometry(),
+                EmptyBoundedDamage::Unchanged,
+            );
+
+            assert_eq!(damage, PaneFrameDamage::Full);
+        }
+    }
+
+    /// A changed row plus both cursor quads, on a larger pane than the shared
+    /// [`geometry`] (20px rows, 800px-wide viewport, 1000px framebuffer),
+    /// yields the row's run followed by the previous then the current cursor
+    /// rect, in that order. Every expected rect is worked out from literal
+    /// pixel extents through `PaneDamageRect::from_cursor_cells`, not through
+    /// [`build_bounded_damage`].
+    #[test]
+    fn a_changed_row_with_both_cursor_quads_yields_the_run_then_previous_then_current() {
+        let layout = identity_layout(50);
+        let large_geometry = RowDamageGeometry {
+            row_h_f: 20.0,
+            viewport_width_px: 800.0,
+            vp_left_px: 0.0,
+            vp_top_px: 0.0,
+            fb_height_px: 1000,
+        };
+        let previous = (35.6, 44.4, 10.0, 20.0);
+        let current = (32.2, 56.8, 10.0, 20.0);
+        let expected_rect = |cell: (f32, f32, f32, f32)| {
+            PaneDamageRect::from_cursor_cells(0.0, 0.0, 1000, &[cell])
+                .expect("the literal extent lies inside the framebuffer")
+        };
+
+        let damage = build_bounded_damage(
+            &ChangedRows::Rows(vec![30]),
+            BoundedDamageSpans {
+                previous_cursor_quad: Some(quad(previous)),
+                current_cursor_quad: Some(quad(current)),
+                ..no_spans()
+            },
+            &layout.row_map,
+            &layout,
+            large_geometry,
+            EmptyBoundedDamage::Full,
+        );
+
+        assert_eq!(
+            damage,
+            PaneFrameDamage::Region(vec![
+                expected_rect((0.0, 600.0, 800.0, 20.0)),
+                expected_rect(previous),
+                expected_rect(current),
+            ])
+        );
+    }
+}
+
+#[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
+mod cursor_trail_pixel_harness_tests;
+
+#[cfg(test)]
+mod cursor_only_damage_tests {
+    //! [`cursor_only_damage`] is the whole damage decision of a cursor-only
+    //! frame. Expected rects are worked out from literal pixel extents, never
+    //! through the function under test.
+    use super::*;
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+
+    /// Framebuffer height shared by every test, in physical pixels.
+    const FB_HEIGHT: i32 = 200;
+
+    const fn quad((x, y, width, height): (f32, f32, f32, f32)) -> CursorQuadRect {
+        CursorQuadRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// The rect a frame must report for `cells`, via the sanctioned transform
+    /// applied to literal pixel extents.
+    fn expected(cells: &[(f32, f32, f32, f32)]) -> PaneDamageRect {
+        PaneDamageRect::from_cursor_cells(0.0, 0.0, FB_HEIGHT, cells)
+            .expect("the literal cells lie inside the framebuffer")
+    }
+
+    /// The damage rect carried by a cursor-only report.
+    fn rect_of(damage: PaneFrameDamage) -> PaneDamageRect {
+        match damage {
+            PaneFrameDamage::CursorOnly(Some(rect)) => rect,
+            other => panic!("expected CursorOnly(Some(_)), got {other:?}"),
+        }
+    }
+
+    /// Whether `rect` (bottom-left origin) covers the top-left-origin pixel
+    /// extent `(x, y, width, height)`.
+    fn covers(rect: PaneDamageRect, (x, y, width, height): (f32, f32, f32, f32)) -> bool {
+        let to_f32 = |value: i32| -> f32 {
+            value
+                .approx_as::<f32>()
+                .expect("a test pixel extent converts to f32")
+        };
+        let fb_height = to_f32(FB_HEIGHT);
+        let gl_bottom = fb_height - (y + height);
+        let gl_top = fb_height - y;
+        let left = to_f32(rect.x);
+        let right = to_f32(rect.x + rect.width);
+        let bottom = to_f32(rect.y);
+        let top = to_f32(rect.y + rect.height);
+        left <= x && right >= x + width && bottom <= gl_bottom && top >= gl_top
+    }
+
+    /// A glide step: the real cursor cell did not change, but the drawn quad
+    /// moved to a new fractional position. The report must cover the quad
+    /// drawn last frame as well as the new one.
+    #[test]
+    fn steady_glide_frame_covers_the_previous_drawn_quad() {
+        let previous = (35.6, 24.4, 10.0, 10.0);
+        let current = (32.2, 36.8, 10.0, 10.0);
+
+        let damage = cursor_only_damage(quad(current), Some(quad(previous)), 0.0, 0.0, FB_HEIGHT);
+        let rect = rect_of(damage);
+
+        assert_eq!(rect, expected(&[current, previous]));
+        assert!(
+            covers(rect, previous),
+            "previous quad pixels must be damaged"
+        );
+        assert!(covers(rect, current), "current quad pixels must be damaged");
+        assert_ne!(
+            rect,
+            expected(&[current]),
+            "the previous quad must widen the rect beyond the current quad"
+        );
+    }
+
+    /// A steady glide on a tall framebuffer: the report is exactly the union of
+    /// the current cell then the previous cell, and with no previous quad it is
+    /// exactly the current cell alone. Both expectations are computed on the
+    /// literal tuples, not through `cursor_only_damage`.
+    #[test]
+    fn steady_glide_matches_literal_cell_union_on_tall_framebuffer() {
+        const TALL_FB_HEIGHT: i32 = 1000;
+        let previous = (35.6, 44.4, 10.0, 20.0);
+        let current = (32.2, 56.8, 10.0, 20.0);
+
+        let with_previous = cursor_only_damage(
+            quad(current),
+            Some(quad(previous)),
+            0.0,
+            0.0,
+            TALL_FB_HEIGHT,
+        );
+        assert_eq!(
+            with_previous,
+            PaneFrameDamage::CursorOnly(PaneDamageRect::from_cursor_cells(
+                0.0,
+                0.0,
+                TALL_FB_HEIGHT,
+                &[current, previous]
+            ))
+        );
+
+        let without_previous = cursor_only_damage(quad(current), None, 0.0, 0.0, TALL_FB_HEIGHT);
+        assert_eq!(
+            without_previous,
+            PaneFrameDamage::CursorOnly(PaneDamageRect::from_cursor_cells(
+                0.0,
+                0.0,
+                TALL_FB_HEIGHT,
+                &[current]
+            ))
+        );
+    }
+
+    /// Nothing was drawn last frame (hidden or blinked off): only the current
+    /// quad is damaged.
+    #[test]
+    fn no_previous_quad_damages_only_the_current_quad() {
+        let current = (32.2, 36.8, 10.0, 10.0);
+
+        let damage = cursor_only_damage(quad(current), None, 0.0, 0.0, FB_HEIGHT);
+
+        assert_eq!(rect_of(damage), expected(&[current]));
+    }
+
+    /// A previous quad drawn on a double-width row is twice the cell width and
+    /// must be covered in full, not at the current row's width.
+    #[test]
+    fn double_width_previous_quad_is_fully_covered() {
+        let previous = (40.0, 24.0, 20.0, 10.0);
+        let current = (10.0, 24.0, 10.0, 10.0);
+
+        let damage = cursor_only_damage(quad(current), Some(quad(previous)), 0.0, 0.0, FB_HEIGHT);
+        let rect = rect_of(damage);
+
+        assert!(
+            covers(rect, previous),
+            "the 2x-wide previous quad must be covered"
+        );
+        assert!(covers(rect, current));
+        assert_eq!(rect, expected(&[current, previous]));
+    }
+
+    /// The viewport origin shifts the quads into framebuffer space.
+    #[test]
+    fn viewport_origin_offsets_both_quads() {
+        let previous = (5.0, 4.0, 10.0, 10.0);
+        let current = (25.0, 14.0, 10.0, 10.0);
+
+        let damage = cursor_only_damage(quad(current), Some(quad(previous)), 50.0, 30.0, FB_HEIGHT);
+
+        let shift = |(x, y, w, h): (f32, f32, f32, f32)| (x + 50.0, y + 30.0, w, h);
+        assert_eq!(
+            rect_of(damage),
+            expected(&[shift(current), shift(previous)])
         );
     }
 }
@@ -9313,7 +9805,7 @@ mod pane_cursor_focus_geometry_tests {
     };
     use crate::gui::terminal::cursor_appearance::{CursorFocus, CursorVisibility, EchoState};
     use crate::gui::terminal::input::PaneFocus;
-    use freminal_common::config::{Config, UnfocusedCursorStyle};
+    use freminal_common::config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle};
     use freminal_common::cursor::CursorVisualStyle;
     use freminal_common::themes::CATPPUCCIN_MOCHA;
 
@@ -9446,5 +9938,29 @@ mod pane_cursor_focus_geometry_tests {
         widget.apply_config_changes_no_ctx(&old_config, &new_config);
 
         assert_eq!(widget.unfocused_cursor_style, UnfocusedCursorStyle::Hidden);
+    }
+
+    #[test]
+    fn macos_option_as_alt_is_cached_at_construction_and_on_every_config_apply() {
+        let ctx = egui::Context::default();
+        let mut configured = Config::default();
+        configured.keyboard.macos_option_as_alt = MacosOptionAsAlt::Left;
+        let mut widget = FreminalTerminalWidget::new(&ctx, &configured)
+            .expect("widget construction must succeed with the bundled default font");
+        assert_eq!(
+            widget.macos_option_as_alt,
+            MacosOptionAsAlt::Left,
+            "construction must cache the configured policy"
+        );
+
+        let mut right = configured.clone();
+        right.keyboard.macos_option_as_alt = MacosOptionAsAlt::Right;
+        widget.apply_config_changes_no_ctx(&configured, &right);
+        assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Right);
+
+        let mut both = right.clone();
+        both.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
+        widget.apply_config_changes(&ctx, &right, &both);
+        assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Both);
     }
 }

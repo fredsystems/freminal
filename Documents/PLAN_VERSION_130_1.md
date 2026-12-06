@@ -22,12 +22,12 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | --- | ---------------------------------------- | --------- | ----- | ----------- | ------------------------------ |
 | 134 | Unicode Width & Segmentation Conformance | v0.13.1   | XL    | Complete    | None                           |
 | 135 | Graphics Protocol Conformance            | v0.13.1   | L     | In progress | 126.2, 129, 130, 131           |
-| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Planned     | 134, 135 part A                |
+| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | In progress | 134, 135 part A                |
 | 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | In progress | 128, 131; option (b) (decided) |
-| 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Planned     | 147; 137.3–137.4 (the seam)    |
-| 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Planned     | 134 (merge order only)         |
+| 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Complete    | 147; 137.3–137.4 (the seam)    |
+| 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Complete    | 134 (merge order only)         |
 | 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Planned     | `main` merged (#594, #595)     |
-| 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Planned     | None                           |
+| 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | In progress | None                           |
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Planned     | 155 (windowing scheduler)      |
 
@@ -5780,33 +5780,203 @@ What: a new `[keyboard]` section with `macos_option_as_alt`, typed
 `MacosOptionAsAlt { None, Left, Right, Both }`, default `None`, wired through every step of
 the checklist. No input behaviour yet.
 
+**Done** (2026-12-06, `1bf67c1c`). `MacosOptionAsAlt` and `KeyboardConfig` in `config.rs`,
+wired through `ConfigPartial`, `apply_partial` and the guard test; `[keyboard]` in
+`config_example.toml`; a combo box at the top of the Settings Keybindings tab; the Nix
+module option. Eight config tests and two settings tests.
+
+**Stop raised before 152.2 (2026-12-06): the plan's base-key source loses Shift.** Read from
+winit 0.30.13 (`platform_impl/macos/event.rs`, `view.rs`, `platform/macos.rs`):
+
+- On macOS, `key_without_modifiers` comes from `UCKeyTranslate` with modifiers 0, so it
+  ignores Shift as well as Option. Option+Shift+b would send `ESC b`. kitty and Ghostty send
+  `ESC B`, and so does the 147.24 rule off macOS (`shifted_alt_text_keeps_its_case_after_the_prefix`).
+  The record carries no "Shift but not Option" text: `logical_key` and `text` hold the
+  composed character, and winit's Shift-only helper (`get_logical_key_char`) is private.
+- winit 0.30 has native support: `WindowExtMacOS::set_option_as_alt(OptionAsAlt { None,
+  OnlyLeft, OnlyRight, Both })` (also `WindowAttributesExtMacOS::with_option_as_alt`). For a
+  matching side with neither Control nor Command held, it rebuilds the `NSEvent` with
+  `characters = charactersIgnoringModifiers` (Shift kept, Option dropped) before
+  `interpretKeyEvents` and before building the `KeyEvent`. The modifier flags are kept, so
+  egui still reports `alt` and the record's sides are unchanged.
+- That route needs a windowing mechanism (a `WindowConfig` field and a `WindowHandle` op,
+  like `set_title`), with the policy staying in the GUI. 152.2's decision would then read
+  the held Alt side from `SideModifiers` against the policy, as now planned, but take the
+  text from `Event::Text` (already the base character), not from `KeyIdentity`. It is
+  outside 152.2/152.3's file scope and reverses the 2026-11-19 approach, so it is the
+  orchestrator's decision.
+
+**Maintainer ruling (2026-12-06): winit's native Option-as-Alt.** This replaces the
+2026-11-19 "carry the base key through the windowing layer" approach and the activation
+decision that the base key comes from `KeyRecord::key_without_modifiers`.
+
+- **Reason.** On macOS `key_without_modifiers` drops Shift, and Option+Shift+b must send
+  `ESC B`. winit's `set_option_as_alt` keeps Shift and drops only Option, before dead-key
+  handling.
+- **Windowing (mechanism only).** `WindowConfig` gains the initial value and `WindowHandle`
+  gains a setter, plumbed like `set_title`. The type is windowing-owned (no config types in
+  windowing). The setter acts on macOS and is a no-op elsewhere.
+- **GUI (policy).** The configured value is passed to windowing at window creation and on
+  every config apply. `alt_text`'s ESC-prefix rule matches winit's (configured side held, no
+  Ctrl, no Cmd), so the two cannot disagree. The text is `Event::Text`, which winit has
+  already made the base character.
+- **137.C5 is unaffected.** 152.3 consumes only `KeyIdentityTable::sides_at`, which the Super
+  path already uses, and no `KeyIdentity`. 137.C5 stays scheduled before the first Phase 2
+  K-item that consumes `KeyIdentity`.
+- **Scope widened** to `freminal-windowing/src/lib.rs` and `event_loop.rs`, the
+  window-creation call sites in `freminal`, and the config-apply path that calls the setter
+  on every window.
+
+The subtasks below are the revised contracts.
+
 #### 152.2 — The per-side decision in `alt_text`
 
-Scope: `freminal/src/gui/terminal/alt_text.rs` and its tests.
+Scope: `freminal/src/gui/terminal/alt_text.rs` and its tests, plus the one `text_inputs`
+call in `freminal/src/gui/terminal/input.rs`, which passes `MacosOptionAsAlt::None` and the
+event's Alt side from `key_identities.sides_at(event_index)` so the commit compiles with
+unchanged behaviour (152.3 passes the configured value).
 
-What: `text_modifier` takes the `MacosOptionAsAlt` policy and the held Alt side from
-`SideModifiers`. On macOS, when the held side matches the policy, the decision is
-`AltPrefix` with the base text taken from the key without modifiers. Ctrl+Alt is never a
-prefix (147.24's AltGr rule). Every policy × side × platform combination is unit-tested.
+What: `text_modifier` (and `text_inputs`) take the `MacosOptionAsAlt` policy and the held
+Alt `ModifierSide`. Off macOS the policy is ignored and 147.24's rule stands. On macOS the
+decision is `AltPrefix` exactly when winit's `replace_event` rewrites the key:
 
-#### 152.3 — Wiring into the input path
+- `Left`: the Alt side is `Left` or `Both`. `Right`: `Right` or `Both`. `Both`: Alt is held
+  (any side, `Unknown` included). `None`: never.
+- `Unknown` does not match `Left` or `Right`: the side cannot be compared, and the composed
+  text is sent as typed. On macOS the tracker takes sides from the Option key's own event
+  and from winit's `lalt_state`/`ralt_state`, so `Unknown` is not expected there.
+- Ctrl held, or Cmd (`mac_cmd`) held: never a prefix. winit does not rewrite then, so the
+  text is composed.
 
-Scope: `freminal/src/gui/terminal/input.rs` (text arm only),
-`freminal/src/gui/terminal/widget.rs` (`WriteInputParams` only), the config hot-reload path,
-and tests.
+The text sent after the prefix is `Event::Text` unchanged. Every policy × side × modifiers
+(Shift, Ctrl, Cmd) × platform combination is unit-tested.
 
-What: `write_input_to_terminal` passes the configured policy, the held side and the
-correlated `KeyIdentity` to `alt_text::text_inputs`; config hot-reload updates the policy.
-Kitty-flag encodings are unchanged (Task 137).
+**Done** (2026-12-06, `ed8af9d7`). `option_modifier` in `alt_text.rs`; the call site passes
+`None` and `sides_at(event_index).alt`. Two matrix tests (macOS and other platforms, against
+a literal truth table) and eleven named tests. `Both` matches on the egui `alt` flag alone,
+like winit's `alt_key()` check. The encoder is unchanged, so no benchmark capture.
+
+#### 152.3 — Windowing setter and wiring
+
+Scope: `freminal-windowing/src/lib.rs`, `freminal-windowing/src/event_loop.rs`, the
+`WindowConfig` literals (`freminal/src/gui/{run.rs,app_impl.rs,tab_spawning.rs,layout_ops.rs}`
+and the two examples), `freminal/src/gui/settings_dispatch.rs` (config apply),
+`freminal/src/gui/terminal/input.rs` (text arm and `WriteInputParams`),
+`freminal/src/gui/terminal/widget.rs` (where `WriteInputParams` is built, and the field that
+holds the policy), and tests.
+
+What:
+
+- Windowing: `OptionAsAlt { None, OnlyLeft, OnlyRight, Both }`, a `WindowConfig` field
+  applied at creation, and `WindowHandle::set_option_as_alt(id, value)` queuing a
+  `WindowOp`. On macOS both map onto winit's `OptionAsAlt`; elsewhere they do nothing.
+- GUI: terminal windows are created with the configured value; the settings window gets
+  `None` (its text fields compose). Applying a config (settings Apply and reload from disk)
+  updates the widget's policy and calls the setter on every terminal window.
+- `write_input_to_terminal` passes the configured policy and `sides_at(event_index).alt` to
+  `text_inputs`. Kitty-flag encodings are unchanged (Task 137).
+
+**Done** (2026-12-06, `e9f8450e`).
+
+- **Windowing.** `OptionAsAlt`, `WindowConfig::option_as_alt` and
+  `WindowHandle::set_option_as_alt` / `WindowOp::SetOptionAsAlt`. On macOS these call
+  `with_option_as_alt` and `set_option_as_alt`; elsewhere a no-op `const fn`.
+  `window_attributes` was extracted from `create_window_from_config` to keep it under
+  `too_many_lines`.
+- **GUI.** `option_as_alt_for` in `settings_dispatch.rs` maps the policy onto the windowing
+  setting. Every terminal `WindowConfig` passes it, and the Settings window passes `None`.
+  The widget caches the policy at construction and in both `apply_config_changes*`.
+- **Config apply.** `apply_new_config` sets it on every window in the map
+  (`option_as_alt_updates`, which excludes the Settings window). Scope widened by the
+  task lead to the `KeyAction::ReloadConfig` arm in `actions.rs`, which sets it for the
+  window that is out of the map, beside its existing repaint request, because
+  `PerWindowState` has no `WindowId`.
+- **Tests.** The policy mapping; the update list (every window, never the Settings
+  window); the widget cache; and policy × side through `write_input_to_terminal`. That last
+  test asserts the macOS bytes only on a macOS host; elsewhere it asserts that the policy
+  never changes bytes.
+- **Untested.** That the `WindowOp` is queued, and the `ReloadConfig` call: both need a live
+  `WindowHandle`. The `cfg(target_os = "macos")` code was not compiled locally (no macOS
+  target installed); macOS CI is its first compile. It was checked by hand against winit
+  0.30.13's `OptionAsAlt`, `WindowAttributesExtMacOS` and `WindowExtMacOS`.
+- **Verification.** `check-windows`, `check-docs` and `machete` are clean. The encoder is
+  unchanged, so no benchmark capture.
 
 #### 152.4 — Documentation and macOS manual test
 
 Scope: `config_example.toml` comment text if 152.1 left it minimal, and the user-facing
 config documentation.
 
-What: document the option. The maintainer runs the manual macOS checklist (left, right, both,
-none; a dead key on the non-Alt side; AltGr-style Ctrl+Option) before the branch merges,
-because CI cannot exercise macOS key composition.
+What: document the option. The maintainer runs the manual macOS checklist before the branch
+merges, because CI cannot exercise macOS key composition:
+
+- `none`, `left`, `right` and `both`, each with left and right Option + a letter;
+- Option+Shift+letter (`ESC B`) and Option+Shift+symbol on the Alt side;
+- a dead key (Option+e, then e) on the non-Alt side, and Option+e on the Alt side
+  (`ESC e`);
+- AltGr-style Ctrl+Option, and Cmd+Option;
+- a Settings change applied without restarting.
+
+**Done** (2026-12-06, documentation). `config_example.toml` covers Shift, `?1036`, Ctrl and
+Cmd, in-window text fields and Apply / Reload Config. Updated the `?1036` rows and the
+headers in `ESCAPE_SEQUENCE_COVERAGE.md`, `ESCAPE_SEQUENCE_GAPS.md` (the gap rows are
+removed) and `SUPPORTED_CONTROL_CODES.md`, plus the legacy Alt+text note in
+`KITTY_PROTOCOL_REFERENCE.md`. The Nix option description stays short; it is accurate,
+and `config_example.toml` is the full reference. **The manual macOS checklist is not yet
+run; the maintainer runs it before merge.**
+
+### Cleanup entries (Task 152)
+
+#### 152.C1 — Option side carried when macOS reports none
+
+- **Surface:** final branch review (R1), at `032d7f56`.
+- **What:** winit decides `OnlyLeft` / `OnlyRight` from the key event's own device-side
+  flags. freminal's side tracker (`next_sides` in `modifier_tracker.rs`) keeps the side it
+  last saw when a `ModifiersChanged` reports Option held but names no side. An event that
+  carries the Option flag without the device-side flags makes the two disagree. Under
+  `left`, winit does not rewrite, but the GUI still prefixes: `ESC ∫` is sent instead of
+  `∫`. Examples are a keyCode-0 `flagsChanged`, or events injected by remote-desktop or
+  input-sharing tools.
+- **Impact:** rare; a wrong prefix on composed text from such sources only.
+- **Fix:** on macOS, when the aggregate holds a modifier and winit reports neither side,
+  the tracker reports `Unknown`, not the carried side. `alt_text` already treats `Unknown`
+  as no match for `Left` and `Right`.
+- **Verification:** a tracker test with that `ModifiersChanged` input on macOS.
+- **Scheduling:** Task 137 Phase 2 (`task-137/keyboard-encoder`), with 137.C4 and B14, the
+  other side-tracker rules. It is outside 152's file scope.
+
+#### 152.C2 — Docs describe the macOS behaviour before it is verified
+
+- **Surface:** final branch review (R9), at `032d7f56`.
+- **What:** the gap rows are removed, and the coverage documents describe Option as Alt as
+  shipped. The `cfg(target_os = "macos")` code has not been compiled locally, and the
+  manual checklist has not been run.
+- **Fix and scheduling (maintainer ruling, 2026-12-06):** the branch merges into
+  `v0.13.1-conformance` without waiting for the macOS run. The maintainer runs the 152.4
+  checklist later; any behaviour fix it finds ships in a follow-up PR after v0.13.1, not in
+  this release. One exception: the macOS CI job on the v0.13.1 PR to `main` is the first
+  compile of the `cfg(target_os = "macos")` code, so a compile failure there is fixed on
+  the integration branch before that PR merges.
+- **Verification:** the macOS CI job on the v0.13.1 PR (compile), and the maintainer's
+  checklist result (behaviour), recorded here when run.
+
+#### Final review dispositions (2026-12-06)
+
+The adversarial review of the branch at `032d7f56` found nothing blocking. Fixed in
+`93a7c9f1`:
+
+- **R2.** On macOS, Alt, Control and Command come from the event's own recorded
+  `SideModifiers` (`sides_at(event_index)`), not from egui modifiers carried over from the
+  last `Event::Key`. Off macOS, the egui rule is unchanged.
+- **R3.** `WriteInputParams::host_platform` (production: `HostPlatform::CURRENT`), so the
+  wiring tests run the macOS table on every host.
+- **R1 (doc half).** The `alt_text` module doc says when winit and the GUI agree.
+- **R4–R8, R10, R11.** The tautological settings test is replaced by an Apply-and-reload
+  test; a duplicate windowing test is removed; the test tables are literal rows with an
+  `Expect` enum; tests whose names held only under the default policy are renamed; and two
+  doc wordings are corrected.
+
+Scheduled: R1 (tracker half) is 152.C1, and R9 is 152.C2.
 
 ---
 
@@ -5867,6 +6037,10 @@ What: `DrawnCursor` records the pixel rect of the quad actually drawn (from
 appearance), or "none drawn". Draw and damage then read one source of truth. No damage
 behaviour changes yet.
 
+Done: `CursorQuadRect` (from `pixel_origin`, width x `x_scale`), recorded as
+`DrawnCursor::quad` / `PaneRenderCache::previous_cursor_quad`; "drawn" is the builder's
+`CursorVertRange::len > 0`, and the no-op reuse branch keeps the previous quad.
+
 #### 153.2 — Bounded full-rebuild path: cursor rects beside the row runs
 
 Scope: `widget.rs` (`build_bounded_damage`, `BoundedDamageSpans`, the
@@ -5877,6 +6051,10 @@ previous and current drawn-quad rects as separate entries in `PaneFrameDamage::R
 still only when `cursor_state_changed`, so search-only empty damage stays `Unchanged`.
 Tests: a mid-glide bounded frame carries both fractional quad rects and **no** full-width rect
 for rows only the cursor touched.
+
+Done: the quads are separate `from_cursor_cells` rects after the row runs; an unresolvable
+drawn quad escalates to `Full`. The dead real-row plumbing (`cursor_screen_row`,
+`DrawnCursor::screen_row`, `previous_cursor_screen_row`) is removed from `frame_dirty.rs`.
 
 #### 153.3 — Cursor-only path: the previous drawn quad, every frame
 
@@ -5889,6 +6067,9 @@ translation) #592 flags. Tests: a steady-glide frame (real position unchanged, a
 position moving) includes the previous quad's rect; a fold or extra-rows case damages the
 right row.
 
+Done: `cursor_only_damage` unions the current quad with `previous_cursor_quad` every frame;
+the real-position `prev` cell and its untranslated `prev.y` are gone.
+
 #### 153.4 — Pixel test and documentation
 
 Scope: the `gl-pixel` harness tests, `DESIGN_DECISIONS.md` if the damage model section needs
@@ -5898,6 +6079,188 @@ the skill).
 What: a `gl-pixel` test glides the cursor across rows whose content does not change while
 other rows do, and asserts no stale cursor pixels remain. Benchmarks per
 `freminal-bench-table` for the damage decision, under the 5% gate.
+
+Done: `cursor_trail_pixel_harness_tests` (a child of `widget.rs`, so it calls the real damage
+functions; the name matches the CI `pixel_harness` filter). It presents each step through
+`capture_damage_scissored_sequence`, one scissored clear and draw per rect. There are two
+negative controls: the previous quad withheld, and (review R6) the old behaviour of damaging
+the real cursor rows. Deviation, accepted by the orchestrator: the R6 control models the real
+cursor as jumping to the glide's target cell while the drawn quad glides toward it, which is
+how the bug behaves. Modelling it as the integer part of the animated position left no stale
+pixels in this glide, because the full-width row runs happened to cover every quad. The
+benchmark half became 153.5. Pixel tests run under `xvfb-run -a` in `.#gl-pixel`, as CI does;
+headless EGL with `DISPLAY` unset fails here for every pixel test.
+
+#### 153.5 — Damage-decision benchmark group
+
+Added 2026-12-06 at the orchestrator's direction: no benchmark covered the damage decision,
+and `performance-benchmarks` requires one before the 5% gate can be applied. Task 155 changes
+the same decision and reuses the group, so it is general rather than cursor-trail-only.
+
+Scope: a `#[doc(hidden)]` benchmark seam (a child module of `widget.rs` re-exported from
+`gui::terminal`) that wraps `build_bounded_damage`, `cursor_only_damage` and
+`decide_frame_damage` behind plain inputs, a `damage_decision` group in
+`freminal/benches/render_loop_bench.rs`, its row in the `freminal-bench-table` catalog, and
+tests for the seam.
+
+What: representative frames with stable ids (cursor-only steady glide, bounded content change
+with a cursor move, many scattered dirty rows, unchanged frame, mixed multi-pane aggregation),
+no GL. The gate baseline runs the same group in a detached worktree at the fork point
+`5c8c491b`, with the seam mirrored uncommitted onto the old code.
+
+Done: seam `freminal::gui::terminal::damage_bench` (`bounded_frame`, `cursor_only_frame`,
+`aggregate`); group `damage_decision`, ids `cursor_only_steady_glide`,
+`bounded_row_and_cursor_move`, `bounded_scattered_rows`, `unchanged_frame`,
+`aggregate_mixed_panes`.
+
+**Captures 1 and 2 are superseded by capture 3; the gate is judged on capture 3.** The final
+review found (R1) that the base mirror they ran against added the previous cell on every
+cursor-only frame. `5c8c491b`'s real arm added it only when the real cell changed, and in the
+bench input both quads sit in the same real cell. So the base side did more work than the old
+code, which could flatter the branch, `cursor_only_steady_glide` most of all. Their
+`aggregate_mixed_panes` inputs also differed per side (R2): they were each side's own
+pane-level results. They are kept below for the record.
+
+**Capture 1 (2026-12-06, superseded), base `5c8c491b` vs branch `a6659dea`.** Interleaved base, branch,
+base, branch. The quiet test passed before every side (CPU PSI some avg10 0.00, vmstat idle
+96%). Log: `/home/fred/GitHub/freminal-153/target/153-bench.log` (uptime, PSI and vmstat
+before and after each side). Criterion means, ns per frame:
+
+| Id                            | base r1 | branch r1 | base r2 | branch r2 | Change r1 / r2  |
+| ----------------------------- | ------- | --------- | ------- | --------- | --------------- |
+| `cursor_only_steady_glide`    | 39.10   | 35.30     | 39.51   | 36.55     | -9.7% / -7.5%   |
+| `bounded_row_and_cursor_move` | 41.38   | 56.47     | 42.02   | 56.09     | +36.5% / +33.5% |
+| `bounded_scattered_rows`      | 255.82  | 265.89    | 274.62  | 263.29    | +3.9% / -4.1%   |
+| `unchanged_frame`             | 15.97   | 15.40     | 16.04   | 15.45     | -3.6% / -3.7%   |
+| `aggregate_mixed_panes`       | 61.71   | 65.53     | 64.59   | 65.18     | +6.2% / +0.9%   |
+
+- Gate: `bounded_row_and_cursor_move` is over 5% on both runs (about +15 ns per frame), a
+  confirmed regression; work stopped for a ruling. `aggregate_mixed_panes` crossed 5% in one
+  run only.
+- Likely cause (from the code, not profiled): the old code merged the real cursor rows into
+  the row set, giving two rects; the new code gives the row run plus one rect per quad, so
+  three `from_cursor_cells` calls and a second `Vec`. The extra rect is inherent to the fix,
+  since a cursor rect may not be widened to a full-width row.
+- Base seam: the baseline tree's `damage_bench.rs` is a mirrored wrapper, not the shipped code
+  path. It mirrors what `5c8c491b`'s `show()` computed: the real cursor rows
+  (`floor(quad.y / cell_h)`) as `BoundedDamageSpans::{current,previous}_cursor_row`, and the
+  inline cursor-only arm (current cell plus the previous real cell scaled by its row's line
+  width). It lives uncommitted in `/home/fred/GitHub/freminal-153-base`. Correction (review
+  R1): for captures 1 and 2 the mirror added the previous cell unconditionally. The old arm
+  added it only when the real cell changed, and the mirror was fixed to match before
+  capture 3. The mirror's bounded path also computes `floor(quad.y / cell_h)` inside the timed
+  call, where the old `show()` received the row precomputed, which charges the base a few
+  extra ns.
+- Ruling (user, 2026-12-06): option A only. Write the cursor rects straight into the result
+  `Vec` with capacity reserved and no intermediate `Vec`; no behaviour change; re-capture.
+  Whether to accept what remains is the user's decision.
+
+**Capture 2 (2026-12-06, superseded), base `5c8c491b` mirror vs branch `af2aaf92`** (the
+option A trim).
+Same procedure. The quiet test waited once (PSI 2.76) before base r3, then passed before every
+side (PSI some avg10 at most 0.83, idle 95-97%). Log:
+`/home/fred/GitHub/freminal-153/target/153-bench-2.log`. Criterion means, ns per frame:
+
+| Id                            | base r3 | branch r3 | base r4 | branch r4 | Change r3 / r4  |
+| ----------------------------- | ------- | --------- | ------- | --------- | --------------- |
+| `cursor_only_steady_glide`    | 39.67   | 36.42     | 39.38   | 36.02     | -8.2% / -8.5%   |
+| `bounded_row_and_cursor_move` | 43.26   | 42.48     | 41.52   | 42.01     | -1.8% / +1.2%   |
+| `bounded_scattered_rows`      | 256.52  | 183.50    | 257.33  | 197.33    | -28.5% / -23.3% |
+| `unchanged_frame`             | 16.06   | 15.67     | 16.40   | 15.42     | -2.4% / -6.0%   |
+| `aggregate_mixed_panes`       | 58.63   | 56.30     | 61.35   | 64.44     | -4.0% / +5.0%   |
+
+- No id was over 5% on both runs. `bounded_row_and_cursor_move` was back within noise of the
+  base. `aggregate_mixed_panes` reached +5.0% in r4 only, against -4.0% in r3, on inputs that
+  differed per side (R2).
+- The `bounded_scattered_rows` speed-up comes from the trim's up-front capacity
+  (`screen_rows.len()` plus the cursor rects), not from the cursor change (review R12).
+- This capture was read as a gate pass, and the user's provisional "accept what remains" was
+  not needed. Superseded by capture 3 (R1), with the corrected mirror and literal aggregation
+  inputs.
+
+**Capture 3 (2026-12-06), the gate capture: base `5c8c491b` with the corrected mirror vs
+branch `9a5b9ed0`** (code as of `8ac1bc2e`). Same procedure. The quiet test waited twice (PSI
+9.70, then 2.92) before base r5, then passed before every side (PSI some avg10 at most 0.88,
+idle 96%). Log: `/home/fred/GitHub/freminal-153/target/153-bench-3.log`. Criterion means, ns
+per frame:
+
+| Id                            | base r5 | branch r5 | base r6 | branch r6 | Change r5 / r6  |
+| ----------------------------- | ------- | --------- | ------- | --------- | --------------- |
+| `cursor_only_steady_glide`    | 18.47   | 35.81     | 18.47   | 36.20     | +93.9% / +96.0% |
+| `bounded_row_and_cursor_move` | 42.52   | 42.63     | 42.32   | 42.20     | +0.3% / -0.3%   |
+| `bounded_scattered_rows`      | 285.41  | 199.35    | 247.23  | 211.62    | -30.2% / -14.4% |
+| `unchanged_frame`             | 15.78   | 15.51     | 15.82   | 16.00     | -1.7% / +1.2%   |
+| `aggregate_mixed_panes`       | 60.44   | 56.89     | 65.03   | 63.64     | -5.9% / -2.1%   |
+
+- Gate: `cursor_only_steady_glide` is a confirmed regression, about +17.5 ns per cursor-only
+  frame (+94% / +96%). Work stopped for a ruling.
+- Cause (from the code): on a steady glide the real cell does not change, so `5c8c491b`
+  damaged one cell, a one-element `Vec` with no growth. The branch always unions the previous
+  drawn quad: `vec![current]` then `extend`, which reallocates, and two cells in
+  `from_cursor_cells`. The second cell is the fix itself (#592: the previous drawn quad must
+  be erased every glide frame). The reallocation is not: the review R1 stack-array idea
+  (`[current, previous]` with a slice of the present cells) would remove it.
+- Captures 1 and 2 under-measured this, because their mirror added the previous cell on every
+  frame.
+- Ruling: apply the stack-array trim (`7e62b3d8`, no behaviour change), then re-capture. The
+  user decides on any remainder.
+
+**Capture 4 (2026-12-06): base `5c8c491b` with the corrected mirror vs branch `7e62b3d8`.**
+Same procedure. The quiet test passed before every side (PSI some avg10 0.00, idle 96%). Log:
+`/home/fred/GitHub/freminal-153/target/153-bench-4.log`. Criterion means, ns per frame:
+
+| Id                            | base r7 | branch r7 | base r8 | branch r8 | Change r7 / r8  |
+| ----------------------------- | ------- | --------- | ------- | --------- | --------------- |
+| `cursor_only_steady_glide`    | 18.71   | 13.80     | 18.20   | 13.85     | -26.3% / -23.9% |
+| `bounded_row_and_cursor_move` | 43.47   | 42.29     | 41.50   | 42.47     | -2.7% / +2.3%   |
+| `bounded_scattered_rows`      | 254.06  | 195.85    | 257.95  | 199.58    | -22.9% / -22.6% |
+| `unchanged_frame`             | 16.00   | 15.55     | 15.77   | 15.37     | -2.8% / -2.5%   |
+| `aggregate_mixed_panes`       | 58.01   | 60.41     | 65.30   | 57.79     | +4.1% / -11.5%  |
+
+- Gate passed: no id is over 5% on either run. `cursor_only_steady_glide` is now faster than
+  the base, even though it unions two cells against the base's one, because the old arm also
+  allocated a `Vec`. `aggregate_mixed_panes` has identical literal inputs and unchanged code on
+  both sides, so its spread is noise.
+
+#### 153.C1 — The trail's final snap step is never drawn
+
+- Surface point: task-lead review of 153.1 (`e6b92f61`), reading
+  `ViewState::update_cursor_animation` against `evaluate_frame_dirty_state`.
+- Impact: when the glide converges (`dx`, `dy` < 0.01 cell) the visual position snaps to the
+  target and the call returns `false`. The real position did not change that frame, so
+  `cursor_state_changed` is false, no arm redraws the cursor, and the quad stays up to 0.01
+  cell (about 0.2 px at a 20 px cell) short of its target until the next cursor change. Edge
+  coverage can be one pixel off. Damage stays correct, since the recorded quad is the one
+  actually drawn.
+- Scope of fix: `freminal/src/gui/terminal/frame_dirty.rs` (`evaluate_frame_dirty_state`) and
+  its tests.
+- Approach: read the visual position before the animation update and treat any change of
+  it as a cursor-state change, so the snap frame takes the cursor-only path and draws the
+  final quad.
+- Verification: a unit test where the converging frame (real position unchanged, residual
+  below the threshold) reports `cursor_state_changed`, and fails without the fix; the usual
+  suite.
+- Scheduling: this task, after 153.4 and before the final review.
+- Done: a change of the visual position across the animation update counts as a cursor-state
+  change, so the converging frame takes the cursor-only path.
+
+#### 153.C2 — No test drives `show()`'s per-arm choice of the drawn quad
+
+- Surface point: final review of the Task 153 branch (finding R3).
+- Impact: the fix depends on `show()` choosing the quad each arm records:
+  - `drawn_quad = cache.previous_cursor_quad` in the reuse branch;
+  - `CursorQuadRect::drawn(..)` in the cursor-only arm and in the full-rebuild arm;
+  - the `cursor_state_changed`-gated `BoundedDamageSpans` quad fields.
+
+  Each piece called from there is unit-tested, and so is the pixel behaviour of the decision
+  functions. But if an arm stopped setting `drawn_quad`, or the reuse branch reset it, no test
+  would fail. The gap is inherited: no test can run `show()` without a live egui `Ui`.
+- Scope of fix: a `show()`-level test harness (headless egui `Context`, built pane state, the
+  GL paint callback not executed) able to run two frames and inspect
+  `PaneRenderCache::previous_cursor_quad` and `last_frame_cursor_damage`. Do not extract a
+  helper only to make a test possible (`freminal-extend-or-extract`).
+- Verification: tests that fail if any arm records the wrong quad, through `show()` itself.
+- Scheduled: Task 137 Phase 2, with 137.C5 (one GUI frame-path harness).
 
 **Out of scope.** Presenting several rects instead of one bounding box
 (`PresentRegion::Region` is a single `DamageRect`). That is measured in Task 156.

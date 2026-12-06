@@ -61,12 +61,12 @@ re-decomposed at activation.
 | 151 | Own TERM & Terminfo Distribution            | v0.13.0   | M     | Complete    | 140                                |
 | 134 | Unicode Width & Segmentation Conformance    | v0.13.1   | XL    | Complete    | None                               |
 | 135 | Graphics Protocol Conformance               | v0.13.1   | L     | In progress | 126.2, 129, 130, 131               |
-| 136 | Graphics Placement Model & Z-Layers         | v0.13.1   | XL    | Planned     | 134, 135 part A                    |
+| 136 | Graphics Placement Model & Z-Layers         | v0.13.1   | XL    | In progress | 134, 135 part A                    |
 | 137 | Keyboard Protocol Conformance               | v0.13.1   | XL    | In progress | 128, 131; option (b) decided       |
-| 152 | macOS Option as Alt & Per-Side Alt          | v0.13.1   | M     | Planned     | 147; 137.3–137.4                   |
-| 153 | Cursor-Trail Damage (#592)                  | v0.13.1   | M     | Planned     | 134 (merge order)                  |
+| 152 | macOS Option as Alt & Per-Side Alt          | v0.13.1   | M     | Complete    | 147; 137.3–137.4                   |
+| 153 | Cursor-Trail Damage (#592)                  | v0.13.1   | M     | Complete    | 134 (merge order)                  |
 | 154 | xdg-terminal-exec: --app-id, --hold (#593)  | v0.13.1   | S     | Planned     | `main` merged (#594, #595)         |
-| 155 | Missing-Repaint Audit & Fixes (#570)        | v0.13.1   | M     | Planned     | None                               |
+| 155 | Missing-Repaint Audit & Fixes (#570)        | v0.13.1   | M     | In progress | None                               |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | v0.13.1   | L     | Planned     | None                               |
 | 157 | Replies While a Window Is Hidden            | v0.13.1   | L     | Planned     | 155                                |
 | 103 | Multiple Cursors                            | v0.13.2   | L     | Planned     | 127, 128, 131, 132, 141            |

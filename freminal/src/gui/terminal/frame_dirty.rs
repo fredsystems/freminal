@@ -19,7 +19,9 @@ use conv2::ConvUtil;
 use egui::Rect;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
-use crate::gui::renderer::{CursorBlinkPhase, CursorImageColors};
+use crate::gui::renderer::{
+    CursorBlinkPhase, CursorDrawParams, CursorImageColors, CursorVertRange,
+};
 use crate::gui::view_state::{ImageAnimationTick, LogicalCell, ViewState};
 
 use super::cursor_appearance::{CursorAppearance, CursorFocus};
@@ -309,10 +311,6 @@ pub(super) struct DirtyTrackingOutcome {
     /// unioned into [`build_bounded_damage`]'s row set, and needs no second
     /// field either.
     pub(super) command_block_hover_rows: Option<(usize, usize)>,
-    /// This frame's cursor screen row, or `None` when the cursor is hidden.
-    /// Used with the prior rendered row to bound cursor damage during a full
-    /// rebuild without repeating the snapshot-to-screen translation.
-    pub(super) cursor_screen_row: Option<usize>,
     /// Whether blink, position, visibility, color, or trail state changed.
     /// The bounded-damage caller uses this same signal rather than duplicating
     /// the cursor-change predicate.
@@ -359,19 +357,89 @@ const fn effective_cursor_blink_phase(
     }
 }
 
+/// The cell extent of a cursor quad that was actually drawn, in physical
+/// pixels relative to the terminal viewport's top-left (top-left origin).
+///
+/// This is the same space [`PaneDamageRect::from_cursor_cells`] takes its
+/// `cursor_cells` in. Every cursor shape (block, underline, bar, hollow) is
+/// drawn inside this one cell-sized box, so it is the extent a later frame must
+/// repaint to erase the cursor, regardless of the shape.
+///
+/// [`PaneDamageRect::from_cursor_cells`]: crate::gui::renderer::PaneDamageRect::from_cursor_cells
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct CursorQuadRect {
+    /// Left edge, in physical pixels.
+    pub(super) x: f32,
+    /// Top edge, in physical pixels.
+    pub(super) y: f32,
+    /// Width, in physical pixels (the cell width times the row's x scale).
+    pub(super) width: f32,
+    /// Height, in physical pixels (one cell).
+    pub(super) height: f32,
+}
+
+impl CursorQuadRect {
+    /// The cell extent `params` is drawn in.
+    ///
+    /// The origin comes from [`CursorDrawParams::pixel_origin`], the same
+    /// formula the quad builders anchor their geometry on, so the rect and the
+    /// pixels cannot drift apart. The width is scaled by `x_scale` so a
+    /// DECDWL/DECDHL row's magnified cursor is fully covered.
+    #[must_use]
+    pub(super) fn of(params: &CursorDrawParams, cell_width: u32, cell_height: u32) -> Self {
+        let (x, y) = params.pixel_origin(cell_width, cell_height);
+        let cell_w = cell_width.approx_as::<f32>().unwrap_or(0.0);
+        let cell_h = cell_height.approx_as::<f32>().unwrap_or(0.0);
+        Self {
+            x,
+            y,
+            width: cell_w * params.x_scale,
+            height: cell_h,
+        }
+    }
+
+    /// The quad `params` was drawn as, or `None` when the builder emitted no
+    /// cursor geometry (`range.len == 0`: hidden, or a blinking cursor in its
+    /// off phase).
+    ///
+    /// "Drawn" is decided by the builder's own output rather than by
+    /// re-deriving the appearance and blink predicate, so this can never
+    /// disagree with what is in the decoration buffer.
+    #[must_use]
+    pub(super) fn drawn(
+        params: &CursorDrawParams,
+        cell_width: u32,
+        cell_height: u32,
+        range: CursorVertRange,
+    ) -> Option<Self> {
+        (range.len > 0).then(|| Self::of(params, cell_width, cell_height))
+    }
+
+    /// This rect as the `(x, y, width, height)` tuple
+    /// [`PaneDamageRect::from_cursor_cells`] takes.
+    ///
+    /// [`PaneDamageRect::from_cursor_cells`]: crate::gui::renderer::PaneDamageRect::from_cursor_cells
+    #[must_use]
+    pub(super) const fn as_damage_cell(self) -> (f32, f32, f32, f32) {
+        (self.x, self.y, self.width, self.height)
+    }
+}
+
 /// The cursor as it was drawn on one frame: every value the *next* frame's
 /// cursor-change detection (`cursor_state_changed`) and focus-regain
 /// re-anchor (`blink_anchor_action`) compare against.
 #[derive(Debug, Clone)]
 pub(super) struct DrawnCursor {
+    /// The quad on screen after this frame, or `None` when nothing is drawn
+    /// (hidden, or blink-off). On a frame that redrew no cursor geometry this
+    /// is the previous frame's quad, which is still what is on screen.
+    pub(super) quad: Option<CursorQuadRect>,
     /// The effective blink phase ([`DirtyTrackingOutcome::cursor_blink_phase`]).
     pub(super) blink_phase: CursorBlinkPhase,
     /// The pane/window focus the cursor was drawn with.
     pub(super) focus: CursorFocus,
     /// The cursor position in the snapshot.
     pub(super) pos: freminal_common::buffer_states::cursor::CursorPos,
-    /// The cursor's screen row ([`DirtyTrackingOutcome::cursor_screen_row`]).
-    pub(super) screen_row: Option<usize>,
     /// How the cursor was drawn ([`DirtyTrackingOutcome::cursor_appearance`]).
     pub(super) appearance: CursorAppearance,
     /// The cursor colour override in the snapshot.
@@ -398,6 +466,10 @@ impl PaneRenderCache {
     /// Advance every cursor baseline the next frame diffs against, but only
     /// for a [`CursorFrame::Drawn`] frame. See [`CursorFrame`].
     ///
+    /// The baselines include the on-screen cursor quad
+    /// ([`DrawnCursor::quad`]): a drawn frame that drew no cursor records
+    /// `None`, while a skipped frame leaves the last drawn quad in place.
+    ///
     /// `previous_cursor_focus` is deliberately held back on a skipped frame
     /// too: the blink re-anchor fires on a non-`Focused` -> `Focused`
     /// transition of it, and that must still be observed on the first *drawn*
@@ -410,7 +482,7 @@ impl PaneRenderCache {
         self.previous_cursor_blink_phase = drawn.blink_phase;
         self.previous_cursor_focus = drawn.focus;
         self.previous_cursor_pos = drawn.pos;
-        self.previous_cursor_screen_row = drawn.screen_row;
+        self.previous_cursor_quad = drawn.quad;
         self.previous_cursor_appearance = drawn.appearance;
         self.previous_cursor_color_override = drawn.color_override;
     }
@@ -980,6 +1052,16 @@ pub(super) fn evaluate_frame_dirty_state(
         .unwrap_or(snap.cursor_pos.y)
         .approx_as::<f32>()
         .unwrap_or(0.0);
+    // The visual position before this frame's update is the one the last
+    // drawn frame put on screen: it only changes inside this function, and a
+    // skipped frame runs no dirty evaluation. The glide's final step snaps the
+    // visual position onto the target and reports "not animating", while the
+    // real position did not move that frame, so the real-position comparison
+    // below cannot see that the quad drawn last frame was up to a snap
+    // threshold short. Exact comparison is intended: any movement of the
+    // visual position, however small, needs the quad redrawn.
+    let previous_visual_col = view_state.cursor_visual_col;
+    let previous_visual_row = view_state.cursor_visual_row;
     // Only a focused cursor glides. An inactive pane or unfocused window draws
     // a steady cursor, so a trail toward it would just keep waking the repaint
     // scheduler for an animation nobody is watching.
@@ -1097,7 +1179,9 @@ pub(super) fn evaluate_frame_dirty_state(
         || snap.cursor_pos != cache.previous_cursor_pos
         || cursor_appearance != cache.previous_cursor_appearance
         || snap.cursor_color_override != cache.previous_cursor_color_override
-        || cursor_animating;
+        || cursor_animating
+        || view_state.cursor_visual_col.to_bits() != previous_visual_col.to_bits()
+        || view_state.cursor_visual_row.to_bits() != previous_visual_row.to_bits();
 
     // A text-blink visibility change requires rebuilding the foreground
     // vertex buffer (glyphs are included or excluded per run).  This is
@@ -1223,9 +1307,6 @@ pub(super) fn evaluate_frame_dirty_state(
         screen_selection,
         search_epoch,
         command_block_hover_rows: command_block_hover_rows_early,
-        cursor_screen_row: (cursor_appearance != CursorAppearance::Hidden)
-            .then_some(cursor_screen_row)
-            .flatten(),
         cursor_state_changed,
         cursor_blink_phase,
         cursor_appearance,
@@ -4273,8 +4354,7 @@ mod evaluate_frame_dirty_state_tests {
 
     /// A pane whose application hid the cursor (DECTCEM off) resolves to
     /// `Hidden` even when unfocused with a hollow preference, and a pane that
-    /// already was hidden stays settled -- no cursor-only rebuild, no cursor
-    /// row to damage.
+    /// already was hidden stays settled -- no cursor-only rebuild.
     #[test]
     fn dectcem_off_inactive_pane_stays_hidden() {
         let snap = base_snapshot();
@@ -4302,7 +4382,6 @@ mod evaluate_frame_dirty_state_tests {
 
         assert!(!outcome.cursor_state_changed);
         assert_eq!(outcome.cursor_appearance, CursorAppearance::Hidden);
-        assert_eq!(outcome.cursor_screen_row, None);
     }
 
     /// Fold/off-screen visibility maps ANY visible appearance to `Hidden`,
@@ -4325,29 +4404,7 @@ mod evaluate_frame_dirty_state_tests {
         );
 
         assert_eq!(outcome.cursor_appearance, CursorAppearance::Hidden);
-        assert_eq!(outcome.cursor_screen_row, None);
         assert!(outcome.cursor_state_changed);
-    }
-
-    /// A visible hollow cursor reports its screen row, so a bounded rebuild
-    /// can damage the inactive pane's cursor row.
-    #[test]
-    fn visible_hollow_cursor_reports_its_screen_row() {
-        let snap = base_snapshot();
-        let cache = settled_cache(&snap, true, CursorAppearance::Hollow);
-        let mut view_state = ViewState::new();
-        let render_state = render_state_with_deco_verts(true);
-
-        let outcome = call(
-            &snap,
-            &mut view_state,
-            &cache,
-            &render_state,
-            true,
-            CursorAppearance::Hollow,
-        );
-
-        assert!(outcome.cursor_screen_row.is_some());
     }
 
     /// What `show()` records for a drawn frame whose cursor state is exactly
@@ -4361,9 +4418,9 @@ mod evaluate_frame_dirty_state_tests {
             blink_phase: CursorBlinkPhase::On,
             focus,
             pos: snap.cursor_pos,
-            screen_row: Some(0),
             appearance,
             color_override: snap.cursor_color_override,
+            quad: None,
         })
     }
 
@@ -4415,7 +4472,10 @@ mod evaluate_frame_dirty_state_tests {
 
         cache.record_cursor_frame(drawn_frame(&moved, solid(), CursorFocus::Focused));
 
+        // The drawn frame also left the visual position on the moved cursor.
         let mut view_state = ViewState::new();
+        view_state.cursor_visual_col = 3.0;
+        view_state.cursor_visual_row = 2.0;
         let render_state = render_state_with_deco_verts(true);
         let outcome = call(
             &moved,
@@ -4498,15 +4558,14 @@ mod evaluate_frame_dirty_state_tests {
             blink_phase: CursorBlinkPhase::Off,
             focus: CursorFocus::InactivePane,
             pos: snap.cursor_pos,
-            screen_row: Some(2),
             appearance: CursorAppearance::Hollow,
             color_override: snap.cursor_color_override,
+            quad: None,
         }));
 
         assert_eq!(cache.previous_cursor_blink_phase, CursorBlinkPhase::Off);
         assert_eq!(cache.previous_cursor_focus, CursorFocus::InactivePane);
         assert_eq!(cache.previous_cursor_pos, snap.cursor_pos);
-        assert_eq!(cache.previous_cursor_screen_row, Some(2));
         assert_eq!(cache.previous_cursor_appearance, CursorAppearance::Hollow);
         assert_eq!(cache.previous_cursor_color_override, Some((9, 8, 7)));
 
@@ -4515,9 +4574,111 @@ mod evaluate_frame_dirty_state_tests {
         assert_eq!(cache.previous_cursor_blink_phase, CursorBlinkPhase::Off);
         assert_eq!(cache.previous_cursor_focus, CursorFocus::InactivePane);
         assert_eq!(cache.previous_cursor_pos, snap.cursor_pos);
-        assert_eq!(cache.previous_cursor_screen_row, Some(2));
         assert_eq!(cache.previous_cursor_appearance, CursorAppearance::Hollow);
         assert_eq!(cache.previous_cursor_color_override, Some((9, 8, 7)));
+    }
+
+    /// Draw params for a cursor at a fractional visual position, as a
+    /// trail-animated cursor has mid-flight.
+    fn quad_params(x_scale: f32) -> CursorDrawParams {
+        CursorDrawParams {
+            appearance: solid(),
+            col: 2.5,
+            row: 1.25,
+            color: [1.0, 1.0, 1.0, 1.0],
+            x_scale,
+            blink_on: CursorBlinkPhase::On,
+        }
+    }
+
+    /// The quad rect is the builders' own pixel origin plus one cell of
+    /// extent, at a fractional position.
+    #[test]
+    fn cursor_quad_rect_of_matches_pixel_origin_and_one_cell() {
+        let params = quad_params(1.0);
+        let (ox, oy) = params.pixel_origin(10, 20);
+
+        let rect = CursorQuadRect::of(&params, 10, 20);
+
+        assert_eq!(rect.x.to_bits(), ox.to_bits());
+        assert_eq!(rect.y.to_bits(), oy.to_bits());
+        assert_eq!(rect.x.to_bits(), 25.0_f32.to_bits());
+        assert_eq!(rect.y.to_bits(), 25.0_f32.to_bits());
+        assert_eq!(rect.width.to_bits(), 10.0_f32.to_bits());
+        assert_eq!(rect.height.to_bits(), 20.0_f32.to_bits());
+    }
+
+    /// On a double-width row both the origin x and the width double, so the
+    /// rect covers the magnified cursor; the y extent is unaffected.
+    #[test]
+    fn cursor_quad_rect_of_doubles_x_origin_and_width_on_a_double_width_row() {
+        let rect = CursorQuadRect::of(&quad_params(2.0), 10, 20);
+
+        assert_eq!(rect.x.to_bits(), 50.0_f32.to_bits());
+        assert_eq!(rect.y.to_bits(), 25.0_f32.to_bits());
+        assert_eq!(rect.width.to_bits(), 20.0_f32.to_bits());
+        assert_eq!(rect.height.to_bits(), 20.0_f32.to_bits());
+    }
+
+    /// A quad is reported only when the builder emitted cursor floats.
+    #[test]
+    fn cursor_quad_rect_drawn_follows_the_builders_range_length() {
+        let params = quad_params(1.0);
+        let none = CursorVertRange { start: 7, len: 0 };
+        let some = CursorVertRange { start: 7, len: 6 };
+
+        assert_eq!(CursorQuadRect::drawn(&params, 10, 20, none), None);
+        assert_eq!(
+            CursorQuadRect::drawn(&params, 10, 20, some),
+            Some(CursorQuadRect::of(&params, 10, 20))
+        );
+    }
+
+    /// The damage tuple is `(x, y, width, height)` in that order.
+    #[test]
+    fn cursor_quad_rect_as_damage_cell_is_x_y_width_height() {
+        let rect = CursorQuadRect {
+            x: 1.0,
+            y: 2.0,
+            width: 3.0,
+            height: 4.0,
+        };
+
+        assert_eq!(rect.as_damage_cell(), (1.0, 2.0, 3.0, 4.0));
+    }
+
+    /// A drawn frame records its quad, a skipped frame leaves it, and a drawn
+    /// frame with no quad (cursor hidden or blinked off) clears it.
+    #[test]
+    fn record_cursor_frame_tracks_the_drawn_quad() {
+        let mut cache = PaneRenderCache::new();
+        let snap = base_snapshot();
+        let rect = CursorQuadRect {
+            x: 5.0,
+            y: 6.0,
+            width: 7.0,
+            height: 8.0,
+        };
+        let drawn = |quad| {
+            CursorFrame::Drawn(DrawnCursor {
+                blink_phase: CursorBlinkPhase::On,
+                focus: CursorFocus::Focused,
+                pos: snap.cursor_pos,
+                appearance: solid(),
+                color_override: None,
+                quad,
+            })
+        };
+        assert_eq!(cache.previous_cursor_quad, None);
+
+        cache.record_cursor_frame(drawn(Some(rect)));
+        assert_eq!(cache.previous_cursor_quad, Some(rect));
+
+        cache.record_cursor_frame(CursorFrame::Skipped);
+        assert_eq!(cache.previous_cursor_quad, Some(rect));
+
+        cache.record_cursor_frame(drawn(None));
+        assert_eq!(cache.previous_cursor_quad, None);
     }
 
     /// Drive two consecutive frames with the trail enabled: the first
@@ -4591,5 +4752,190 @@ mod evaluate_frame_dirty_state_tests {
         assert!(!animating);
         assert!((view_state.cursor_visual_col - 3.0).abs() < f32::EPSILON);
         assert!((view_state.cursor_visual_row - 2.0).abs() < f32::EPSILON);
+    }
+
+    /// A view state mid-trail whose visual position is `visual_col` columns
+    /// from a target equal to the settled cache's cursor (the origin), with
+    /// the glide clock running.
+    fn trailing_view_state(visual_col: f32) -> ViewState {
+        let mut view_state = ViewState::new();
+        view_state.cursor_visual_col = visual_col;
+        view_state.cursor_visual_row = 0.0;
+        view_state.cursor_target_col = 0.0;
+        view_state.cursor_target_row = 0.0;
+        view_state.cursor_last_frame = Some(std::time::Instant::now());
+        view_state
+    }
+
+    /// The glide's final frame snaps the visual position onto the target
+    /// (it was within 0.01 cell) while the real cursor did not move. The
+    /// quad drawn last frame was up to 0.01 cell short, so this frame must
+    /// take the cursor-only path and draw the final quad; otherwise the quad
+    /// stays short of its target until the cursor next changes.
+    #[test]
+    fn trail_converging_frame_takes_the_cursor_only_path() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let mut view_state = trailing_view_state(0.005);
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_with_trail(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+            TrailProbe {
+                focus: CursorFocus::Focused,
+                trail_enabled: true,
+            },
+        );
+
+        assert!(!outcome.cursor_animating, "the glide ends on this frame");
+        assert_eq!(view_state.cursor_visual_col.to_bits(), 0.0_f32.to_bits());
+        assert!(outcome.cursor_state_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::CursorOnly);
+    }
+
+    /// Once the visual position already equals the target nothing moves, so
+    /// the frame reports no cursor change: the converging-frame redraw must
+    /// not turn into an endless repaint.
+    #[test]
+    fn trail_settled_frame_is_not_a_cursor_change() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let mut view_state = trailing_view_state(0.0);
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_with_trail(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+            TrailProbe {
+                focus: CursorFocus::Focused,
+                trail_enabled: true,
+            },
+        );
+
+        assert!(!outcome.cursor_animating);
+        assert!(!outcome.cursor_state_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    /// A finished block whose output rows are `output_start..=end` (logical
+    /// row numbers, equal to buffer indices because the snapshot's `row_base`
+    /// is zero).
+    fn finished_block(
+        prompt: u64,
+        output_start: u64,
+        end: u64,
+    ) -> freminal_common::buffer_states::command_block::CommandBlock {
+        use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+        use std::time::SystemTime;
+        CommandBlock {
+            id: CommandBlockId::next(),
+            fid: "t".to_owned(),
+            prompt_start_row: RowNumber::new(prompt),
+            command_start_row: Some(RowNumber::new(prompt)),
+            output_start_row: Some(RowNumber::new(output_start)),
+            end_row: Some(RowNumber::new(end)),
+            exit_code: Some(0),
+            cwd: None,
+            started_at: SystemTime::UNIX_EPOCH,
+            executed_at: Some(SystemTime::UNIX_EPOCH),
+            finished_at: Some(SystemTime::UNIX_EPOCH),
+        }
+    }
+
+    /// The cursor quad `show` would draw for `snap` after `block` is folded:
+    /// evaluate the frame, build the draw params from the outcome and the
+    /// animated position exactly as `show` does, and take the quad's extent
+    /// at a 10x20 cell size.
+    ///
+    /// The `CursorDrawParams` construction mirrors the one in `show()`, because
+    /// `show()` cannot run without a live egui `Ui`.
+    fn quad_for_snapshot_with_fold(
+        mut snap: TerminalSnapshot,
+        block: freminal_common::buffer_states::command_block::CommandBlock,
+    ) -> CursorQuadRect {
+        let mut view_state = ViewState::new();
+        view_state.folded_blocks.insert(block.id);
+        snap.command_blocks = Arc::from(vec![block]);
+        let cache = settled_cache(&snap, true, solid());
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        let params = CursorDrawParams {
+            appearance: outcome.cursor_appearance,
+            col: view_state.cursor_visual_col,
+            row: view_state.cursor_visual_row,
+            color: [1.0, 1.0, 1.0, 1.0],
+            x_scale: outcome.cursor_x_scale,
+            blink_on: outcome.cursor_blink_phase,
+        };
+        CursorQuadRect::of(&params, 10, 20)
+    }
+
+    /// A fold above the cursor shortens the rendered window, so the cursor is
+    /// drawn on a higher screen row than `cursor_pos.y`. The drawn quad (the
+    /// extent the next frame erases) must sit on that translated row, not the
+    /// real one.
+    ///
+    /// This pins the fold translation of the animated position the recorded
+    /// quad is built from. The old untranslated `prev.y` path was removed
+    /// structurally, so there is nothing left to exercise there.
+    #[test]
+    fn cursor_quad_follows_the_fold_translated_screen_row() {
+        // Rows 1..=3 are folded into one placeholder, so the 5-row window
+        // renders as 3 rows: row 0, the placeholder, and the cursor row.
+        let mut snap = base_snapshot();
+        snap.total_rows = 5;
+        snap.cursor_pos = freminal_common::buffer_states::cursor::CursorPos { x: 0, y: 4 };
+
+        let rect = quad_for_snapshot_with_fold(snap, finished_block(0, 1, 3));
+
+        // Screen row 2 at a 20px cell height; the untranslated row 4 is 80px.
+        assert_eq!(rect.y.to_bits(), 40.0_f32.to_bits());
+        assert_ne!(
+            rect.y.to_bits(),
+            80.0_f32.to_bits(),
+            "the quad must not sit on the untranslated row"
+        );
+    }
+
+    /// With extra flattened rows above the window and a fold inside them, the
+    /// cursor row is shifted into snapshot space, collapsed through the fold,
+    /// and only then mapped to the screen. Skipping the extra-row shift or the
+    /// fold translation lands on a different row.
+    ///
+    /// This pins the fold and extra-rows translation of the animated position
+    /// the recorded quad is built from. The old untranslated `prev.y` path was
+    /// removed structurally, so there is nothing left to exercise there.
+    #[test]
+    fn cursor_quad_follows_extra_rows_and_fold_translation() {
+        // Buffer rows 0..=19, 5-row window at the bottom (start 15), two extra
+        // rows above it (flattened window starts at 13). Buffer rows 13..=16
+        // (snapshot rows 0..=3) fold into one placeholder, leaving
+        // 7 - 3 = 4 rendered rows, so nothing scrolls off.
+        let mut snap = base_snapshot();
+        snap.total_rows = 20;
+        snap.window_extra_rows = 2;
+        snap.cursor_pos = freminal_common::buffer_states::cursor::CursorPos { x: 0, y: 3 };
+
+        let rect = quad_for_snapshot_with_fold(snap, finished_block(13, 13, 16));
+
+        // Cursor snapshot row 5 -> rendered row 2 (placeholder, row 4, row 5).
+        // Screen row 2 at a 20px cell height; the untranslated row 3 is 60px.
+        assert_eq!(rect.y.to_bits(), 40.0_f32.to_bits());
+        assert_ne!(
+            rect.y.to_bits(),
+            60.0_f32.to_bits(),
+            "the quad must not sit on the untranslated row"
+        );
     }
 }

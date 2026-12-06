@@ -538,8 +538,17 @@ impl super::FreminalGui {
             //
             // `win` is out of `self.windows` for this frame, so it is
             // passed through; the map alone would miss the window the
-            // user triggered the reload from.
+            // user triggered the reload from. The same goes for the OS
+            // window's Option-as-Alt setting, set below.
             self.reload_config_from_disk(handle, Some(&mut *win));
+            // A failed reload leaves `self.config` unchanged, so
+            // re-applying the policy already in effect is harmless.
+            handle.set_option_as_alt(
+                window_id,
+                super::settings_dispatch::option_as_alt_for(
+                    self.config.keyboard.macos_option_as_alt,
+                ),
+            );
             // The theme reaches this window's chrome via the PTY
             // round-trip; `apply_new_config`'s follow-up repaint covers
             // only the windows in the map.

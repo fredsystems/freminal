@@ -34,6 +34,7 @@ use super::pointer_motion::{
 };
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
+use super::settings_dispatch::option_as_alt_for;
 use super::tabs::{Tab, TabManager};
 use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
@@ -1636,6 +1637,9 @@ impl freminal_windowing::App for FreminalGui {
                 transparent: false,
                 icon: self.icon.clone(),
                 app_id: Some("freminal-settings".into()),
+                // The settings window's text fields must keep composing
+                // characters, so Option is never remapped there.
+                option_as_alt: freminal_windowing::OptionAsAlt::None,
             });
         }
 
@@ -5086,6 +5090,7 @@ impl FreminalGui {
                 transparent: true,
                 icon: self.icon.clone(),
                 app_id: Some("freminal".into()),
+                option_as_alt: option_as_alt_for(self.config.keyboard.macos_option_as_alt),
             });
         }
 

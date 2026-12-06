@@ -231,6 +231,43 @@ pub struct WindowConfig {
     pub icon: Option<egui::IconData>,
     /// Wayland `app_id` / X11 `WM_CLASS`.
     pub app_id: Option<String>,
+    /// Which macOS Option keys produce the base character instead of
+    /// composing one. Applied when the window is created on macOS; ignored
+    /// on every other platform.
+    pub option_as_alt: OptionAsAlt,
+}
+
+/// Which macOS Option keys are delivered as the base character of the key
+/// pressed rather than as the composed character (Option+b giving `∫`).
+///
+/// Only macOS composes characters through Option, so on every other platform
+/// this has no effect. On macOS it is forwarded to winit, which rewrites the
+/// text of a key event to the base character while a selected Option key is
+/// held; the key event's modifier state is unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OptionAsAlt {
+    /// Option keeps its normal composing behaviour on both sides.
+    #[default]
+    None,
+    /// Only the left Option key yields the base character.
+    OnlyLeft,
+    /// Only the right Option key yields the base character.
+    OnlyRight,
+    /// Both Option keys yield the base character.
+    Both,
+}
+
+#[cfg(target_os = "macos")]
+impl OptionAsAlt {
+    /// The equivalent winit setting.
+    pub(crate) const fn to_winit(self) -> winit::platform::macos::OptionAsAlt {
+        match self {
+            Self::None => winit::platform::macos::OptionAsAlt::None,
+            Self::OnlyLeft => winit::platform::macos::OptionAsAlt::OnlyLeft,
+            Self::OnlyRight => winit::platform::macos::OptionAsAlt::OnlyRight,
+            Self::Both => winit::platform::macos::OptionAsAlt::Both,
+        }
+    }
 }
 
 /// Whether a window's GL context was current when
@@ -802,6 +839,14 @@ impl WindowHandle<'_> {
             .push(WindowOp::SetTitle(id, title.to_owned()));
     }
 
+    /// Change which macOS Option keys produce the base character for a
+    /// window. Does nothing on other platforms.
+    pub fn set_option_as_alt(&self, id: WindowId, value: OptionAsAlt) {
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::SetOptionAsAlt(id, value));
+    }
+
     /// Set window visibility.
     pub fn set_visible(&self, id: WindowId, visible: bool) {
         self.pending_ops
@@ -891,6 +936,7 @@ pub(crate) enum WindowOp {
     RequestRepaint(WindowId),
     RequestRepaintAfter(WindowId, Duration),
     SetTitle(WindowId, String),
+    SetOptionAsAlt(WindowId, OptionAsAlt),
     SetVisible(WindowId, bool),
     SetMinimized(WindowId, bool),
     FocusWindow(WindowId),
@@ -925,8 +971,10 @@ mod tests {
             transparent: false,
             icon: None,
             app_id: None,
+            option_as_alt: OptionAsAlt::default(),
         };
         assert_eq!(config.title, "test");
+        assert_eq!(config.option_as_alt, OptionAsAlt::None);
         assert!(!config.transparent);
         assert!(config.inner_size.is_none());
         assert!(config.icon.is_none());
@@ -942,7 +990,9 @@ mod tests {
             transparent: true,
             icon: None,
             app_id: Some("test.app".to_owned()),
+            option_as_alt: OptionAsAlt::Both,
         };
+        assert_eq!(config.option_as_alt, OptionAsAlt::Both);
         assert_eq!(config.inner_size, Some((800, 600)));
         assert!(config.transparent);
         assert_eq!(config.app_id.as_deref(), Some("test.app"));
