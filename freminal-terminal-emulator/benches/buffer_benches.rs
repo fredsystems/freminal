@@ -1043,11 +1043,13 @@ fn bench_build_snapshot_command_blocks(c: &mut Criterion) {
 //     through `TerminalState::handle_incoming_data` in a single call. Each of
 //     the 200 line feeds evicts one row.
 //
-// A fresh emulator is pre-filled in the untimed setup for every iteration
-// (`iter_batched_ref` + `BatchSize::PerIteration`), and dropped outside the
-// timed span, so every timed iteration starts from exactly the same
-// at-capacity state. The pre-fill is 10,100 lines — past the 10,031-row
-// (`height + limit`) capacity — and the setup asserts that.
+// One emulator is pre-filled outside the timed loop and every timed burst runs
+// on it, so each burst evicts 200 rows from a full scrollback and each sample
+// averages many bursts on a warmed heap: the steady state sustained output
+// reaches. A burst leaves the emulator exactly at capacity, which is asserted
+// before and after measurement. The pre-fill is 10,100 lines — past the
+// 10,031-row (`height + limit`) capacity. (Building a fresh emulator per burst
+// made every sample a single burst on a freshly built heap.)
 // ---------------------------------------------------------------
 fn bench_sustained_output_at_capacity(c: &mut Criterion) {
     const WIDTH: usize = 124;
@@ -1079,9 +1081,7 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
         emulator
     };
 
-    // Verify once, outside timing, that the setup really lands at capacity.
-    {
-        let emulator = build_at_capacity();
+    let assert_at_capacity = |emulator: &TerminalEmulator| {
         let buffer = emulator.internal.handler.buffer();
         assert_eq!(buffer.scrollback_limit(), DEFAULT_LIMIT);
         assert_eq!(
@@ -1089,23 +1089,22 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
             HEIGHT + DEFAULT_LIMIT,
             "emulator must sit exactly at the default scrollback capacity"
         );
+    };
+
+    let mut emulator = build_at_capacity();
+    assert_at_capacity(&emulator);
+
+    {
+        let mut group = c.benchmark_group("bench_sustained_output_at_capacity");
+        group.throughput(Throughput::Bytes(burst.len() as u64));
+        group.bench_function("seq_200_burst", |b| {
+            b.iter(|| emulator.internal.handle_incoming_data(&burst));
+        });
+        group.finish();
     }
 
-    let mut group = c.benchmark_group("bench_sustained_output_at_capacity");
-    group.throughput(Throughput::Bytes(burst.len() as u64));
-    // Per-group override of the file-wide 2 s: a burst takes ~4.5 ms and 10
-    // samples with a fresh at-capacity emulator each exceed the default budget.
-    group.measurement_time(Duration::from_secs(3));
-
-    group.bench_function("seq_200_burst", |b| {
-        b.iter_batched_ref(
-            build_at_capacity,
-            |emulator| emulator.internal.handle_incoming_data(&burst),
-            BatchSize::PerIteration,
-        );
-    });
-
-    group.finish();
+    // Outside the timed spans: bursts kept the emulator at capacity.
+    assert_at_capacity(&emulator);
 }
 
 // ---------------------------------------------------------------
