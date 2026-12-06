@@ -6008,6 +6008,31 @@ side (PSI some avg10 at most 0.83, idle 95-97%). Log:
   not needed. Superseded by capture 3 (R1), with the corrected mirror and literal aggregation
   inputs.
 
+**Capture 3 (2026-12-06), the gate capture: base `5c8c491b` with the corrected mirror vs
+branch `9a5b9ed0`** (code as of `8ac1bc2e`). Same procedure. The quiet test waited twice (PSI
+9.70, then 2.92) before base r5, then passed before every side (PSI some avg10 at most 0.88,
+idle 96%). Log: `/home/fred/GitHub/freminal-153/target/153-bench-3.log`. Criterion means, ns
+per frame:
+
+| Id                            | base r5 | branch r5 | base r6 | branch r6 | Change r5 / r6  |
+| ----------------------------- | ------- | --------- | ------- | --------- | --------------- |
+| `cursor_only_steady_glide`    | 18.47   | 35.81     | 18.47   | 36.20     | +93.9% / +96.0% |
+| `bounded_row_and_cursor_move` | 42.52   | 42.63     | 42.32   | 42.20     | +0.3% / -0.3%   |
+| `bounded_scattered_rows`      | 285.41  | 199.35    | 247.23  | 211.62    | -30.2% / -14.4% |
+| `unchanged_frame`             | 15.78   | 15.51     | 15.82   | 16.00     | -1.7% / +1.2%   |
+| `aggregate_mixed_panes`       | 60.44   | 56.89     | 65.03   | 63.64     | -5.9% / -2.1%   |
+
+- Gate: `cursor_only_steady_glide` is a confirmed regression, about +17.5 ns per cursor-only
+  frame (+94% / +96%). Work stopped for a ruling.
+- Cause (from the code): on a steady glide the real cell does not change, so `5c8c491b`
+  damaged one cell, a one-element `Vec` with no growth. The branch always unions the previous
+  drawn quad: `vec![current]` then `extend`, which reallocates, and two cells in
+  `from_cursor_cells`. The second cell is the fix itself (#592: the previous drawn quad must
+  be erased every glide frame). The reallocation is not: the review R1 stack-array idea
+  (`[current, previous]` with a slice of the present cells) would remove it.
+- Captures 1 and 2 under-measured this, because their mirror added the previous cell on every
+  frame.
+
 #### 153.C1 — The trail's final snap step is never drawn
 
 - Surface point: task-lead review of 153.1 (`e6b92f61`), reading
