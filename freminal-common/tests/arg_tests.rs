@@ -4,7 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use clap::Parser;
-use freminal_common::args::Args;
+use freminal_common::args::{Args, DEFAULT_APP_ID};
 use proptest::{prop_assert_eq, proptest};
 
 /// Helper: run the parser with a simple iterator of strings
@@ -374,4 +374,70 @@ proptest! {
             .collect();
         let _ = Args::try_parse_from(args); // should not panic
     }
+}
+
+#[test]
+fn parses_app_id() {
+    let args = parse_from(["freminal", "--app-id", "btop"]).unwrap();
+    assert_eq!(args.app_id.as_deref(), Some("btop"));
+    assert_eq!(args.window_app_id(), "btop");
+}
+
+#[test]
+fn parses_app_id_with_equals() {
+    let args = parse_from(["freminal", "--app-id=btop"]).unwrap();
+    assert_eq!(args.window_app_id(), "btop");
+}
+
+#[test]
+fn app_id_defaults_to_freminal() {
+    let args = parse_from(["freminal"]).unwrap();
+    assert_eq!(args.app_id, None);
+    assert_eq!(args.window_app_id(), DEFAULT_APP_ID);
+    assert_eq!(DEFAULT_APP_ID, "freminal");
+}
+
+#[test]
+fn empty_app_id_falls_back_to_default() {
+    let args = parse_from(["freminal", "--app-id", ""]).unwrap();
+    assert_eq!(args.window_app_id(), "freminal");
+    let args = parse_from(["freminal", "--app-id=  "]).unwrap();
+    assert_eq!(args.window_app_id(), "freminal");
+}
+
+#[test]
+fn missing_app_id_value_is_error() {
+    assert!(parse_from(["freminal", "--app-id"]).is_err());
+}
+
+#[test]
+fn xdg_terminal_exec_order_with_app_id() {
+    // The order xdg-terminal-exec builds: app id, dir, then -e command.
+    let args = parse_folded([
+        "freminal",
+        "--app-id",
+        "btop",
+        "--working-directory",
+        "/tmp",
+        "-e",
+        "btop",
+        "--utf-force",
+    ])
+    .unwrap();
+    assert_eq!(args.window_app_id(), "btop");
+    assert_eq!(
+        args.working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp"))
+    );
+    assert_eq!(args.command, vec!["btop", "--utf-force"]);
+}
+
+#[test]
+fn app_id_after_execute_belongs_to_the_command() {
+    // `-e` swallows everything after it, so a trailing `--app-id` is part of
+    // the command and does not set the window app id.
+    let args = parse_folded(["freminal", "-e", "cmd", "--app-id", "x"]).unwrap();
+    assert_eq!(args.command, vec!["cmd", "--app-id", "x"]);
+    assert_eq!(args.app_id, None);
+    assert_eq!(args.window_app_id(), "freminal");
 }

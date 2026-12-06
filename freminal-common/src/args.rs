@@ -54,6 +54,15 @@ pub struct Args {
     #[arg(long = "working-directory", value_name = "DIR")]
     pub working_directory: Option<PathBuf>,
 
+    /// Application id of every terminal window (default: `freminal`).
+    ///
+    /// Sets the Wayland `app_id` and the X11 `WM_CLASS`, which compositors use
+    /// for window rules and taskbars use for grouping. Launchers that follow
+    /// xdg-terminal-exec pass it so each TUI application gets its own window
+    /// class. Has no effect on macOS or Windows.
+    #[arg(long = "app-id", value_name = "ID")]
+    pub app_id: Option<String>,
+
     /// Path to write a FREC v2 recording file.
     ///
     /// When specified, all PTY I/O, keyboard/mouse input, and topology events
@@ -125,6 +134,9 @@ pub struct Args {
     pub execute: Vec<String>,
 }
 
+/// Application id used for terminal windows when `--app-id` is absent.
+pub const DEFAULT_APP_ID: &str = "freminal";
+
 impl Args {
     /// Parse the process arguments, folding `-e COMMAND...` into
     /// [`Args::command`] so the rest of the program only reads one field.
@@ -141,6 +153,17 @@ impl Args {
             self.command = std::mem::take(&mut self.execute);
         }
         self
+    }
+
+    /// The application id for every terminal window: the `--app-id` value,
+    /// or [`DEFAULT_APP_ID`] when it is absent, empty or only whitespace (a
+    /// launcher passing an empty value must not produce an unnamed window).
+    #[must_use]
+    pub fn window_app_id(&self) -> &str {
+        self.app_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or(DEFAULT_APP_ID)
     }
 
     /// The directory the first tab should start in, or `None` for the

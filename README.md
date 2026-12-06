@@ -215,18 +215,19 @@ The pane's terminfo directory is a temporary directory private to your user (mod
 freminal [OPTIONS] [COMMAND]...
 ```
 
-| Flag / Argument               | Description                                                            |
-| ----------------------------- | ---------------------------------------------------------------------- |
-| `[COMMAND]...`                | Program to run instead of the default shell (exits when program exits) |
-| `-e <COMMAND>...`             | Same as `[COMMAND]...`; everything after `-e` is the command           |
-| `--working-directory <DIR>`   | Directory the first tab starts in                                      |
-| `--shell <PATH>`              | Shell to run (overrides config file and default shell)                 |
-| `--config <PATH>`             | Path to a TOML config file (overrides default config search)           |
-| `--recording-path <PATH>`     | Path to write a session recording                                      |
-| `--write-logs-to-file[=BOOL]` | Write logs to a file in the current directory (default: false)         |
-| `--show-all-debug`            | Show all debug output                                                  |
-| `-h, --help`                  | Print help                                                             |
-| `-V, --version`               | Print version                                                          |
+| Flag / Argument               | Description                                                             |
+| ----------------------------- | ----------------------------------------------------------------------- |
+| `[COMMAND]...`                | Program to run instead of the default shell (exits when program exits)  |
+| `-e <COMMAND>...`             | Same as `[COMMAND]...`; everything after `-e` is the command            |
+| `--working-directory <DIR>`   | Directory the first tab starts in                                       |
+| `--app-id <ID>`               | Window app id / WM_CLASS of every terminal window (default: `freminal`) |
+| `--shell <PATH>`              | Shell to run (overrides config file and default shell)                  |
+| `--config <PATH>`             | Path to a TOML config file (overrides default config search)            |
+| `--recording-path <PATH>`     | Path to write a session recording                                       |
+| `--write-logs-to-file[=BOOL]` | Write logs to a file in the current directory (default: false)          |
+| `--show-all-debug`            | Show all debug output                                                   |
+| `-h, --help`                  | Print help                                                              |
+| `-V, --version`               | Print version                                                           |
 
 Examples:
 
@@ -236,15 +237,22 @@ freminal yazi                         # launch yazi; exit when it exits
 freminal -- nvim -u NONE file.txt     # launch nvim with arguments
 freminal -e nvim -u NONE file.txt     # same, in the form launchers use
 freminal --shell /bin/zsh             # override shell
+freminal --app-id btop -e btop        # window class "btop" for compositor rules
 freminal --recording-path ~/rec.frec  # record this session to disk
 ```
 
 `-e` is the form application launchers, `$TERMINAL` and `x-terminal-emulator`
 callers use to open `Terminal=true` desktop entries (btop, yazi, nvim, ...). The
-desktop entry also declares `X-TerminalArgExec=-e` and
-`X-TerminalArgDir=--working-directory`, so launchers that follow the
+desktop entry also declares `X-TerminalArgExec=-e`,
+`X-TerminalArgDir=--working-directory` and `X-TerminalArgAppId=--app-id`, so
+launchers that follow the
 [xdg-terminal-exec](https://github.com/Vladimir-csp/xdg-terminal-exec) spec
-know how to pass a command and a start directory to Freminal.
+know how to pass a command, a start directory and a window app id to Freminal.
+
+`--app-id` sets the Wayland `app_id` and the X11 `WM_CLASS` of every terminal
+window Freminal opens (the Settings window keeps its own id). Compositor window
+rules and taskbar grouping can then treat each TUI application, such as btop,
+as its own application. It has no effect on macOS or Windows.
 
 Without `--working-directory`, a command starts in the directory Freminal was
 launched from (`cd ~/proj && freminal nvim notes.md` opens `~/proj/notes.md`),

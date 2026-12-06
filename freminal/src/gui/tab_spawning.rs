@@ -316,7 +316,7 @@ impl FreminalGui {
             position: None,
             transparent: true,
             icon: self.icon.clone(),
-            app_id: Some("freminal".into()),
+            app_id: Some(self.args.window_app_id().to_owned()),
             option_as_alt: option_as_alt_for(self.config.keyboard.macos_option_as_alt),
         });
     }

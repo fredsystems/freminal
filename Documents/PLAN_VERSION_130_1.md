@@ -6290,6 +6290,29 @@ lands in the **same commit** as its flag. A key without its flag makes every lau
 - Whether `--app-id` applies to every window the process opens, or only the first.
   Decided: every window of that process, since a launcher-opened app is one window group.
 
+**Rulings at task start (2026-12-06; A and scope by the orchestrator, B–D by the maintainer).**
+
+- A. The Settings window keeps the app ID `freminal-settings` whatever `--app-id` says; it is
+  not a terminal window, and compositor rules written for it keep working.
+- B. A held pane closes on any key or paste that would be sent to the program. freminal's own
+  bindings (copy, scroll, search, new tab, ...) keep working on a held pane.
+- C. `--hold` applies only to the pane(s) running the command given on the command line; with
+  no command, the first shell pane is held. Later tabs and panes behave normally.
+- D. The line reads `[process exited with status N]`; a signal death reads
+  `[process exited with signal SIGTERM]` (the signal's name); Windows shows the exit code;
+  `[process exited]` when the status is unknown. It is dimmed with ordinary SGR written into
+  the emulator's input stream on the PTY thread. It is local output: nothing is sent to the
+  PTY.
+- Desktop keys: `X-TerminalArgAppId=--app-id` and `X-TerminalArgHold=--hold`. A key value not
+  ending in `=` takes its value as a separate argument (xdg-terminal-exec spec), and launchers
+  place options before `-e`; parse tests cover `--app-id <id>`, `--app-id=<id>` and that order.
+- Scope additions. 154.1 also covers every terminal-window creation site
+  (`freminal/src/gui/tab_spawning.rs`, `layout_ops.rs`, `app_impl.rs`), with one function
+  supplying the app ID (fallback `freminal`) and no config field. 154.2 also covers
+  `freminal-terminal-emulator/src/io/pty.rs` (carrying the exit status), the pane-death signal
+  (a named enum, not a bool) and the GUI key and paste dispatch files named in its contract.
+  `freminal-architecture` holds: the PTY thread owns the emulator, the GUI decides closing.
+
 ### Subtasks (Task 154)
 
 Verification, prohibitions and stop condition are as for Task 134's subtasks. Branch
@@ -6303,6 +6326,10 @@ the `makeDesktopItem` in `flake.nix`, the README "Command line" table, and tests
 What: the flag sets the Wayland `app_id` / X11 `WM_CLASS` (no-op on other platforms) through
 `WindowConfig::app_id`; the desktop key lands in the same commit. Parse tests, including the
 xdg-terminal-exec argument order.
+
+Done (2026-12-06): `Args::app_id` / `window_app_id()` (fallback `DEFAULT_APP_ID`, also for an
+empty value) feeds every terminal-window `WindowConfig`; Settings keeps `freminal-settings`.
+`desktop-file-validate` is not in the dev shell, so the entry was not machine-validated.
 
 #### 154.2 — `--hold` with `X-TerminalArgHold`
 
