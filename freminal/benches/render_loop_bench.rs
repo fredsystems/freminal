@@ -35,11 +35,14 @@ use freminal::gui::colors::cursor_f;
 use freminal::gui::font_manager::{FontManager, GlyphStyle};
 use freminal::gui::ligature_shaping::LigatureShaping;
 use freminal::gui::renderer::{
-    BackgroundFrame, CursorBlinkPhase, CursorDrawParams, FgRenderOptions,
-    build_background_instances, build_foreground_instances,
+    BackgroundFrame, CursorBlinkPhase, CursorDrawParams, FgRenderOptions, PaneDamageRect,
+    PaneFrameDamage, build_background_instances, build_foreground_instances,
 };
 use freminal::gui::shaping::ShapingCache;
 use freminal::gui::terminal::cursor_appearance::CursorAppearance;
+use freminal::gui::terminal::damage_bench::{
+    BenchLayout, CursorQuadPx, DamageGeometryPx, aggregate, bounded_frame, cursor_only_frame,
+};
 use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
 use freminal_common::buffer_states::cursor::StateColors;
 use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations, UnderlineStyle};
@@ -2250,6 +2253,138 @@ fn bench_chrome_frame_record(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Damage decision
+// ---------------------------------------------------------------
+
+/// Isolates the per-frame damage decision: the pane-level functions that turn
+/// a frame's changes into rects (`bounded_*`, `cursor_only_*`) and the
+/// terminal-wide aggregation over panes (`unchanged_frame`,
+/// `aggregate_mixed_panes`). It is pure CPU: no GL, no egui, no snapshot.
+///
+/// The aggregation inputs are literal `PaneFrameDamage` values, so they do not
+/// depend on the pane-level decision under test.
+///
+/// Every input is built outside the timed closure; only the decision runs
+/// inside it. The grid is 80 columns by 50 rows with 10x20 px cells (an
+/// 800 px wide viewport in a 1000 px tall framebuffer), and the cursor quads
+/// sit at fractional pixel positions, as a trail-animated cursor does.
+fn bench_damage_decision(c: &mut Criterion) {
+    const ROWS: usize = 50;
+    let geometry = DamageGeometryPx {
+        cell_width: 10.0,
+        cell_height: 20.0,
+        viewport_width: 800.0,
+        fb_height: 1000,
+    };
+    let previous = CursorQuadPx {
+        x: 35.6,
+        y: 44.4,
+        width: 10.0,
+        height: 20.0,
+    };
+    let current = CursorQuadPx {
+        x: 32.2,
+        y: 56.8,
+        width: 10.0,
+        height: 20.0,
+    };
+    let layout = BenchLayout::identity(ROWS);
+    let scattered_rows: Vec<usize> = (0..ROWS).step_by(3).collect();
+
+    // The aggregation inputs are literal values, not the pane-level results
+    // above, so they stay identical on both sides of a before/after
+    // comparison whatever the pane-level decision under test returns.
+    // Rects are physical pixels with a bottom-left origin in the 1000 px tall
+    // framebuffer; the last pane is 17 full-width row runs, every third row.
+    let unchanged_panes = vec![PaneFrameDamage::Unchanged; 4];
+    let mixed_panes = vec![
+        PaneFrameDamage::CursorOnly(Some(PaneDamageRect {
+            x: 28,
+            y: 922,
+            width: 24,
+            height: 44,
+        })),
+        PaneFrameDamage::Region(vec![
+            PaneDamageRect {
+                x: 0,
+                y: 580,
+                width: 800,
+                height: 20,
+            },
+            PaneDamageRect {
+                x: 28,
+                y: 922,
+                width: 24,
+                height: 44,
+            },
+            PaneDamageRect {
+                x: 120,
+                y: 300,
+                width: 200,
+                height: 40,
+            },
+        ]),
+        PaneFrameDamage::Unchanged,
+        PaneFrameDamage::Region(
+            (0..17)
+                .map(|run| PaneDamageRect {
+                    x: 0,
+                    y: 980 - 60 * run,
+                    width: 800,
+                    height: 20,
+                })
+                .collect(),
+        ),
+    ];
+
+    let mut group = c.benchmark_group("damage_decision");
+
+    group.bench_function("cursor_only_steady_glide", |b| {
+        b.iter(|| {
+            std::hint::black_box(cursor_only_frame(
+                std::hint::black_box(Some(previous)),
+                std::hint::black_box(current),
+                geometry,
+            ))
+        });
+    });
+
+    group.bench_function("bounded_row_and_cursor_move", |b| {
+        b.iter(|| {
+            std::hint::black_box(bounded_frame(
+                std::hint::black_box(&[30]),
+                std::hint::black_box(Some(previous)),
+                std::hint::black_box(Some(current)),
+                geometry,
+                &layout,
+            ))
+        });
+    });
+
+    group.bench_function("bounded_scattered_rows", |b| {
+        b.iter(|| {
+            std::hint::black_box(bounded_frame(
+                std::hint::black_box(&scattered_rows),
+                std::hint::black_box(Some(previous)),
+                std::hint::black_box(Some(current)),
+                geometry,
+                &layout,
+            ))
+        });
+    });
+
+    group.bench_function("unchanged_frame", |b| {
+        b.iter(|| std::hint::black_box(aggregate(std::hint::black_box(&unchanged_panes))));
+    });
+
+    group.bench_function("aggregate_mixed_panes", |b| {
+        b.iter(|| std::hint::black_box(aggregate(std::hint::black_box(&mixed_panes))));
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -2277,6 +2412,7 @@ criterion_group!(
         bench_image_animation_tick,
         bench_build_image_verts,
         bench_chrome_frame_record,
+        bench_damage_decision,
 );
 
 criterion_main!(benches);

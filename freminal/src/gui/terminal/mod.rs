@@ -25,4 +25,6 @@ mod render_state_retire_tests;
 
 pub use widget::FreminalTerminalWidget;
 pub use widget::SplitBorderHover;
+#[doc(hidden)]
+pub use widget::damage_bench;
 pub use widget::{PaneRenderCache, RenderState, new_render_state};

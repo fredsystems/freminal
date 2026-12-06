@@ -151,19 +151,26 @@ fn synthetic_colors() -> ResolvedColors {
     )
 }
 
-/// The cursor draw parameters for a synthetic frame at the origin in the
-/// theme's cursor color: a steady solid block, a steady hollow block (an
-/// unfocused pane), or nothing when the frame hides it.
-const fn synthetic_cursor(frame: &SyntheticFrame) -> CursorDrawParams {
+/// The cursor draw parameters for a synthetic frame in the theme's cursor
+/// color: a steady solid block, a steady hollow block (an unfocused pane), or
+/// nothing when the frame hides it.
+///
+/// The position is the frame's [`SyntheticFrame::cursor_position_centicells`]
+/// (the cell origin by default). Public so a pixel test can derive the quad
+/// the renderer really draws from the very parameters the renderer draws
+/// with, rather than from a copy of them.
+#[must_use]
+pub fn synthetic_cursor(frame: &SyntheticFrame) -> CursorDrawParams {
     let appearance = match frame.cursor {
         CursorPresence::Shown => CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
         CursorPresence::Hollow => CursorAppearance::Hollow,
         CursorPresence::Hidden => CursorAppearance::Hidden,
     };
+    let (col_centi, row_centi) = frame.cursor_position_centicells;
     CursorDrawParams {
         appearance,
-        col: 0.0,
-        row: 0.0,
+        col: f32::from(col_centi) / 100.0,
+        row: f32::from(row_centi) / 100.0,
         color: cursor_f(&CATPPUCCIN_MOCHA, None),
         x_scale: 1.0,
         blink_on: CursorBlinkPhase::On,
@@ -226,6 +233,10 @@ pub struct SyntheticFrame {
     /// `background_opacity` config value scaled by 100 so the frame stays
     /// `Eq`. Defaults to `100`.
     pub opacity_percent: u8,
+    /// The cursor's `(col, row)` visual position in hundredths of a cell,
+    /// so a frame can place it at a fractional, trail-animated position
+    /// while staying `Eq`. Defaults to `(0, 0)`, the cell origin.
+    pub cursor_position_centicells: (u16, u16),
 }
 
 impl SyntheticFrame {
@@ -244,6 +255,17 @@ impl SyntheticFrame {
             reversed_cell: None,
             explicit_background_cell: None,
             opacity_percent: 100,
+            cursor_position_centicells: (0, 0),
+        }
+    }
+
+    /// Place the cursor at `(col, row)`, each in hundredths of a cell
+    /// (`250` is two and a half cells).
+    #[must_use]
+    pub const fn with_cursor_at_centicells(self, col: u16, row: u16) -> Self {
+        Self {
+            cursor_position_centicells: (col, row),
+            ..self
         }
     }
 
@@ -412,6 +434,20 @@ impl HeadlessRenderer {
         self.toast_pill.init(gl)?;
         self.toast_text.init(gl)?;
         Ok(())
+    }
+
+    /// The `(width, height)` of one cell in physical pixels at the current
+    /// font metrics.
+    ///
+    /// Public so a pixel test can compute the same pixel extents the renderer
+    /// draws at before any GL context exists; like [`Self::new`] it touches no
+    /// GL.
+    #[must_use]
+    pub const fn cell_size_px(&self) -> (u32, u32) {
+        (
+            self.font_manager.cell_width(),
+            self.font_manager.cell_height(),
+        )
     }
 
     /// Pixel dimensions of `frame` at the current font metrics.
