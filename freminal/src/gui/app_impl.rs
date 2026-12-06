@@ -25,6 +25,7 @@ use super::frame_drain::{
     drain_window_manipulation_commands, process_dead_panes,
 };
 use super::geometry_interop;
+use super::menu_bar_visibility::MenuBarVisibility;
 use super::panes;
 use super::pointer_motion::{
     self, PaneSnapshotInputs, PointerMotionInputs, PointerObservations,
@@ -2044,7 +2045,8 @@ impl freminal_windowing::App for FreminalGui {
         let mut head_rects: Vec<egui::Rect> = Vec::new();
 
         // Menu bar at the top of the window.
-        let any_menu_open = if self.config.ui.hide_menu_bar {
+        let menu_bar_hidden = self.menu_bar_visibility() == MenuBarVisibility::Hidden;
+        let any_menu_open = if menu_bar_hidden {
             false
         } else {
             let menu_response = Panel::top("menu_bar").show(&mut chrome_root_ui, |ui| {
@@ -2063,7 +2065,7 @@ impl freminal_windowing::App for FreminalGui {
         } else {
             chrome_damage::MenuDropdown::Closed
         };
-        let drawn_recording_dot = if self.config.ui.hide_menu_bar {
+        let drawn_recording_dot = if menu_bar_hidden {
             chrome_damage::RecordingDot::Hidden
         } else {
             self.recording_dot()

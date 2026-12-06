@@ -727,7 +727,10 @@ pub enum KeyAction {
     /// Toggle the menu bar visibility for this session.
     ///
     /// The toggle is not written to `config.toml`; `ui.hide_menu_bar` there
-    /// still decides the menu bar's state at the next launch.
+    /// still decides the menu bar's state at the next launch, and saving the
+    /// Settings window does not save the toggled state. Changing the "Hide
+    /// Menu Bar" setting (in Settings, or by reloading a changed config file)
+    /// replaces the toggled state with the setting.
     ToggleMenuBar,
     /// Open the settings modal.
     OpenSettings,

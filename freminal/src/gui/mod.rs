@@ -58,6 +58,7 @@ pub(crate) mod icons;
 mod layout_ops;
 mod link_open;
 mod menu;
+mod menu_bar_visibility;
 mod notifications;
 mod notify_wake;
 mod osc99;
@@ -177,6 +178,11 @@ struct FreminalGui {
     /// `SettingsAction::Preview` against this so it only redoes the work for
     /// fields that actually changed, then stores the new value here.
     applied_preview: visual_preview::VisualPreview,
+
+    /// The session-only override of `ui.hide_menu_bar` set by the bound
+    /// `ToggleMenuBar` key. Kept outside [`Config`] so the Settings draft and
+    /// Apply never see it; see `menu_bar_visibility` for the semantics.
+    menu_bar_override: menu_bar_visibility::MenuBarSessionOverride,
 
     /// Time-based debounce holder for the font family/size/line-height
     /// preview fields.
@@ -677,6 +683,7 @@ impl FreminalGui {
             gui_theme,
             preview_theme: None,
             applied_preview,
+            menu_bar_override: menu_bar_visibility::MenuBarSessionOverride::default(),
             font_preview_debounce,
             background_image_preview_debounce,
             shader_preview_debounce,

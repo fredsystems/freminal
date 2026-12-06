@@ -865,16 +865,9 @@ impl super::FreminalGui {
                     return;
                 }
             }
-            KeyAction::ToggleMenuBar => {
-                // The same live state the Settings preview of "hide menu bar"
-                // writes, so the next render shows or hides the bar. The
-                // applied-preview baseline follows it, otherwise the next
-                // Settings session would diff its preview against a stale
-                // value and skip a change back.
-                let hidden = !self.config.ui.hide_menu_bar;
-                self.config.ui.hide_menu_bar = hidden;
-                self.applied_preview.hide_menu_bar = hidden;
-            }
+            // Session-only: see `menu_bar_visibility` for why the toggle is
+            // kept out of the config.
+            KeyAction::ToggleMenuBar => self.toggle_menu_bar(),
             KeyAction::Copy
             | KeyAction::ScrollPageUp
             | KeyAction::ScrollPageDown
@@ -1612,23 +1605,25 @@ mod follow_up_tests {
     }
 
     #[test]
-    fn bound_toggle_menu_bar_flips_the_live_setting_and_its_preview_baseline() {
+    fn bound_toggle_menu_bar_flips_the_session_state_and_not_the_config() {
+        use crate::gui::menu_bar_visibility::MenuBarVisibility;
+
         let (mut gui, mut win) = app_with_window(1);
-        let initially_hidden = gui.config.ui.hide_menu_bar;
+        let configured = gui.config.ui.hide_menu_bar;
+        let baseline = gui.applied_preview.clone();
+        assert_eq!(gui.menu_bar_visibility(), MenuBarVisibility::Shown);
 
         assert_eq!(
             follow_up_after(&mut gui, &mut win, KeyAction::ToggleMenuBar),
             FollowUpFrame::Needed
         );
-        assert_eq!(gui.config.ui.hide_menu_bar, !initially_hidden);
-        assert_eq!(
-            gui.applied_preview.hide_menu_bar, !initially_hidden,
-            "the applied-preview baseline follows the live setting"
-        );
+        assert_eq!(gui.menu_bar_visibility(), MenuBarVisibility::Hidden);
+        assert_eq!(gui.config.ui.hide_menu_bar, configured, "never in config");
+        assert_eq!(gui.applied_preview, baseline, "preview baseline untouched");
 
         follow_up_after(&mut gui, &mut win, KeyAction::ToggleMenuBar);
-        assert_eq!(gui.config.ui.hide_menu_bar, initially_hidden);
-        assert_eq!(gui.applied_preview.hide_menu_bar, initially_hidden);
+        assert_eq!(gui.menu_bar_visibility(), MenuBarVisibility::Shown);
+        assert_eq!(gui.config.ui.hide_menu_bar, configured);
     }
 
     #[test]

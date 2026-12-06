@@ -686,7 +686,10 @@ limit = 10000
 #
 #   UI:
 #     toggle_menu_bar = (unbound)      (show/hide the menu bar for this session
-#                                       only; not saved to config.toml)
+#                                       only; not saved to config.toml, and
+#                                       replaced by hide_menu_bar when that
+#                                       setting is changed in Settings or by a
+#                                       config reload)
 #     open_settings   = "Ctrl+Shift+Comma"
 #
 #   Window management:
