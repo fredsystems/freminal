@@ -4704,13 +4704,14 @@ New defects found by recon are cleanup entries 136.C1–136.C9 below.
     `z < -1_073_741_824` is `BelowBackground`, other negative `z` is `BelowText`, `z >= 0` is
     `AboveText` (spec, "Controlling displayed image layout").
   - `Placement { key, instance, protocol, image_number, anchor, size, z_index, source_crop,
-    subcell_offset, clip: Option<PlacementClip>, revision: u64 }`; `revision` is bumped by
-    every mutation of that placement.
+    subcell_offset, revision: PlacementsGeneration }`; `revision` is set from the store's
+    generation by every mutation of that placement. There is no clip field: a margin clip
+    rewrites the placement's crop, rows and origin permanently (136.1).
   - `VirtualPlacement { key, instance, size, z_index }`.
   - `PlacementsGeneration`: a process-global monotonic counter stamped on every store
     mutation (the `command_block_log.rs` `CommandBlocksGeneration` pattern).
   - `ResolvedPlacement { instance, image_id, layer, z_index, origin_row: RowNumber,
-    origin_col: i64, size, source_crop, subcell_offset, clip }`: an absolute placement after
+    origin_col: i64, size, source_crop, subcell_offset }`: an absolute placement after
     relative anchors are followed; the snapshot and the row basis are built from these.
 - **Every input is capped** (`freminal-trust-boundary`): `MAX_PLACEMENTS_PER_SCREEN` and
   `MAX_VIRTUAL_PLACEMENTS_PER_SCREEN` (values and over-cap policy: decision D3), each with a
@@ -5116,6 +5117,13 @@ resolves to nothing); the caps and over-cap policy from D3; generation stamping.
 
 Tests: each operation; the cap and one past it; resolution of a chain of 8; a cycle cannot be
 inserted (the store refuses; the handler maps it to `ECYCLE` in 136.11).
+
+**Done.** `freminal-buffer/src/placement_store.rs` (types, caps, `PlacementStore`), re-exported by
+the emulator; no caller. Choices made in implementation: eviction never picks the inserted
+placement's ancestors (evicting one would cascade-remove the new placement); `update` validates a
+changed anchor and leaves the placement untouched on refusal; resolution walks at most
+`MAX_RELATIVE_PLACEMENT_DEPTH + 1` hops (the handler enforces `ETOODEEP`). Review fix: cascade
+removal builds a parent-to-children index once per call instead of rescanning per removal.
 
 #### 136.4 — The store in `Buffer`; lifecycle (dual-write)
 
