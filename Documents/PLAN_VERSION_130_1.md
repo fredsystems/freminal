@@ -3628,6 +3628,126 @@ settings font size), with the PTY resize that follows still going through the no
 path. A repaint that is not needed must not be added: idle frame count stays unchanged
 (`freminal-bench-table` / the frame-count measurements from Task 156.1 where available).
 
+**Rulings on 155.1 (orchestrator and maintainer, 2026-12-06).**
+
+- Proposals 1–4 accepted. The windowing scheduler change carries windowing-level unit tests
+  for both halves and an idle frame-count measurement before and after (idle and with a
+  blinking cursor; counts, not a benchmark slot).
+- D1–D4 are in 155.2: a display change that never reaches the screen is the same bug.
+  `freminal-damage-model` applies (each trigger classified; no `Full` without it). D3 and D4
+  are confirmed with the pixel harness first; unconfirmed ones become cleanup entries saying
+  so.
+- R8/R9: 155.2 is widened to a read-only "time until the sync-update timeout" accessor in
+  `freminal-terminal-emulator` and the PTY-thread wake that uses it. The PTY thread still owns
+  the emulator; the GUI still only reads snapshots.
+- Zoom entry points (maintainer rulings): menu entries Zoom In, Zoom Out and Reset Zoom are
+  added, dispatching the same `KeyAction`s as the keys, showing the `BindingMap` shortcut,
+  applying to the active pane exactly as the keys do. Ctrl + wheel zoom is added: wheel up
+  zooms in, down zooms out, one step per notch (smooth and pixel deltas accumulate into
+  notches, so a trackpad does not zoom per pixel); the event is consumed, never sent to the
+  application (even with mouse reporting on) and never scrolls; it dispatches the same zoom
+  `KeyAction`s. Ctrl+Shift and Ctrl+Alt + wheel keep their current behaviour. The stale
+  comment at W:5215 is fixed.
+
+155.2 runs as the subtasks below, in order, one implementer at a time.
+
+#### 155.2a — Windowing scheduler keeps every request (R2, R5, R15)
+
+Scope: `freminal-windowing/src/event_loop.rs` (and a new module there if the schedule type
+needs a home), tests. What: (1) replace the assigned `suppressed_pointer_since_last_frame`
+with a per-window classification of input since the last frame that only moves toward "real
+input" until the frame consumes it; (2) keep requested future deadlines across an earlier
+frame (drop only those at or before the frame that ran) instead of one min-merged slot; this
+also makes the dead write at EL:1171 and the 50 ms follow-ups at SD:146-149 / SD:575-580
+real. Unit tests for both. Idle and blinking-cursor frame counts before and after.
+
+#### 155.2b — One owner for post-draw follow-up frames (R1, R3, R4, R7, R10 error, R15)
+
+Scope: `freminal/src/gui/app_impl.rs`, `actions.rs`, `window.rs`, a new GUI module for the
+request type if needed, tests. What: a named per-window follow-up request set by deferred-
+action dispatch and every post-draw step, turned into one `WindowHandle::request_repaint` at
+the end of `update()`; the bare `ctx.request_repaint()` sites route through it; the
+window-command drain moves ahead of the menu and tab bar draw (R7); the stale W:5215 comment.
+Tests: zoom keys and the settings font size request a frame and the next frame presents it;
+each post-draw path requests a frame.
+
+#### 155.2c — Zoom menu entries and Ctrl + wheel zoom
+
+Scope: `freminal/src/gui/menu.rs`, the wheel handling in `terminal/input.rs`,
+`config_example.toml` and the user docs that describe the zoom keys, tests. What: Zoom In,
+Zoom Out, Reset Zoom in the existing menu that fits (a View menu if one exists), each
+dispatching its `KeyAction` through the same path as the keys, with the shortcut label from
+the `BindingMap`; Ctrl + wheel zoom as ruled above. Tests: each menu entry dispatches its
+action and requests a frame; Ctrl + wheel up/down zooms the active pane and requests a frame;
+with mouse reporting on, no wheel report reaches the PTY; plain wheel is unchanged.
+
+#### 155.2d — Shared producers wake their displays (R5 check, R6, R10, R12, R13, R14)
+
+Scope: `freminal/src/gui/toast/**`, `mod.rs`, `app_impl.rs`, `settings_dispatch.rs`,
+`shell_history.rs`, `view_state.rs`, tests. What: the shared toast stack records "changed
+since drained" and the end of every `update()` (terminal or Settings window) wakes the
+windows that display it; shader hot-reload wakes the windows it hands a shader to; the
+history loader wakes through `RepaintProxy`; Reload Config wakes the Settings window; the
+search corpus throttle schedules its trailing request; confirm the debounce wake fires after
+155.2a.
+
+#### 155.2e — Pointer-motion gate follows the hover resolver (R11)
+
+Scope: `freminal/src/gui/pointer_motion.rs`, `app_impl.rs` (`pointer_motion_needs_repaint`),
+the hover/cursor-icon resolution in `terminal/widget.rs`, tests. What: the gate answers from
+the same hover sources that set the cursor icon, so fold placeholders, the gutter strip
+without blocks and per-pane OSC 22 shapes are covered by construction.
+
+#### 155.2f — Sync-update timeout wake (R8, R9)
+
+Scope: a read-only accessor in `freminal-terminal-emulator/src/interface.rs`,
+`freminal/src/gui/pty.rs`, tests. What: the PTY loop arms its idle deadline for the time
+until the ?2026 timeout as it does for progress, and a snapshot published for a `NoRepaint`
+input whose build changed time-based state (sync resume, progress expiry) wakes the GUI.
+
+#### 155.2g — Damage gaps (D1–D4)
+
+Scope: `freminal/src/gui/terminal/{widget.rs,frame_dirty.rs}`, `chrome_damage.rs`,
+`app_impl.rs`, the `gl-pixel` harness, tests. What: classify and fix D1 (background image
+opacity/fit) and D2 (moved chrome); confirm D3 (popup close) and D4 (REC dot, pane-resize
+border, bell clear frame) with the pixel harness, then fix or record them.
+
+#### 155.2h — GUI cleanup entries 155.C1–155.C4
+
+Scope: the files each entry names, tests.
+
+#### 155.2i — Size 155.C5–155.C7 (READ-ONLY), then fix or schedule
+
+**Cleanup entries (Task 155).**
+
+- **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,
+  Test Notification or Test Paste click returns early from `show_standalone`
+  (`settings.rs:625-635`), that frame's draft change is never previewed (`preview_before` is
+  recomputed next frame). Fix: compute and return the preview diff on every path. Verify: a
+  test where an edit and one of those clicks land in the same frame previews the edit.
+  Scheduled: 155.2h.
+- **155.C2** — OS theme detection reads `visuals.dark_mode` (AI:1704), which freminal itself
+  overwrites from the palette (`chrome_style.rs:276`). Fix: read the OS theme from egui's
+  system-theme input, not from visuals freminal wrote. Verify: a unit test that a palette-set
+  `dark_mode` does not register as an OS change. Scheduled: 155.2h.
+- **155.C3** — User-bound `SelectAll`, `ToggleMenuBar` and `LoadLayout` keys fall into the
+  "unexpected deferred" no-op arm (`actions.rs:714-727`). Fix: dispatch them as their menu
+  entries do. Verify: each bound key changes state. Scheduled: 155.2h.
+- **155.C4** — Toast settled poll (250 ms, `toast/mod.rs:1237`) is slower than the 400 ms exit
+  fade and 200 ms hover hold, so a fade can start in a step. Fix: wake at the next fade or
+  hold boundary instead of a fixed poll. Verify: a test of the returned delay at a fade
+  boundary; idle frame count unchanged. Scheduled: 155.2h.
+- **155.C5** — `echo_off` atomic stored by the PTY reader after `send_tx.send`
+  (`freminal-terminal-emulator/src/io/pty.rs:1064`, `1103`); a `tcsetattr` with no output is
+  not seen until the next read. Scheduled: sized in 155.2i.
+- **155.C6** — Replies needing a GUI frame (reports, OSC 52 read) stall while a window is
+  occluded or minimized and the platform withholds `RedrawRequested`. Scheduled: sized in
+  155.2i.
+- **155.C7** — The GUI blocks up to 100 ms on `clipboard_rx.recv_timeout` (W:1176, 1222,
+  3349) and gives up if the PTY thread is mid-batch. Scheduled: sized in 155.2i.
+- **155.C8** — PTY output in a background tab wakes the GUI and runs a frame that presents
+  nothing (`FrameDamage::None`). Scheduled: Task 156 (input to 156.3 / 156.4).
+
 ## Task 156 — Steady-load CPU: diagnose, then fix
 
 **Goal.** Find and remove the CPU freminal spends, compared with Ghostty and WezTerm, on
@@ -3698,6 +3818,10 @@ What: for the steady workloads, how much of each frame is rebuilt on the CPU and
 cleared and drawn on the GPU, against the cells that actually changed; the cost of the
 bounding-box collapse; an estimate (prototype on a throwaway branch only) of multi-rect
 present.
+
+Input from Task 155 (155.C8): PTY output in a background tab wakes the GUI at 16 ms and runs
+a whole frame whose damage is `FrameDamage::None`. Count these wakes and their cost in 156.3
+and include them in 156.4's frames-versus-changed-cells account.
 
 #### 156.5 — Findings and fix proposal
 
