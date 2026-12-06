@@ -1367,6 +1367,17 @@ released" issue. Skill `freminal-unicode-tables` and its `agents.md` row added.
   stopped for the maintainer's ruling (options: judge under a pinned allocator setting such as
   `GLIBC_TUNABLES=glibc.malloc.tcache_count=0` on both sides, or make the eviction drop cheaper,
   a design change).
+- **Second quiet re-capture (2026-12-05, no other lane running; load 1.6–2.6 throughout).**
+  Same settings, interleaved, twice per side: 106.820 -> 95.549 us (-10.6%), 108.649 ->
+  116.269 us (+7.0%). Across all eight quiet comparisons: +7.4, +11.0, +7.6, -4.5, +5.8, +9.7,
+  -10.6, +7.0%.
+- **Measurement finding.** The group sets `measurement_time(Duration::from_secs(3))` in code,
+  which overrides the command line's `--measurement-time 20`, and uses
+  `BatchSize::PerIteration` with an at-capacity emulator built in untimed setup; criterion fits
+  only 200 iterations, one per sample (each run's log: "Collecting 200 samples ... (200
+  iterations)"). Every capture of this row since 134.2 has compared 200 single ~100 µs bursts,
+  each on a freshly built heap, which is the heap-state sensitivity seen above. Stopped for the
+  maintainer's ruling.
 
 ### 134 benchmark record
 
