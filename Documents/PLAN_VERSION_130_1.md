@@ -5151,16 +5151,35 @@ cells remain in this phase. Note for 136.13: the cell-driven delete helpers (`d=
 targets) find placements through their cells, so a kitty placement whose cells text has
 overwritten is not found by them until 136.13 makes every target geometric on the store.
 
-#### 136.5 — Handler maps onto the store
+#### 136.5 — Virtual placements onto the store
 
-Scope: `GK`, `MOD` (fields, accessors, `RealPlacement`), `T/terminal_handler/reset.rs`,
-`T/terminal_handler/scroll_ops.rs` (`end_screen_scoped_state`), `freminal-common/.../unicode_placeholder.rs`
-(`VirtualPlacement` moves to the store), and tests.
+**Re-scoped by the task lead (2026-12-06), before implementation.** Moving the handler's
+`real_placements` map now would need its parent links, which the store only represents as
+following anchors (136.11's behaviour); keeping behaviour unchanged here means keeping that map
+until 136.11. So 136.5 moves the **virtual** placements only, and 136.11 deletes
+`real_placements` and `placement_prune_base` when relative anchors become real.
 
-What: delete `real_placements`, `virtual_placements` and `placement_prune_base`; every reader
-and writer goes through `Buffer`'s store. Classify the removal in the exhaustive `reset()`
-table. Behaviour unchanged (the existing graphics tests and the conformance suite pass
-unchanged except for type names).
+Scope: `GK`, `MOD` (the `virtual_placements` field, its accessors, `handle_placeholder_char`'s
+lookup), `T/terminal_handler/reset.rs`, `T/terminal_handler/scroll_ops.rs`,
+`freminal-common/src/buffer_states/unicode_placeholder.rs` (its `VirtualPlacement` is deleted),
+`B/buffer/images.rs` (Buffer methods for virtual placements), and tests.
+
+What: delete `TerminalHandler::virtual_placements`; register, look up and remove virtual
+placements through new `Buffer` methods over the active `PlacementStore` (the store's virtual
+cap and replace-in-place rules apply). The placeholder lookup uses `PlacementStore::virtual_for`,
+so it follows the 136.1 rule now: underline id 0 takes the image's most recent virtual placement,
+a non-zero id matches exactly with no fallback to `(id, 0)`; tests pinning the old fallback are
+rewritten. Everything else is unchanged; the alternate-screen and RIS clears are the buffer's.
+
+**Done.** `TerminalHandler::virtual_placements` and the common crate's `VirtualPlacement` are gone;
+`Buffer::register_virtual_placement`, `virtual_placement_for`, `virtual_placement_on_screen` (the
+parked-screen prune needs it), `has_virtual_placements`, `remove_virtual_placements_of_image` and
+`remove_all_virtual_placements` front the store. Each handler clear of the virtual map was checked
+against a buffer clear of the same store (`?1049`, `?1047`, RIS). No existing test pinned the old
+lookup fallback; four tests pin the new rule. Behaviour changes, from the store's rules: unnamed
+virtual registrations now coexist (underline id 0 takes the newest), a named re-registration keeps
+its instance, and `resolve_kitty_parent_key` with `Q=0` can now pick a named virtual parent
+(136.11 replaces that lookup with the 136.1 rule).
 
 #### 136.6 — Row movement: reflow and margin scrolling
 
@@ -5245,9 +5264,10 @@ DECSTBM margins, at the right edge, `C=1`.
 
 #### 136.11 — Relative placements follow their parent
 
-Scope: `GK` (`handle_kitty_relative_placement` and helpers), `B/placement_store.rs`,
-`B/buffer/images.rs` (`place_image_at` callers), `MOD` (`inject_virtual_parent_relatives`
-deleted), and tests.
+Scope: `GK` (`handle_kitty_relative_placement` and helpers, the `real_placements` users),
+`B/placement_store.rs`, `B/buffer/images.rs` (`place_image_at` callers), `MOD`
+(`real_placements`, `placement_prune_base`, `RealPlacement` and
+`inject_virtual_parent_relatives` deleted), `T/terminal_handler/reset.rs`, and tests.
 
 What: children are `RelativeToPlacement` / `RelativeToVirtual` anchors resolved at flatten
 time, so they follow a moved or re-put parent; re-putting a child replaces it (no stale

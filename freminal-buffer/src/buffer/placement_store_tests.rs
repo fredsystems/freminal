@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
-    kitty_graphics::ImageUsageHint, row_number::RowNumber, tchar::TChar,
+    buffer_type::BufferType, kitty_graphics::ImageUsageHint, row_number::RowNumber, tchar::TChar,
 };
 
 use crate::{
@@ -24,7 +24,10 @@ use crate::{
         AnimationControl, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage,
         next_image_id,
     },
-    placement_store::{Placement, PlacementAnchor, PlacementInstance, PlacementKey},
+    placement_store::{
+        MAX_VIRTUAL_PLACEMENTS_PER_SCREEN, Placement, PlacementAnchor, PlacementInstance,
+        PlacementKey, PlacementSize,
+    },
 };
 
 fn image(id: u64, cols: usize, rows: usize) -> InlineImage {
@@ -874,4 +877,200 @@ fn a_reflow_while_the_alternate_screen_is_up_remaps_the_parked_primary_store() {
     assert_eq!(instances(&buf), vec![6]);
     assert_eq!(buf.row_index_of(origin_of(only_placement(&buf)).0), Some(4));
     assert!(origin_names_the_top_left_cell(&buf));
+}
+
+// ----- virtual placements --------------------------------------------------------
+
+fn virtual_size() -> PlacementSize {
+    PlacementSize {
+        cols: 4,
+        rows: 3,
+        mode: ImageSizeMode::ExplicitCells,
+    }
+}
+
+fn key(image_id: u64, placement_id: u32) -> PlacementKey {
+    PlacementKey {
+        image_id,
+        placement_id,
+    }
+}
+
+#[test]
+fn registering_a_virtual_placement_stores_it_and_returns_its_instance() {
+    let mut buf = Buffer::new(20, 5);
+    assert!(!buf.has_virtual_placements());
+
+    let instance = buf.register_virtual_placement(key(9, 2), virtual_size(), -5);
+
+    assert!(buf.has_virtual_placements());
+    let stored = buf.virtual_placement_for(9, 2).expect("registered");
+    assert_eq!(stored.instance, instance);
+    assert_eq!(stored.key, key(9, 2));
+    assert_eq!(stored.size, virtual_size());
+    assert_eq!(stored.z_index, -5);
+    assert!(
+        buf.placements().is_empty(),
+        "a virtual placement is not a placement"
+    );
+}
+
+#[test]
+fn a_named_virtual_re_registration_replaces_in_place_and_keeps_the_instance() {
+    let mut buf = Buffer::new(20, 5);
+    let first = buf.register_virtual_placement(key(9, 2), virtual_size(), 0);
+    let bigger = PlacementSize {
+        cols: 8,
+        ..virtual_size()
+    };
+
+    let second = buf.register_virtual_placement(key(9, 2), bigger, 3);
+
+    assert_eq!(second, first, "the instance survives a replace");
+    assert_eq!(buf.placements().virtual_len(), 1);
+    let stored = buf.virtual_placement_for(9, 2).unwrap();
+    assert_eq!(stored.size, bigger);
+    assert_eq!(stored.z_index, 3);
+}
+
+#[test]
+fn unnamed_virtual_registrations_coexist_and_id_zero_finds_the_newest() {
+    let mut buf = Buffer::new(20, 5);
+    let older = buf.register_virtual_placement(key(9, 0), virtual_size(), 0);
+    let newer = buf.register_virtual_placement(key(9, 0), virtual_size(), 0);
+    let named = buf.register_virtual_placement(key(9, 4), virtual_size(), 0);
+
+    assert_ne!(older, newer);
+    assert_eq!(buf.placements().virtual_len(), 3);
+    assert_eq!(
+        buf.virtual_placement_for(9, 0).unwrap().instance,
+        named,
+        "id 0 takes the image's most recently created, named or not"
+    );
+    assert_eq!(buf.virtual_placement_for(9, 4).unwrap().instance, named);
+    assert!(
+        buf.virtual_placement_for(9, 5).is_none(),
+        "a non-zero id matches exactly: no fallback to the unnamed ones"
+    );
+    assert!(buf.virtual_placement_for(8, 0).is_none(), "other image");
+}
+
+#[test]
+fn registering_past_the_virtual_cap_evicts_the_oldest() {
+    let mut buf = Buffer::new(20, 5);
+    for n in 0..=MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+        let _ = buf.register_virtual_placement(
+            key(u64::try_from(n).unwrap() + 1, 0),
+            virtual_size(),
+            0,
+        );
+    }
+
+    assert_eq!(
+        buf.placements().virtual_len(),
+        MAX_VIRTUAL_PLACEMENTS_PER_SCREEN
+    );
+    assert!(buf.virtual_placement_for(1, 0).is_none(), "oldest evicted");
+    assert!(
+        buf.virtual_placement_for(
+            u64::try_from(MAX_VIRTUAL_PLACEMENTS_PER_SCREEN).unwrap() + 1,
+            0
+        )
+        .is_some(),
+        "the newest stays"
+    );
+}
+
+#[test]
+fn removing_the_virtual_placements_of_an_image_counts_and_spares_others() {
+    let mut buf = Buffer::new(20, 5);
+    let _ = buf.register_virtual_placement(key(9, 0), virtual_size(), 0);
+    let _ = buf.register_virtual_placement(key(9, 3), virtual_size(), 0);
+    let _ = buf.register_virtual_placement(key(10, 0), virtual_size(), 0);
+
+    assert_eq!(buf.remove_virtual_placements_of_image(9), 2);
+
+    assert!(buf.virtual_placement_for(9, 0).is_none());
+    assert!(buf.virtual_placement_for(9, 3).is_none());
+    assert!(buf.virtual_placement_for(10, 0).is_some());
+    assert_eq!(buf.remove_virtual_placements_of_image(9), 0);
+}
+
+#[test]
+fn removing_all_virtual_placements_empties_only_the_active_screen() {
+    let mut buf = Buffer::new(20, 5);
+    let _ = buf.register_virtual_placement(key(1, 0), virtual_size(), 0);
+    buf.switch_to_alternate();
+    let _ = buf.register_virtual_placement(key(2, 0), virtual_size(), 0);
+    let _ = buf.register_virtual_placement(key(3, 0), virtual_size(), 0);
+
+    assert_eq!(buf.remove_all_virtual_placements(), 2);
+
+    assert!(!buf.has_virtual_placements());
+    buf.switch_to_primary();
+    assert!(
+        buf.virtual_placement_for(1, 0).is_some(),
+        "primary untouched"
+    );
+}
+
+#[test]
+fn virtual_placements_are_per_screen_and_visible_on_a_parked_screen() {
+    let mut buf = Buffer::new(20, 5);
+    let _ = buf.register_virtual_placement(key(1, 0), virtual_size(), 0);
+
+    buf.switch_to_alternate();
+    assert!(!buf.has_virtual_placements(), "a fresh alternate screen");
+    assert!(buf.virtual_placement_for(1, 0).is_none());
+    assert!(
+        buf.virtual_placement_on_screen(BufferType::Primary, 1, 0)
+            .is_some(),
+        "the parked primary answers from its own store"
+    );
+    assert!(
+        buf.virtual_placement_on_screen(BufferType::Alternate, 1, 0)
+            .is_none()
+    );
+
+    buf.switch_to_primary();
+    assert!(buf.virtual_placement_for(1, 0).is_some());
+}
+
+#[test]
+fn a_screen_that_was_never_entered_has_no_virtual_placements() {
+    let buf = Buffer::new(20, 5);
+    assert!(
+        buf.virtual_placement_on_screen(BufferType::Alternate, 1, 0)
+            .is_none()
+    );
+}
+
+#[test]
+fn the_alternate_clears_and_ris_empty_the_virtual_placements() {
+    let mut buf = Buffer::new(20, 5);
+    let _ = buf.register_virtual_placement(key(1, 0), virtual_size(), 0);
+    buf.switch_to_alternate();
+    let _ = buf.register_virtual_placement(key(2, 0), virtual_size(), 0);
+
+    // Active alternate screen cleared in place.
+    buf.clear_alternate_screen();
+    assert!(!buf.has_virtual_placements());
+
+    // Parked alternate screen cleared on entry.
+    let _ = buf.register_virtual_placement(key(3, 0), virtual_size(), 0);
+    buf.switch_to_primary();
+    buf.switch_to_alternate_cleared();
+    assert!(!buf.has_virtual_placements());
+    buf.switch_to_primary();
+    assert!(
+        buf.virtual_placement_for(1, 0).is_some(),
+        "the primary survives an alternate clear"
+    );
+
+    // RIS drops both screens'.
+    let _ = buf.register_virtual_placement(key(4, 0), virtual_size(), 0);
+    buf.full_reset();
+    assert!(!buf.has_virtual_placements());
+    buf.switch_to_alternate();
+    assert!(!buf.has_virtual_placements());
 }

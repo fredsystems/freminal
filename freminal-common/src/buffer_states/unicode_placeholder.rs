@@ -127,37 +127,6 @@ pub fn parse_placeholder_diacritics(bytes: &[u8]) -> Option<PlaceholderDiacritic
     })
 }
 
-/// A virtual placement created by a Kitty `a=p,U=1` or `a=T,U=1` command.
-///
-/// Virtual placements are not rendered directly in the buffer; instead, the
-/// terminal waits for U+10EEEE placeholder characters to appear in the text
-/// stream and uses the stored virtual placement dimensions to map each cell
-/// to the correct image tile.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VirtualPlacement {
-    /// The Kitty image ID this placement refers to.
-    pub image_id: u64,
-    /// The placement ID (0 = any virtual placement for this image).
-    pub placement_id: u32,
-    /// Display width in terminal columns.
-    pub cols: u32,
-    /// Display height in terminal rows.
-    pub rows: u32,
-    /// Unique placement-instance id, minted once at
-    /// registration time via `next_placement_instance_id()`.
-    ///
-    /// Stamped onto every placeholder cell that resolves to this virtual
-    /// placement AT THE TIME the placeholder character is processed. A
-    /// later `a=p,U=1` re-registration for the same `(image_id,
-    /// placement_id)` key overwrites this struct in `virtual_placements`
-    /// with a fresh instance id, but placeholder cells already stamped
-    /// from the earlier registration keep their (now-detached) instance
-    /// id — so two independent registrations of the same image with
-    /// `p=0`/unspecified still render as two coexisting placements rather
-    /// than collapsing into one renderer bucket.
-    pub placement_instance: u64,
-}
-
 /// Extract a 24-bit image ID from a `TerminalColor` foreground value.
 ///
 /// - `Custom(r, g, b)` → `(r << 16) | (g << 8) | b`

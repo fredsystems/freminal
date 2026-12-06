@@ -59,8 +59,7 @@ use freminal_common::{
         terminal_sections::TerminalSections,
         unicode_cells::{self, Cluster},
         unicode_placeholder::{
-            VirtualPlacement, color_to_image_id, color_to_placement_id, is_placeholder,
-            parse_placeholder_diacritics,
+            color_to_image_id, color_to_placement_id, is_placeholder, parse_placeholder_diacritics,
         },
         window_manipulation::WindowManipulation,
     },
@@ -400,19 +399,10 @@ pub struct TerminalHandler {
     /// subsequent `m=1` chunks, and consumed by a final `m=0` chunk. A cap
     /// error moves it to `Discarding` until the transfer's final chunk.
     kitty_transfer: KittyTransfer,
-    /// Virtual placements created by Kitty `a=p,U=1` or `a=T,U=1` commands,
-    /// one map per screen.
-    ///
-    /// Keyed by `(image_id, placement_id)`.  When U+10EEEE placeholder characters
-    /// appear in the text stream, these are looked up to determine image tile
-    /// dimensions.  Like kitty's per-screen graphics manager, every operation
-    /// acts on the active screen's map; the other screen's map is parked with
-    /// its image store and persists until that screen is cleared.
-    virtual_placements: ScreenScoped<HashMap<(u64, u32), VirtualPlacement>>,
     /// First-class real (cell-stamped) placements, one map per screen, keyed by
     /// (`image_id`, `placement_id`). Enables relative placements (parent link)
-    /// and cascade delete.  Per screen for the same reason as
-    /// `virtual_placements`.
+    /// and cascade delete.  Per screen because kitty keeps one graphics
+    /// manager per screen.
     real_placements: ScreenScoped<HashMap<(u64, u32), RealPlacement>>,
     /// Per screen, the buffer's row base when that screen's `real_placements`
     /// map was last pruned of entries whose origin row has been evicted.
@@ -579,7 +569,6 @@ impl TerminalHandler {
             progress_updated_at: None,
             multipart_state: None,
             kitty_transfer: KittyTransfer::Idle,
-            virtual_placements: ScreenScoped::default(),
             real_placements: ScreenScoped::default(),
             placement_prune_base: ScreenScoped::new(RowNumber::ZERO, RowNumber::ALTERNATE_BASE),
             prev_placeholder: None,
@@ -1011,7 +1000,7 @@ impl TerminalHandler {
         }
 
         // Fast path: if no virtual placements exist, no placeholder can resolve.
-        if self.active_virtual_placements().is_empty() {
+        if !self.buffer.has_virtual_placements() {
             if let Some(last) = segmented.clusters.last() {
                 self.last_graphic_char = Some(*last);
             }
@@ -1223,17 +1212,14 @@ impl TerminalHandler {
         let full_image_id = u64::from(image_id_24) | (u64::from(id_msb) << 24);
 
         // Look up a matching virtual placement.
+        //
+        // A placement id of 0 names the image's most recently registered
+        // virtual placement, named or not; a non-zero id names exactly that
+        // placement, with no fallback to another one.
         let vp = self
-            .active_virtual_placements()
-            .get(&(full_image_id, placement_id))
-            .or_else(|| {
-                // Fall back to placement_id=0 (any virtual placement for this image).
-                if placement_id != 0 {
-                    self.active_virtual_placements().get(&(full_image_id, 0))
-                } else {
-                    None
-                }
-            });
+            .buffer
+            .virtual_placement_for(full_image_id, placement_id)
+            .copied();
 
         let Some(vp) = vp else {
             tracing::warn!(
@@ -1252,11 +1238,11 @@ impl TerminalHandler {
         // Insert an image cell at the current cursor position.
         //
         // Stamp the placeholder cell with the virtual placement's own
-        // `placement_instance` — minted once at
-        // `register_virtual_placement` time and stable across every
-        // placeholder cell that resolves to this same virtual placement, so
-        // two independent `a=p,U=1` registrations of the same image with
-        // `p=0` (unspecified) coexist rather than merging into one bucket.
+        // instance — minted once when it was registered and stable across
+        // every placeholder cell that resolves to this same virtual
+        // placement, so two independent `a=p,U=1` registrations of the same
+        // image with `p=0` (unspecified) coexist rather than merging into one
+        // bucket.
         let placement = ImagePlacement {
             image_id: full_image_id,
             col_in_image: usize::from(col),
@@ -1268,7 +1254,7 @@ impl TerminalHandler {
             // Unicode placeholder cells are not an `a=p`/`a=T` display path —
             // source-crop does not apply here.
             source_crop: None,
-            placement_instance: vp.placement_instance,
+            placement_instance: vp.instance.get(),
             // Sub-cell X/Y offset only applies to the a=p/a=T
             // display path's own quad, not placeholder-resolved cells.
             subcell_offset: None,
@@ -1626,25 +1612,12 @@ impl TerminalHandler {
         self.buffer.visible_image_placements(scroll_offset)
     }
 
-    /// The active screen's virtual (Unicode placeholder) placements.
+    /// The active screen's real (cell-stamped) placements.
     ///
     /// The kitty placement maps are per screen (kitty keeps one graphics
     /// manager per screen), so every placement operation goes through the
     /// active screen's map, selected by the buffer's own notion of which
     /// screen is active.
-    const fn active_virtual_placements(&self) -> &HashMap<(u64, u32), VirtualPlacement> {
-        self.virtual_placements.get(self.buffer.kind())
-    }
-
-    /// Mutable form of [`Self::active_virtual_placements`].
-    const fn active_virtual_placements_mut(
-        &mut self,
-    ) -> &mut HashMap<(u64, u32), VirtualPlacement> {
-        self.virtual_placements.get_mut(self.buffer.kind())
-    }
-
-    /// The active screen's real (cell-stamped) placements; see
-    /// [`Self::active_virtual_placements`].
     const fn active_real_placements(&self) -> &HashMap<(u64, u32), RealPlacement> {
         self.real_placements.get(self.buffer.kind())
     }
@@ -1654,11 +1627,12 @@ impl TerminalHandler {
         self.real_placements.get_mut(self.buffer.kind())
     }
 
-    /// Blank the alternate screen and drop the kitty placements recorded
+    /// Blank the alternate screen and drop the real kitty placements recorded
     /// against it.
     ///
-    /// The buffer clear empties the alternate image store, so a placement map
-    /// entry that survived would name an image that no longer exists.  Both
+    /// The buffer clear empties the alternate image store and placement store
+    /// (virtual placements included), so a placement map entry that survived
+    /// would name an image that no longer exists.  Both
     /// alternate-screen clears (`?1049` enter, `?1047` leave) go through here.
     /// Valid only while the alternate screen is active, like the buffer's own
     /// clear; on the primary screen it does nothing.
@@ -1667,21 +1641,15 @@ impl TerminalHandler {
             return;
         }
         self.buffer.clear_alternate_screen();
-        self.virtual_placements
-            .get_mut(BufferType::Alternate)
-            .clear();
         self.real_placements.get_mut(BufferType::Alternate).clear();
     }
 
-    /// Switch to the alternate screen and blank it, dropping the kitty
+    /// Switch to the alternate screen and blank it, dropping the real kitty
     /// placements recorded against it: [`Self::clear_alternate_screen`]'s
     /// bookkeeping around the buffer's single-store
     /// [`Buffer::switch_to_alternate_cleared`]. This is the `?1049` entry.
     pub(super) fn switch_to_alternate_cleared(&mut self) {
         self.buffer.switch_to_alternate_cleared();
-        self.virtual_placements
-            .get_mut(BufferType::Alternate)
-            .clear();
         self.real_placements.get_mut(BufferType::Alternate).clear();
     }
 
@@ -1744,7 +1712,11 @@ impl TerminalHandler {
             let Some(parent_key) = child.parent else {
                 continue;
             };
-            if !self.active_virtual_placements().contains_key(&parent_key) {
+            if self
+                .buffer
+                .virtual_placement_for(parent_key.0, parent_key.1)
+                .is_none()
+            {
                 // Real-parent child — already stamped into the buffer;
                 // nothing to derive here.
                 continue;
@@ -5954,22 +5926,35 @@ mod tests {
 
     // ── Coverage gap: handle_data_with_placeholders ──────────────────
 
+    /// Register an unnamed virtual placement of `image_id`, `cols` x `rows`
+    /// cells, on the active screen, and return its instance id.
+    fn register_virtual(
+        handler: &mut TerminalHandler,
+        image_id: u64,
+        (cols, rows): (u32, u32),
+    ) -> u64 {
+        handler
+            .buffer
+            .register_virtual_placement(
+                freminal_buffer::placement_store::PlacementKey {
+                    image_id,
+                    placement_id: 0,
+                },
+                freminal_buffer::placement_store::PlacementSize {
+                    cols,
+                    rows,
+                    mode: freminal_buffer::image_store::ImageSizeMode::NativePixels,
+                },
+                0,
+            )
+            .get()
+    }
+
     #[test]
     fn handle_data_with_placeholders_no_match() {
-        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
-
         let mut handler = TerminalHandler::new(80, 24);
         // Add a virtual placement so the placeholder path is taken
-        handler.active_virtual_placements_mut().insert(
-            (1, 0),
-            VirtualPlacement {
-                image_id: 1,
-                placement_id: 0,
-                rows: 1,
-                cols: 1,
-                placement_instance: 1,
-            },
-        );
+        register_virtual(&mut handler, 1, (1, 1));
 
         // Send text that contains NO placeholders — should go through
         // handle_data_with_placeholders but only flush the batch, never
@@ -5992,21 +5977,10 @@ mod tests {
 
     #[test]
     fn handle_data_with_placeholders_mixed_text_and_placeholder() {
-        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
-
         let mut handler = TerminalHandler::new(80, 24);
 
         // Create a virtual placement
-        handler.active_virtual_placements_mut().insert(
-            (1, 0),
-            VirtualPlacement {
-                image_id: 1,
-                placement_id: 0,
-                rows: 2,
-                cols: 2,
-                placement_instance: 1,
-            },
-        );
+        register_virtual(&mut handler, 1, (2, 2));
 
         // Store an image in the image store so the placeholder can reference it
         let img = freminal_buffer::image_store::InlineImage {
@@ -6259,9 +6233,7 @@ mod tests {
     #[test]
     fn placeholder_with_three_four_byte_diacritics_stamps_its_image() {
         use freminal_common::buffer_states::cluster_table::ClusterTable;
-        use freminal_common::buffer_states::unicode_placeholder::{
-            VirtualPlacement, parse_placeholder_diacritics,
-        };
+        use freminal_common::buffer_states::unicode_placeholder::parse_placeholder_diacritics;
 
         // U+1D242, U+1D243 and U+1D244 are in the diacritic table and encode
         // to four bytes each.
@@ -6276,16 +6248,7 @@ mod tests {
         let full_image_id = 1u64 | (u64::from(diacritics.id_msb) << 24);
 
         let mut handler = TerminalHandler::new(80, 24);
-        handler.active_virtual_placements_mut().insert(
-            (full_image_id, 0),
-            VirtualPlacement {
-                image_id: full_image_id,
-                placement_id: 0,
-                rows: 2,
-                cols: 2,
-                placement_instance: 7,
-            },
-        );
+        let instance = register_virtual(&mut handler, full_image_id, (2, 2));
         handler.current_format.colors.color =
             freminal_common::colors::TerminalColor::Custom(0, 0, 1);
         handler.current_format.colors.underline_color =
@@ -6300,25 +6263,14 @@ mod tests {
         assert_eq!(placement.image_id, full_image_id);
         assert_eq!(placement.row_in_image, usize::from(diacritics.row));
         assert_eq!(placement.col_in_image, usize::from(diacritics.col));
-        assert_eq!(placement.placement_instance, 7);
+        assert_eq!(placement.placement_instance, instance);
     }
 
     /// A handler with a virtual placement for image 1 and the colours that
     /// encode it, ready for placeholder text.
     fn handler_with_virtual_placement() -> TerminalHandler {
-        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
-
         let mut handler = TerminalHandler::new(80, 24);
-        handler.active_virtual_placements_mut().insert(
-            (1, 0),
-            VirtualPlacement {
-                image_id: 1,
-                placement_id: 0,
-                rows: 4,
-                cols: 4,
-                placement_instance: 3,
-            },
-        );
+        register_virtual(&mut handler, 1, (4, 4));
         handler.current_format.colors.color =
             freminal_common::colors::TerminalColor::Custom(0, 0, 1);
         handler.current_format.colors.underline_color =

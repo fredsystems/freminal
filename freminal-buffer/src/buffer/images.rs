@@ -23,7 +23,7 @@ use crate::{
     },
     placement_store::{
         Placement, PlacementAnchor, PlacementInstance, PlacementKey as StorePlacementKey,
-        PlacementSize, PlacementStore, PlacementsGeneration,
+        PlacementSize, PlacementStore, PlacementsGeneration, VirtualPlacement,
     },
     row::{Row, RowJoin, RowOrigin},
 };
@@ -134,6 +134,87 @@ impl Buffer {
     #[must_use]
     pub const fn placements(&self) -> &PlacementStore {
         &self.placements
+    }
+
+    /// Register a virtual (Unicode placeholder) placement of `key`'s image on
+    /// the active screen, `size` cells large, and return the instance it is
+    /// stored under.
+    ///
+    /// A named `key` that is already registered is replaced in place and keeps
+    /// its instance, so placeholder cells stamped earlier stay matched with it;
+    /// an unnamed key (placement id 0) always adds a new virtual placement.
+    /// The store's cap on virtual placements applies (the oldest is evicted).
+    /// The returned instance is the one placeholder cells of this placement
+    /// must carry.
+    pub fn register_virtual_placement(
+        &mut self,
+        key: StorePlacementKey,
+        size: PlacementSize,
+        z_index: i32,
+    ) -> PlacementInstance {
+        self.placements
+            .insert_virtual(VirtualPlacement {
+                key,
+                instance: PlacementInstance::new(),
+                size,
+                z_index,
+            })
+            .instance
+    }
+
+    /// The virtual placement a Unicode placeholder of `image_id` with
+    /// `placement_id` names on the active screen.
+    ///
+    /// A non-zero `placement_id` matches only that exact key. A `placement_id`
+    /// of 0 matches the image's most recently registered virtual placement,
+    /// named or not.
+    #[must_use]
+    pub fn virtual_placement_for(
+        &self,
+        image_id: u64,
+        placement_id: u32,
+    ) -> Option<&VirtualPlacement> {
+        self.placements.virtual_for(image_id, placement_id)
+    }
+
+    /// [`Self::virtual_placement_for`] on `screen`, which need not be the
+    /// active one: a parked screen answers from the store it was parked with.
+    /// `None` if `screen` is parked but has never been entered.
+    #[must_use]
+    pub fn virtual_placement_on_screen(
+        &self,
+        screen: BufferType,
+        image_id: u64,
+        placement_id: u32,
+    ) -> Option<&VirtualPlacement> {
+        if screen == self.kind {
+            return self.placements.virtual_for(image_id, placement_id);
+        }
+        let parked = match screen {
+            BufferType::Primary => self.parked_primary.as_ref(),
+            BufferType::Alternate => self.parked_alternate.as_ref(),
+        }?;
+        parked.placements.virtual_for(image_id, placement_id)
+    }
+
+    /// Whether the active screen has any virtual placement.
+    #[must_use]
+    pub fn has_virtual_placements(&self) -> bool {
+        self.placements.virtual_len() > 0
+    }
+
+    /// Remove every virtual placement of `image_id` from the active screen,
+    /// named or not. Returns how many were removed.
+    pub fn remove_virtual_placements_of_image(&mut self, image_id: u64) -> usize {
+        self.placements
+            .remove_virtual_where(|v| v.key.image_id == image_id)
+            .len()
+    }
+
+    /// Remove every virtual placement of the active screen. Returns how many
+    /// were removed.
+    pub fn remove_all_virtual_placements(&mut self) -> usize {
+        self.placements.remove_virtual_where(|_| true).len()
     }
 
     /// Record `placement` in the active store, replacing any placement that

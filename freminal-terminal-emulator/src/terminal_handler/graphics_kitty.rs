@@ -39,6 +39,7 @@ use freminal_buffer::image_store::{
     AnimationRunMode, FrameSeek, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage,
     SourceCrop, SubCellOffset, next_image_id, next_placement_instance_id,
 };
+use freminal_buffer::placement_store::{PlacementKey, PlacementSize};
 
 use freminal_common::host_capabilities::KittyFileTransmission;
 
@@ -2200,30 +2201,33 @@ impl TerminalHandler {
         (display_cols, display_rows)
     }
 
-    /// Register a virtual (Unicode placeholder) placement in
-    /// `virtual_placements`. Shared by [`Self::handle_kitty_put`] and
+    /// Register a virtual (Unicode placeholder) placement of `image_id` in the
+    /// active screen's placement store, named by `control`'s placement id and
+    /// carrying its `z`. Shared by [`Self::handle_kitty_put`] and
     /// [`Self::place_kitty_image`].
+    ///
+    /// The store keeps one virtual placement per named key (a re-registration
+    /// replaces it in place) and adds a new one for every unnamed
+    /// registration; see `Buffer::register_virtual_placement`.
     fn register_virtual_placement(
         &mut self,
+        control: &KittyControlData,
         image_id: u64,
-        placement_id: u32,
         display_cols: usize,
         display_rows: usize,
     ) {
-        let vp = super::VirtualPlacement {
-            image_id,
-            placement_id,
-            cols: u32::try_from(display_cols).unwrap_or(u32::MAX),
-            rows: u32::try_from(display_rows).unwrap_or(u32::MAX),
-            // A fresh instance id every time this is
-            // (re-)registered, so placeholder cells stamped from an earlier
-            // registration (which keep their own already-stamped instance
-            // id) remain a distinct renderer bucket from placeholder cells
-            // stamped after this new registration.
-            placement_instance: next_placement_instance_id(),
-        };
-        self.active_virtual_placements_mut()
-            .insert((image_id, placement_id), vp);
+        self.buffer.register_virtual_placement(
+            PlacementKey {
+                image_id,
+                placement_id: control.placement_id.unwrap_or(0),
+            },
+            PlacementSize {
+                cols: u32::try_from(display_cols).unwrap_or(u32::MAX),
+                rows: u32::try_from(display_rows).unwrap_or(u32::MAX),
+                mode: kitty_image_size_mode(control),
+            },
+            control.z_index.unwrap_or(0),
+        );
     }
 
     /// Record a plain (non-relative) real (cell-stamped) placement's origin
@@ -2365,8 +2369,7 @@ impl TerminalHandler {
         }
 
         if cmd.control.unicode_placeholder {
-            let pid = cmd.control.placement_id.unwrap_or(0);
-            self.register_virtual_placement(id, pid, display_cols, display_rows);
+            self.register_virtual_placement(&cmd.control, id, display_cols, display_rows);
         } else {
             self.stamp_kitty_put(cmd, id, image_to_place, display_cols, display_rows);
         }
@@ -3163,10 +3166,9 @@ impl TerminalHandler {
         }
 
         // If this is a virtual (Unicode placeholder) placement, store it in
-        // the virtual_placements table instead of placing cells in the buffer.
+        // the buffer's virtual placements instead of placing cells in the buffer.
         if control.unicode_placeholder {
-            let pid = control.placement_id.unwrap_or(0);
-            self.register_virtual_placement(assigned_id, pid, display_cols, display_rows);
+            self.register_virtual_placement(control, assigned_id, display_cols, display_rows);
         } else if should_display {
             self.stamp_kitty_transmit_display(
                 control,
@@ -3553,10 +3555,19 @@ impl TerminalHandler {
     /// or virtual) for that image id.
     fn resolve_kitty_parent_key(&self, parent_img: u64, parent_pid: u32) -> Option<(u64, u32)> {
         let exact = (parent_img, parent_pid);
-        if self.active_real_placements().contains_key(&exact)
-            || self.active_virtual_placements().contains_key(&exact)
-        {
+        if self.active_real_placements().contains_key(&exact) {
             return Some(exact);
+        }
+        // The virtual placement a placeholder with this id would name: the
+        // exact key for a non-zero id, the image's newest for an id of 0.
+        let virtual_key = self
+            .buffer
+            .virtual_placement_for(parent_img, parent_pid)
+            .map(|vp| (vp.key.image_id, vp.key.placement_id));
+        if let Some(key) = virtual_key
+            && (parent_pid != 0 || key == exact)
+        {
+            return Some(key);
         }
         if parent_pid == 0 {
             if let Some(&key) = self
@@ -3566,13 +3577,7 @@ impl TerminalHandler {
             {
                 return Some(key);
             }
-            if let Some(&key) = self
-                .active_virtual_placements()
-                .keys()
-                .find(|&&(img, _)| img == parent_img)
-            {
-                return Some(key);
-            }
+            return virtual_key;
         }
         None
     }
@@ -3759,12 +3764,13 @@ impl TerminalHandler {
         if real_placements.is_empty() {
             return;
         }
-        let virtual_placements = self.virtual_placements.get(screen);
+        let buffer = &self.buffer;
         real_placements.retain(|_, placement| {
-            placement
-                .parent
-                .is_some_and(|parent| virtual_placements.contains_key(&parent))
-                || keep(placement.origin_row)
+            placement.parent.is_some_and(|(image_id, placement_id)| {
+                buffer
+                    .virtual_placement_on_screen(screen, image_id, placement_id)
+                    .is_some()
+            }) || keep(placement.origin_row)
         });
     }
 
@@ -4351,7 +4357,7 @@ impl TerminalHandler {
         // not tracked per visible row, so `d=a`/`d=A` clears it in full —
         // only the CELL clear above is scoped to the visible window, per
         // spec.
-        self.active_virtual_placements_mut().clear();
+        self.buffer.remove_all_virtual_placements();
         self.active_real_placements_mut().clear();
         if free_data.frees_data() {
             for id in ids {
@@ -4387,8 +4393,7 @@ impl TerminalHandler {
                 self.buffer.clear_image_placements_by_id(id);
             }
         }
-        self.active_virtual_placements_mut()
-            .retain(|&(img_id, _), _| img_id != id);
+        self.buffer.remove_virtual_placements_of_image(id);
         if free_data.frees_data() {
             self.free_image_if_unreferenced(id);
         }
@@ -4410,8 +4415,7 @@ impl TerminalHandler {
         // `clear_image_placements_by_number` only clears cell placements,
         // not the virtual-placement table.
         if let Some(id) = self.buffer.image_store().newest_id_for_number(number) {
-            self.active_virtual_placements_mut()
-                .retain(|&(img_id, _), _| img_id != id);
+            self.buffer.remove_virtual_placements_of_image(id);
             if free_data.frees_data() {
                 self.free_image_if_unreferenced(id);
             }
@@ -4618,8 +4622,7 @@ impl TerminalHandler {
             .collect();
         for id in ids {
             self.buffer.clear_image_placements_by_id(id);
-            self.active_virtual_placements_mut()
-                .retain(|&(img_id, _), _| img_id != id);
+            self.buffer.remove_virtual_placements_of_image(id);
             if free_data.frees_data() {
                 self.free_image_if_unreferenced(id);
             }
@@ -4722,8 +4725,7 @@ impl TerminalHandler {
         });
         if !still_referenced {
             self.buffer.image_store_mut().remove(id);
-            self.active_virtual_placements_mut()
-                .retain(|&(img_id, _), _| img_id != id);
+            self.buffer.remove_virtual_placements_of_image(id);
             // Cascade-delete this image's real placements and their
             // relative children — safe now that no cell
             // references the image anywhere.
@@ -6431,11 +6433,11 @@ mod tests {
 
         // Virtual placement should be stored.
         assert!(
-            !handler.active_virtual_placements().is_empty(),
+            handler.buffer().has_virtual_placements(),
             "Virtual placements table should have an entry"
         );
         assert!(
-            handler.active_virtual_placements().contains_key(&(42, 0)),
+            handler.buffer().virtual_placement_for(42, 0).is_some(),
             "Should have virtual placement for (image_id=42, placement_id=0)"
         );
     }
@@ -6485,11 +6487,11 @@ mod tests {
     /// `p=0`/unspecified must stamp their respective
     /// placeholder cells with DISTINCT `placement_instance` ids — even
     /// though both registrations share the same `(image_id, placement_id)`
-    /// key in `virtual_placements` (the second registration overwrites the
-    /// first in that map), the placeholder cells stamped from EACH
-    /// registration keep whichever instance id was live at the moment they
-    /// were processed, so the two sets of cells coexist as distinct
-    /// renderer buckets instead of collapsing into one.
+    /// key (an unnamed virtual placement never replaces an earlier one), the
+    /// placeholder cells stamped from EACH registration keep whichever
+    /// instance id was live at the moment they were processed, so the two sets
+    /// of cells coexist as distinct renderer buckets instead of collapsing
+    /// into one.
     #[test]
     fn kitty_two_p_zero_virtual_registrations_stamp_distinct_instances() {
         let (mut handler, _rx) = kitty_handler();
@@ -6505,8 +6507,8 @@ mod tests {
         handler.handle_data(&first);
 
         // Second, independent registration of the SAME (image_id,
-        // placement_id) key — overwrites the `virtual_placements` entry
-        // with a fresh `placement_instance`. It is a put of the stored
+        // placement_id) key — adds a second virtual placement with a fresh
+        // instance, which is now the newest. It is a put of the stored
         // image: transmitting image 42 again would replace the image and
         // clear the first registration's placeholder cells.
         handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
@@ -6637,7 +6639,7 @@ mod tests {
         let data = placeholder_with_row_col(0, 0);
 
         // But wait — the fast path skips placeholder processing when
-        // virtual_placements is empty. The char goes through as normal text.
+        // there are no virtual placements. The char goes through as normal text.
         handler.handle_data(&data);
 
         // The cell should NOT have an image placement.
@@ -6657,7 +6659,7 @@ mod tests {
         // Create a virtual placement.
         let cmd = kitty_virtual_2x2_cmd();
         handler.handle_kitty_graphics(cmd);
-        assert!(!handler.active_virtual_placements().is_empty());
+        assert!(handler.buffer().has_virtual_placements());
 
         // Delete all.
         let delete_cmd = KittyGraphicsCommand {
@@ -6671,7 +6673,7 @@ mod tests {
         handler.handle_kitty_graphics(delete_cmd);
 
         assert!(
-            handler.active_virtual_placements().is_empty(),
+            !handler.buffer().has_virtual_placements(),
             "Delete all should clear virtual placements"
         );
     }
@@ -6685,7 +6687,7 @@ mod tests {
         // Create a virtual placement for image_id=42.
         let cmd = kitty_virtual_2x2_cmd();
         handler.handle_kitty_graphics(cmd);
-        assert!(handler.active_virtual_placements().contains_key(&(42, 0)));
+        assert!(handler.buffer().virtual_placement_for(42, 0).is_some());
 
         // Delete by ID = 42.
         let delete_cmd = KittyGraphicsCommand {
@@ -6700,7 +6702,7 @@ mod tests {
         handler.handle_kitty_graphics(delete_cmd);
 
         assert!(
-            handler.active_virtual_placements().is_empty(),
+            !handler.buffer().has_virtual_placements(),
             "Delete by ID=42 should clear the virtual placement"
         );
     }
@@ -6718,6 +6720,134 @@ mod tests {
             cursor.pos.x, 11,
             "Cursor should be at column 11 after 'Hello World'"
         );
+    }
+
+    /// Transmit image 42 (2x2) as a virtual placement named `placement_id`
+    /// (`p=0` registers an unnamed one).
+    fn transmit_virtual_42(handler: &mut TerminalHandler, placement_id: u32) {
+        let mut cmd = kitty_virtual_2x2_cmd();
+        cmd.control.placement_id = Some(placement_id);
+        handler.handle_kitty_graphics(cmd);
+    }
+
+    /// Put the stored image 42 as a further virtual placement named
+    /// `placement_id`.
+    fn put_virtual_42(handler: &mut TerminalHandler, placement_id: u32) {
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(42),
+            placement_id: Some(placement_id),
+            unicode_placeholder: true,
+            ..KittyControlData::default()
+        }));
+    }
+
+    /// The instance stamped on the first cell of row 0, if it shows an image.
+    fn first_cell_instance(handler: &TerminalHandler) -> Option<u64> {
+        handler.buffer().rows()[0].cells()[0]
+            .image_placement()
+            .map(|p| p.placement_instance)
+    }
+
+    /// A placeholder whose underline colour encodes placement id 0 resolves
+    /// to the image's virtual placement even when that one was registered
+    /// with `p=5`.
+    #[test]
+    fn a_placeholder_with_placement_id_zero_matches_a_named_virtual_placement() {
+        let (mut handler, _rx) = kitty_handler();
+        transmit_virtual_42(&mut handler, 5);
+        let registered = handler
+            .buffer()
+            .virtual_placement_for(42, 5)
+            .expect("p=5 registered")
+            .instance
+            .get();
+
+        handler.set_format(format_for_placeholder(42, 0));
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+
+        assert_eq!(first_cell_instance(&handler), Some(registered));
+    }
+
+    /// A non-zero placement id on a placeholder names exactly that virtual
+    /// placement: with only `(id, 0)` registered there is nothing to match,
+    /// so the placeholder becomes a plain space.
+    #[test]
+    fn a_placeholder_with_a_non_zero_placement_id_does_not_fall_back_to_the_unnamed_one() {
+        let (mut handler, _rx) = kitty_handler();
+        transmit_virtual_42(&mut handler, 0);
+
+        handler.set_format(format_for_placeholder(42, 7));
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+
+        assert!(
+            !handler.buffer().rows()[0].cells()[0].has_image(),
+            "no virtual placement 7 exists, so no image cell"
+        );
+        assert_eq!(
+            handler.buffer().cursor().pos.x,
+            1,
+            "the space still advances the cursor"
+        );
+    }
+
+    /// A non-zero placement id picks its own virtual placement out of
+    /// several of the same image, newer or not.
+    #[test]
+    fn a_placeholder_with_a_non_zero_placement_id_matches_exactly() {
+        let (mut handler, _rx) = kitty_handler();
+        transmit_virtual_42(&mut handler, 5);
+        put_virtual_42(&mut handler, 6);
+        let five = handler
+            .buffer()
+            .virtual_placement_for(42, 5)
+            .expect("p=5 registered")
+            .instance
+            .get();
+
+        handler.set_format(format_for_placeholder(42, 5));
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+
+        assert_eq!(first_cell_instance(&handler), Some(five));
+    }
+
+    /// Placement id 0 takes the image's most recently registered virtual
+    /// placement, whether it is named or unnamed.
+    #[test]
+    fn a_placeholder_with_placement_id_zero_picks_the_newest_virtual_placement() {
+        let (mut handler, _rx) = kitty_handler();
+        transmit_virtual_42(&mut handler, 5);
+        put_virtual_42(&mut handler, 0);
+        let unnamed = handler
+            .buffer()
+            .virtual_placement_for(42, 0)
+            .expect("two registered")
+            .instance
+            .get();
+        let five = handler
+            .buffer()
+            .virtual_placement_for(42, 5)
+            .expect("p=5 registered")
+            .instance
+            .get();
+        assert_ne!(unnamed, five);
+
+        handler.set_format(format_for_placeholder(42, 0));
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+        assert_eq!(
+            first_cell_instance(&handler),
+            Some(unnamed),
+            "the unnamed placement is newer"
+        );
+
+        // Re-registering the older named placement replaces it in place and
+        // keeps its instance, so it does not become the newest created.
+        put_virtual_42(&mut handler, 5);
+        handler.handle_data(&placeholder_with_row_col(0, 1));
+        let second = handler.buffer().rows()[0].cells()[1]
+            .image_placement()
+            .expect("second placeholder resolves")
+            .placement_instance;
+        assert_eq!(second, unnamed);
     }
 
     // -----------------------------------------------------------------------
@@ -7445,7 +7575,7 @@ mod tests {
         cmd.control.display_rows = Some(2);
         handler.handle_kitty_graphics(cmd);
         let _ = recv_response(&rx);
-        assert!(handler.active_virtual_placements().contains_key(&(90, 1)));
+        assert!(handler.buffer().virtual_placement_for(90, 1).is_some());
         transmit_only(&mut handler, 91);
         let _ = recv_response(&rx);
         handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
@@ -7667,7 +7797,7 @@ mod tests {
         place_real(&mut handler, 66);
         handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
         assert!(real_on(&handler, BufferType::Alternate, 66));
-        assert!(handler.active_virtual_placements().contains_key(&(42, 0)));
+        assert!(handler.buffer().virtual_placement_for(42, 0).is_some());
 
         handler.handle_alternate_screen(AltScreenMode::SaveClear1049, AltScreenAction::Leave);
         assert!(
@@ -7677,7 +7807,7 @@ mod tests {
 
         handler.handle_alternate_screen(AltScreenMode::SaveClear1049, AltScreenAction::Enter);
         assert!(handler.active_real_placements().is_empty());
-        assert!(handler.active_virtual_placements().is_empty());
+        assert!(!handler.buffer().has_virtual_placements());
         assert!(!any_cell_shows_image(&handler, 66));
         assert!(real_on(&handler, BufferType::Primary, 65));
     }
@@ -7696,9 +7826,9 @@ mod tests {
         assert!(!real_on(&handler, BufferType::Alternate, 66));
         assert!(
             handler
-                .virtual_placements
-                .get(BufferType::Alternate)
-                .is_empty()
+                .buffer()
+                .virtual_placement_on_screen(BufferType::Alternate, 42, 0)
+                .is_none()
         );
         assert!(handler.active_real_placements().contains_key(&(65, 0)));
 
@@ -7721,7 +7851,12 @@ mod tests {
 
         for screen in [BufferType::Primary, BufferType::Alternate] {
             assert!(handler.real_placements.get(screen).is_empty());
-            assert!(handler.virtual_placements.get(screen).is_empty());
+            assert!(
+                handler
+                    .buffer()
+                    .virtual_placement_on_screen(screen, 42, 0)
+                    .is_none()
+            );
         }
     }
 
@@ -7754,7 +7889,7 @@ mod tests {
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
         assert!(handler.active_real_placements().contains_key(&(65, 0)));
-        assert!(handler.active_virtual_placements().contains_key(&(42, 0)));
+        assert!(handler.buffer().virtual_placement_for(42, 0).is_some());
         assert!(any_cell_shows_image(&handler, 65));
     }
 
@@ -7773,9 +7908,9 @@ mod tests {
         assert!(real_on(&handler, BufferType::Alternate, 66));
         assert!(
             handler
-                .virtual_placements
-                .get(BufferType::Alternate)
-                .contains_key(&(42, 0))
+                .buffer()
+                .virtual_placement_on_screen(BufferType::Alternate, 42, 0)
+                .is_some()
         );
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         assert!(any_cell_shows_image(&handler, 66));
@@ -7789,10 +7924,10 @@ mod tests {
         handler.set_format(format_for_placeholder(42, 0));
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
-        assert!(handler.active_virtual_placements().contains_key(&(42, 0)));
+        assert!(handler.buffer().virtual_placement_for(42, 0).is_some());
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
 
-        assert!(handler.active_virtual_placements().is_empty());
+        assert!(!handler.buffer().has_virtual_placements());
         handler.handle_data(&placeholder_with_row_col(0, 0));
         assert!(
             !handler.buffer().rows()[0].cells()[0].has_image(),
@@ -8180,7 +8315,7 @@ mod tests {
         let cmd_a = kitty_virtual_2x2_cmd();
         handler.handle_kitty_graphics(cmd_a);
         let _ = recv_response(&rx);
-        assert!(handler.active_virtual_placements().contains_key(&(42, 0)));
+        assert!(handler.buffer().virtual_placement_for(42, 0).is_some());
 
         // Child B (id=99) relative to virtual A.
         transmit_only(&mut handler, 99);
@@ -8288,6 +8423,16 @@ mod tests {
         }
     }
 
+    /// Register a 2x2 virtual placement of `image_id` named `placement_id`
+    /// on the active screen's placement store.
+    fn register_virtual(handler: &mut TerminalHandler, image_id: u64, placement_id: u32) {
+        let control = KittyControlData {
+            placement_id: Some(placement_id),
+            ..KittyControlData::default()
+        };
+        handler.register_virtual_placement(&control, image_id, 2, 2);
+    }
+
     /// Find every cell in `placements` carrying `image_id`, returning
     /// `(min_row, min_col)` among them, or `None` if no such cell exists.
     fn min_row_col_for_image(
@@ -8310,22 +8455,11 @@ mod tests {
 
     #[test]
     fn virtual_parent_child_positioned_at_offset_from_placeholder_min() {
-        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
-
         let (mut handler, _rx) = kitty_handler();
         grow_buffer_rows(&mut handler, 5);
 
         // Parent virtual placement (42, 0), 2x2 tile.
-        handler.active_virtual_placements_mut().insert(
-            (42, 0),
-            VirtualPlacement {
-                image_id: 42,
-                placement_id: 0,
-                rows: 2,
-                cols: 2,
-                placement_instance: 1,
-            },
-        );
+        register_virtual(&mut handler, 42, 0);
         // Parent's placeholder cells currently sit at rows 2-3, cols 5-6
         // (min row=2, min col=5).
         stamp_parent_placeholder_block(&mut handler, 42, 0, 2, 5, 2, 2);
@@ -8344,21 +8478,10 @@ mod tests {
 
     #[test]
     fn virtual_parent_child_with_zero_offset_sits_on_parent_min_origin() {
-        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
-
         let (mut handler, _rx) = kitty_handler();
         grow_buffer_rows(&mut handler, 5);
 
-        handler.active_virtual_placements_mut().insert(
-            (42, 0),
-            VirtualPlacement {
-                image_id: 42,
-                placement_id: 0,
-                rows: 2,
-                cols: 2,
-                placement_instance: 1,
-            },
-        );
+        register_virtual(&mut handler, 42, 0);
         stamp_parent_placeholder_block(&mut handler, 42, 0, 2, 5, 2, 2);
 
         // Child with H=0, V=0.
@@ -8375,24 +8498,13 @@ mod tests {
 
     #[test]
     fn virtual_parent_child_skipped_when_parent_fully_scrolled_off() {
-        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
-
         let (mut handler, _rx) = kitty_handler();
         grow_buffer_rows(&mut handler, 5);
 
         // Register the virtual parent, but never stamp any placeholder
         // cells for it — simulates it having scrolled entirely out of the
         // visible window.
-        handler.active_virtual_placements_mut().insert(
-            (42, 0),
-            VirtualPlacement {
-                image_id: 42,
-                placement_id: 0,
-                rows: 2,
-                cols: 2,
-                placement_instance: 1,
-            },
-        );
+        register_virtual(&mut handler, 42, 0);
         handler.insert_real_placement(99, 0, RowNumber::new(0), 0, 1, 1, Some((42, 0)), 0, 1, 1, 1);
 
         let term_width = handler.win_size().0;
@@ -8408,7 +8520,7 @@ mod tests {
     fn real_parent_child_not_double_injected() {
         // A real-parent relative child is already stamped into the buffer
         // at placement time; since its parent key lives in `real_placements`
-        // (not `virtual_placements`), `inject_virtual_parent_relatives`
+        // (not a virtual placement), `inject_virtual_parent_relatives`
         // must skip it entirely rather than moving or duplicating it.
         let (mut handler, _rx) = kitty_handler();
         grow_buffer_rows(&mut handler, 3);
@@ -8443,21 +8555,10 @@ mod tests {
 
     #[test]
     fn virtual_parent_child_follows_parent_across_snapshots() {
-        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
-
         let (mut handler, _rx) = kitty_handler();
         grow_buffer_rows(&mut handler, 10);
 
-        handler.active_virtual_placements_mut().insert(
-            (42, 0),
-            VirtualPlacement {
-                image_id: 42,
-                placement_id: 0,
-                rows: 1,
-                cols: 1,
-                placement_instance: 1,
-            },
-        );
+        register_virtual(&mut handler, 42, 0);
         handler.insert_real_placement(99, 0, RowNumber::new(0), 0, 1, 1, Some((42, 0)), 0, 1, 0, 1);
 
         // First position: parent placeholder at (2, 5).
@@ -14042,7 +14143,7 @@ mod tests {
 
         // Should have a virtual placement registered
         assert!(
-            !handler.active_virtual_placements().is_empty(),
+            handler.buffer().has_virtual_placements(),
             "Expected virtual placement to be created"
         );
     }
@@ -14085,7 +14186,7 @@ mod tests {
         handler.handle_kitty_graphics(put_cmd);
 
         assert!(
-            !handler.active_virtual_placements().is_empty(),
+            handler.buffer().has_virtual_placements(),
             "Expected virtual placement from Put"
         );
     }
@@ -16170,8 +16271,9 @@ mod tests {
 
         assert!(
             handler
-                .active_virtual_placements()
-                .contains_key(&(assigned_id, 0)),
+                .buffer()
+                .virtual_placement_for(assigned_id, 0)
+                .is_some(),
             "virtual placement should exist for the transmitted image"
         );
 
@@ -16187,9 +16289,10 @@ mod tests {
         handler.handle_kitty_graphics(delete_cmd);
 
         assert!(
-            !handler
-                .active_virtual_placements()
-                .contains_key(&(assigned_id, 0)),
+            handler
+                .buffer()
+                .virtual_placement_for(assigned_id, 0)
+                .is_none(),
             "d=n should prune the virtual placement for the resolved image"
         );
     }
@@ -17424,7 +17527,7 @@ mod tests {
     fn a_retransmit_clears_the_old_image_cells_and_placements() {
         let (mut handler, rx) = kitty_handler();
         display_image(&mut handler, 5);
-        handler.register_virtual_placement(5, 3, 2, 2);
+        register_virtual(&mut handler, 5, 3);
         let mut with_frame = handler
             .buffer()
             .image_store()
@@ -17438,7 +17541,7 @@ mod tests {
             .insert_protocol_retained(with_frame);
         assert!(cells_showing_image(&handler, 5) > 0);
         assert!(handler.active_real_placements().contains_key(&(5, 0)));
-        assert!(handler.active_virtual_placements().contains_key(&(5, 3)));
+        assert!(handler.buffer().virtual_placement_for(5, 3).is_some());
         let _ = drain_pty_text(&rx);
 
         // Store only (`a=t`) as a 1x1 image: nothing is displayed afterwards, so
@@ -17453,7 +17556,7 @@ mod tests {
         assert_eq!(drain_pty_text(&rx), vec![apc("i=5;OK")]);
         assert_eq!(cells_showing_image(&handler, 5), 0);
         assert!(!handler.active_real_placements().contains_key(&(5, 0)));
-        assert!(!handler.active_virtual_placements().contains_key(&(5, 3)));
+        assert!(handler.buffer().virtual_placement_for(5, 3).is_none());
         let stored = handler.buffer().image_store().get(5).expect("new image");
         assert_eq!((stored.width_px, stored.height_px), (1, 1));
         assert!(stored.frames.is_empty(), "the old frames must not survive");

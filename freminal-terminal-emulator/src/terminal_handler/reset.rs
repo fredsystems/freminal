@@ -32,7 +32,6 @@ use freminal_common::buffer_states::{
     },
     progress::ProgressReport,
     row_number::RowNumber,
-    unicode_placeholder::VirtualPlacement,
 };
 
 use super::{
@@ -49,15 +48,13 @@ pub enum ResetKind {
     Soft,
 }
 
-/// Drop every Kitty placement of both screens and re-base the prune cursors.
+/// Drop the real Kitty placements of both screens and re-base the prune
+/// cursors. The virtual placements live in the buffer's placement stores,
+/// which `Buffer::full_reset` empties.
 fn clear_kitty_placements(
-    virtual_placements: &mut ScreenScoped<HashMap<(u64, u32), VirtualPlacement>>,
     real_placements: &mut ScreenScoped<HashMap<(u64, u32), RealPlacement>>,
     placement_prune_base: &mut ScreenScoped<RowNumber>,
 ) {
-    for placements in virtual_placements.both_mut() {
-        placements.clear();
-    }
     for placements in real_placements.both_mut() {
         placements.clear();
     }
@@ -155,7 +152,6 @@ impl TerminalHandler {
             progress_updated_at,
             multipart_state,
             kitty_transfer,
-            virtual_placements,
             real_placements,
             placement_prune_base,
             prev_placeholder,
@@ -216,7 +212,7 @@ impl TerminalHandler {
                 color_state.reset_dynamic_all();
                 *multipart_state = None;
                 *kitty_transfer = KittyTransfer::Idle;
-                clear_kitty_placements(virtual_placements, real_placements, placement_prune_base);
+                clear_kitty_placements(real_placements, placement_prune_base);
                 *prev_placeholder = None;
                 *application_escape_key = ApplicationEscapeKey::Reset;
                 *in_band_resize_enabled = InBandResizeMode::Reset;
