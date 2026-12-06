@@ -25,6 +25,10 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Planned     | 134, 135 part A                |
 | 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | In progress | 128, 131; option (b) (decided) |
 | 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Planned     | 147; 137.3–137.4 (the seam)    |
+| 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Planned     | 134 (merge order only)         |
+| 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Planned     | `main` merged (#594, #595)     |
+| 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Planned     | None                           |
+| 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
 
 ## Activation record (2026-11-21)
 
@@ -70,8 +74,12 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 Phase 1                                   Phase 2                          Phase 3
 Lane A: 134 ─────────────────────────┐
 Lane B: 135 part A ─► 137.1–137.4 ─► 152 ─► 137 K2–K14 ──────────────────► release
-                                      └──► 136 + 135 part B (after 134 merges)
+                                      └──► 153 ─► 136 + 135 part B (after 134 merges)
+Lane C: 155 ─► 154 (after `main` is merged in)
+Quiet slots: 156 Phase 1 ─► 156 Phase 2 (decomposed from its findings)
 ```
+
+Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
 
 - At most two implementation agents run at once, each in its own worktree
   (`../freminal-<task>`, own `target/`). READ-ONLY audits may run at any time.
@@ -99,6 +107,10 @@ Lane B: 135 part A ─► 137.1–137.4 ─► 152 ─► 137 K2–K14 ───
 | `task-152/macos-option-as-alt`  | 152.1–152.4                  |
 | `task-136/placement-model`      | 136 and 135 part B (Phase 2) |
 | `task-137/keyboard-encoder`     | 137 K2–K14 (Phase 2)         |
+| `task-153/cursor-trail-damage`  | 153 (after 134 merges)       |
+| `task-154/xdg-terminal-exec`    | 154 (after `main` merge)     |
+| `task-155/repaint-audit`        | 155                          |
+| `task-156/steady-load-cpu`      | 156                          |
 
 ---
 
@@ -3322,3 +3334,280 @@ config documentation.
 What: document the option. The maintainer runs the manual macOS checklist (left, right, both,
 none; a dead key on the non-Alt side; AltGr-style Ctrl+Option) before the branch merges,
 because CI cannot exercise macOS key composition.
+
+---
+
+## Tasks 153–156 — slotted into v0.13.1 (maintainer decision, 2026-12-06)
+
+Four items the maintainer added to v0.13.1 on 2026-12-06. They are not kitty-protocol work,
+but they ship in this release. Issue #528, also raised then, was already fixed by Task 147
+(`e282f466`, merged to `main` in PR #589) and was closed after its tests were re-run.
+
+**Placement.**
+
+- 154 and 155 are small and touch files no Phase 1 or Phase 2 track edits behaviourally, so
+  they run as a third lane alongside the others (an amendment to the two-lane limit above,
+  maintainer decision 2026-12-06). The orchestrator still pauses every lane for a quiet
+  benchmark slot.
+- 153 runs in Lane A after Task 134 merges and before Task 136 is decomposed: both edit the
+  damage paths in `freminal/src/gui/terminal/widget.rs`, and 136 should be decomposed against
+  the code 153 leaves.
+- 156 Phase 1 is measurement and runs whenever a quiet slot is free; it edits only profiling
+  fixtures, scripts and benches. Its Phase 2 fixes are decomposed from the Phase 1 findings,
+  against the code as it then exists, and scheduled around 136 and 137 K2–K14 by file overlap.
+- `main` carries #594 (`-e`), #595 (`--working-directory`) and #601 (one Rust toolchain from
+  `rust-toolchain.toml`) that `v0.13.1-conformance` does not. The orchestrator merges `main`
+  into the integration branch after Task 134 merges and before Task 154 starts. If #601
+  changes the dev shell, the maintainer re-enters it before work continues
+  (`flake-dev-shell-discipline`).
+
+## Task 153 — Cursor-trail damage tracks the drawn cursor (issue #592)
+
+**Goal.** With `[cursor] trail = true`, every pixel a drawn cursor quad covered is repainted
+when the quad moves. Today both bounded damage paths use the **real** cursor position from the
+snapshot, while the quad is drawn at the **animated** position (`cursor_visual_row` /
+`cursor_visual_col`), so a fast glide leaves stale cursor blocks. Issue #592 has the full
+analysis and reproduction (`freminal-1795287905.frec`).
+
+**Requirements (from #592, binding).**
+
+- The cursor's damage contribution is cell-sized: the outward-rounded pixel extent of the
+  quad, which at a fractional position overlaps up to 2x2 cells. It is never a full-width row.
+- Both extents are damaged: the quad drawn last frame and the quad drawn this frame
+  (`freminal-damage-model` section 6).
+- The rect comes from `PaneDamageRect::from_cursor_cells`; no second coordinate transform.
+- No previous rect when nothing was drawn (first frame, cursor hidden, pane never built).
+
+### Subtasks (Task 153)
+
+Verification, prohibitions and stop condition are as for Task 134's subtasks. Branch
+`task-153/cursor-trail-damage`, cut from `v0.13.1-conformance` after Task 134 merges.
+`freminal-damage-model` and `freminal-row-addressing` apply throughout.
+
+#### 153.1 — Record the drawn quad, not only the real row
+
+Scope: `freminal/src/gui/terminal/frame_dirty.rs` (`DrawnCursor`, `record_cursor_frame`),
+the code that records it in `widget.rs`, and tests.
+
+What: `DrawnCursor` records the pixel rect of the quad actually drawn (from
+`CursorDrawParams::pixel_origin`, the formula the quad builders use, plus its x-scale and
+appearance), or "none drawn". Draw and damage then read one source of truth. No damage
+behaviour changes yet.
+
+#### 153.2 — Bounded full-rebuild path: cursor rects beside the row runs
+
+Scope: `widget.rs` (`build_bounded_damage`, `BoundedDamageSpans`, the
+`FullRebuildDamage::Bounded` arm) and tests.
+
+What: remove `current_cursor_row` / `previous_cursor_row` from `BoundedDamageSpans`; add the
+previous and current drawn-quad rects as separate entries in `PaneFrameDamage::Region`,
+still only when `cursor_state_changed`, so search-only empty damage stays `Unchanged`.
+Tests: a mid-glide bounded frame carries both fractional quad rects and **no** full-width rect
+for rows only the cursor touched.
+
+#### 153.3 — Cursor-only path: the previous drawn quad, every frame
+
+Scope: `widget.rs` (the `VertexRebuild::CursorOnly` arm) and tests.
+
+What: replace the `prev != snap.cursor_pos` check and the real-position cell with the previous
+drawn-quad rect from 153.1, unconditionally. That removes the reliance on buffer age to erase
+the last glide step, and the untranslated `prev.y` row (no `window_extra_rows` / fold
+translation) #592 flags. Tests: a steady-glide frame (real position unchanged, animated
+position moving) includes the previous quad's rect; a fold or extra-rows case damages the
+right row.
+
+#### 153.4 — Pixel test and documentation
+
+Scope: the `gl-pixel` harness tests, `DESIGN_DECISIONS.md` if the damage model section needs
+a line, and the damage-model skill only if a rule changed (stop and report instead of editing
+the skill).
+
+What: a `gl-pixel` test glides the cursor across rows whose content does not change while
+other rows do, and asserts no stale cursor pixels remain. Benchmarks per
+`freminal-bench-table` for the damage decision, under the 5% gate.
+
+**Out of scope.** Presenting several rects instead of one bounding box
+(`PresentRegion::Region` is a single `DamageRect`). That is measured in Task 156.
+
+## Task 154 — Complete xdg-terminal-exec support: `--app-id` and `--hold` (issue #593)
+
+**Goal.** freminal handles all four `X-TerminalArg*` desktop keys of
+[xdg-terminal-exec](https://github.com/Vladimir-csp/xdg-terminal-exec). `X-TerminalArgExec`
+(`-e`, #594) and `X-TerminalArgDir` (`--working-directory`, #595) are on `main`. This task adds
+`X-TerminalArgAppId` and `X-TerminalArgHold` (maintainer decision 2026-12-06: include `--hold`).
+
+**Binding constraint.** Launchers pass a key's flag whenever the key is present, so each key
+lands in the **same commit** as its flag. A key without its flag makes every launch fail with
+"unexpected argument".
+
+**Recon (2026-12-06).** The app ID is hard-coded (`freminal/src/gui/run.rs`,
+`WindowConfig::app_id: Some("freminal")`) and applied through winit `with_name` in
+`freminal-windowing/src/event_loop.rs`. When a pane's child exits, the PTY thread drains for
+200 ms, then signals `pty_dead_tx` and the pane closes (`freminal/src/gui/pty.rs`).
+
+**Decisions (maintainer, 2026-12-06: both recommendations taken).**
+
+- What `--hold` shows after the child exits. Decided: keep the pane and its final output,
+  write a dim `[process exited with status N]` line, accept no input except a key that closes
+  it (as foot and Alacritty hold), and never start a shell (kitty's `--hold` drops to a shell
+  prompt instead).
+- Whether `--app-id` applies to every window the process opens, or only the first.
+  Decided: every window of that process, since a launcher-opened app is one window group.
+
+### Subtasks (Task 154)
+
+Verification, prohibitions and stop condition are as for Task 134's subtasks. Branch
+`task-154/xdg-terminal-exec`, cut after `main` is merged into the integration branch.
+
+#### 154.1 — `--app-id` with `X-TerminalArgAppId`
+
+Scope: `freminal-common/src/args.rs`, `freminal/src/gui/run.rs`, `assets/freminal.desktop`,
+the `makeDesktopItem` in `flake.nix`, the README "Command line" table, and tests.
+
+What: the flag sets the Wayland `app_id` / X11 `WM_CLASS` (no-op on other platforms) through
+`WindowConfig::app_id`; the desktop key lands in the same commit. Parse tests, including the
+xdg-terminal-exec argument order.
+
+#### 154.2 — `--hold` with `X-TerminalArgHold`
+
+Scope: `args.rs`, the pane-death path (`freminal/src/gui/pty.rs` and the GUI code that closes
+a dead pane), the desktop file and flake, the README, and tests.
+
+What: with `--hold`, a pane whose child exits stays open with its output, as decided above;
+the desktop key lands in the same commit. Tests: a held pane survives child exit and closes on
+the decided key; without `--hold`, behaviour is unchanged.
+
+## Task 155 — Every display change repaints promptly (issue #570 and audit)
+
+**Goal.** Ctrl `+` / `-` / `0` changes the font size on the frame after the key press, not
+after up to half a second or whenever the next unrelated repaint happens. Widened on
+2026-12-06 (maintainer): zoom is one case the maintainer happened to notice, so the task first
+audits every code path that changes what is displayed, and fixes every one that does not
+request a repaint.
+
+**Recon (2026-12-06).** `KeyAction::ZoomIn` and its siblings call
+`PerWindowState::apply_zoom` (`freminal/src/gui/actions.rs`), which updates the view state,
+calls `apply_font_zoom` and invalidates the atlases, but requests no repaint. The likely cause
+is that the change waits for the next frame something else schedules (the cursor blink is
+500 ms). Unverified until 155.1.
+
+### Subtasks (Task 155)
+
+Verification, prohibitions and stop condition are as for Task 134's subtasks. Branch
+`task-155/repaint-audit`.
+
+#### 155.1 — Audit: display changes that request no repaint (READ-ONLY)
+
+Scope: read-only, the whole `freminal` GUI crate and `freminal-windowing`'s repaint plumbing.
+
+What: enumerate every path that changes what a frame would draw, and how each one gets a
+frame scheduled (`ctx.request_repaint*`, the windowing proxy, a PTY-thread `post_event`, an
+existing animation or timer, or nothing). At least:
+
+- key actions and menu actions (zoom, tab and pane operations, broadcast, search, layouts);
+- settings Apply, visual preview and revert, and config hot-reload (theme, opacity, font,
+  cursor, background image, shader, gutters, tab bar);
+- modals, popups, toasts and overlays opening, closing and expiring;
+- window events (focus, resize, scale factor, occlusion) and GUI-side state the PTY thread
+  does not publish (hover, URL highlight, selection, scroll position, folds);
+- PTY-thread changes that reach the GUI without a snapshot change (title, bell, progress,
+  notifications, pointer shape, clipboard results);
+- timer-driven state (cursor blink, text blink, bell flash, trail, toast and progress expiry),
+  including whether a timer's next deadline is scheduled when its state starts.
+
+Deliverable: a table in this plan (path, what changes on screen, how a frame is scheduled
+today, gap yes/no, worst-case delay) and, if the gaps share a cause, a proposed structural fix
+(for example one place every state-changing GUI action goes through that schedules the
+frame) in place of per-call-site patches. `freminal-extend-or-extract` applies to that choice.
+Stop: report the table and the proposal to the orchestrator before any fix.
+
+#### 155.2 — Fix the gaps, pin them
+
+Scope: the GUI files the audit names, and tests. A gap whose fix lies outside the GUI crate
+or the windowing repaint plumbing becomes a numbered cleanup entry with a schedule.
+
+What: fix every gap the audit found, structurally where 155.1's proposal is accepted. Tests:
+for each fixed path, the action requests a repaint (or schedules the right deadline) and the
+next frame shows the change; zoom from every entry point (keys, Ctrl + wheel, the menu, the
+settings font size), with the PTY resize that follows still going through the normal resize
+path. A repaint that is not needed must not be added: idle frame count stays unchanged
+(`freminal-bench-table` / the frame-count measurements from Task 156.1 where available).
+
+## Task 156 — Steady-load CPU: diagnose, then fix
+
+**Goal.** Find and remove the CPU freminal spends, compared with Ghostty and WezTerm, on
+steady workloads such as a full-screen app refreshing itself (btop). On the maintainer's
+laptop, btop's eyeball CPU use in freminal is about 0.3% where Ghostty and WezTerm read 0.0%;
+on this machine (a Ryzen 9950X) all three read 0.0%. Task 125's matched comparison found
+freminal at or below both peers on its workloads, so this task looks for what those workloads
+did not show.
+
+**Hypotheses (maintainer, 2026-12-06), all CPU work before the GPU.**
+
+- (a) The ANSI parser is slow on some workloads.
+- (b) Buffer operations (inserting and moving data) are slow.
+- (c) Deciding damage is slow, or too much of the frame is rebuilt on the CPU.
+
+Two more to measure: (d) egui's per-frame cost (chrome layout runs every frame, even when
+only cells changed); (e) frame and wakeup count (how many frames freminal draws and how
+often its threads wake per application update, compared with the peers). The GPU side is not
+presumed innocent, but it is not the first suspect.
+
+**Damage rects (maintainer question, 2026-12-06).** A pane's damage is a list of rects
+(`PaneFrameDamage::Region(Vec<PaneDamageRect>)`), but `freminal-windowing` collapses a frame's
+rects into one bounding box (`PresentRegion::Region(DamageRect)`) before the scissored clear,
+draw and present. Two damaged cells far apart therefore repaint everything between them on
+the GPU. Whether CPU-side vertex rebuild follows the rows or the box is unverified. Presenting
+several rects (one scissored pass per rect, or drawing only damaged instances, plus
+`swap_buffers_with_damage` with a rect list) is measured here, not assumed.
+
+### Phase 1 subtasks (Task 156)
+
+Verification, prohibitions and stop condition are as for Task 134's subtasks. Branch
+`task-156/steady-load-cpu`. Phase 1 changes no production behaviour.
+
+#### 156.1 — Steady-workload fixtures
+
+Scope: `assets/profiling/parity/` (workloads, driver, summariser and its tests) and
+`Documents/PROFILING.md`.
+
+What: add steady full-screen workloads (btop at its default refresh, `htop`, `watch -n 0.5`
+over a changing command, a spinner, a status line redrawing one cell) to the matched runner,
+recording for each terminal CPU per second (user and system), frames drawn per second, and
+wakeups per second.
+
+#### 156.2 — The laptop capture command
+
+Scope: a script under `assets/profiling/parity/` and its documentation.
+
+What: one command the maintainer runs on the laptop that runs 156.1's workloads in freminal,
+Ghostty and WezTerm and writes one result file to send back, including the CPU model,
+frequency governor and kernel. It must run without the development worktree's build cache
+(it builds or fetches pinned binaries itself).
+
+#### 156.3 — Where freminal's CPU goes
+
+Scope: profiling only (`perf`, the `frame-profiling` feature, the counter shim), plus new
+benches where a hot path has none (`freminal-bench-table`).
+
+What: for each steady workload, per-thread and per-phase CPU: parser, buffer, snapshot build,
+damage decision, vertex rebuild, egui, GL submission and idle wakeups; frames and wakeups per
+application update; the same at a pinned low CPU frequency, to bring laptop-scale costs within
+reach on this machine. Compare against the peers' frame and wakeup counts.
+
+#### 156.4 — Damage extent and present cost
+
+Scope: profiling and the `gl-pixel` / call-recording harnesses.
+
+What: for the steady workloads, how much of each frame is rebuilt on the CPU and how much is
+cleared and drawn on the GPU, against the cells that actually changed; the cost of the
+bounding-box collapse; an estimate (prototype on a throwaway branch only) of multi-rect
+present.
+
+#### 156.5 — Findings and fix proposal
+
+Scope: this plan document.
+
+What: a ranked list of causes with measured shares, laptop results included, and a proposed
+Phase 2 fix list with estimated gains and risks. Stop: the maintainer rules on the fix list,
+then Phase 2 is decomposed.
