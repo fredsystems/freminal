@@ -5925,6 +5925,56 @@ removed) and `SUPPORTED_CONTROL_CODES.md`, plus the legacy Alt+text note in
 and `config_example.toml` is the full reference. **The manual macOS checklist is not yet
 run; the maintainer runs it before merge.**
 
+### Cleanup entries (Task 152)
+
+#### 152.C1 — Option side carried when macOS reports none
+
+- **Surface:** final branch review (R1), at `032d7f56`.
+- **What:** winit decides `OnlyLeft` / `OnlyRight` from the key event's own device-side
+  flags. freminal's side tracker (`next_sides` in `modifier_tracker.rs`) keeps the side it
+  last saw when a `ModifiersChanged` reports Option held but names no side. An event that
+  carries the Option flag without the device-side flags makes the two disagree. Under
+  `left`, winit does not rewrite, but the GUI still prefixes: `ESC ∫` is sent instead of
+  `∫`. Examples are a keyCode-0 `flagsChanged`, or events injected by remote-desktop or
+  input-sharing tools.
+- **Impact:** rare; a wrong prefix on composed text from such sources only.
+- **Fix:** on macOS, when the aggregate holds a modifier and winit reports neither side,
+  the tracker reports `Unknown`, not the carried side. `alt_text` already treats `Unknown`
+  as no match for `Left` and `Right`.
+- **Verification:** a tracker test with that `ModifiersChanged` input on macOS.
+- **Scheduling:** Task 137 Phase 2 (`task-137/keyboard-encoder`), with 137.C4 and B14, the
+  other side-tracker rules. It is outside 152's file scope.
+
+#### 152.C2 — Docs describe the macOS behaviour before it is verified
+
+- **Surface:** final branch review (R9), at `032d7f56`.
+- **What:** the gap rows are removed, and the coverage documents describe Option as Alt as
+  shipped. The `cfg(target_os = "macos")` code has not been compiled locally, and the
+  manual checklist has not been run.
+- **Fix and scheduling:** the branch merges only after the maintainer's 152.4 macOS run
+  and a green macOS CI job. If either fails, the fix lands on this branch before merge, or
+  the gap rows are restored. Nothing ships to `main` unverified, because `main` gets only
+  the v0.13.1 integration PR.
+- **Verification:** the maintainer's checklist result, recorded here.
+
+#### Final review dispositions (2026-12-06)
+
+The adversarial review of the branch at `032d7f56` found nothing blocking. Fixed in
+`93a7c9f1`:
+
+- **R2.** On macOS, Alt, Control and Command come from the event's own recorded
+  `SideModifiers` (`sides_at(event_index)`), not from egui modifiers carried over from the
+  last `Event::Key`. Off macOS, the egui rule is unchanged.
+- **R3.** `WriteInputParams::host_platform` (production: `HostPlatform::CURRENT`), so the
+  wiring tests run the macOS table on every host.
+- **R1 (doc half).** The `alt_text` module doc says when winit and the GUI agree.
+- **R4–R8, R10, R11.** The tautological settings test is replaced by an Apply-and-reload
+  test; a duplicate windowing test is removed; the test tables are literal rows with an
+  `Expect` enum; tests whose names held only under the default policy are renamed; and two
+  doc wordings are corrected.
+
+Scheduled: R1 (tracker half) is 152.C1, and R9 is 152.C2.
+
 ---
 
 ## Tasks 153–156 — slotted into v0.13.1 (maintainer decision, 2026-12-06)
