@@ -19,6 +19,7 @@
 //! kitty.
 
 use crossbeam_channel::Receiver;
+use freminal_common::buffer_states::cluster_table::ClusterLookup;
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::interface::TerminalEmulator;
@@ -131,6 +132,11 @@ fn rows(snap: &TerminalSnapshot) -> Vec<String> {
             TChar::Utf8(buf, len) => {
                 if let Some(row) = out.last_mut() {
                     row.push_str(&String::from_utf8_lossy(&buf[..usize::from(*len)]));
+                }
+            }
+            TChar::Cluster(id) => {
+                if let Some(row) = out.last_mut() {
+                    row.push_str(snap.clusters.cluster_str(*id).unwrap_or("\u{FFFD}"));
                 }
             }
         }

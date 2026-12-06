@@ -11,7 +11,6 @@
 //! margins unless they span the screen, on both screens. See
 //! `freminal-buffer/tests/alt_wrap_declrmm.rs` for the buffer-level cases.
 
-use freminal_buffer::cell::Cell;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
 
@@ -33,7 +32,7 @@ fn row_text(state: &TerminalState, row: usize) -> String {
             buffer.rows()[row]
                 .cells()
                 .get(col)
-                .map_or_else(|| " ".to_string(), Cell::into_utf8)
+                .map_or_else(|| " ".to_string(), |cell| cell.into_utf8(buffer.clusters()))
         })
         .collect()
 }

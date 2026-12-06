@@ -1,6 +1,14 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-11-22 — Task 135 — the "Graphics protocol completion"
+Last updated: 2026-11-23 — Task 134 — new "Splitting text into cells" section:
+how freminal splits ordinary text into cells under the kitty text-sizing
+specification's algorithm (Unicode 17.0.0 generated tables, clusters that continue
+across reads, the VS15 / VS16 / SARA AM width effects, the 256-byte cell cap, lossy
+UTF-8 decoding), checked against kitty 0.51.0, and the five deliberate differences
+from kitty. The roadmap table gains a row for it and the OSC 66 stub points at the
+section. No other section changed.
+
+Earlier: 2026-11-22 — Task 135 — the "Graphics protocol completion"
 section is re-distilled from the kitty 0.51.0 graphics page and rewritten to the
 shipped behaviour. It now covers the reply gate, key order and quiet rules, the
 code set, the id ranges, the transmission limits, host media and shared-memory
@@ -115,6 +123,8 @@ prose, rationale, or examples.
   - <https://sw.kovidgoyal.net/kitty/pointer-shapes/>
   - <https://sw.kovidgoyal.net/kitty/graphics-protocol/>
   - <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>
+  - <https://sw.kovidgoyal.net/kitty/text-sizing-protocol/> (the cell-splitting
+    algorithm only; see "Splitting text into cells")
 - Distilled from upstream as of **2026-07-05** (keyboard key tables reconfirmed
   during Task 101 and Task 114 — the functional-key codepoint table was
   re-checked against upstream when wiring the raw-winit delivery path),
@@ -145,6 +155,7 @@ achievable and verifiable.
 | Underlines and SGR parity               | v0.13.0   | 140                                                   | Filled in; conformant                                 |
 | Graphics protocol                       | v0.13.1   | 135, 136 (conformance and placement; 13, 100 shipped) | Filled in; conformant except the placement model      |
 | Keyboard protocol                       | v0.13.1   | 137 (conformance; 35, 101, 114 shipped)               | Filled in                                             |
+| Unicode width and cell splitting        | v0.13.1   | 134 (text-sizing spec, algorithm part)                | Filled in; conformant                                 |
 | Multiple cursors (CSI)                  | v0.13.2   | 103                                                   | Stub                                                  |
 | Misc protocol extensions                | v0.13.2   | 141                                                   | Not covered                                           |
 | Unscroll (`CSI Ps + T`)                 | v0.13.2   | 142                                                   | Not covered                                           |
@@ -2052,6 +2063,142 @@ across platforms. Remaining gaps: lock-state (reverted), ISO_Level3/5_Shift
 
 ---
 
+## Splitting text into cells
+
+Reference for Task 134. The kitty text-sizing specification ends with "The
+algorithm for splitting text into cells", which every application relies on to
+predict where the cursor lands after printing text. A terminal that splits text
+differently desynchronises the application's idea of the cursor from the real one,
+so this is about ordinary text, not only OSC 66. freminal follows the algorithm for
+all text it prints.
+
+**Baseline: kitty 0.51.0** (the algorithm and kitty's reference behaviour were
+checked against that release on 2026-11-23). Where the spec is silent, freminal
+follows kitty's reference behaviour, read for what it does and not copied (kitty is
+GPLv3, freminal is MIT). Where freminal deliberately differs, the difference is
+listed under "Documented differences from kitty (text cells)" below.
+
+### What the algorithm does
+
+- **Per code point, positional.** Each code point is handled in turn against the
+  _previous cell_: the cell at `x - 1` on the cursor's row (the last column when the
+  cursor is pending-wrap), or, at the start column of a row that soft-wrapped into
+  this one, the last cell of the row above. Nothing remembers "the last cell
+  written", so a cluster continues across reads and across an SGR, and cursor
+  motion needs no special case. A position past the row's stored cells has no
+  previous cell, and a position on the continuation of a wide character resolves to
+  its head.
+- **Boundaries.** A code point starts a new cell unless UAX #29 places no extended
+  grapheme cluster boundary between the previous cell's text and it, in which case
+  it is appended to that cell. A zero-width code point with no previous cell is
+  discarded.
+- **Width.** A cell is 1 or 2 columns wide, never more (U+17D8 is width 1). The
+  width of its first code point comes from tables generated from Unicode 17.0.0
+  (regional indicators and East Asian `W` / `F` are 2, marks and `Cf` are 0, the
+  rest are 1; see "Where it lives"), and these effects change it afterwards, only
+  when the width was not set explicitly:
+  - **VS16** (`U+FE0F`) widens a one-column cell to two when the cell's text ends in
+    a code point that `emoji-sequences.txt` lists as `Basic_Emoji` followed by
+    `FE0F`;
+  - **VS15** (`U+FE0E`) narrows a two-column cell to one when the cell's text ends
+    in a code point that is a `Basic_Emoji` without `FE0F` (the spec tests the last
+    code point for both selectors, so a mark between the emoji and the selector
+    prevents the change);
+  - **SARA AM** (`U+0E33`) and **LAO AM** (`U+0EB3`), the two spacing marks that
+    carry width, widen a one-column cell to two.
+- **Cell cap.** A cell holds at most 256 bytes of text. A code point that would
+  grow it past that is discarded, so a cluster stops growing, and the cell keeps
+  what it had.
+- **Cluster table.** Cell text longer than 14 bytes is stored once per pane in an
+  append-only, deduplicated cluster table shared by both screens; the cell holds an
+  id. The table never shrinks and RIS keeps it (snapshots taken before RIS still
+  hold ids). It refuses new entries past either of two caps: 1 MiB of cluster text,
+  or 65,536 entries. From then on every new long cluster in that pane is stored as
+  U+FFFD until the pane closes. The text cap alone would allow about 69,900 entries
+  of the 15-byte minimum, so the entry cap binds for clusters of 15 or 16 bytes and
+  the text cap for longer ones. At 65,536 short entries, with each entry's
+  shared-string, list and map overhead, a full table costs roughly 5–7 MiB per pane. Each snapshot holds a read-only view of the table; the
+  first new entry interned after a snapshot copies the table's list of entry
+  handles (not the text), so a table that keeps growing while snapshots are taken
+  costs O(n) per snapshot cycle, bounded by the cap.
+- **Discarded code points.** NUL, every other control character (including the
+  UTF-8 encodings of `U+0080`..`U+009F`) and the 66 noncharacters never reach a
+  cell. Surrogates cannot occur in decoded text.
+- **Invalid UTF-8.** Each maximal subpart of an ill-formed sequence becomes one
+  U+FFFD, and the valid text on either side is kept: the bytes
+  `61 F1 80 80 E1 80 C2 62` (Unicode Table 3-8) give `a`, three U+FFFD, `b`. Before
+  Task 134 the whole read was dropped. A sequence cut off at the end of a read is
+  held back until the rest arrives.
+- **C0 controls.** The unassigned C0 bytes (`0x01`-`0x04`, `0x06`, `0x10`-`0x1A`,
+  `0x1C`-`0x1F`) are ignored in ground state; they no longer become cells. CAN and
+  SUB still cancel a sequence in the states that parse one.
+- **DECAWM off.** Text that does not fit overwrites the last column instead of
+  being discarded, a wide character covers the last two, and the cursor stays
+  pending-wrap.
+- **Explicit width.** The cell records whether its width is natural or explicit
+  (`WidthSource`), and the VS15 / VS16 / SARA AM rules above already leave an
+  explicit width alone. OSC 66 `w=` is the only thing that would set one, and
+  nothing does yet: freminal has no OSC 66 producer (Task 104).
+
+### Documented differences from kitty (text cells)
+
+1. **A mark after an erased cell attaches.** A stored blank, whether erased or
+   written, is a previous cell and accepts a combining mark or other continuing
+   code point. kitty discards a mark that follows an erased cell. A position past
+   the row's stored cells, which nothing has written, has no previous cell.
+2. **`U+1160` and `U+FFA0` are width 1.** Both are
+   `Other_Default_Ignorable_Code_Point` but neither is `M*` or `Cf`, so the spec
+   text gives them width 1. kitty's generator gives them 0.
+3. **A diacritic after a Unicode-placeholder cell is dropped when it arrives in a
+   later read.** freminal stores a placeholder cell as a blank plus an image
+   placement, not as `U+10EEEE` text, so there is no text for the diacritic to
+   attach to; the cell is left unchanged. kitty keeps `U+10EEEE` as the cell's text
+   and attaches it. Diacritics that arrive in the same read as the placeholder are
+   unaffected.
+4. **DECLRMM margins.** kitty has no left and right margins and the spec is silent.
+   Under DECLRMM the previous cell at the left margin of a soft-wrapped row is the
+   last in-margin cell of the row above, and column 0 outside the margins has no
+   previous cell, because text never wraps to it. A cursor at the left margin of a row that
+   did not soft-wrap (a hard line break) also has no previous cell, although the
+   column left of the margin may hold text: the margin is where the row's text
+   starts. Without DECLRMM the previous cell
+   at column 0 is the last cell of the soft-wrapped row above, as the spec says.
+5. **VS15 after a mark.** The spec says both variation selectors test "the last
+   code point in the previous cell", and freminal follows it for VS15 as for VS16:
+   `U+1F600 U+0301 U+FE0E` keeps two columns, because the last code point is the
+   mark. kitty narrows only a cell whose base is a natural-width, width-2 emoji
+   presentation character, testing the base, so it narrows that cell to one column.
+
+### Where it lives
+
+- **Module.** `freminal-common/src/buffer_states/unicode_cells/mod.rs` owns every
+  Unicode decision (`codepoint_width`, `is_discarded`, `decode_terminal_text`,
+  `continues_cluster`, `Segmenter`, `MAX_CELL_BYTES`). It is the only code that
+  calls `unicode-segmentation`; `unicode-width` is no longer a dependency.
+- **Tables.** `unicode_cells/tables.rs` is generated by `cargo xtask unicode-tables`
+  from the files vendored under `freminal-common/data/unicode-<major>/` (`unicode-17`
+  for Unicode 17.0.0)
+  (`EastAsianWidth.txt`, `emoji-sequences.txt`, `DerivedGeneralCategory.txt`,
+  `GraphemeBreakTest.txt`) and is not edited by hand. A test regenerates the tables
+  in memory and compares them with the committed file, and another asserts that
+  `unicode-segmentation` implements the same Unicode version (17.0.0).
+- **Conformance.** `freminal-common/tests/unicode_cells_conformance.rs` feeds every
+  vector of `GraphemeBreakTest.txt` through the segmenter: all 766 pass.
+- **Buffer.** `freminal-buffer/src/buffer/attach.rs`
+  (`previous_cell_for_attach`, `apply_attach`) finds the previous cell and applies
+  an attach, widening it (across a wrap if needed) or narrowing it;
+  `Buffer::insert_clusters` is the insert path; `Buffer::overwrite_last_columns`
+  is the DECAWM-off path. Cells above 14 bytes are interned in a per-pane cluster
+  table.
+- **Stored width.** `Cell` carries its role (narrow, wide head, wide continuation)
+  and its `WidthSource`, and `TerminalSnapshot::visible_widths` hands the GUI one
+  column count per entry of `visible_chars`, so nothing downstream recomputes a
+  width.
+- **Parser.** `FreminalAnsiParser::ansi_parser_inner_empty`
+  (`freminal-terminal-emulator/src/ansi.rs`) ignores the unassigned C0 bytes.
+
+---
+
 ## Future-version protocols (stubs)
 
 These are decomposed at their own version's activation, against the code as it
@@ -2073,7 +2220,9 @@ Highest-risk rendering item (multicell blocks, fractional scaling). The earlier
 claim that OSC 66 collides with Contour's ColorScheme notification was wrong:
 Contour does not use OSC 66 (its notification is `CSI ? 996 n` / `?2031`), and
 freminal's current OSC 66 handler is a vestigial no-op. Spec:
-<https://sw.kovidgoyal.net/kitty/text-sizing-protocol/>.
+<https://sw.kovidgoyal.net/kitty/text-sizing-protocol/>. The spec's algorithm for
+splitting ordinary text into cells is implemented (Task 134); see "Splitting text
+into cells". OSC 66 itself, including explicit width (`w=`), is not.
 
 ### Drag and drop — OSC 72 (v0.13.4, Task 105)
 

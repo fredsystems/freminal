@@ -298,26 +298,18 @@ fn decawm_on_wraps_long_line() {
     h.assert_cursor_pos(1, 1);
 }
 
-/// With DECAWM off, writing past the right margin clamps the cursor at the
-/// last column and discards all further characters; no wrap occurs and the
-/// overflow does NOT overwrite the last cell.
-///
-/// Specifically: the buffer's insert loop sets `final_col = 80` after placing
-/// all 80 `A`s (cols 0–79), which immediately triggers the `NoAutoWrap` clamp
-/// back to col 79 on the next insertion attempt. The subsequent `ZZZZZ` input
-/// arrives with cursor already past `wrap_col`, so all five `Z`s are discarded
-/// before any cell is written.
+/// With DECAWM off, writing past the right margin overwrites the last column:
+/// no wrap occurs, the last character written wins column 79, and the cursor
+/// is left pending-wrap.
 #[test]
-fn decawm_off_no_wrap_at_right_margin() {
+fn decawm_off_overwrites_last_column_at_right_margin() {
     let mut h = VtTestHelper::new_default();
     h.feed(b"\x1b[?7l"); // DECAWM off
     h.feed_str(&"A".repeat(80));
-    // Extra characters are fully discarded — they do NOT overwrite col 79.
     h.feed_str("ZZZZZ");
-    // Row 0: all 80 'A's unchanged; no 'Z' written.
-    h.assert_row(0, &"A".repeat(80));
-    // Cursor is clamped to col 79.
-    h.assert_cursor_pos(79, 0);
+    h.assert_row(0, &format!("{}Z", "A".repeat(79)));
+    // Cursor is pending-wrap at col 80.
+    h.assert_cursor_pos(80, 0);
     // Row 1 must remain empty.
     h.assert_row(1, "");
 }

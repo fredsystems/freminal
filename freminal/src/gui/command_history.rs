@@ -51,6 +51,7 @@ use std::collections::VecDeque;
 
 use crossbeam_channel::Sender;
 use egui::{self, Align2, Area, Color32, Frame, Key, Order, Pos2, Rect, Ui};
+use freminal_common::buffer_states::cluster_table::ClusterLookup;
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId, CommandStatus};
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_terminal_emulator::io::InputEvent;
@@ -193,7 +194,11 @@ pub fn extract_command_text(snap: &TerminalSnapshot, block: &CommandBlock) -> Op
         // its indent into the palette display as extra spaces after
         // the joiner.
         let mut row_text = String::new();
-        append_row_text(&snap.visible_chars[row_start..row_end], &mut row_text);
+        append_row_text(
+            &snap.visible_chars[row_start..row_end],
+            &snap.clusters,
+            &mut row_text,
+        );
         let trimmed_row = row_text.trim();
         if !trimmed_row.is_empty() {
             if !out.is_empty() {
@@ -217,12 +222,12 @@ pub fn extract_command_text(snap: &TerminalSnapshot, block: &CommandBlock) -> Op
 /// Append the textual content of one snapshot row's `TChar` slice into
 /// `out`.  Stops at the first `NewLine` (which terminates the row in
 /// the flat buffer) and silently skips invalid UTF-8 cells.
-fn append_row_text(row: &[TChar], out: &mut String) {
+fn append_row_text(row: &[TChar], clusters: &impl ClusterLookup, out: &mut String) {
     for tc in row {
         if matches!(tc, TChar::NewLine) {
             break;
         }
-        if let Ok(text) = std::str::from_utf8(tc.as_bytes()) {
+        if let Ok(text) = std::str::from_utf8(tc.as_bytes_with(clusters)) {
             out.push_str(text);
         }
     }

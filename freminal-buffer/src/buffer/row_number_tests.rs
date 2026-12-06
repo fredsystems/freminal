@@ -38,7 +38,7 @@ fn row_text(buf: &Buffer, index: usize) -> String {
     let text: String = buf.rows()[index]
         .cells()
         .iter()
-        .map(Cell::into_utf8)
+        .map(|cell| cell.into_utf8(buf.clusters()))
         .collect();
     text.trim_end().to_owned()
 }
@@ -336,7 +336,7 @@ fn decsc_after_reflow_restores_onto_the_saved_text() {
     let restored = buf.cursor_screen_pos();
     assert_eq!((restored.x, restored.y), (saved.x, saved.y));
     assert_eq!(
-        buf.rows()[buf.cursor().pos.y].cells()[buf.cursor().pos.x].into_utf8(),
+        buf.rows()[buf.cursor().pos.y].cells()[buf.cursor().pos.x].into_utf8(buf.clusters()),
         "3",
         "the cursor is on the character it was saved on"
     );

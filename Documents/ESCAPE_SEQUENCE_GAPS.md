@@ -1,6 +1,13 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-11-22 — Task 135 (kitty graphics conformance, v0.13.1). Closed
+Last updated: 2026-11-23 — Task 134 (Unicode width and segmentation
+conformance). No gap row is added or closed: the C0 and DECAWM behaviour 134
+changes (unassigned C0 bytes ignored in ground state, DECAWM off overwriting the
+last column) was never listed as a gap. The OSC 66 row stays open: ordinary text
+now follows the text-sizing cell-splitting algorithm, but OSC 66 itself, including
+explicit width (`w=`), is still not implemented (Task 104).
+
+Earlier: 2026-11-22 — Task 135 (kitty graphics conformance, v0.13.1). Closed
 and removed from "DCS / Graphics Gaps": the "Kitty graphics conformance" row
 (replies to id-less commands and the reply gate, both-ids `EINVAL`, the code set,
 client and assigned id ranges, re-transmit deleting placements, `a=q` as a full
@@ -17,7 +24,7 @@ relative-placement follow and cascade, placeholder aspect and inheritance, `d=a`
 `d=n`, self-parent `EINVAL`, the same id on both screens), Planned v0.13.1
 Task 136.
 
-Last updated: 2026-11-20 — Task 147 (v0.13.0 correctness cleanup). Added: the
+Earlier: 2026-11-20 — Task 147 (v0.13.0 correctness cleanup). Added: the
 multi-byte designators (`ESC ( % 5`) as not planned (Task 147 review). Closed and
 removed: the DECRC scroll-region clamp row (a decision, not a gap: DECRC with
 DECOM set clamps to the screen only, as kitty, Ghostty and WezTerm do; xterm alone

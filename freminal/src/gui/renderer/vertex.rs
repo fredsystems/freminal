@@ -1351,6 +1351,8 @@ fn emit_procedural_glyph(
 struct NormalizedFallbackGlyph {
     /// Cell-grid x origin of the glyph (pixels, pre-`x_scale`).
     x_px: f32,
+    /// Upward shift the font gives the glyph (pixels, positive = up).
+    y_offset: f32,
     /// Horizontal bearing of the rasterised glyph.
     bearing_x: i16,
     /// Vertical bearing (baseline to glyph top, positive = up) of the glyph.
@@ -1400,6 +1402,7 @@ fn try_emit_fallback_glyph(
         instances,
         &NormalizedFallbackGlyph {
             x_px: glyph.x_px,
+            y_offset: glyph.y_offset,
             bearing_x: entry.bearing_x,
             bearing_y: entry.bearing_y,
             glyph_w: entry.width,
@@ -1450,7 +1453,7 @@ fn emit_normalized_fallback_glyph(
     let sx = g.primary_cell_w / g.fb_cell_w;
 
     // The glyph's natural box within the fallback face's own cell.
-    let natural_top = g.fb_baseline - f32::from(g.bearing_y);
+    let natural_top = g.fb_baseline - f32::from(g.bearing_y) - g.y_offset;
     let natural_left = f32::from(g.bearing_x);
 
     // Scale that box into the primary cell, then apply the row's vertical scale
@@ -1595,7 +1598,7 @@ fn emit_glyph_instance(
     // Vertical position: scale the glyph's offset from the cell top, then
     // apply `y_origin_shift` (negative for DECDHL bottom half to show the
     // lower half of the 2× glyph).
-    let relative_y = row_params.baseline_y - cell_top - f32::from(entry.bearing_y);
+    let relative_y = row_params.baseline_y - cell_top - f32::from(entry.bearing_y) - glyph.y_offset;
     let raw_y0 = row_params
         .y_scale
         .mul_add(relative_y, cell_top + row_params.y_origin_shift);
@@ -1836,6 +1839,7 @@ pub(super) fn extract_atlas_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::cluster_table::ClusterTableView;
     use freminal_common::buffer_states::cursor::CursorPos;
     use freminal_common::buffer_states::fonts::FontDecorationFlags;
     use freminal_common::config::Config;
@@ -2779,6 +2783,7 @@ mod tests {
             &mut out,
             &NormalizedFallbackGlyph {
                 x_px: 0.0,
+                y_offset: 0.0,
                 bearing_x: 0,
                 bearing_y: 15,
                 glyph_w: 10,
@@ -2824,6 +2829,7 @@ mod tests {
             &mut out,
             &NormalizedFallbackGlyph {
                 x_px: 0.0,
+                y_offset: 0.0,
                 bearing_x: 0,
                 bearing_y: 15,
                 glyph_w: 10, // fills the fallback cell width
@@ -2857,6 +2863,7 @@ mod tests {
             &mut out,
             &NormalizedFallbackGlyph {
                 x_px: 0.0,
+                y_offset: 0.0,
                 bearing_x: 0,
                 bearing_y: 12,
                 glyph_w: 13,
@@ -2912,7 +2919,9 @@ mod tests {
         let tags = vec![freminal_common::buffer_states::format_tag::FormatTag::default()];
         let lines = cache.shape_visible(
             &chars,
+            &crate::gui::test_support::natural_widths(&chars),
             &tags,
+            &ClusterTableView::default(),
             80,
             &mut fm,
             cell_w,
@@ -2943,6 +2952,98 @@ mod tests {
             instances.len() % FG_INSTANCE_FLOATS,
             0,
             "foreground instance count must be a multiple of one instance ({FG_INSTANCE_FLOATS} floats)",
+        );
+    }
+
+    /// A glyph's upward `y_offset` (a mark the font raises over its base) moves
+    /// its quad up by that many pixels, and changes nothing else.
+    #[test]
+    fn fg_instance_applies_the_glyphs_y_offset() {
+        let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        let mut atlas = GlyphAtlas::new(256, 1024);
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let cell_h = fm.cell_height();
+        let ascent = fm.ascent();
+
+        let mut cache = crate::gui::shaping::ShapingCache::new();
+        let chars = [freminal_common::buffer_states::tchar::TChar::Ascii(b'x')];
+        let tags = vec![freminal_common::buffer_states::format_tag::FormatTag::default()];
+        let lines = cache.shape_visible(
+            &chars,
+            &[1],
+            &tags,
+            &ClusterTableView::default(),
+            80,
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+            &[],
+        );
+
+        let instances_for = |y_offset: f32, atlas: &mut GlyphAtlas| {
+            let mut line = (*lines[0]).clone();
+            line.runs[0].glyphs[0].y_offset = y_offset;
+            let mut instances = Vec::new();
+            build_foreground_instances(
+                &[Arc::new(line)],
+                atlas,
+                &fm,
+                cell_h,
+                ascent,
+                &FgRenderOptions::all_visible(None),
+                &mocha_colors(),
+                &mut instances,
+            );
+            instances
+        };
+        let level = instances_for(0.0, &mut atlas);
+        let raised = instances_for(2.0, &mut atlas);
+        assert_eq!(level.len(), FG_INSTANCE_FLOATS, "one glyph, one instance");
+        assert_eq!(raised.len(), FG_INSTANCE_FLOATS);
+        assert!(
+            ((level[1] - raised[1]) - 2.0).abs() < 1e-3,
+            "raised by 2px: y {} -> {}",
+            level[1],
+            raised[1]
+        );
+        assert_eq!(level[0], raised[0], "x unchanged");
+        assert_eq!(level[3], raised[3], "height unchanged");
+    }
+
+    /// A fallback-face glyph is raised by its `y_offset` too: a mark from a
+    /// system font is exactly the glyph that takes this path.
+    #[test]
+    fn normalized_fallback_glyph_applies_the_y_offset() {
+        let params = RowGlyphParams::new(LineWidth::Normal, 18.0, 0, 15.0);
+        let at = |y_offset: f32| {
+            let mut out = Vec::new();
+            emit_normalized_fallback_glyph(
+                &mut out,
+                &NormalizedFallbackGlyph {
+                    x_px: 0.0,
+                    y_offset,
+                    bearing_x: 0,
+                    bearing_y: 8,
+                    glyph_w: 6,
+                    glyph_h: 4,
+                    fb_cell_h: 18.0,
+                    fb_baseline: 15.0,
+                    fb_cell_w: 9.0,
+                    primary_cell_w: 9.0,
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                },
+                [1.0, 1.0, 1.0, 1.0],
+                &params,
+            );
+            out
+        };
+        let level = at(0.0);
+        let raised = at(3.0);
+        assert!(
+            ((level[1] - raised[1]) - 3.0).abs() < 1e-3,
+            "y {} -> {}",
+            level[1],
+            raised[1]
         );
     }
 
@@ -3073,7 +3174,9 @@ mod tests {
         }];
         let lines = cache.shape_visible(
             &chars,
+            &crate::gui::test_support::natural_widths(&chars),
             &tags,
+            &ClusterTableView::default(),
             80,
             &mut fm,
             cell_w,

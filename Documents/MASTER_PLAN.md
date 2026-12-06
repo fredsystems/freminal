@@ -241,7 +241,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 131 | Screen-Scoped State & Reset Lifecycle       | `PLAN_VERSION_130_0.md` (Task 131)            | Complete    | Task 130.1-130.3 (foundation) |
 | 132 | Colour Foundation                           | `PLAN_VERSION_130_0.md` (Task 132)            | Complete    | Task 126                      |
 | 133 | Shared Consent Prompt                       | `PLAN_VERSION_130_3.md` (Task 133)            | Planned     | None                          |
-| 134 | Unicode Width & Segmentation Conformance    | `PLAN_VERSION_130_1.md` (Task 134)            | In progress | None                          |
+| 134 | Unicode Width & Segmentation Conformance    | `PLAN_VERSION_130_1.md` (Task 134)            | Complete    | None                          |
 | 135 | Graphics Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 135)            | In progress | Tasks 126, 129–131            |
 | 136 | Graphics Placement Model & Z-Layers         | `PLAN_VERSION_130_1.md` (Task 136)            | Planned     | Tasks 134, 135 (part A)       |
 | 137 | Keyboard Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 137)            | In progress | Tasks 128, 131; option (b)    |
@@ -873,7 +873,7 @@ Update this section as tasks complete:
 | 140  | 2026-11-19 | 2026-11-19 | 140.1-140.5, C1-C6, two review passes; merged via PR #587 (`13f73832`)             |
 | 151  | 2026-11-19 | 2026-11-20 | 151.1-151.12, C1-C8, two review passes; merged via PR #588 (`2ee931b8`)            |
 | 147  | 2026-11-19 | 2026-11-20 | All subtasks + C1-C5, three review rounds; merged via PR #589 (`7cbaa865`)         |
-| 134  | 2026-11-21 |            | On task-134/unicode-width (integration branch v0.13.1-conformance)                 |
+| 134  | 2026-11-21 | 2026-12-06 | All subtasks + C1-C37; merged into v0.13.1-conformance (not yet on main)           |
 | 135  | 2026-11-21 |            | Part A merged into v0.13.1-conformance 2026-11-23; part B ships with Task 136      |
 | 137  | 2026-11-23 |            | Phase 1 (137.1-137.4) merged into v0.13.1-conformance 2026-12-05; K2-K14 remain    |
 

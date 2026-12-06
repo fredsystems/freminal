@@ -89,13 +89,26 @@ pub(super) const fn running_block_extent(snap: &TerminalSnapshot) -> usize {
 /// instead of `O(visible_chars)`.  The column scan within a single row is
 /// still linear in the row width, but that is bounded by `term_width`.
 ///
+/// `visible_widths` holds the column span of each `visible_chars` entry (the
+/// snapshot's `visible_widths`); the scan reads it rather than recomputing a
+/// width from the character. A slice shorter than `visible_chars` is a
+/// caller bug (debug assertion); in release the missing entries count as one
+/// column so the scan still terminates.
+///
 /// Returns `None` if `row`/`col` are out of range.
 pub(super) fn flat_index_for_cell(
     visible_chars: &[TChar],
+    visible_widths: &[u8],
     row: usize,
     col: usize,
     row_offsets: &[usize],
 ) -> Option<usize> {
+    debug_assert_eq!(
+        visible_chars.len(),
+        visible_widths.len(),
+        "visible_widths must be parallel to visible_chars"
+    );
+
     // ── Row-start lookup ─────────────────────────────────────────────
     let idx = if row_offsets.is_empty() {
         // Fallback: linear scan (only reachable if the snapshot was built
@@ -124,7 +137,7 @@ pub(super) fn flat_index_for_cell(
         if matches!(visible_chars[pos], TChar::NewLine) {
             break; // past end of this row
         }
-        let w = visible_chars[pos].display_width();
+        let w = visible_widths.get(pos).copied().map_or(1, usize::from);
         if col < display_col + w {
             return Some(pos);
         }
@@ -146,12 +159,19 @@ pub(super) fn url_at_cell(
     cell_row: usize,
     cell_col: usize,
     visible_chars: &[TChar],
+    visible_widths: &[u8],
     visible_tags: &[FormatTag],
     window_start: usize,
     row_offsets: &[usize],
 ) -> Option<String> {
     let screen_row = cell_row.checked_sub(window_start)?;
-    let flat_idx = flat_index_for_cell(visible_chars, screen_row, cell_col, row_offsets)?;
+    let flat_idx = flat_index_for_cell(
+        visible_chars,
+        visible_widths,
+        screen_row,
+        cell_col,
+        row_offsets,
+    )?;
     visible_tags
         .iter()
         .find(|tag| tag.start <= flat_idx && flat_idx < tag.end)
@@ -355,6 +375,7 @@ mod visible_window_start_tests {
 #[cfg(test)]
 mod flat_index_for_cell_tests {
     use super::*;
+    use crate::gui::test_support::natural_widths;
     use freminal_common::buffer_states::tchar::TChar;
 
     fn ascii(c: char) -> TChar {
@@ -381,13 +402,19 @@ mod flat_index_for_cell_tests {
     #[test]
     fn first_cell() {
         let (chars, offsets) = make_visible(&["abcde", "fghij"]);
-        assert_eq!(flat_index_for_cell(&chars, 0, 0, &offsets), Some(0));
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 0, &offsets),
+            Some(0)
+        );
     }
 
     #[test]
     fn middle_of_first_row() {
         let (chars, offsets) = make_visible(&["abcde", "fghij"]);
-        assert_eq!(flat_index_for_cell(&chars, 0, 2, &offsets), Some(2));
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 2, &offsets),
+            Some(2)
+        );
     }
 
     #[test]
@@ -395,25 +422,34 @@ mod flat_index_for_cell_tests {
         let (chars, offsets) = make_visible(&["abcde", "fghij"]);
         // Row 0 = 5 chars + 1 NewLine = indices 0..5, NL at 5.
         // Row 1 starts at index 6.
-        assert_eq!(flat_index_for_cell(&chars, 1, 0, &offsets), Some(6));
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 1, 0, &offsets),
+            Some(6)
+        );
     }
 
     #[test]
     fn col_beyond_row() {
         let (chars, offsets) = make_visible(&["abc"]);
         // Row has 3 chars (cols 0, 1, 2). Col 5 is out of range.
-        assert_eq!(flat_index_for_cell(&chars, 0, 5, &offsets), None);
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 5, &offsets),
+            None
+        );
     }
 
     #[test]
     fn row_beyond_data() {
         let (chars, offsets) = make_visible(&["abc"]);
-        assert_eq!(flat_index_for_cell(&chars, 5, 0, &offsets), None);
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 5, 0, &offsets),
+            None
+        );
     }
 
     #[test]
     fn wide_character_handling() {
-        // Simulate a row with a wide character (display_width=2) followed by
+        // Simulate a row with a wide character (stored width 2) followed by
         // a narrow character.  In the flat vec, the wide char is one TChar
         // entry but occupies 2 display columns.
         let wide = TChar::from('Ｗ'); // fullwidth W, width=2
@@ -421,16 +457,31 @@ mod flat_index_for_cell_tests {
         let offsets = vec![0]; // single row
 
         // Display columns: 0-1 = 'Ｗ', 2 = 'x'
-        assert_eq!(flat_index_for_cell(&chars, 0, 0, &offsets), Some(0)); // first col of wide char
-        assert_eq!(flat_index_for_cell(&chars, 0, 1, &offsets), Some(0)); // second col of wide char
-        assert_eq!(flat_index_for_cell(&chars, 0, 2, &offsets), Some(1)); // 'x'
-        assert_eq!(flat_index_for_cell(&chars, 0, 3, &offsets), None); // beyond
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 0, &offsets),
+            Some(0)
+        ); // first col of wide char
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 1, &offsets),
+            Some(0)
+        ); // second col of wide char
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 2, &offsets),
+            Some(1)
+        ); // 'x'
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 3, &offsets),
+            None
+        ); // beyond
     }
 
     #[test]
     fn empty_visible_chars() {
         let chars: Vec<TChar> = Vec::new();
-        assert_eq!(flat_index_for_cell(&chars, 0, 0, &[]), None);
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 0, &[]),
+            None
+        );
     }
 
     #[test]
@@ -441,27 +492,91 @@ mod flat_index_for_cell_tests {
         let offsets = vec![0]; // single row
 
         // Display layout: cols 0-1 = Ｗ, cols 2-3 = Ｘ, col 4 = z
-        assert_eq!(flat_index_for_cell(&chars, 0, 0, &offsets), Some(0));
-        assert_eq!(flat_index_for_cell(&chars, 0, 1, &offsets), Some(0));
-        assert_eq!(flat_index_for_cell(&chars, 0, 2, &offsets), Some(1));
-        assert_eq!(flat_index_for_cell(&chars, 0, 3, &offsets), Some(1));
-        assert_eq!(flat_index_for_cell(&chars, 0, 4, &offsets), Some(2));
-        assert_eq!(flat_index_for_cell(&chars, 0, 5, &offsets), None);
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 0, &offsets),
+            Some(0)
+        );
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 1, &offsets),
+            Some(0)
+        );
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 2, &offsets),
+            Some(1)
+        );
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 3, &offsets),
+            Some(1)
+        );
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 4, &offsets),
+            Some(2)
+        );
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 5, &offsets),
+            None
+        );
+    }
+
+    #[test]
+    fn stored_width_not_character_width_drives_columns() {
+        // Both entries are narrow ASCII, but the first carries a stored span
+        // of 2: the scan must follow the stored widths, so 'y' starts at
+        // column 2 rather than column 1.
+        let chars = vec![ascii('x'), ascii('y')];
+        let widths: Vec<u8> = vec![2, 1];
+        let offsets = vec![0];
+        assert_eq!(
+            flat_index_for_cell(&chars, &widths, 0, 0, &offsets),
+            Some(0)
+        );
+        assert_eq!(
+            flat_index_for_cell(&chars, &widths, 0, 1, &offsets),
+            Some(0)
+        );
+        assert_eq!(
+            flat_index_for_cell(&chars, &widths, 0, 2, &offsets),
+            Some(1)
+        );
+        assert_eq!(flat_index_for_cell(&chars, &widths, 0, 3, &offsets), None);
+        // The linear fallback reads the same widths.
+        assert_eq!(flat_index_for_cell(&chars, &widths, 0, 2, &[]), Some(1));
+    }
+
+    #[test]
+    fn stored_width_applies_after_a_newline() {
+        let chars = vec![ascii('a'), TChar::NewLine, ascii('x'), ascii('y')];
+        let widths: Vec<u8> = vec![1, 0, 2, 1];
+        let offsets = vec![0, 2];
+        assert_eq!(
+            flat_index_for_cell(&chars, &widths, 1, 2, &offsets),
+            Some(3)
+        );
     }
 
     #[test]
     fn fallback_linear_scan_with_empty_offsets() {
         // Verify the linear-scan fallback works when row_offsets is empty.
         let chars = vec![ascii('a'), ascii('b'), TChar::NewLine, ascii('c')];
-        assert_eq!(flat_index_for_cell(&chars, 0, 0, &[]), Some(0));
-        assert_eq!(flat_index_for_cell(&chars, 0, 1, &[]), Some(1));
-        assert_eq!(flat_index_for_cell(&chars, 1, 0, &[]), Some(3));
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 0, &[]),
+            Some(0)
+        );
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 0, 1, &[]),
+            Some(1)
+        );
+        assert_eq!(
+            flat_index_for_cell(&chars, &natural_widths(&chars), 1, 0, &[]),
+            Some(3)
+        );
     }
 }
 
 #[cfg(test)]
 mod url_at_cell_tests {
     use super::*;
+    use crate::gui::test_support::natural_widths;
     use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar, url::Url};
     use std::sync::Arc;
 
@@ -481,6 +596,20 @@ mod url_at_cell_tests {
             }
         }
         chars
+    }
+
+    #[test]
+    fn url_lookup_follows_stored_widths() {
+        // 'x' is narrow but stored as two columns, so column 2 is 'y' (the
+        // URL cell) and column 1 is still 'x' (no URL).
+        let chars = make_visible(&["xy"]);
+        let widths: Vec<u8> = vec![2, 1];
+        let tags = vec![plain_tag(0, 1), url_tag(1, 2, "https://example.com")];
+        assert_eq!(
+            url_at_cell(0, 2, &chars, &widths, &tags, 0, &[]),
+            Some("https://example.com".to_string())
+        );
+        assert_eq!(url_at_cell(0, 1, &chars, &widths, &tags, 0, &[]), None);
     }
 
     fn url_tag(start: usize, end: usize, url: &str) -> FormatTag {
@@ -518,7 +647,15 @@ mod url_at_cell_tests {
 
         // Cell (row=0, col=2) → flat_idx=2, inside the URL tag [1,4).
         assert_eq!(
-            url_at_cell(0, 2, &chars, &tags, window_start, &[]),
+            url_at_cell(
+                0,
+                2,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
             Some("https://example.com".to_string())
         );
     }
@@ -534,7 +671,18 @@ mod url_at_cell_tests {
         let window_start = 0;
 
         // Cell (row=0, col=0) → flat_idx=0, inside plain tag [0,1).
-        assert_eq!(url_at_cell(0, 0, &chars, &tags, window_start, &[]), None);
+        assert_eq!(
+            url_at_cell(
+                0,
+                0,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
+            None
+        );
     }
 
     #[test]
@@ -548,7 +696,15 @@ mod url_at_cell_tests {
 
         // Cell (row=1, col=3) → screen_row=1, flat_idx=9, inside URL tag.
         assert_eq!(
-            url_at_cell(1, 3, &chars, &tags, window_start, &[]),
+            url_at_cell(
+                1,
+                3,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
             Some("https://row2.example.com".to_string())
         );
     }
@@ -563,7 +719,15 @@ mod url_at_cell_tests {
 
         // Buffer row 10, col 2 → screen_row = 0, flat_idx = 2.
         assert_eq!(
-            url_at_cell(10, 2, &chars, &tags, window_start, &[]),
+            url_at_cell(
+                10,
+                2,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
             Some("https://scroll.example.com".to_string())
         );
     }
@@ -575,7 +739,18 @@ mod url_at_cell_tests {
         let tags = vec![url_tag(0, 5, "https://example.com")];
         let window_start = 10;
 
-        assert_eq!(url_at_cell(5, 0, &chars, &tags, window_start, &[]), None);
+        assert_eq!(
+            url_at_cell(
+                5,
+                0,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
+            None
+        );
     }
 
     #[test]
@@ -585,7 +760,18 @@ mod url_at_cell_tests {
         let window_start = 0;
 
         // Col 10 is way past the 3-char row.
-        assert_eq!(url_at_cell(0, 10, &chars, &tags, window_start, &[]), None);
+        assert_eq!(
+            url_at_cell(
+                0,
+                10,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
+            None
+        );
     }
 
     #[test]
@@ -594,7 +780,18 @@ mod url_at_cell_tests {
         let tags: Vec<FormatTag> = Vec::new();
         let window_start = 0;
 
-        assert_eq!(url_at_cell(0, 2, &chars, &tags, window_start, &[]), None);
+        assert_eq!(
+            url_at_cell(
+                0,
+                2,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
+            None
+        );
     }
 
     #[test]
@@ -608,7 +805,15 @@ mod url_at_cell_tests {
         let window_start = 0;
 
         assert_eq!(
-            url_at_cell(0, 2, &chars, &tags, window_start, &[]),
+            url_at_cell(
+                0,
+                2,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
             Some("https://boundary.example.com".to_string())
         );
     }
@@ -627,11 +832,30 @@ mod url_at_cell_tests {
 
         // Col 4 → flat_idx 4, inside [2,5) → match.
         assert_eq!(
-            url_at_cell(0, 4, &chars, &tags, window_start, &[]),
+            url_at_cell(
+                0,
+                4,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
             Some("https://boundary.example.com".to_string())
         );
         // Col 5 → flat_idx 5, NOT inside [2,5) → no match.
-        assert_eq!(url_at_cell(0, 5, &chars, &tags, window_start, &[]), None);
+        assert_eq!(
+            url_at_cell(
+                0,
+                5,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
+            None
+        );
     }
 
     #[test]
@@ -650,15 +874,42 @@ mod url_at_cell_tests {
         let window_start = 0;
 
         assert_eq!(
-            url_at_cell(0, 1, &chars, &tags, window_start, &[]),
+            url_at_cell(
+                0,
+                1,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
             Some("https://first.example.com".to_string())
         );
         assert_eq!(
-            url_at_cell(0, 5, &chars, &tags, window_start, &[]),
+            url_at_cell(
+                0,
+                5,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
             Some("https://second.example.com".to_string())
         );
         // Col 3 is the underscore between URLs — plain tag.
-        assert_eq!(url_at_cell(0, 3, &chars, &tags, window_start, &[]), None);
+        assert_eq!(
+            url_at_cell(
+                0,
+                3,
+                &chars,
+                &natural_widths(&chars),
+                &tags,
+                window_start,
+                &[]
+            ),
+            None
+        );
     }
 }
 

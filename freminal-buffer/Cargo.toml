@@ -27,6 +27,9 @@ bench_fixtures = []
 
 [dev-dependencies]
 criterion.workspace = true
+# `test-utils` exposes the pure-UAX-29 `TChar` constructors the buffer tests and
+# benches build text with; production builds never enable it.
+freminal-common = { path = "../freminal-common", features = ["test-utils"] }
 proptest.workspace = true
 test-log.workspace = true
 

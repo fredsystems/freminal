@@ -42,7 +42,7 @@ fn lf_below_the_margin_on_the_last_row_does_not_scroll() {
     let first: String = buffer.rows()[0]
         .cells()
         .iter()
-        .map(freminal_buffer::cell::Cell::into_utf8)
+        .map(|cell| cell.into_utf8(buffer.clusters()))
         .collect();
     assert_eq!(first.trim_end(), "r0", "the region content is untouched");
 }

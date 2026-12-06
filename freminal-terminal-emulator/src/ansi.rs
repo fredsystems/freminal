@@ -543,8 +543,12 @@ impl FreminalAnsiParser {
             return Err(());
         }
 
-        // NUL (0x00) and DEL (0x7F) are silently ignored
-        if b == 0x00 || b == 0x7F {
+        // NUL (0x00), DEL (0x7F) and the C0 controls with no meaning in ground
+        // state (0x01-0x04, 0x06, 0x10-0x17, CAN 0x18, 0x19, SUB 0x1A,
+        // 0x1C-0x1F) are silently ignored rather than becoming cells. CAN and
+        // SUB cancel a sequence in the states that parse one; in ground state
+        // there is nothing to cancel.
+        if matches!(b, 0x00..=0x04 | 0x06 | 0x10..=0x1A | 0x1C..=0x1F | 0x7F) {
             return Err(());
         }
 
@@ -1596,6 +1600,51 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(combined, b"Hello");
+    }
+
+    /// The C0 bytes with no meaning in the ground state.
+    const IGNORED_GROUND_C0: [u8; 20] = [
+        0x01, 0x02, 0x03, 0x04, 0x06, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
+        0x1A, 0x1C, 0x1D, 0x1E, 0x1F,
+    ];
+
+    #[test]
+    fn unassigned_c0_bytes_are_consumed_in_ground_state() {
+        for b in IGNORED_GROUND_C0 {
+            let mut p = FreminalAnsiParser::new();
+            let mut out = Vec::new();
+            let mut data = Vec::new();
+            assert!(
+                p.ansi_parser_inner_empty(b, &mut data, &mut out).is_err(),
+                "{b:#04x} must be consumed, not queued as data"
+            );
+            assert!(out.is_empty() && data.is_empty(), "{b:#04x} emits nothing");
+        }
+    }
+
+    #[test]
+    fn unassigned_c0_bytes_never_reach_data_through_push() {
+        for b in IGNORED_GROUND_C0 {
+            let mut parser = FreminalAnsiParser::new();
+            assert_eq!(
+                parser.push(&[b'a', b, b'b']),
+                vec![TerminalOutput::Data(b"ab".to_vec())],
+                "{b:#04x} must vanish from the text around it"
+            );
+        }
+    }
+
+    #[test]
+    fn unassigned_c0_bytes_never_reach_data_in_vt52_ground_state() {
+        for b in IGNORED_GROUND_C0 {
+            let mut parser = FreminalAnsiParser::new();
+            parser.vt52_mode = Decanm::Vt52;
+            assert_eq!(
+                parser.push(&[b'a', b, b'b']),
+                vec![TerminalOutput::Data(b"ab".to_vec())],
+                "{b:#04x} must vanish in VT52 ground state"
+            );
+        }
     }
 
     // -------------------------------------------------------------------------

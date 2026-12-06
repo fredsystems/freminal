@@ -329,6 +329,19 @@ with Task 137, which owns key identity. **Scope:** Small.
 
 ---
 
+### B.17 — Paged Cluster-Table Storage
+
+**Severity: Low** | **Reference: Unicode width and segmentation conformance (cluster table)**
+
+The per-pane cluster table keeps its entries in one shared list that a snapshot's view holds;
+the first new entry interned after a snapshot copies the list of entry handles, so a table that
+keeps growing while snapshots are taken costs O(n) per snapshot cycle (bounded by the 1 MiB
+table cap). Paged storage (fixed-size shared pages, a view sharing every full page) would make
+that O(page). **Trigger:** a profile showing cluster-table copy cost in a real workload, or a
+fuzz or trust-boundary finding that drives it. **Scope:** Small to medium.
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**

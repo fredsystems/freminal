@@ -13,7 +13,7 @@
 
 use freminal_common::buffer_states::{modes::declrmm::Declrmm, tchar::TChar};
 
-use crate::{buffer::Buffer, cell::Cell, row::LineWidth};
+use crate::{buffer::Buffer, row::LineWidth};
 
 fn text(s: &str) -> Vec<TChar> {
     s.chars().map(|c| TChar::Ascii(c as u8)).collect()
@@ -30,7 +30,7 @@ fn row_text(buf: &Buffer, index: usize) -> String {
     let text: String = buf.rows()[index]
         .cells()
         .iter()
-        .map(Cell::into_utf8)
+        .map(|cell| cell.into_utf8(buf.clusters()))
         .collect();
     text.trim_end().to_owned()
 }
@@ -38,7 +38,7 @@ fn row_text(buf: &Buffer, index: usize) -> String {
 /// The character in the cell under the cursor.
 fn char_under_cursor(buf: &Buffer) -> String {
     let cursor = buf.cursor();
-    buf.rows()[cursor.pos.y].cells()[cursor.pos.x].into_utf8()
+    buf.rows()[cursor.pos.y].cells()[cursor.pos.x].into_utf8(buf.clusters())
 }
 
 /// 30 characters, so a 20-column screen soft-wraps them over two rows.

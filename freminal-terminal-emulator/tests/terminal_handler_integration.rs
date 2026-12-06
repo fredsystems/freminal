@@ -623,7 +623,7 @@ fn test_process_outputs_delete_lines() {
     let row0_text: String = visible[0]
         .characters()
         .iter()
-        .map(freminal_buffer::cell::Cell::into_utf8)
+        .map(|cell| cell.into_utf8(handler.buffer().clusters()))
         .collect();
     assert!(row0_text.starts_with("AAAAAAAAAA"), "row 0: {row0_text}");
 
@@ -631,7 +631,7 @@ fn test_process_outputs_delete_lines() {
     let row1_text: String = visible[1]
         .characters()
         .iter()
-        .map(freminal_buffer::cell::Cell::into_utf8)
+        .map(|cell| cell.into_utf8(handler.buffer().clusters()))
         .collect();
     assert!(row1_text.starts_with("CCCCCCCCCC"), "row 1: {row1_text}");
 }
@@ -997,10 +997,10 @@ fn wrap_enabled_default() {
 }
 
 #[test]
-fn wrap_disabled_clamps() {
+fn wrap_disabled_overwrites_last_column() {
     // With DECAWM disabled writing 85 chars to an 80-col buffer must:
     // - keep the cursor on row 0
-    // - clamp cursor x to column 79 (last valid column)
+    // - leave the cursor pending-wrap (x = 80)
     // - not create a row 1
     use freminal_common::buffer_states::{
         mode::{Mode, SetMode},
@@ -1024,11 +1024,11 @@ fn wrap_disabled_clamps() {
         0,
         "cursor must remain on row 0 when wrap is disabled"
     );
-    // Cursor must be clamped to the last column.
+    // Cursor must be pending-wrap, past the last column.
     assert_eq!(
         handler.buffer().cursor().pos.x,
-        79,
-        "cursor x must be clamped to 79 (last column) when wrap is disabled"
+        80,
+        "cursor x must be pending-wrap (80) when wrap is disabled"
     );
 }
 
@@ -2149,10 +2149,13 @@ fn test_cpl_with_explicit_count() {
 
 /// Helper: extract the text content from a row, trimming trailing spaces.
 fn row_text(row: &freminal_buffer::row::Row) -> String {
+    // The rows these tests read hold only ASCII, so no cluster is ever
+    // resolved; an empty table makes any cluster show up as U+FFFD.
+    let clusters = freminal_common::buffer_states::cluster_table::ClusterTable::new();
     let s: String = row
         .characters()
         .iter()
-        .map(freminal_buffer::cell::Cell::into_utf8)
+        .map(|cell| cell.into_utf8(&clusters))
         .collect();
     s.trim_end().to_string()
 }
