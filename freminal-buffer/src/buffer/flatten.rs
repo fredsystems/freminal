@@ -106,7 +106,10 @@ pub struct RowCacheEntry {
     /// columns), ascending. Every other entry is a narrow cell (one column), so
     /// the common all-narrow row holds no allocation here, and the merge
     /// expands this into the full per-entry column spans.
-    pub wide_heads: Vec<usize>,
+    ///
+    /// A boxed slice rather than a `Vec`: it never grows after the flatten
+    /// that builds it, and it is two words in the entry instead of three.
+    pub wide_heads: Box<[usize]>,
     /// Per-row format tags with **row-relative** offsets into `chars`.
     pub tags: Vec<FormatTag>,
     /// UTF-8 byte representation of `chars`, used for byte-based URL regex
@@ -120,7 +123,10 @@ pub struct RowCacheEntry {
     pub byte_to_char: Vec<u32>,
     /// Auto-detected URL ranges (character indices). Empty when detection
     /// was disabled or no URLs were found.
-    pub auto_urls: Vec<AutoUrlRange>,
+    ///
+    /// A boxed slice for the same reason as `wide_heads`; it is empty (and
+    /// allocation-free) for nearly every row.
+    pub auto_urls: Box<[AutoUrlRange]>,
     /// Precomputed [`url_detect::row_tail_could_be_wrapped_scheme`] result
     /// for this row's `bytes`. Always `false` when detection was disabled.
     ///
@@ -169,23 +175,25 @@ pub struct RowCacheEntry {
     /// that rebuilds the rest of the entry.
     ///
     /// [`Cell::image_cell`]: crate::cell::Cell::image_cell
-    pub images: Vec<RowImageCell>,
+    ///
+    /// A boxed slice for the same reason as `wide_heads`.
+    pub images: Box<[RowImageCell]>,
 }
 
 impl RowCacheEntry {
     /// Create an empty cache entry. Used by `Default` and for test scaffolding.
     #[must_use]
-    pub const fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             chars: Vec::new(),
-            wide_heads: Vec::new(),
+            wide_heads: Box::default(),
             tags: Vec::new(),
             bytes: Vec::new(),
             byte_to_char: Vec::new(),
-            auto_urls: Vec::new(),
+            auto_urls: Box::default(),
             tail_could_be_wrapped_scheme: false,
             line_width: LineWidth::Normal,
-            images: Vec::new(),
+            images: Box::default(),
         }
     }
 }
@@ -897,7 +905,7 @@ impl Buffer {
         cache
             .iter()
             .flatten()
-            .map(|entry| entry.images.clone())
+            .map(|entry| entry.images.to_vec())
             .collect()
     }
 
@@ -1601,7 +1609,7 @@ impl Buffer {
                 }
                 let row_auto_urls = match refined_auto_urls.get(refined_cursor) {
                     Some((idx, ranges)) if *idx == row_idx => ranges.as_slice(),
-                    _ => &row_entry.auto_urls,
+                    _ => &row_entry.auto_urls[..],
                 };
                 let spliced = splice_auto_urls(&row_entry.tags, row_auto_urls);
 
@@ -2048,9 +2056,9 @@ impl Buffer {
         // Run URL detection on the byte buffer, translate byte offsets into
         // character indices via `byte_to_char`.
         let auto_urls = if auto_detect && !bytes.is_empty() {
-            build_auto_urls(&bytes, &byte_to_char)
+            build_auto_urls(&bytes, &byte_to_char).into_boxed_slice()
         } else {
-            Vec::new()
+            Box::default()
         };
 
         // Precompute the partial-scheme-tail signal once here (see
@@ -2062,14 +2070,14 @@ impl Buffer {
 
         RowCacheEntry {
             chars,
-            wide_heads,
+            wide_heads: wide_heads.into_boxed_slice(),
             tags,
             bytes,
             byte_to_char,
             auto_urls,
             tail_could_be_wrapped_scheme,
             line_width: row.line_width,
-            images,
+            images: images.into_boxed_slice(),
         }
     }
 
@@ -5400,6 +5408,25 @@ mod widths_tests {
         }
     }
 
+    /// The cache holds one `Option<RowCacheEntry>` per buffer row (about ten
+    /// thousand at the default scrollback), and every line feed at capacity
+    /// moves one in and one out, so the entry's size is a hot-path cost. Four
+    /// `Vec`s and three boxed slices plus two small fields fit in 152 bytes;
+    /// adding a field that grows it past that needs a reason.
+    #[test]
+    fn row_cache_entry_stays_within_152_bytes() {
+        assert!(
+            core::mem::size_of::<RowCacheEntry>() <= 152,
+            "RowCacheEntry is {} bytes",
+            core::mem::size_of::<RowCacheEntry>()
+        );
+        assert_eq!(
+            core::mem::size_of::<Option<RowCacheEntry>>(),
+            core::mem::size_of::<RowCacheEntry>(),
+            "the empty slot must not cost extra"
+        );
+    }
+
     #[test]
     fn flatten_row_widths_skip_continuations_and_record_head_spans() {
         let mut buf = Buffer::new(20, 3);
@@ -5409,7 +5436,7 @@ mod widths_tests {
         let entry = Buffer::flatten_row(&rows[0], &buf.clusters, false);
 
         assert_eq!(entry.chars.len(), 5, "continuation cells are skipped");
-        assert_eq!(entry.wide_heads, vec![1, 3]);
+        assert_eq!(&entry.wide_heads[..], &[1, 3]);
     }
 
     #[test]

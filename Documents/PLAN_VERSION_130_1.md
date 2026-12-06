@@ -1500,6 +1500,22 @@ top; a ZWJ sequence the face does not ligate draws its parts side by side.
   `bench_lf_flatten_at_capacity`, `render_terminal_text/feed_data_incremental` and
   `bench_lf_eviction_*`, twice per side against `f171cf67`, same pins; a hot-path regression
   over 5% confirmed on clean runs is a stop.
+- **Fix pass done (2026-12-05).** (1) `RowCacheEntry` is 152 bytes again: `wide_heads`,
+  `auto_urls` and `images` became `Box<[T]>` (no allocation when empty, the common case).
+  **Deviation from the ruling's method:** the URL-mirror fields `bytes` / `byte_to_char` were
+  not boxed, because they are non-empty for every non-empty row whenever URL detection is on
+  (the default), so boxing them adds an allocation per row rebuild; `wide_heads` keeps `usize`
+  (the entry size does not depend on the element type, and nothing bounds row width to a
+  `u16`). A test pins `size_of::<RowCacheEntry>() <= 152`. (3) `handle_data` takes an ASCII
+  shortcut when the chunk is printable ASCII and the previous cell is absent, a printable
+  `Ascii` cell or a `Space`: one single-column cluster per byte into a reusable scratch vector,
+  no decode, segmentation or previous-cell handle; the equivalence test runs 14 previous-cell
+  kinds x 8 chunks x 7 setups against the general path (cells, roles, cursor, REP character).
+  (4) `RowStore::push` no longer copies the entry out of line (0 `memcpy` per burst, was 206);
+  `evict_front` assigns in place, removing 201 more copies per burst that the base also had.
+  Per-burst counters (data, load ~4–5): cycles 154.6k base / 165.5k before / 134.3k fix;
+  instructions 667.8k / 681.5k / 593.9k; L1 misses 10.8k / 15.5k / 11.1k; copy calls 884 / 1099
+  / 671.
 
 #### Final review findings (reviewer pass, 2026-12-05) and proposed dispositions
 
@@ -1565,6 +1581,37 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   and Prepend + letter draws only the Prepend. Not a regression in cluster rendering itself.
   **Ruling: a regression of this branch that must not merge** (attached Devanagari / Thai
   vowel signs, NFD accents and Hebrew points would become invisible). New subtask 134.17.
+- **134.C28 (134.17) — tall stacked marks clipped at the cell top.** Mono glyphs are still
+  clipped to the cell's vertical extent, so a base with several marks above it (Vietnamese
+  stacked diacritics, Thai tone over vowel) can lose the top of the stack. Fixing it means
+  deciding how far a glyph may draw outside its cell vertically and how that interacts with
+  the rows above (damage, clearing, z-order). Task 104 (OSC 66 text sizing) changes per-cell
+  vertical extents and the glyph quad model for scaled cells, so the overflow rule belongs
+  there rather than being decided twice. Schedule: Task 104.
+  **Ruling (2026-12-05):** accepted.
+- **134.C29 (134.17) — a ZWJ sequence the font does not fuse draws its parts side by side,
+  spilling past the cell.** The cell keeps its stored width (2), but each unfused emoji glyph
+  is fitted to its own cell width and placed at the cell origin plus the advances, so the parts
+  draw into the neighbouring cells and over their content. That is not an acceptable fallback:
+  it breaks grid integrity. Approach: confine a cell's glyphs to the cell's column span (draw
+  the first glyph in the cell, clip or drop glyphs that start past the span), checked against
+  kitty's observed rendering of an unfused sequence (behaviour only); a test with a synthetic
+  multi-glyph colour cell shows nothing is drawn outside its columns. Schedule: Task 134,
+  before the 134.17 capture is taken (it changes the render path being measured).
+  **Ruling (2026-12-05):** accepted as scheduled; kitty's rendering may be observed as a
+  tie-breaker, no kitty code copied (GPLv3 clean room); the spec-silent choice is recorded.
+- **134.C30 (134.17) — real-font coverage for Thai, Devanagari and Hebrew.** The bundled font
+  lacks these scripts, so the real-shaper test checks only what the host can shape. Proposal:
+  test-only font fixtures, subset to the code points the tests use (a few kilobytes each),
+  from Noto Sans Thai, Noto Sans Devanagari and Noto Sans Hebrew (SIL Open Font License 1.1,
+  which permits redistribution of subsets with the licence text; an `ATTRIBUTIONS.md` entry
+  with the licence; fixtures under a test-data directory, not shipped in the binary). The real
+  shaper test then asserts each mark's placement on every host. Schedule: Task 134, after
+  134.C29 (subject to the maintainer accepting the fixtures).
+  **Ruling (2026-12-05):** approved. Subset fixtures under a test-data directory, the OFL 1.1
+  text committed beside them, an `ATTRIBUTIONS.md` entry, the exact subset command and source
+  font versions recorded so they can be regenerated, and proof that nothing outside
+  `cfg(test)` / `tests/` reaches them (no `include_bytes!` in shipped code).
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 

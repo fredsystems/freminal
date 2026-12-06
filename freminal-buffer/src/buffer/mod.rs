@@ -881,11 +881,11 @@ impl Buffer {
 
         for entry in self.rows.cache().iter().flatten() {
             row_cache_bytes += entry.chars.capacity() * core::mem::size_of::<TChar>();
-            row_cache_bytes += entry.wide_heads.capacity() * core::mem::size_of::<usize>();
+            row_cache_bytes += entry.wide_heads.len() * core::mem::size_of::<usize>();
             row_cache_bytes += entry.tags.capacity() * core::mem::size_of::<FormatTag>();
             row_cache_bytes += entry.bytes.capacity();
             row_cache_bytes += entry.byte_to_char.capacity() * core::mem::size_of::<u32>();
-            row_cache_bytes += entry.auto_urls.capacity() * core::mem::size_of::<AutoUrlRange>();
+            row_cache_bytes += entry.auto_urls.len() * core::mem::size_of::<AutoUrlRange>();
         }
 
         let blocks_bytes: usize = self

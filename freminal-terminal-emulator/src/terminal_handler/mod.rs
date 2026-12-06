@@ -237,6 +237,16 @@ pub(crate) struct RealPlacement {
     pub placement_instance: u64,
 }
 
+/// Most cells the printable-ASCII chunk buffer keeps between chunks; a longer
+/// chunk's buffer is released after it is used.
+const MAX_RETAINED_ASCII_CELLS: usize = 4096;
+
+/// Whether every byte is printable ASCII (U+0020 through U+007E): text that
+/// decodes to itself and holds nothing a cell discards.
+fn is_printable_ascii_run(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| matches!(byte, b' '..=b'~'))
+}
+
 /// Processes parsed terminal output sequences and drives mutations on the underlying [`Buffer`].
 ///
 /// `TerminalHandler` owns the buffer plus all terminal mode state (cursor style, color palette,
@@ -315,6 +325,9 @@ pub struct TerminalHandler {
     ///
     /// Stored with its width so REP repeats the cell as it was drawn.
     last_graphic_char: Option<Cluster>,
+    /// Cells for a printable-ASCII chunk, kept between chunks so the common
+    /// case of short text runs does not allocate one vector per chunk.
+    ascii_cell_scratch: Vec<Cluster>,
     /// Current working directory reported by the shell via OSC 7.
     ///
     /// Stores the decoded path component from `file://hostname/path`.
@@ -543,6 +556,7 @@ impl TerminalHandler {
             window_commands: Vec::new(),
             pending_command_events: Vec::new(),
             last_graphic_char: None,
+            ascii_cell_scratch: Vec::new(),
             current_working_directory: None,
             shell_histfile: None,
             ftcs_state: FtcsState::default(),
@@ -928,11 +942,23 @@ impl TerminalHandler {
         }
 
         let remapped: Cow<[u8]> = self.charset.translate(data);
+        if is_printable_ascii_run(&remapped) && self.previous_cell_takes_no_ascii() {
+            self.insert_ascii_run(&remapped);
+            return;
+        }
+        self.insert_decoded_text(&remapped);
+    }
+
+    /// The general path of [`Self::handle_data`]: decode, segment against the
+    /// previous cell, attach and insert. Correct for any chunk; the
+    /// printable-ASCII shortcut produces what this produces for the chunks it
+    /// takes.
+    fn insert_decoded_text(&mut self, remapped: &[u8]) {
         // Invalid UTF-8 becomes U+FFFD per maximal subpart and discarded code
         // points are removed, so one bad byte never costs the rest of the
         // chunk. Nothing here can fail: a grapheme the cluster table cannot
         // hold is stored as U+FFFD.
-        let decoded = unicode_cells::decode_terminal_text(&remapped);
+        let decoded = unicode_cells::decode_terminal_text(remapped);
         if decoded.is_empty() {
             return;
         }
@@ -963,6 +989,48 @@ impl TerminalHandler {
         self.handle_data_with_placeholders(&segmented.clusters);
     }
 
+    /// Whether nothing can attach to the cell the cursor sits after when
+    /// printable ASCII follows: there is no such cell, or it is a single
+    /// printable ASCII character or a space.
+    ///
+    /// UAX #29 puts a boundary between two such characters, so an ASCII run
+    /// after one is segmented exactly as if it began a line. Any other
+    /// previous cell may still be continued by ASCII (a Prepend character is),
+    /// so it takes the general path.
+    fn previous_cell_takes_no_ascii(&self) -> bool {
+        self.buffer
+            .previous_cell_for_attach()
+            .is_none_or(|cell| match cell.text {
+                TChar::Ascii(byte) => (0x20..=0x7E).contains(&byte),
+                TChar::Space => true,
+                TChar::Utf8(..) | TChar::Cluster(_) | TChar::NewLine => false,
+            })
+    }
+
+    /// Insert a printable-ASCII chunk that nothing can attach to (see
+    /// [`Self::previous_cell_takes_no_ascii`]): one single-column cell per
+    /// byte, with no decode or segmentation step.
+    ///
+    /// Leaves the handler as the general path does for such a chunk: REP
+    /// repeats the last byte and no placeholder run is in progress. A
+    /// printable-ASCII chunk holds no U+10EEEE, so virtual placements cannot
+    /// change what it inserts.
+    fn insert_ascii_run(&mut self, bytes: &[u8]) {
+        let mut cells = std::mem::take(&mut self.ascii_cell_scratch);
+        cells.clear();
+        cells.extend(bytes.iter().map(|&byte| Cluster {
+            text: TChar::new_from_single_char(byte),
+            width: CellWidth::Single,
+        }));
+        self.last_graphic_char = cells.last().copied();
+        self.prev_placeholder = None;
+        self.insert_clusters_irm_aware(&cells);
+        // A very long chunk (a pasted file) should not pin its buffer.
+        if cells.capacity() <= MAX_RETAINED_ASCII_CELLS {
+            self.ascii_cell_scratch = cells;
+        }
+    }
+
     /// Segment `decoded` against the cell the cursor sits after.
     ///
     /// The previous cell is returned with the segmentation so the caller can
@@ -971,10 +1039,9 @@ impl TerminalHandler {
     /// When the text starts with printable ASCII and the previous cell is
     /// itself a single ASCII byte (or there is none), nothing can attach to
     /// it: UAX #29 puts a boundary between two such characters, so the text
-    /// is segmented as if there were no previous cell, and the previous cell
-    /// is not even read. A previous cell that ends in anything else can still
-    /// be continued by ASCII (a Prepend character is), so that goes through
-    /// the general path.
+    /// is segmented as if there were no previous cell. A previous cell that
+    /// ends in anything else can still be continued by ASCII (a Prepend
+    /// character is), so that goes through the general path.
     ///
     /// In the general path the previous cell's text is resolved and handed to
     /// the segmenter, which needs the cluster table mutably to intern the new
@@ -6326,5 +6393,205 @@ mod tests {
             );
         }
         assert_eq!(handler.buffer.clusters().len(), 1);
+    }
+
+    // ── printable-ASCII shortcut ─────────────────────────────────────────
+
+    /// The visible state a text chunk leaves behind: every cell of every row
+    /// (text and role), the cursor, and what REP would repeat.
+    type TextState = (
+        Vec<Vec<(String, freminal_buffer::cell::CellRole)>>,
+        (usize, usize),
+        Option<(String, usize)>,
+    );
+
+    fn text_state(handler: &TerminalHandler) -> TextState {
+        let buffer = handler.buffer();
+        let rows = buffer
+            .rows()
+            .iter()
+            .map(|row| {
+                row.cells()
+                    .iter()
+                    .map(|cell| (cell.into_utf8(buffer.clusters()), cell.role()))
+                    .collect()
+            })
+            .collect();
+        let pos = buffer.cursor().pos;
+        let rep = handler.last_graphic_char.map(|cluster| {
+            (
+                String::from_utf8_lossy(cluster.text.as_bytes_with(buffer.clusters())).into_owned(),
+                cluster.width.columns(),
+            )
+        });
+        (rows, (pos.x, pos.y), rep)
+    }
+
+    /// How a scenario starts: what is written first, then how the cursor and
+    /// modes are arranged before the chunk under test arrives.
+    #[derive(Clone, Copy)]
+    enum Setup {
+        /// Fresh line, cursor at column 0: no previous cell.
+        Blank,
+        /// The prefix on row 0, cursor right after it.
+        Prefix,
+        /// The prefix fills the 10-column row exactly: pending wrap.
+        PendingWrap,
+        /// A 14-character line soft-wraps; the cursor is at column 0 of the
+        /// continuation row, so the previous cell is the one above.
+        SoftWrapStart,
+        /// DECLRMM with margins 3..8; the prefix wraps inside them and the
+        /// cursor sits at the left margin of the continuation row.
+        MarginStart,
+        /// The prefix, then insert mode.
+        InsertMode,
+        /// The prefix, then autowrap off with the cursor in the last column.
+        NoWrapLastColumn,
+    }
+
+    fn arranged(setup: Setup, prefix: &str) -> TerminalHandler {
+        let mut handler = TerminalHandler::new(10, 5);
+        match setup {
+            Setup::Blank => {}
+            Setup::Prefix => handler.handle_data(prefix.as_bytes()),
+            Setup::PendingWrap => {
+                let filler = "x".repeat(9usize.saturating_sub(prefix.chars().count()));
+                handler.handle_data(format!("{filler}{prefix}").as_bytes());
+            }
+            Setup::SoftWrapStart => {
+                handler.handle_data(format!("abcdefghi{prefix}").as_bytes());
+                handler.handle_data(b"jklm");
+                handler.handle_data(b"\r");
+            }
+            Setup::MarginStart => {
+                handler.process_outputs(&[TerminalOutput::Mode(Mode::Declrmm(Declrmm::Enabled))]);
+                handler.handle_set_left_right_margins(3, 8);
+                handler.handle_cursor_pos(Some(3), Some(1));
+                handler.handle_data(format!("abcdef{prefix}").as_bytes());
+            }
+            Setup::InsertMode => {
+                handler.handle_data(prefix.as_bytes());
+                handler.process_outputs(&[TerminalOutput::Mode(Mode::Irm(Irm::Insert))]);
+            }
+            Setup::NoWrapLastColumn => {
+                handler.handle_data(prefix.as_bytes());
+                handler.process_outputs(&[TerminalOutput::Mode(Mode::Decawm(Decawm::NoAutoWrap))]);
+                handler.handle_cursor_pos(Some(10), Some(1));
+            }
+        }
+        handler
+    }
+
+    /// The shortcut for a printable-ASCII chunk must leave exactly the cells,
+    /// cursor and REP character the general path leaves, whatever the cell
+    /// before it holds and wherever the cursor is.
+    #[test]
+    fn ascii_shortcut_matches_the_general_path() {
+        let prefixes: [&str; 14] = [
+            "a",
+            " ",
+            "\u{00E9}",
+            "e\u{0301}",
+            "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            "\u{4E2D}",
+            "\u{0D4E}",
+            "\u{0600}",
+            "\u{1F468}\u{200D}",
+            "\u{2764}",
+            "\u{1F1FA}",
+            "\u{0E33}",
+            "\u{1F600}",
+            "ab",
+        ];
+        let chunks: [&str; 8] = [
+            "b",
+            "xyz",
+            " ",
+            "0123456789012345",
+            "~",
+            "\u{FE0F}",
+            "\u{0301}c",
+            "\u{200D}d",
+        ];
+        let setups = [
+            Setup::Blank,
+            Setup::Prefix,
+            Setup::PendingWrap,
+            Setup::SoftWrapStart,
+            Setup::MarginStart,
+            Setup::InsertMode,
+            Setup::NoWrapLastColumn,
+        ];
+        let mut shortcut_taken = 0usize;
+        for setup in setups {
+            for prefix in prefixes {
+                for chunk in chunks {
+                    let mut fast = arranged(setup, prefix);
+                    let mut general = arranged(setup, prefix);
+                    assert_eq!(text_state(&fast), text_state(&general), "setup differs");
+
+                    let eligible = is_printable_ascii_run(chunk.as_bytes())
+                        && fast.previous_cell_takes_no_ascii();
+                    if eligible {
+                        shortcut_taken += 1;
+                    }
+                    fast.handle_data(chunk.as_bytes());
+                    general.insert_decoded_text(chunk.as_bytes());
+                    assert_eq!(
+                        text_state(&fast),
+                        text_state(&general),
+                        "prefix {prefix:?}, chunk {chunk:?}, setup {}",
+                        setups
+                            .iter()
+                            .position(
+                                |s| core::mem::discriminant(s) == core::mem::discriminant(&setup)
+                            )
+                            .unwrap_or(usize::MAX)
+                    );
+                }
+            }
+        }
+        assert!(shortcut_taken > 100, "the shortcut was barely exercised");
+    }
+
+    /// A previous cell another code point can still join is never handed to
+    /// the shortcut: ASCII after a Prepend character attaches to it.
+    #[test]
+    fn ascii_after_a_prepend_cell_is_not_taken_by_the_shortcut() {
+        let mut handler = TerminalHandler::new(10, 3);
+        handler.handle_data("\u{0D4E}".as_bytes());
+        assert!(!handler.previous_cell_takes_no_ascii());
+        handler.handle_data(b"a");
+        let cells = handler.buffer().rows()[0].cells();
+        assert_eq!(cells[0].into_utf8(handler.buffer().clusters()), "\u{0D4E}a");
+        assert_eq!(handler.buffer().cursor().pos.x, 1);
+    }
+
+    /// The shortcut accepts only what it can prove: no previous cell, a
+    /// printable ASCII cell and a space.
+    #[test]
+    fn shortcut_previous_cell_classes() {
+        let mut handler = TerminalHandler::new(10, 3);
+        assert!(handler.previous_cell_takes_no_ascii(), "no previous cell");
+        handler.handle_data(b"a");
+        assert!(handler.previous_cell_takes_no_ascii(), "ASCII cell");
+        handler.handle_data(b" ");
+        assert!(handler.previous_cell_takes_no_ascii(), "space");
+        handler.handle_data("\u{00E9}".as_bytes());
+        assert!(!handler.previous_cell_takes_no_ascii(), "non-ASCII cell");
+        handler.handle_data("\u{4E2D}".as_bytes());
+        assert!(!handler.previous_cell_takes_no_ascii(), "wide cell");
+    }
+
+    /// A chunk longer than the retained scratch size still inserts every
+    /// byte, and the scratch does not grow without bound.
+    #[test]
+    fn a_long_ascii_chunk_does_not_pin_its_buffer() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let long = "z".repeat(MAX_RETAINED_ASCII_CELLS + 10);
+        handler.handle_data(long.as_bytes());
+        assert!(handler.ascii_cell_scratch.capacity() <= MAX_RETAINED_ASCII_CELLS);
+        handler.handle_data(b"abc");
+        assert!(handler.ascii_cell_scratch.capacity() >= 3);
     }
 }
