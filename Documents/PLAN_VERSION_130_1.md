@@ -5910,6 +5910,28 @@ What: a `gl-pixel` test glides the cursor across rows whose content does not cha
 other rows do, and asserts no stale cursor pixels remain. Benchmarks per
 `freminal-bench-table` for the damage decision, under the 5% gate.
 
+#### 153.5 — Damage-decision benchmark group
+
+Added 2026-12-06 at the orchestrator's direction: no benchmark covered the damage decision,
+and `performance-benchmarks` requires one before the 5% gate can be applied. Task 155 changes
+the same decision and reuses the group, so it is general rather than cursor-trail-only.
+
+Scope: a `#[doc(hidden)]` benchmark seam (a child module of `widget.rs` re-exported from
+`gui::terminal`) that wraps `build_bounded_damage`, `cursor_only_damage` and
+`decide_frame_damage` behind plain inputs, a `damage_decision` group in
+`freminal/benches/render_loop_bench.rs`, its row in the `freminal-bench-table` catalog, and
+tests for the seam.
+
+What: representative frames with stable ids (cursor-only steady glide, bounded content change
+with a cursor move, many scattered dirty rows, unchanged frame, mixed multi-pane aggregation),
+no GL. The gate baseline runs the same group in a detached worktree at the fork point
+`5c8c491b`, with the seam mirrored uncommitted onto the old code.
+
+Done: seam `freminal::gui::terminal::damage_bench` (`bounded_frame`, `cursor_only_frame`,
+`aggregate`); group `damage_decision`, ids `cursor_only_steady_glide`,
+`bounded_row_and_cursor_move`, `bounded_scattered_rows`, `unchanged_frame`,
+`aggregate_mixed_panes`.
+
 #### 153.C1 — The trail's final snap step is never drawn
 
 - Surface point: task-lead review of 153.1 (`e6b92f61`), reading

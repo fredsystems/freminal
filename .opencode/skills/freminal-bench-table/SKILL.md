@@ -128,6 +128,8 @@ actual group IDs — corrected below).
 | Kitty image animation frame-tick selection                                                                                 | `image_animation_tick`                                                                                                               | `bench_image_animation_tick`       |
 | Kitty image-quad vertex generation                                                                                         | `build_image_verts`                                                                                                                  | `bench_build_image_verts`          |
 | Shaping across frames with a persistent cache: identical redraw, one-line scroll, half-screen rewrite (Task 124 run cache) | `shaping_crossframe` (IDs `shape_visible_identical_redraw`, `shape_visible_scroll_by_one_line`, `shape_visible_persistent_fm_cache`) | `bench_shaping_crossframe`         |
+| Damage decision, pane level, no GL: `build_bounded_damage` / `cursor_only_damage` via the hidden `damage_bench` seam       | `damage_decision` (IDs `cursor_only_steady_glide`, `bounded_row_and_cursor_move`, `bounded_scattered_rows`)                          | `bench_damage_decision`            |
+| Damage decision, terminal-wide aggregation over four panes, no GL: `decide_frame_damage` via the same seam                 | `damage_decision` (IDs `unchanged_frame`, `aggregate_mixed_panes`)                                                                   | `bench_damage_decision`            |
 
 ## freminal/benches/chrome_cost_bench.rs and pane_resolution_bench.rs
 

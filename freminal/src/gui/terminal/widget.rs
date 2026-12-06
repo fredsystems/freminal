@@ -2771,6 +2771,9 @@ fn build_bounded_damage(
     }
 }
 
+#[doc(hidden)]
+pub mod damage_bench;
+
 /// The egui widget that owns and drives the terminal render pipeline.
 ///
 /// `FreminalTerminalWidget` holds shared resources that are common across all
