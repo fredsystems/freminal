@@ -1531,11 +1531,15 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   does; checked again in the fix); tests: base + mark + VS15 stays two columns, and the VS16
   equivalent. If kitty's code tests the base, that is recorded as a difference from kitty
   (spec-first). Schedule: Task 134.
+  **Done.** VS15 tests the last code point like VS16; tests pin base + mark + VS15 (stays two
+  columns) and the VS16 equivalent; the kitty reference corrected.
 - **134.C14 (R2) — REP after a dropped attach repeats text that was never drawn.**
   `handle_data` sets `last_graphic_char` from the attach even when `apply_attach` leaves an
   image cell untouched. Proposed fix: `apply_attach` returns an outcome enum; update
   `last_graphic_char` only when applied; test placeholder + later diacritic + `CSI b`.
   Schedule: Task 134.
+  **Done.** `apply_attach` returns `AttachOutcome { Applied, Ignored }` (image cell,
+  continuation, missing row or cell); REP's character is updated only on `Applied`. See 134.C32.
 - **134.C15 (R3) — untested widening branches in `apply_attach`.** Bottom row of a full primary
   screen (`push_row`), bottom of a partial scroll region, DECLRMM right margin, DECDWL row,
   cell outside the margins, line too narrow, scrollback limit after the wrap. Proposed: one
@@ -1558,6 +1562,10 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
 - **134.C19 (R7) — stale fast-path comment; previous-cell lookup always runs** (it can decompress
   a scrollback block per chunk at column 0 of the top row). Proposed: fix the comment; defer
   the previous-row lookup until the first code point needs it. Schedule: Task 134.
+  **Done in part.** Comments corrected; the duplicate previous-cell lookup per chunk removed
+  (one lookup, passed down). Deferring the lookup past the first code point is not safe (a
+  Prepend cell continues with ASCII; a zero-width code point attaches regardless); a cheaper
+  test would need a per-row "all ASCII" summary, a design change not taken.
 - **134.C20 (R8) — test-only segmentation path in the public API** (`TChar::from_vec`,
   `from_str_lossy`, `new_from_many_chars`, the `insert_text` wrappers segment by pure UAX #29).
   Proposed: route them through `Segmenter` or gate them to tests / `test-utils`; benches move
@@ -1569,6 +1577,8 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
 - **134.C23 (R11) — zeroed 256-byte scratch per chunk when the previous cell is a `Cluster`.**
   Proposed: copy without zeroing (`MaybeUninit`-free: a `String` with capacity or splitting the
   borrows). Schedule: Task 134.
+  **Done.** The zeroed array is replaced by a copy sized to the cluster text (one allocation
+  for a `Cluster` previous cell only).
 - **134.C24 (R12) — stale bookkeeping:** the Task 134 heading says "(stub, v0.13.1)" and the
   Tasks table says `Planned`. The orchestrator updates the table at merge; the task-lead fixes the
   heading. Schedule: Task 134 (heading), orchestrator (table).
@@ -1627,6 +1637,12 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   `FaceId` in `FontManager`, cleared on rebuild like its other per-face caches; output
   identical. Verification: a test that the cached value equals the face's; the cluster row's
   counters. Schedule: Task 134, with the cleanups after 134.C30.
+  **Done.** `FontManager::units_per_em` caches per face, cleared with the shaper cache.
+- **134.C32 (from 134.C14) — widen / narrow attaches that do nothing still report `Applied`.**
+  Paths inside `apply_attach` that end without a change (for example a widen with no room on
+  a line too narrow) return `Applied`, so REP's character becomes the attached text. Approach:
+  return `Ignored` from every path that leaves the cell unchanged; one test per such path,
+  folded into 134.C15's branch tests. Schedule: Task 134, with 134.C15.
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 

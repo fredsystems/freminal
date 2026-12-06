@@ -9,7 +9,7 @@
 //! `Buffer::apply_attach` directly, with attaches built by hand, so every
 //! edge rule is checked without the segmenter in the way.
 
-use freminal_buffer::buffer::{Buffer, PrevCellRef};
+use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef};
 use freminal_buffer::cell::CellRole;
 use freminal_buffer::image_store::{ImagePlacement, ImageProtocol};
 use freminal_buffer::row::{Row, RowJoin, RowOrigin};
@@ -271,7 +271,7 @@ fn a_non_widening_attach_rewrites_the_text_and_leaves_the_cursor() {
 
     let prev = target(&buf);
     let attach = attach(&mut buf, "b\u{301}", CellWidth::Single);
-    buf.apply_attach(prev, attach);
+    assert_eq!(buf.apply_attach(prev, attach), AttachOutcome::Applied);
 
     assert_eq!(text_at(&buf, 0, 1), "b\u{301}");
     assert_eq!(role_at(&buf, 0, 1), CellRole::Narrow);
@@ -571,7 +571,11 @@ fn an_attach_to_an_image_cell_leaves_it_untouched() {
 
         let prev = target(&buf);
         let attach = attach(&mut buf, " \u{301}", width);
-        buf.apply_attach(prev, attach);
+        assert_eq!(
+            buf.apply_attach(prev, attach),
+            AttachOutcome::Ignored,
+            "{width:?}"
+        );
 
         assert_eq!(buf.rows()[0].cells()[0], before, "{width:?}");
         let kept = buf.rows()[0].cells()[0]

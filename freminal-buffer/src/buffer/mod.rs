@@ -27,7 +27,7 @@ use crate::{
     row::{Row, RowJoin, RowOrigin},
 };
 
-pub use attach::PrevCellRef;
+pub use attach::{AttachOutcome, PrevCellRef};
 use command_block_log::CommandBlockLog;
 pub use command_block_log::CommandBlocksGeneration;
 use compression::BlockSlot;

@@ -1220,9 +1220,7 @@ fn shape_run_canonical(
 fn run_units_per_em(run: &TextRun, font_manager: &FontManager) -> f32 {
     if run.char_widths.contains(&0) {
         font_manager
-            .swash_font_ref(run.face_id)
-            .map(|font_ref| font_ref.metrics(&[]).units_per_em)
-            .filter(|&upem| upem != 0)
+            .units_per_em(run.face_id)
             .map_or(1.0, f32::from)
     } else {
         1.0

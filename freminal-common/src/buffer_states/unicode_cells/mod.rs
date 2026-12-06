@@ -261,19 +261,22 @@ enum Policy {
 }
 
 /// The width a natural-width cell takes on when `c` is appended to it, if that
-/// changes it. `first` and `last` are the first and last code points of the
-/// cell's text before `c` is appended.
+/// changes it. `last` is the last code point of the cell's text before `c` is
+/// appended.
 ///
 /// `VS16` widens a single-column cell whose text ends in an emoji that has a
-/// wide presentation; `VS15` narrows a double-column cell whose base is such an
-/// emoji; THAI CHARACTER SARA AM and LAO VOWEL SIGN AM widen a single-column
-/// cell. This is the only place these effects are decided.
-fn width_effect(width: CellWidth, first: char, last: char, c: char) -> Option<CellWidth> {
+/// wide presentation; `VS15` narrows a double-column cell whose text ends in
+/// such an emoji (the kitty protocol's "Unicode variation selectors" rule for
+/// both selectors is "the last code point in the previous cell", so a mark
+/// between the base and the selector stops it taking effect); THAI CHARACTER SARA AM and LAO VOWEL SIGN
+/// AM widen a single-column cell. This is the only place these effects are
+/// decided.
+fn width_effect(width: CellWidth, last: char, c: char) -> Option<CellWidth> {
     match (c, width) {
         (VS16, CellWidth::Single) if in_table(EMOJI_VS16_WIDENS, u32::from(last)) => {
             Some(CellWidth::Double)
         }
-        (VS15, CellWidth::Double) if in_table(EMOJI_VS15_NARROWS, u32::from(first)) => {
+        (VS15, CellWidth::Double) if in_table(EMOJI_VS15_NARROWS, u32::from(last)) => {
             Some(CellWidth::Single)
         }
         (THAI_SARA_AM | LAO_AM, CellWidth::Single) => Some(CellWidth::Double),
@@ -313,7 +316,7 @@ pub fn natural_width(text: &str) -> CellWidth {
             continue;
         }
         len = grown;
-        if let Some(next) = width_effect(width, first, last, c) {
+        if let Some(next) = width_effect(width, last, c) {
             width = next;
         }
         last = c;
@@ -352,12 +355,7 @@ impl<'a> Working<'a> {
 
     /// The width this cell takes on when `c` is appended, if it changes.
     fn width_after(&self, c: char) -> Option<CellWidth> {
-        width_effect(
-            self.width,
-            self.text.chars().next()?,
-            self.text.chars().next_back()?,
-            c,
-        )
+        width_effect(self.width, self.text.chars().next_back()?, c)
     }
 
     /// Append `c`, applying the width effects and the byte cap of `policy`.
@@ -486,7 +484,7 @@ impl Segmenter {
     ///
     /// Attaching `VS16` widens a single-column cell whose text ends in an
     /// emoji that has a wide presentation; `VS15` narrows a double-column cell
-    /// whose base is such an emoji; THAI CHARACTER SARA AM and LAO VOWEL SIGN
+    /// whose text ends in such an emoji; THAI CHARACTER SARA AM and LAO VOWEL SIGN
     /// AM widen a single-column cell. These effects apply only to a cell whose
     /// width source is [`WidthSource::Natural`]; the code point is appended
     /// regardless. A code point that would take a cell past
@@ -1152,6 +1150,24 @@ mod tests {
     #[test]
     fn vs15_does_not_narrow_a_cjk_cell() {
         assert_eq!(cells_of("中\u{FE0E}"), vec![cell("中\u{FE0E}", Double)]);
+    }
+
+    #[test]
+    fn vs15_after_a_mark_does_not_narrow_because_the_last_code_point_is_the_mark() {
+        let text = "\u{1F600}\u{0301}\u{FE0E}";
+        assert_eq!(cells_of(text), vec![cell(text, Double)]);
+        assert_eq!(natural_width(text), Double);
+        let (out, table) = segment(Some(natural("\u{1F600}\u{0301}", Double)), "\u{FE0E}");
+        assert_eq!(attached(&out, &table), Some(cell(text, Double)));
+    }
+
+    #[test]
+    fn vs16_after_a_mark_does_not_widen_because_the_last_code_point_is_the_mark() {
+        let text = "\u{2764}\u{0301}\u{FE0F}";
+        assert_eq!(cells_of(text), vec![cell(text, Single)]);
+        assert_eq!(natural_width(text), Single);
+        let (out, table) = segment(Some(natural("\u{2764}\u{0301}", Single)), "\u{FE0F}");
+        assert_eq!(attached(&out, &table), Some(cell(text, Single)));
     }
 
     #[test]

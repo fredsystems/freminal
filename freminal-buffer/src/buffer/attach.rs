@@ -51,6 +51,16 @@ pub struct PrevCellRef {
     pub source: WidthSource,
 }
 
+/// What [`Buffer::apply_attach`] did with an attach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachOutcome {
+    /// The cell was rewritten (and widened or narrowed if its width changed).
+    Applied,
+    /// The cell was left exactly as it was: it holds an image, is a wide
+    /// character's continuation, or no longer exists.
+    Ignored,
+}
+
 impl Buffer {
     /// The margin-derived `(wrap_col, wrap_start_col)` before any per-row
     /// DECDWL/DECDHL halving: the right margin plus one and the left margin
@@ -175,17 +185,18 @@ impl Buffer {
     /// rewritten and its width does not change, so the image is neither
     /// disturbed nor re-stamped. Placeholder cells for the Kitty Unicode
     /// placeholder protocol are image cells, so a diacritic that arrives after
-    /// its placeholder was already placed is dropped here.
-    pub fn apply_attach(&mut self, prev: PrevCellRef, attach: Attach) {
+    /// its placeholder was already placed is dropped here. The result says
+    /// whether that happened, so a caller does not treat dropped text as drawn.
+    pub fn apply_attach(&mut self, prev: PrevCellRef, attach: Attach) -> AttachOutcome {
         if prev.row >= self.rows.len() {
-            return;
+            return AttachOutcome::Ignored;
         }
         self.ensure_decompressed(prev.row..prev.row + 1);
         let Some(target) = self.rows[prev.row].char_at(prev.col) else {
-            return;
+            return AttachOutcome::Ignored;
         };
         if target.has_image() || target.is_continuation() {
-            return;
+            return AttachOutcome::Ignored;
         }
         let current = if target.is_head() {
             CellWidth::Double
@@ -199,6 +210,7 @@ impl Buffer {
                 self.rows[prev.row].replace_cell_text(prev.col, attach.text);
             }
         }
+        AttachOutcome::Applied
     }
 
     /// Narrow the wide character `prev` names (a VS15 attach); see

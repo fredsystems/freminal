@@ -497,6 +497,13 @@ pub struct FontManager {
     /// or DPI, so the remaining entries stay valid.
     plan_cache: RefCell<FxHashMap<PlanKey, Arc<harfrust::ShapePlan>>>,
 
+    /// Per-face cache of the font's units per em, read lazily by
+    /// [`Self::units_per_em`]. It depends only on the face's bytes, so it is
+    /// invalidated exactly like `shaper_cache`: `rebuild` clears it and
+    /// `set_font_size` / `update_pixels_per_point` evict the `FaceId::System(_)`
+    /// entries. `None` means the face is not loaded or reports zero.
+    units_per_em_cache: RefCell<FxHashMap<FaceId, Option<u16>>>,
+
     /// Authoritative cell width in integer pixels.
     cell_width: u32,
 
@@ -615,6 +622,7 @@ impl FontManager {
             fallback_metrics_cache: RefCell::new(FxHashMap::default()),
             shaper_cache: RefCell::new(FxHashMap::default()),
             plan_cache: RefCell::new(FxHashMap::default()),
+            units_per_em_cache: RefCell::new(FxHashMap::default()),
             cell_width,
             cell_height,
             ascent,
@@ -843,8 +851,8 @@ impl FontManager {
         Some(shaper.shape(buffer, options))
     }
 
-    /// Drop every cached shaper and shape plan whose `FaceId` is
-    /// `FaceId::System(_)`.
+    /// Drop every cached shaper, shape plan and units-per-em value whose
+    /// `FaceId` is `FaceId::System(_)`.
     ///
     /// Called when `system_faces` has just been cleared (`set_font_size`,
     /// `update_pixels_per_point`): `FaceId::System(idx)` indexes into that
@@ -860,6 +868,9 @@ impl FontManager {
         self.plan_cache
             .borrow_mut()
             .retain(|(face_id, ..), _| !matches!(face_id, FaceId::System(_)));
+        self.units_per_em_cache
+            .borrow_mut()
+            .retain(|face_id, _| !matches!(face_id, FaceId::System(_)));
     }
 
     /// Build (but do not cache) a [`CachedShaper`] for `face_id`. Called from
@@ -903,6 +914,27 @@ impl FontManager {
     #[must_use]
     pub fn swash_font_ref(&self, face_id: FaceId) -> Option<swash::FontRef<'_>> {
         self.loaded_face(face_id)?.as_font_ref()
+    }
+
+    /// The font units per em of `face_id`, which converts shaper positions
+    /// (font units) to ems.
+    ///
+    /// `None` when the face is not loaded or reports zero. Cached per face:
+    /// asking swash for the face's metrics parses its tables, and shaping
+    /// asks on every run-cache miss.
+    #[must_use]
+    pub fn units_per_em(&self, face_id: FaceId) -> Option<u16> {
+        if let Some(cached) = self.units_per_em_cache.borrow().get(&face_id) {
+            return *cached;
+        }
+        let computed = self
+            .swash_font_ref(face_id)
+            .map(|font_ref| font_ref.metrics(&[]).units_per_em)
+            .filter(|&upem| upem != 0);
+        self.units_per_em_cache
+            .borrow_mut()
+            .insert(face_id, computed);
+        computed
     }
 
     /// Get the swash `CacheKey` for a given `FaceId`.
@@ -1051,6 +1083,7 @@ impl FontManager {
         // consistency.
         self.shaper_cache.borrow_mut().clear();
         self.plan_cache.borrow_mut().clear();
+        self.units_per_em_cache.borrow_mut().clear();
 
         if effective_family_changed {
             Ok(RebuildResult::FamilyChanged)
@@ -2674,6 +2707,64 @@ mod tests {
             fm.plan_cache_len(),
             0,
             "plan cache must be cleared by rebuild()"
+        );
+    }
+
+    /// The cached units per em is the face's own value, on the first read
+    /// (computed) and on every later one (cached), and an unloaded face has none.
+    #[test]
+    fn cached_units_per_em_equals_the_faces() {
+        let fm = default_manager();
+        for face_id in [
+            FaceId::PrimaryRegular,
+            FaceId::PrimaryBold,
+            FaceId::PrimaryItalic,
+            FaceId::PrimaryBoldItalic,
+        ] {
+            let direct = fm
+                .swash_font_ref(face_id)
+                .map(|font_ref| font_ref.metrics(&[]).units_per_em)
+                .filter(|&upem| upem != 0);
+            assert!(direct.is_some(), "{face_id:?} reports units per em");
+            assert!(!fm.units_per_em_cache.borrow().contains_key(&face_id));
+            assert_eq!(fm.units_per_em(face_id), direct, "{face_id:?}: computed");
+            assert_eq!(
+                fm.units_per_em_cache.borrow().get(&face_id),
+                Some(&direct),
+                "{face_id:?}: stored"
+            );
+            assert_eq!(fm.units_per_em(face_id), direct, "{face_id:?}: cached");
+        }
+        assert_eq!(fm.units_per_em(FaceId::System(usize::MAX)), None);
+    }
+
+    /// `rebuild` drops cached units per em, and a size change evicts only the
+    /// `System(_)` entries, like the shaper cache.
+    #[test]
+    fn units_per_em_cache_is_invalidated_with_the_shaper_cache() {
+        let config = Config::default();
+        let mut fm = FontManager::new(&config, 1.0).unwrap();
+        let _ = fm.units_per_em(FaceId::PrimaryRegular);
+        fm.units_per_em_cache
+            .borrow_mut()
+            .insert(FaceId::System(0), Some(1));
+        assert_eq!(fm.units_per_em_cache.borrow().len(), 2);
+
+        let _ = fm.set_font_size(fm.font_size_pt() + 4.0).unwrap();
+        assert_eq!(fm.units_per_em_cache.borrow().len(), 1);
+        assert!(
+            fm.units_per_em_cache
+                .borrow()
+                .contains_key(&FaceId::PrimaryRegular),
+            "a size change keeps the primary face's value"
+        );
+
+        let mut new_config = config;
+        new_config.font.size = 24.0;
+        let _ = fm.rebuild(&new_config, 1.0).unwrap();
+        assert!(
+            fm.units_per_em_cache.borrow().is_empty(),
+            "rebuild must clear the cache"
         );
     }
 

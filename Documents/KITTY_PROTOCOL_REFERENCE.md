@@ -1777,8 +1777,10 @@ listed under "Documented differences from kitty (text cells)" below.
   - **VS16** (`U+FE0F`) widens a one-column cell to two when the cell's text ends in
     a code point that `emoji-sequences.txt` lists as `Basic_Emoji` followed by
     `FE0F`;
-  - **VS15** (`U+FE0E`) narrows a two-column cell to one when its first code point
-    is a `Basic_Emoji` without `FE0F`;
+  - **VS15** (`U+FE0E`) narrows a two-column cell to one when the cell's text ends
+    in a code point that is a `Basic_Emoji` without `FE0F` (the spec tests the last
+    code point for both selectors, so a mark between the emoji and the selector
+    prevents the change);
   - **SARA AM** (`U+0E33`) and **LAO AM** (`U+0EB3`), the two spacing marks that
     carry width, widen a one-column cell to two.
 - **Cell cap.** A cell holds at most 256 bytes of text. A code point that would
