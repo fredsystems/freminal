@@ -63,7 +63,10 @@ impl CursorQuadPx {
 /// framebuffer's top-left origin.
 #[derive(Debug, Clone, Copy)]
 pub struct DamageGeometryPx {
-    /// Cell width in physical pixels.
+    /// Cell width in physical pixels. The current decision does not read it
+    /// (the cursor quads carry their own widths); it is part of the stable
+    /// input so an older version of the decision that derives cells from it
+    /// can be benchmarked with the same inputs.
     pub cell_width: f32,
     /// Cell height (the row height) in physical pixels.
     pub cell_height: f32,

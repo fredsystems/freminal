@@ -20,7 +20,13 @@
 //! `capture_damage_scissored_sequence`, one scissor per reported rect. A
 //! negative control withholds the previous quad from the same damage
 //! calls and must leave stale pixels, which proves the assertions can see
-//! the defect.
+//! the defect. A second control reproduces the original defect: it damages
+//! the real cursor rows instead of the drawn quads.
+//!
+//! The check is per-rect under-coverage: every reported rect is presented
+//! on its own. It does not exercise production's single bounding-box
+//! `PresentRegion`, `DamageHistory` or buffer age, and the per-rect clear to
+//! transparent black stands in for the windowing layer's scissored clear.
 
 use conv2::ConvUtil;
 use freminal_common::themes::CATPPUCCIN_MOCHA;
@@ -106,14 +112,23 @@ const GLIDE: [GlideStep; 5] = [
     },
 ];
 
-/// Whether the damage calls are told about the quad drawn on the previous
-/// frame.
+/// What the damage calls of the glide are built from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PreviousQuadDamage {
-    /// The production behaviour: the previous drawn quad is damaged.
-    Included,
-    /// The negative control: the previous quad is withheld.
-    Omitted,
+enum CursorDamageModel {
+    /// The production behaviour: the drawn quads, previous and current, are
+    /// damaged.
+    DrawnQuads,
+    /// A negative control: the previous drawn quad is withheld.
+    DrawnQuadsWithoutPrevious,
+    /// A negative control reproducing the original defect: the real cursor
+    /// cell is damaged instead of the drawn quads. The real cursor is at the
+    /// glide's target cell from the first step on, and the trail only
+    /// animates the drawn quad toward it. Content-changing frames damage the
+    /// real rows of the previous and current real cells as full-width runs
+    /// and no quads; cursor-only frames damage the current quad plus the
+    /// previous real cell, and only when the real cell changed (so, once the
+    /// real cell has reached the target, not at all).
+    RealCursorCells,
 }
 
 /// A complete glide, presented through damage-scissored frames, beside a
@@ -138,7 +153,7 @@ const fn frame_at(col_centi: u16, row_centi: u16, content: ChangedRowContent) ->
 /// The bounded-damage inputs of a frame whose only cursor sources are its two
 /// quads: nothing is selected, hovered or searched.
 const fn cursor_spans(
-    current: CursorQuadRect,
+    current: Option<CursorQuadRect>,
     previous: Option<CursorQuadRect>,
 ) -> BoundedDamageSpans<'static> {
     BoundedDamageSpans {
@@ -148,7 +163,7 @@ const fn cursor_spans(
         previous_hover: None,
         current_search_rows: &[],
         previous_search_rows: &[],
-        current_cursor_quad: Some(current),
+        current_cursor_quad: current,
         previous_cursor_quad: previous,
     }
 }
@@ -163,9 +178,78 @@ fn scissors_of(damage: PaneFrameDamage) -> Vec<(i32, i32, i32, i32)> {
     }
 }
 
+/// The fixed surroundings every step's damage decision runs in.
+struct DamageEnv {
+    geometry: RowDamageGeometry,
+    layout: FoldLayout,
+    fb_height_px: i32,
+}
+
+/// What one glide step's damage decision is built from.
+struct StepDamageInputs {
+    model: CursorDamageModel,
+    kind: StepKind,
+    /// The quad drawn on this step.
+    current: CursorQuadRect,
+    /// The quad drawn on the previous frame, as production tracks it, or
+    /// `None` when the model withholds it.
+    drawn_previous: Option<CursorQuadRect>,
+    /// The previous real cursor cell's quad, or `None` when the real cell
+    /// did not change since the previous step.
+    real_vacated_quad: Option<CursorQuadRect>,
+    /// The previous and current real cursor rows.
+    real_rows: (u16, u16),
+}
+
+/// The repaint kind and damage `inputs.model` reports for one glide step.
+fn step_damage(inputs: &StepDamageInputs, env: &DamageEnv) -> (StepRepaint, PaneFrameDamage) {
+    let real_cells = inputs.model == CursorDamageModel::RealCursorCells;
+    match inputs.kind {
+        StepKind::ContentChange(_) => {
+            let (rows, spans) = if real_cells {
+                (
+                    vec![
+                        CHANGED_ROW,
+                        usize::from(inputs.real_rows.0),
+                        usize::from(inputs.real_rows.1),
+                    ],
+                    cursor_spans(None, None),
+                )
+            } else {
+                (
+                    vec![CHANGED_ROW],
+                    cursor_spans(Some(inputs.current), inputs.drawn_previous),
+                )
+            };
+            (
+                StepRepaint::FullRebuild,
+                build_bounded_damage(
+                    &ChangedRows::Rows(rows),
+                    spans,
+                    &env.layout.row_map,
+                    &env.layout,
+                    env.geometry,
+                    EmptyBoundedDamage::Full,
+                ),
+            )
+        }
+        StepKind::CursorOnly => {
+            let previous = if real_cells {
+                inputs.real_vacated_quad
+            } else {
+                inputs.drawn_previous
+            };
+            (
+                StepRepaint::CursorOnly,
+                cursor_only_damage(inputs.current, previous, 0.0, 0.0, env.fb_height_px),
+            )
+        }
+    }
+}
+
 /// Run the glide, or `Ok(None)` when this environment has no GL context (the
 /// shared guard decides skip versus fail).
-fn run_glide(previous_damage: PreviousQuadDamage, what: &str) -> TestResult<Option<GlideRun>> {
+fn run_glide(model: CursorDamageModel, what: &str) -> TestResult<Option<GlideRun>> {
     let initial = frame_at(START_CENTI.0, START_CENTI.1, ChangedRowContent::Plain);
     // Probing with the initial frame alone keeps the skip policy in one
     // place; everything after it needs the context the probe just proved.
@@ -183,15 +267,31 @@ fn run_glide(previous_damage: PreviousQuadDamage, what: &str) -> TestResult<Opti
         vp_top_px: 0.0,
         fb_height_px: vp_h,
     };
-    let layout = FoldLayout {
-        flat_window_start: 0,
-        row_map: RowMap::new(ROWS, &[]),
-        render_skip: 0,
+    let env = DamageEnv {
+        geometry,
+        layout: FoldLayout {
+            flat_window_start: 0,
+            row_map: RowMap::new(ROWS, &[]),
+            render_skip: 0,
+        },
+        fb_height_px: vp_h,
     };
     let quad_of =
         |frame: &SyntheticFrame| CursorQuadRect::of(&synthetic_cursor(frame), cell_w, cell_h);
 
+    // The real cursor cell is the integer part of a position in hundredths of
+    // a cell. Before the glide it is the start cell; from the first step on
+    // it is the target cell, the glide's final position.
+    let real_cell_of = |col_centi: u16, row_centi: u16| (col_centi / 100, row_centi / 100);
+    let Some(target) = GLIDE.last() else {
+        return Err("the glide has no steps".into());
+    };
+    let target_real = real_cell_of(target.col_centi, target.row_centi);
+    let real_cell_quad =
+        |(col, row): (u16, u16)| quad_of(&frame_at(col * 100, row * 100, ChangedRowContent::Plain));
+
     let mut quads = vec![quad_of(&initial)];
+    let mut previous_real = real_cell_of(START_CENTI.0, START_CENTI.1);
     let mut content = ChangedRowContent::Plain;
     let mut last_frame = initial;
     let mut steps = Vec::new();
@@ -201,33 +301,30 @@ fn run_glide(previous_damage: PreviousQuadDamage, what: &str) -> TestResult<Opti
         }
         let frame = frame_at(step.col_centi, step.row_centi, content);
         let current = quad_of(&frame);
-        let previous = match previous_damage {
-            PreviousQuadDamage::Included => quads.last().copied(),
-            PreviousQuadDamage::Omitted => None,
+        let current_real = target_real;
+        let previous = match model {
+            CursorDamageModel::DrawnQuads => quads.last().copied(),
+            CursorDamageModel::DrawnQuadsWithoutPrevious | CursorDamageModel::RealCursorCells => {
+                None
+            }
         };
-        let (repaint, damage) = match step.kind {
-            StepKind::ContentChange(_) => (
-                StepRepaint::FullRebuild,
-                build_bounded_damage(
-                    &ChangedRows::Rows(vec![CHANGED_ROW]),
-                    cursor_spans(current, previous),
-                    &layout.row_map,
-                    &layout,
-                    geometry,
-                    EmptyBoundedDamage::Full,
-                ),
-            ),
-            StepKind::CursorOnly => (
-                StepRepaint::CursorOnly,
-                cursor_only_damage(current, previous, 0.0, 0.0, vp_h),
-            ),
+        let inputs = StepDamageInputs {
+            model,
+            kind: step.kind,
+            current,
+            drawn_previous: previous,
+            real_vacated_quad: (current_real != previous_real)
+                .then(|| real_cell_quad(previous_real)),
+            real_rows: (previous_real.1, current_real.1),
         };
+        let (repaint, damage) = step_damage(&inputs, &env);
         steps.push(DamageScissoredStep {
             frame,
             repaint,
             scissors: scissors_of(damage),
         });
         quads.push(current);
+        previous_real = current_real;
         last_frame = frame;
     }
 
@@ -297,7 +394,7 @@ fn cursor_pixels_only_in_quad(
 /// and no earlier quad still shows the cursor colour.
 #[test]
 fn a_gliding_cursor_leaves_no_stale_pixels_under_damage_scissoring() -> TestResult<()> {
-    let Some(run) = run_glide(PreviousQuadDamage::Included, "cursor-trail-glide")? else {
+    let Some(run) = run_glide(CursorDamageModel::DrawnQuads, "cursor-trail-glide")? else {
         return Ok(());
     };
 
@@ -323,7 +420,11 @@ fn a_gliding_cursor_leaves_no_stale_pixels_under_damage_scissoring() -> TestResu
 /// fresh render, proving the assertions above can detect the defect.
 #[test]
 fn omitting_the_previous_quad_from_damage_leaves_stale_cursor_pixels() -> TestResult<()> {
-    let Some(run) = run_glide(PreviousQuadDamage::Omitted, "cursor-trail-glide-control")? else {
+    let Some(run) = run_glide(
+        CursorDamageModel::DrawnQuadsWithoutPrevious,
+        "cursor-trail-glide-control",
+    )?
+    else {
         return Ok(());
     };
 
@@ -343,6 +444,47 @@ fn omitting_the_previous_quad_from_damage_leaves_stale_cursor_pixels() -> TestRe
             .is_some_and(|differing| differing > 0),
         "withholding the previous quad must leave the framebuffer different \
          from a fresh render of the final state"
+    );
+    Ok(())
+}
+
+/// The second negative control, reproducing the original defect: the real
+/// cursor sits at the glide's target cell while the trail draws the quad at
+/// animated positions behind it, so damaging the real cursor rows (as
+/// full-width row runs) and the real cursor cell, never the quads actually
+/// drawn, misses the old quads. Stale cursor pixels must remain among the
+/// earlier quads and the framebuffer must differ from a fresh render.
+///
+/// Modelling the real cell as the integer part of each animated position
+/// instead would not reproduce the defect here: the previous real cell and
+/// row runs then happen to cover every drawn quad of this glide.
+#[test]
+fn damaging_real_cursor_rows_instead_of_drawn_quads_leaves_stale_cursor_pixels() -> TestResult<()> {
+    let Some(run) = run_glide(
+        CursorDamageModel::RealCursorCells,
+        "cursor-trail-glide-real-rows-control",
+    )?
+    else {
+        return Ok(());
+    };
+
+    let mut stale_quads = 0;
+    for index in 0..run.quads.len().saturating_sub(1) {
+        if cursor_pixels_only_in_quad(&run.presented, &run.quads, index)? > 0 {
+            stale_quads += 1;
+        }
+    }
+    assert!(
+        stale_quads > 0,
+        "damaging only the real cursor rows must leave stale cursor pixels \
+         among the earlier quads"
+    );
+    assert!(
+        run.presented
+            .differing_pixels(&run.fresh, 0)
+            .is_some_and(|differing| differing > 0),
+        "damaging only the real cursor rows must leave the framebuffer \
+         different from a fresh render of the final state"
     );
     Ok(())
 }

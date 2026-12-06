@@ -4540,6 +4540,9 @@ mod evaluate_frame_dirty_state_tests {
     /// evaluate the frame, build the draw params from the outcome and the
     /// animated position exactly as `show` does, and take the quad's extent
     /// at a 10x20 cell size.
+    ///
+    /// The `CursorDrawParams` construction mirrors the one in `show()`, because
+    /// `show()` cannot run without a live egui `Ui`.
     fn quad_for_snapshot_with_fold(
         mut snap: TerminalSnapshot,
         block: freminal_common::buffer_states::command_block::CommandBlock,
@@ -4567,6 +4570,10 @@ mod evaluate_frame_dirty_state_tests {
     /// drawn on a higher screen row than `cursor_pos.y`. The drawn quad (the
     /// extent the next frame erases) must sit on that translated row, not the
     /// real one.
+    ///
+    /// This pins the fold translation of the animated position the recorded
+    /// quad is built from. The old untranslated `prev.y` path was removed
+    /// structurally, so there is nothing left to exercise there.
     #[test]
     fn cursor_quad_follows_the_fold_translated_screen_row() {
         // Rows 1..=3 are folded into one placeholder, so the 5-row window
@@ -4590,6 +4597,10 @@ mod evaluate_frame_dirty_state_tests {
     /// cursor row is shifted into snapshot space, collapsed through the fold,
     /// and only then mapped to the screen. Skipping the extra-row shift or the
     /// fold translation lands on a different row.
+    ///
+    /// This pins the fold and extra-rows translation of the animated position
+    /// the recorded quad is built from. The old untranslated `prev.y` path was
+    /// removed structurally, so there is nothing left to exercise there.
     #[test]
     fn cursor_quad_follows_extra_rows_and_fold_translation() {
         // Buffer rows 0..=19, 5-row window at the bottom (start 15), two extra

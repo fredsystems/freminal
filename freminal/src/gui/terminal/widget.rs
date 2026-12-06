@@ -86,6 +86,9 @@ use super::super::renderer::gpu_profiling::LOG_TARGET as GPU_TIMING_LOG_TARGET;
 use std::time::Duration;
 use tracing::error;
 
+#[doc(hidden)]
+pub mod damage_bench;
+
 // ─── Fold-placeholder helpers ────────────────────────────────────
 
 /// Format the placeholder text shown on a collapsed fold-row.
@@ -2466,6 +2469,11 @@ pub(super) fn pane_damage_for_full_rebuild(
 /// is no previous quad when nothing was drawn last frame (hidden, or blink
 /// off), and then there is nothing to erase.
 ///
+/// The current cell is included even when nothing is drawn this frame (hidden
+/// or blink-off) on purpose: an empty cell list would resolve to
+/// `CursorOnly(None)` (degenerate, a whole-window `Full`), and the over-report
+/// of one cell is harmless.
+///
 /// Extracted from `show()` so the damage decision can be tested without a
 /// live egui `Ui`.
 pub(super) fn cursor_only_damage(
@@ -2704,6 +2712,14 @@ fn build_bounded_damage(
     // must escalate rather than be dropped, or stale cursor pixels would
     // survive.
     //
+    // Damage-model classification of that `Full`: it is the audited GLOBAL
+    // "degenerate/unresolvable cursor damage" category, the same one
+    // `CursorOnly(None)` belongs to. The cursor bound cannot be established,
+    // so no smaller complete extent exists, and dropping it would
+    // under-report (stale pixels). In practice it is unreachable for an
+    // on-screen pane: a drawn quad lies inside the viewport, and therefore
+    // inside the framebuffer.
+    //
     // The rects are written straight into the result below (no intermediate
     // collection), so the outer `Option` of `resolve` carries "did not
     // resolve" and the inner one "no quad was drawn".
@@ -2783,9 +2799,6 @@ fn build_bounded_damage(
         crate::gui::renderer::PaneFrameDamage::Region(rects)
     }
 }
-
-#[doc(hidden)]
-pub mod damage_bench;
 
 /// The egui widget that owns and drives the terminal render pipeline.
 ///
@@ -7687,13 +7700,18 @@ mod cursor_only_damage_tests {
     /// Whether `rect` (bottom-left origin) covers the top-left-origin pixel
     /// extent `(x, y, width, height)`.
     fn covers(rect: PaneDamageRect, (x, y, width, height): (f32, f32, f32, f32)) -> bool {
-        let fb_height: f32 = f32::from(i16::try_from(FB_HEIGHT).unwrap_or(0));
+        let to_f32 = |value: i32| -> f32 {
+            value
+                .approx_as::<f32>()
+                .expect("a test pixel extent converts to f32")
+        };
+        let fb_height = to_f32(FB_HEIGHT);
         let gl_bottom = fb_height - (y + height);
         let gl_top = fb_height - y;
-        let left = f32::from(i16::try_from(rect.x).unwrap_or(0));
-        let right = f32::from(i16::try_from(rect.x + rect.width).unwrap_or(0));
-        let bottom = f32::from(i16::try_from(rect.y).unwrap_or(0));
-        let top = f32::from(i16::try_from(rect.y + rect.height).unwrap_or(0));
+        let left = to_f32(rect.x);
+        let right = to_f32(rect.x + rect.width);
+        let bottom = to_f32(rect.y);
+        let top = to_f32(rect.y + rect.height);
         left <= x && right >= x + width && bottom <= gl_bottom && top >= gl_top
     }
 

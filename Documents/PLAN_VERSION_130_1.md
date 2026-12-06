@@ -5932,7 +5932,15 @@ Done: seam `freminal::gui::terminal::damage_bench` (`bounded_frame`, `cursor_onl
 `bounded_row_and_cursor_move`, `bounded_scattered_rows`, `unchanged_frame`,
 `aggregate_mixed_panes`.
 
-**Capture 1 (2026-12-06), base `5c8c491b` vs branch `a6659dea`.** Interleaved base, branch,
+**Captures 1 and 2 are superseded by capture 3; the gate is judged on capture 3.** The final
+review found (R1) that the base mirror they ran against added the previous cell on every
+cursor-only frame. `5c8c491b`'s real arm added it only when the real cell changed, and in the
+bench input both quads sit in the same real cell. So the base side did more work than the old
+code, which could flatter the branch, `cursor_only_steady_glide` most of all. Their
+`aggregate_mixed_panes` inputs also differed per side (R2): they were each side's own
+pane-level results. They are kept below for the record.
+
+**Capture 1 (2026-12-06, superseded), base `5c8c491b` vs branch `a6659dea`.** Interleaved base, branch,
 base, branch. The quiet test passed before every side (CPU PSI some avg10 0.00, vmstat idle
 96%). Log: `/home/fred/GitHub/freminal-153/target/153-bench.log` (uptime, PSI and vmstat
 before and after each side). Criterion means, ns per frame:
@@ -5953,15 +5961,21 @@ before and after each side). Criterion means, ns per frame:
   three `from_cursor_cells` calls and a second `Vec`. The extra rect is inherent to the fix,
   since a cursor rect may not be widened to a full-width row.
 - Base seam: the baseline tree's `damage_bench.rs` is a mirrored wrapper, not the shipped code
-  path. It reproduces what `5c8c491b`'s `show()` computed: the real cursor rows
+  path. It mirrors what `5c8c491b`'s `show()` computed: the real cursor rows
   (`floor(quad.y / cell_h)`) as `BoundedDamageSpans::{current,previous}_cursor_row`, and the
   inline cursor-only arm (current cell plus the previous real cell scaled by its row's line
-  width). It lives uncommitted in `/home/fred/GitHub/freminal-153-base`.
+  width). It lives uncommitted in `/home/fred/GitHub/freminal-153-base`. Correction (review
+  R1): for captures 1 and 2 the mirror added the previous cell unconditionally. The old arm
+  added it only when the real cell changed, and the mirror was fixed to match before
+  capture 3. The mirror's bounded path also computes `floor(quad.y / cell_h)` inside the timed
+  call, where the old `show()` received the row precomputed, which charges the base a few
+  extra ns.
 - Ruling (user, 2026-12-06): option A only. Write the cursor rects straight into the result
   `Vec` with capacity reserved and no intermediate `Vec`; no behaviour change; re-capture.
   Whether to accept what remains is the user's decision.
 
-**Capture 2 (2026-12-06), base `5c8c491b` mirror vs branch `af2aaf92`** (the option A trim).
+**Capture 2 (2026-12-06, superseded), base `5c8c491b` mirror vs branch `af2aaf92`** (the
+option A trim).
 Same procedure. The quiet test waited once (PSI 2.76) before base r3, then passed before every
 side (PSI some avg10 at most 0.83, idle 95-97%). Log:
 `/home/fred/GitHub/freminal-153/target/153-bench-2.log`. Criterion means, ns per frame:
@@ -5974,11 +5988,14 @@ side (PSI some avg10 at most 0.83, idle 95-97%). Log:
 | `unchanged_frame`             | 16.06   | 15.67     | 16.40   | 15.42     | -2.4% / -6.0%   |
 | `aggregate_mixed_panes`       | 58.63   | 56.30     | 61.35   | 64.44     | -4.0% / +5.0%   |
 
-- No id is over 5% on both runs. `bounded_row_and_cursor_move` is back within noise of the
-  base. `aggregate_mixed_panes` reached +5.0% in r4 only, against -4.0% in r3. Its code path
-  (`decide_frame_damage`) is unchanged by this task, so the variation is in its inputs' rect
-  counts or is noise.
-- Awaiting the user's decision on accepting the result.
+- No id was over 5% on both runs. `bounded_row_and_cursor_move` was back within noise of the
+  base. `aggregate_mixed_panes` reached +5.0% in r4 only, against -4.0% in r3, on inputs that
+  differed per side (R2).
+- The `bounded_scattered_rows` speed-up comes from the trim's up-front capacity
+  (`screen_rows.len()` plus the cursor rects), not from the cursor change (review R12).
+- This capture was read as a gate pass, and the user's provisional "accept what remains" was
+  not needed. Superseded by capture 3 (R1), with the corrected mirror and literal aggregation
+  inputs.
 
 #### 153.C1 — The trail's final snap step is never drawn
 
@@ -6001,6 +6018,26 @@ side (PSI some avg10 at most 0.83, idle 95-97%). Log:
 - Scheduling: this task, after 153.4 and before the final review.
 - Done: a change of the visual position across the animation update counts as a cursor-state
   change, so the converging frame takes the cursor-only path.
+
+#### 153.C2 — No test drives `show()`'s per-arm choice of the drawn quad
+
+- Surface point: final review of the Task 153 branch (finding R3).
+- Impact: the fix depends on `show()` choosing the quad each arm records:
+  - `drawn_quad = cache.previous_cursor_quad` in the reuse branch;
+  - `CursorQuadRect::drawn(..)` in the cursor-only arm and in the full-rebuild arm;
+  - the `cursor_state_changed`-gated `BoundedDamageSpans` quad fields.
+
+  Each piece called from there is unit-tested, and so is the pixel behaviour of the decision
+  functions. But if an arm stopped setting `drawn_quad`, or the reuse branch reset it, no test
+  would fail. The gap is inherited: no test can run `show()` without a live egui `Ui`.
+- Scope of fix: a `show()`-level test harness (headless egui `Context`, built pane state, the
+  GL paint callback not executed) able to run two frames and inspect
+  `PaneRenderCache::previous_cursor_quad` and `last_frame_cursor_damage`. Do not extract a
+  helper only to make a test possible (`freminal-extend-or-extract`).
+- Verification: tests that fail if any arm records the wrong quad, through `show()` itself.
+- Scheduling: Task 155 (missing-repaint audit). It audits the same `show()` damage paths and
+  needs the same harness to pin its fixes. If Task 155's decomposition does not take it, it
+  moves to Task 156 Phase 2, which also changes this decision.
 
 **Out of scope.** Presenting several rects instead of one bounding box
 (`PresentRegion::Region` is a single `DamageRect`). That is measured in Task 156.

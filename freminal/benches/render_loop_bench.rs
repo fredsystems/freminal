@@ -35,8 +35,8 @@ use freminal::gui::colors::cursor_f;
 use freminal::gui::font_manager::{FontManager, GlyphStyle};
 use freminal::gui::ligature_shaping::LigatureShaping;
 use freminal::gui::renderer::{
-    BackgroundFrame, CursorBlinkPhase, CursorDrawParams, FgRenderOptions, PaneFrameDamage,
-    build_background_instances, build_foreground_instances,
+    BackgroundFrame, CursorBlinkPhase, CursorDrawParams, FgRenderOptions, PaneDamageRect,
+    PaneFrameDamage, build_background_instances, build_foreground_instances,
 };
 use freminal::gui::shaping::ShapingCache;
 use freminal::gui::terminal::cursor_appearance::CursorAppearance;
@@ -2261,6 +2261,9 @@ fn bench_chrome_frame_record(c: &mut Criterion) {
 /// terminal-wide aggregation over panes (`unchanged_frame`,
 /// `aggregate_mixed_panes`). It is pure CPU: no GL, no egui, no snapshot.
 ///
+/// The aggregation inputs are literal `PaneFrameDamage` values, so they do not
+/// depend on the pane-level decision under test.
+///
 /// Every input is built outside the timed closure; only the decision runs
 /// inside it. The grid is 80 columns by 50 rows with 10x20 px cells (an
 /// 800 px wide viewport in a 1000 px tall framebuffer), and the cursor quads
@@ -2288,19 +2291,51 @@ fn bench_damage_decision(c: &mut Criterion) {
     let layout = BenchLayout::identity(ROWS);
     let scattered_rows: Vec<usize> = (0..ROWS).step_by(3).collect();
 
-    // The three pane-level results, computed once, double as the inputs of the
-    // aggregation benches.
-    let glide = cursor_only_frame(Some(previous), current, geometry);
-    let row_and_cursor = bounded_frame(&[30], Some(previous), Some(current), geometry, &layout);
-    let scattered = bounded_frame(
-        &scattered_rows,
-        Some(previous),
-        Some(current),
-        geometry,
-        &layout,
-    );
+    // The aggregation inputs are literal values, not the pane-level results
+    // above, so they stay identical on both sides of a before/after
+    // comparison whatever the pane-level decision under test returns.
+    // Rects are physical pixels with a bottom-left origin in the 1000 px tall
+    // framebuffer; the last pane is 17 full-width row runs, every third row.
     let unchanged_panes = vec![PaneFrameDamage::Unchanged; 4];
-    let mixed_panes = vec![glide, row_and_cursor, PaneFrameDamage::Unchanged, scattered];
+    let mixed_panes = vec![
+        PaneFrameDamage::CursorOnly(Some(PaneDamageRect {
+            x: 28,
+            y: 922,
+            width: 24,
+            height: 44,
+        })),
+        PaneFrameDamage::Region(vec![
+            PaneDamageRect {
+                x: 0,
+                y: 580,
+                width: 800,
+                height: 20,
+            },
+            PaneDamageRect {
+                x: 28,
+                y: 922,
+                width: 24,
+                height: 44,
+            },
+            PaneDamageRect {
+                x: 120,
+                y: 300,
+                width: 200,
+                height: 40,
+            },
+        ]),
+        PaneFrameDamage::Unchanged,
+        PaneFrameDamage::Region(
+            (0..17)
+                .map(|run| PaneDamageRect {
+                    x: 0,
+                    y: 980 - 60 * run,
+                    width: 800,
+                    height: 20,
+                })
+                .collect(),
+        ),
+    ];
 
     let mut group = c.benchmark_group("damage_decision");
 
