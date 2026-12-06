@@ -2568,6 +2568,20 @@ ligature and placeholder rows awaits the user; those benches stay unchanged. Aft
 counters on the seven rows (data), then "ready for capture"; the capture waits for the bench
 answer.
 
+**Fix pass done (134.17b).** (A) the rebase pushes into `Vec::with_capacity(template.len())`;
+(B) `rebased_x` skips `mul_add` for a zero offset (bit-identical, tested over 8 x 8 x 7 x 6
+values); (C) `build_shaped_glyphs` dispatches runs with no zero-width entry to
+`place_single_code_point_cells` (the pre-cluster placement), which declines when two
+consecutive glyphs share a code point; everything else goes to `place_glyphs_by_cell`; an
+equivalence test compares the paths field for field on ASCII, operators, box drawing, block
+elements and CJK with ligatures off and on, plus a mixed line; (D) `GlyphScratch` owned by the
+`ShapingCache` is cleared and refilled per run. Each shortcut was broken deliberately and a test
+failed. Counters (data, per iteration, cycles base / before / fix): `persistent_fm_cache` 2.15M
+/ 2.41M / 2.18M, `scroll_by_one_line` 1.10M / 1.27M / 1.16M, `ligatures_off` 3.00M / 3.07M /
+2.92M, `ligatures_on` 5.18M / 5.19M / 5.16M, `partial_dirty` 153.8k / 162.6k / 155.4k;
+mallocs now at or below base; instructions still +5.5% / +8.8% above base on the two
+crossframe rows (the larger `TemplateGlyph`, not authorised to change).
+
 | Benchmark (group/id)                                                    | base j     | HEAD j     | change j    | base k     | HEAD k     | change k     |
 | ----------------------------------------------------------------------- | ---------- | ---------- | ----------- | ---------- | ---------- | ------------ |
 | bench_lf_eviction_at_capacity/compressed                                | 154.415 us | 120.742 us | -21.8%      | 148.007 us | 129.548 us | -12.5%       |

@@ -155,6 +155,9 @@ pub struct ShapingCache {
     stats: ShapingCacheStats,
     /// Content-addressed run-level glyph-template cache.
     run_cache: RunCache,
+    /// Buffers the glyph placement of a run-cache miss fills and clears,
+    /// kept between runs so a miss does not allocate them again.
+    glyph_scratch: GlyphScratch,
 }
 
 /// Content-addressed key for [`RunCache`].
@@ -364,6 +367,7 @@ impl ShapingCache {
             entries: Vec::new(),
             stats: ShapingCacheStats::default(),
             run_cache: RunCache::default(),
+            glyph_scratch: GlyphScratch::default(),
         }
     }
 
@@ -552,7 +556,7 @@ impl ShapingCache {
             template
         } else {
             self.stats.run_misses = self.stats.run_misses.saturating_add(1);
-            let glyphs = shape_run_canonical(run, font_manager, ligatures);
+            let glyphs = shape_run_canonical(run, font_manager, ligatures, &mut self.glyph_scratch);
             let template: GlyphTemplate = Arc::from(glyphs);
             self.run_cache.current.insert(key, Arc::clone(&template));
             template
@@ -1060,7 +1064,7 @@ fn shape_single_run(
     cell_width: f32,
     ligatures: LigatureShaping,
 ) -> ShapedRun {
-    let template = shape_run_canonical(run, font_manager, ligatures);
+    let template = shape_run_canonical(run, font_manager, ligatures, &mut GlyphScratch::default());
     build_shaped_run_from_template(
         run,
         &template,
@@ -1089,6 +1093,7 @@ fn shape_run_canonical(
     run: &TextRun,
     font_manager: &FontManager,
     ligatures: LigatureShaping,
+    scratch: &mut GlyphScratch,
 ) -> Vec<TemplateGlyph> {
     let is_emoji_face = run.face_id == FaceId::Emoji;
 
@@ -1107,33 +1112,43 @@ fn shape_run_canonical(
                 // Positions are in font units; they only matter for a cell of
                 // more than one code point (a width-0 entry), so the face's
                 // units-per-em is looked up only for those runs.
-                let units_per_em = if run.char_widths.contains(&0) {
-                    font_manager
-                        .swash_font_ref(run.face_id)
-                        .map(|font_ref| font_ref.metrics(&[]).units_per_em)
-                        .filter(|&upem| upem != 0)
-                        .map_or(1.0, f32::from)
-                } else {
-                    1.0
-                };
                 let shaped = ShaperOutput {
                     infos: output.glyph_infos(),
                     positions: output.glyph_positions(),
-                    units_per_em,
+                    units_per_em: run_units_per_em(run, font_manager),
                 };
 
                 // Map shaped glyphs back to canonical column offsets.
+                scratch.fill(&run.text, &run.char_widths);
                 build_shaped_glyphs(
                     &shaped,
-                    &run.text,
                     &run.char_widths,
                     0,
                     run.face_id,
                     is_emoji_face,
                     1.0,
+                    scratch,
                 )
             },
         )
+}
+
+/// The font units per em of `run`'s face, which converts the shaper's
+/// positions to ems.
+///
+/// Positions only matter for a cell of more than one code point (a width-0
+/// entry), so the face is consulted only for those runs; any other run gets
+/// `1.0`.
+fn run_units_per_em(run: &TextRun, font_manager: &FontManager) -> f32 {
+    if run.char_widths.contains(&0) {
+        font_manager
+            .swash_font_ref(run.face_id)
+            .map(|font_ref| font_ref.metrics(&[]).units_per_em)
+            .filter(|&upem| upem != 0)
+            .map_or(1.0, f32::from)
+    } else {
+        1.0
+    }
 }
 
 /// Rebase a canonical [`GlyphTemplate`] (`col_start = 0`, pixel
@@ -1159,22 +1174,26 @@ fn build_shaped_run_from_template(
     pixels_per_em: f32,
 ) -> ShapedRun {
     let col_start_f: f32 = run.col_start.approx_as::<f32>().unwrap_or(0.0);
-    let glyphs = template
-        .iter()
-        .filter(|g| {
-            g.confined_to_columns.is_none_or(|columns| {
-                let span_px = columns.approx_as::<f32>().unwrap_or(0.0) * cell_width;
-                g.x_offset_em * pixels_per_em < span_px
-            })
-        })
-        .map(|g| ShapedGlyph {
-            x_px: g
-                .x_offset_em
-                .mul_add(pixels_per_em, (g.glyph.x_px + col_start_f) * cell_width),
+    // Every glyph but a dropped one is kept, so the vector is sized for the
+    // whole template up front; a filtered iterator would report no lower
+    // bound and the vector would grow by reallocation.
+    let mut glyphs = Vec::with_capacity(template.len());
+    for g in template {
+        // Dropped unless the pen position is strictly inside the span; an
+        // unordered comparison (a NaN offset) drops the glyph too.
+        let confined_out = g.confined_to_columns.is_some_and(|columns| {
+            let span_px = columns.approx_as::<f32>().unwrap_or(0.0) * cell_width;
+            (g.x_offset_em * pixels_per_em).partial_cmp(&span_px) != Some(std::cmp::Ordering::Less)
+        });
+        if confined_out {
+            continue;
+        }
+        glyphs.push(ShapedGlyph {
+            x_px: rebased_x(g, col_start_f, cell_width, pixels_per_em),
             y_offset: g.y_offset_em * pixels_per_em,
             ..g.glyph.clone()
-        })
-        .collect();
+        });
+    }
 
     ShapedRun {
         glyphs,
@@ -1185,6 +1204,22 @@ fn build_shaped_run_from_template(
         colors: run.colors,
         url: run.url.clone(),
         blink: run.blink,
+    }
+}
+
+/// The pixel x of a template glyph rebased to `col_start` and `cell_width`:
+/// the cell-grid position plus the font's own offset.
+///
+/// Almost every glyph has no offset (it is alone in its cell), and adding
+/// `0.0 * pixels_per_em` changes nothing, so that case skips the fused
+/// multiply-add, which is a library call on targets without a hardware one.
+/// The results are the same bits either way (see the tests).
+fn rebased_x(g: &TemplateGlyph, col_start: f32, cell_width: f32, pixels_per_em: f32) -> f32 {
+    let on_grid = (g.glyph.x_px + col_start) * cell_width;
+    if g.x_offset_em == 0.0 {
+        on_grid
+    } else {
+        g.x_offset_em.mul_add(pixels_per_em, on_grid)
     }
 }
 
@@ -1216,37 +1251,77 @@ struct CellGlyphs {
     pen: i32,
 }
 
-/// Maps the cluster values `harfrust` reports for one run back to the run's
-/// cells and columns.
-struct RunCells<'a> {
-    /// Per-code-point column widths (the cell's width on its first code
-    /// point, 0 on the rest).
-    char_widths: &'a [usize],
+/// Buffers [`build_shaped_glyphs`] fills for one run and clears for the next,
+/// so placing a run does not allocate them again.
+///
+/// Holding one in the [`ShapingCache`] keeps the capacity across the runs of a
+/// frame; each run overwrites the contents, so nothing carries over.
+#[derive(Debug, Default)]
+struct GlyphScratch {
     /// `(byte offset, char index)` for every char of the run text.
     /// `harfrust` cluster values are byte offsets into the UTF-8 input; the
     /// widths are indexed by char.
     byte_to_char: Vec<(usize, usize)>,
-    /// `cum_cols[i]` is the sum of `char_widths[0..i]`, so the column of any
-    /// char index is an O(1) lookup.
+    /// `cum_cols[i]` is the sum of the run's `char_widths[0..i]`, so the
+    /// column of any char index is an O(1) lookup.
     cum_cols: Vec<usize>,
+    /// The run text as chars, for routing box-drawing code points to the
+    /// procedural renderer.
+    run_chars: Vec<char>,
+}
+
+impl GlyphScratch {
+    /// Overwrite the buffers with the lookups for `run_text` and its widths.
+    fn fill(&mut self, run_text: &str, char_widths: &[usize]) {
+        self.byte_to_char.clear();
+        self.byte_to_char.extend(
+            run_text
+                .char_indices()
+                .enumerate()
+                .map(|(ci, (bi, _))| (bi, ci)),
+        );
+        self.run_chars.clear();
+        self.run_chars.extend(run_text.chars());
+        self.cum_cols.clear();
+        self.cum_cols.reserve(char_widths.len() + 1);
+        self.cum_cols.push(0);
+        for &w in char_widths {
+            self.cum_cols
+                .push(self.cum_cols.last().copied().unwrap_or(0) + w);
+        }
+    }
+}
+
+/// The char index of the glyph at `glyph_idx` with cluster value `cluster`,
+/// or `fallback` when the cluster is not a char boundary.
+fn char_of_cluster(byte_to_char: &[(usize, usize)], cluster: u32, fallback: usize) -> usize {
+    // `u32 -> usize` for byte-offset indexing; lossless on all 64-bit
+    // targets. On hypothetical 32-bit hosts, falls back to 0, which is a
+    // safe sentinel that the binary search handles.
+    let cluster_byte = usize::value_from(cluster).unwrap_or(0);
+    byte_to_char
+        .binary_search_by_key(&cluster_byte, |&(b, _)| b)
+        .map_or_else(|_| fallback, |pos| byte_to_char[pos].1)
+}
+
+/// Maps the cluster values `harfrust` reports for one run back to the run's
+/// cells and columns, over the lookups in a filled [`GlyphScratch`].
+struct RunCells<'a> {
+    /// Per-code-point column widths (the cell's width on its first code
+    /// point, 0 on the rest).
+    char_widths: &'a [usize],
+    /// See [`GlyphScratch::byte_to_char`].
+    byte_to_char: &'a [(usize, usize)],
+    /// See [`GlyphScratch::cum_cols`].
+    cum_cols: &'a [usize],
 }
 
 impl<'a> RunCells<'a> {
-    fn new(run_text: &str, char_widths: &'a [usize]) -> Self {
-        let byte_to_char = run_text
-            .char_indices()
-            .enumerate()
-            .map(|(ci, (bi, _))| (bi, ci))
-            .collect();
-        let mut cum_cols: Vec<usize> = Vec::with_capacity(char_widths.len() + 1);
-        cum_cols.push(0);
-        for &w in char_widths {
-            cum_cols.push(cum_cols.last().copied().unwrap_or(0) + w);
-        }
+    const fn new(char_widths: &'a [usize], scratch: &'a GlyphScratch) -> Self {
         Self {
             char_widths,
-            byte_to_char,
-            cum_cols,
+            byte_to_char: scratch.byte_to_char.as_slice(),
+            cum_cols: scratch.cum_cols.as_slice(),
         }
     }
 
@@ -1258,13 +1333,7 @@ impl<'a> RunCells<'a> {
     /// The char index of the glyph at `glyph_idx` with cluster value
     /// `cluster`, or `fallback` when the cluster is not a char boundary.
     fn char_of_cluster(&self, cluster: u32, fallback: usize) -> usize {
-        // `u32 -> usize` for byte-offset indexing; lossless on all 64-bit
-        // targets. On hypothetical 32-bit hosts, falls back to 0, which is a
-        // safe sentinel that the binary search handles.
-        let cluster_byte = usize::value_from(cluster).unwrap_or(0);
-        self.byte_to_char
-            .binary_search_by_key(&cluster_byte, |&(b, _)| b)
-            .map_or_else(|_| fallback, |pos| self.byte_to_char[pos].1)
+        char_of_cluster(self.byte_to_char, cluster, fallback)
     }
 
     /// The char index where the cell holding `char_idx` starts: a width-0 code
@@ -1344,22 +1413,153 @@ impl<'a> RunCells<'a> {
 /// own x offset) lies inside the span, a test made when the template is
 /// rebased to pixels (see `confined_to_columns`).  A mark positioned over
 /// its base starts inside the span and is unaffected.
+///
+/// A run in which every cell is one code point (no width-0 entry) has no cell
+/// to track across glyphs, so it takes [`place_single_code_point_cells`]
+/// unless the shaper gave one code point several glyphs; every other run takes
+/// [`place_glyphs_by_cell`]. The two produce the same glyphs wherever both
+/// apply.
+///
+/// `scratch` must have been filled for the run (see [`GlyphScratch::fill`]);
+/// it is read, not changed.
 fn build_shaped_glyphs(
     shaped: &ShaperOutput<'_>,
-    run_text: &str,
     char_widths: &[usize],
     col_start: usize,
     face_id: FaceId,
     is_color: bool,
     cell_width: f32,
+    scratch: &GlyphScratch,
+) -> Vec<TemplateGlyph> {
+    if !char_widths.contains(&0)
+        && let Some(glyphs) = place_single_code_point_cells(
+            shaped,
+            char_widths,
+            col_start,
+            face_id,
+            is_color,
+            cell_width,
+            scratch,
+        )
+    {
+        return glyphs;
+    }
+    place_glyphs_by_cell(
+        shaped,
+        char_widths,
+        col_start,
+        face_id,
+        is_color,
+        cell_width,
+        scratch,
+    )
+}
+
+/// [`build_shaped_glyphs`] for a run whose cells are each one code point:
+/// every glyph owns the chars from its own to the next glyph's, with no cell
+/// of several glyphs to follow.
+///
+/// Returns `None` when two consecutive glyphs come from the same code point
+/// (the shaper split one character in two), which only
+/// [`place_glyphs_by_cell`] places.
+fn place_single_code_point_cells(
+    shaped: &ShaperOutput<'_>,
+    char_widths: &[usize],
+    col_start: usize,
+    face_id: FaceId,
+    is_color: bool,
+    cell_width: f32,
+    scratch: &GlyphScratch,
+) -> Option<Vec<TemplateGlyph>> {
+    let infos = shaped.infos;
+    let num_chars = char_widths.len();
+    let cum_cols = scratch.cum_cols.as_slice();
+    let mut glyphs: Vec<TemplateGlyph> = Vec::with_capacity(infos.len());
+    let mut previous_char: Option<usize> = None;
+
+    for (glyph_idx, info) in infos.iter().enumerate() {
+        // Map byte offset to char index. Fallback: glyph index clamped to
+        // range (should only trigger on malformed shaper output).
+        let char_idx = char_of_cluster(
+            &scratch.byte_to_char,
+            info.cluster,
+            glyph_idx.min(num_chars.saturating_sub(1)),
+        );
+        if previous_char == Some(char_idx) {
+            return None;
+        }
+        previous_char = Some(char_idx);
+
+        // A glyph owns the chars from its own up to the next glyph's; the last
+        // glyph owns through the end of the run.
+        let next_char_idx = infos.get(glyph_idx + 1).map_or(num_chars, |next| {
+            char_of_cluster(
+                &scratch.byte_to_char,
+                next.cluster,
+                (glyph_idx + 1).min(num_chars),
+            )
+        });
+
+        let cw = if next_char_idx > char_idx {
+            cum_cols
+                .get(next_char_idx)
+                .copied()
+                .unwrap_or(cum_cols[cum_cols.len() - 1])
+                - cum_cols.get(char_idx).copied().unwrap_or(0)
+        } else {
+            // Defensive: glyph covers zero characters (shouldn't happen).
+            char_widths.get(char_idx).copied().unwrap_or(1)
+        };
+
+        let col_for_glyph = col_start + cum_cols.get(char_idx).copied().unwrap_or(0);
+        let x_px = col_for_glyph.approx_as::<f32>().unwrap_or(0.0) * cell_width;
+
+        // Source char, but only for a single-char glyph: a ligature spanning
+        // several chars has no single source char and must not be treated as
+        // procedural.
+        let source_char = if next_char_idx == char_idx + 1 {
+            scratch.run_chars.get(char_idx).copied().unwrap_or('\0')
+        } else {
+            '\0'
+        };
+
+        glyphs.push(TemplateGlyph {
+            glyph: ShapedGlyph {
+                glyph_id: u16::value_from(info.glyph_id).unwrap_or(0),
+                x_px,
+                y_offset: 0.0,
+                face_id,
+                is_color,
+                cell_width: cw,
+                source_char,
+            },
+            x_offset_em: 0.0,
+            y_offset_em: 0.0,
+            confined_to_columns: None,
+        });
+    }
+
+    Some(glyphs)
+}
+
+/// [`build_shaped_glyphs`] for any run: follows the cell each glyph belongs
+/// to, so a cell of several code points is placed as one.
+fn place_glyphs_by_cell(
+    shaped: &ShaperOutput<'_>,
+    char_widths: &[usize],
+    col_start: usize,
+    face_id: FaceId,
+    is_color: bool,
+    cell_width: f32,
+    scratch: &GlyphScratch,
 ) -> Vec<TemplateGlyph> {
     let infos = shaped.infos;
     let mut glyphs: Vec<TemplateGlyph> = Vec::with_capacity(infos.len());
-    let cells = RunCells::new(run_text, char_widths);
+    let cells = RunCells::new(char_widths, scratch);
 
     // Char-index → source char, for routing box-drawing codepoints to the
     // procedural renderer.
-    let run_chars: Vec<char> = run_text.chars().collect();
+    let run_chars = scratch.run_chars.as_slice();
 
     let to_em = |font_units: i32| -> f32 {
         font_units.approx_as::<f32>().unwrap_or(0.0) / shaped.units_per_em
@@ -2599,14 +2799,16 @@ mod tests {
             positions: &[],
             units_per_em: 1000.0,
         };
+        let mut scratch = GlyphScratch::default();
+        scratch.fill(run_text, char_widths);
         build_shaped_glyphs(
             &shaped,
-            run_text,
             char_widths,
             col_start,
             face_id,
             is_color,
             cell_width,
+            &scratch,
         )
         .into_iter()
         .map(|g| g.glyph)
@@ -4165,18 +4367,20 @@ mod cell_cluster_shaping {
         cell_width: f32,
         face_id: FaceId,
     ) -> Vec<TemplateGlyph> {
+        let mut scratch = GlyphScratch::default();
+        scratch.fill(text, widths);
         build_shaped_glyphs(
             &ShaperOutput {
                 infos,
                 positions,
                 units_per_em: 1000.0,
             },
-            text,
             widths,
             0,
             face_id,
             face_id == FaceId::Emoji,
             cell_width,
+            &scratch,
         )
     }
 
@@ -4845,5 +5049,469 @@ mod cell_cluster_shaping {
         assert_eq!(cache.stats().run_misses, 2, "two keys, two shapes");
         assert_eq!(a.glyphs.iter().map(|g| g.cell_width).sum::<usize>(), 1);
         assert_eq!(b.glyphs.iter().map(|g| g.cell_width).sum::<usize>(), 2);
+    }
+}
+
+/// The paths glyph placement and rebasing take, and the buffers they share:
+/// each shortcut must give exactly what the general computation gives.
+#[cfg(test)]
+mod placement_paths_tests {
+    use super::*;
+    use freminal_common::config::Config;
+
+    fn test_font_manager() -> FontManager {
+        FontManager::new(&Config::default(), 1.0).unwrap()
+    }
+
+    /// Every field of two placed glyphs, bit for bit where they are floats.
+    fn assert_same_template(actual: &[TemplateGlyph], expected: &[TemplateGlyph], ctx: &str) {
+        assert_eq!(actual.len(), expected.len(), "{ctx}: glyph count");
+        for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+            let ctx = format!("{ctx}: glyph {i}");
+            assert_eq!(a.glyph.glyph_id, e.glyph.glyph_id, "{ctx}: glyph id");
+            assert_eq!(
+                a.glyph.x_px.to_bits(),
+                e.glyph.x_px.to_bits(),
+                "{ctx}: x_px"
+            );
+            assert_eq!(
+                a.glyph.y_offset.to_bits(),
+                e.glyph.y_offset.to_bits(),
+                "{ctx}: y_offset"
+            );
+            assert_eq!(a.glyph.face_id, e.glyph.face_id, "{ctx}: face");
+            assert_eq!(a.glyph.is_color, e.glyph.is_color, "{ctx}: colour");
+            assert_eq!(a.glyph.cell_width, e.glyph.cell_width, "{ctx}: cell width");
+            assert_eq!(a.glyph.source_char, e.glyph.source_char, "{ctx}: source");
+            assert_eq!(
+                a.x_offset_em.to_bits(),
+                e.x_offset_em.to_bits(),
+                "{ctx}: x em"
+            );
+            assert_eq!(
+                a.y_offset_em.to_bits(),
+                e.y_offset_em.to_bits(),
+                "{ctx}: y em"
+            );
+            assert_eq!(
+                a.confined_to_columns, e.confined_to_columns,
+                "{ctx}: confinement"
+            );
+        }
+    }
+
+    /// A run of `text` in the primary face with one width per code point.
+    fn run_of(text: &str, widths: &[usize]) -> TextRun {
+        TextRun {
+            col_start: 0,
+            col_count: widths.iter().sum(),
+            face_id: FaceId::PrimaryRegular,
+            style: GlyphStyle::from_format(&FontWeight::Normal, FontDecorationFlags::empty()),
+            font_weight: FontWeight::Normal,
+            font_decorations: FontDecorationFlags::empty(),
+            colors: freminal_common::buffer_states::cursor::StateColors::default(),
+            url: None,
+            text: text.to_string(),
+            char_widths: widths.to_vec(),
+            blink: BlinkState::None,
+        }
+    }
+
+    /// One column per code point, two for the wide ones in `wide`.
+    fn widths_for(text: &str, wide: &str) -> Vec<usize> {
+        text.chars()
+            .map(|c| if wide.contains(c) { 2 } else { 1 })
+            .collect()
+    }
+
+    /// A run placed by the dispatcher, by cell, and (when it applies)
+    /// cell-per-code-point.
+    type PlacedThreeWays = (
+        Vec<TemplateGlyph>,
+        Vec<TemplateGlyph>,
+        Option<Vec<TemplateGlyph>>,
+    );
+
+    /// Shape `run` with the real font and place it three ways: through the
+    /// dispatcher, by cell, and (when every cell is one code point) the
+    /// single-code-point way. Returns `(dispatched, by_cell, single)`.
+    fn placed_three_ways(
+        fm: &FontManager,
+        run: &TextRun,
+        ligatures: LigatureShaping,
+    ) -> PlacedThreeWays {
+        let output = fm
+            .shape_cached(run.face_id, ligatures, &run.text)
+            .expect("the primary face shapes");
+        let shaped = ShaperOutput {
+            infos: output.glyph_infos(),
+            positions: output.glyph_positions(),
+            units_per_em: run_units_per_em(run, fm),
+        };
+        let mut scratch = GlyphScratch::default();
+        scratch.fill(&run.text, &run.char_widths);
+        let dispatched = build_shaped_glyphs(
+            &shaped,
+            &run.char_widths,
+            0,
+            run.face_id,
+            false,
+            1.0,
+            &scratch,
+        );
+        let by_cell = place_glyphs_by_cell(
+            &shaped,
+            &run.char_widths,
+            0,
+            run.face_id,
+            false,
+            1.0,
+            &scratch,
+        );
+        let single = place_single_code_point_cells(
+            &shaped,
+            &run.char_widths,
+            0,
+            run.face_id,
+            false,
+            1.0,
+            &scratch,
+        );
+        (dispatched, by_cell, single)
+    }
+
+    /// Lines of one code point per cell: the single-code-point placement
+    /// gives exactly the by-cell glyphs, with ligatures on and off, for
+    /// narrow, wide and box-drawing cells.
+    #[test]
+    fn single_code_point_placement_matches_the_general_placement() {
+        let fm = test_font_manager();
+        let cases = [
+            ("plain ASCII", "hello world 0123", ""),
+            ("operators", "a -> b == c != d => e <= f :: g // h", ""),
+            (
+                "box drawing",
+                "\u{250C}\u{2500}\u{2500}\u{2510} \u{2502}x\u{2502} \u{2514}\u{2500}\u{2518}",
+                "",
+            ),
+            ("blocks", "\u{2588}\u{2593}\u{2592}\u{2591} ok", ""),
+            (
+                "wide cells",
+                "ab \u{65E5}\u{672C}\u{8A9E} cd",
+                "\u{65E5}\u{672C}\u{8A9E}",
+            ),
+        ];
+        let mut saw_box_source = false;
+        let mut operator_ids: Vec<Vec<u16>> = Vec::new();
+        for (name, text, wide) in cases {
+            let widths = widths_for(text, wide);
+            for ligatures in [LigatureShaping::Disabled, LigatureShaping::Enabled] {
+                let ctx = format!("{name}, {ligatures:?}");
+                let run = run_of(text, &widths);
+                let (dispatched, by_cell, single) = placed_three_ways(&fm, &run, ligatures);
+                let single =
+                    single.unwrap_or_else(|| panic!("{ctx}: single-code-point placement declined"));
+                assert_same_template(&single, &by_cell, &ctx);
+                assert_same_template(&dispatched, &by_cell, &ctx);
+                saw_box_source |= single
+                    .iter()
+                    .any(|g| matches!(g.glyph.source_char, '\u{2500}'..='\u{259F}'));
+                if name == "operators" {
+                    operator_ids.push(single.iter().map(|g| g.glyph.glyph_id).collect());
+                }
+            }
+        }
+        assert!(saw_box_source, "the box-drawing source char must survive");
+        // The bundled font forms its ligatures by substituting glyph ids (not
+        // by merging glyphs), so the two modes must differ in ids for the
+        // ligature mode to have been exercised at all.
+        assert_eq!(operator_ids.len(), 2);
+        assert_ne!(
+            operator_ids[0], operator_ids[1],
+            "ligatures changed nothing"
+        );
+    }
+
+    /// A run holding a cell of several code points goes to the general
+    /// placement alone; it and a run of single-code-point cells (both are the
+    /// two sides of the dispatch) match their general placement.
+    #[test]
+    fn a_run_mixing_single_and_multi_code_point_cells_takes_the_general_path() {
+        let fm = test_font_manager();
+        let text = "ab e\u{0301} \u{65E5}x\u{0308}y";
+        let widths = [1, 1, 1, 1, 0, 1, 2, 1, 0, 1];
+        assert_eq!(text.chars().count(), widths.len());
+        let run = run_of(text, &widths);
+        for ligatures in [LigatureShaping::Disabled, LigatureShaping::Enabled] {
+            let (dispatched, by_cell, _) = placed_three_ways(&fm, &run, ligatures);
+            assert_same_template(&dispatched, &by_cell, "mixed");
+            assert!(
+                dispatched.iter().any(|g| g.confined_to_columns.is_some())
+                    || dispatched.len() < text.chars().count(),
+                "a mark cell must be placed as one cell"
+            );
+        }
+    }
+
+    /// A run with a width-0 entry is never placed cell-per-code-point, even
+    /// when the shaper gives the mark its own cluster: the mark joins its
+    /// base's cell (origin at the base, no columns of its own).
+    #[test]
+    fn a_run_with_a_zero_width_entry_is_placed_by_cell() {
+        let info = |glyph_id: u32, cluster: u32| {
+            let mut info = harfrust::GlyphInfo::default();
+            info.glyph_id = glyph_id;
+            info.cluster = cluster;
+            info
+        };
+        // `e` (byte 0) then U+0301 (byte 1), as two glyphs with their own
+        // clusters.
+        let infos = [info(10, 0), info(11, 1)];
+        let shaped = ShaperOutput {
+            infos: &infos,
+            positions: &[],
+            units_per_em: 1000.0,
+        };
+        let widths = [1, 0];
+        let mut scratch = GlyphScratch::default();
+        scratch.fill("e\u{0301}", &widths);
+        let dispatched = build_shaped_glyphs(
+            &shaped,
+            &widths,
+            0,
+            FaceId::PrimaryRegular,
+            false,
+            1.0,
+            &scratch,
+        );
+        assert_eq!(dispatched.len(), 2);
+        assert!(
+            dispatched[1].glyph.x_px.abs() < f32::EPSILON,
+            "at the base's origin"
+        );
+        assert_eq!(dispatched[1].glyph.cell_width, 0, "no columns of its own");
+        assert_eq!(dispatched[1].confined_to_columns, Some(1));
+    }
+
+    /// One code point that the shaper turned into two glyphs is not a
+    /// single-code-point run: the fast placement declines and the dispatcher
+    /// returns the by-cell glyphs (the second glyph shares the first's cell).
+    #[test]
+    fn a_code_point_split_into_two_glyphs_is_left_to_the_general_placement() {
+        let info = |glyph_id: u32, cluster: u32| {
+            let mut info = harfrust::GlyphInfo::default();
+            info.glyph_id = glyph_id;
+            info.cluster = cluster;
+            info
+        };
+        let infos = [info(10, 0), info(11, 0), info(12, 1)];
+        let shaped = ShaperOutput {
+            infos: &infos,
+            positions: &[],
+            units_per_em: 1000.0,
+        };
+        let widths = [1, 1];
+        let mut scratch = GlyphScratch::default();
+        scratch.fill("ab", &widths);
+        assert!(
+            place_single_code_point_cells(
+                &shaped,
+                &widths,
+                0,
+                FaceId::PrimaryRegular,
+                false,
+                1.0,
+                &scratch
+            )
+            .is_none()
+        );
+        let dispatched = build_shaped_glyphs(
+            &shaped,
+            &widths,
+            0,
+            FaceId::PrimaryRegular,
+            false,
+            1.0,
+            &scratch,
+        );
+        let by_cell = place_glyphs_by_cell(
+            &shaped,
+            &widths,
+            0,
+            FaceId::PrimaryRegular,
+            false,
+            1.0,
+            &scratch,
+        );
+        assert_same_template(&dispatched, &by_cell, "split code point");
+        assert_eq!(dispatched.len(), 3);
+        assert_eq!(
+            dispatched[1].glyph.cell_width, 0,
+            "the second glyph is a further glyph"
+        );
+    }
+
+    /// The scratch holds one run's lookups at a time: filling it for a short
+    /// run after a long one leaves exactly the short run's, with the capacity
+    /// of the long one kept.
+    #[test]
+    fn the_scratch_is_overwritten_per_run_and_keeps_its_capacity() {
+        let mut reused = GlyphScratch::default();
+        reused.fill("long run of text \u{65E5}\u{672C} with width", &[1; 31]);
+        let grown = reused.byte_to_char.capacity();
+        reused.fill("hi", &[1, 1]);
+
+        let mut fresh = GlyphScratch::default();
+        fresh.fill("hi", &[1, 1]);
+        assert_eq!(reused.byte_to_char, fresh.byte_to_char);
+        assert_eq!(reused.cum_cols, fresh.cum_cols);
+        assert_eq!(reused.run_chars, fresh.run_chars);
+        assert!(reused.byte_to_char.capacity() >= grown, "capacity is kept");
+    }
+
+    /// Shaping through a `ShapingCache` (one scratch across runs) gives the
+    /// same glyphs as shaping each run with a scratch of its own.
+    #[test]
+    fn runs_through_one_scratch_match_runs_through_fresh_ones() {
+        let fm = test_font_manager();
+        let runs = [
+            run_of("a -> b == c", &[1; 11]),
+            run_of("e\u{0301}x", &[1, 0, 1]),
+            run_of("hi", &[1, 1]),
+            run_of("\u{250C}\u{2500}\u{2510}", &[1, 1, 1]),
+        ];
+        let mut shared = GlyphScratch::default();
+        for run in &runs {
+            let with_shared = shape_run_canonical(run, &fm, LigatureShaping::Enabled, &mut shared);
+            let with_fresh = shape_run_canonical(
+                run,
+                &fm,
+                LigatureShaping::Enabled,
+                &mut GlyphScratch::default(),
+            );
+            assert_same_template(&with_shared, &with_fresh, &run.text);
+        }
+    }
+
+    // -- rebasing --
+
+    /// The reference rebase: the filtered-iterator form the vector-sized one
+    /// replaced.
+    fn rebase_with_filter(
+        template: &[TemplateGlyph],
+        col_start: usize,
+        cell_width: f32,
+        pixels_per_em: f32,
+    ) -> Vec<ShapedGlyph> {
+        let col_start_f: f32 = col_start.approx_as::<f32>().unwrap_or(0.0);
+        template
+            .iter()
+            .filter(|g| {
+                g.confined_to_columns.is_none_or(|columns| {
+                    let span_px = columns.approx_as::<f32>().unwrap_or(0.0) * cell_width;
+                    g.x_offset_em * pixels_per_em < span_px
+                })
+            })
+            .map(|g| ShapedGlyph {
+                x_px: g
+                    .x_offset_em
+                    .mul_add(pixels_per_em, (g.glyph.x_px + col_start_f) * cell_width),
+                y_offset: g.y_offset_em * pixels_per_em,
+                ..g.glyph.clone()
+            })
+            .collect()
+    }
+
+    fn template_glyph(x_px: f32, x_em: f32, y_em: f32, confined: Option<usize>) -> TemplateGlyph {
+        TemplateGlyph {
+            glyph: ShapedGlyph {
+                glyph_id: 5,
+                x_px,
+                y_offset: 0.0,
+                face_id: FaceId::PrimaryRegular,
+                is_color: false,
+                cell_width: usize::from(confined.is_none()),
+                source_char: '\0',
+            },
+            x_offset_em: x_em,
+            y_offset_em: y_em,
+            confined_to_columns: confined,
+        }
+    }
+
+    /// Skipping the fused multiply-add for a zero offset gives the same
+    /// float bits as doing it, for every grid position and font size tried;
+    /// a nonzero offset still takes it.
+    #[test]
+    fn rebased_x_skips_the_fused_multiply_add_only_when_the_offset_is_zero() {
+        let ppems = [1.0_f32, 8.0, 13.0, 16.5, 20.0, 31.25, 96.0, 1000.5];
+        let widths = [0.5_f32, 1.0, 7.0, 8.4, 9.0, 10.0, 12.375, 33.0];
+        let cols = [0.0_f32, 1.0, 2.0, 7.0, 40.0, 79.0, 199.0];
+        let xs = [0.0_f32, 1.0, 2.0, 3.0, 17.0, 120.0];
+        for ppem in ppems {
+            for cell_width in widths {
+                for col_start in cols {
+                    for x_px in xs {
+                        for zero in [0.0_f32, -0.0] {
+                            let g = template_glyph(x_px, zero, 0.0, None);
+                            let on_grid = (x_px + col_start) * cell_width;
+                            assert_eq!(
+                                rebased_x(&g, col_start, cell_width, ppem).to_bits(),
+                                zero.mul_add(ppem, on_grid).to_bits(),
+                                "zero offset {zero:?}, ppem {ppem}, width {cell_width}, col {col_start}, x {x_px}"
+                            );
+                        }
+                        let g = template_glyph(x_px, 0.125, 0.0, Some(2));
+                        let on_grid = (x_px + col_start) * cell_width;
+                        assert_eq!(
+                            rebased_x(&g, col_start, cell_width, ppem).to_bits(),
+                            0.125_f32.mul_add(ppem, on_grid).to_bits(),
+                            "nonzero offset keeps the fused result"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The vector-sized rebase gives exactly the glyphs the filtered form
+    /// gave, for a template with kept and dropped confined glyphs and
+    /// offsets of both kinds.
+    #[test]
+    fn rebase_matches_the_filtered_form() {
+        let template = vec![
+            template_glyph(0.0, 0.0, 0.0, None),
+            template_glyph(0.0, 0.2, 0.1, Some(1)),
+            template_glyph(0.0, 1.4, 0.0, Some(1)),
+            template_glyph(1.0, 0.0, 0.0, None),
+            template_glyph(1.0, f32::NAN, 0.0, Some(2)),
+            template_glyph(2.0, 0.0, 0.3, Some(2)),
+        ];
+        let mut run = run_of("abcdef", &[1; 6]);
+        run.col_start = 7;
+        for (cell_width, ppem) in [(10.0_f32, 20.0_f32), (8.4, 16.0), (1.0, 1.0)] {
+            let actual = build_shaped_run_from_template(&run, &template, cell_width, ppem).glyphs;
+            let expected = rebase_with_filter(&template, 7, cell_width, ppem);
+            assert_eq!(actual.len(), expected.len(), "kept glyph count");
+            for (a, e) in actual.iter().zip(&expected) {
+                assert_eq!(a.glyph_id, e.glyph_id);
+                assert_eq!(a.x_px.to_bits(), e.x_px.to_bits());
+                assert_eq!(a.y_offset.to_bits(), e.y_offset.to_bits());
+                assert_eq!(a.cell_width, e.cell_width);
+            }
+        }
+    }
+
+    /// Rebasing a template with nothing dropped builds its vector at exactly
+    /// the template's length: no growth by reallocation on the way.
+    #[test]
+    fn rebase_sizes_its_vector_for_the_whole_template() {
+        let template: Vec<TemplateGlyph> = (0..9_u8)
+            .map(|i| template_glyph(f32::from(i), 0.0, 0.0, None))
+            .collect();
+        let run = run_of("abcdefghi", &[1; 9]);
+        let glyphs = build_shaped_run_from_template(&run, &template, 10.0, 20.0).glyphs;
+        assert_eq!(glyphs.len(), 9);
+        assert_eq!(glyphs.capacity(), 9, "sized once, for the whole template");
     }
 }
