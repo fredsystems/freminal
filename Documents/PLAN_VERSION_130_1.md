@@ -6206,6 +6206,13 @@ the hover/cursor-icon resolution in `terminal/widget.rs`, tests. What: the gate 
 the same hover sources that set the cursor icon, so fold placeholders, the gutter strip
 without blocks and per-pane OSC 22 shapes are covered by construction.
 
+Done: the widget publishes `PaneHoverTargets` (gutter strip, fold placeholder rects, OSC 22
+shape) next to its pointer-report inputs; the gate samples it with the widget's own
+`PointerHover::resolve` / `cursor_icon_for` at both endpoints and forces on a difference
+(`hover_target_forced`, its own frame-profiling counter). Per-motion cost: one map lookup and a
+few rect tests per endpoint, no allocation. No benchmark covers the gate (the
+`pane_resolution` benches measure pane-tree functions this does not change), so no capture.
+
 #### 155.2f — Sync-update timeout wake (R8, R9)
 
 Scope: a read-only accessor in `freminal-terminal-emulator/src/interface.rs`,

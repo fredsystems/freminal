@@ -10,6 +10,7 @@
 
 use super::chrome_damage::ChromeSignals;
 use super::panes::PaneId;
+use super::pointer_motion::PaneHoverTargets;
 use super::window::ResizeOverlayState;
 
 /// The exact geometry and input-suppression state the out-of-frame
@@ -216,6 +217,12 @@ pub(super) struct PublishedFrameState {
     /// still-live pane, so a pane closed since the last frame never leaves
     /// a stale entry behind.
     pane_pointer_report_inputs: std::collections::HashMap<PaneId, PanePointerReportInputs>,
+    /// Each live pane's [`PaneHoverTargets`] as of the most recent frame —
+    /// the description of the hover-sensitive targets the pane's
+    /// cursor-icon resolution used, which the out-of-frame pointer-motion
+    /// gate consults. Same rebuilt-every-frame, clear-before-republish
+    /// discipline as `pane_pointer_report_inputs`.
+    pane_hover_targets: std::collections::HashMap<PaneId, PaneHoverTargets>,
 }
 
 impl PublishedFrameState {
@@ -379,6 +386,32 @@ impl PublishedFrameState {
         self.pane_pointer_report_inputs.insert(pane_id, inputs);
     }
 
+    /// The [`PaneHoverTargets`] published for `pane_id` on the most recent
+    /// frame that rendered it, or `None` if that pane has never published
+    /// any (not yet rendered, or closed).
+    pub(super) fn pane_hover_targets(&self, pane_id: PaneId) -> Option<&PaneHoverTargets> {
+        self.pane_hover_targets.get(&pane_id)
+    }
+
+    /// Publish `pane_id`'s [`PaneHoverTargets`] for this frame, as filled in
+    /// by `FreminalTerminalWidget::show` and recorded into that pane's
+    /// `PaneRenderCache`.
+    pub(super) fn publish_pane_hover_targets(
+        &mut self,
+        pane_id: PaneId,
+        targets: &PaneHoverTargets,
+    ) {
+        self.pane_hover_targets.insert(pane_id, targets.clone());
+    }
+
+    /// Clear every published [`PaneHoverTargets`]. Called once, before the
+    /// per-pane render loop begins, alongside
+    /// [`Self::clear_pane_pointer_report_inputs`], so a pane closed since the
+    /// last frame does not leave a stale entry behind.
+    pub(super) fn clear_pane_hover_targets(&mut self) {
+        self.pane_hover_targets.clear();
+    }
+
     /// Clear every published `PanePointerReportInputs`. Called once, before
     /// the per-pane render loop begins, so a pane closed since the last
     /// frame does not leave a stale entry behind.
@@ -392,6 +425,7 @@ mod tests {
     use super::{PanePointerReportInputs, PublishedFrameState};
     use crate::gui::chrome_damage::ChromeSignals;
     use crate::gui::panes::PaneIdGenerator;
+    use crate::gui::pointer_motion::PaneHoverTargets;
     use crate::gui::window::ResizeOverlayState;
 
     fn rect(x: f32, y: f32) -> egui::Rect {
@@ -813,6 +847,65 @@ mod tests {
             state.pane_pointer_report_inputs(pane_b),
             None,
             "a closed pane's stale pointer-report inputs must not survive the clear"
+        );
+    }
+
+    // ── `pane_hover_targets` ────────────────────────────────
+
+    fn hover_targets_with_strip() -> PaneHoverTargets {
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(
+            Some(freminal_common::geometry::Rect::from_min_max(
+                freminal_common::geometry::point(0.0, 0.0),
+                freminal_common::geometry::point(10.0, 100.0),
+            )),
+            std::iter::empty(),
+            freminal_common::buffer_states::pointer_shape::PointerShape::Default,
+        );
+        targets
+    }
+
+    #[test]
+    fn fresh_instance_has_no_pane_hover_targets() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let pane = id_gen.next_id();
+        assert_eq!(PublishedFrameState::new().pane_hover_targets(pane), None);
+    }
+
+    #[test]
+    fn pane_hover_targets_publish_then_read_is_keyed_per_pane() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let pane_a = id_gen.next_id();
+        let pane_b = id_gen.next_id();
+        let mut state = PublishedFrameState::new();
+        let targets = hover_targets_with_strip();
+        state.publish_pane_hover_targets(pane_a, &targets);
+
+        assert_eq!(state.pane_hover_targets(pane_a), Some(&targets));
+        assert_eq!(state.pane_hover_targets(pane_b), None);
+    }
+
+    #[test]
+    fn pane_hover_targets_clear_then_republish_drops_closed_panes() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let pane_a = id_gen.next_id();
+        let pane_b = id_gen.next_id();
+        let mut state = PublishedFrameState::new();
+        let targets = hover_targets_with_strip();
+        state.publish_pane_hover_targets(pane_a, &targets);
+        state.publish_pane_hover_targets(pane_b, &targets);
+
+        state.clear_pane_hover_targets();
+        state.publish_pane_hover_targets(pane_a, &PaneHoverTargets::default());
+
+        assert_eq!(
+            state.pane_hover_targets(pane_a),
+            Some(&PaneHoverTargets::default())
+        );
+        assert_eq!(
+            state.pane_hover_targets(pane_b),
+            None,
+            "a closed pane's stale hover targets must not survive the clear"
         );
     }
 

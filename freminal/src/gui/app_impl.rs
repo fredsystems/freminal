@@ -602,6 +602,7 @@ fn resolve_pointer_observation_for(
                         && !snap.is_alternate_screen
                         && !snap.command_blocks.is_empty(),
                     geometry,
+                    hover_targets: win.published.pane_hover_targets(pane_id),
                 }
             })
         },
@@ -1296,6 +1297,8 @@ impl freminal_windowing::App for FreminalGui {
             observations.current,
             selecting_panes,
         );
+        let hover_target_forced =
+            pointer_motion::hover_target_force(observations.previous, observations.current);
         let unknown_geometry =
             pointer_motion::unknown_geometry_force(observations.previous, observations.current);
         // An in-progress scrollbar drag forces unconditionally,
@@ -1334,6 +1337,7 @@ impl freminal_windowing::App for FreminalGui {
                     unknown_geometry,
                     url_forced,
                     gutter_forced,
+                    hover_target_forced,
                     scrollbar_forced: scrollbar_boundary_forced || scrollbar_drag_forced,
                     selection_forced,
                 },
@@ -1349,6 +1353,7 @@ impl freminal_windowing::App for FreminalGui {
             unknown_geometry,
             url_forced,
             gutter_forced,
+            hover_target_forced,
             scrollbar_boundary_forced,
             scrollbar_drag_forced,
             selection_forced,
@@ -2691,6 +2696,7 @@ impl freminal_windowing::App for FreminalGui {
             // `pane_terminal_origin` derives from it) would linger in
             // `win.published` forever.
             win.published.clear_pane_pointer_report_inputs();
+            win.published.clear_pane_hover_targets();
 
             // The history loaders wake this window through its repaint
             // handle, cloned here because the loop below borrows `win.tabs`.
@@ -2985,6 +2991,11 @@ impl freminal_windowing::App for FreminalGui {
                     pane_id,
                     pane.render_cache.pointer_report_inputs,
                 );
+                // The hover-target description `show()` resolved the cursor
+                // icon against, lifted the same way for the pointer-motion
+                // gate.
+                win.published
+                    .publish_pane_hover_targets(pane_id, &pane.render_cache.hover_targets);
 
                 if copied_to_clipboard {
                     self.route_freminal_toast(
@@ -4215,7 +4226,7 @@ impl freminal_windowing::App for FreminalGui {
                         })
                     ),
                     // Of the `pointer_motion_needs_repaint` calls this flush
-                    // window, how many total, and which of the ten named
+                    // window, how many total, and which of the eleven named
                     // forcing conditions fired on how many of them (non-exclusive --
                     // several can fire on the same call; each counted
                     // independently, see `record_pointer_motion_check`).
@@ -4242,7 +4253,7 @@ impl freminal_windowing::App for FreminalGui {
                      non-zero entries only) over frames_drawn drawn frames for this \
                      window_id, and -- the pointer-motion repaint-gate spike \
                      follow-up -- how many of the last pointer_repaint_checks_total \
-                     `pointer_motion_needs_repaint` calls each of the ten named \
+                     `pointer_motion_needs_repaint` calls each of the eleven named \
                      forcing conditions fired on this flush window \
                      (pointer_repaint_conditions_fired, non-zero entries only, \
                      reset every flush window)"

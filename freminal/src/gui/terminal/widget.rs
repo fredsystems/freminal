@@ -10,6 +10,7 @@ use crate::gui::{
     fonts::{FontConfig, setup_font_files},
     icons::ChromeIcon,
     mouse::PreviousMouseState,
+    pointer_motion::PaneHoverTargets,
     published_frame_state::PanePointerReportInputs,
     shaping::ShapedLine,
     view_state::{LogicalCell, ViewState},
@@ -1834,6 +1835,12 @@ pub struct PaneRenderCache {
     /// must go through the published type's own per-frame rebuild
     /// discipline rather than this field directly.
     pub(in crate::gui) pointer_report_inputs: PanePointerReportInputs,
+    /// The hover-sensitive targets this pane's cursor-icon resolution used
+    /// this frame (gutter strip, fold placeholder rows, OSC 22 shape),
+    /// refreshed in `show()` next to `pointer_report_inputs` and lifted by
+    /// `app_impl` into `PublishedFrameState` for the out-of-frame
+    /// pointer-motion gate.
+    pub(in crate::gui) hover_targets: PaneHoverTargets,
     /// Cross-frame search-overlay damage state: the
     /// highlight rows and popup paint bounds the search overlay actually
     /// drew, so a bounded rebuild can union the old/new extents into its
@@ -1904,6 +1911,7 @@ impl PaneRenderCache {
             last_frame_cursor_damage: crate::gui::renderer::PaneFrameDamage::Unchanged,
             pending_repaint_delay: None,
             pointer_report_inputs: PanePointerReportInputs::default(),
+            hover_targets: PaneHoverTargets::default(),
             search_damage: super::search_damage::SearchDamageState::new(),
             previous_progress: None,
         }
@@ -3103,11 +3111,13 @@ impl FreminalTerminalWidget {
         // We also force one repaint on the frame the pointer leaves so the
         // clearing frame is guaranteed.
         let mut gutter_hovered = false;
+        let mut gutter_strip: Option<Rect> = None;
         if gutter_inset > 0.0 && command_blocks_config.enabled && !snap.is_alternate_screen {
             let gutter_hit_rect = egui::Rect::from_min_max(
                 pane_rect.min,
                 egui::pos2(terminal_rect.min.x, pane_rect.max.y),
             );
+            gutter_strip = Some(gutter_hit_rect);
             let gutter_response = ui.interact(
                 gutter_hit_rect,
                 ui.scope_id().with(("command_block_gutter", pane_id)),
@@ -4583,6 +4593,22 @@ impl FreminalTerminalWidget {
         // four non-scrollbar suppressors) is unchanged by anything between
         // the old and new publish sites, so moving this later changes
         // nothing about them.
+        // Publish the hover-sensitive targets the cursor-icon resolution
+        // below resolves against, from the same sources it reads: the gutter
+        // strip rect registered for gutter hover, the fold placeholder hit
+        // rects, and the snapshot's OSC 22 shape. The out-of-frame gate asks
+        // this description whether the target under the pointer changed, so a
+        // target the resolver knows about is covered without a second list.
+        // Describes the targets only; the icon is still written once, below.
+        cache.hover_targets.refresh(
+            gutter_strip.map(crate::gui::geometry_interop::rect_from_egui),
+            cache
+                .placeholder_hit_rects
+                .iter()
+                .map(|(rect, _)| crate::gui::geometry_interop::rect_from_egui(*rect)),
+            snap.pointer_shape,
+        );
+
         cache.pointer_report_inputs = PanePointerReportInputs {
             terminal_rect,
             cell_size: egui::vec2(logical_cell_w, logical_cell_h),
@@ -5502,7 +5528,7 @@ pub enum SplitBorderHover {
 /// Variants are listed in **descending precedence**: when several apply at
 /// once, the earliest wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PointerTarget {
+pub(in crate::gui) enum PointerTarget {
     /// The command-block gutter strip down the left edge of the pane. A
     /// clickable chrome affordance that sits outside the terminal grid, so it
     /// outranks anything the application asks for.
@@ -5524,18 +5550,18 @@ pub(super) enum PointerTarget {
 /// the right representation. The *precedence* between them, which is the part
 /// that was previously implicit and wrong, lives in [`Self::resolve`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct PointerHover {
+pub(in crate::gui) struct PointerHover {
     /// Pointer is over the command-block gutter strip.
-    pub(super) command_block_gutter: bool,
+    pub(in crate::gui) command_block_gutter: bool,
     /// Pointer is over a collapsed fold placeholder row.
-    pub(super) fold_placeholder: bool,
+    pub(in crate::gui) fold_placeholder: bool,
     /// Pointer is over a hyperlink.
-    pub(super) url: bool,
+    pub(in crate::gui) url: bool,
 }
 
 impl PointerHover {
     /// Reduce the active sources to the single highest-precedence target.
-    pub(super) const fn resolve(self) -> PointerTarget {
+    pub(in crate::gui) const fn resolve(self) -> PointerTarget {
         if self.command_block_gutter {
             PointerTarget::CommandBlockGutter
         } else if self.fold_placeholder {
@@ -5552,7 +5578,10 @@ impl PointerHover {
 ///
 /// Chrome affordances all use the pointing hand; only ordinary terminal
 /// content defers to the application's OSC 22 shape.
-const fn cursor_icon_for(target: PointerTarget, osc22_shape: PointerShape) -> CursorIcon {
+pub(in crate::gui) const fn cursor_icon_for(
+    target: PointerTarget,
+    osc22_shape: PointerShape,
+) -> CursorIcon {
     match target {
         PointerTarget::CommandBlockGutter | PointerTarget::FoldPlaceholder | PointerTarget::Url => {
             CursorIcon::PointingHand
