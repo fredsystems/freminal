@@ -3568,6 +3568,14 @@ the GPU. Whether CPU-side vertex rebuild follows the rows or the box is unverifi
 several rects (one scissored pass per rect, or drawing only damaged instances, plus
 `swap_buffers_with_damage` with a rect list) is measured here, not assumed.
 
+**Committed fix candidate (maintainer ruling, 2026-12-06, from 134.C36).** On a shaping-cache
+hit, `ShapingCache::shape_visible` still hashes every character of every visible line to find
+the cached run, so a hit costs per character. Skip re-hashing a line whose content cannot have
+changed (its row content epoch, or pointer identity of the shared row data, is unchanged), so a
+hit costs per line. Profiled at an estimated 80–90% of `shape_visible_cache_hit`. It adds an
+input to `shape_visible`, so it is designed in Phase 2, but it is on the Phase 2 list whatever
+Phase 1 finds; 156.3 measures its share on the steady workloads.
+
 ### Phase 1 subtasks (Task 156)
 
 Verification, prohibitions and stop condition are as for Task 134's subtasks. Branch
