@@ -1734,7 +1734,8 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   to an out-of-line `hash_other_char` (`#[inline(never)]`, hasher passed by value) because the
   ruled `if let` / `else if` / `match` chain compiled back to the same jump table (objdump); the
   loop now has two conditional branches and a direct call. A test pins the pre-change keys of a
-  line covering every variant (and an offset slice). Capture pending.
+  line covering every variant (and an offset slice). The capture failed on `identical_redraw`
+  (134.C37); `cache_hit` fixed.
 - **134.C37 (C36 capture) — `shape_visible_identical_redraw` over the gate.** The ASCII line
   hash is latency-bound on `FxHasher`'s dependent multiply chain and sits at the threshold in
   every layout. Candidates: fold ASCII runs on a local state, bit-identical keys (relies on
@@ -1750,7 +1751,8 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   stack chunks through `Hasher::write`); tests: distinct keys (run boundaries across a non-ASCII
   char or a space, single char, widths, tags, offset, chunk boundaries), the write order through
   a recording hasher (the byte compressor already mixes each write's length, so key-level tests
-  alone do not pin the prefix), content-only keys, and a new golden. Capture pending.
+  alone do not pin the prefix), content-only keys, and a new golden. Capture passed (134.C37
+  capture).
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 
@@ -2874,6 +2876,33 @@ orchestrator (134.C37).
 | shaping_ligatures/shape_visible_cache_hit                            | 5.819 us   | 5.829 us   | +0.2%       | 5.762 us   | 5.822 us   | +1.1%       |
 | shaping_ligatures/shape_visible_clusters                             | 459.668 us | 560.763 us | +22.0% OVER | 462.964 us | 571.940 us | +23.5% OVER |
 | shaping_ligatures/shape_visible_partial_dirty_200x50                 | 27.712 us  | 27.211 us  | -1.8%       | 26.989 us  | 28.231 us  | +4.6%       |
+
+**134.C37 capture (2026-12-06).** Base `f171cf67` against HEAD `c3bbdabb`, same method and groups,
+scheduled quiet slot, runs `y` and `z`; every side started and ended at CPU pressure avg10
+0.00–0.12 and `vmstat` idle 95–96%. **The gate passes:** no gated row over 5% on both runs.
+`identical_redraw` -39.8% / -40.4%, `cache_hit` -38.4% / -39.0%, `partial_dirty` -22.5% / -19.4%;
+the placeholder rows are over 5% in one run each with the other run below base (`typical_w80`
++12.1% / -8.4%, `wide_w200` +1.7% / +10.4%), the bimodal spread these rows have shown since the
+`iter_batched_ref` change. The cluster row (data) is +24.8% / +24.2%.
+
+| Benchmark (group/id)                                                 | base y     | HEAD y     | change y    | base z     | HEAD z     | change z    |
+| -------------------------------------------------------------------- | ---------- | ---------- | ----------- | ---------- | ---------- | ----------- |
+| bench_handle_incoming_data/handle_incoming_data_4096                 | 132.257 us | 99.171 us  | -25.0%      | 131.440 us | 99.412 us  | -24.4%      |
+| bench_handle_incoming_data/handle_incoming_data_cjk/3960             | 143.714 us | 140.242 us | -2.4%       | 142.729 us | 141.401 us | -0.9%       |
+| bench_handle_incoming_data/handle_incoming_data_combining/4028       | 168.368 us | 163.407 us | -2.9%       | 168.494 us | 164.739 us | -2.2%       |
+| bench_handle_incoming_data/handle_incoming_data_emoji_zwj_flags/4050 | 130.061 us | 131.994 us | +1.5%       | 131.706 us | 133.098 us | +1.1%       |
+| bench_handle_incoming_data/handle_incoming_data_mixed/3920           | 155.923 us | 135.054 us | -13.4%      | 157.995 us | 133.315 us | -15.6%      |
+| bench_sustained_output_at_capacity/seq_200_burst                     | 30.179 us  | 27.791 us  | -7.9%       | 31.446 us  | 27.297 us  | -13.2%      |
+| shape_placeholder_line/typical_w80                                   | 58.014 us  | 65.039 us  | +12.1% OVER | 63.122 us  | 57.827 us  | -8.4%       |
+| shape_placeholder_line/wide_w200                                     | 59.459 us  | 60.454 us  | +1.7%       | 59.794 us  | 65.983 us  | +10.4% OVER |
+| shaping_crossframe/shape_visible_identical_redraw                    | 14.847 us  | 8.938 us   | -39.8%      | 15.023 us  | 8.947 us   | -40.4%      |
+| shaping_crossframe/shape_visible_persistent_fm_cache                 | 385.530 us | 395.479 us | +2.6%       | 389.509 us | 394.123 us | +1.2%       |
+| shaping_crossframe/shape_visible_scroll_by_one_line                  | 201.073 us | 205.771 us | +2.3%       | 198.746 us | 204.734 us | +3.0%       |
+| shaping_ligatures/shape_visible/ligatures_off                        | 191.203 us | 198.200 us | +3.7%       | 197.905 us | 200.902 us | +1.5%       |
+| shaping_ligatures/shape_visible/ligatures_on                         | 586.470 us | 608.679 us | +3.8%       | 586.456 us | 593.222 us | +1.2%       |
+| shaping_ligatures/shape_visible_cache_hit                            | 5.795 us   | 3.571 us   | -38.4%      | 5.834 us   | 3.561 us   | -39.0%      |
+| shaping_ligatures/shape_visible_clusters                             | 460.796 us | 575.174 us | +24.8% OVER | 459.769 us | 571.018 us | +24.2% OVER |
+| shaping_ligatures/shape_visible_partial_dirty_200x50                 | 26.916 us  | 20.849 us  | -22.5%      | 27.056 us  | 21.811 us  | -19.4%      |
 
 ## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
 
