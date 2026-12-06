@@ -670,6 +670,8 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
     let total_chars = (width * height) as u64;
 
     let mut group = c.benchmark_group("shaping_ligatures");
+    // Rows that build a `FontManager` per iteration use `iter_batched_ref`, so
+    // dropping it (thousands of frees) stays outside the timed span.
     group.throughput(Throughput::Elements(total_chars));
 
     for (ligatures, label) in [
@@ -677,13 +679,13 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
         (LigatureShaping::Enabled, "ligatures_on"),
     ] {
         group.bench_function(BenchmarkId::new("shape_visible", label), |b| {
-            b.iter_batched(
+            b.iter_batched_ref(
                 || {
                     let fm = FontManager::new(&Config::default(), 1.0).unwrap();
                     let cache = ShapingCache::new();
                     (fm, cache)
                 },
-                |(mut fm, mut cache)| {
+                |(fm, cache)| {
                     #[allow(clippy::cast_precision_loss)]
                     let cell_w = fm.cell_width() as f32;
                     std::hint::black_box(cache.shape_visible(
@@ -692,7 +694,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
                         &tags,
                         &ClusterTableView::default(),
                         width,
-                        &mut fm,
+                        fm,
                         cell_w,
                         ligatures,
                         &[],
@@ -745,7 +747,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
     let (cluster_chars, cluster_tags) = cluster_heavy_visible_chars(height);
     let cluster_widths = natural_cell_widths(&cluster_chars);
     group.bench_function("shape_visible_clusters", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
                 // Resolve every code point of the workload once, here, so the
@@ -762,7 +764,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
                 let cache = ShapingCache::new();
                 (fm, cache)
             },
-            |(mut fm, mut cache)| {
+            |(fm, cache)| {
                 let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
                 std::hint::black_box(cache.shape_visible(
                     &cluster_chars,
@@ -770,7 +772,7 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
                     &cluster_tags,
                     &ClusterTableView::default(),
                     width,
-                    &mut fm,
+                    fm,
                     cell_w,
                     LigatureShaping::Disabled,
                     &[],
@@ -1886,21 +1888,23 @@ fn bench_shape_placeholder_line(c: &mut Criterion) {
     use freminal_common::colors::TerminalColor;
 
     let mut group = c.benchmark_group("shape_placeholder_line");
+    // Rows that build a `FontManager` per iteration use `iter_batched_ref`, so
+    // dropping it (thousands of frees) stays outside the timed span.
     // One element per call — each invocation shapes one row.
     group.throughput(Throughput::Elements(1));
 
     // Typical case: width 80, 7 lines hidden.
     group.bench_function("typical_w80", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || FontManager::new(&Config::default(), 1.0).unwrap(),
-            |mut fm| {
+            |fm| {
                 #[allow(clippy::cast_precision_loss)]
                 let cell_w = fm.cell_width() as f32;
                 let text = "▶ 7 lines hidden — click to unfold".to_string();
                 std::hint::black_box(shape_placeholder_line(
                     &text,
                     TerminalColor::BrightBlack,
-                    &mut fm,
+                    fm,
                     cell_w,
                     LigatureShaping::Disabled,
                 ));
@@ -1911,16 +1915,16 @@ fn bench_shape_placeholder_line(c: &mut Criterion) {
 
     // Wide terminal — still one row, same text.
     group.bench_function("wide_w200", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || FontManager::new(&Config::default(), 1.0).unwrap(),
-            |mut fm| {
+            |fm| {
                 #[allow(clippy::cast_precision_loss)]
                 let cell_w = fm.cell_width() as f32;
                 let text = "▶ 1234 lines hidden — click to unfold".to_string();
                 std::hint::black_box(shape_placeholder_line(
                     &text,
                     TerminalColor::BrightBlack,
-                    &mut fm,
+                    fm,
                     cell_w,
                     LigatureShaping::Disabled,
                 ));

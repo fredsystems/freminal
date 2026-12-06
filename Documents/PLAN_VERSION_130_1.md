@@ -1628,6 +1628,12 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
 
 Filled in by 134.2, 134.3 and 134.13.
 
+Note: `shaping_ligatures/shape_visible/*`, `shaping_ligatures/shape_visible_clusters` and
+`shape_placeholder_line/*` switched to `iter_batched_ref` in 134.17b (user-approved), so the
+per-iteration `FontManager` drop is outside the timed span; earlier figures for these rows
+included that teardown (about 95% of the placeholder rows' and 60% of the ligature rows'
+timed work).
+
 Note: every `bench_sustained_output_at_capacity/seq_200_burst` figure below until 134.C12's
 bench fix (`bb52df24`) is a sample of one burst on a freshly built emulator (the group set
 `BatchSize::PerIteration` and a 3 s measurement time), not a steady-state average.
