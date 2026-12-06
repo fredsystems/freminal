@@ -5910,6 +5910,17 @@ What: a `gl-pixel` test glides the cursor across rows whose content does not cha
 other rows do, and asserts no stale cursor pixels remain. Benchmarks per
 `freminal-bench-table` for the damage decision, under the 5% gate.
 
+Done: `cursor_trail_pixel_harness_tests` (a child of `widget.rs`, so it calls the real damage
+functions; the name matches the CI `pixel_harness` filter). It presents each step through
+`capture_damage_scissored_sequence`, one scissored clear and draw per rect. There are two
+negative controls: the previous quad withheld, and (review R6) the old behaviour of damaging
+the real cursor rows. Deviation, accepted by the orchestrator: the R6 control models the real
+cursor as jumping to the glide's target cell while the drawn quad glides toward it, which is
+how the bug behaves. Modelling it as the integer part of the animated position left no stale
+pixels in this glide, because the full-width row runs happened to cover every quad. The
+benchmark half became 153.5. Pixel tests run under `xvfb-run -a` in `.#gl-pixel`, as CI does;
+headless EGL with `DISPLAY` unset fails here for every pixel test.
+
 #### 153.5 — Damage-decision benchmark group
 
 Added 2026-12-06 at the orchestrator's direction: no benchmark covered the damage decision,
@@ -6035,9 +6046,7 @@ side (PSI some avg10 at most 0.83, idle 95-97%). Log:
   `PaneRenderCache::previous_cursor_quad` and `last_frame_cursor_damage`. Do not extract a
   helper only to make a test possible (`freminal-extend-or-extract`).
 - Verification: tests that fail if any arm records the wrong quad, through `show()` itself.
-- Scheduling: Task 155 (missing-repaint audit). It audits the same `show()` damage paths and
-  needs the same harness to pin its fixes. If Task 155's decomposition does not take it, it
-  moves to Task 156 Phase 2, which also changes this decision.
+- Scheduled: Task 137 Phase 2, with 137.C5 (one GUI frame-path harness).
 
 **Out of scope.** Presenting several rects instead of one bounding box
 (`PresentRegion::Region` is a single `DamageRect`). That is measured in Task 156.
