@@ -5961,6 +5961,25 @@ before and after each side). Criterion means, ns per frame:
   `Vec` with capacity reserved and no intermediate `Vec`; no behaviour change; re-capture.
   Whether to accept what remains is the user's decision.
 
+**Capture 2 (2026-12-06), base `5c8c491b` mirror vs branch `af2aaf92`** (the option A trim).
+Same procedure. The quiet test waited once (PSI 2.76) before base r3, then passed before every
+side (PSI some avg10 at most 0.83, idle 95-97%). Log:
+`/home/fred/GitHub/freminal-153/target/153-bench-2.log`. Criterion means, ns per frame:
+
+| Id                            | base r3 | branch r3 | base r4 | branch r4 | Change r3 / r4  |
+| ----------------------------- | ------- | --------- | ------- | --------- | --------------- |
+| `cursor_only_steady_glide`    | 39.67   | 36.42     | 39.38   | 36.02     | -8.2% / -8.5%   |
+| `bounded_row_and_cursor_move` | 43.26   | 42.48     | 41.52   | 42.01     | -1.8% / +1.2%   |
+| `bounded_scattered_rows`      | 256.52  | 183.50    | 257.33  | 197.33    | -28.5% / -23.3% |
+| `unchanged_frame`             | 16.06   | 15.67     | 16.40   | 15.42     | -2.4% / -6.0%   |
+| `aggregate_mixed_panes`       | 58.63   | 56.30     | 61.35   | 64.44     | -4.0% / +5.0%   |
+
+- No id is over 5% on both runs. `bounded_row_and_cursor_move` is back within noise of the
+  base. `aggregate_mixed_panes` reached +5.0% in r4 only, against -4.0% in r3. Its code path
+  (`decide_frame_damage`) is unchanged by this task, so the variation is in its inputs' rect
+  counts or is noise.
+- Awaiting the user's decision on accepting the result.
+
 #### 153.C1 — The trail's final snap step is never drawn
 
 - Surface point: task-lead review of 153.1 (`e6b92f61`), reading
