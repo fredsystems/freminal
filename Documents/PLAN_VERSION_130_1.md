@@ -6763,6 +6763,17 @@ within-content move runs before any placeholder is published, so the hover-sampl
 applies there; the remaining cost is outside the sampling (the per-endpoint hover-target lookup
 and the larger observation). The task stopped again for the orchestrator's ruling.
 
+**Second trim (maintainer ruling: option 2, then re-measure).** Pointer check: one published
+`pane_pointer` map holds each pane's report inputs and hover targets, so each endpoint does one
+lookup instead of two (`PointerObservation` stays 64 bytes; its hover field was already a
+2-byte `HoverSample`). Dirty decision: `BackgroundImagePresence` gains `Clearing` (a queued
+clear is never `Absent`; `take_pending_bg_image` settles it after the paint callback consumes
+it), so an `Absent` pane reads no pending flag and compares no style; a cache-based "presence
+changed" rule was rejected because a skipped-draw frame can apply a load unobserved and leave a
+later clear undetected. One existing test (`configuring_and_clearing_an_image_are_each_detected_
+through_the_real_writer`) changed to follow the new `Clearing` state and consumption path; on
+screen nothing changes.
+
 **Cleanup entries (Task 155).**
 
 - **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,
