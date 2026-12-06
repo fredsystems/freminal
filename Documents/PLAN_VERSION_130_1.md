@@ -6701,6 +6701,25 @@ mirror them in the base worktree against `46a0c1b7`'s real functions. The base h
 popup, bell or REC samples, no buffer recycling and no hover term, so its mirror runs only what
 it ran; that asymmetry is inherent, since those samples are the fixes.
 
+**Capture (2026-12-06, 22:04:55Z–22:06:51Z).** Base mirror (`46a0c1b7` + uncommitted seam in
+`freminal-155-base`) vs head `16b0287b`, same toolchain (head dev shell, Rust 1.100.1),
+prebuilt binaries, interleaved base/head/base/head, `damage_decision` filter. Every side was
+preceded by a quiet check (PSI `some avg10` 0.00, vmstat idle 93.8–97.0%); uptime, PSI and
+vmstat logged before and after each side. Criterion mean, run 1 / run 2:
+
+| ID                                        | Base (ns)     | Head (ns)       | Delta run 1 | Delta run 2 |
+| ----------------------------------------- | ------------- | --------------- | ----------- | ----------- |
+| `evaluate_dirty_steady_frame`             | 62.87 / 63.05 | 66.48 / 67.58   | +5.7%       | +7.2%       |
+| `evaluate_dirty_image_style_change`       | 62.84 / 63.34 | 65.47 / 65.86   | +4.2%       | +4.0%       |
+| `stage_chrome_steady_frame`               | 59.57 / 59.90 | 68.02 / 66.58   | +14.2%      | +11.1%      |
+| `pointer_gate_move_within_content`        | 87.74 / 87.85 | 101.13 / 101.26 | +15.3%      | +15.3%      |
+| `pointer_gate_move_into_fold_placeholder` | 88.77 / 87.87 | 100.61 / 100.80 | +13.3%      | +14.7%      |
+
+Four of five gated ids exceed the 5% gate on both clean runs: a confirmed regression, so the
+task stopped for the orchestrator's ruling. The head side of `evaluate_dirty_*` also contains
+Task 153's `frame_dirty.rs` changes (merged at `dd0974ac`); the chrome and pointer ids are 155's
+own (the fix samples and the hover term).
+
 **Cleanup entries (Task 155).**
 
 - **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,
