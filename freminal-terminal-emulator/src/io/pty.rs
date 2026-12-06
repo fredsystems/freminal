@@ -2167,13 +2167,14 @@ mod echo_off_event_driven_tests {
 
         // `stty -echo icanon` sets the password-prompt shape (!ECHO && ICANON),
         // then `printf x` produces a read burst that triggers the reader
-        // thread's termios check, then `sleep` holds the pty open.
+        // thread's termios check, then `exec sleep` holds the pty open (`exec`
+        // so the sleeper is the spawned process itself, see `SpawnedChild`).
         let spawn_cfg = PtySpawnConfig {
             command: Some((
                 String::from("/bin/sh"),
                 vec![
                     String::from("-c"),
-                    String::from("stty -echo icanon 2>/dev/null; printf x; sleep 30"),
+                    String::from("stty -echo icanon 2>/dev/null; printf x; exec sleep 30"),
                 ],
             )),
             shell: None,
@@ -2199,8 +2200,10 @@ mod echo_off_event_driven_tests {
         )
         .expect("run_terminal");
 
+        let child = SpawnedChild::of(&result);
         let deadline = Instant::now() + Duration::from_secs(10);
         let observed = wait_for_echo_off(&send_rx, &result.echo_off, true, deadline);
+        child.kill_and_reap();
         assert!(
             observed,
             "echo_off should flip to true after the child disables ECHO and \
@@ -2376,9 +2379,10 @@ mod echo_off_event_driven_tests {
             sudo_terminfo: SudoTerminfo::Unchanged,
         };
 
-        // Keep the result bound (`_result`) so its channels/handles live for
-        // the whole test; the writer/reader threads must stay alive.
-        let _result = run_terminal(
+        // Keep the result bound so its channels/handles live for the whole
+        // test; the writer/reader threads must stay alive. `cat` is the
+        // spawned process itself (`exec`), so the guard signals it directly.
+        let result = run_terminal(
             write_rx,
             ReplyQueue {
                 rx: reply_rx,
@@ -2392,6 +2396,7 @@ mod echo_off_event_driven_tests {
             0,
         )
         .expect("run_terminal");
+        let child = SpawnedChild::of(&result);
 
         // Interleave a resize (must be accepted by the writer's drain loop)
         // followed by a write that `cat` will echo back.
@@ -2422,6 +2427,7 @@ mod echo_off_event_driven_tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        child.kill_and_reap();
         assert!(
             saw_echo,
             "a write following a resize must still round-trip through the \

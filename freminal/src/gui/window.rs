@@ -607,6 +607,19 @@ pub(super) struct PerWindowState {
     /// by the warm-up counter below.
     pub(super) prev_chrome_tab_snapshot: ChromeTabSnapshot,
 
+    /// The snapshot from the frame before [`Self::prev_chrome_tab_snapshot`],
+    /// kept only for its buffers.
+    ///
+    /// Each frame builds a new snapshot to diff against the previous one, so
+    /// two snapshots are alive at once. Rather than allocating the tab-bar
+    /// sample, pane ids and layout rects anew every frame, the frame takes
+    /// this one ([`Self::take_chrome_snapshot_buffers`]), refills it in place,
+    /// and when the frame ends the retired previous snapshot becomes the next
+    /// spare ([`Self::commit_chrome_snapshot`]). Its *contents* are stale and
+    /// are never read; a frame that is abandoned before committing simply
+    /// leaves it empty, and the next frame allocates once.
+    pub(super) chrome_snapshot_spare: ChromeTabSnapshot,
+
     /// Previous frame's `window_focused` value ("Window focus
     /// change" row). Compared each frame to the freshly-read value to
     /// detect focus in/out. `false` before the first frame.
@@ -648,6 +661,21 @@ pub(super) struct PerWindowState {
 }
 
 impl PerWindowState {
+    /// Take the spare snapshot whose buffers this frame fills in.
+    ///
+    /// Its contents are stale; the caller overwrites every field before the
+    /// snapshot is read.
+    pub(super) fn take_chrome_snapshot_buffers(&mut self) -> ChromeTabSnapshot {
+        std::mem::take(&mut self.chrome_snapshot_spare)
+    }
+
+    /// Make `snapshot` next frame's baseline, and keep the snapshot it
+    /// replaces as the spare whose buffers the next frame reuses.
+    pub(super) fn commit_chrome_snapshot(&mut self, snapshot: ChromeTabSnapshot) {
+        self.chrome_snapshot_spare =
+            std::mem::replace(&mut self.prev_chrome_tab_snapshot, snapshot);
+    }
+
     /// Destroy every pane renderer retired since the last frame.
     /// Returns how many were destroyed.
     ///

@@ -484,8 +484,8 @@ struct ChromeSignalInputs {
 /// `App::update`'s `central_body` closure.
 ///
 /// Returns both values rather than assigning them: the caller is
-/// responsible for replacing `win.prev_chrome_tab_snapshot` with the
-/// returned snapshot (next frame's diff baseline) and for handing the
+/// responsible for committing the returned snapshot as next frame's diff
+/// baseline ([`PerWindowState::commit_chrome_snapshot`]) and for handing the
 /// returned `ChromeSignals` to
 /// `PublishedChromeState::publish_pending_chrome_signals` — the final
 /// `ChromeDamage` decision additionally needs the after-toast-render
@@ -496,19 +496,24 @@ struct ChromeSignalInputs {
 /// shape for the same reason: keeping both writes visible at the
 /// call site.
 ///
-/// `drawn_tab_bar` is what the tab bar showed when it was drawn this frame
+/// `snapshot` arrives with its `tab_bar` and `layout` already filled and every
+/// other field stale: it is the window's spare snapshot, recycled so a frame
+/// allocates none of these buffers (see
+/// [`PerWindowState::take_chrome_snapshot_buffers`]). This function overwrites
+/// the rest in place.
+///
+/// Its `tab_bar` is what the tab bar showed when it was drawn this frame
 /// (see [`chrome_damage::TabBarSample`]), not a fresh read of the tabs: the
 /// window-command drain rewrites tab titles and bells after the bar is drawn,
 /// and diffing the post-drain state would report the change on the frame that
 /// still showed the old label while the frame that finally draws it reports
 /// nothing. `bell_active` folds `per_pane_damage` (already a parameter, so no
-/// re-evaluation risk). `drawn_layout` is where the bars and the terminal band
+/// re-evaluation risk). Its `layout` is where the bars and the terminal band
 /// were laid out this frame; a difference from last frame's moves every pane,
 /// so it feeds `pane_layout_changed` (see [`chrome_damage::ChromeLayoutSample`]).
-fn stage_chrome_signals(
+fn stage_chrome_snapshot(
     win: &PerWindowState,
-    drawn_tab_bar: chrome_damage::TabBarSample,
-    drawn_layout: chrome_damage::ChromeLayoutSample,
+    mut snapshot: chrome_damage::ChromeTabSnapshot,
     pane_layout: &[(panes::PaneId, egui::Rect)],
     zoomed_pane: Option<panes::PaneId>,
     per_pane_damage: &[frame_damage::PaneDamageInput],
@@ -517,26 +522,23 @@ fn stage_chrome_signals(
     chrome_damage::ChromeTabSnapshot,
     chrome_damage::ChromeSignals,
 ) {
-    let chrome_tab_snapshot = chrome_damage::ChromeTabSnapshot {
-        tab_bar: drawn_tab_bar,
-        pane_ids: pane_layout.iter().map(|(id, _)| *id).collect(),
-        zoomed_pane,
-        layout: drawn_layout,
-        broadcast_input: win.tabs.active_tab().broadcast_input,
-        popups: chrome_damage::PopupPresence::sample(
-            inputs.menu_dropdown,
-            win.renaming_tab,
-            &inputs.pane_popups,
-        ),
-        bell_flash: if per_pane_damage.iter().any(|p| p.bell_active) {
-            chrome_damage::BellFlash::Active
-        } else {
-            chrome_damage::BellFlash::Idle
-        },
-        recording_dot: inputs.recording_dot,
+    snapshot.pane_ids.clear();
+    snapshot
+        .pane_ids
+        .extend(pane_layout.iter().map(|(id, _)| *id));
+    snapshot.zoomed_pane = zoomed_pane;
+    snapshot.broadcast_input = win.tabs.active_tab().broadcast_input;
+    snapshot
+        .popups
+        .refill(inputs.menu_dropdown, win.renaming_tab, &inputs.pane_popups);
+    snapshot.bell_flash = if per_pane_damage.iter().any(|p| p.bell_active) {
+        chrome_damage::BellFlash::Active
+    } else {
+        chrome_damage::BellFlash::Idle
     };
+    snapshot.recording_dot = inputs.recording_dot;
     let chrome_tab_diff =
-        chrome_damage::diff_tab_snapshots(&win.prev_chrome_tab_snapshot, &chrome_tab_snapshot);
+        chrome_damage::diff_tab_snapshots(&win.prev_chrome_tab_snapshot, &snapshot);
 
     let chrome_signals = chrome_damage::ChromeSignals {
         any_overlay_open: inputs.ui_overlay_open,
@@ -559,7 +561,38 @@ fn stage_chrome_signals(
         recording_dot_changed: chrome_tab_diff.recording_dot_changed,
     };
 
-    (chrome_tab_snapshot, chrome_signals)
+    (snapshot, chrome_signals)
+}
+
+/// [`stage_chrome_snapshot`] for a caller that has a tab-bar sample and a
+/// layout sample but no recycled snapshot: the samples are placed in a fresh
+/// one. Only the tests build their samples this way; `update()` fills the
+/// window's spare snapshot in place instead.
+#[cfg(test)]
+fn stage_chrome_signals(
+    win: &PerWindowState,
+    drawn_tab_bar: chrome_damage::TabBarSample,
+    drawn_layout: chrome_damage::ChromeLayoutSample,
+    pane_layout: &[(panes::PaneId, egui::Rect)],
+    zoomed_pane: Option<panes::PaneId>,
+    per_pane_damage: &[frame_damage::PaneDamageInput],
+    inputs: &ChromeSignalInputs,
+) -> (
+    chrome_damage::ChromeTabSnapshot,
+    chrome_damage::ChromeSignals,
+) {
+    stage_chrome_snapshot(
+        win,
+        chrome_damage::ChromeTabSnapshot {
+            tab_bar: drawn_tab_bar,
+            layout: drawn_layout,
+            ..chrome_damage::ChromeTabSnapshot::default()
+        },
+        pane_layout,
+        zoomed_pane,
+        per_pane_damage,
+        inputs,
+    )
 }
 
 /// Which pane(s), if any, in `active_tab` currently have an
@@ -2041,7 +2074,8 @@ impl freminal_windowing::App for FreminalGui {
         // is drawn, so the chrome-damage snapshot uses this sample rather than
         // a post-drain read, and a post-drain difference requests a follow-up
         // frame (see `chrome_damage::TabBarSample`).
-        let mut drawn_tab_bar = chrome_damage::TabBarSample::sample(
+        let mut chrome_snapshot = win.take_chrome_snapshot_buffers();
+        chrome_snapshot.tab_bar.refill(
             &win.tabs,
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
@@ -2213,7 +2247,7 @@ impl freminal_windowing::App for FreminalGui {
 
             // The drain writes OSC 0/2 titles and background-tab bells after
             // the tab bar drew them; the next frame draws the new labels.
-            if !drawn_tab_bar.still_shows(
+            if !chrome_snapshot.tab_bar.still_shows(
                 &win.tabs,
                 self.config.tab_title.policy,
                 &self.config.tab_title.separator,
@@ -3486,14 +3520,15 @@ impl freminal_windowing::App for FreminalGui {
             // toast overlay renders after it) — so `win.published`'s staged
             // chrome signals are a staging value, combined into
             // `win.pending_chrome_damage` near the end of `update()`.
-            let (chrome_tab_snapshot, chrome_signals) = stage_chrome_signals(
+            let mut staged_snapshot = std::mem::take(&mut chrome_snapshot);
+            staged_snapshot.layout.refill(
+                win.published.chrome_head_rects(),
+                available_rect,
+                &pane_layout,
+            );
+            let (chrome_tab_snapshot, chrome_signals) = stage_chrome_snapshot(
                 &win,
-                std::mem::take(&mut drawn_tab_bar),
-                chrome_damage::ChromeLayoutSample::of(
-                    win.published.chrome_head_rects(),
-                    available_rect,
-                    &pane_layout,
-                ),
+                staged_snapshot,
                 &pane_layout,
                 zoomed_pane,
                 &per_pane_damage,
@@ -3513,7 +3548,7 @@ impl freminal_windowing::App for FreminalGui {
                     recording_dot: drawn_recording_dot,
                 },
             );
-            win.prev_chrome_tab_snapshot = chrome_tab_snapshot;
+            win.commit_chrome_snapshot(chrome_tab_snapshot);
             win.published.publish_pending_chrome_signals(chrome_signals);
 
             // Frame-profiling diagnostic: count which individual
@@ -4975,6 +5010,7 @@ impl FreminalGui {
             chrome_settle_pending: false,
             prev_dismissible_presence: chrome_damage::DismissiblePresence::default(),
             prev_chrome_tab_snapshot: chrome_damage::ChromeTabSnapshot::default(),
+            chrome_snapshot_spare: chrome_damage::ChromeTabSnapshot::default(),
             prev_window_focused: false,
             chrome_frames_rendered: 0,
             pending_terminal_requested_delay: None,
@@ -6132,6 +6168,88 @@ mod tab_label_damage_tests {
         gui.windows
             .remove(&WindowId::for_test(1))
             .expect("window 1 exists")
+    }
+
+    /// One frame's snapshot work as `update()` does it: take the spare,
+    /// refill the tab bar and layout, stage, commit.
+    fn recycled_frame(
+        win: &mut PerWindowState,
+        pane_layout: &[(crate::gui::panes::PaneId, egui::Rect)],
+    ) {
+        let mut snapshot = win.take_chrome_snapshot_buffers();
+        snapshot
+            .tab_bar
+            .refill(&win.tabs, TabTitlePolicy::Prefix, SEPARATOR);
+        snapshot.layout.refill(
+            None,
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0)),
+            pane_layout,
+        );
+        let (snapshot, _signals) =
+            super::stage_chrome_snapshot(win, snapshot, pane_layout, None, &[], &quiet_inputs());
+        win.commit_chrome_snapshot(snapshot);
+    }
+
+    #[test]
+    fn a_steady_frame_reuses_the_snapshot_buffers_of_two_frames_earlier() {
+        let mut win = window(2);
+        set_title(&mut win, 0, "T0");
+        set_title(&mut win, 1, "T1");
+        let pane = win.tabs.active_tab().active_pane;
+        let layout = [(
+            pane,
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0)),
+        )];
+
+        // Frames one and two fill the two snapshots the window alternates
+        // between (the first starts from an empty spare, the second from the
+        // retired default). From the third frame on, nothing may be allocated.
+        recycled_frame(&mut win, &layout);
+        let first = &win.prev_chrome_tab_snapshot;
+        let first_buffers = (
+            first.tab_bar.tab_ids.as_ptr(),
+            first.tab_bar.tab_titles.as_ptr(),
+            first.tab_bar.tab_titles[0].as_ptr(),
+            first.pane_ids.as_ptr(),
+        );
+        recycled_frame(&mut win, &layout);
+        assert_ne!(
+            win.prev_chrome_tab_snapshot.tab_bar.tab_ids.as_ptr(),
+            first_buffers.0,
+            "consecutive frames use different snapshots: the previous one is still the baseline"
+        );
+
+        // Frame one's snapshot was retired into the spare slot, still holding
+        // its buffers: that is what the next frame refills. (Pointers of a
+        // live snapshot cannot match by allocator coincidence.)
+        let spare = &win.chrome_snapshot_spare;
+        assert_eq!(
+            (
+                spare.tab_bar.tab_ids.as_ptr(),
+                spare.tab_bar.tab_titles.as_ptr(),
+                spare.tab_bar.tab_titles[0].as_ptr(),
+                spare.pane_ids.as_ptr(),
+            ),
+            first_buffers,
+            "the retired snapshot is kept as the spare"
+        );
+
+        for frame in 3..=6 {
+            recycled_frame(&mut win, &layout);
+            let current = &win.prev_chrome_tab_snapshot;
+            let buffers = (
+                current.tab_bar.tab_ids.as_ptr(),
+                current.tab_bar.tab_titles.as_ptr(),
+                current.tab_bar.tab_titles[0].as_ptr(),
+                current.pane_ids.as_ptr(),
+            );
+            if frame % 2 == 1 {
+                assert_eq!(
+                    buffers, first_buffers,
+                    "frame {frame} must refill frame one's buffers in place"
+                );
+            }
+        }
     }
 
     #[test]

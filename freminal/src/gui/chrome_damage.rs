@@ -371,34 +371,58 @@ pub struct TabBarSample {
 }
 
 impl TabBarSample {
-    /// Sample what the tab bar shows for `tabs` under the given title policy.
+    /// Sample what the tab bar shows for `tabs` under the given title policy,
+    /// into a new sample. `update()` refills a recycled one instead; this is
+    /// the plain form the tests compare it against.
+    #[cfg(test)]
     #[must_use]
     pub fn sample(
         tabs: &TabManager,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
     ) -> Self {
+        let mut sample = Self::default();
+        sample.refill(tabs, title_policy, title_separator);
+        sample
+    }
+
+    /// Overwrite this sample with what the tab bar shows for `tabs`, reusing
+    /// the sample's buffers (and each title's `String`) so a frame whose tab
+    /// set did not grow allocates nothing. The result equals a freshly built
+    /// sample of the same tabs.
+    pub fn refill(
+        &mut self,
+        tabs: &TabManager,
+        title_policy: freminal_common::config::TabTitlePolicy,
+        title_separator: &str,
+    ) {
         let active_index = tabs.active_index();
-        Self {
-            tab_ids: tabs.iter().map(|t| t.id).collect(),
-            active_tab_id: Some(tabs.active_tab().id),
-            tab_titles: tabs
-                .iter()
-                .map(|t| t.display_name(title_policy, title_separator).into_owned())
-                .collect(),
-            tab_bell_dots: tabs
-                .iter()
-                .enumerate()
-                .map(|(index, tab)| Self::bell_dot_at(tab, index, active_index))
-                .collect(),
+        self.active_tab_id = Some(tabs.active_tab().id);
+        self.tab_ids.clear();
+        self.tab_ids.extend(tabs.iter().map(|t| t.id));
+        self.tab_titles.truncate(tabs.tab_count());
+        for (index, tab) in tabs.iter().enumerate() {
+            let title = tab.display_name(title_policy, title_separator);
+            match self.tab_titles.get_mut(index) {
+                Some(slot) => {
+                    slot.clear();
+                    slot.push_str(&title);
+                }
+                None => self.tab_titles.push(title.into_owned()),
+            }
         }
+        self.tab_bell_dots.clear();
+        self.tab_bell_dots.extend(
+            tabs.iter()
+                .enumerate()
+                .map(|(index, tab)| Self::bell_dot_at(tab, index, active_index)),
+        );
     }
 
     /// Whether `tabs` still shows exactly what this sample recorded, decided
     /// without building a second sample.
     ///
-    /// Equivalent to `*self == Self::sample(tabs, title_policy,
-    /// title_separator)`, but it compares each tab against the recorded values
+    /// Equivalent to comparing against a freshly built sample of `tabs`, but it compares each tab against the recorded values
     /// as it goes, so the common frame (nothing changed) allocates nothing. A
     /// title is only composed into a new string when a tab has both a custom
     /// name and a shell title under a combining policy.
@@ -478,19 +502,36 @@ pub struct ChromeLayoutSample {
 }
 
 impl ChromeLayoutSample {
-    /// Sample this frame's layout. `head_rects` is `None` only before the
-    /// first frame has published any, which samples as no bars.
+    /// Sample this frame's layout into a new sample. `head_rects` is `None`
+    /// only before the first frame has published any, which samples as no
+    /// bars. `update()` refills a recycled sample instead; this is the plain
+    /// form.
+    #[cfg(test)]
     #[must_use]
     pub fn of(
         head_rects: Option<&[egui::Rect]>,
         central_rect: egui::Rect,
         pane_layout: &[(PaneId, egui::Rect)],
     ) -> Self {
-        Self {
-            head_rects: head_rects.map(<[egui::Rect]>::to_vec).unwrap_or_default(),
-            central_rect: Some(central_rect),
-            pane_rects: pane_layout.iter().map(|(_, rect)| *rect).collect(),
-        }
+        let mut sample = Self::default();
+        sample.refill(head_rects, central_rect, pane_layout);
+        sample
+    }
+
+    /// Overwrite this sample with this frame's layout, reusing its buffers.
+    /// The result equals a freshly built sample of the same layout.
+    pub fn refill(
+        &mut self,
+        head_rects: Option<&[egui::Rect]>,
+        central_rect: egui::Rect,
+        pane_layout: &[(PaneId, egui::Rect)],
+    ) {
+        self.head_rects.clear();
+        self.head_rects.extend_from_slice(head_rects.unwrap_or(&[]));
+        self.central_rect = Some(central_rect);
+        self.pane_rects.clear();
+        self.pane_rects
+            .extend(pane_layout.iter().map(|(_, rect)| *rect));
     }
 }
 
@@ -538,24 +579,38 @@ pub struct PopupPresence {
 }
 
 impl PopupPresence {
-    /// The popups open this frame. `pane_popups` are the per-pane popups in
-    /// layout order.
+    /// The popups open this frame, as a new set. `pane_popups` are the
+    /// per-pane popups in layout order. `update()` refills a recycled set
+    /// instead; this is the plain form.
+    #[cfg(test)]
     #[must_use]
     pub fn sample(
         menu_dropdown: MenuDropdown,
         tab_rename_editor: Option<TabId>,
         pane_popups: &[OpenPopup],
     ) -> Self {
-        // `Vec::new` does not allocate: the common frame has no popup open.
-        let mut open = Vec::new();
+        // A default set does not allocate: the common frame has no popup open.
+        let mut sample = Self::default();
+        sample.refill(menu_dropdown, tab_rename_editor, pane_popups);
+        sample
+    }
+
+    /// Overwrite this set with the popups open this frame, reusing its buffer.
+    /// The result equals a freshly built set of the same popups.
+    pub fn refill(
+        &mut self,
+        menu_dropdown: MenuDropdown,
+        tab_rename_editor: Option<TabId>,
+        pane_popups: &[OpenPopup],
+    ) {
+        self.open.clear();
         if menu_dropdown == MenuDropdown::Open {
-            open.push(OpenPopup::MenuDropdown);
+            self.open.push(OpenPopup::MenuDropdown);
         }
         if tab_rename_editor.is_some() {
-            open.push(OpenPopup::TabRenameEditor);
+            self.open.push(OpenPopup::TabRenameEditor);
         }
-        open.extend_from_slice(pane_popups);
-        Self { open }
+        self.open.extend_from_slice(pane_popups);
     }
 }
 
@@ -1348,6 +1403,57 @@ mod tests {
         tabs.add_tab(extra);
         tabs.switch_to(0).expect("tab 0 exists");
         agrees(&tabs, false, "a tab was added");
+    }
+
+    #[test]
+    fn refilling_a_used_sample_equals_a_fresh_sample_whatever_it_held_before() {
+        use crate::gui::tabs::Tab;
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut three, _three_rx) = window_of(&mut ids, 3);
+        let (mut one, _one_rx) = window_of(&mut ids, 1);
+        for (index, tab) in three.iter_mut().enumerate() {
+            if let Some(pane) = Tab::active_pane_mut(tab) {
+                pane.title = format!("a-much-longer-title-{index}");
+            }
+        }
+        if let Some(pane) = one.iter_mut().next().and_then(Tab::active_pane_mut) {
+            pane.title = "x".to_owned();
+        }
+        let policy = TabTitlePolicy::Prefix;
+
+        // Shrinking: a buffer that held three tabs is refilled for one.
+        let mut sample = TabBarSample::sample(&three, policy, ": ");
+        sample.refill(&one, policy, ": ");
+        assert_eq!(sample, TabBarSample::sample(&one, policy, ": "));
+
+        // Growing: and back to three.
+        sample.refill(&three, policy, ": ");
+        assert_eq!(sample, TabBarSample::sample(&three, policy, ": "));
+    }
+
+    #[test]
+    fn refilling_layout_and_popups_equals_fresh_samples_whatever_they_held_before() {
+        let rect = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(10.0, 10.0));
+        let head = [rect(1.0), rect(2.0)];
+        let panes = [(PaneId::first(), rect(3.0)), (second_pane_id(), rect(4.0))];
+
+        let mut layout = ChromeLayoutSample::of(Some(&head), rect(5.0), &panes);
+        layout.refill(None, rect(6.0), &panes[..1]);
+        assert_eq!(layout, ChromeLayoutSample::of(None, rect(6.0), &panes[..1]));
+
+        let mut popups = PopupPresence::sample(
+            MenuDropdown::Open,
+            Some(TabId::first()),
+            &[OpenPopup::ContextMenu(PaneId::first())],
+        );
+        popups.refill(MenuDropdown::Closed, None, &[]);
+        assert_eq!(
+            popups,
+            PopupPresence::sample(MenuDropdown::Closed, None, &[])
+        );
     }
 
     #[test]
