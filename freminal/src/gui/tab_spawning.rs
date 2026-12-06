@@ -14,6 +14,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{error, warn};
 
+use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
 use super::{FreminalGui, panes, pty, renderer, tabs};
 
@@ -316,6 +317,7 @@ impl FreminalGui {
             transparent: true,
             icon: self.icon.clone(),
             app_id: Some("freminal".into()),
+            option_as_alt: option_as_alt_for(self.config.keyboard.macos_option_as_alt),
         });
     }
 

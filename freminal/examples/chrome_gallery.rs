@@ -305,6 +305,7 @@ fn main() -> Result<(), freminal_windowing::Error> {
         transparent: false,
         icon: None,
         app_id: Some("freminal-chrome-gallery".to_owned()),
+        option_as_alt: freminal_windowing::OptionAsAlt::None,
     };
     freminal_windowing::run(config, ChromeGallery::default())
 }

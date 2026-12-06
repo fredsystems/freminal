@@ -24,7 +24,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 135 | Graphics Protocol Conformance            | v0.13.1   | L     | In progress | 126.2, 129, 130, 131           |
 | 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Planned     | 134, 135 part A                |
 | 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | In progress | 128, 131; option (b) (decided) |
-| 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | In progress | 147; 137.3–137.4 (the seam)    |
+| 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Complete    | 147; 137.3–137.4 (the seam)    |
 | 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | In progress | 134 (merge order only)         |
 | 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Planned     | `main` merged (#594, #595)     |
 | 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | In progress | None                           |
@@ -5780,33 +5780,203 @@ What: a new `[keyboard]` section with `macos_option_as_alt`, typed
 `MacosOptionAsAlt { None, Left, Right, Both }`, default `None`, wired through every step of
 the checklist. No input behaviour yet.
 
+**Done** (2026-12-06, `1bf67c1c`). `MacosOptionAsAlt` and `KeyboardConfig` in `config.rs`,
+wired through `ConfigPartial`, `apply_partial` and the guard test; `[keyboard]` in
+`config_example.toml`; a combo box at the top of the Settings Keybindings tab; the Nix
+module option. Eight config tests and two settings tests.
+
+**Stop raised before 152.2 (2026-12-06): the plan's base-key source loses Shift.** Read from
+winit 0.30.13 (`platform_impl/macos/event.rs`, `view.rs`, `platform/macos.rs`):
+
+- On macOS, `key_without_modifiers` comes from `UCKeyTranslate` with modifiers 0, so it
+  ignores Shift as well as Option. Option+Shift+b would send `ESC b`. kitty and Ghostty send
+  `ESC B`, and so does the 147.24 rule off macOS (`shifted_alt_text_keeps_its_case_after_the_prefix`).
+  The record carries no "Shift but not Option" text: `logical_key` and `text` hold the
+  composed character, and winit's Shift-only helper (`get_logical_key_char`) is private.
+- winit 0.30 has native support: `WindowExtMacOS::set_option_as_alt(OptionAsAlt { None,
+  OnlyLeft, OnlyRight, Both })` (also `WindowAttributesExtMacOS::with_option_as_alt`). For a
+  matching side with neither Control nor Command held, it rebuilds the `NSEvent` with
+  `characters = charactersIgnoringModifiers` (Shift kept, Option dropped) before
+  `interpretKeyEvents` and before building the `KeyEvent`. The modifier flags are kept, so
+  egui still reports `alt` and the record's sides are unchanged.
+- That route needs a windowing mechanism (a `WindowConfig` field and a `WindowHandle` op,
+  like `set_title`), with the policy staying in the GUI. 152.2's decision would then read
+  the held Alt side from `SideModifiers` against the policy, as now planned, but take the
+  text from `Event::Text` (already the base character), not from `KeyIdentity`. It is
+  outside 152.2/152.3's file scope and reverses the 2026-11-19 approach, so it is the
+  orchestrator's decision.
+
+**Maintainer ruling (2026-12-06): winit's native Option-as-Alt.** This replaces the
+2026-11-19 "carry the base key through the windowing layer" approach and the activation
+decision that the base key comes from `KeyRecord::key_without_modifiers`.
+
+- **Reason.** On macOS `key_without_modifiers` drops Shift, and Option+Shift+b must send
+  `ESC B`. winit's `set_option_as_alt` keeps Shift and drops only Option, before dead-key
+  handling.
+- **Windowing (mechanism only).** `WindowConfig` gains the initial value and `WindowHandle`
+  gains a setter, plumbed like `set_title`. The type is windowing-owned (no config types in
+  windowing). The setter acts on macOS and is a no-op elsewhere.
+- **GUI (policy).** The configured value is passed to windowing at window creation and on
+  every config apply. `alt_text`'s ESC-prefix rule matches winit's (configured side held, no
+  Ctrl, no Cmd), so the two cannot disagree. The text is `Event::Text`, which winit has
+  already made the base character.
+- **137.C5 is unaffected.** 152.3 consumes only `KeyIdentityTable::sides_at`, which the Super
+  path already uses, and no `KeyIdentity`. 137.C5 stays scheduled before the first Phase 2
+  K-item that consumes `KeyIdentity`.
+- **Scope widened** to `freminal-windowing/src/lib.rs` and `event_loop.rs`, the
+  window-creation call sites in `freminal`, and the config-apply path that calls the setter
+  on every window.
+
+The subtasks below are the revised contracts.
+
 #### 152.2 — The per-side decision in `alt_text`
 
-Scope: `freminal/src/gui/terminal/alt_text.rs` and its tests.
+Scope: `freminal/src/gui/terminal/alt_text.rs` and its tests, plus the one `text_inputs`
+call in `freminal/src/gui/terminal/input.rs`, which passes `MacosOptionAsAlt::None` and the
+event's Alt side from `key_identities.sides_at(event_index)` so the commit compiles with
+unchanged behaviour (152.3 passes the configured value).
 
-What: `text_modifier` takes the `MacosOptionAsAlt` policy and the held Alt side from
-`SideModifiers`. On macOS, when the held side matches the policy, the decision is
-`AltPrefix` with the base text taken from the key without modifiers. Ctrl+Alt is never a
-prefix (147.24's AltGr rule). Every policy × side × platform combination is unit-tested.
+What: `text_modifier` (and `text_inputs`) take the `MacosOptionAsAlt` policy and the held
+Alt `ModifierSide`. Off macOS the policy is ignored and 147.24's rule stands. On macOS the
+decision is `AltPrefix` exactly when winit's `replace_event` rewrites the key:
 
-#### 152.3 — Wiring into the input path
+- `Left`: the Alt side is `Left` or `Both`. `Right`: `Right` or `Both`. `Both`: Alt is held
+  (any side, `Unknown` included). `None`: never.
+- `Unknown` does not match `Left` or `Right`: the side cannot be compared, and the composed
+  text is sent as typed. On macOS the tracker takes sides from the Option key's own event
+  and from winit's `lalt_state`/`ralt_state`, so `Unknown` is not expected there.
+- Ctrl held, or Cmd (`mac_cmd`) held: never a prefix. winit does not rewrite then, so the
+  text is composed.
 
-Scope: `freminal/src/gui/terminal/input.rs` (text arm only),
-`freminal/src/gui/terminal/widget.rs` (`WriteInputParams` only), the config hot-reload path,
-and tests.
+The text sent after the prefix is `Event::Text` unchanged. Every policy × side × modifiers
+(Shift, Ctrl, Cmd) × platform combination is unit-tested.
 
-What: `write_input_to_terminal` passes the configured policy, the held side and the
-correlated `KeyIdentity` to `alt_text::text_inputs`; config hot-reload updates the policy.
-Kitty-flag encodings are unchanged (Task 137).
+**Done** (2026-12-06, `ed8af9d7`). `option_modifier` in `alt_text.rs`; the call site passes
+`None` and `sides_at(event_index).alt`. Two matrix tests (macOS and other platforms, against
+a literal truth table) and eleven named tests. `Both` matches on the egui `alt` flag alone,
+like winit's `alt_key()` check. The encoder is unchanged, so no benchmark capture.
+
+#### 152.3 — Windowing setter and wiring
+
+Scope: `freminal-windowing/src/lib.rs`, `freminal-windowing/src/event_loop.rs`, the
+`WindowConfig` literals (`freminal/src/gui/{run.rs,app_impl.rs,tab_spawning.rs,layout_ops.rs}`
+and the two examples), `freminal/src/gui/settings_dispatch.rs` (config apply),
+`freminal/src/gui/terminal/input.rs` (text arm and `WriteInputParams`),
+`freminal/src/gui/terminal/widget.rs` (where `WriteInputParams` is built, and the field that
+holds the policy), and tests.
+
+What:
+
+- Windowing: `OptionAsAlt { None, OnlyLeft, OnlyRight, Both }`, a `WindowConfig` field
+  applied at creation, and `WindowHandle::set_option_as_alt(id, value)` queuing a
+  `WindowOp`. On macOS both map onto winit's `OptionAsAlt`; elsewhere they do nothing.
+- GUI: terminal windows are created with the configured value; the settings window gets
+  `None` (its text fields compose). Applying a config (settings Apply and reload from disk)
+  updates the widget's policy and calls the setter on every terminal window.
+- `write_input_to_terminal` passes the configured policy and `sides_at(event_index).alt` to
+  `text_inputs`. Kitty-flag encodings are unchanged (Task 137).
+
+**Done** (2026-12-06, `e9f8450e`).
+
+- **Windowing.** `OptionAsAlt`, `WindowConfig::option_as_alt` and
+  `WindowHandle::set_option_as_alt` / `WindowOp::SetOptionAsAlt`. On macOS these call
+  `with_option_as_alt` and `set_option_as_alt`; elsewhere a no-op `const fn`.
+  `window_attributes` was extracted from `create_window_from_config` to keep it under
+  `too_many_lines`.
+- **GUI.** `option_as_alt_for` in `settings_dispatch.rs` maps the policy onto the windowing
+  setting. Every terminal `WindowConfig` passes it, and the Settings window passes `None`.
+  The widget caches the policy at construction and in both `apply_config_changes*`.
+- **Config apply.** `apply_new_config` sets it on every window in the map
+  (`option_as_alt_updates`, which excludes the Settings window). Scope widened by the
+  task lead to the `KeyAction::ReloadConfig` arm in `actions.rs`, which sets it for the
+  window that is out of the map, beside its existing repaint request, because
+  `PerWindowState` has no `WindowId`.
+- **Tests.** The policy mapping; the update list (every window, never the Settings
+  window); the widget cache; and policy × side through `write_input_to_terminal`. That last
+  test asserts the macOS bytes only on a macOS host; elsewhere it asserts that the policy
+  never changes bytes.
+- **Untested.** That the `WindowOp` is queued, and the `ReloadConfig` call: both need a live
+  `WindowHandle`. The `cfg(target_os = "macos")` code was not compiled locally (no macOS
+  target installed); macOS CI is its first compile. It was checked by hand against winit
+  0.30.13's `OptionAsAlt`, `WindowAttributesExtMacOS` and `WindowExtMacOS`.
+- **Verification.** `check-windows`, `check-docs` and `machete` are clean. The encoder is
+  unchanged, so no benchmark capture.
 
 #### 152.4 — Documentation and macOS manual test
 
 Scope: `config_example.toml` comment text if 152.1 left it minimal, and the user-facing
 config documentation.
 
-What: document the option. The maintainer runs the manual macOS checklist (left, right, both,
-none; a dead key on the non-Alt side; AltGr-style Ctrl+Option) before the branch merges,
-because CI cannot exercise macOS key composition.
+What: document the option. The maintainer runs the manual macOS checklist before the branch
+merges, because CI cannot exercise macOS key composition:
+
+- `none`, `left`, `right` and `both`, each with left and right Option + a letter;
+- Option+Shift+letter (`ESC B`) and Option+Shift+symbol on the Alt side;
+- a dead key (Option+e, then e) on the non-Alt side, and Option+e on the Alt side
+  (`ESC e`);
+- AltGr-style Ctrl+Option, and Cmd+Option;
+- a Settings change applied without restarting.
+
+**Done** (2026-12-06, documentation). `config_example.toml` covers Shift, `?1036`, Ctrl and
+Cmd, in-window text fields and Apply / Reload Config. Updated the `?1036` rows and the
+headers in `ESCAPE_SEQUENCE_COVERAGE.md`, `ESCAPE_SEQUENCE_GAPS.md` (the gap rows are
+removed) and `SUPPORTED_CONTROL_CODES.md`, plus the legacy Alt+text note in
+`KITTY_PROTOCOL_REFERENCE.md`. The Nix option description stays short; it is accurate,
+and `config_example.toml` is the full reference. **The manual macOS checklist is not yet
+run; the maintainer runs it before merge.**
+
+### Cleanup entries (Task 152)
+
+#### 152.C1 — Option side carried when macOS reports none
+
+- **Surface:** final branch review (R1), at `032d7f56`.
+- **What:** winit decides `OnlyLeft` / `OnlyRight` from the key event's own device-side
+  flags. freminal's side tracker (`next_sides` in `modifier_tracker.rs`) keeps the side it
+  last saw when a `ModifiersChanged` reports Option held but names no side. An event that
+  carries the Option flag without the device-side flags makes the two disagree. Under
+  `left`, winit does not rewrite, but the GUI still prefixes: `ESC ∫` is sent instead of
+  `∫`. Examples are a keyCode-0 `flagsChanged`, or events injected by remote-desktop or
+  input-sharing tools.
+- **Impact:** rare; a wrong prefix on composed text from such sources only.
+- **Fix:** on macOS, when the aggregate holds a modifier and winit reports neither side,
+  the tracker reports `Unknown`, not the carried side. `alt_text` already treats `Unknown`
+  as no match for `Left` and `Right`.
+- **Verification:** a tracker test with that `ModifiersChanged` input on macOS.
+- **Scheduling:** Task 137 Phase 2 (`task-137/keyboard-encoder`), with 137.C4 and B14, the
+  other side-tracker rules. It is outside 152's file scope.
+
+#### 152.C2 — Docs describe the macOS behaviour before it is verified
+
+- **Surface:** final branch review (R9), at `032d7f56`.
+- **What:** the gap rows are removed, and the coverage documents describe Option as Alt as
+  shipped. The `cfg(target_os = "macos")` code has not been compiled locally, and the
+  manual checklist has not been run.
+- **Fix and scheduling (maintainer ruling, 2026-12-06):** the branch merges into
+  `v0.13.1-conformance` without waiting for the macOS run. The maintainer runs the 152.4
+  checklist later; any behaviour fix it finds ships in a follow-up PR after v0.13.1, not in
+  this release. One exception: the macOS CI job on the v0.13.1 PR to `main` is the first
+  compile of the `cfg(target_os = "macos")` code, so a compile failure there is fixed on
+  the integration branch before that PR merges.
+- **Verification:** the macOS CI job on the v0.13.1 PR (compile), and the maintainer's
+  checklist result (behaviour), recorded here when run.
+
+#### Final review dispositions (2026-12-06)
+
+The adversarial review of the branch at `032d7f56` found nothing blocking. Fixed in
+`93a7c9f1`:
+
+- **R2.** On macOS, Alt, Control and Command come from the event's own recorded
+  `SideModifiers` (`sides_at(event_index)`), not from egui modifiers carried over from the
+  last `Event::Key`. Off macOS, the egui rule is unchanged.
+- **R3.** `WriteInputParams::host_platform` (production: `HostPlatform::CURRENT`), so the
+  wiring tests run the macOS table on every host.
+- **R1 (doc half).** The `alt_text` module doc says when winit and the GUI agree.
+- **R4–R8, R10, R11.** The tautological settings test is replaced by an Apply-and-reload
+  test; a duplicate windowing test is removed; the test tables are literal rows with an
+  `Expect` enum; tests whose names held only under the default policy are renamed; and two
+  doc wordings are corrected.
+
+Scheduled: R1 (tracker half) is 152.C1, and R9 is 152.C2.
 
 ---
 

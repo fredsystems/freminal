@@ -63,7 +63,7 @@ re-decomposed at activation.
 | 135 | Graphics Protocol Conformance               | v0.13.1   | L     | In progress | 126.2, 129, 130, 131               |
 | 136 | Graphics Placement Model & Z-Layers         | v0.13.1   | XL    | Planned     | 134, 135 part A                    |
 | 137 | Keyboard Protocol Conformance               | v0.13.1   | XL    | In progress | 128, 131; option (b) decided       |
-| 152 | macOS Option as Alt & Per-Side Alt          | v0.13.1   | M     | In progress | 147; 137.3–137.4                   |
+| 152 | macOS Option as Alt & Per-Side Alt          | v0.13.1   | M     | Complete    | 147; 137.3–137.4                   |
 | 153 | Cursor-Trail Damage (#592)                  | v0.13.1   | M     | In progress | 134 (merge order)                  |
 | 154 | xdg-terminal-exec: --app-id, --hold (#593)  | v0.13.1   | S     | Planned     | `main` merged (#594, #595)         |
 | 155 | Missing-Repaint Audit & Fixes (#570)        | v0.13.1   | M     | In progress | None                               |

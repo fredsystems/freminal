@@ -13,6 +13,7 @@ use freminal_windowing::{RepaintProxy, WindowId};
 use renderer::WindowPostRenderer;
 
 use super::app_icon::FREMINAL_ICON_PNG;
+use super::settings_dispatch::option_as_alt_for;
 use super::{FreminalGui, renderer};
 
 /// Launch the Freminal GUI application.
@@ -62,6 +63,7 @@ pub fn run(
         transparent: true,
         icon: Some(icon.clone()),
         app_id: Some("freminal".into()),
+        option_as_alt: option_as_alt_for(config.keyboard.macos_option_as_alt),
     };
 
     let mut app = FreminalGui::new(
