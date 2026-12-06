@@ -6236,6 +6236,15 @@ Scope: `freminal/src/gui/terminal/{widget.rs,frame_dirty.rs}`, `chrome_damage.rs
 opacity/fit) and D2 (moved chrome); confirm D3 (popup close) and D4 (REC dot, pane-resize
 border, bell clear frame) with the pixel harness, then fix or record them.
 
+Done: D1 (`BackgroundImageStyle` and a queued `pending_bg_image` in `content_changed`,
+BOUNDABLE-NOW: the pane rect) and D2 (`ChromeLayoutSample` of the drawn menu/tab bar and
+central rects folded into `pane_layout_changed`, GLOBAL; gutter on/off and duration labels via
+`CommandBlockOverlayStyle`, BOUNDABLE-NOW: the pane rect). D3/D4 could not be reached by either
+pixel harness (neither drives `FreminalTerminalWidget::show`, the menu bar or `update()`);
+decision-level characterisation tests (`popup_and_geometry_damage_tests`) confirm five of them
+decide `FrameDamage::None` on the frame that should erase them: 155.C10–155.C13. No benchmark
+covers the damage decision; the per-frame additions are a few comparisons, so no capture.
+
 #### 155.2h — GUI cleanup entries 155.C1–155.C4
 
 Scope: the files each entry names, tests.
@@ -6304,6 +6313,39 @@ arrives.
   Scheduled: 155.2j.
 - **155.C8** — PTY output in a background tab wakes the GUI and runs a frame that presents
   nothing (`FrameDamage::None`). Scheduled: Task 156 (input to 156.3 / 156.4).
+- **155.C9** — No test drives the real sync-resume wake path. Surface: 155.2f (`0a460a2c`).
+  The ?2026 clock (`dont_draw_entered_at`) is private to `TerminalEmulator`, so the `pty.rs`
+  tests cover the wake decision only through pure helpers (`effective_repaint_request`,
+  `idle_wake_delay`). Impact: a regression in how `publish_snapshot` / the idle arm call those
+  helpers would go unnoticed. Fix: a `test-utils` feature on `freminal-terminal-emulator`
+  exposing a test-only method that backdates the sync-update clock (and the progress clock),
+  enabled only from `freminal`'s dev-dependencies; production builds and the GUI keep their
+  read-only access. Then `pty.rs` tests: a `NoRepaint` publish after the backdated timeout
+  returns `Requested` and stores a snapshot with drawing resumed; the idle deadline chosen for
+  a running ?2026 equals the remaining time. Files: `freminal-terminal-emulator/Cargo.toml`,
+  `interface.rs`, `freminal/Cargo.toml` (dev-dependency feature), `freminal/src/gui/pty.rs`
+  tests. Scheduled (orchestrator ruling): 155.2l, after 155.2g, following the `test-utils`
+  precedent in `freminal-common` / `freminal-notify`.
+- **155.C10** — Closing a popup is not damaged. Surface: 155.2g (`popup_and_geometry_damage_tests`).
+  Closing the terminal context menu, the command-history palette, a menu-bar dropdown or the
+  tab rename editor leaves the next frame at `FrameDamage::None`, because "overlay open" is
+  read as a level after the close and these are not in `DismissiblePresence`. Confirmed at the
+  decision level, not by pixels (the pixel harnesses cannot drive egui chrome from `update()`).
+  Fix: a closed-popup transition (the overlays' presence sampled before and after, like
+  `DismissiblePresence`), GLOBAL as chrome overlays are today. Verify: invert the
+  characterisation tests to "the closing frame presents". Proposed schedule: 155.2m.
+- **155.C11** — A pane divider moved by keyboard resize is not damaged when the PTY grid does
+  not change (same pane ids, zoom and bars). Decision-level confirmed. Fix: pane rects in
+  `ChromeLayoutSample`. Verify: inverted characterisation test. Proposed schedule: 155.2m.
+- **155.C12** — The bell flash's clear frame is not forced to present: `bell_since` is cleared
+  before `stage_frame_damage` reads it, so a tint of at most about 6/255 can remain.
+  Decision-level confirmed. Fix: a "bell cleared this frame" damage edge. Verify: inverted
+  characterisation test. Proposed schedule: 155.2m.
+- **155.C13** — The menu-bar REC dot has no chrome signal, so a keyboard toggle with the
+  recording toast disabled can leave it stale. Code-read only (no test: recording state is not
+  a chrome-signal input and a recording handle cannot be built in a unit test). Fix: recording
+  state as a chrome-signal input. Verify: a chrome-signal test with the new input. Proposed
+  schedule: 155.2m.
 
 ## Task 156 — Steady-load CPU: diagnose, then fix
 

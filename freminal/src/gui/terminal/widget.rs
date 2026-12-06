@@ -58,8 +58,9 @@ use super::{
     cursor_appearance::{CursorAppearance, CursorFocus, CursorVisibility, EchoState},
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
     frame_dirty::{
-        CursorFrame, CursorFrameInputs, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry,
-        FrameDirtyObservations, VertexRebuild, evaluate_frame_dirty_state,
+        BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame, CursorFrameInputs,
+        DrawnCursor, FrameDirtyContext, FrameDirtyGeometry, FrameDirtyObservations, VertexRebuild,
+        evaluate_frame_dirty_state,
     },
     input::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
@@ -1606,6 +1607,19 @@ pub struct PaneRenderCache {
     /// stale and a full rebuild is required.  `None` before the first rebuild
     /// or after [`Self::invalidate_theme_cache`].
     pub(super) previous_bg_opacity: Option<f32>,
+    /// The background image's opacity and fit mode from the last full vertex
+    /// rebuild -- the values [`RenderState::bg_image_opacity`] and
+    /// [`RenderState::bg_image_mode`] currently hold, which only a rebuild
+    /// refreshes. A difference means the renderer is drawing a stale style, so
+    /// the pane must rebuild (and repaint) even when nothing else changed.
+    /// `None` before the first rebuild.
+    pub(super) previous_bg_image: Option<BackgroundImageStyle>,
+    /// What the command-block gutter strip and duration labels were drawn with
+    /// on the last frame this pane ran `show`. They are painted by the plain
+    /// egui painter outside the vertex buffers, so a config change to either
+    /// is invisible to every content signal; a difference here damages the
+    /// pane's own rect. `None` before the first frame.
+    pub(super) previous_command_block_overlay_style: Option<CommandBlockOverlayStyle>,
     /// The normalised selection from the last full vertex rebuild, used to
     /// detect selection changes that require a full rebuild. Logical row
     /// numbers, so it is stable across eviction and scrolling.
@@ -1851,7 +1865,7 @@ pub struct PaneRenderCache {
     /// most recently rendered frame, or `None` when the bar was not drawn
     /// (progress inactive, or `progress_enabled` off). Compared against the current frame's fingerprint in `show()` to
     /// decide whether the bar's fixed-geometry damage rect needs merging
-    /// into [`Self::last_frame_cursor_damage`]; see `merge_progress_damage`.
+    /// into [`Self::last_frame_cursor_damage`]; see `merge_region_damage`.
     pub(super) previous_progress: Option<(ProgressState, u8)>,
 }
 
@@ -1884,6 +1898,8 @@ impl PaneRenderCache {
             previous_resolved_colors: None,
             previous_screen_inversion: None,
             previous_bg_opacity: None,
+            previous_bg_image: None,
+            previous_command_block_overlay_style: None,
             previous_selection: None,
             previous_screen_selection: None,
             previous_selection_screen_rows: None,
@@ -2259,10 +2275,13 @@ fn progress_fill_rect(track_rect: egui::Rect, percent: u8) -> egui::Rect {
     )
 }
 
-/// Merge the OSC 9;4 progress bar's damage into this frame's already-decided
-/// `PaneFrameDamage`. Called only when the bar's
-/// active/state/percent fingerprint changed since the last frame -- see the
-/// call site in `show()`.
+/// Merge one rect of plain-painter damage into this frame's already-decided
+/// `PaneFrameDamage`. Called for the OSC 9;4 progress bar (when its
+/// active/state/percent fingerprint changed since the last frame) and for the
+/// command-block overlay style (when the gutter or duration-label config
+/// changed) -- see the call sites in `show()`. The doc below describes the
+/// progress bar; the overlay-style rect is the pane's own rect, whose extent
+/// is likewise complete (see `show()`).
 ///
 /// **Classification (`freminal-damage-model` skill, section 1):
 /// BOUNDABLE-NOW.** Unlike terminal content, the bar's rect is a FIXED,
@@ -2293,7 +2312,7 @@ fn progress_fill_rect(track_rect: egui::Rect, percent: u8) -> egui::Rect {
 /// unprovable-bound case, not a "nothing to report" one, so it escalates
 /// to `Full` rather than silently reporting no damage for a bar that DID
 /// change.
-fn merge_progress_damage(
+fn merge_region_damage(
     damage: crate::gui::renderer::PaneFrameDamage,
     bar_rect: Option<crate::gui::renderer::PaneDamageRect>,
 ) -> crate::gui::renderer::PaneFrameDamage {
@@ -2309,6 +2328,28 @@ fn merge_progress_damage(
             rects.push(bar_rect);
             PaneFrameDamage::Region(rects)
         }
+    }
+}
+
+/// Merge the pane's own rect into `damage` when the command-block overlay
+/// style (gutter inset, duration-label setting) differs from the one the pane
+/// last drew with, and leave `damage` untouched when it does not.
+///
+/// A named decision so the "change presents, steady state adds nothing" pair
+/// is tested without a live egui `Ui`. `pane_rect` is a closure so the
+/// viewport geometry is only computed on the rare frame that needs it.
+/// `previous` is `None` on a pane's first frame, which counts as a change: the
+/// first frame is a full rebuild anyway, so this over-reports nothing real.
+fn merge_overlay_style_damage(
+    damage: crate::gui::renderer::PaneFrameDamage,
+    previous: Option<CommandBlockOverlayStyle>,
+    current: CommandBlockOverlayStyle,
+    pane_rect: impl FnOnce() -> Option<crate::gui::renderer::PaneDamageRect>,
+) -> crate::gui::renderer::PaneFrameDamage {
+    if previous == Some(current) {
+        damage
+    } else {
+        merge_region_damage(damage, pane_rect())
     }
 }
 
@@ -3568,6 +3609,10 @@ impl FreminalTerminalWidget {
         // once at the end of `show()`. `Skipped` on a `skip_draw` frame, where
         // no dirty evaluation (and no draw) ran and so every cursor baseline is
         // left describing the last frame that did draw.
+        let bg_image_style = BackgroundImageStyle {
+            opacity: bg_image_opacity,
+            mode: bg_image_mode,
+        };
         let cursor_frame = if snap.skip_draw {
             CursorFrame::Skipped
         } else {
@@ -3585,6 +3630,7 @@ impl FreminalTerminalWidget {
                     fold_epoch,
                     command_blocks_config,
                     bg_opacity,
+                    bg_image: bg_image_style,
                 },
                 view_state,
                 FrameDirtyGeometry {
@@ -4074,6 +4120,7 @@ impl FreminalTerminalWidget {
                     rs_ref.bg_image_opacity = bg_image_opacity;
                     rs_ref.bg_image_mode = bg_image_mode;
                     drop(rs);
+                    cache.previous_bg_image = Some(bg_image_style);
 
                     // Remember what we just rendered: `visible_chars` for the
                     // selection auto-clear's chars-only confirmation comparison
@@ -4854,7 +4901,7 @@ impl FreminalTerminalWidget {
                 // Indeterminate: paint a full-width bar with NO marching/
                 // marquee animation. A real animated sweep would need a
                 // continuously re-armed repaint request and its own
-                // moving-extent damage handling -- `merge_progress_damage`
+                // moving-extent damage handling -- `merge_region_damage`
                 // below relies on the bar's rect being fixed across frames,
                 // which a moving sweep would break. Deliberately not
                 // supported.
@@ -4871,7 +4918,7 @@ impl FreminalTerminalWidget {
         }
 
         // Damage (BOUNDABLE-NOW, see
-        // `merge_progress_damage`'s doc): only touch
+        // `merge_region_damage`'s doc): only touch
         // `cache.last_frame_cursor_damage` when the bar's active/state/
         // percent fingerprint actually changed since the last frame. An
         // unchanged fingerprint means the previously-presented frame
@@ -4895,9 +4942,40 @@ impl FreminalTerminalWidget {
                 fb_height_px,
             );
             let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
-            cache.last_frame_cursor_damage = merge_progress_damage(damage, bar_damage_rect);
+            cache.last_frame_cursor_damage = merge_region_damage(damage, bar_damage_rect);
         }
         cache.previous_progress = current_progress_fingerprint;
+
+        // Damage (BOUNDABLE-NOW): the command-block gutter strip and duration
+        // labels are painted by the plain egui painter every frame, outside the
+        // vertex buffers, and the gutter inset also shifts `terminal_rect`
+        // (where the cell grid is drawn). A change to either -- gutter on/off
+        // or a label setting -- that does not also change the column count
+        // trips no content signal, so the pane would stay `Unchanged` and the
+        // new layout would never be presented. Both old and new pixels lie
+        // inside this pane's own `pane_rect` (the strip and labels are within
+        // it, and the cell grid is drawn within it before and after), so that
+        // rect is the complete bound; siblings and chrome are unaffected.
+        let overlay_style = CommandBlockOverlayStyle::of(gutter_inset, command_blocks_config);
+        let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
+        cache.last_frame_cursor_damage = merge_overlay_style_damage(
+            damage,
+            cache.previous_command_block_overlay_style,
+            overlay_style,
+            || {
+                let (vp_left_px, vp_top_px, fb_height_px) =
+                    viewport_framebuffer_geometry(ui, terminal_rect, ppp);
+                full_pane_rebuild_damage_rect(
+                    pane_rect,
+                    terminal_rect,
+                    ppp,
+                    vp_left_px,
+                    vp_top_px,
+                    fb_height_px,
+                )
+            },
+        );
+        cache.previous_command_block_overlay_style = Some(overlay_style);
 
         // ── Search overlay ───────────────────────────────────────────
         // Run search refresh when query changed (outside the !snap.skip_draw block
@@ -7796,7 +7874,7 @@ mod full_rebuild_decision_tests {
 #[cfg(test)]
 mod progress_bar_geometry_tests {
     //! [`progress_bar_track_rect`], [`progress_fill_rect`],
-    //! and [`merge_progress_damage`] exercised directly at the pure-function
+    //! and [`merge_region_damage`] exercised directly at the pure-function
     //! level, mirroring `full_pane_rebuild_damage_rect_tests` above.
     use super::*;
     use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
@@ -7884,7 +7962,7 @@ mod progress_bar_geometry_tests {
         assert!((fill.max.x - track.max.x).abs() < f32::EPSILON);
     }
 
-    // ── merge_progress_damage ────────────────────────────────────────────
+    // ── merge_region_damage ────────────────────────────────────────────
 
     fn dr(x: i32) -> PaneDamageRect {
         PaneDamageRect {
@@ -7900,7 +7978,7 @@ mod progress_bar_geometry_tests {
     /// exactly the bar's rect.
     #[test]
     fn merge_into_unchanged_yields_region_with_only_the_bar_rect() {
-        let result = merge_progress_damage(PaneFrameDamage::Unchanged, Some(dr(1)));
+        let result = merge_region_damage(PaneFrameDamage::Unchanged, Some(dr(1)));
         assert_eq!(result, PaneFrameDamage::Region(vec![dr(1)]));
     }
 
@@ -7909,7 +7987,7 @@ mod progress_bar_geometry_tests {
     /// order -- neither is dropped.
     #[test]
     fn merge_into_cursor_only_preserves_both_rects() {
-        let result = merge_progress_damage(PaneFrameDamage::CursorOnly(Some(dr(5))), Some(dr(1)));
+        let result = merge_region_damage(PaneFrameDamage::CursorOnly(Some(dr(5))), Some(dr(1)));
         assert_eq!(result, PaneFrameDamage::Region(vec![dr(5), dr(1)]));
     }
 
@@ -7918,8 +7996,7 @@ mod progress_bar_geometry_tests {
     /// replacing the existing ones.
     #[test]
     fn merge_into_region_appends_the_bar_rect() {
-        let result =
-            merge_progress_damage(PaneFrameDamage::Region(vec![dr(3), dr(7)]), Some(dr(1)));
+        let result = merge_region_damage(PaneFrameDamage::Region(vec![dr(3), dr(7)]), Some(dr(1)));
         assert_eq!(result, PaneFrameDamage::Region(vec![dr(3), dr(7), dr(1)]));
     }
 
@@ -7928,7 +8005,7 @@ mod progress_bar_geometry_tests {
     /// optimization.
     #[test]
     fn merge_into_full_stays_full() {
-        let result = merge_progress_damage(PaneFrameDamage::Full, Some(dr(1)));
+        let result = merge_region_damage(PaneFrameDamage::Full, Some(dr(1)));
         assert_eq!(result, PaneFrameDamage::Full);
     }
 
@@ -7938,7 +8015,7 @@ mod progress_bar_geometry_tests {
     /// regardless of what this function does with it.
     #[test]
     fn merge_into_cursor_only_none_is_left_unchanged() {
-        let result = merge_progress_damage(PaneFrameDamage::CursorOnly(None), Some(dr(1)));
+        let result = merge_region_damage(PaneFrameDamage::CursorOnly(None), Some(dr(1)));
         assert_eq!(result, PaneFrameDamage::CursorOnly(None));
     }
 
@@ -7950,12 +8027,201 @@ mod progress_bar_geometry_tests {
     #[test]
     fn merge_with_no_bar_rect_escalates_to_full() {
         assert_eq!(
-            merge_progress_damage(PaneFrameDamage::Unchanged, None),
+            merge_region_damage(PaneFrameDamage::Unchanged, None),
             PaneFrameDamage::Full
         );
         assert_eq!(
-            merge_progress_damage(PaneFrameDamage::Region(vec![dr(3)]), None),
+            merge_region_damage(PaneFrameDamage::Region(vec![dr(3)]), None),
             PaneFrameDamage::Full
+        );
+    }
+}
+
+#[cfg(test)]
+mod command_block_overlay_damage_tests {
+    //! The command-block gutter strip and duration labels are painted by the
+    //! plain egui painter outside the vertex buffers, so a config change to
+    //! either trips no content signal. [`CommandBlockOverlayStyle`] and
+    //! [`merge_overlay_style_damage`] are what make that change reach a
+    //! presented frame, and what keep an unchanged frame quiet.
+    use super::*;
+    use crate::gui::frame_damage::{PaneDamageInput, decide_frame_damage};
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+    use freminal_common::config::CommandBlocksConfig;
+    use std::cell::Cell;
+
+    /// A gutter inset of the order the default `Left` gutter produces.
+    const INSET: f32 = 6.0;
+
+    fn pane_rect() -> PaneDamageRect {
+        PaneDamageRect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 300,
+        }
+    }
+
+    fn config(show_duration: bool, threshold: f32) -> CommandBlocksConfig {
+        CommandBlocksConfig {
+            show_duration,
+            duration_threshold_secs: threshold,
+            ..CommandBlocksConfig::default()
+        }
+    }
+
+    #[test]
+    fn identical_inputs_give_the_same_style() {
+        assert_eq!(
+            CommandBlockOverlayStyle::of(INSET, &config(true, 2.0)),
+            CommandBlockOverlayStyle::of(INSET, &config(true, 2.0))
+        );
+    }
+
+    #[test]
+    fn the_gutter_being_on_or_off_is_part_of_the_style() {
+        assert_ne!(
+            CommandBlockOverlayStyle::of(INSET, &config(true, 2.0)),
+            CommandBlockOverlayStyle::of(0.0, &config(true, 2.0))
+        );
+    }
+
+    #[test]
+    fn showing_duration_labels_is_part_of_the_style() {
+        assert_ne!(
+            CommandBlockOverlayStyle::of(INSET, &config(true, 2.0)),
+            CommandBlockOverlayStyle::of(INSET, &config(false, 2.0))
+        );
+    }
+
+    #[test]
+    fn the_duration_threshold_is_part_of_the_style_while_labels_are_shown() {
+        assert_ne!(
+            CommandBlockOverlayStyle::of(INSET, &config(true, 2.0)),
+            CommandBlockOverlayStyle::of(INSET, &config(true, 5.0))
+        );
+    }
+
+    /// With labels off no label can be drawn, so editing the threshold
+    /// changes no pixel and must not damage the pane.
+    #[test]
+    fn the_threshold_is_irrelevant_while_labels_are_hidden() {
+        assert_eq!(
+            CommandBlockOverlayStyle::of(INSET, &config(false, 2.0)),
+            CommandBlockOverlayStyle::of(INSET, &config(false, 5.0))
+        );
+    }
+
+    /// Labels need command blocks: with the master switch off none is drawn
+    /// whatever the label settings say.
+    #[test]
+    fn labels_are_not_drawn_while_command_blocks_are_disabled() {
+        let disabled = |show_duration, threshold| CommandBlocksConfig {
+            enabled: false,
+            ..config(show_duration, threshold)
+        };
+        assert_eq!(
+            CommandBlockOverlayStyle::of(0.0, &disabled(true, 2.0)),
+            CommandBlockOverlayStyle::of(0.0, &disabled(false, 9.0))
+        );
+    }
+
+    #[test]
+    fn a_changed_style_merges_the_panes_own_rect_into_an_unchanged_pane() {
+        let previous = CommandBlockOverlayStyle::of(0.0, &config(true, 2.0));
+        let current = CommandBlockOverlayStyle::of(INSET, &config(true, 2.0));
+
+        let merged =
+            merge_overlay_style_damage(PaneFrameDamage::Unchanged, Some(previous), current, || {
+                Some(pane_rect())
+            });
+
+        assert_eq!(merged, PaneFrameDamage::Region(vec![pane_rect()]));
+    }
+
+    #[test]
+    fn an_unchanged_style_adds_no_damage_and_computes_no_geometry() {
+        let style = CommandBlockOverlayStyle::of(INSET, &config(true, 2.0));
+        let geometry_requested = Cell::new(false);
+
+        let merged =
+            merge_overlay_style_damage(PaneFrameDamage::Unchanged, Some(style), style, || {
+                geometry_requested.set(true);
+                Some(pane_rect())
+            });
+
+        assert_eq!(merged, PaneFrameDamage::Unchanged);
+        assert!(
+            !geometry_requested.get(),
+            "a steady-state frame must not pay for the pane geometry"
+        );
+    }
+
+    #[test]
+    fn a_change_never_downgrades_damage_the_pane_already_reported() {
+        let previous = CommandBlockOverlayStyle::of(0.0, &config(true, 2.0));
+        let current = CommandBlockOverlayStyle::of(INSET, &config(true, 2.0));
+
+        assert_eq!(
+            merge_overlay_style_damage(PaneFrameDamage::Full, Some(previous), current, || Some(
+                pane_rect()
+            )),
+            PaneFrameDamage::Full
+        );
+    }
+
+    #[test]
+    fn a_degenerate_pane_rect_escalates_to_full() {
+        let previous = CommandBlockOverlayStyle::of(0.0, &config(true, 2.0));
+        let current = CommandBlockOverlayStyle::of(INSET, &config(true, 2.0));
+
+        assert_eq!(
+            merge_overlay_style_damage(PaneFrameDamage::Unchanged, Some(previous), current, || {
+                None
+            }),
+            PaneFrameDamage::Full
+        );
+    }
+
+    /// The whole frame, as the terminal-wide decision sees it: an idle pane
+    /// whose gutter was just toggled presents exactly that pane's rect, and
+    /// the next idle frame presents nothing.
+    #[test]
+    fn a_gutter_toggle_in_an_idle_pane_presents_the_pane_then_goes_quiet() {
+        let off = CommandBlockOverlayStyle::of(0.0, &config(true, 2.0));
+        let on = CommandBlockOverlayStyle::of(INSET, &config(true, 2.0));
+        let frame = |damage| {
+            decide_frame_damage(
+                false,
+                false,
+                &[PaneDamageInput {
+                    bell_active: false,
+                    cursor_damage: damage,
+                    search_overlay_rects: Vec::new(),
+                }],
+            )
+        };
+
+        let toggled = frame(merge_overlay_style_damage(
+            PaneFrameDamage::Unchanged,
+            Some(off),
+            on,
+            || Some(pane_rect()),
+        ));
+        assert!(
+            matches!(&toggled, freminal_windowing::FrameDamage::Partial(rects) if rects.len() == 1),
+            "the toggle frame must present the pane's rect, got {toggled:?}"
+        );
+
+        let steady = frame(merge_overlay_style_damage(
+            PaneFrameDamage::Unchanged,
+            Some(on),
+            on,
+            || Some(pane_rect()),
+        ));
+        assert!(
+            matches!(steady, freminal_windowing::FrameDamage::None),
+            "the next idle frame must present nothing, got {steady:?}"
         );
     }
 }

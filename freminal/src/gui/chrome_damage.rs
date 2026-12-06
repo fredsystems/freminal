@@ -89,7 +89,10 @@ pub struct ChromeSignals {
     /// its bell dot.
     pub tab_title_changed: bool,
     /// The active tab's rendered pane set (split/close) or zoom state
-    /// changed vs. last frame — pane borders move/appear/disappear.
+    /// changed vs. last frame — pane borders move/appear/disappear — or the
+    /// bars around the terminal band moved ([`ChromeLayoutSample`]): the
+    /// menu bar or tab bar appeared, vanished or changed position, so the
+    /// whole terminal band shifted.
     pub pane_layout_changed: bool,
     /// The active tab's broadcast-input flag changed vs. last frame — the
     /// broadcast label and border tint appear/disappear/retint.
@@ -356,6 +359,41 @@ impl TabBarSample {
     }
 }
 
+/// Where the chrome bars and the terminal band they frame sit on screen.
+///
+/// Every layout-only config change (tab bar Top/Bottom, hide menu bar, show
+/// the tab bar for a single tab) moves or adds a bar without changing the tab
+/// set, a pane id, the window size or any pane's content, so no other signal
+/// sees it. Sampling what was actually laid out -- rather than the config
+/// values that cause it -- also catches a bar whose height changes for any
+/// other reason.
+///
+/// **Classification: GLOBAL.** A moved bar shifts the central panel and with
+/// it every pane, so no smaller complete extent exists; it belongs to the
+/// grouped chrome geometry category (`size_changed`, `ppp_changed`) rather
+/// than being bounded.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChromeLayoutSample {
+    /// The menu-bar and tab-bar rects, in the order they were laid out
+    /// (empty when neither was drawn).
+    head_rects: Vec<egui::Rect>,
+    /// The rect left for the terminal band after the bars were reserved, or
+    /// `None` before the first frame.
+    central_rect: Option<egui::Rect>,
+}
+
+impl ChromeLayoutSample {
+    /// Sample this frame's layout. `head_rects` is `None` only before the
+    /// first frame has published any, which samples as no bars.
+    #[must_use]
+    pub fn of(head_rects: Option<&[egui::Rect]>, central_rect: egui::Rect) -> Self {
+        Self {
+            head_rects: head_rects.map(<[egui::Rect]>::to_vec).unwrap_or_default(),
+            central_rect: Some(central_rect),
+        }
+    }
+}
+
 /// Per-tab/pane snapshot used to detect the "tab set changed" / "tab
 /// title changed" / "pane layout changed" / "broadcast state changed" rows
 /// between frames. Captured once per frame from data the app already has;
@@ -374,6 +412,8 @@ pub struct ChromeTabSnapshot {
     pub pane_ids: Vec<PaneId>,
     /// The active tab's zoomed pane, if any — captures zoom enter/exit.
     pub zoomed_pane: Option<PaneId>,
+    /// Where the bars and the terminal band were laid out this frame.
+    pub layout: ChromeLayoutSample,
     /// The active tab's broadcast-input flag.
     pub broadcast_input: bool,
 }
@@ -403,7 +443,8 @@ pub fn diff_tab_snapshots(
         tab_title_changed: prev.tab_bar.tab_titles != current.tab_bar.tab_titles
             || prev.tab_bar.tab_bell_dots != current.tab_bar.tab_bell_dots,
         pane_layout_changed: prev.pane_ids != current.pane_ids
-            || prev.zoomed_pane != current.zoomed_pane,
+            || prev.zoomed_pane != current.zoomed_pane
+            || prev.layout != current.layout,
         broadcast_state_changed: prev.broadcast_input != current.broadcast_input,
     }
 }
@@ -505,9 +546,9 @@ pub fn pane_forces_foreground_overlay_open(inputs: PaneForegroundOverlayInputs) 
 #[cfg(test)]
 mod tests {
     use super::{
-        ChromeSignals, ChromeTabSnapshot, DismissiblePresence, PaneForegroundOverlayInputs,
-        TabBarSample, TabBellDot, WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots,
-        dismissible_presence_transitioned, is_chrome_warming_up,
+        ChromeLayoutSample, ChromeSignals, ChromeTabSnapshot, DismissiblePresence,
+        PaneForegroundOverlayInputs, TabBarSample, TabBellDot, WARMUP_FRAMES, decide_chrome_damage,
+        diff_tab_snapshots, dismissible_presence_transitioned, is_chrome_warming_up,
         pane_forces_foreground_overlay_open, point_in_chrome_rects,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
@@ -910,6 +951,7 @@ mod tests {
             },
             pane_ids: vec![PaneId::first()],
             zoomed_pane: None,
+            layout: ChromeLayoutSample::default(),
             broadcast_input: false,
         };
         let diff = diff_tab_snapshots(&snap, &snap.clone());
@@ -1084,6 +1126,95 @@ mod tests {
         assert!(!diff.tab_set_changed);
         assert!(!diff.tab_title_changed);
         assert!(!diff.pane_layout_changed);
+    }
+
+    // ── chrome layout ─────────────────────────────────────────
+
+    fn rect(min: (f32, f32), max: (f32, f32)) -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(min.0, min.1), egui::pos2(max.0, max.1))
+    }
+
+    /// Menu bar on top, tab bar directly beneath it, the band below both.
+    fn bars_on_top() -> ChromeLayoutSample {
+        ChromeLayoutSample::of(
+            Some(&[
+                rect((0.0, 0.0), (800.0, 24.0)),
+                rect((0.0, 24.0), (800.0, 52.0)),
+            ]),
+            rect((0.0, 52.0), (800.0, 600.0)),
+        )
+    }
+
+    /// The same two bars, with the tab bar moved to the bottom edge. The total
+    /// height of chrome is unchanged, so no row or column count changes.
+    fn tab_bar_at_bottom() -> ChromeLayoutSample {
+        ChromeLayoutSample::of(
+            Some(&[
+                rect((0.0, 0.0), (800.0, 24.0)),
+                rect((0.0, 572.0), (800.0, 600.0)),
+            ]),
+            rect((0.0, 24.0), (800.0, 572.0)),
+        )
+    }
+
+    fn snapshot_with(layout: ChromeLayoutSample) -> ChromeTabSnapshot {
+        ChromeTabSnapshot {
+            layout,
+            ..ChromeTabSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn an_unchanged_layout_reports_no_pane_layout_change() {
+        let diff = diff_tab_snapshots(&snapshot_with(bars_on_top()), &snapshot_with(bars_on_top()));
+        assert!(!diff.pane_layout_changed);
+    }
+
+    #[test]
+    fn moving_the_tab_bar_is_reported_even_though_total_chrome_height_is_unchanged() {
+        let diff = diff_tab_snapshots(
+            &snapshot_with(bars_on_top()),
+            &snapshot_with(tab_bar_at_bottom()),
+        );
+        assert!(diff.pane_layout_changed);
+        assert!(!diff.tab_set_changed);
+        assert!(!diff.tab_title_changed);
+    }
+
+    #[test]
+    fn hiding_the_menu_bar_is_reported() {
+        let no_menu_bar = ChromeLayoutSample::of(
+            Some(&[rect((0.0, 0.0), (800.0, 28.0))]),
+            rect((0.0, 28.0), (800.0, 600.0)),
+        );
+        let diff = diff_tab_snapshots(&snapshot_with(bars_on_top()), &snapshot_with(no_menu_bar));
+        assert!(diff.pane_layout_changed);
+    }
+
+    #[test]
+    fn showing_the_tab_bar_for_a_single_tab_is_reported() {
+        let menu_bar_only = ChromeLayoutSample::of(
+            Some(&[rect((0.0, 0.0), (800.0, 24.0))]),
+            rect((0.0, 24.0), (800.0, 600.0)),
+        );
+        let diff = diff_tab_snapshots(&snapshot_with(menu_bar_only), &snapshot_with(bars_on_top()));
+        assert!(diff.pane_layout_changed);
+    }
+
+    #[test]
+    fn a_central_rect_that_moved_alone_is_reported() {
+        let head = [rect((0.0, 0.0), (800.0, 24.0))];
+        let diff = diff_tab_snapshots(
+            &snapshot_with(ChromeLayoutSample::of(
+                Some(&head),
+                rect((0.0, 24.0), (800.0, 600.0)),
+            )),
+            &snapshot_with(ChromeLayoutSample::of(
+                Some(&head),
+                rect((0.0, 30.0), (800.0, 600.0)),
+            )),
+        );
+        assert!(diff.pane_layout_changed);
     }
 
     // ── warm-up ───────────────────────────────────────────────

@@ -461,10 +461,13 @@ struct ChromeSignalInputs {
 /// and diffing the post-drain state would report the change on the frame that
 /// still showed the old label while the frame that finally draws it reports
 /// nothing. `bell_active` folds `per_pane_damage` (already a parameter, so no
-/// re-evaluation risk).
+/// re-evaluation risk). `drawn_layout` is where the bars and the terminal band
+/// were laid out this frame; a difference from last frame's moves every pane,
+/// so it feeds `pane_layout_changed` (see [`chrome_damage::ChromeLayoutSample`]).
 fn stage_chrome_signals(
     win: &PerWindowState,
     drawn_tab_bar: chrome_damage::TabBarSample,
+    drawn_layout: chrome_damage::ChromeLayoutSample,
     pane_layout: &[(panes::PaneId, egui::Rect)],
     zoomed_pane: Option<panes::PaneId>,
     per_pane_damage: &[frame_damage::PaneDamageInput],
@@ -477,6 +480,7 @@ fn stage_chrome_signals(
         tab_bar: drawn_tab_bar,
         pane_ids: pane_layout.iter().map(|(id, _)| *id).collect(),
         zoomed_pane,
+        layout: drawn_layout,
         broadcast_input: win.tabs.active_tab().broadcast_input,
     };
     let chrome_tab_diff =
@@ -3401,6 +3405,10 @@ impl freminal_windowing::App for FreminalGui {
             let (chrome_tab_snapshot, chrome_signals) = stage_chrome_signals(
                 &win,
                 drawn_tab_bar.clone(),
+                chrome_damage::ChromeLayoutSample::of(
+                    win.published.chrome_head_rects(),
+                    available_rect,
+                ),
                 &pane_layout,
                 zoomed_pane,
                 &per_pane_damage,
@@ -5804,7 +5812,7 @@ mod tab_label_damage_tests {
     //! (sample the bar, drain, stage the signals) in the same order.
 
     use super::{ChromeSignalInputs, stage_chrome_signals};
-    use crate::gui::chrome_damage::{self, TabBarSample, TabBellDot};
+    use crate::gui::chrome_damage::{self, ChromeLayoutSample, TabBarSample, TabBellDot};
     use crate::gui::frame_damage::compose_with_chrome_damage;
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::window::PerWindowState;
@@ -5835,7 +5843,17 @@ mod tab_label_damage_tests {
     /// Stage this frame's signals from the tab bar as drawn, and make the
     /// resulting snapshot next frame's baseline, exactly as `update()` does.
     fn stage_frame(win: &mut PerWindowState, drawn: TabBarSample) -> chrome_damage::ChromeSignals {
-        let (snapshot, signals) = stage_chrome_signals(win, drawn, &[], None, &[], &quiet_inputs());
+        stage_frame_laid_out(win, drawn, ChromeLayoutSample::default())
+    }
+
+    /// [`stage_frame`] with the bars and terminal band laid out as `layout`.
+    fn stage_frame_laid_out(
+        win: &mut PerWindowState,
+        drawn: TabBarSample,
+        layout: ChromeLayoutSample,
+    ) -> chrome_damage::ChromeSignals {
+        let (snapshot, signals) =
+            stage_chrome_signals(win, drawn, layout, &[], None, &[], &quiet_inputs());
         win.prev_chrome_tab_snapshot = snapshot;
         signals
     }
@@ -5941,6 +5959,49 @@ mod tab_label_damage_tests {
         assert!(signals.tab_title_changed);
     }
 
+    fn laid_out(tab_bar_y: f32) -> ChromeLayoutSample {
+        let bar =
+            |y: f32| egui::Rect::from_min_max(egui::pos2(0.0, y), egui::pos2(800.0, y + 28.0));
+        ChromeLayoutSample::of(
+            Some(&[bar(0.0), bar(tab_bar_y)]),
+            egui::Rect::from_min_max(egui::pos2(0.0, 28.0), egui::pos2(800.0, 572.0)),
+        )
+    }
+
+    /// A layout-only config change (here the tab bar moving from the top to
+    /// the bottom, which keeps the total chrome height and so changes no
+    /// row or column count) leaves every pane `Unchanged`. It must still
+    /// present the whole frame once, and only once.
+    #[test]
+    fn a_layout_only_change_presents_the_whole_frame_once() {
+        let mut win = window(1);
+        let drawn = sample(&win);
+        stage_frame_laid_out(&mut win, drawn.clone(), laid_out(28.0));
+
+        // The frame the bar moved: nothing else changed.
+        let signals = stage_frame_laid_out(&mut win, drawn.clone(), laid_out(572.0));
+        assert!(signals.pane_layout_changed);
+        let chrome = chrome_damage::decide_chrome_damage(&signals, false, false);
+        assert_eq!(chrome, ChromeDamage::Changed);
+        assert!(
+            matches!(
+                compose_with_chrome_damage(FrameDamage::None, chrome),
+                FrameDamage::Full
+            ),
+            "an otherwise-idle frame is presented in full, so the moved bar shows"
+        );
+
+        // The next frame, same layout: no idle repaint.
+        let signals = stage_frame_laid_out(&mut win, drawn, laid_out(572.0));
+        assert!(!signals.pane_layout_changed);
+        let chrome = chrome_damage::decide_chrome_damage(&signals, false, false);
+        assert_eq!(chrome, ChromeDamage::Unchanged);
+        assert!(matches!(
+            compose_with_chrome_damage(FrameDamage::None, chrome),
+            FrameDamage::None
+        ));
+    }
+
     #[test]
     fn the_active_tab_never_shows_a_bell_dot() {
         let mut win = window(2);
@@ -5950,6 +6011,244 @@ mod tab_label_damage_tests {
         assert_eq!(
             sample(&win).tab_bell_dots,
             [TabBellDot::Hidden, TabBellDot::Hidden]
+        );
+    }
+}
+
+#[cfg(test)]
+mod popup_and_geometry_damage_tests {
+    //! Decision-level characterisation of frames whose only visible change is
+    //! something *disappearing* or *moving*, run through the real
+    //! `stage_frame_damage` / `stage_chrome_signals` / `decide_chrome_damage` /
+    //! `compose_with_chrome_damage` chain.
+    //!
+    //! The pixel harnesses cannot reach these cases: the GL harness in
+    //! `renderer/pixel_harness.rs` never builds an egui context, and the egui
+    //! harness in `freminal-windowing` paints hand-written UI closures, whereas
+    //! the popups and dividers here are produced inside
+    //! `FreminalTerminalWidget::show`, the menu bar and `update()`, which need
+    //! a live window, panes and PTY channels. A harness test with a made-up
+    //! popup would only restate that `FrameDamage::None` paints nothing; the
+    //! open question is what freminal *decides* on these frames, which these
+    //! tests answer from the real decision code.
+    //!
+    //! Each `*_reports_no_damage` test records the **current** decision for a
+    //! frame on which pixels the previous frame put on screen must change. It
+    //! is a characterisation of a gap: the day the gap is closed the test is
+    //! inverted (the frame must present), not deleted.
+
+    use super::{ChromeSignalInputs, FrameDamageInputs, stage_chrome_signals, stage_frame_damage};
+    use crate::gui::FreminalGui;
+    use crate::gui::chrome_damage::{self, ChromeLayoutSample, TabBarSample};
+    use crate::gui::frame_damage::compose_with_chrome_damage;
+    use crate::gui::panes::PaneId;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::view_state::ViewState;
+    use crate::gui::window::PerWindowState;
+    use freminal_common::config::{Config, TabTitlePolicy};
+    use freminal_windowing::{FrameDamage, WindowId};
+
+    /// Everything one frame decides, from the state `win` is in.
+    struct Frame {
+        overlay_open: bool,
+        layout: Vec<(PaneId, egui::Rect)>,
+    }
+
+    fn rect(min: (f32, f32), max: (f32, f32)) -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(min.0, min.1), egui::pos2(max.0, max.1))
+    }
+
+    fn window() -> (FreminalGui, PerWindowState) {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        (gui, win)
+    }
+
+    fn view_state(win: &mut PerWindowState) -> &mut ViewState {
+        let id = win.tabs.active_tab().active_pane;
+        &mut win
+            .tabs
+            .active_tab_mut()
+            .pane_tree
+            .find_mut(id)
+            .expect("the active pane exists")
+            .view_state
+    }
+
+    /// One frame's final damage, staged exactly as `update()` stages it, with
+    /// the snapshot made next frame's baseline.
+    fn composed(gui: &FreminalGui, win: &mut PerWindowState, frame: &Frame) -> FrameDamage {
+        let ctx = egui::Context::default();
+        let active = win.tabs.active_tab().active_pane;
+        let (decided, observed) = stage_frame_damage(
+            win,
+            &ctx,
+            &frame.layout,
+            active,
+            &FrameDamageInputs {
+                ui_overlay_open: frame.overlay_open,
+                active_pane_changed: false,
+                border_drag_active: false,
+            },
+            &gui.toasts,
+        );
+        let (snapshot, signals) = stage_chrome_signals(
+            win,
+            TabBarSample::sample(&win.tabs, TabTitlePolicy::Prefix, ": "),
+            ChromeLayoutSample::default(),
+            &frame.layout,
+            None,
+            &observed.per_pane_damage,
+            &ChromeSignalInputs {
+                ui_overlay_open: frame.overlay_open,
+                chrome_style_changed: false,
+                active_pane_changed: false,
+                shader_recomposites: observed.shader_recomposites,
+                toast_active: observed.toast_active,
+                chrome_size_changed: false,
+                ppp_changed: false,
+                chrome_focus_changed: false,
+                chrome_warming_up: false,
+                foreground_overlay_open: observed.foreground_overlay_open,
+            },
+        );
+        win.prev_chrome_tab_snapshot = snapshot;
+        compose_with_chrome_damage(
+            decided,
+            chrome_damage::decide_chrome_damage(&signals, false, false),
+        )
+    }
+
+    fn quiet_frame(win: &PerWindowState) -> Frame {
+        Frame {
+            overlay_open: false,
+            layout: vec![(
+                win.tabs.active_tab().active_pane,
+                rect((0.0, 0.0), (800.0, 600.0)),
+            )],
+        }
+    }
+
+    /// A window that has drawn one frame and is now idle: the next frame with
+    /// nothing happening presents nothing. Every test below starts here, which
+    /// also proves the harness itself adds no signal of its own.
+    fn settled() -> (FreminalGui, PerWindowState) {
+        let (gui, mut win) = window();
+        let frame = quiet_frame(&win);
+        composed(&gui, &mut win, &frame);
+        assert!(
+            matches!(composed(&gui, &mut win, &frame), FrameDamage::None),
+            "precondition: an idle window presents nothing"
+        );
+        (gui, win)
+    }
+
+    fn assert_presents(damage: &FrameDamage, what: &str) {
+        assert!(
+            matches!(damage, FrameDamage::Full | FrameDamage::Partial(_)),
+            "{what}: expected a present, got {damage:?}"
+        );
+    }
+
+    fn assert_nothing_presented(damage: &FrameDamage, what: &str) {
+        assert!(
+            matches!(damage, FrameDamage::None),
+            "{what}: expected no damage, got {damage:?}"
+        );
+    }
+
+    // ── a popup closing ──────────────────────────────────────────────────
+
+    #[test]
+    fn the_frame_that_closes_the_context_menu_reports_no_damage() {
+        let (gui, mut win) = settled();
+
+        view_state(&mut win).context_menu_pos = Some(egui::pos2(100.0, 100.0));
+        let frame = quiet_frame(&win);
+        assert_presents(&composed(&gui, &mut win, &frame), "menu open");
+
+        // `render_context_menu` draws the menu, sees the click elsewhere and
+        // clears the position in the same pass; the level read afterwards is
+        // already false.
+        view_state(&mut win).context_menu_pos = None;
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &frame),
+            "the frame that closes the context menu",
+        );
+    }
+
+    #[test]
+    fn the_frame_that_closes_the_command_history_reports_no_damage() {
+        let (gui, mut win) = settled();
+
+        view_state(&mut win).command_history.is_open = true;
+        let frame = quiet_frame(&win);
+        assert_presents(&composed(&gui, &mut win, &frame), "palette open");
+
+        view_state(&mut win).command_history.close();
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &frame),
+            "the frame that closes the command history palette",
+        );
+    }
+
+    /// Menu-bar dropdowns and the tab rename editor reach the decision only as
+    /// the level `ui_overlay_open`, which is read after they have closed.
+    #[test]
+    fn the_frame_that_closes_a_menu_or_the_rename_editor_reports_no_damage() {
+        let (gui, mut win) = settled();
+
+        let mut open = quiet_frame(&win);
+        open.overlay_open = true;
+        assert_presents(&composed(&gui, &mut win, &open), "dropdown open");
+
+        let closed = quiet_frame(&win);
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &closed),
+            "the frame that closes a menu dropdown or the rename editor",
+        );
+    }
+
+    // ── something moving or clearing ─────────────────────────────────────
+
+    /// A keyboard pane resize moves the divider with no pointer motion, no
+    /// drag, and no change of pane ids, zoom, window size or chrome layout.
+    /// `stage_chrome_signals` reads only the pane *ids* out of the layout.
+    #[test]
+    fn a_pane_divider_that_moved_reports_no_damage() {
+        let (gui, mut win) = settled();
+        let active = win.tabs.active_tab().active_pane;
+        let at = |split: f32| Frame {
+            overlay_open: false,
+            layout: vec![(active, rect((0.0, 0.0), (split, 600.0)))],
+        };
+
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &at(300.0)),
+            "divider moved from 800 to 300",
+        );
+    }
+
+    /// The last frame of a focused bell flash is the one on which
+    /// `paint_bell_flash` finds the fade elapsed and clears `bell_since`
+    /// without painting; the damage input is read from `bell_since` after
+    /// that, so the frame reports no bell. The frame before it painted a
+    /// faint tint that nothing then repaints.
+    #[test]
+    fn the_frame_that_clears_the_bell_flash_reports_no_damage() {
+        let (gui, mut win) = settled();
+
+        view_state(&mut win).bell_since = Some(std::time::Instant::now());
+        let frame = quiet_frame(&win);
+        assert_presents(&composed(&gui, &mut win, &frame), "bell fading");
+
+        view_state(&mut win).bell_since = None;
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &frame),
+            "the frame that clears the bell flash",
         );
     }
 }
