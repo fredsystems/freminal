@@ -6012,7 +6012,12 @@ User-visible keyboard changes, collected for the v0.13.1 release notes as each l
   visual-block mode, readline's quoted-insert). Paste with Ctrl+Shift+V (configurable as
   `paste` under `[keybindings]`).
 - (137.18) With NumLock on, the numeric keypad types digits even when an application enables
-  the application keypad (`smkx`), matching xterm's default.
+  the application keypad (`smkx`), matching xterm's default. The keypad `.` (NumLock on) types
+  `.` there too, instead of `ESC O n`.
+- (137.18) Under kitty keyboard flag 1 (disambiguate) without flag 8, the keypad operators
+  (`+ - * / = ,` and `.`) type their character, as the spec requires for text-producing keypad
+  keys, instead of `CSI 57413u` and similar. With Ctrl or Alt held they are still `CSI u`, and
+  flag 8 is unchanged.
 
 #### Phase 2 subtasks
 
@@ -6400,11 +6405,49 @@ Backspace (P2-D3).
       `SS3 [1+mods] <final>` (Q16). The NumLock state is carried by which `KeypadKey` variant
       the event is (a `Digit` or `Decimal` versus a navigation key), so `EncodeModes` needs no
       lock field.
+    - **Correction from xterm source (task lead, at 137.12 launch; `input.c` `Input()`, the
+      `KP_Home..KP_Begin` keysym translation and the `IsCursorKey` / edit-key branches).**
+      NumLock-off navigation keys are never keypad forms: xterm folds them into the cursor and
+      editing keys before the keypad branch, so DECKPAM does not affect them. Unmodified:
+      KP Up/Down/Right/Left/Home/End/Begin are `CSI A B C D H F E` (`SS3` under DECCKM);
+      KP PageUp/PageDown/Insert/Delete are `CSI 5~ 6~ 2~ 3~`. Modified: `CSI 1;m <final>`
+      (even under DECCKM) and `CSI <code>;m~`. The `SS3 [1+mods] <final>` form (Q16) applies in
+      DECKPAM to the keypad keys whose NumLock state the key itself does not reveal: the
+      operators (`+ - * / = ,`) and KP Enter, which are encoded as NumLock off (today's
+      behaviour, `SS3 k`, `SS3 M`; terminfo `kent=\EOM`). The digits and Decimal are the
+      NumLock-on keys and send their character even under DECKPAM (P2-D4).
   - **Flag 1.** Text-producing keypad keys send their text (P03), and non-text keypad keys send
     `CSI <57399+>u` (P11, P12).
+  - **Maintainer rulings at 137.12 review (2026-12-06).**
+    - Text presence decides: a keypad event that carries text, with no non-lock modifier, is a
+      text keypad key and sends its text under flags 1/2 without 8; an event with no text is a
+      non-text keypad key and sends `CSI u` (spec, "Disambiguate escape codes": "all non text
+      keypad keys will be reported as separate keys with CSI u encoding"; consistent with
+      P03). The P16 vectors (no text) keep `CSI u`; seven with-text vectors expect the
+      character. User-visible at 137.18: real operators carry text, so KP `+` under flag 1
+      becomes `+`.
+    - P15.Decimal (DECKPAM) expects `.`: keypad Decimal is a NumLock-on key (NumLock off reports
+      KP_Delete), and xterm's `Input()` forces `keypad_mode` to 0 for a one-byte keypad string
+      with NumLock set, so the character is sent (P2-D4 applied to Decimal). User-visible at
+      137.18: `ESC O n` becomes `.`.
   - **Flag 8.** Always the keypad code point.
 - **Ratchet.** At encoder level: N3 ×4, KEYPAD-MODIFIER ×1, and the encoder half of B11. Resolve
   OPEN Q4 ×1 and Q16 ×2.
+
+**Done** (2026-12-06). `functional/modifier.rs` and `functional/keypad.rs`. Modifier and lock
+keys report only under flag 8. Keypad text keys are decided by text presence (ruling above);
+digits follow the same rule, and the P01/P03 vectors gained the text `5` that the 137.1 audit
+rows specify (the table had built them without it). The legacy keypad delegates to the main-row
+text, Enter and navigation encoders; DECKPAM gives `SS3 [1+mods] <final>` for the operators and
+KP Enter only.
+
+- Encoder level: 21 B11 entries and 3 N3 entries flipped (the fourth N3, `L02/enc.LeftShift`,
+  is a direct `to_payload` call, deleted with it in 137.23); Q4 (`P02` → `5`) and Q16
+  (`P17.C+KP5` → `\x1d`, `P17.S+KPEnter` → `\x1bO2M`) resolved; `P15.Decimal` corrected to
+  `.`; seven with-text P16 vectors added. KEYPAD-MODIFIER (`P18`, VT52) moves to 137.13.
+- GUI level: the resolved and new rows are `KNOWN_DEVIATIONS` with today's bytes (B11 and
+  KEYPAD-MODIFIER); they flip at 137.18.
+- `OPEN_QUESTIONS` drops Q4 and Q16.
 
 ##### 137.13 — K5b: VT52 keypad (P18)
 

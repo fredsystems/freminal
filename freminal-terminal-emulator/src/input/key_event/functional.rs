@@ -38,8 +38,15 @@
 //! Enter, Tab, Backspace and Escape have a C0 byte of their own and a table of
 //! legacy forms per modifier; the `control` module encodes them, on the same
 //! family, flag and sequence-building rules.
+//!
+//! The modifier keys and the lock keys are reported only under *report all keys
+//! as escape codes* (8); the `modifier` module encodes them. The keypad keys
+//! have a legacy form that depends on the keypad mode and a kitty form that
+//! depends on whether the key produces text; the `keypad` module encodes them.
 
 mod control;
+mod keypad;
+mod modifier;
 
 use std::io::Write as _;
 
@@ -83,8 +90,8 @@ impl Family {
 /// The shape of a key's sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Shape {
-    /// An arrow, Home or End: `CSI <letter>`, `SS3 <letter>` under DECCKM in
-    /// the legacy family.
+    /// An arrow, Home, End or the keypad Begin key: `CSI <letter>`, `SS3 <letter>`
+    /// under DECCKM in the legacy family.
     Cursor(u8),
     /// `F1`, `F2` or `F4`: `CSI <letter>`, `SS3 <letter>` unmodified in the
     /// legacy family. The legacy unmodified `F3`, `SS3 R`, takes this shape too.
@@ -219,12 +226,14 @@ const fn fixed_sequence(introducer: Introducer, shape: Shape) -> Option<&'static
         (Introducer::Csi, Shape::Cursor(b'D')) => b"\x1b[D",
         (Introducer::Csi, Shape::Cursor(b'H')) => b"\x1b[H",
         (Introducer::Csi, Shape::Cursor(b'F')) => b"\x1b[F",
+        (Introducer::Csi, Shape::Cursor(b'E')) => b"\x1b[E",
         (Introducer::Ss3, Shape::Cursor(b'A')) => b"\x1bOA",
         (Introducer::Ss3, Shape::Cursor(b'B')) => b"\x1bOB",
         (Introducer::Ss3, Shape::Cursor(b'C')) => b"\x1bOC",
         (Introducer::Ss3, Shape::Cursor(b'D')) => b"\x1bOD",
         (Introducer::Ss3, Shape::Cursor(b'H')) => b"\x1bOH",
         (Introducer::Ss3, Shape::Cursor(b'F')) => b"\x1bOF",
+        (Introducer::Ss3, Shape::Cursor(b'E')) => b"\x1bOE",
         (Introducer::Csi, Shape::Pf(b'P')) => b"\x1b[P",
         (Introducer::Csi, Shape::Pf(b'Q')) => b"\x1b[Q",
         (Introducer::Csi, Shape::Pf(b'S')) => b"\x1b[S",
@@ -290,24 +299,23 @@ const fn legacy_modifier(mods: KeyModifiers) -> Option<u16> {
     .modifier_param()
 }
 
-/// The bytes for `event` when `key` is one this module encodes, or `None` when
-/// it is not and the caller must encode it.
-pub(super) fn encode(
-    event: &KeyEvent,
-    key: FunctionalKey,
-    modes: &EncodeModes,
-) -> Option<TerminalInputPayload> {
-    if let Some(payload) = control::encode(event, key, modes) {
-        return Some(payload);
-    }
+/// No bytes at all: an event the active flags do not report.
+const fn nothing() -> TerminalInputPayload {
+    TerminalInputPayload::Many(b"")
+}
+
+/// The bytes for `event` as a key of `shape`, under `modes`.
+///
+/// The family follows the flags. A release is reported only under flag 2, and
+/// a repeat is a press without it.
+fn encode_shape(event: &KeyEvent, shape: Shape, modes: &EncodeModes) -> TerminalInputPayload {
     let flags = modes.kitty_keyboard_flags;
     let family = Family::of(flags);
-    let shape = shape_of(key, family)?;
     let reports_events = flags & FLAG_REPORT_EVENTS != 0;
     // A release is reported only under flag 2; without it the application
     // would otherwise see the key a second time. A repeat is a press.
     if event.event == KeyEventType::Release && !reports_events {
-        return Some(TerminalInputPayload::Many(b""));
+        return nothing();
     }
     let params = match family {
         Family::Legacy => Params {
@@ -329,14 +337,29 @@ pub(super) fn encode(
         && matches!(modes.s8c1t, S8c1t::SevenBit)
         && let Some(fixed) = fixed_sequence(introducer, shape)
     {
-        return Some(TerminalInputPayload::Many(fixed));
+        return TerminalInputPayload::Many(fixed);
     }
-    Some(TerminalInputPayload::Owned(build_sequence(
-        introducer,
-        modes.s8c1t,
-        shape,
-        params,
-    )))
+    TerminalInputPayload::Owned(build_sequence(introducer, modes.s8c1t, shape, params))
+}
+
+/// The bytes for `event` when `key` is one this module encodes, or `None` when
+/// it is not and the caller must encode it.
+pub(super) fn encode(
+    event: &KeyEvent,
+    key: FunctionalKey,
+    modes: &EncodeModes,
+) -> Option<TerminalInputPayload> {
+    if let Some(payload) = control::encode(event, key, modes) {
+        return Some(payload);
+    }
+    if let Some(payload) = modifier::encode(event, key, modes) {
+        return Some(payload);
+    }
+    if let FunctionalKey::Keypad(keypad_key) = key {
+        return keypad::encode(event, keypad_key, modes);
+    }
+    let shape = shape_of(key, Family::of(modes.kitty_keyboard_flags))?;
+    Some(encode_shape(event, shape, modes))
 }
 
 #[cfg(test)]
@@ -981,15 +1004,27 @@ mod tests {
     // -- scope -------------------------------------------------------------
 
     #[test]
-    fn keys_outside_the_native_set_are_left_to_the_caller() {
+    fn every_functional_key_is_native_except_the_keypad_in_vt52_mode() {
+        use super::super::{KeySide, KeypadKey, ModifierKey};
+        let vt52 = EncodeModes {
+            vt52: Decanm::Vt52,
+            ..modes(0)
+        };
         for key in [
             FunctionalKey::CapsLock,
             FunctionalKey::NumLock,
             FunctionalKey::ScrollLock,
+            FunctionalKey::Modifier(ModifierKey::Shift(KeySide::Left)),
+            FunctionalKey::Keypad(KeypadKey::Add),
+            FunctionalKey::Up,
+            FunctionalKey::Enter,
         ] {
             let key_event = event(key, NONE, KeyEventType::Press);
-            assert_eq!(encode(&key_event, key, &modes(0)), None, "{key:?}");
-            assert_eq!(encode(&key_event, key, &modes(1)), None, "{key:?}");
+            assert!(encode(&key_event, key, &modes(0)).is_some(), "{key:?}");
+            assert!(encode(&key_event, key, &modes(8)).is_some(), "{key:?}");
         }
+        let keypad = FunctionalKey::Keypad(KeypadKey::Add);
+        let key_event = event(keypad, NONE, KeyEventType::Press);
+        assert_eq!(encode(&key_event, keypad, &vt52), None);
     }
 }

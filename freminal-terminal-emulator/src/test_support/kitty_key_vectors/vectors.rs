@@ -1396,19 +1396,31 @@ fn keypad_keys(out: &mut Vec<Vector>) {
 
 fn keypad_digits(out: &mut Vec<Vector>) {
     let five = keypad(Keypad::Digit(5), NUM);
-    each_flags(out, "P01", &[0], five, BASE, &bytes(b"5"), Source::Spec);
-    add_open(
+    // A NumLock-on keypad digit carries its text, as winit reports it.
+    let five_text = five.text("5");
+    each_flags(
+        out,
+        "P01",
+        &[0],
+        five_text,
+        BASE,
+        &bytes(b"5"),
+        Source::Spec,
+    );
+    // NumLock overrides the application keypad: the digit types its character.
+    add(
         out,
         "P02/f0/kp".to_owned(),
         five,
         BASE.keypad_application(),
+        bytes(b"5"),
         Source::Xterm,
     );
     each_flags(
         out,
         "P03",
         &[1],
-        five,
+        five_text,
         BASE,
         &bytes(b"5"),
         Source::SpecAndKitty,
@@ -1459,20 +1471,23 @@ fn keypad_digits(out: &mut Vec<Vector>) {
         &csi_u(57414),
         Source::SpecAndXterm,
     );
-    // Modified keypad keys under DECKPAM: xterm adds a modifier parameter, but the exact
-    // form was not recorded, so the expected bytes are an open question.
-    add_open(
+    // A modified keypad key under DECKPAM. A digit is a NumLock-on key, so it is encoded as
+    // the main-row key, here Ctrl+5. Enter is not: xterm adds the modifier parameter
+    // after the `SS3` introducer, `SS3 2 M` for Shift.
+    add(
         out,
         "P17.C+KP5/f0/kp".to_owned(),
         keypad(Keypad::Digit(5), C.with(NUM)),
         BASE.keypad_application(),
+        bytes(b"\x1d"),
         Source::Xterm,
     );
-    add_open(
+    add(
         out,
         "P17.S+KPEnter/f0/kp".to_owned(),
         keypad(Keypad::Enter, S),
         BASE.keypad_application(),
+        bytes(b"\x1bO2M"),
         Source::Xterm,
     );
     each_flags(
@@ -1551,13 +1566,13 @@ fn keypad_navigation(out: &mut Vec<Vector>) {
 
 fn keypad_operators(out: &mut Vec<Vector>) {
     let operators = [
-        (Keypad::Add, "Add", b'+', b'k', 57413_u32),
-        (Keypad::Subtract, "Subtract", b'-', b'm', 57412),
-        (Keypad::Multiply, "Multiply", b'*', b'j', 57411),
-        (Keypad::Divide, "Divide", b'/', b'o', 57410),
-        (Keypad::Decimal, "Decimal", b'.', b'n', 57409),
-        (Keypad::Equal, "Equal", b'=', b'X', 57415),
-        (Keypad::Separator, "Separator", b',', b'l', 57416),
+        (Keypad::Add, "Add", "+", b'k', 57413_u32),
+        (Keypad::Subtract, "Subtract", "-", b'm', 57412),
+        (Keypad::Multiply, "Multiply", "*", b'j', 57411),
+        (Keypad::Divide, "Divide", "/", b'o', 57410),
+        (Keypad::Decimal, "Decimal", ".", b'n', 57409),
+        (Keypad::Equal, "Equal", "=", b'X', 57415),
+        (Keypad::Separator, "Separator", ",", b'l', 57416),
     ];
     for (key, name, plain, application, code) in operators {
         let event = keypad(key, NONE);
@@ -1567,18 +1582,34 @@ fn keypad_operators(out: &mut Vec<Vector>) {
             &[0],
             event,
             BASE,
-            &bytes(&[plain]),
+            &bytes(plain.as_bytes()),
             Source::Spec,
         );
-        each_flags(
-            out,
-            &format!("P15.{name}"),
-            &[0],
-            event,
-            BASE.keypad_application(),
-            &bytes(&[0x1b, b'O', application]),
-            Source::Xterm,
-        );
+        if key == Keypad::Decimal {
+            // Keypad Decimal is a NumLock-on key (NumLock off reports KP_Delete); with
+            // NumLock on, xterm's Input() forces keypad_mode to 0 for a one-byte keypad
+            // string, so the character is sent even under DECKPAM.
+            each_flags(
+                out,
+                &format!("P15.{name}"),
+                &[0],
+                event,
+                BASE.keypad_application(),
+                &bytes(b"."),
+                Source::Xterm,
+            );
+        } else {
+            each_flags(
+                out,
+                &format!("P15.{name}"),
+                &[0],
+                event,
+                BASE.keypad_application(),
+                &bytes(&[0x1b, b'O', application]),
+                Source::Xterm,
+            );
+        }
+        // A keypad event with no text is a non-text keypad key: an escape code.
         each_flags(
             out,
             &format!("P16.{name}"),
@@ -1586,6 +1617,16 @@ fn keypad_operators(out: &mut Vec<Vector>) {
             event,
             BASE,
             &csi_u(code),
+            Source::Spec,
+        );
+        // The same key reported with the text it produces: the text is sent.
+        each_flags(
+            out,
+            &format!("P16.{name}.text"),
+            &[1],
+            event.text(plain),
+            BASE,
+            &bytes(plain.as_bytes()),
             Source::Spec,
         );
     }

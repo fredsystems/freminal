@@ -106,7 +106,7 @@ pub const fn unrepresentable(id: &'static str, tag: &'static str) -> Unrepresent
 
 /// The open questions an `OPEN` entry may name, each with what is undecided. The
 /// label is the one `OPEN` entries carry; a question that has been resolved has no entry.
-pub const OPEN_QUESTIONS: [(&str, &str); 9] = [
+pub const OPEN_QUESTIONS: [(&str, &str); 7] = [
     (
         "Q1",
         "legacy Ctrl+`-` and other unlisted punctuation: the key itself (spec, kitty) or 0x1F (xterm)",
@@ -116,16 +116,11 @@ pub const OPEN_QUESTIONS: [(&str, &str); 9] = [
         "legacy Ctrl+Shift+digit or punctuation: a C0 byte (spec's table, kitty) or `CSI u` with modifier 6 (spec's legacy rule)",
     ),
     ("Q3", "a text key's release under flag 2 without flag 8"),
-    ("Q4", "application keypad (DECKPAM) with NumLock on"),
     ("Q7", "a pure-text event under flag 8 without flag 16"),
     ("Q12", "a lock key's own event carrying its lock bit"),
     (
         "Q15",
         "a lone Ctrl+V: the paste shortcut consumes it, or the key reaches the application under the active encoding",
-    ),
-    (
-        "Q16",
-        "the exact bytes xterm sends for a modified application-keypad key, which were not recorded",
     ),
     (
         "Q17",

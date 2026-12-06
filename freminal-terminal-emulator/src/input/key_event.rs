@@ -14,10 +14,11 @@
 //! definitions of the kitty keyboard protocol:
 //! <https://sw.kovidgoyal.net/kitty/keyboard-protocol/#functional-key-definitions>.
 //!
-//! [`KeyEvent::encode`] encodes the navigation, function and system keys itself
-//! (see the `functional` module): the arrows, Home, End, Insert, Delete,
-//! Page Up, Page Down, `F1` to `F35`, Print Screen, Pause, Menu and the media
-//! keys, and Enter, Tab, Backspace and Escape. Every other event is an adapter:
+//! [`KeyEvent::encode`] encodes the functional keys itself (see the
+//! `functional` module): the arrows, Home, End, Insert, Delete, Page Up,
+//! Page Down, `F1` to `F35`, Print Screen, Pause, Menu and the media keys,
+//! Enter, Tab, Backspace and Escape, the modifier keys and the lock keys, and
+//! the keypad keys outside VT52 mode. Every other event is an adapter:
 //! it is lowered to the [`TerminalInput`]
 //! variant that expresses it most closely and encoded by
 //! [`TerminalInput::to_payload`], so its output equals that encoder's wherever
@@ -491,9 +492,10 @@ fn ctrl_input(c: char) -> Option<TerminalInput> {
 impl KeyEvent {
     /// The bytes to write to the PTY for this event under `modes`.
     ///
-    /// The navigation, function and system keys, and Enter, Tab, Backspace and
-    /// Escape, are encoded natively, from the kitty keyboard protocol's legacy
-    /// and non-legacy forms.
+    /// The functional keys (navigation, function and system keys, Enter, Tab,
+    /// Backspace and Escape, the modifier and lock keys, and the keypad outside
+    /// VT52 mode) are encoded natively, from the kitty keyboard protocol's
+    /// legacy and non-legacy forms.
     ///
     /// Every other event is an adapter: it is lowered to the nearest
     /// [`TerminalInput`] values and encoded by [`TerminalInput::to_payload`]
@@ -1010,13 +1012,17 @@ mod tests {
     }
 
     #[test]
-    fn a_functional_key_with_no_legacy_form_lowers_to_its_code_point() {
+    fn a_keypad_key_in_vt52_mode_is_left_to_the_adapter_and_lowers_to_its_code_point() {
         let key = event(
             KeyId::Functional(FunctionalKey::Keypad(KeypadKey::Add)),
             KeyModifiers::NONE,
         );
+        let vt52 = EncodeModes {
+            vt52: Decanm::Vt52,
+            ..modes(1)
+        };
         assert_eq!(
-            key.encode(&modes(1)),
+            key.encode(&vt52),
             TerminalInputPayload::Owned(b"\x1b[57413u".to_vec())
         );
     }
