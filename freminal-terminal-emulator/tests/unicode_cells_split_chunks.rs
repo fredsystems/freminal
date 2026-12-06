@@ -49,6 +49,18 @@ fn row_cells(state: &TerminalState, row: usize) -> Cells {
     cells
 }
 
+/// A state of the given width with its scrollback capped at `scrollback_limit`
+/// rows.
+fn make_state_with_scrollback(
+    width: usize,
+    scrollback_limit: usize,
+) -> (TerminalState, Receiver<PtyWrite>) {
+    let (tx, rx) = unbounded::<PtyWrite>();
+    let mut state = TerminalState::new(tx, Some(scrollback_limit));
+    state.set_win_size(width, 5, 8, 16);
+    (state, rx)
+}
+
 const fn cursor(state: &TerminalState) -> (usize, usize) {
     let pos = state.handler.buffer().cursor().pos;
     (pos.x, pos.y)
@@ -434,6 +446,43 @@ fn vs16_in_the_last_column_overwrites_the_last_two_columns_with_autowrap_off() {
     );
 }
 
+#[test]
+fn vs16_in_the_last_column_of_the_last_row_at_full_scrollback_keeps_the_scrollback_limit() {
+    const LIMIT: usize = 2;
+    let (mut state, _rx) = make_state_with_scrollback(5, LIMIT);
+    for line in 0..12 {
+        state.handle_incoming_data(format!("{line}\r\n").as_bytes());
+    }
+    state.handle_incoming_data("abcd\u{2764}".as_bytes());
+    let max_rows = 5 + LIMIT;
+    assert_eq!(
+        state.handler.buffer().rows().len(),
+        max_rows,
+        "the scrollback is full"
+    );
+    let last = max_rows - 1;
+    assert_eq!(cursor(&state), (5, last), "pending wrap on the last row");
+
+    state.handle_incoming_data("\u{FE0F}".as_bytes());
+
+    assert_eq!(
+        state.handler.buffer().rows().len(),
+        max_rows,
+        "the oldest row was evicted"
+    );
+    assert_eq!(
+        row_cells(&state, last - 1),
+        cells(&[("a", Narrow), ("b", Narrow), ("c", Narrow), ("d", Narrow)]),
+        "the old cell was blanked"
+    );
+    assert_eq!(
+        row_cells(&state, last),
+        cells(&[("\u{2764}\u{FE0F}", WideHead), (" ", WideContinuation)]),
+        "the widened cell is on the new last row"
+    );
+    assert_eq!(cursor(&state), (2, last));
+}
+
 // ── REP ──────────────────────────────────────────────────────────────────
 
 #[test]
@@ -502,6 +551,33 @@ fn a_discarded_mark_does_not_change_what_rep_repeats() {
     state.handle_incoming_data(b"\x1b[2b");
 
     assert_eq!(row_cells(&state, 1), cells(&[("a", Narrow), ("a", Narrow)]));
+}
+
+#[test]
+fn a_mark_dropped_by_an_image_cell_does_not_change_what_rep_repeats() {
+    // A Unicode-placeholder cell is an image cell; a mark arriving after it
+    // attaches to it and is dropped, so nothing was drawn for REP to repeat.
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,i=1,U=1,c=4,r=4,q=2;AAAA\x1b\\");
+    state.handle_incoming_data(b"a\x1b[38;2;0;0;1m");
+    state.handle_incoming_data("\u{10EEEE}\u{0305}".as_bytes());
+    let buffer = state.handler.buffer();
+    assert!(
+        buffer.rows()[0].cells()[1].image_placement().is_some(),
+        "the placeholder is an image cell"
+    );
+    let before = row_cells(&state, 0);
+
+    state.handle_incoming_data("\u{030D}".as_bytes());
+    assert_eq!(row_cells(&state, 0), before, "the mark drew nothing");
+    state.handle_incoming_data(b"\x1b[2b");
+
+    // The image cell reads as a blank here; the repeats follow it.
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[("a", Narrow), (" ", Narrow), ("a", Narrow), ("a", Narrow)]),
+        "REP repeats the last drawn character, not the dropped mark"
+    );
 }
 
 // ── narrow width of U+17D8 ───────────────────────────────────────────────

@@ -185,8 +185,16 @@ impl Buffer {
     /// rewritten and its width does not change, so the image is neither
     /// disturbed nor re-stamped. Placeholder cells for the Kitty Unicode
     /// placeholder protocol are image cells, so a diacritic that arrives after
-    /// its placeholder was already placed is dropped here. The result says
-    /// whether that happened, so a caller does not treat dropped text as drawn.
+    /// its placeholder was already placed is dropped here.
+    ///
+    /// The result says whether the cell changed, so a caller does not treat
+    /// dropped text as drawn. It is [`AttachOutcome::Ignored`] for every path
+    /// that leaves the cell exactly as it was: an image cell, a continuation,
+    /// a missing row or cell, and a widen, narrow or text rewrite the row
+    /// could not carry out. It is [`AttachOutcome::Applied`] whenever the
+    /// cell's text changed, even when its width could not: a widening attach
+    /// on a cell outside the margins or on a line too narrow for a wide cell
+    /// still stores the text and keeps the narrow width.
     pub fn apply_attach(&mut self, prev: PrevCellRef, attach: Attach) -> AttachOutcome {
         if prev.row >= self.rows.len() {
             return AttachOutcome::Ignored;
@@ -207,26 +215,30 @@ impl Buffer {
             (CellWidth::Single, CellWidth::Double) => self.widen_attached_cell(prev, attach.text),
             (CellWidth::Double, CellWidth::Single) => self.narrow_attached_cell(prev, attach.text),
             _ => {
-                self.rows[prev.row].replace_cell_text(prev.col, attach.text);
+                if self.rows[prev.row].replace_cell_text(prev.col, attach.text) {
+                    AttachOutcome::Applied
+                } else {
+                    AttachOutcome::Ignored
+                }
             }
         }
-        AttachOutcome::Applied
     }
 
     /// Narrow the wide character `prev` names (a VS15 attach); see
     /// [`Self::apply_attach`].
-    fn narrow_attached_cell(&mut self, prev: PrevCellRef, text: TChar) {
+    fn narrow_attached_cell(&mut self, prev: PrevCellRef, text: TChar) -> AttachOutcome {
         if !self.rows[prev.row].narrow_wide_head(prev.col, text) {
-            return;
+            return AttachOutcome::Ignored;
         }
         if self.cursor.pos.y == prev.row && self.cursor.pos.x >= prev.col + 2 {
             self.cursor.pos.x -= 1;
         }
+        AttachOutcome::Applied
     }
 
     /// Widen the narrow cell `prev` names to two columns (a VS16 or SARA AM
     /// attach); see [`Self::apply_attach`].
-    fn widen_attached_cell(&mut self, prev: PrevCellRef, text: TChar) {
+    fn widen_attached_cell(&mut self, prev: PrevCellRef, text: TChar) -> AttachOutcome {
         let (row_idx, col) = (prev.row, prev.col);
         let (base_wrap_col, base_wrap_start_col) = self.base_wrap_bounds();
         let (wrap_col, wrap_start_col) = row_wrap_bounds(
@@ -236,7 +248,7 @@ impl Buffer {
         );
         let limit = wrap_col.min(self.width);
         let Some(target) = self.rows[row_idx].char_at(col) else {
-            return;
+            return AttachOutcome::Ignored;
         };
         let head_tag = target.tag().clone();
         let source = target.width_source();
@@ -244,21 +256,20 @@ impl Buffer {
 
         if col + 2 <= limit {
             self.clear_images_for_attach(row_idx, col + 1, 1);
-            if self.rows[row_idx].place_wide_pair(col, text, head_tag, source, &continuation_tag)
-                && self.cursor.pos.y == row_idx
-                && self.cursor.pos.x == col + 1
-            {
+            if !self.rows[row_idx].place_wide_pair(col, text, head_tag, source, &continuation_tag) {
+                return AttachOutcome::Ignored;
+            }
+            if self.cursor.pos.y == row_idx && self.cursor.pos.x == col + 1 {
                 self.cursor.pos.x += 1;
             }
-            return;
+            return AttachOutcome::Applied;
         }
 
         // The cell sits in the last column, so the widened cell cannot stay
         // where it is. A cell outside the margins (the margins moved after it
         // was written) is only given its text.
         if col + 1 != limit {
-            self.rows[row_idx].replace_cell_text(col, text);
-            return;
+            return self.store_text_without_widening(row_idx, col, text);
         }
 
         let cursor_row = self.cursor.pos.y;
@@ -295,21 +306,41 @@ impl Buffer {
                 self.cursor.pos.x = base_wrap_start_col + 2;
             }
             let _ = self.enforce_scrollback_limit(0);
-            return;
+            // The old cell is blank by now, so the cell changed even if the
+            // widened one could not be written.
+            return AttachOutcome::Applied;
         }
 
         // No wrap: the widened cell is drawn over the last two columns and
         // the cursor is left pending wrap.
         if limit < wrap_start_col + 2 {
-            self.rows[row_idx].replace_cell_text(col, text);
-            return;
+            return self.store_text_without_widening(row_idx, col, text);
         }
         let start = limit - 2;
         self.clear_images_for_attach(row_idx, start, 2);
-        if self.rows[row_idx].place_wide_pair(start, text, head_tag, source, &continuation_tag)
-            && self.cursor.pos.y == row_idx
-        {
+        if !self.rows[row_idx].place_wide_pair(start, text, head_tag, source, &continuation_tag) {
+            return AttachOutcome::Ignored;
+        }
+        if self.cursor.pos.y == row_idx {
             self.cursor.pos.x = limit;
+        }
+        AttachOutcome::Applied
+    }
+
+    /// Give the narrow cell at `col` the text of a widening attach that
+    /// cannot widen it (it sits outside the margins, or the line is too narrow
+    /// for a wide cell). The text is drawn, so the attach is `Applied`, while
+    /// the cell keeps its width.
+    fn store_text_without_widening(
+        &mut self,
+        row_idx: usize,
+        col: usize,
+        text: TChar,
+    ) -> AttachOutcome {
+        if self.rows[row_idx].replace_cell_text(col, text) {
+            AttachOutcome::Applied
+        } else {
+            AttachOutcome::Ignored
         }
     }
 
@@ -337,5 +368,78 @@ impl Buffer {
         self.clear_images_overwritten_by_text(row_idx, col, span);
         let overwritten = self.rows[row_idx].count_image_cells_in_range(col, col + span);
         self.image_cell_count = self.image_cell_count.saturating_sub(overwritten);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The paths of a widening attach that the public setup cannot reach: a
+    //! row whose own width is narrower than the margins' limit, so the wide
+    //! pair does not fit. Rows are built that way by narrowing a row's width
+    //! metadata after it was written.
+
+    use freminal_common::buffer_states::{
+        cell_width::CellWidth, modes::decawm::Decawm, tchar::TChar, unicode_cells::Cluster,
+    };
+
+    use super::{Attach, AttachOutcome, Buffer};
+
+    fn write(buf: &mut Buffer, text: &str) {
+        let clusters: Vec<Cluster> = text
+            .chars()
+            .map(|c| Cluster {
+                text: TChar::from(c),
+                width: CellWidth::Single,
+            })
+            .collect();
+        buf.insert_clusters(&clusters);
+    }
+
+    fn row_text(buf: &Buffer) -> Vec<String> {
+        buf.rows()[0]
+            .cells()
+            .iter()
+            .map(|cell| cell.into_utf8(buf.clusters()))
+            .collect()
+    }
+
+    fn widen(buf: &mut Buffer) -> AttachOutcome {
+        let prev = buf
+            .previous_cell_for_attach()
+            .unwrap_or_else(|| panic!("expected a previous cell"));
+        let attach = Attach {
+            text: TChar::from_cluster("e\u{FE0F}", buf.clusters_mut()),
+            width: CellWidth::Double,
+        };
+        buf.apply_attach(prev, attach)
+    }
+
+    #[test]
+    fn widening_in_place_is_ignored_when_the_row_cannot_hold_the_pair() {
+        let mut buf = Buffer::new(10, 3);
+        write(&mut buf, "ae");
+        buf.rows[0].set_max_width(2);
+        let before = row_text(&buf);
+        let cursor = buf.cursor().pos;
+
+        assert_eq!(widen(&mut buf), AttachOutcome::Ignored);
+
+        assert_eq!(row_text(&buf), before, "the cell is untouched");
+        assert_eq!(buf.cursor().pos, cursor);
+    }
+
+    #[test]
+    fn widening_over_the_last_two_columns_is_ignored_when_the_row_cannot_hold_the_pair() {
+        let mut buf = Buffer::new(5, 3);
+        buf.set_wrap(Decawm::NoAutoWrap);
+        write(&mut buf, "abcde");
+        buf.rows[0].set_max_width(4);
+        let before = row_text(&buf);
+        let cursor = buf.cursor().pos;
+
+        assert_eq!(widen(&mut buf), AttachOutcome::Ignored);
+
+        assert_eq!(row_text(&buf), before, "the cell is untouched");
+        assert_eq!(buf.cursor().pos, cursor);
     }
 }

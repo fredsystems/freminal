@@ -1545,6 +1545,8 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   cell outside the margins, line too narrow, scrollback limit after the wrap. Proposed: one
   buffer test per branch plus an emulator test (VS16 in the last column of the last row at full
   scrollback). Schedule: Task 134.
+  **Done.** One buffer test per widening branch plus an emulator test (VS16 in the last column
+  of the last row at full scrollback).
 - **134.C16 (R4) — cluster-table exhaustion is permanent per pane, and 1 MiB is a text-byte cap.**
   Worst case roughly 70k entries and 5–7 MiB per pane including `Arc`, `Vec` and map overhead;
   after exhaustion every new long cluster in that pane is U+FFFD until the pane closes.
@@ -1653,6 +1655,20 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   a line too narrow) return `Applied`, so REP's character becomes the attached text. Approach:
   return `Ignored` from every path that leaves the cell unchanged; one test per such path,
   folded into 134.C15's branch tests. Schedule: Task 134, with 134.C15.
+  **Done.** Widen paths where the pair cannot be written return `Ignored` (tested); a widen
+  that stores the text but keeps the narrow width returns `Applied` (the text was drawn;
+  documented); two unreachable paths return `Ignored` untested. See 134.C33, 134.C34.
+- **134.C33 (from 134.C32) — REP width after a text-only widen.** When a widen can only store
+  the text (cell outside the margins, line too narrow) the cell stays narrow, but the handler
+  records `last_graphic_char` with the attach's `Double` width, so a following REP writes a
+  wide cell. Approach: `apply_attach` reports the resulting width with `Applied` (extend the
+  outcome enum), and the handler records that width. Test: text-only widen then `CSI b`.
+  Schedule: Task 134, with the nits batch.
+- **134.C34 (from 134.C32) — image cleared before a widen that then fails.** The in-place widen
+  clears images at `col + 1` before `place_wide_pair` can fail, so a failed widen could remove
+  an image and still return `Ignored` (only reachable with a row narrower than the buffer).
+  Approach: check that the pair can be placed before clearing. Test via the attach unit
+  module. Schedule: Task 134, with the nits batch.
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 

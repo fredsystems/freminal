@@ -12,7 +12,7 @@
 use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef};
 use freminal_buffer::cell::CellRole;
 use freminal_buffer::image_store::{ImagePlacement, ImageProtocol};
-use freminal_buffer::row::{Row, RowJoin, RowOrigin};
+use freminal_buffer::row::{LineWidth, Row, RowJoin, RowOrigin};
 use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::{decawm::Decawm, declrmm::Declrmm};
@@ -585,4 +585,247 @@ fn an_attach_to_an_image_cell_leaves_it_untouched() {
         assert_eq!(buf.rows()[0].cells().len(), cells_before);
         assert_eq!(buf.cursor().pos.x, 1, "the cursor does not move");
     }
+}
+
+// ── apply_attach: every widening branch ──────────────────────────────────
+
+/// The VS16 attach for the cell `e` writes: `e` + U+FE0F, widened.
+fn widen_last_cell(buf: &mut Buffer) -> AttachOutcome {
+    let prev = target(buf);
+    let attach = attach(buf, "e\u{FE0F}", CellWidth::Double);
+    buf.apply_attach(prev, attach)
+}
+
+#[test]
+fn widening_in_the_last_column_of_the_last_row_of_a_full_primary_screen_pushes_a_row() {
+    let mut buf = Buffer::new(5, 3);
+    buf.set_cursor_pos(Some(0), Some(2));
+    write(&mut buf, "abcde");
+    assert_eq!(buf.rows().len(), 3);
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (5, 2));
+
+    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+
+    assert_eq!(buf.rows().len(), 4, "a row was pushed for the wrap");
+    assert_eq!(text_at(&buf, 2, 3), "d");
+    assert_eq!(buf.rows()[2].cells()[4].tchar(), &TChar::Space, "blanked");
+    let pushed = &buf.rows()[3];
+    assert_eq!(pushed.join, RowJoin::ContinueLogicalLine);
+    assert_eq!(pushed.origin, RowOrigin::SoftWrap);
+    assert_eq!(
+        &roles(pushed)[..2],
+        &[CellRole::WideHead, CellRole::WideContinuation]
+    );
+    assert_eq!(text_at(&buf, 3, 0), "e\u{FE0F}");
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (2, 3));
+}
+
+#[test]
+fn widening_at_the_bottom_of_a_partial_scroll_region_scrolls_the_region_up() {
+    // Region rows 2..=3 (1-based) of a four-row screen; the rows outside it
+    // must not move.
+    let mut buf = Buffer::new(5, 4);
+    for (y, text) in ["top..", "11111", "xxxxx", "end.."].iter().enumerate() {
+        buf.set_cursor_pos(Some(0), Some(y));
+        write(&mut buf, text);
+    }
+    buf.set_scroll_region(2, 3);
+    buf.set_cursor_pos(Some(0), Some(2));
+    write(&mut buf, "abcde");
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (5, 2));
+    let rows_before = buf.rows().len();
+
+    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+
+    assert_eq!(buf.rows().len(), rows_before, "the region scrolls in place");
+    assert_eq!(text_at(&buf, 0, 0), "t", "the row above the region is kept");
+    assert_eq!(text_at(&buf, 3, 0), "e", "the row below the region is kept");
+    assert_eq!(text_at(&buf, 1, 0), "a", "the region's row moved up");
+    assert_eq!(text_at(&buf, 1, 3), "d");
+    assert_eq!(
+        buf.rows()[1].cells()[4].tchar(),
+        &TChar::Space,
+        "the blanked cell moved up with its row"
+    );
+    assert_eq!(
+        &roles(&buf.rows()[2])[..2],
+        &[CellRole::WideHead, CellRole::WideContinuation]
+    );
+    assert_eq!(text_at(&buf, 2, 0), "e\u{FE0F}");
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (2, 2));
+}
+
+#[test]
+fn widening_at_the_right_margin_wraps_to_the_left_margin() {
+    let mut buf = declrmm_buffer();
+    buf.set_cursor_pos(Some(2), Some(0));
+    write(&mut buf, "abcdee");
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (8, 0), "pending");
+    assert_eq!(buf.rows()[0].cells().len(), 8, "columns 8 and 9 are unused");
+
+    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+
+    assert_eq!(text_at(&buf, 0, 6), "e");
+    assert_eq!(buf.rows()[0].cells()[7].tchar(), &TChar::Space, "blanked");
+    let wrapped = &buf.rows()[1];
+    assert_eq!(wrapped.join, RowJoin::ContinueLogicalLine);
+    assert_eq!(
+        &roles(wrapped)[2..4],
+        &[CellRole::WideHead, CellRole::WideContinuation],
+        "written from the left margin"
+    );
+    assert_eq!(text_at(&buf, 1, 2), "e\u{FE0F}");
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (4, 1));
+}
+
+#[test]
+fn widening_on_a_double_width_row_uses_the_halved_limit() {
+    let mut buf = Buffer::new(10, 3);
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    write(&mut buf, "abcde");
+    assert_eq!(buf.rows()[0].line_width, LineWidth::DoubleWidth);
+    assert_eq!(buf.cursor().pos.x, 5, "pending wrap at the halved width");
+
+    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+
+    // On a normal ten-column row the cell would widen in place; here column
+    // 4 is the last one, so it moves to the next row.
+    assert_eq!(buf.rows()[0].cells()[4].tchar(), &TChar::Space, "blanked");
+    assert_eq!(
+        buf.rows()[0].cells().len(),
+        5,
+        "nothing written past the halved width"
+    );
+    assert_eq!(
+        &roles(&buf.rows()[1])[..2],
+        &[CellRole::WideHead, CellRole::WideContinuation]
+    );
+    assert_eq!(text_at(&buf, 1, 0), "e\u{FE0F}");
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (2, 1));
+}
+
+#[test]
+fn a_cell_outside_the_margins_takes_the_text_and_keeps_its_width() {
+    let mut buf = Buffer::new(10, 3);
+    buf.set_cursor_pos(Some(8), Some(0));
+    write(&mut buf, "e");
+    // Margins set afterwards leave the cell right of them.
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 8);
+    buf.set_cursor_pos(Some(9), Some(0));
+    let before_len = buf.rows()[0].cells().len();
+    let rows_before = buf.rows().len();
+
+    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+
+    assert_eq!(text_at(&buf, 0, 8), "e\u{FE0F}", "the text is stored");
+    assert_eq!(role_at(&buf, 0, 8), CellRole::Narrow, "the width is not");
+    assert_eq!(buf.rows()[0].cells().len(), before_len);
+    assert_eq!(buf.rows().len(), rows_before, "nothing wrapped");
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (9, 0));
+}
+
+#[test]
+fn a_line_too_narrow_for_a_wide_cell_takes_the_text_and_keeps_its_width() {
+    let mut buf = Buffer::new(1, 3);
+    write(&mut buf, "e");
+    assert_eq!(buf.cursor().pos.x, 1, "pending wrap");
+    let rows_before = buf.rows().len();
+
+    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+
+    assert_eq!(text_at(&buf, 0, 0), "e\u{FE0F}");
+    assert_eq!(role_at(&buf, 0, 0), CellRole::Narrow);
+    assert_eq!(buf.rows().len(), rows_before, "nothing wrapped");
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (1, 0));
+}
+
+#[test]
+fn widening_at_full_scrollback_keeps_the_scrollback_at_its_limit() {
+    let mut buf = Buffer::new(5, 3).with_scrollback_limit(2);
+    for line in 0..9u8 {
+        write(&mut buf, &format!("{line}"));
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    write(&mut buf, "abcde");
+    let max_rows = 3 + buf.scrollback_limit();
+    assert_eq!(buf.rows().len(), max_rows, "the scrollback is full");
+    let last = buf.rows().len() - 1;
+    assert_eq!(buf.cursor().pos.y, last);
+
+    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+
+    assert_eq!(buf.rows().len(), max_rows, "the oldest row was evicted");
+    let last = buf.rows().len() - 1;
+    assert_eq!(text_at(&buf, last - 1, 3), "d");
+    assert_eq!(
+        buf.rows()[last - 1].cells()[4].tchar(),
+        &TChar::Space,
+        "blanked"
+    );
+    assert_eq!(
+        &roles(&buf.rows()[last])[..2],
+        &[CellRole::WideHead, CellRole::WideContinuation]
+    );
+    assert_eq!(text_at(&buf, last, 0), "e\u{FE0F}");
+    assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (2, last));
+}
+
+// ── apply_attach: attaches that change nothing ───────────────────────────
+
+/// The cells of every stored row, to compare before and after.
+fn snapshot(buf: &Buffer) -> Vec<Vec<(String, CellRole)>> {
+    buf.rows()
+        .iter()
+        .map(|row| {
+            row.cells()
+                .iter()
+                .map(|cell| (cell.into_utf8(buf.clusters()), cell.role()))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn an_attach_to_a_row_that_does_not_exist_is_ignored() {
+    let mut buf = Buffer::new(10, 3);
+    write(&mut buf, "e");
+    let mut prev = target(&buf);
+    prev.row = 99;
+    let attach = attach(&mut buf, "e\u{301}", CellWidth::Single);
+    let before = snapshot(&buf);
+
+    assert_eq!(buf.apply_attach(prev, attach), AttachOutcome::Ignored);
+
+    assert_eq!(snapshot(&buf), before);
+}
+
+#[test]
+fn an_attach_past_the_stored_cells_is_ignored() {
+    let mut buf = Buffer::new(10, 3);
+    write(&mut buf, "e");
+    let mut prev = target(&buf);
+    prev.col = 7;
+    let attach = attach(&mut buf, "e\u{301}", CellWidth::Single);
+    let before = snapshot(&buf);
+
+    assert_eq!(buf.apply_attach(prev, attach), AttachOutcome::Ignored);
+
+    assert_eq!(snapshot(&buf), before);
+}
+
+#[test]
+fn an_attach_naming_a_wide_continuation_is_ignored() {
+    let mut buf = Buffer::new(10, 3);
+    buf.insert_clusters(&[double('\u{4e2d}')]);
+    let mut prev = target(&buf);
+    assert_eq!(prev.col, 0);
+    prev.col = 1;
+    let attach = attach(&mut buf, "\u{4e2d}\u{301}", CellWidth::Double);
+    let before = snapshot(&buf);
+
+    assert_eq!(buf.apply_attach(prev, attach), AttachOutcome::Ignored);
+
+    assert_eq!(snapshot(&buf), before);
 }
