@@ -4884,13 +4884,19 @@ marks a freminal choice, to be listed in `KITTY_PROTOCOL_REFERENCE.md` by 136.21
 _Cursor (D5, spec rule)._ kitty moves right by the effective columns and down by rows − 1
 (`handle_put_command`), wraps to column 0 of the next row when `x` reaches the last column,
 and when the cursor passes the bottom margin scrolls the region up by the overshoot
-(`scroll_past_image`, fixed for tall images in 0.51.1). `C=1`, `U=1` and relative placements
-never move it. Freminal (spec): `y = origin_row + rows`, `x = origin_col + cols`; if `x` is
-past the last column, `x = 0` on that same row (kitty's wrap convention; the spec calls it
-undefined); if `y` passes the bottom of the scroll region, the region scrolls up by the
-overshoot first (placements move per the scrolling rule below) and the cursor ends on the
-bottom margin row. Freminal clamps the cursor to the bottom margin, never below it (differs
-from kitty, which can leave it below the region).
+(`scroll_past_image`, fixed for tall images in 0.51.1) and clamps the cursor to the bottom
+row. `C=1`, `U=1` and relative placements never move it. Freminal (spec): `y = origin_row +
+rows`, `x = origin_col + cols`. If `x` is past the last column, `x = 0` on that row: this is the
+position kitty itself ends at (its rows − 1 plus the wrap's extra row), so it matches kitty. If
+`y` passes the bottom of the scroll region, the region scrolls up by the overshoot first
+(placements move per the scrolling rule below) and the cursor ends on the bottom margin row,
+as kitty does. **One difference, with its reason:** when DECSTBM margins are set, kitty tests
+"cursor inside the margins" after the move, so a cursor that started inside the region can end
+below it, and a placement made with the cursor below the region still scrolls the region.
+Freminal keeps a cursor that started inside the region on the bottom margin (as LF/IND at the
+bottom margin do, DEC STD 070) and makes no region scroll for a cursor that started outside it
+(it scrolls the screen instead). kitty's result there follows from the order of its checks, not
+from a stated rule, and the spec calls the case undefined.
 
 _Scrolling._ kitty moves placements on index-up (LF/IND at the bottom margin, SU, ED 22's
 scroll) and index-down (RI at the top margin, SD); **IL and DL do not move placements**
@@ -4899,10 +4905,11 @@ scrollback ones (freminal: automatic, rows carry `RowNumber`s). With margins onl
 entirely inside the page area (first row ≥ top margin, last row ≤ bottom margin; D6 adds the
 DECLRMM columns) move; one moved wholly outside is deleted; one moved partly outside is
 **clipped permanently** (its source rectangle, rows and origin are rewritten; it never
-regrows); placements straddling or outside the page area are untouched. A placement scrolled
-wholly off the bottom is deleted (differs from kitty, which keeps it and may show it again on
-a later scroll up; the spec is silent). Image data freed by a scroll-out: only for images the
-client cannot name (no `i`, no `I`; kitty).
+regrows); placements straddling or outside the page area are untouched. Without margins, a
+placement scrolled wholly off the bottom is **kept** and shows again if a later scroll brings it
+back (kitty; its count is bounded by the D3 cap, so keeping it costs nothing unbounded). Image
+data freed by a scroll-out (off the top past the scrollback, or wholly outside the page area
+with margins): only for images the client cannot name (no `i`, no `I`; kitty).
 
 _Erase and reset._ ED 0, ED 1, EL, ECH, ICH, DCH, DECALN and text writes do nothing to
 placements. ED 2 removes every non-virtual placement not wholly in the scrollback; ED 3 removes
@@ -4956,12 +4963,19 @@ uppercase frees an image when it has no placement left (of any kind, scrollback 
 _Relative._ Order (kitty): `EINVAL` for `U=1` with `P`; `ENOENT` for a missing image; `ENOPARENT`
 (parent image missing, or without placements, or `Q` not found); **then** `EINVAL` for a
 self-parent; then `ECYCLE`, `ETOODEEP` (8). So a self-parent naming a placement that does not
-exist yet answers `ENOPARENT` (135.C30 revised accordingly). `Q` absent or 0: kitty arbitrary;
-freminal takes the parent image's **oldest** placement (lowest instance, virtual included;
-136.C4). A virtual parent's position is the minimum row and minimum column over its resolved
-placeholder cells; freminal resolves over the snapshot's extended window, so a child of a parent
-whose placeholders are all outside it is not drawn (differs from kitty, whose cell refs persist
-in the scrollback until evicted). A child of an evicted non-virtual parent is deleted.
+exist yet answers `ENOPARENT` (135.C30 revised accordingly). `Q` absent or 0: kitty takes the
+first placement in its per-image hash table's iteration order, which is not a defined order
+(neither creation order nor lowest id), so there is nothing to match; freminal takes the parent
+image's **oldest** placement (lowest instance, virtual included; 136.C4). A virtual parent's
+position is the minimum row and minimum column over its placeholder cells. kitty keeps the
+placeholder cells it has rendered (its cell refs) after they scroll into the scrollback, until
+they are evicted, and takes the minimum over those. Freminal takes it over the placeholder cells
+in the snapshot's extended window, so a child whose parent's placeholders have all left that
+window is not drawn (**differs from kitty**). Reason: matching kitty means keeping rendering-
+derived state for rows after they leave the window, or scanning the whole scrollback for
+placeholder cells on every resolution (O(scrollback rows) per snapshot); the bound is cost, and
+the case only arises once the parent itself is scrolled out of view. A child of an evicted
+non-virtual parent is deleted (kitty).
 
 _B9 and draw order (D4 revisit trigger)._ kitty's `background_opacity` applies **only to cells
 whose background is the default background**; non-default backgrounds are opaque, except colours
