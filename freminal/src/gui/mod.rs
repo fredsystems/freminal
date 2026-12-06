@@ -41,6 +41,8 @@ pub mod view_state;
 mod actions;
 mod app_icon;
 mod app_impl;
+#[doc(hidden)]
+pub use app_impl::window_bench;
 mod broadcast_guard;
 mod chrome_damage;
 pub mod chrome_style;

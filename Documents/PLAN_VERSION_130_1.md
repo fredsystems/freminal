@@ -6688,6 +6688,19 @@ here). Before this branch merges, report "ready for capture" with that group (an
 that applies to the pointer-motion gate), with a base worktree mirroring the bench uncommitted
 at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
 
+**Why Task 153's `damage_decision` ids do not gate 155 (2026-12-06).** The group's seam
+(`terminal/widget/damage_bench.rs`) times `build_bounded_damage`, `cursor_only_damage` and
+`decide_frame_damage`. Task 155 changed none of them (`frame_damage.rs` is untouched; no 155
+hunk falls inside `build_bounded_damage`; `cursor_only_damage` arrived with Task 153), so a
+`46a0c1b7`-vs-head capture of those ids would measure Task 153's change, not 155's. 155's
+per-frame decision work is elsewhere: `evaluate_frame_dirty_state` (background-image style,
+D1), chrome staging (tab-bar / layout / popup / bell / REC samples, the snapshot diff and buffer
+recycling: D2, C10–C13, R10) and the pointer-motion gate's hover term (155.2e). Orchestrator
+ruling: add ids for those paths to the same `damage_decision` group through a hidden seam, and
+mirror them in the base worktree against `46a0c1b7`'s real functions. The base has no layout,
+popup, bell or REC samples, no buffer recycling and no hover term, so its mirror runs only what
+it ran; that asymmetry is inherent, since those samples are the fixes.
+
 **Cleanup entries (Task 155).**
 
 - **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,

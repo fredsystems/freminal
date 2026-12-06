@@ -43,6 +43,10 @@ use freminal::gui::terminal::cursor_appearance::CursorAppearance;
 use freminal::gui::terminal::damage_bench::{
     BenchLayout, CursorQuadPx, DamageGeometryPx, aggregate, bounded_frame, cursor_only_frame,
 };
+use freminal::gui::terminal::dirty_bench::{DirtyFrame, DirtyFrameScenario};
+use freminal::gui::window_bench::{
+    ChromeVerdict, PlainRect, PointerPx, WindowFixture, WindowShape,
+};
 use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
 use freminal_common::buffer_states::cursor::StateColors;
 use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations, UnderlineStyle};
@@ -2256,10 +2260,13 @@ fn bench_chrome_frame_record(c: &mut Criterion) {
 // Damage decision
 // ---------------------------------------------------------------
 
-/// Isolates the per-frame damage decision: the pane-level functions that turn
-/// a frame's changes into rects (`bounded_*`, `cursor_only_*`) and the
-/// terminal-wide aggregation over panes (`unchanged_frame`,
-/// `aggregate_mixed_panes`). It is pure CPU: no GL, no egui, no snapshot.
+/// Isolates the per-frame decisions that run between "something happened" and
+/// "pixels are drawn": the pane-level functions that turn a frame's changes
+/// into rects (`bounded_*`, `cursor_only_*`), the terminal-wide aggregation
+/// over panes (`unchanged_frame`, `aggregate_mixed_panes`), the per-pane
+/// dirty decision (`evaluate_dirty_*`), the window's chrome-snapshot staging
+/// (`stage_chrome_steady_frame`) and the pointer-motion repaint gate
+/// (`pointer_gate_*`). All of it is pure CPU: no GL context, no painter.
 ///
 /// The aggregation inputs are literal `PaneFrameDamage` values, so they do not
 /// depend on the pane-level decision under test.
@@ -2268,6 +2275,17 @@ fn bench_chrome_frame_record(c: &mut Criterion) {
 /// inside it. The grid is 80 columns by 50 rows with 10x20 px cells (an
 /// 800 px wide viewport in a 1000 px tall framebuffer), and the cursor quads
 /// sit at fractional pixel positions, as a trail-animated cursor does.
+///
+/// * `evaluate_dirty_steady_frame` / `evaluate_dirty_image_style_change`: the
+///   real `evaluate_frame_dirty_state` for one pane of an 80x50 grid whose
+///   render cache matches its snapshot, with the background image style equal
+///   to / different from the recorded one.
+/// * `stage_chrome_steady_frame`: the chrome part of one drawn frame of a
+///   4-tab, 3-pane window that changed nothing: snapshot take, tab-bar and
+///   layout refill, staging and diff, commit and recycle.
+/// * `pointer_gate_move_within_content` / `pointer_gate_move_into_fold_placeholder`:
+///   the whole repaint decision for one `CursorMoved` in that window, within a
+///   cell of plain content and across the edge of a fold placeholder.
 fn bench_damage_decision(c: &mut Criterion) {
     const ROWS: usize = 50;
     let geometry = DamageGeometryPx {
@@ -2379,6 +2397,97 @@ fn bench_damage_decision(c: &mut Criterion) {
 
     group.bench_function("aggregate_mixed_panes", |b| {
         b.iter(|| std::hint::black_box(aggregate(std::hint::black_box(&mixed_panes))));
+    });
+    bench_dirty_and_window_decisions(group, ROWS);
+}
+
+/// The `damage_decision` ids that need a real pane or window rather than
+/// plain numbers: the per-pane dirty decision, the chrome-snapshot staging and
+/// the pointer-motion repaint gate. Added to the same group as the pane-level
+/// ids so a run reports them side by side, and finishes it. `rows` is the grid
+/// height of the dirty-decision pane.
+fn bench_dirty_and_window_decisions(mut group: BenchmarkGroup<'_, WallTime>, rows: usize) {
+    let mut steady_pane = DirtyFrame::new(DirtyFrameScenario {
+        cols: 80,
+        rows,
+        recorded_image_opacity: 0.5,
+        drawn_image_opacity: 0.5,
+    });
+    group.bench_function("evaluate_dirty_steady_frame", |b| {
+        b.iter(|| std::hint::black_box(steady_pane.evaluate()));
+    });
+
+    let mut image_changed_pane = DirtyFrame::new(DirtyFrameScenario {
+        cols: 80,
+        rows,
+        recorded_image_opacity: 0.5,
+        drawn_image_opacity: 0.8,
+    });
+    group.bench_function("evaluate_dirty_image_style_change", |b| {
+        b.iter(|| std::hint::black_box(image_changed_pane.evaluate()));
+    });
+
+    let mut window = WindowFixture::new(WindowShape {
+        tabs: 4,
+        panes_in_active_tab: 3,
+        width: 1200.0,
+        height: 800.0,
+    })
+    .expect("the bundled font loads");
+    assert_eq!(window.stage_chrome_frame(), ChromeVerdict::Quiet);
+    group.bench_function("stage_chrome_steady_frame", |b| {
+        b.iter(|| std::hint::black_box(window.stage_chrome_frame()));
+    });
+
+    // Two positions a few points apart inside the first pane's content: the
+    // same 8x16 cell, so the gate has nothing to repaint for.
+    let pane = window.pane_rects()[0];
+    let in_cell = (
+        PointerPx {
+            x: pane.x + 100.0,
+            y: pane.y + 100.0,
+        },
+        PointerPx {
+            x: pane.x + 103.0,
+            y: pane.y + 103.0,
+        },
+    );
+    assert!(!window.pointer_needs_repaint(Some(in_cell.0), in_cell.1));
+    group.bench_function("pointer_gate_move_within_content", |b| {
+        b.iter(|| {
+            std::hint::black_box(window.pointer_needs_repaint(
+                std::hint::black_box(Some(in_cell.0)),
+                std::hint::black_box(in_cell.1),
+            ))
+        });
+    });
+
+    // A fold placeholder row 160 points down the first pane; the pointer
+    // moves from just above it to inside it.
+    window.publish_fold_placeholders(&[PlainRect {
+        x: pane.x,
+        y: pane.y + 160.0,
+        width: pane.width,
+        height: 16.0,
+    }]);
+    let into_placeholder = (
+        PointerPx {
+            x: pane.x + 40.0,
+            y: pane.y + 140.0,
+        },
+        PointerPx {
+            x: pane.x + 40.0,
+            y: pane.y + 168.0,
+        },
+    );
+    assert!(window.pointer_needs_repaint(Some(into_placeholder.0), into_placeholder.1));
+    group.bench_function("pointer_gate_move_into_fold_placeholder", |b| {
+        b.iter(|| {
+            std::hint::black_box(window.pointer_needs_repaint(
+                std::hint::black_box(Some(into_placeholder.0)),
+                std::hint::black_box(into_placeholder.1),
+            ))
+        });
     });
 
     group.finish();

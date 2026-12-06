@@ -23,6 +23,8 @@ pub(crate) mod widget;
 #[cfg(all(test, feature = "gl-recording"))]
 mod render_state_retire_tests;
 
+#[doc(hidden)]
+pub use frame_dirty::dirty_bench;
 pub use widget::FreminalTerminalWidget;
 pub use widget::SplitBorderHover;
 #[doc(hidden)]

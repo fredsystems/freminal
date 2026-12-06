@@ -48,6 +48,9 @@ use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
 use super::{FreminalGui, PaneBorderDrag};
 
+#[doc(hidden)]
+pub mod window_bench;
+
 /// What `on_close_requested` should do about a window that may own an open
 /// Settings window.
 ///

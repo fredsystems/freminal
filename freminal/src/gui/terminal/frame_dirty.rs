@@ -30,6 +30,9 @@ use super::widget::{
     image_pixels_changed,
 };
 
+#[doc(hidden)]
+pub mod dirty_bench;
+
 /// Per-`*_changed` dirty-tracking observations computed once per frame by
 /// [`evaluate_frame_dirty_state`].
 ///
