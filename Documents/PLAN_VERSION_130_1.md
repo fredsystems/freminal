@@ -2534,6 +2534,29 @@ runs): `shape_placeholder_line` +48.8% / +24.2% and +45.6% / +18.6%,
 +9.3%. The cluster row (data) is bimodal on both sides (88 ms or ~305 ms per run), so its delta
 is not meaningful. Stopped and reported; no fix applied.
 
+**134.17b diagnosis (2026-12-05; counters scoped to criterion's timed windows by a clock-bracket
+shim, three builds: base, `9f6c9d9a` (134.17 only, a `git archive` export), HEAD; under load,
+data only).** Cycles base -> HEAD (134.17 + C29): `persistent_fm_cache` +8.3% + 3.0%,
+`scroll_by_one_line` +4.4% + 9.7%, `ligatures_off` +0.4% + 3.5%, `ligatures_on` -0.5% + 2.2%,
+`partial_dirty` +4.3% + 1.9%. 134.17's share is per-cell glyph grouping in
+`shape_run_canonical` (`RunCells` vectors, `cell_of_glyph` lookups) and a larger
+`TemplateGlyph` (L1 misses up 15–30%); C29's share is the rebase collecting through
+`.filter().map()` (a `Filter` has a zero size hint: +300 mallocs per frame, `Vec::from_iter` +
+`realloc`) and a libm `fmaf` per glyph (`f32::mul_add` without an FMA target feature).
+`shape_placeholder_line` is **not** a code regression: instructions within 0.1% and cycles flat
+or lower; about 95% of its timed span is dropping the `FontManager`, which `iter_batched` passes
+by value (the ligature rows spend about 60% there), so its wall time tracks heap state.
+Fix candidates (none applied): rebase with an exact-size `Vec` (or filter only templates that
+hold a confined glyph), about -4% to -10% on the cached rows, removes the +300 mallocs; skip
+`mul_add` when the em offset is zero (bit-identical), about -2% to -4%; a fast path for runs
+with no zero-width entries emitting the old glyphs, about -5% (medium risk); shrink
+`TemplateGlyph`; reuse per-run scratch vectors. Bench method: `shape_visible_clusters` loaded
+the system fallback fonts inside the timed span (~340 ms, bimodal); its setup now resolves every
+code point of the workload before timing (identical edit in both trees, uncommitted in the base
+worktree): 1.80–1.85 ms base, 1.89–2.00 ms HEAD, spread under 3%. Switching the ligature and
+placeholder rows to `iter_batched_ref` would remove the timed `FontManager` drop but changes
+what they measure; not applied, decision with the maintainer.
+
 | Benchmark (group/id)                                                    | base j     | HEAD j     | change j    | base k     | HEAD k     | change k     |
 | ----------------------------------------------------------------------- | ---------- | ---------- | ----------- | ---------- | ---------- | ------------ |
 | bench_lf_eviction_at_capacity/compressed                                | 154.415 us | 120.742 us | -21.8%      | 148.007 us | 129.548 us | -12.5%       |

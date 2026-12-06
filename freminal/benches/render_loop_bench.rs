@@ -32,7 +32,7 @@ use criterion::{
 };
 use freminal::gui::atlas::GlyphAtlas;
 use freminal::gui::colors::cursor_f;
-use freminal::gui::font_manager::FontManager;
+use freminal::gui::font_manager::{FontManager, GlyphStyle};
 use freminal::gui::ligature_shaping::LigatureShaping;
 use freminal::gui::renderer::{
     BackgroundFrame, CursorBlinkPhase, CursorDrawParams, FgRenderOptions,
@@ -741,13 +741,24 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
 
     // Cluster-bearing lines: marks, Indic and Thai vowel signs, ZWJ
     // sequences, mixed with ASCII. A cold shape, like the `shape_visible` rows
-    // above.
+    // above, with the fallback faces already loaded (see the setup closure).
     let (cluster_chars, cluster_tags) = cluster_heavy_visible_chars(height);
     let cluster_widths = natural_cell_widths(&cluster_chars);
     group.bench_function("shape_visible_clusters", |b| {
         b.iter_batched(
             || {
-                let fm = FontManager::new(&Config::default(), 1.0).unwrap();
+                let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+                // Resolve every code point of the workload once, here, so the
+                // system fallback faces (found lazily, by scanning the font
+                // database) are loaded before the clock starts. What stays
+                // inside the timed span is shaping into a cold `ShapingCache`;
+                // the font-discovery scan, which dwarfs it and varies with the
+                // disk cache, does not.
+                for cell in CLUSTER_CELL_POOL {
+                    for ch in cell.chars() {
+                        fm.resolve_glyph(ch, GlyphStyle::new(false, false));
+                    }
+                }
                 let cache = ShapingCache::new();
                 (fm, cache)
             },
