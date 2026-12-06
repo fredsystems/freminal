@@ -5745,6 +5745,17 @@ The other findings:
   the vectors on the real `Event::Ime` path (recorded in its stub, `PLAN_VERSION_160.md`).
 - **Scheduling:** Task 88 (v0.16.0), per P2-D11.
 
+#### 137.C8 — VT52 mode sends ANSI cursor and PF keys
+
+- **Surface:** 137.13 launch, reading every encoder path for the VT52 mode.
+- **What:** neither `to_payload` nor the GUI reads DECANM (it is not even in the snapshot),
+  so in VT52 mode the arrows send `CSI A` and F1–F4 send `SS3 P` instead of `ESC A` and
+  `ESC P` (xterm ctlseqs, "VT52-Style Function Keys").
+- **Impact:** applications in VT52 mode (vttest's VT52 tests) see ANSI key sequences.
+- **Fix and verification:** 137.13 encodes the VT52 key table in `KeyEvent::encode`, with tests;
+  the GUI sends it from 137.17 (`EncodeModes::from_snapshot` reads `vt52_mode`).
+- **Scheduling:** 137.13 (encoder) and 137.17 (GUI).
+
 ### Phase 2: activation (2026-12-06)
 
 Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
@@ -6018,6 +6029,10 @@ User-visible keyboard changes, collected for the v0.13.1 release notes as each l
   (`+ - * / = ,` and `.`) type their character, as the spec requires for text-producing keypad
   keys, instead of `CSI 57413u` and similar. With Ctrl or Alt held they are still `CSI u`, and
   flag 8 is unchanged.
+
+- (137.13, sent from 137.17) In VT52 mode the cursor keys send `ESC A`–`ESC D`, F1–F4 send
+  `ESC P`–`ESC S`, and the application keypad sends `ESC ? <final>`, per xterm's VT52-style
+  function-key table; freminal sent ANSI sequences there before.
 
 #### Phase 2 subtasks
 
@@ -6309,8 +6324,8 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
 - **What.** On a quiet machine, with the orchestrator pausing other lanes, capture
   `bench_encode_key` and `bench_to_payload` as `before_137_phase2`. Record the numbers in the
   "137 benchmark record" below, using the `performance-benchmarks` format.
-- **The gate:** the 15% default from `performance-benchmarks`. Neither group is a text-render
-  hot path.
+- **The gate:** 5%, confirmed on a re-run (maintainer correction, 2026-12-06: the hot-path gate
+  is 5%, not the 15% default; key encoding is on the input hot path).
 
 **Done** (2026-12-06). Recorded in "137 benchmark record" below.
 
@@ -6457,9 +6472,34 @@ KP Enter only.
 - **What.** `TerminalSnapshot::vt52_mode: Decanm`, copied from the handler's existing VT52
   state. With VT52 set, the keypad in DECKPAM sends `ESC ? <final>` without modifiers, and the
   arrows send `ESC A`–`ESC D` as today.
+- **Correction (task lead, at 137.13 launch).** "As today" is wrong: no encoder path reads the
+  VT52 mode, so in VT52 mode freminal sends ANSI cursor keys (`CSI A`) today. 137.C8 records
+  it; this subtask fixes it. The VT52 key table is xterm ctlseqs, "VT52-Style Function Keys":
+  - cursor keys `ESC A` `ESC B` `ESC C` `ESC D` in both cursor-key modes;
+  - PF1–PF4 (F1–F4) `ESC P` `ESC Q` `ESC R` `ESC S`;
+  - keypad numeric: the character (Enter `CR`); keypad application: `ESC ? <final>` (`p`–`y`
+    for 0–9, `j k l m n o X` for `* + , - . / =`, `M` for Enter). The NumLock-on digits and
+    Decimal still send their character (P2-D4), as in ANSI mode;
+  - no modifier parameter anywhere in VT52 mode (xterm `allowModifierParm` returns false at
+    the VT52 level); the kitty flags do not apply (CSI is not parsed in VT52 mode, so an
+    application cannot set them there);
+  - every other key keeps its ANSI encoding (the table has no entry for it).
 - **Ratchet:** the P18 vectors.
+- **P18 correction (task lead, at review).** P18 is a NumLock-on digit in the VT52 application
+  keypad, and expected `ESC ? u`. xterm's `Input()` drops to the numeric keypad for a one-byte
+  keypad string with NumLock set before any VT52 branch, so the digit types `5` (P2-D4, as for
+  P15.Decimal); `ESC ? p`–`y` and `ESC ? n` are unreachable from the NumLock-on keys. P18 now
+  expects `5`, and `P18.Multiply` (`ESC ? j`) covers the `ESC ? <final>` path. GUI level: both
+  are `KNOWN_DEVIATIONS` (`\x1bOu` B11, `\x1bOj` KEYPAD-MODIFIER) until 137.17.
 - **Benchmark:** `bench_build_snapshot`, before and after. One `Copy` field is expected to be
-  noise, and a regression past 15% is a stop.
+  noise. The gate is 5% (hot path), confirmed on two clean runs; see the gate procedure in
+  "137 benchmark record".
+
+**Implemented** (2026-12-06; the benchmark gate is pending a quiet slot). `functional/vt52.rs`
+encodes the VT52 key table (137.C8); `TerminalSnapshot::vt52_mode` is copied from a new
+`TerminalHandler::vt52_mode()` accessor (the handler's field is private) in
+`collect_mode_fields`; `TerminalSnapshot::empty()` is `Decanm::Ansi`. No keypad key falls
+through to the adapter in VT52 mode any more. P18 corrected as above.
 
 ##### 137.14 — K6: text keys and the Ctrl mapping
 
@@ -6691,7 +6731,8 @@ KP Enter only.
 
 - **Scope:** no code.
 - **What.** On a quiet machine, re-run the `before_137_phase2` groups. `bench_encode_key`'s three
-  IDs are gated at 15%. Any ID past the gate is a stop: profile, and record a cleanup entry or
+  IDs are gated at 5% (hot path, maintainer correction 2026-12-06), confirmed on a re-run. Any ID
+  past the gate is a stop: profile, and record a cleanup entry or
   a fix subtask.
 
 ##### 137.25 — K12: documentation
@@ -6744,7 +6785,40 @@ ID.
 
 `bench_encode_key` measures the 137.7 adapter (lowering to `TerminalInput` plus `to_payload`,
 with the event text cloned into the meta), so its `legacy_mix` and `kkp_mix` sit above
-`bench_to_payload`'s over the same keys. 137.24 gates `bench_encode_key` at 15%.
+`bench_to_payload`'s over the same keys. 137.24 gates `bench_encode_key` at 5%.
+
+**Gate procedure (maintainer correction, 2026-12-06).** The hot-path gate is **5%, confirmed on
+a re-run**, not the 15% default: it applies to `bench_build_snapshot` (137.13) and
+`bench_encode_key` (137.24). An ID passes when it is within 5% on two clean runs. For the
+10-sample `dirty` IDs, whose confidence intervals are about ±15% wide, one pair does not
+decide: take two interleaved clean pairs (base binary, after binary, base, after). A `dirty` ID
+over 5% in both pairs is reported to the orchestrator with its intervals, not called either
+way.
+
+**137.13 baseline `before_137_13`** (2026-12-06, the prebuilt `fd237d8c` bench binary, saved
+before any 137.13 edit; quiet slot granted by the orchestrator with Task 136 paused). A first
+run began under residual load (1-minute load 16.6, CPU PSI `avg60` 6.85) and was discarded;
+the recorded run started at load 4.5 and falling, PSI `avg10` 0.00, `vmstat` 96% idle. Its
+means agree with the discarded run within ±3% on every ID except the 10-sample `dirty`
+variants, whose own confidence intervals are about ±15% wide.
+
+| ID                                                      | Baseline (mean) |
+| ------------------------------------------------------- | --------------- |
+| `build_snapshot_80x24_dirty`                            | 22.630 µs       |
+| `build_snapshot_80x24_clean`                            | 127.77 ns       |
+| `build_snapshot_80x24_partial_dirty`                    | 20.410 µs       |
+| `build_snapshot_80x24_dirty_cjk`                        | 24.100 µs       |
+| `build_snapshot_80x24_dirty_combining`                  | 20.818 µs       |
+| `build_snapshot_80x24_dirty_emoji_zwj_flags`            | 20.451 µs       |
+| `build_snapshot_80x24_dirty_mixed`                      | 29.089 µs       |
+| `snapshot_10k_scrollback_dirty`                         | 3.2996 ms       |
+| `snapshot_10k_scrollback_clean`                         | 127.77 ns       |
+| `bench_build_snapshot_command_blocks/clean/0`           | 130.21 ns       |
+| `bench_build_snapshot_command_blocks/text_change/0`     | 650.29 ns       |
+| `bench_build_snapshot_command_blocks/clean/500`         | 174.49 ns       |
+| `bench_build_snapshot_command_blocks/text_change/500`   | 2.3526 µs       |
+| `bench_build_snapshot_command_blocks/clean/10000`       | 800.31 ns       |
+| `bench_build_snapshot_command_blocks/text_change/10000` | 3.0439 µs       |
 
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 

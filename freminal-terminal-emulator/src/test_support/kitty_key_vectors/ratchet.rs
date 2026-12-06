@@ -210,7 +210,7 @@ pub const ALLOWED_TAGS: [(&str, &str); 28] = [
     ),
     (
         "KEYPAD-MODIFIER",
-        "the application keypad sends `SS3 <final>` with no modifier parameter, as xterm adds, and VT52 keypad keys need `ESC ? <final>`",
+        "the GUI's application keypad sends a fixed `SS3 <final>`: no modifier parameter where xterm adds one, and no `ESC ? <final>` in VT52 mode",
     ),
     (
         "MOK-ALT",

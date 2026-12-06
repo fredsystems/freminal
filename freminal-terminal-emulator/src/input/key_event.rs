@@ -18,7 +18,7 @@
 //! `functional` module): the arrows, Home, End, Insert, Delete, Page Up,
 //! Page Down, `F1` to `F35`, Print Screen, Pause, Menu and the media keys,
 //! Enter, Tab, Backspace and Escape, the modifier keys and the lock keys, and
-//! the keypad keys outside VT52 mode. Every other event is an adapter:
+//! the keypad keys, in ANSI and in VT52 mode. Every other event is an adapter:
 //! it is lowered to the [`TerminalInput`]
 //! variant that expresses it most closely and encoded by
 //! [`TerminalInput::to_payload`], so its output equals that encoder's wherever
@@ -439,10 +439,11 @@ pub struct KeyEvent {
 /// The terminal modes that decide how a key event is encoded.
 ///
 /// The first eight fields are the modes the GUI passes to the encoder today.
-/// `meta_sends_escape` and `vt52` are carried so the encoder can own them, but
-/// the adapter in [`KeyEvent::encode`] does not read either yet: Alt text gets
-/// the legacy `ESC` prefix whatever `?1036` says, and VT52 mode does not change
-/// the bytes.
+/// `meta_sends_escape` is carried so the encoder can own it, but the adapter in
+/// [`KeyEvent::encode`] does not read it yet: Alt text gets the legacy `ESC`
+/// prefix whatever `?1036` says. `vt52` is read by the native functional-key
+/// encoder: in VT52 mode the cursor keys, `F1` to `F4` and the keypad send the
+/// VT52 sequences, and the text and adapter paths are unchanged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EncodeModes {
     /// DECCKM: application or ANSI cursor keys.
@@ -493,9 +494,9 @@ impl KeyEvent {
     /// The bytes to write to the PTY for this event under `modes`.
     ///
     /// The functional keys (navigation, function and system keys, Enter, Tab,
-    /// Backspace and Escape, the modifier and lock keys, and the keypad outside
-    /// VT52 mode) are encoded natively, from the kitty keyboard protocol's
-    /// legacy and non-legacy forms.
+    /// Backspace and Escape, the modifier and lock keys, and the keypad) are
+    /// encoded natively, from the kitty keyboard protocol's legacy and
+    /// non-legacy forms, or from the VT52 key table in VT52 mode.
     ///
     /// Every other event is an adapter: it is lowered to the nearest
     /// [`TerminalInput`] values and encoded by [`TerminalInput::to_payload`]
@@ -1012,19 +1013,27 @@ mod tests {
     }
 
     #[test]
-    fn a_keypad_key_in_vt52_mode_is_left_to_the_adapter_and_lowers_to_its_code_point() {
+    fn a_keypad_key_in_vt52_mode_is_encoded_natively_from_the_vt52_table() {
         let key = event(
             KeyId::Functional(FunctionalKey::Keypad(KeypadKey::Add)),
             KeyModifiers::NONE,
         );
         let vt52 = EncodeModes {
+            keypad_app_mode: KeypadMode::Application,
             vt52: Decanm::Vt52,
             ..modes(1)
         };
-        assert_eq!(
-            key.encode(&vt52),
-            TerminalInputPayload::Owned(b"\x1b[57413u".to_vec())
-        );
+        assert_eq!(key.encode(&vt52), TerminalInputPayload::Many(b"\x1b?k"));
+    }
+
+    #[test]
+    fn a_cursor_key_in_vt52_mode_is_esc_and_a_letter() {
+        let key = event(KeyId::Functional(FunctionalKey::Up), KeyModifiers::NONE);
+        let vt52 = EncodeModes {
+            vt52: Decanm::Vt52,
+            ..modes(0)
+        };
+        assert_eq!(key.encode(&vt52), TerminalInputPayload::Many(b"\x1bA"));
     }
 
     #[test]

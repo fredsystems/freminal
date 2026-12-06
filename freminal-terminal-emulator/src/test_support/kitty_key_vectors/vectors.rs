@@ -1390,6 +1390,7 @@ const fn keypad(key: Keypad, mods: Mods) -> KeyEvent {
 
 fn keypad_keys(out: &mut Vec<Vector>) {
     keypad_digits(out);
+    keypad_vt52(out);
     keypad_navigation(out);
     keypad_operators(out);
 }
@@ -1490,13 +1491,29 @@ fn keypad_digits(out: &mut Vec<Vector>) {
         bytes(b"\x1bO2M"),
         Source::Xterm,
     );
+}
+
+fn keypad_vt52(out: &mut Vec<Vector>) {
+    let five = keypad(Keypad::Digit(5), NUM);
+    // VT52 application keypad. A NumLock-on digit still types its character: xterm's
+    // `Input()` drops to the numeric keypad for a one-byte keypad string with NumLock set,
+    // before any VT52 branch. An operator, whose NumLock state the key does not reveal, is
+    // `ESC ? <final>` (xterm ctlseqs, "VT52-Style Function Keys").
     each_flags(
         out,
         "P18",
         &[0],
         five,
         BASE.keypad_application().vt52(),
-        &bytes(b"\x1b?u"),
+        &bytes(b"5"),
+        Source::Xterm,
+    );
+    add(
+        out,
+        "P18.Multiply/f0".to_owned(),
+        keypad(Keypad::Multiply, NONE),
+        BASE.keypad_application().vt52(),
+        bytes(b"\x1b?j"),
         Source::Xterm,
     );
 }

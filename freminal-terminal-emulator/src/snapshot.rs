@@ -24,6 +24,7 @@ use freminal_common::{
         modes::{
             alternate_scroll::AlternateScroll,
             application_escape_key::ApplicationEscapeKey,
+            decanm::Decanm,
             decarm::Decarm,
             decbkm::Decbkm,
             decckm::Decckm,
@@ -279,6 +280,13 @@ pub struct TerminalSnapshot {
     /// literal digit/operator character.
     pub keypad_app_mode: KeypadMode,
 
+    /// ANSI or VT52 mode (`DECANM`, `?2`).
+    ///
+    /// Needed by the key encoder: in VT52 mode the cursor keys, `PF1`–`PF4` and
+    /// the application keypad send VT52 escape sequences instead of the ANSI
+    /// ones.
+    pub vt52_mode: Decanm,
+
     /// Whether the terminal has requested that rendering be suppressed
     /// (Synchronized Output / `DEC 2026`).
     ///
@@ -518,6 +526,7 @@ impl TerminalSnapshot {
             repeat_keys: Decarm::RepeatKey,
             cursor_key_app_mode: Decckm::Ansi,
             keypad_app_mode: KeypadMode::Numeric,
+            vt52_mode: Decanm::Ansi,
             skip_draw: false,
             modify_other_keys: 0,
             application_escape_key: ApplicationEscapeKey::Reset,
@@ -601,6 +610,11 @@ mod tests {
     #[test]
     fn empty_has_urls_is_false() {
         assert!(!TerminalSnapshot::empty().has_urls);
+    }
+
+    #[test]
+    fn empty_vt52_mode_is_ansi() {
+        assert_eq!(TerminalSnapshot::empty().vt52_mode, Decanm::Ansi);
     }
 
     #[test]

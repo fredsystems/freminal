@@ -131,7 +131,6 @@ pub const ENCODER_DEVIATIONS: &[KnownDeviation] = &[
     known("C27/f0", "B6", b"\x18"),
     known("C27/f1", "B6", b"\x1b[120;5u"),
     known("C27/f8", "B6", b"\x1b[120;5u"),
-    known("P18/f0", "KEYPAD-MODIFIER", b""),
     known("U05/f4|8", "B4", b"\x1b[233;2u"),
     known("U06/f4|8", "B5", b"\x1b[233u"),
     known("U07/f1|4", "B4", b"\x1b[99;5u"),

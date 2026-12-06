@@ -40,14 +40,15 @@
 //!   Lock bits are part of the modifier parameter of every `CSI u` form and never
 //!   part of text.
 //!
-//! In VT52 mode the keypad is not encoded here; the caller encodes it.
+//! In VT52 mode the `vt52` module encodes the keys that have a VT52 form and
+//! delegates the rest here.
 //!
 //! The text the keypad keys type is produced by the encoder of the equivalent
 //! main-row key, so a modifier acts on it exactly as it does on that key.
 
 use std::io::Write as _;
 
-use freminal_common::buffer_states::modes::{decanm::Decanm, keypad::KeypadMode, s8c1t::S8c1t};
+use freminal_common::buffer_states::modes::{keypad::KeypadMode, s8c1t::S8c1t};
 
 use super::{
     FLAG_REPORT_ALL, Family, SEQUENCE_CAPACITY, Shape, control, encode_shape, legacy_modifier,
@@ -256,28 +257,24 @@ fn kitty(
     encode_shape(event, Shape::CodePoint(key.codepoint()), modes)
 }
 
-/// The bytes for `event` when `key` is a keypad key, or `None` in VT52 mode,
-/// where the caller encodes it.
+/// The bytes for `event` when `key` is a keypad key.
 pub(super) fn encode(
     event: &KeyEvent,
     key: KeypadKey,
     modes: &EncodeModes,
-) -> Option<TerminalInputPayload> {
-    if matches!(modes.vt52, Decanm::Vt52) {
-        return None;
-    }
+) -> TerminalInputPayload {
     let role = Role::of(key);
-    Some(match Family::of(modes.kitty_keyboard_flags) {
+    match Family::of(modes.kitty_keyboard_flags) {
         Family::Legacy => legacy(role, event, modes),
         Family::Kitty => kitty(key, role, event, modes),
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use freminal_common::buffer_states::modes::{
-        application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm, lnm::Lnm,
-        meta_sends_escape::MetaSendsEscape,
+        application_escape_key::ApplicationEscapeKey, decanm::Decanm, decbkm::Decbkm,
+        decckm::Decckm, lnm::Lnm, meta_sends_escape::MetaSendsEscape,
     };
 
     use super::*;
@@ -1028,19 +1025,7 @@ mod tests {
         }
     }
 
-    // -- VT52 and allocation ------------------------------------------------
-
-    #[test]
-    fn vt52_mode_leaves_the_keypad_to_the_caller() {
-        let vt52 = EncodeModes {
-            vt52: Decanm::Vt52,
-            ..deckpam(0)
-        };
-        for key in all_keys() {
-            let key_event = event(key, NONE, KeyEventType::Press);
-            assert_eq!(encode(&key_event, key, &vt52), None, "{key:?}");
-        }
-    }
+    // -- allocation ---------------------------------------------------------
 
     #[test]
     fn an_unmodified_seven_bit_fixed_key_is_a_static_slice() {

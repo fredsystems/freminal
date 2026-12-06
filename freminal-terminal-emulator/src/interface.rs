@@ -63,7 +63,7 @@ use freminal_common::buffer_states::command_block::CommandBlock;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::{
     alternate_scroll::AlternateScroll, application_escape_key::ApplicationEscapeKey,
-    decarm::Decarm, decbkm::Decbkm, decckm::Decckm, keypad::KeypadMode, lnm::Lnm,
+    decanm::Decanm, decarm::Decarm, decbkm::Decbkm, decckm::Decckm, keypad::KeypadMode, lnm::Lnm,
     meta_sends_escape::MetaSendsEscape, mouse::MouseEncoding, mouse::MouseTrack,
     rl_bracket::RlBracket, s8c1t::S8c1t,
 };
@@ -81,6 +81,7 @@ struct SnapshotModeFields {
     repeat_keys: Decarm,
     cursor_key_app_mode: Decckm,
     keypad_app_mode: KeypadMode,
+    vt52_mode: Decanm,
     skip_draw: bool,
     modify_other_keys: u8,
     application_escape_key: ApplicationEscapeKey,
@@ -1054,6 +1055,7 @@ impl TerminalEmulator {
             repeat_keys: mode_fields.repeat_keys,
             cursor_key_app_mode: mode_fields.cursor_key_app_mode,
             keypad_app_mode: mode_fields.keypad_app_mode,
+            vt52_mode: mode_fields.vt52_mode,
             skip_draw: mode_fields.skip_draw,
             modify_other_keys: mode_fields.modify_other_keys,
             application_escape_key: mode_fields.application_escape_key,
@@ -1210,6 +1212,7 @@ impl TerminalEmulator {
             repeat_keys: self.internal.modes.repeat_keys,
             cursor_key_app_mode: self.internal.cursor_key_mode(),
             keypad_app_mode: self.internal.modes.keypad_mode,
+            vt52_mode: self.internal.handler.vt52_mode(),
             skip_draw: self.internal.skip_draw_always(),
             modify_other_keys: self.internal.handler.modify_other_keys_level(),
             application_escape_key: self.internal.handler.application_escape_key(),
@@ -1478,6 +1481,20 @@ mod tests {
 
         emu.handle_incoming_data(b"\x1bc");
         assert_eq!(emu.build_snapshot().s8c1t, S8c1t::SevenBit);
+    }
+
+    // ── build_snapshot: DECANM ────────────────────────────────────────────────
+
+    #[test]
+    fn build_snapshot_vt52_mode_follows_decanm() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
+
+        emu.handle_incoming_data(b"\x1b[?2l");
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Vt52);
+
+        emu.handle_incoming_data(b"\x1b<");
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
     }
 
     // ── build_snapshot: cache invalidation ────────────────────────────────────

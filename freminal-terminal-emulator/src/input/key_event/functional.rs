@@ -29,7 +29,9 @@
 //! The modified letter set of the spec has no `R`, so a modified `F3` is
 //! `CSI 13 ; <modifiers> ~` in both families.
 //!
-//! VT52 mode does not change these bytes.
+//! VT52 mode changes the bytes of the cursor keys, `F1` to `F4` and the keypad:
+//! the `vt52` module encodes them, ahead of everything here. Every other key is
+//! the same in VT52 mode.
 //!
 //! An unmodified press of a key with a fixed form is a borrowed static slice in
 //! 7-bit mode, so the common keystroke does not allocate. Every other sequence
@@ -43,10 +45,13 @@
 //! as escape codes* (8); the `modifier` module encodes them. The keypad keys
 //! have a legacy form that depends on the keypad mode and a kitty form that
 //! depends on whether the key produces text; the `keypad` module encodes them.
+//! The keys that have a VT52 form are encoded by the `vt52` module while the
+//! terminal is in VT52 mode.
 
 mod control;
 mod keypad;
 mod modifier;
+mod vt52;
 
 use std::io::Write as _;
 
@@ -349,6 +354,9 @@ pub(super) fn encode(
     key: FunctionalKey,
     modes: &EncodeModes,
 ) -> Option<TerminalInputPayload> {
+    if let Some(payload) = vt52::encode(event, key, modes) {
+        return Some(payload);
+    }
     if let Some(payload) = control::encode(event, key, modes) {
         return Some(payload);
     }
@@ -356,7 +364,7 @@ pub(super) fn encode(
         return Some(payload);
     }
     if let FunctionalKey::Keypad(keypad_key) = key {
-        return keypad::encode(event, keypad_key, modes);
+        return Some(keypad::encode(event, keypad_key, modes));
     }
     let shape = shape_of(key, Family::of(modes.kitty_keyboard_flags))?;
     Some(encode_shape(event, shape, modes))
@@ -904,13 +912,13 @@ mod tests {
     }
 
     #[test]
-    fn vt52_mode_does_not_change_these_keys() {
+    fn vt52_mode_does_not_change_the_keys_without_a_vt52_form() {
         let vt52 = |flags: u32| EncodeModes {
             vt52: Decanm::Vt52,
             ..modes(flags)
         };
         for flags in [0, 1, 2] {
-            for key in [FunctionalKey::Up, f(1), f(5), FunctionalKey::Delete, f(13)] {
+            for key in [f(5), FunctionalKey::Delete, f(13), FunctionalKey::Home] {
                 assert_eq!(
                     press(key, NONE, &vt52(flags)),
                     press(key, NONE, &modes(flags)),
@@ -1004,7 +1012,7 @@ mod tests {
     // -- scope -------------------------------------------------------------
 
     #[test]
-    fn every_functional_key_is_native_except_the_keypad_in_vt52_mode() {
+    fn every_functional_key_is_native_in_ansi_and_vt52_mode() {
         use super::super::{KeySide, KeypadKey, ModifierKey};
         let vt52 = EncodeModes {
             vt52: Decanm::Vt52,
@@ -1025,6 +1033,6 @@ mod tests {
         }
         let keypad = FunctionalKey::Keypad(KeypadKey::Add);
         let key_event = event(keypad, NONE, KeyEventType::Press);
-        assert_eq!(encode(&key_event, keypad, &vt52), None);
+        assert!(encode(&key_event, keypad, &vt52).is_some());
     }
 }

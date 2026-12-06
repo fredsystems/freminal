@@ -1441,6 +1441,12 @@ impl TerminalHandler {
         self.modify_other_keys_level
     }
 
+    /// Return whether the terminal is in ANSI or VT52 mode (DECANM, `?2`).
+    #[must_use]
+    pub const fn vt52_mode(&self) -> Decanm {
+        self.vt52_mode
+    }
+
     /// Return the Application Escape Key mode (`?7727`) state.
     #[must_use]
     pub const fn application_escape_key(&self) -> ApplicationEscapeKey {
