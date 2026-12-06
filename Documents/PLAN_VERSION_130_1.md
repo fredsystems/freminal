@@ -1400,6 +1400,69 @@ released" issue. Skill `freminal-unicode-tables` and its `agents.md` row added.
   31.181 us (+7.0%); mean +5.9%. **The gate fails:** all three clean runs are over 5%.
   Stopped; no fix applied. 134.C12 stays open.
 
+#### Final review findings (reviewer pass, 2026-12-05) and proposed dispositions
+
+Whole-branch review against this section (`6e02968a..HEAD`); nothing blocking. Each finding is a
+cleanup entry; dispositions marked "proposed" await the maintainer's ruling together with 134.C12.
+
+- **134.C13 (R1) — VS15 tests the cell's first code point; the spec says the last.**
+  `unicode_cells::width_effect`. They differ when marks sit between the base and the VS15
+  (`😀` U+0301 VS15: spec keeps two columns, freminal narrows). The 134.4b contract said "base",
+  134.1 recorded kitty as checking the base. Proposed: decide spec text vs kitty; then either
+  switch to the last code point with a test, or list it as a fifth difference from kitty.
+  Schedule: Task 134, after the ruling.
+- **134.C14 (R2) — REP after a dropped attach repeats text that was never drawn.**
+  `handle_data` sets `last_graphic_char` from the attach even when `apply_attach` leaves an
+  image cell untouched. Proposed fix: `apply_attach` returns an outcome enum; update
+  `last_graphic_char` only when applied; test placeholder + later diacritic + `CSI b`.
+  Schedule: Task 134.
+- **134.C15 (R3) — untested widening branches in `apply_attach`.** Bottom row of a full primary
+  screen (`push_row`), bottom of a partial scroll region, DECLRMM right margin, DECDWL row,
+  cell outside the margins, line too narrow, scrollback limit after the wrap. Proposed: one
+  buffer test per branch plus an emulator test (VS16 in the last column of the last row at full
+  scrollback). Schedule: Task 134.
+- **134.C16 (R4) — cluster-table exhaustion is permanent per pane, and 1 MiB is a text-byte cap.**
+  Worst case roughly 70k entries and 5–7 MiB per pane including `Arc`, `Vec` and map overhead;
+  after exhaustion every new long cluster in that pane is U+FFFD until the pane closes.
+  Proposed: document both in `KITTY_PROTOCOL_REFERENCE.md`; add a named entry-count cap with
+  a boundary test. Schedule: Task 134.
+- **134.C17 (R5) — copy-on-write copies the whole entries vector once per snapshot cycle while
+  the table grows** (O(n^2) over a table's life, bounded by the cap). Proposed: record as an
+  accepted bound, or page the entries (`Arc<[..]>` chunks) so views share full pages — a design
+  change. Schedule: maintainer ruling.
+- **134.C18 (R6) — DECLRMM difference incomplete in the docs.** A cursor at the left margin of a
+  hard-broken row has no previous cell although x-1 holds text. Proposed: add to the kitty
+  reference's difference 4 and to 134.C10's note. Schedule: Task 134.
+- **134.C19 (R7) — stale fast-path comment; previous-cell lookup always runs** (it can decompress
+  a scrollback block per chunk at column 0 of the top row). Proposed: fix the comment; defer
+  the previous-row lookup until the first code point needs it. Schedule: Task 134.
+- **134.C20 (R8) — test-only segmentation path in the public API** (`TChar::from_vec`,
+  `from_str_lossy`, `new_from_many_chars`, the `insert_text` wrappers segment by pure UAX #29).
+  Proposed: route them through `Segmenter` or gate them to tests / `test-utils`; benches move
+  to the production path. Schedule: Task 134 (bench numbers then shift; record it).
+- **134.C21 (R9) — new `#[allow(clippy::cast_precision_loss)]` and raw `as` casts in tests and
+  benches.** Proposed: replace with `conv2` helpers. Schedule: Task 134.
+- **134.C22 (R10) — `natural_cluster` placed between `CellRole` and its impl.** Proposed: move
+  it after the impl. Schedule: Task 134.
+- **134.C23 (R11) — zeroed 256-byte scratch per chunk when the previous cell is a `Cluster`.**
+  Proposed: copy without zeroing (`MaybeUninit`-free: a `String` with capacity or splitting the
+  borrows). Schedule: Task 134.
+- **134.C24 (R12) — stale bookkeeping:** the Task 134 heading says "(stub, v0.13.1)" and the
+  Tasks table says `Planned`. The table is the orchestrator's; proposed: the task-lead fixes the
+  heading. Schedule: Task 134 (heading), orchestrator (table).
+- **134.C25 (R13) — checkout pin comment `# v7`; `ci-workflow-setup` wants the exact tag.**
+  Proposed: `# v7.0.1` (verify the SHA's tag). Schedule: Task 134.
+- **134.C26 (R14) — the Unicode version is written twice in the generator** (`UNICODE_VERSION`
+  and the `unicode-17` data path). Proposed: derive the path from the constant. Schedule:
+  Task 134.
+- **134.C27 (R15) — only a cell's first code point is drawn** (`shaping.rs` `tchar_to_char`); a
+  mark that now attaches across reads is no longer drawn (it was drawn badly as its own cell),
+  and Prepend + letter draws only the Prepend. Not a regression in cluster rendering itself.
+  Proposed: schedule cluster rendering to Task 104 (text sizing renders multi-code-point cells)
+  or a new rendering task. Schedule: maintainer ruling.
+- **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
+  `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
+
 ### 134 benchmark record
 
 Filled in by 134.2, 134.3 and 134.13.
