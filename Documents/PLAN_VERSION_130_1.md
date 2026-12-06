@@ -1716,7 +1716,7 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   `bench_sustained_output_at_capacity`, `shaping_*` and `shape_placeholder_line` against
   `f171cf67` after that batch, plus the C31 cluster-row counters. F5 (cross-references in the
   Task 136 stub for 134.C9 and in `PLAN_VERSION_130_3.md` Task 104 for 134.C28) is outside the
-  Task 134 section: passed to the orchestrator.
+  Task 134 section: passed to the orchestrator; **done** on the integration branch (`bfed5c75`).
   **Code done.** F3 line-level test (ASCII/box-drawing runs on the fast path beside Thai and
   `e`+U+0301 runs on the general path, compared bit for bit with an all-general reference); F6
   check-first via a non-mutating `wrap_landing_row`; F7; F12 (`rebase_into` pointer/capacity
@@ -1727,8 +1727,14 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   the function's alignment (see the F4 capture). Candidates: (1) test `Ascii` / `Space` first
   with plain branches, the rest through the match, same hashed bytes (low risk, about 5–15% of
   the row, unmeasured); (2) skip hashing rows whose content cannot have changed (row epochs or
-  `Arc` identity; a design decision). Schedule: awaiting the orchestrator's ruling; Task 134
-  cannot pass its gate until then.
+  `Arc` identity; a design decision). **User ruling (2026-12-06):** candidate 1 in Task 134,
+  with a test that the key of a line covering every `TChar` variant is unchanged; candidate 2 →
+  Task 156, user ruling 2026-12-06.
+  **Candidate 1 done.** `Ascii` and `Space` are tested first in the loop; the other variants go
+  to an out-of-line `hash_other_char` (`#[inline(never)]`, hasher passed by value) because the
+  ruled `if let` / `else if` / `match` chain compiled back to the same jump table (objdump); the
+  loop now has two conditional branches and a direct call. A test pins the pre-change keys of a
+  line covering every variant (and an offset slice). Capture pending.
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 

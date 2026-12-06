@@ -610,6 +610,29 @@ fn split_into_lines<'a>(chars: &'a [TChar], widths: &'a [u8]) -> Vec<LineSlices<
 //  Hashing
 // ---------------------------------------------------------------------------
 
+/// Feed `hasher` the bytes of a character that is neither printable ASCII nor
+/// a space: the same discriminant byte and payload `hash_line` has always
+/// hashed for it.
+///
+/// Kept out of line so the per-character loop in [`hash_line`] holds only the
+/// two common cases. The hasher is passed and returned by value so that its
+/// state stays in a register across the loop instead of living in memory.
+#[inline(never)]
+fn hash_other_char(ch: &TChar, clusters: &impl ClusterLookup, mut hasher: FxHasher) -> FxHasher {
+    match ch {
+        TChar::Utf8(..) | TChar::Cluster(_) => {
+            1u8.hash(&mut hasher);
+            // Hash the text, not a cluster's id: an id only means something
+            // relative to its table.
+            ch.as_bytes_with(clusters).hash(&mut hasher);
+        }
+        TChar::NewLine => 3u8.hash(&mut hasher),
+        // Handled by the caller.
+        TChar::Ascii(_) | TChar::Space => {}
+    }
+    hasher
+}
+
 /// Compute a content hash for a single line, incorporating both character data
 /// and the format tags that overlap this line's range.
 ///
@@ -624,21 +647,21 @@ fn hash_line(
 ) -> u64 {
     let mut hasher = FxHasher::default();
 
-    // Hash character content.
+    // Hash character content. Printable ASCII and spaces are nearly every
+    // character, so they are tested first with plain conditional branches and
+    // everything else goes through a separate function. A single `match` over
+    // all variants in this loop compiles to a jump table and costs an indirect
+    // jump per character; with only these two cases left in the loop, there
+    // are too few targets for a table. The bytes hashed are the same either
+    // way: they are the cache key.
     for ch in line_chars {
-        match ch {
-            TChar::Ascii(b) => {
-                0u8.hash(&mut hasher); // discriminant
-                b.hash(&mut hasher);
-            }
-            TChar::Utf8(..) | TChar::Cluster(_) => {
-                1u8.hash(&mut hasher);
-                // Hash the text, not a cluster's id: an id only means something
-                // relative to its table.
-                ch.as_bytes_with(clusters).hash(&mut hasher);
-            }
-            TChar::Space => 2u8.hash(&mut hasher),
-            TChar::NewLine => 3u8.hash(&mut hasher),
+        if let TChar::Ascii(b) = ch {
+            0u8.hash(&mut hasher); // discriminant
+            b.hash(&mut hasher);
+        } else if matches!(ch, TChar::Space) {
+            2u8.hash(&mut hasher);
+        } else {
+            hasher = hash_other_char(ch, clusters, hasher);
         }
     }
 
@@ -3156,6 +3179,51 @@ mod tests {
         assert_ne!(
             hash_line(std::slice::from_ref(&in_first), &[1], &[], &first, 0),
             hash_line(std::slice::from_ref(&in_second), &[1], &[], &second, 0)
+        );
+    }
+
+    /// The line hash is a cache key, so the bytes it feeds the hasher (the
+    /// discriminant byte and payload of each variant, in order) must not
+    /// change: a line that mixes every `TChar` variant, with widths and a tag,
+    /// hashes to this value.
+    ///
+    /// The constant is the key the code produced before the common variants
+    /// were tested first; a rewrite of the per-character dispatch has to
+    /// reproduce it. (`FxHasher` is unseeded and the lengths hashed are
+    /// `usize`, so the value is fixed for 64-bit targets.)
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn hash_line_key_is_unchanged_for_every_variant() {
+        let mut table = ClusterTable::new();
+        let cluster = TChar::from_cluster(
+            "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut table,
+        );
+        assert!(matches!(cluster, TChar::Cluster(_)));
+        let chars = [
+            TChar::Ascii(b'h'),
+            TChar::Ascii(b'i'),
+            TChar::Space,
+            TChar::from('\u{00E9}'),
+            TChar::from('\u{4E2D}'),
+            cluster,
+            TChar::Space,
+            TChar::Ascii(b'~'),
+            TChar::NewLine,
+            TChar::Ascii(b'z'),
+        ];
+        let widths = [1, 1, 1, 1, 2, 1, 1, 1, 0, 1];
+        let tags = [make_tag(0, 4), make_bold_tag(4, 10)];
+        assert_eq!(
+            hash_line(&chars, &widths, &tags, &table, 0),
+            7_349_457_871_199_102_428,
+            "the line hash key changed"
+        );
+        // A line that starts partway through the tags.
+        assert_eq!(
+            hash_line(&chars[4..], &widths[4..], &tags, &table, 4),
+            8_182_915_748_460_365_632,
+            "the offset line hash key changed"
         );
     }
 }
