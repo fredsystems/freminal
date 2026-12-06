@@ -25,7 +25,7 @@ use freminal_common::buffer_states::{
 
 use crate::row::RowJoin;
 
-use super::{Buffer, row_wrap_bounds};
+use super::{Buffer, WrapLanding, row_wrap_bounds};
 
 /// The cell a code point arriving next would attach to, as found by
 /// [`Buffer::previous_cell_for_attach`].
@@ -59,7 +59,10 @@ pub enum AttachOutcome {
     /// attach asked for when a widen could only store the text.
     Applied(CellWidth),
     /// The cell was left exactly as it was: it holds an image, is a wide
-    /// character's continuation, or no longer exists.
+    /// character's continuation, or no longer exists, or a widen, narrow or
+    /// text rewrite could not be carried out (the row cannot hold the wide
+    /// pair, or the cell cannot be rewritten). Nothing next to the cell was
+    /// changed either: no image was cleared and no row was added or scrolled.
     Ignored,
 }
 
@@ -291,10 +294,26 @@ impl Buffer {
             && (row_idx != cursor_row || self.can_line_feed_from_cursor_row());
 
         if wraps {
-            // The cell moves to the next row. When the cursor is already
-            // there (the previous-row lookup) no wrap is needed; otherwise
-            // wrap exactly as text would, which marks the row a soft-wrap
-            // continuation and scrolls if required.
+            // The cell moves to the next row. Checked before the old cell is
+            // blanked, a row is pushed or scrolled, or an image is destroyed:
+            // a pair that cannot be written must leave everything as it was.
+            let landing_fits = if row_idx == cursor_row {
+                match self.wrap_landing_row(row_idx) {
+                    WrapLanding::Fresh => true,
+                    WrapLanding::Existing(landing) => {
+                        self.row_fits_wide_pair(landing, base_wrap_start_col)
+                    }
+                }
+            } else {
+                self.row_fits_wide_pair(cursor_row, base_wrap_start_col)
+            };
+            if !landing_fits {
+                return AttachOutcome::Ignored;
+            }
+            // When the cursor is already on the landing row (the previous-row
+            // lookup) no wrap is needed; otherwise wrap exactly as text
+            // would, which marks the row a soft-wrap continuation and
+            // scrolls if required.
             self.rows[row_idx].blank_cell(col);
             let target_row = if row_idx == cursor_row {
                 self.advance_row_for_wrap(row_idx, base_wrap_start_col)
@@ -340,6 +359,15 @@ impl Buffer {
             self.cursor.pos.x = limit;
         }
         AttachOutcome::Applied(CellWidth::Double)
+    }
+
+    /// Whether `row_idx` can hold a wide pair starting at `col`: a row that
+    /// does not exist yet is pushed at the screen's width, which the wrap's
+    /// span check already covers.
+    fn row_fits_wide_pair(&self, row_idx: usize, col: usize) -> bool {
+        self.rows
+            .get(row_idx)
+            .is_none_or(|row| col + 2 <= row.width())
     }
 
     /// Give the narrow cell at `col` the text of a widening attach that
@@ -508,5 +536,78 @@ mod tests {
             "the image in the columns the pair would cover survives"
         );
         assert_eq!(buf.image_cell_count, 1);
+    }
+
+    fn all_text(buf: &Buffer) -> Vec<Vec<String>> {
+        buf.rows()
+            .iter()
+            .map(|row| {
+                row.cells()
+                    .iter()
+                    .map(|cell| cell.into_utf8(buf.clusters()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_wrapping_widen_is_ignored_when_the_next_row_cannot_hold_the_pair() {
+        // The cursor is pending wrap after the last column, so the wrap
+        // would land on the next row, which cannot hold a wide pair.
+        let mut buf = Buffer::new(5, 3);
+        write(&mut buf, "abcde");
+        while buf.rows.len() < 2 {
+            buf.push_row(
+                crate::row::RowOrigin::SoftWrap,
+                crate::row::RowJoin::ContinueLogicalLine,
+            );
+        }
+        buf.rows[1].set_max_width(1);
+        let before = all_text(&buf);
+        let cursor = buf.cursor().pos;
+        let rows = buf.rows.len();
+
+        assert_eq!(widen(&mut buf), AttachOutcome::Ignored);
+
+        assert_eq!(all_text(&buf), before, "no cell was blanked or written");
+        assert_eq!(buf.cursor().pos, cursor);
+        assert_eq!(buf.rows.len(), rows, "no row was pushed or scrolled");
+    }
+
+    #[test]
+    fn a_wrapping_widen_from_the_previous_row_leaves_everything_when_the_cursor_row_is_too_narrow()
+    {
+        // The mark arrives with the cursor at the start of a soft-wrapped
+        // row; the cell to widen is the last one of the row above.
+        let mut buf = Buffer::new(5, 3);
+        write(&mut buf, "abcdef");
+        buf.set_image_cell_at(1, 0, placement(), FormatTag::default());
+        buf.cursor.pos.x = 0;
+        buf.rows[1].set_max_width(1);
+        let before = all_text(&buf);
+        let cursor = buf.cursor().pos;
+        assert_eq!(buf.image_cell_count, 1);
+
+        assert_eq!(widen(&mut buf), AttachOutcome::Ignored);
+
+        assert_eq!(all_text(&buf), before, "the old cell is not blanked");
+        assert!(
+            buf.rows()[1].cells()[0].image_placement().is_some(),
+            "the image on the landing row survives"
+        );
+        assert_eq!(buf.image_cell_count, 1);
+        assert_eq!(buf.cursor().pos, cursor);
+    }
+
+    #[test]
+    fn a_wrapping_widen_still_wraps_when_the_next_row_fits() {
+        let mut buf = Buffer::new(5, 3);
+        write(&mut buf, "abcde");
+
+        assert_eq!(widen(&mut buf), AttachOutcome::Applied(CellWidth::Double));
+
+        assert_eq!(buf.cursor().pos.y, 1);
+        assert_eq!(buf.cursor().pos.x, 2);
+        assert_eq!(all_text(&buf)[0][4], " ", "the old cell is blank");
     }
 }

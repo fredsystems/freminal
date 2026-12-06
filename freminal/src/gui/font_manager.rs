@@ -501,8 +501,10 @@ pub struct FontManager {
     /// [`Self::units_per_em`]. It depends only on the face's bytes, so it is
     /// invalidated exactly like `shaper_cache`: `rebuild` clears it and
     /// `set_font_size` / `update_pixels_per_point` evict the `FaceId::System(_)`
-    /// entries. `None` means the face is not loaded or reports zero.
-    units_per_em_cache: RefCell<FxHashMap<FaceId, Option<u16>>>,
+    /// entries. Only a known, non-zero value is stored: a face that is not
+    /// loaded or reports zero is asked again, so a face that appears later
+    /// (a system face registered after the first query) is not shadowed.
+    units_per_em_cache: RefCell<FxHashMap<FaceId, u16>>,
 
     /// Authoritative cell width in integer pixels.
     cell_width: u32,
@@ -919,22 +921,23 @@ impl FontManager {
     /// The font units per em of `face_id`, which converts shaper positions
     /// (font units) to ems.
     ///
-    /// `None` when the face is not loaded or reports zero. Cached per face:
-    /// asking swash for the face's metrics parses its tables, and shaping
+    /// `None` when the face is not loaded or reports zero (never cached, so
+    /// the answer follows the face if it is loaded later). Cached per face
+    /// otherwise: asking swash for the face's metrics parses its tables, and shaping
     /// asks on every run-cache miss.
     #[must_use]
     pub fn units_per_em(&self, face_id: FaceId) -> Option<u16> {
-        if let Some(cached) = self.units_per_em_cache.borrow().get(&face_id) {
-            return *cached;
+        if let Some(&cached) = self.units_per_em_cache.borrow().get(&face_id) {
+            return Some(cached);
         }
         let computed = self
             .swash_font_ref(face_id)
             .map(|font_ref| font_ref.metrics(&[]).units_per_em)
-            .filter(|&upem| upem != 0);
+            .filter(|&upem| upem != 0)?;
         self.units_per_em_cache
             .borrow_mut()
             .insert(face_id, computed);
-        computed
+        Some(computed)
     }
 
     /// Get the swash `CacheKey` for a given `FaceId`.
@@ -2752,13 +2755,39 @@ mod tests {
             assert!(!fm.units_per_em_cache.borrow().contains_key(&face_id));
             assert_eq!(fm.units_per_em(face_id), direct, "{face_id:?}: computed");
             assert_eq!(
-                fm.units_per_em_cache.borrow().get(&face_id),
-                Some(&direct),
+                fm.units_per_em_cache.borrow().get(&face_id).copied(),
+                direct,
                 "{face_id:?}: stored"
             );
             assert_eq!(fm.units_per_em(face_id), direct, "{face_id:?}: cached");
         }
         assert_eq!(fm.units_per_em(FaceId::System(usize::MAX)), None);
+        assert!(
+            !fm.units_per_em_cache
+                .borrow()
+                .contains_key(&FaceId::System(usize::MAX)),
+            "an unanswered query is not stored"
+        );
+    }
+
+    /// A face that was not loaded when first asked about is not remembered as
+    /// having no units per em: once it exists the answer follows it.
+    #[test]
+    fn units_per_em_of_a_face_loaded_later_is_not_shadowed_by_an_earlier_miss() {
+        let mut fm = default_manager();
+        let style = GlyphStyle::new(false, false);
+        let next = FaceId::System(0);
+        assert_eq!(fm.units_per_em(next), None);
+
+        let face = fm
+            .register_test_face(
+                include_bytes!("../../tests/data/fonts/NotoSansThai/NotoSansThai-Subset.ttf"),
+                &['\u{0E01}'],
+                style,
+            )
+            .unwrap();
+        assert_eq!(face, next);
+        assert_eq!(fm.units_per_em(face), Some(1000));
     }
 
     /// `rebuild` drops cached units per em, and a size change evicts only the
@@ -2770,7 +2799,7 @@ mod tests {
         let _ = fm.units_per_em(FaceId::PrimaryRegular);
         fm.units_per_em_cache
             .borrow_mut()
-            .insert(FaceId::System(0), Some(1));
+            .insert(FaceId::System(0), 1);
         assert_eq!(fm.units_per_em_cache.borrow().len(), 2);
 
         let _ = fm.set_font_size(fm.font_size_pt() + 4.0).unwrap();

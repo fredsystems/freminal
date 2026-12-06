@@ -149,6 +149,16 @@ pub struct BlockRowRef {
     offset_in_block: u32,
 }
 
+/// The row a soft-wrap writes into; see [`Buffer::wrap_landing_row`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WrapLanding {
+    /// A pushed or freshly blanked row, as wide as the screen.
+    Fresh,
+    /// The row at this index (which may not exist yet, in which case a row is
+    /// pushed), keeping its own width and line width.
+    Existing(usize),
+}
+
 /// The primary terminal buffer owning all rows, the cursor, and display state.
 ///
 /// In primary-screen mode the buffer grows dynamically (up to `scrollback_limit` rows above
@@ -1336,34 +1346,49 @@ impl Buffer {
         base_wrap_col: usize,
         base_wrap_start_col: usize,
     ) -> usize {
-        let at_region_bottom = self.is_cursor_at_scroll_region_bottom();
-        let is_full_screen_region = self.scroll_region_top == 0
-            && self.scroll_region_bottom == self.height.saturating_sub(1);
-
-        let landing_is_double_width =
-            if at_region_bottom && self.kind == BufferType::Primary && is_full_screen_region {
-                false
-            } else if at_region_bottom {
-                // The wrap-scroll (`scroll_region_up_for_wrap`) is confined to
-                // the DECLRMM columns on the primary screen, and on the
-                // alternate screen when the margins are narrower than the
-                // screen (xterm `xtermScroll`); otherwise it shifts whole rows.
-                let confined_to_columns = match self.kind {
-                    BufferType::Primary => self.declrmm_enabled == Declrmm::Enabled,
-                    BufferType::Alternate => self.declrmm_margins_are_partial(),
-                };
-                let scrolls_whole_row =
-                    !confined_to_columns && self.scroll_region_top < self.scroll_region_bottom;
-                !scrolls_whole_row && self.row_is_double_width(row_idx)
-            } else if self.is_cursor_on_last_screen_row() {
-                self.row_is_double_width(row_idx)
-            } else {
-                self.row_is_double_width(row_idx + 1)
-            };
+        let landing_is_double_width = match self.wrap_landing_row(row_idx) {
+            WrapLanding::Fresh => false,
+            WrapLanding::Existing(landing) => self.row_is_double_width(landing),
+        };
 
         let (wrap_col, wrap_start_col) =
             row_wrap_bounds(landing_is_double_width, base_wrap_col, base_wrap_start_col);
         self.fresh_span_of(wrap_col, wrap_start_col)
+    }
+
+    /// Which row a soft-wrap from the cursor's row `row_idx` writes into: a
+    /// fresh single-width row, or an existing row that keeps its own width and
+    /// `line_width`. The branches are those of [`Self::advance_row_for_wrap`],
+    /// described on [`Self::landing_row_span_for_wrap`].
+    fn wrap_landing_row(&self, row_idx: usize) -> WrapLanding {
+        let at_region_bottom = self.is_cursor_at_scroll_region_bottom();
+        let is_full_screen_region = self.scroll_region_top == 0
+            && self.scroll_region_bottom == self.height.saturating_sub(1);
+
+        if at_region_bottom && self.kind == BufferType::Primary && is_full_screen_region {
+            WrapLanding::Fresh
+        } else if at_region_bottom {
+            // The wrap-scroll (`scroll_region_up_for_wrap`) is confined to
+            // the DECLRMM columns on the primary screen, and on the
+            // alternate screen when the margins are narrower than the
+            // screen (xterm `xtermScroll`); otherwise it shifts whole rows.
+            let confined_to_columns = match self.kind {
+                BufferType::Primary => self.declrmm_enabled == Declrmm::Enabled,
+                BufferType::Alternate => self.declrmm_margins_are_partial(),
+            };
+            let scrolls_whole_row =
+                !confined_to_columns && self.scroll_region_top < self.scroll_region_bottom;
+            if scrolls_whole_row {
+                WrapLanding::Fresh
+            } else {
+                WrapLanding::Existing(row_idx)
+            }
+        } else if self.is_cursor_on_last_screen_row() {
+            WrapLanding::Existing(row_idx)
+        } else {
+            // The next row, or a pushed row when it does not exist yet.
+            WrapLanding::Existing(row_idx + 1)
+        }
     }
 
     /// The fresh-row span `insert_text` computes for the existing row

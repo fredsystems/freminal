@@ -1717,6 +1717,11 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   `f171cf67` after that batch, plus the C31 cluster-row counters. F5 (cross-references in the
   Task 136 stub for 134.C9 and in `PLAN_VERSION_130_3.md` Task 104 for 134.C28) is outside the
   Task 134 section: passed to the orchestrator.
+  **Code done.** F3 line-level test (ASCII/box-drawing runs on the fast path beside Thai and
+  `e`+U+0301 runs on the general path, compared bit for bit with an all-general reference); F6
+  check-first via a non-mutating `wrap_landing_row`; F7; F12 (`rebase_into` pointer/capacity
+  unchanged); F13; F15; F14 `shaping.rs` 5,706 -> 3,891 lines, `shaping/placement.rs` (`pub(super)`
+  only), shared test helpers in `gui/test_support.rs`.
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 
