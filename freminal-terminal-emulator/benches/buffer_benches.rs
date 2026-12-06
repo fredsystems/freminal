@@ -18,6 +18,8 @@
 //! - Sixel decoding (`parse_sixel()`) of a 400x300 image
 //! - Keyboard encoding (`TerminalInput::to_payload`) over a representative key
 //!   mix, legacy and kitty-keyboard paths
+//! - Key-event encoding (`KeyEvent::encode`) over the same mix and over a mix
+//!   exercising every kitty-keyboard flag
 
 // Benchmark harness, not production code: unwrap/expect on setup is acceptable.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -25,7 +27,8 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use freminal_common::buffer_states::{
     modes::{
-        application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm, lnm::Lnm,
+        application_escape_key::ApplicationEscapeKey, decanm::Decanm, decbkm::Decbkm,
+        decckm::Decckm, keypad::KeypadMode, lnm::Lnm, meta_sends_escape::MetaSendsEscape,
         s8c1t::S8c1t,
     },
     sixel::parse_sixel,
@@ -33,7 +36,10 @@ use freminal_common::buffer_states::{
 };
 use freminal_terminal_emulator::{
     ansi::FreminalAnsiParser,
-    input::{KeyEventMeta, KeyModifiers, TerminalInput, TerminalInputPayload},
+    input::{
+        EncodeModes, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventMeta, KeyEventType, KeyId,
+        KeyModifiers, KeypadKey, TerminalInput, TerminalInputPayload, TextKey,
+    },
     interface::TerminalEmulator,
     state::internal::TerminalState,
 };
@@ -597,6 +603,169 @@ fn bench_to_payload(c: &mut Criterion) {
                         S8c1t::SevenBit,
                         &KeyEventMeta::PRESS,
                     );
+                    total += match payload {
+                        TerminalInputPayload::Single(_) => 1,
+                        TerminalInputPayload::Many(bytes) => bytes.len(),
+                        TerminalInputPayload::Owned(bytes) => bytes.len(),
+                    };
+                }
+                std::hint::black_box(total)
+            });
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// bench_encode_key — key-event encoding
+// ---------------------------------------------------------------
+
+/// The modes `KeyEvent::encode` is benchmarked under, with `kitty_keyboard_flags` set.
+const fn encode_modes(kitty_keyboard_flags: u32) -> EncodeModes {
+    EncodeModes {
+        cursor_key_app_mode: Decckm::Ansi,
+        keypad_app_mode: KeypadMode::Numeric,
+        modify_other_keys: 0,
+        application_escape_key: ApplicationEscapeKey::Reset,
+        backarrow_sends_bs: Decbkm::BackarrowSendsDel,
+        line_feed_mode: Lnm::LineFeed,
+        s8c1t: S8c1t::SevenBit,
+        kitty_keyboard_flags,
+        meta_sends_escape: MetaSendsEscape::Set,
+        vt52: Decanm::Ansi,
+    }
+}
+
+fn text_event(c: char, mods: KeyModifiers, event: KeyEventType, text: Option<&str>) -> KeyEvent {
+    KeyEvent {
+        key: KeyId::Text(TextKey {
+            unshifted: c,
+            shifted: None,
+            base_layout: None,
+        }),
+        mods,
+        event,
+        text: text.map(Into::into),
+    }
+}
+
+const fn functional_event(key: FunctionalKey, mods: KeyModifiers, event: KeyEventType) -> KeyEvent {
+    KeyEvent {
+        key: KeyId::Functional(key),
+        mods,
+        event,
+        text: None,
+    }
+}
+
+const fn function_key(n: u8) -> FunctionalKey {
+    FunctionalKey::F(FunctionKeyNumber::new(n).unwrap())
+}
+
+/// The key mix of `bench_to_payload`, as key events.
+fn event_mix() -> Vec<KeyEvent> {
+    let shift = KeyModifiers {
+        shift: true,
+        ..KeyModifiers::NONE
+    };
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..KeyModifiers::NONE
+    };
+    let none = KeyModifiers::NONE;
+    let press = KeyEventType::Press;
+    vec![
+        text_event('a', none, press, Some("a")),
+        text_event('c', ctrl, press, None),
+        functional_event(FunctionalKey::Enter, none, press),
+        functional_event(FunctionalKey::Backspace, none, press),
+        functional_event(FunctionalKey::Up, none, press),
+        functional_event(FunctionalKey::Down, none, press),
+        functional_event(FunctionalKey::Left, shift, press),
+        functional_event(FunctionalKey::Home, none, press),
+        functional_event(FunctionalKey::End, none, press),
+        functional_event(FunctionalKey::Delete, none, press),
+        functional_event(FunctionalKey::PageUp, shift, press),
+        functional_event(function_key(1), none, press),
+        functional_event(function_key(5), none, press),
+        functional_event(function_key(9), shift, press),
+    ]
+}
+
+/// A mix for every kitty-keyboard flag: modified text keys, every event type,
+/// keypad keys, and events carrying associated text.
+fn full_event_mix() -> Vec<KeyEvent> {
+    let shift = KeyModifiers {
+        shift: true,
+        ..KeyModifiers::NONE
+    };
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..KeyModifiers::NONE
+    };
+    let alt = KeyModifiers {
+        alt: true,
+        ..KeyModifiers::NONE
+    };
+    let ctrl_shift = KeyModifiers {
+        ctrl: true,
+        shift: true,
+        ..KeyModifiers::NONE
+    };
+    let none = KeyModifiers::NONE;
+    let (press, repeat, release) = (
+        KeyEventType::Press,
+        KeyEventType::Repeat,
+        KeyEventType::Release,
+    );
+    vec![
+        text_event('a', none, press, Some("a")),
+        text_event('a', shift, press, Some("A")),
+        text_event('a', alt, press, Some("a")),
+        text_event('c', ctrl, press, None),
+        text_event('c', ctrl_shift, release, None),
+        text_event('1', shift, repeat, Some("!")),
+        text_event('e', none, press, Some("\u{e9}")),
+        text_event('a', none, release, Some("a")),
+        functional_event(FunctionalKey::Enter, none, press),
+        functional_event(FunctionalKey::Tab, shift, press),
+        functional_event(FunctionalKey::Escape, none, release),
+        functional_event(FunctionalKey::Up, ctrl, repeat),
+        functional_event(function_key(3), shift, release),
+        functional_event(function_key(14), none, press),
+        functional_event(FunctionalKey::Keypad(KeypadKey::Digit5), none, press),
+        functional_event(FunctionalKey::Keypad(KeypadKey::Add), shift, repeat),
+        functional_event(FunctionalKey::Keypad(KeypadKey::Enter), none, release),
+        KeyEvent {
+            key: KeyId::PureText,
+            mods: none,
+            event: press,
+            text: Some("ab".into()),
+        },
+    ]
+}
+
+fn bench_encode_key(c: &mut Criterion) {
+    let mix = event_mix();
+    let full_mix = full_event_mix();
+    let mut group = c.benchmark_group("bench_encode_key");
+
+    // IDs are fixed so results stay comparable across encoder revisions.
+    for (id, events, kitty_flags) in [
+        ("legacy_mix", &mix, 0_u32),
+        ("kkp_mix", &mix, 1_u32),
+        ("kkp_full_mix", &full_mix, 31_u32),
+    ] {
+        let modes = encode_modes(kitty_flags);
+        group.throughput(Throughput::Elements(
+            u64::try_from(events.len()).unwrap_or(u64::MAX),
+        ));
+        group.bench_function(id, |b| {
+            b.iter(|| {
+                let mut total = 0_usize;
+                for event in events {
+                    let payload = std::hint::black_box(event).encode(&modes);
                     total += match payload {
                         TerminalInputPayload::Single(_) => 1,
                         TerminalInputPayload::Many(bytes) => bytes.len(),
@@ -1368,6 +1537,7 @@ criterion_group!(
         bench_parse_kitty_apc_chunks,
         bench_parse_sixel,
         bench_to_payload,
+        bench_encode_key,
         bench_parse_cup_writes,
         bench_parse_bursty,
         bench_handle_incoming_data,

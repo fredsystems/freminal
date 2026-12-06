@@ -27,6 +27,8 @@ use std::collections::HashMap;
 
 #[path = "kitty_keyboard_vectors/deviations.rs"]
 mod deviations;
+#[path = "kitty_keyboard_vectors/encoder.rs"]
+mod encoder;
 #[path = "kitty_keyboard_vectors/lowering.rs"]
 mod lowering;
 #[path = "kitty_keyboard_vectors/model.rs"]
@@ -321,13 +323,24 @@ fn check_unrepresentable(vector: &Vector, outcome: &Outcome, failures: &mut Vec<
     }
 }
 
-/// Run every vector and compare it with the lists. Returns every failure.
+/// Run every vector through what the GUI sends today and compare it with the
+/// lists. Returns every failure.
 fn check(vectors: &[Vector], lists: &Lists<'_>) -> Vec<String> {
+    check_with(vectors, lists, lowering::run)
+}
+
+/// Run every vector through `run` and compare it with the lists. Returns every
+/// failure.
+fn check_with(
+    vectors: &[Vector],
+    lists: &Lists<'_>,
+    run: impl Fn(&Vector) -> Outcome,
+) -> Vec<String> {
     let mut failures = Vec::new();
     let index = index_vectors(vectors, &mut failures);
     let registry = build_registry(lists, &index, &mut failures);
     for vector in vectors {
-        let outcome = lowering::run(vector);
+        let outcome = run(vector);
         match registry.get(vector.id.as_str()) {
             None => check_unlisted(vector, &outcome, &mut failures),
             Some(Listing::Known(entry)) => check_known(vector, entry, &outcome, &mut failures),
@@ -395,6 +408,22 @@ fn row_of(id: &str) -> &str {
 #[test]
 fn every_vector_matches_or_is_a_listed_deviation() {
     let failures = check(&vectors::all_vectors(), &SHIPPED);
+    assert!(failures.is_empty(), "{}", report(&failures));
+}
+
+/// The lists for the key-event encoder. Its accepted policies are the shipped
+/// ones: the bytes they pin are the encoder's too.
+const ENCODER_SHIPPED: Lists<'static> = Lists {
+    known: encoder::ENCODER_DEVIATIONS,
+    open: encoder::ENCODER_OPEN,
+    accepted: ACCEPTED_DIVERGENCES,
+    unrepresentable: encoder::ENCODER_UNREPRESENTABLE,
+};
+
+#[test]
+fn every_key_vector_matches_or_is_a_listed_encoder_deviation() {
+    let key_vectors = encoder::key_vectors(vectors::all_vectors());
+    let failures = check_with(&key_vectors, &ENCODER_SHIPPED, encoder::run);
     assert!(failures.is_empty(), "{}", report(&failures));
 }
 

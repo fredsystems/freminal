@@ -6160,9 +6160,9 @@ and 137.C4.
   - `ModifierKey`. Its variants are `Shift`, `Control`, `Alt`, `Super`, `Hyper` and `Meta`, each
     with a `KeySide { Left, Right }`, plus `IsoLevel3Shift` and `IsoLevel5Shift`.
   - `EncodeModes`. It holds today's eight `InputModes` fields with their existing types, plus
-    `keypad: KeypadMode`, `meta_sends_escape: MetaSendsEscape` and `vt52: Vt52Mode`.
-    - `Vt52Mode` is a new enum in `freminal-common/src/buffer_states/modes/` if no type exists.
-      If a type does exist, stop and report.
+    `meta_sends_escape: MetaSendsEscape` and `vt52: Decanm`.
+    - The VT52 mode type already exists: `Decanm` (`buffer_states/modes/decanm.rs`, held by the
+      parser and the handler). No new enum is added (task-lead correction at 137.7 launch).
     - `EncodeModes::from_snapshot` is not in this subtask. The emulator constructs it and the
       GUI keeps `InputModes` until 137.17.
   - Each functional key's spec code point is a `const fn` on its type. The existing `KKP_*`
@@ -6191,6 +6191,20 @@ and 137.C4.
   - `FunctionKeyNumber` accepts 1 and 35, and rejects 0 and 36.
   - Code-point tables against the spec's functional key table, as literal rows.
   - The adapter is byte-identical to `to_payload` on `bench_to_payload`'s mix.
+
+**Done** (2026-12-06). `input/key_event.rs` with the types and the adapter; the encoder-level
+ratchet (`tests/kitty_keyboard_vectors/encoder.rs`) runs every key vector through
+`KeyEvent::encode`: 231 `ENCODER_DEVIATIONS`, 43 `ENCODER_OPEN`, 0 unrepresentable, and the
+shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix`, `kkp_mix`,
+`kkp_full_mix`) is added. Review deviations accepted:
+
+- `FunctionKeyNumber::codepoint` and `FunctionalKey::codepoint` are plain `fn`, not `const fn`:
+  `u32::from` is not usable in `const` and a raw `as` is forbidden.
+- The Ctrl lowering falls back to `base_layout` when the typed key has no control code, as the
+  GUI does today through the physical key (Ctrl+Cyrillic с).
+- 32 encoder deviations whose GUI call-site guard hid them carry the nearest existing tag
+  (B4, N2, B1, B9, B11, N3, B16). They are transient: each is resolved by the encoder
+  subtasks 137.10–137.15.
 
 ##### 137.8 — K2: the GUI-level ratchet on the real GUI path
 
@@ -6306,11 +6320,9 @@ and 137.C4.
 ##### 137.13 — K5b: VT52 keypad (P18)
 
 - **Scope:**
-  - `freminal-common/src/buffer_states/modes/` (the `Vt52Mode` enum from 137.7 if it is not
-    already there);
   - `freminal-terminal-emulator/src/snapshot.rs` and the `build_snapshot` field copy;
   - `key_event.rs` and the emulator tests.
-- **What.** `TerminalSnapshot::vt52_mode: Vt52Mode`, copied from the handler's existing VT52
+- **What.** `TerminalSnapshot::vt52_mode: Decanm`, copied from the handler's existing VT52
   state. With VT52 set, the keypad in DECKPAM sends `ESC ? <final>` without modifiers, and the
   arrows send `ESC A`–`ESC D` as today.
 - **Ratchet:** the P18 vectors.

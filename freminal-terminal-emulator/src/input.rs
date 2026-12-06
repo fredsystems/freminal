@@ -17,6 +17,13 @@ use freminal_common::buffer_states::modes::{
     s8c1t::S8c1t,
 };
 
+mod key_event;
+
+pub use key_event::{
+    EncodeModes, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyId, KeySide, KeypadKey, MediaKey,
+    ModifierKey, TextKey,
+};
+
 /// Key event type for KKP flag 2 (report event types).
 ///
 /// Maps to the `:event-type` field in CSI u sequences:
