@@ -3521,6 +3521,101 @@ today, gap yes/no, worst-case delay) and, if the gaps share a cause, a proposed 
 frame) in place of per-call-site patches. `freminal-extend-or-extract` applies to that choice.
 Stop: report the table and the proposal to the orchestrator before any fix.
 
+**Findings (2026-12-06, five read-only audits; the lead re-checked the rows marked †).**
+File references are to `46a0c1b7`. `EL` = `freminal-windowing/src/event_loop.rs`,
+`AI` = `freminal/src/gui/app_impl.rs`, `SD` = `freminal/src/gui/settings_dispatch.rs`,
+`W` = `freminal/src/gui/terminal/widget.rs`.
+
+How frames get scheduled today:
+
+- Each window has one deadline slot, `repaint_at` (EL). `RedrawRequested` clears it, then
+  sets egui's delay (floored to 16 ms), then runs the queued `WindowHandle` ops: a
+  `request_repaint_after` is min-merged into that slot. A later deadline is lost whenever
+  an earlier frame runs first.
+- A frame that consumed egui input gets two follow-up frames from egui: the input frame
+  reports zero delay and so does the next one. †Confirmed against egui 0.37.0 with a
+  standalone probe (key frame `0`, next `0`, then `MAX`). Every key and menu action is
+  dispatched after the terminal and chrome are drawn and damage is staged (deferred
+  actions at AI:3793), so these actions are shown only by that implicit follow-up. No
+  freminal code requests it.
+- `effective_repaint_delay` (EL:149) replaces egui's zero with the app's own delay (the
+  500 ms cursor blink), or a 500 ms fallback, when `suppressed_pointer_since_last_frame`
+  is set. †EL:853 *assigns* that flag (`= !schedule_repaint`) on every pointer event, so a
+  suppressed `CursorMoved` arriving after a key press and before its frame re-sets it,
+  and the key's follow-up frame becomes 500 ms. This is the only code path found that
+  gives the "up to half a second" of #570.
+- The cursor-blink wake exists only for a visible blinking cursor in the active pane of a
+  focused window (AI:3153-3210). Every "until the next unrelated frame" below is
+  therefore unbounded for an unfocused window, a hidden cursor or blink off.
+
+| ID  | Path                                                                                     | What changes on screen                     | How a frame is scheduled today                                                                                                                                  | Gap           | Worst-case delay                                       |
+| --- | ---------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------ |
+| R1  | Zoom keys (Ctrl `+` / `-` / `0`): `apply_zoom` (`actions.rs:145`) †                      | Font size; then PTY resize                 | Applied post-draw at AI:3793; no request. Relies on egui's follow-up, which R2 can turn into 500 ms. The follow-up frame does present it (`ChangedRows::All`)     | yes           | 16 ms normally; 500 ms under R2                        |
+| R2  | Suppression-flag overwrite (EL:853) †                                                    | Anything shown by an input follow-up       | Any key/click follow-up is replaced by the app delay or 500 ms fallback                                                                                          | yes           | 500 ms                                                 |
+| R3  | Every other deferred key action (tabs, panes, broadcast, search open, palette, settings) | Tab bar, layout, overlays                  | Same as R1: post-draw at AI:3793, implicit follow-up only                                                                                                        | yes (via R2)  | 16 ms; 500 ms under R2                                 |
+| R4  | Post-draw drains: paste dialog (AI:3801), close pane (3817), focus move (3823), click-to-focus (3090-3114), layout load (4285) | Dialog, pane set, active border | Implicit follow-up only                                                                                                                         | yes (via R2)  | 16 ms; 500 ms under R2                                 |
+| R5  | Debounced font / background-image / shader preview (SD:879, 1044, 1140) †                | Font, image, shader in terminal windows    | `request_repaint_after(settings window, 200 ms)` is min-merged away by the 16 ms follow-up, then lost (one slot). `tick_visual_preview_debounces` only polls      | yes           | Until another event reaches the Settings window        |
+| R6  | Toast pushed outside the window that shows it (Settings "Test Notification", "Test Paste" info/error toasts at SD:1267/1287/1308; a toast pushed in window A for window B) | Toast                  | Shared `ToastStack`; `push_*` wakes no window                                                                                                                    | yes           | Unbounded                                              |
+| R7  | OSC 0/2 title on the tab label; bell dot on a background tab †                          | Tab bar                                    | Window-command drain (AI:2101) runs after the tab bar is drawn (AI:1956). `tab_title_changed` makes that frame Full but stale; the next frame has no chrome signal | yes + damage  | Unbounded (even a later frame may not present the bar) |
+| R8  | DEC ?2026 sync-update 200 ms timeout †                                                   | Frozen display resumes                     | Checked only inside `build_snapshot` (`interface.rs:896`, `1162`); the PTY loop has no timer for it                                                             | yes           | Unbounded while idle                                   |
+| R9  | `build_snapshot` time effects on a `NoRepaint` input (`pty.rs:1491-1507`)               | Sync resume (R8), progress expiry          | The snapshot is published with `request_repaint = false`                                                                                                        | yes           | Next unrelated frame                                   |
+| R10 | Shader hot-reload (AI:1759-1792); compile error from the paint callback (AI:1604)       | Shader, error toast                        | mtime polled only on frames; other windows get `pending_shader` with no wake; the error is drained next frame with no wake                                    | yes           | Unbounded                                              |
+| R11 | Fold-placeholder hover †, gutter strip with no blocks, OSC 22 shape across panes        | Hand cursor / pointer icon                 | `pointer_motion_needs_repaint` (AI:1216, `pointer_motion.rs`) has no term for these, so the motion is suppressed                                                 | yes           | Unbounded (500 ms with blink)                          |
+| R12 | Search corpus refresh throttle (`view_state.rs:832-845`)                                 | Matches for the last output                | A throttled request (< 250 ms) has no trailing wake                                                                                                              | yes           | Unbounded while idle                                   |
+| R13 | Command-history seed loader thread (`shell_history.rs:486-520`)                          | Palette entries                            | Publishes into an `ArcSwap` with no wake                                                                                                                         | yes (minor)   | Next keystroke                                         |
+| R14 | ReloadConfig while Settings is open (SD:462)                                             | Settings draft                             | No request for the Settings window                                                                                                                               | yes (minor)   | Next event on Settings                                 |
+| R15 | `ctx.request_repaint()` at AI:4026, AI:2505, W:3273, `osc99/glue.rs:743`                 | GL retirement, OSC 99 work, scroll         | Zero delay, so substituted by 500 ms under R2's flag                                                                                                             | yes (minor)   | 500 ms                                                 |
+| D1  | Background image opacity / fit mode (preview, Apply, Reload) †                           | Image opacity, fit                         | Repaint requested, but `RenderState` copies them only inside a full rebuild (W:4035); not in `content_changed`; the pending path is consumed only in the paint callback | damage        | Until the pane's next full rebuild                     |
+| D2  | Layout-only config: tab bar Top/Bottom, `hide_menu_bar`, gutter on/off, `show_single_tab`, duration labels | Chrome and terminal origin | Repaint requested; no chrome signal for moved chrome rects; `dims_changed` needs a row/column change                                                             | damage        | Until the next Full frame                              |
+| D3  | Closing the context menu, history palette, menu-bar dropdowns, tab rename editor         | Popup disappears                           | Scheduled by the click; "overlay open" is a level, not a transition, and these are not in `DismissiblePresence`                                                  | damage (inferred) | Until the next Full frame                         |
+| D4  | REC indicator with the recording toast disabled; keyboard pane resize border; bell clear frame | Menu bar dot, divider, last flash tint | No chrome signal                                                                                                                                                 | damage (inferred) | Until the next Full frame                         |
+
+No gap (sample; all traced to code): focus in/out, resize, scale factor, occlusion and OS
+theme events (egui-winit reports `repaint: true`, EL:982; focus read live at AI:1801 †);
+scroll keys, clear scrollback, search next/prev, prev/next command (PTY `Repaint` events
+wake the GUI); folds, copy, Select All from the menu (applied before the draw); menu-bar
+zoom-pane, split and recording toggles (inside the menu closure); New Window / Quit All
+(drained at the end of the same frame); settings Apply / Cancel / Reload and every
+non-debounced preview (explicit `request_repaint_all_windows`); toasts pushed in the
+window's own frame (†`stack.show` returns 16 / 250 ms, AI:3975); OSC 99 expiry; progress
+expiry on an idle pane (†`pty.rs:1393-1465` re-arms for the exact deadline); PTY output,
+pointer shape, OSC 52, kitty images and animation, PTY death; cursor blink, text blink,
+bell flash, cursor trail, resize overlay, renderer retirement.
+
+**Plan premises the code contradicts.** There is no Ctrl + wheel zoom (the wheel handler
+ignores Ctrl, `terminal/input.rs:2754-2833`; the comment at W:5215 is stale) and no menu
+entry for font zoom (`menu.rs:539-560` is pane zoom). 155.2's "zoom from every entry point"
+test list names both.
+
+**Shared causes and proposed structural fix (`freminal-extend-or-extract`).** The gaps
+come from four causes, not from scattered call sites:
+
+1. *A change lands after the frame has drawn, and nothing requests the next frame* (R1,
+   R3, R4, R10's error, R7). Proposal: give the post-draw stage of `update()` one owner of
+   "this frame changed displayable state after drawing". A small per-window
+   `FollowUpFrame` request (a named type, not a bool) set by the deferred-action dispatch
+   and the post-draw drains, turned into one explicit `WindowHandle::request_repaint` at
+   the end of `update()`. For R7, move the window-command drain ahead of the menu and tab
+   bar draw, so the frame that sees a new title draws it and signals it.
+2. *The windowing scheduler loses requests* (R2, R5, R15). Proposal, in `freminal-windowing`:
+   replace the assigned flag with a per-window input classification that only moves toward
+   "real input" until the frame consumes it, and keep requested future deadlines across
+   earlier frames (a small schedule type that drops only deadlines at or before the frame
+   that ran) instead of one min-merged slot.
+3. *A producer writes shared state outside the frame that displays it* (R6, R10's other
+   windows, R13, R14). Proposal: the shared toast stack and the other shared producers
+   record "changed since last drained", and the end of every `update()` (terminal or
+   Settings window) wakes the windows that display it; worker threads use the existing
+   `RepaintProxy`.
+4. *Hand-maintained lists drift from what is drawn* (R11, D2, D3, D4). Proposal for R11:
+   derive the pointer-motion gate from the same hover resolution the cursor icon uses.
+   The D rows are damage-signal omissions, not scheduling. They are listed for the
+   orchestrator's ruling on whether 155.2 takes them (D1 and D2 are confirmed in code; D3
+   and D4 need a pixel-harness check).
+
+R8 and R9 need a deadline the PTY loop can arm (time until the sync-update timeout), which
+needs an accessor in `freminal-terminal-emulator`, outside 155.2's scope as written.
+
 #### 155.2 — Fix the gaps, pin them
 
 Scope: the GUI files the audit names, and tests. A gap whose fix lies outside the GUI crate
