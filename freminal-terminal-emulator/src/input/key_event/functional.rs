@@ -34,6 +34,12 @@
 //! An unmodified press of a key with a fixed form is a borrowed static slice in
 //! 7-bit mode, so the common keystroke does not allocate. Every other sequence
 //! is written into a single `Vec`.
+//!
+//! Enter, Tab, Backspace and Escape have a C0 byte of their own and a table of
+//! legacy forms per modifier; the `control` module encodes them, on the same
+//! family, flag and sequence-building rules.
+
+mod control;
 
 use std::io::Write as _;
 
@@ -291,6 +297,9 @@ pub(super) fn encode(
     key: FunctionalKey,
     modes: &EncodeModes,
 ) -> Option<TerminalInputPayload> {
+    if let Some(payload) = control::encode(event, key, modes) {
+        return Some(payload);
+    }
     let flags = modes.kitty_keyboard_flags;
     let family = Family::of(flags);
     let shape = shape_of(key, family)?;
@@ -974,10 +983,6 @@ mod tests {
     #[test]
     fn keys_outside_the_native_set_are_left_to_the_caller() {
         for key in [
-            FunctionalKey::Escape,
-            FunctionalKey::Enter,
-            FunctionalKey::Tab,
-            FunctionalKey::Backspace,
             FunctionalKey::CapsLock,
             FunctionalKey::NumLock,
             FunctionalKey::ScrollLock,

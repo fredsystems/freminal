@@ -6368,6 +6368,23 @@ fix: the first version built 3–4 `String`s per key on the benchmarked path).
   - **modifyOtherKeys 2.** Modified Tab, Enter and Backspace become `CSI 27;m;<code>~` (O04).
 - **Ratchet.** At encoder level: B3, B9, and O04. Resolve OPEN Q14 ×18 and Q9 ×1.
 
+**Done** (2026-12-06). Native encoder in `input/key_event/functional/control.rs` (a child of
+`functional.rs`, so it shares that module's private helpers without widening visibility).
+Scope correction at launch: `kcbt` and the `to_payload` pins are not touched here (137.17 and
+137.23). Legacy rows follow the C0 controls table, other combinations are `CSI <code>;<m>u`,
+DECBKM swaps the plain/Ctrl columns, `modifyOtherKeys` ≥ 2 gives `CSI 27;m;code~` and level 1
+keeps the table; the kitty family keeps legacy bytes only for unmodified Enter, Tab and
+Backspace (P2-D3).
+
+- Encoder level: 60 entries flipped (every `E00`, `E02`/`E03`, the GUI-guard `E04`/`E07`
+  rows, `E09`, `O04`); Q14 ×18 and Q9 (`E13` expects `0x7f`) resolved.
+- O03 (Alt+Tab at `modifyOtherKeys` 1) corrected to the ESC prefix per P2-D9 (`\x1b\t`,
+  source xterm) and flipped here rather than in 137.14, because Tab is this subtask's key.
+- GUI level: the 19 resolved rows and O03 are `KNOWN_DEVIATIONS` with today's bytes, tag B3.
+- `?7727` applies only in the legacy family: with flag 2 alone an unmodified Escape is now
+  `CSI 27u` (Q6), pinned by a test.
+- `OPEN_QUESTIONS` drops the questions no list uses any more (Q6, Q8–Q11, Q13, Q14).
+
 ##### 137.12 — K5: modifier, lock and keypad keys
 
 - **Scope:** `key_event.rs` and the emulator tests.
@@ -6420,7 +6437,8 @@ fix: the first version built 3–4 `String`s per key on the benchmarked path).
     Ctrl+J is `CSI 106;5u` (N1). Text keys with no modifier, or with Shift only, send text.
   - **Flag 8.** Always `CSI u`.
   - **modifyOtherKeys.** Ctrl+Shift+a is `CSI 27;6;65~` (Q17). Alt at level 1 is the ESC prefix
-    and at level 2 is `CSI 27;3;<c>~` (P2-D9). Correct O03 and O06 and add the level-2 vectors.
+    and at level 2 is `CSI 27;3;<c>~` (P2-D9). Correct O06 (O03 was corrected in 137.11) and add
+    the level-2 vectors.
     This is a vector-table change, and it is the only table edit allowed in this subtask.
 - **Ratchet.** At encoder level: B1, B6, B7 and N1, plus MOK-ALT. Resolve OPEN Q1 ×1, Q2 ×5 and
   Q17 ×1.

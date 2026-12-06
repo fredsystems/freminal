@@ -406,7 +406,7 @@ mod harness {
             },
             OpenQuestion {
                 id: "T3",
-                question: "Q6",
+                question: "Q1",
                 candidates: "",
                 today_bytes: b"a",
             },

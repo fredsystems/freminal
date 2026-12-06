@@ -17,7 +17,8 @@
 //! [`KeyEvent::encode`] encodes the navigation, function and system keys itself
 //! (see the `functional` module): the arrows, Home, End, Insert, Delete,
 //! Page Up, Page Down, `F1` to `F35`, Print Screen, Pause, Menu and the media
-//! keys. Every other event is an adapter: it is lowered to the [`TerminalInput`]
+//! keys, and Enter, Tab, Backspace and Escape. Every other event is an adapter:
+//! it is lowered to the [`TerminalInput`]
 //! variant that expresses it most closely and encoded by
 //! [`TerminalInput::to_payload`], so its output equals that encoder's wherever
 //! the encoder can express the event.
@@ -490,8 +491,9 @@ fn ctrl_input(c: char) -> Option<TerminalInput> {
 impl KeyEvent {
     /// The bytes to write to the PTY for this event under `modes`.
     ///
-    /// The navigation, function and system keys are encoded natively, from the
-    /// kitty keyboard protocol's legacy and non-legacy forms.
+    /// The navigation, function and system keys, and Enter, Tab, Backspace and
+    /// Escape, are encoded natively, from the kitty keyboard protocol's legacy
+    /// and non-legacy forms.
     ///
     /// Every other event is an adapter: it is lowered to the nearest
     /// [`TerminalInput`] values and encoded by [`TerminalInput::to_payload`]
@@ -912,11 +914,11 @@ mod tests {
         keyed
     }
 
-    /// Text keys, Ctrl, Enter and Backspace are still encoded by `to_payload`,
-    /// so they match it at every flag. The functional keys the native encoder
-    /// owns match it only without a kitty flag; under flag 1 the native encoder
-    /// deliberately differs (no `SS3`). The bytes are compared, not the payload
-    /// variant: the native encoder always builds an owned payload.
+    /// Text keys and Ctrl are still encoded by `to_payload`, so they match it at
+    /// every flag. The functional keys the native encoder owns match it only
+    /// without a kitty flag; under flag 1 the native encoder deliberately
+    /// differs (no `SS3`), so those are compared at flag 0 only. The bytes are
+    /// compared, not the payload variant.
     #[test]
     fn the_adapter_is_byte_identical_to_to_payload_on_the_benchmark_mix() {
         for flags in [0_u32, 1] {

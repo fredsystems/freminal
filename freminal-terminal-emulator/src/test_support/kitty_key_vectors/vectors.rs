@@ -715,27 +715,15 @@ fn enter_tab_backspace_escape(out: &mut Vec<Vector>) {
                 &expected,
                 Source::SpecAndKitty,
             );
-            // Modified Enter, Tab and Backspace under flag 1 alone are an open
-            // question; Escape is not.
-            if key == Named::Escape {
-                each_flags(
-                    out,
-                    &row,
-                    &[1],
-                    event,
-                    BASE,
-                    &expected,
-                    Source::SpecAndKitty,
-                );
+            // Modified Enter, Tab and Backspace under flag 1 alone are reported
+            // as escape codes, as kitty does: the spec's exception covers only
+            // the unmodified keys, which a terminal reset needs.
+            let source = if key == Named::Escape {
+                Source::SpecAndKitty
             } else {
-                add_open(
-                    out,
-                    format!("{row}/f1"),
-                    event,
-                    BASE.flags(1),
-                    Source::SpecVsKitty,
-                );
-            }
+                Source::KittyTieBreak
+            };
+            each_flags(out, &row, &[1], event, BASE, &expected, source);
         }
     }
 }
@@ -862,11 +850,14 @@ fn enter_misc(out: &mut Vec<Vector>, enter: KeyEvent, backspace: KeyEvent) {
         &csi_u(127),
         Source::SpecAndKitty,
     );
-    add_open(
+    // The spec: "Backspace and ctrl+Backspace are swapped in some terminals".
+    each_flags(
         out,
-        "E13/f0".to_owned(),
+        "E13",
+        &[0],
         press(named(Named::Backspace), C),
         bs_set,
+        &bytes(b"\x7f"),
         Source::Spec,
     );
     each_flags(
@@ -2166,13 +2157,15 @@ fn modify_other_keys(out: &mut Vec<Vector>) {
         &bytes(b"\x1b[27;5;91~"),
         Source::Xterm,
     );
+    // At level 1 Alt+Tab keeps the ESC prefix: xterm's code drops a bare Alt when
+    // Alt and Meta share a modifier, the common keymap.
     each_flags(
         out,
         "O03",
         &[0],
         press(named(Named::Tab), A),
         level1,
-        &bytes(b"\x1b[27;3;9~"),
+        &bytes(b"\x1b\t"),
         Source::Xterm,
     );
     each_flags(

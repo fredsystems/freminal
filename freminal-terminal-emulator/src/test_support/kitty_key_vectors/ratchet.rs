@@ -105,8 +105,8 @@ pub const fn unrepresentable(id: &'static str, tag: &'static str) -> Unrepresent
 }
 
 /// The open questions an `OPEN` entry may name, each with what is undecided. The
-/// label is the one `OPEN` entries carry; one question was resolved and has no entry.
-pub const OPEN_QUESTIONS: [(&str, &str); 16] = [
+/// label is the one `OPEN` entries carry; a question that has been resolved has no entry.
+pub const OPEN_QUESTIONS: [(&str, &str); 9] = [
     (
         "Q1",
         "legacy Ctrl+`-` and other unlisted punctuation: the key itself (spec, kitty) or 0x1F (xterm)",
@@ -117,27 +117,8 @@ pub const OPEN_QUESTIONS: [(&str, &str); 16] = [
     ),
     ("Q3", "a text key's release under flag 2 without flag 8"),
     ("Q4", "application keypad (DECKPAM) with NumLock on"),
-    (
-        "Q6",
-        "flag 2 alone on functional keys: legacy (today) or non-legacy, as kitty treats it",
-    ),
     ("Q7", "a pure-text event under flag 8 without flag 16"),
-    (
-        "Q8",
-        "omitting the base-layout key when it equals the key (kitty omits it)",
-    ),
-    ("Q9", "Ctrl+Backspace with DECBKM set"),
-    (
-        "Q10",
-        "modified F3: `CSI 13;m ~` (spec, kitty) or `CSI 1;m R` (xterm)",
-    ),
-    ("Q11", "Shift+Tab under flag 1 (kitty sends `CSI 9;2 u`)"),
     ("Q12", "a lock key's own event carrying its lock bit"),
-    (
-        "Q13",
-        "legacy F13 to F35, media, print and pause keys: a policy (kitty sends `CSI u`, the spec allows ignoring them)",
-    ),
-    ("Q14", "modified Enter, Tab and Backspace under flag 1"),
     (
         "Q15",
         "a lone Ctrl+V: the paste shortcut consumes it, or the key reaches the application under the active encoding",
