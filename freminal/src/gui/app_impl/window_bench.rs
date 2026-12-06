@@ -32,7 +32,9 @@
 //!   `pointer_motion_needs_repaint_decision`. That method is a trait method on
 //!   `FreminalGui` and needs a `WindowId`, which only a running event loop (or
 //!   a test) can make, so the composition is repeated here call for call
-//!   rather than called; a test pins the two to the same answer. The toast
+//!   rather than called; a test pins the two to the same answer. Whenever
+//!   `pointer_motion_needs_repaint` changes, this composition must change with
+//!   it, and that test must keep passing. The toast
 //!   stack is assumed empty and no resize overlay is showing.
 //!
 //! # Why the window is built here and not by the test fixtures
