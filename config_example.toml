@@ -641,12 +641,22 @@ limit = 10000
 #
 # By default macOS Option composes characters (Option+B types "∫"). This makes
 # the chosen Option key(s) act as Alt instead, so Option+B sends ESC b, which
-# shells and editors use for word-wise movement and Meta bindings.
+# shells and editors use for word-wise movement and Meta bindings. Shift still
+# applies: Option+Shift+B sends ESC B.
+#
+# The ESC prefix needs "Meta sends Escape" (DEC private mode ?1036), which is
+# on by default; if an application resets it, Option+B sends plain b.
 #
 # An Option key acting as Alt no longer composes characters, so any special
 # character or dead key that is only reachable through that key becomes
 # unavailable. Choosing "left" or "right" keeps the other Option key
-# composing characters.
+# composing characters. Ctrl+Option and Cmd+Option are unaffected: they keep
+# their usual behaviour.
+#
+# The setting applies to every text field inside a terminal window too (the
+# search box, tab rename), not only to the shell. The Settings window always
+# composes characters. Changes apply to open windows when you click Apply in
+# Settings or use Reload Config.
 #
 # Values:
 #   "none"  - neither Option key acts as Alt (both compose characters)

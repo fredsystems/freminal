@@ -2051,8 +2051,9 @@ across platforms. Remaining gaps: lock-state (reverted), ISO_Level3/5_Shift
 - **Done (Task 147.24): legacy Alt+text.** While `?1036` is set (the default),
   legacy Alt+text (Alt without Ctrl) sends `ESC` followed by the text. With any
   kitty keyboard flag active the bytes are unchanged, and Alt on text keys is still
-  not encoded as `CSI u` (Task 137). macOS Option keeps composing characters;
-  Option as Alt is Task 152.
+  not encoded as `CSI u` (Task 137). macOS Option composes characters unless
+  `macos_option_as_alt` names the held Option side (Task 152); that side then
+  sends `ESC` plus the base character, under the same rules as Alt elsewhere.
 - **Done (Task 147.C1): mouse reports.** Mouse reports are sent as raw bytes, not
   through the key encoder, so flag 8 (or flag 2) no longer re-encodes each byte of
   a report as its own `CSI u`.

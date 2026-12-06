@@ -5876,6 +5876,32 @@ What:
 - `write_input_to_terminal` passes the configured policy and `sides_at(event_index).alt` to
   `text_inputs`. Kitty-flag encodings are unchanged (Task 137).
 
+**Done** (2026-12-06, `e9f8450e`).
+
+- **Windowing.** `OptionAsAlt`, `WindowConfig::option_as_alt` and
+  `WindowHandle::set_option_as_alt` / `WindowOp::SetOptionAsAlt`. On macOS these call
+  `with_option_as_alt` and `set_option_as_alt`; elsewhere a no-op `const fn`.
+  `window_attributes` was extracted from `create_window_from_config` to keep it under
+  `too_many_lines`.
+- **GUI.** `option_as_alt_for` in `settings_dispatch.rs` maps the policy onto the windowing
+  setting. Every terminal `WindowConfig` passes it, and the Settings window passes `None`.
+  The widget caches the policy at construction and in both `apply_config_changes*`.
+- **Config apply.** `apply_new_config` sets it on every window in the map
+  (`option_as_alt_updates`, which excludes the Settings window). Scope widened by the
+  task lead to the `KeyAction::ReloadConfig` arm in `actions.rs`, which sets it for the
+  window that is out of the map, beside its existing repaint request, because
+  `PerWindowState` has no `WindowId`.
+- **Tests.** The policy mapping; the update list (every window, never the Settings
+  window); the widget cache; and policy × side through `write_input_to_terminal`. That last
+  test asserts the macOS bytes only on a macOS host; elsewhere it asserts that the policy
+  never changes bytes.
+- **Untested.** That the `WindowOp` is queued, and the `ReloadConfig` call: both need a live
+  `WindowHandle`. The `cfg(target_os = "macos")` code was not compiled locally (no macOS
+  target installed); macOS CI is its first compile. It was checked by hand against winit
+  0.30.13's `OptionAsAlt`, `WindowAttributesExtMacOS` and `WindowExtMacOS`.
+- **Verification.** `check-windows`, `check-docs` and `machete` are clean. The encoder is
+  unchanged, so no benchmark capture.
+
 #### 152.4 — Documentation and macOS manual test
 
 Scope: `config_example.toml` comment text if 152.1 left it minimal, and the user-facing
@@ -5890,6 +5916,14 @@ merges, because CI cannot exercise macOS key composition:
   (`ESC e`);
 - AltGr-style Ctrl+Option, and Cmd+Option;
 - a Settings change applied without restarting.
+
+**Done** (2026-12-06, documentation). `config_example.toml` covers Shift, `?1036`, Ctrl and
+Cmd, in-window text fields and Apply / Reload Config. Updated the `?1036` rows and the
+headers in `ESCAPE_SEQUENCE_COVERAGE.md`, `ESCAPE_SEQUENCE_GAPS.md` (the gap rows are
+removed) and `SUPPORTED_CONTROL_CODES.md`, plus the legacy Alt+text note in
+`KITTY_PROTOCOL_REFERENCE.md`. The Nix option description stays short; it is accurate,
+and `config_example.toml` is the full reference. **The manual macOS checklist is not yet
+run; the maintainer runs it before merge.**
 
 ---
 

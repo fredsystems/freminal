@@ -1,6 +1,14 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-11-23 — Task 134 (Unicode width and segmentation
+Last updated: 2026-12-06 — Task 152 (macOS Option as Alt). Closed and removed:
+the "macOS Option as Alt" row in "Keyboard Gaps", its bullet in the summary list
+and its entry under "Priority 2 — Polish", which is now empty. The option
+`macos_option_as_alt` in the `[keyboard]` section (`left`, `right`, `both`;
+default `none`) makes the named Option side act as Alt on macOS, and `?1036`
+prefixes ESC for it (Shift still applies; Ctrl+Option and Cmd+Option are
+unaffected).
+
+Earlier: 2026-11-23 — Task 134 (Unicode width and segmentation
 conformance). No gap row is added or closed: the C0 and DECAWM behaviour 134
 changes (unassigned C0 bytes ignored in ground state, DECAWM off overwriting the
 last column) was never listed as a gap. The OSC 66 row stays open: ordinary text
@@ -47,8 +55,8 @@ title and icon replies in S8C1T mode (`charproc.c:8950-8973`,
 (147.21; the `?1034` row described `?1036` and is corrected), the HP escapes
 `ESC F`, `ESC l` and `ESC m` (147.23), XTSMTITLE / XTRMTITLE (147.9), and the
 96-character charset designators and GR application to bytes `0x80` and above
-(147.20). New open row: macOS Option as Alt (Task 152; 147.24 shipped `?1036`
-without the macOS half). Alt on text keys is no longer dropped on the legacy
+(147.20). The macOS Option as Alt row that 147.24 left open (it shipped `?1036`
+without the macOS half) was closed by Task 152. Alt on text keys is no longer dropped on the legacy
 keyboard path (147.24); under a kitty keyboard flag it still is (Task 137).
 XTSMGRAPHICS, `?1036` and `?1039` need no gap row. The XTGETTCAP expansion (147.22)
 moved to Task 151.
@@ -426,8 +434,6 @@ remaining gaps are:
   transition events (reverted — not producible uniformly across platforms),
   ISO_Level3/5_Shift (no winit `KeyCode` variant), and hyper/meta modifier bits
   (no platform source) — all tracked upstream, unscheduled
-- **macOS Option as Alt:** Option keeps composing characters on macOS; `?1036`
-  prefixes ESC for Alt on the other platforms (Task 152, v0.13.1)
 - **Charset gaps:** only the 96-character designators and GR application to bytes
   `0x80` and above, both not planned (G0 to G3, SO/SI and single shifts work since
   Task 147.20)
@@ -526,7 +532,6 @@ be produced correctly or uniformly:
 | ISO_Level3/5_Shift                      | low        | not implemented | —                | `CSI 57453 u` / `57454 u` — no winit `KeyCode` variant (winit 0.30.13; closest is the logical `NamedKey::AltGraph`); blocked on upstream winit, unscheduled                                                                                                                                                                                                                                                                              |
 | hyper / meta modifier bits              | low        | not implemented | —                | Modifier bits 16 / 32 — no platform source on any target; `KeyModifiers` fields exist but stay `0`                                                                                                                                                                                                                                                                                                                                       |
 | Kitty keyboard conformance (GUI layer)  | high       | partial         | v0.13.1 Task 137 | Super never applied to text keys; Alt applied only on the legacy path (Task 147.24), not under a kitty flag; modified Enter dropped; Enter/Tab/BS/Esc carry no modifiers; key identity from typed text; flag-4 shifted-key rule violated; F13–F35 unreachable                                                                                                                                                                            |
-| macOS Option as Alt                     | medium     | not implemented | v0.13.1 Task 152 | Option keeps composing characters on macOS (Option+b types the composed character), so `?1036` prefixes ESC for Alt on the other platforms only. A `[keyboard] macos_option_as_alt` option was built in Task 147.24, found not to work (egui supplies the Option-composed character, so `both` sent `ESC` plus that character) and removed; Task 152 carries the base key through the windowing layer and adds per-side `left` / `right` |
 | Application keypad modifiers            | low        | not implemented | v0.13.1 Task 137 | Application-keypad keys (DECPAM) send the plain VT220 `SS3` form with no modifier parameter; xterm adds one (`SS3 <mod> <final>`, `input.c:1394-1396`). In VT52 mode the keypad keys should send `ESC ? <final>` (xterm `input.c:855-859`); freminal sends the ANSI forms                                                                                                                                                                |
 | `modifyOtherKeys` Alt+letter            | low        | partial         | v0.13.1 Task 137 | Under `modifyOtherKeys`, xterm sends some Alt+letter keys as `CSI 27 ; mod ; code ~`; freminal always uses the ESC prefix for them                                                                                                                                                                                                                                                                                                       |
 
@@ -667,9 +672,7 @@ during CSI sequence parsing, per ECMA-48. This is verified by unit tests. This i
 
 ### Priority 2 — Polish
 
-| Item                | Rationale                                              | Planned          |
-| ------------------- | ------------------------------------------------------ | ---------------- |
-| macOS Option as Alt | Option keeps composing characters; see "Keyboard Gaps" | v0.13.1 Task 152 |
+No open items.
 
 ### Priority 3 — Low priority / optional
 
