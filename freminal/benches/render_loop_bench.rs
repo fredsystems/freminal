@@ -43,7 +43,7 @@ use freminal::gui::terminal::cursor_appearance::CursorAppearance;
 use freminal::gui::terminal::damage_bench::{
     BenchLayout, CursorQuadPx, DamageGeometryPx, aggregate, bounded_frame, cursor_only_frame,
 };
-use freminal::gui::terminal::dirty_bench::{DirtyFrame, DirtyFrameScenario};
+use freminal::gui::terminal::dirty_bench::{BenchImage, DirtyFrame, DirtyFrameScenario};
 use freminal::gui::window_bench::{
     ChromeVerdict, PlainRect, PointerPx, WindowFixture, WindowShape,
 };
@@ -2412,6 +2412,7 @@ fn bench_dirty_and_window_decisions(mut group: BenchmarkGroup<'_, WallTime>, row
         rows,
         recorded_image_opacity: 0.5,
         drawn_image_opacity: 0.5,
+        image: BenchImage::Absent,
     });
     group.bench_function("evaluate_dirty_steady_frame", |b| {
         b.iter(|| std::hint::black_box(steady_pane.evaluate()));
@@ -2422,6 +2423,7 @@ fn bench_dirty_and_window_decisions(mut group: BenchmarkGroup<'_, WallTime>, row
         rows,
         recorded_image_opacity: 0.5,
         drawn_image_opacity: 0.8,
+        image: BenchImage::Configured,
     });
     group.bench_function("evaluate_dirty_image_style_change", |b| {
         b.iter(|| std::hint::black_box(image_changed_pane.evaluate()));

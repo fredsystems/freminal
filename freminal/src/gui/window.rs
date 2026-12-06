@@ -10,7 +10,7 @@ use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
 use super::{
     PaneBorderDrag,
-    chrome_damage::{ChromeTabSnapshot, DismissiblePresence},
+    chrome_damage::{ChromeSnapshotStart, ChromeTabSnapshot, DismissiblePresence},
     published_frame_state::PublishedFrameState,
     renderer::{WindowGlTeardown, WindowPostRenderer, gl_facade::Gl},
     tabs::TabId,
@@ -661,6 +661,45 @@ pub(super) struct PerWindowState {
 }
 
 impl PerWindowState {
+    /// Begin this frame's chrome snapshot at the moment the tab bar is about
+    /// to be drawn.
+    ///
+    /// If the live tabs still show exactly what the previous snapshot's tab-bar
+    /// sample recorded ([`super::chrome_damage::TabBarSample::still_shows`],
+    /// which is equivalent to resampling and comparing), a fresh sample would
+    /// equal it, so nothing is sampled. Otherwise the spare snapshot's tab bar
+    /// is sampled in place, as every frame once did.
+    pub(super) fn begin_chrome_snapshot(
+        &mut self,
+        title_policy: freminal_common::config::TabTitlePolicy,
+        title_separator: &str,
+    ) -> ChromeSnapshotStart {
+        if self.prev_chrome_tab_snapshot.tab_bar.still_shows(
+            &self.tabs,
+            title_policy,
+            title_separator,
+        ) {
+            return ChromeSnapshotStart::TabBarUnchanged;
+        }
+        self.chrome_snapshot_spare
+            .tab_bar
+            .refill(&self.tabs, title_policy, title_separator);
+        ChromeSnapshotStart::TabBarSampledIntoSpare
+    }
+
+    /// The tab-bar sample the frame that began with `start` is working from:
+    /// the previous snapshot's when nothing was sampled, else the spare's
+    /// fresh one.
+    pub(super) const fn chrome_tab_bar_sample(
+        &self,
+        start: ChromeSnapshotStart,
+    ) -> &super::chrome_damage::TabBarSample {
+        match start {
+            ChromeSnapshotStart::TabBarUnchanged => &self.prev_chrome_tab_snapshot.tab_bar,
+            ChromeSnapshotStart::TabBarSampledIntoSpare => &self.chrome_snapshot_spare.tab_bar,
+        }
+    }
+
     /// Take the spare snapshot whose buffers this frame fills in.
     ///
     /// Its contents are stale; the caller overwrites every field before the

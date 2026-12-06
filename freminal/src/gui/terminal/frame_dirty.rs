@@ -514,6 +514,25 @@ impl BackgroundImageStyle {
     }
 }
 
+/// Whether a pane has a background image that its renderer may draw.
+///
+/// The opacity and fit mode only reach the screen through an image, so a pane
+/// with none has nothing for a style change to repaint. Written by exactly one
+/// place, [`RenderState::set_pending_bg_image`], which every config apply, new
+/// window and new tab goes through: a load sets
+/// [`Self::Configured`], a clear sets [`Self::Absent`]. It is set when the op is
+/// *queued*, before the paint callback has loaded or cleared the texture, so it
+/// is never `Absent` while a texture exists; a load that later fails leaves it
+/// `Configured` with no texture, which only costs the style comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum BackgroundImagePresence {
+    /// No image was ever queued for this pane, or the last op cleared it.
+    #[default]
+    Absent,
+    /// An image load was queued for this pane and no clear has followed.
+    Configured,
+}
+
 /// What the command-block gutter strip and the duration labels are drawn
 /// with: the effective gutter inset and the label threshold, or no label at
 /// all.
@@ -799,19 +818,33 @@ pub(super) fn evaluate_frame_dirty_state(
     // The pending-load read shares the one lock that answers "never built"
     // below. A queued op is consumed by the next paint callback, so it reads
     // true for exactly one drawn frame and adds no idle repaint.
-    let (never_built, bg_image_load_pending) = {
+    //
+    // The style comparison runs only for a pane that has an image: the style
+    // is drawn through the image and nothing else, so for a pane with none a
+    // differing style repaints nothing. Skipping it cannot hide a transition:
+    // configuring or clearing an image queues a pending op, which is read
+    // here regardless of presence and rebuilds the pane, and that rebuild
+    // records the style the renderer then holds.
+    let (never_built, bg_image_load_pending, bg_image_presence) = {
         let rs = render_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         (
             rs.cursor_vert_range.is_none(),
             rs.pending_bg_image.is_some(),
+            rs.bg_image_presence,
         )
     };
+    //
+    // A missing baseline still reports a change whatever the presence: it
+    // means no rebuild has recorded a style yet.
     let bg_image_changed = bg_image_load_pending
         || cache
             .previous_bg_image
-            .is_none_or(|previous| !previous.same_as(bg_image));
+            .is_none_or(|previous| match bg_image_presence {
+                BackgroundImagePresence::Absent => false,
+                BackgroundImagePresence::Configured => !previous.same_as(bg_image),
+            });
     // Detect terminal grid resize (cols or rows changed).  The cell
     // background and foreground instance VBOs hold per-cell vertices
     // that encode column indices and pixel positions based on the
@@ -1452,11 +1485,17 @@ mod evaluate_frame_dirty_state_tests {
     /// patch path to overwrite. With `false` it is a never-built render
     /// state (`cursor_vert_range == None`).
     ///
+    /// Models a pane that has a background image
+    /// ([`BackgroundImagePresence::Configured`]), so the style comparison the
+    /// tests below pin runs; the no-image pane is built explicitly where a
+    /// test is about it.
+    ///
     /// The flag is a test-fixture selector only; the production signal is the
     /// `Option` itself (see [`render_state_built_with_empty_deco_verts`] for
     /// why emptiness is not it).
     fn render_state_with_deco_verts(built: bool) -> Arc<Mutex<RenderState>> {
         let rs = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
+        rs.lock().unwrap().bg_image_presence = BackgroundImagePresence::Configured;
         if built {
             let mut guard = rs.lock().unwrap();
             guard.deco_verts.push(0.0);
@@ -1468,10 +1507,15 @@ mod evaluate_frame_dirty_state_tests {
     /// A render state that HAS been built but whose `deco_verts` is empty:
     /// the plain-shell pane (no underline/selection/search quads) whose
     /// cursor is currently blink-off or hidden, so the cursor range is
-    /// `Some { start: 0, len: 0 }`.
+    /// `Some { start: 0, len: 0 }`. Like [`render_state_with_deco_verts`] it
+    /// models a pane with a background image.
     fn render_state_built_with_empty_deco_verts() -> Arc<Mutex<RenderState>> {
         let rs = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
-        rs.lock().unwrap().cursor_vert_range = Some(CursorVertRange { start: 0, len: 0 });
+        {
+            let mut guard = rs.lock().unwrap();
+            guard.bg_image_presence = BackgroundImagePresence::Configured;
+            guard.cursor_vert_range = Some(CursorVertRange { start: 0, len: 0 });
+        }
         rs
     }
 
@@ -3487,6 +3531,130 @@ mod evaluate_frame_dirty_state_tests {
             assert!(outcome.observations.content_changed);
             assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
         }
+    }
+
+    /// A built render state for a pane with no background image: what
+    /// `new_render_state` returns, marked as built.
+    fn render_state_without_image() -> Arc<Mutex<RenderState>> {
+        let rs = render_state_with_deco_verts(true);
+        rs.lock().unwrap().bg_image_presence = BackgroundImagePresence::Absent;
+        rs
+    }
+
+    /// The pane's content verdict and rebuild path for `snap` against `cache`.
+    fn dirty_verdict(
+        snap: &TerminalSnapshot,
+        cache: &PaneRenderCache,
+        render_state: &Arc<Mutex<RenderState>>,
+    ) -> (bool, VertexRebuild) {
+        let outcome = call(
+            snap,
+            &mut ViewState::new(),
+            cache,
+            render_state,
+            true,
+            solid(),
+        );
+        (outcome.observations.content_changed, outcome.rebuild)
+    }
+
+    /// Where the shortcut applies (no image) and the style is steady, the
+    /// verdict is the one the full comparison gives for the same frame.
+    #[test]
+    fn a_steady_pane_without_an_image_agrees_with_the_full_comparison() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+
+        let shortcut = dirty_verdict(&snap, &cache, &render_state_without_image());
+        let full = dirty_verdict(&snap, &cache, &render_state_with_deco_verts(true));
+
+        assert_eq!(shortcut, full);
+        assert_eq!(shortcut, (false, VertexRebuild::ReevaluateFullRebuild));
+    }
+
+    /// The shortcut is what skips the comparison: with no image a differing
+    /// style repaints nothing (it is drawn through the image alone), and the
+    /// same differing style on a pane with an image still rebuilds it.
+    #[test]
+    fn the_style_is_compared_only_for_a_pane_with_an_image() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+
+        let without = dirty_verdict(&snap, &cache, &render_state_without_image());
+        let with = dirty_verdict(&snap, &cache, &render_state_with_deco_verts(true));
+
+        assert_eq!(without, (false, VertexRebuild::ReevaluateFullRebuild));
+        assert_eq!(with, (true, VertexRebuild::ReevaluateFullRebuild));
+    }
+
+    /// Without a recorded style there is nothing to compare against, so the
+    /// pane rebuilds whether or not it has an image.
+    #[test]
+    fn a_missing_style_baseline_rebuilds_a_pane_without_an_image() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = None;
+
+        let (changed, _) = dirty_verdict(&snap, &cache, &render_state_without_image());
+
+        assert!(changed);
+    }
+
+    /// Configuring an image on a pane that had none, and clearing it again,
+    /// each rebuild the pane through the real writer, and the style
+    /// comparison is live exactly while the image is.
+    #[test]
+    fn configuring_and_clearing_an_image_are_each_detected_through_the_real_writer() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        let render_state = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
+        render_state.lock().unwrap().cursor_vert_range = Some(CursorVertRange { start: 0, len: 1 });
+        let style_now = settled_bg_image_style();
+        let consume_and_record = |cache: &mut PaneRenderCache| {
+            // What the paint callback and the full rebuild do afterwards.
+            render_state.lock().unwrap().pending_bg_image = None;
+            cache.previous_bg_image = Some(style_now);
+        };
+
+        // A fresh pane has no image: steady, and the style is not compared.
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Absent
+        );
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+
+        // none -> configured: detected, even with the recorded style stale.
+        render_state
+            .lock()
+            .unwrap()
+            .set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/a.png")));
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Configured
+        );
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+        consume_and_record(&mut cache);
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+
+        // With the image live, a style change is compared and detected.
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+        consume_and_record(&mut cache);
+
+        // configured -> none: detected, then quiet and uncompared again.
+        render_state.lock().unwrap().set_pending_bg_image(None);
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Absent
+        );
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+        consume_and_record(&mut cache);
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
     }
 
     /// Runs the real chain for an idle pane whose image opacity changed:

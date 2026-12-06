@@ -533,6 +533,23 @@ impl ChromeLayoutSample {
         self.pane_rects
             .extend(pane_layout.iter().map(|(_, rect)| *rect));
     }
+
+    /// Whether this sample equals a fresh sample of the given layout, decided
+    /// without building one. Every field [`Self::refill`] writes is compared.
+    #[must_use]
+    pub fn still_lays_out(
+        &self,
+        head_rects: Option<&[egui::Rect]>,
+        central_rect: egui::Rect,
+        pane_layout: &[(PaneId, egui::Rect)],
+    ) -> bool {
+        self.head_rects.as_slice() == head_rects.unwrap_or(&[])
+            && self.central_rect == Some(central_rect)
+            && self
+                .pane_rects
+                .iter()
+                .eq(pane_layout.iter().map(|(_, rect)| rect))
+    }
 }
 
 /// A popup drawn over the window, identified so that two frames' sets can be
@@ -612,6 +629,24 @@ impl PopupPresence {
         }
         self.open.extend_from_slice(pane_popups);
     }
+
+    /// Whether this set equals a fresh set of the given popups, decided
+    /// without building one: the same popups in the same fixed order
+    /// [`Self::refill`] writes them.
+    #[must_use]
+    pub fn still_open(
+        &self,
+        menu_dropdown: MenuDropdown,
+        tab_rename_editor: Option<TabId>,
+        pane_popups: &[OpenPopup],
+    ) -> bool {
+        let dropdown = (menu_dropdown == MenuDropdown::Open).then_some(OpenPopup::MenuDropdown);
+        let rename_editor = tab_rename_editor.map(|_| OpenPopup::TabRenameEditor);
+        self.open.iter().copied().eq(dropdown
+            .into_iter()
+            .chain(rename_editor)
+            .chain(pane_popups.iter().copied()))
+    }
 }
 
 /// Whether the menu bar drew its recording dot.
@@ -664,6 +699,25 @@ pub struct ChromeTabSnapshot {
     pub bell_flash: BellFlash,
     /// Whether the menu bar drew its recording dot this frame.
     pub recording_dot: RecordingDot,
+}
+
+/// How a frame began its [`ChromeTabSnapshot`]: whether the tab bar needed
+/// sampling at all.
+///
+/// A frame whose tab bar still shows exactly what the previous snapshot's
+/// [`TabBarSample`] recorded would sample an equal one, so it samples nothing.
+/// Which of the two it was is decided from the live tabs by
+/// [`crate::gui::window::PerWindowState::begin_chrome_snapshot`], at the
+/// moment the bar is drawn, the same moment the sample was always taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromeSnapshotStart {
+    /// The tab bar shows what the previous snapshot's [`TabBarSample`]
+    /// recorded; that sample is the frame's tab-bar sample.
+    TabBarUnchanged,
+    /// The tab bar differs from (or there was no) previous sample: the window's
+    /// spare snapshot holds a fresh tab-bar sample, taken in place, and every
+    /// other field of it is stale.
+    TabBarSampledIntoSpare,
 }
 
 /// Result of comparing two [`ChromeTabSnapshot`]s: one boolean per row

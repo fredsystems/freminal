@@ -179,6 +179,25 @@ pub(super) struct PaneHoverTargets {
     /// The pane's resolved OSC 22 pointer shape, which applies over ordinary
     /// terminal content.
     osc22_shape: PointerShape,
+    /// Whether the fields above leave nothing for a position to resolve to.
+    /// Derived from them by [`Self::refresh`] and by nothing else, so it can
+    /// never disagree with them.
+    sampling: HoverSampling,
+}
+
+/// Whether sampling a position over a pane has to run the cursor-icon
+/// resolver, derived from the pane's [`PaneHoverTargets`] fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum HoverSampling {
+    /// No gutter strip, no fold placeholder and the default OSC 22 shape:
+    /// every position resolves to ordinary content with the default icon,
+    /// which is [`HoverSample::NONE`]. Also the state of a pane that has
+    /// published nothing, which has the same (empty) fields.
+    #[default]
+    PlainContent,
+    /// At least one target or a non-default OSC 22 shape exists, so the answer
+    /// depends on the position and the resolver runs.
+    Targeted,
 }
 
 impl PaneHoverTargets {
@@ -194,17 +213,38 @@ impl PaneHoverTargets {
         self.fold_placeholders.clear();
         self.fold_placeholders.extend(fold_placeholders);
         self.osc22_shape = osc22_shape;
+        self.sampling = if self.gutter_strip.is_none()
+            && self.fold_placeholders.is_empty()
+            && self.osc22_shape == PointerShape::default()
+        {
+            HoverSampling::PlainContent
+        } else {
+            HoverSampling::Targeted
+        };
     }
 
     /// What the cursor-icon resolver would show with the pointer at `pos`
     /// (a position already known to be inside this pane).
+    ///
+    /// A pane with nothing to resolve to answers [`HoverSample::NONE`]
+    /// directly, which is exactly what [`Self::sample_resolved`] returns for
+    /// it; every other pane runs the resolver.
+    pub(super) fn sample_at(&self, pos: Point) -> HoverSample {
+        match self.sampling {
+            HoverSampling::PlainContent => HoverSample::NONE,
+            HoverSampling::Targeted => self.sample_resolved(pos),
+        }
+    }
+
+    /// What the cursor-icon resolver would show with the pointer at `pos`,
+    /// always running it.
     ///
     /// Built from the resolver's own [`PointerHover`] / `resolve` and
     /// [`cursor_icon_for`], so precedence between targets cannot diverge from
     /// what the frame draws. A linear scan over the placeholder rects, which
     /// number at most one per folded block. Inclusive edges, matching
     /// `Rect::contains` and the widget's own placeholder hit test.
-    pub(super) fn sample_at(&self, pos: Point) -> HoverSample {
+    fn sample_resolved(&self, pos: Point) -> HoverSample {
         let target = PointerHover {
             command_block_gutter: self.gutter_strip.is_some_and(|r| r.contains(pos)),
             fold_placeholder: self.fold_placeholders.iter().any(|r| r.contains(pos)),
@@ -846,10 +886,10 @@ pub(super) const fn pointer_motion_needs_repaint_decision(inputs: PointerMotionI
 mod tests {
     use egui::CursorIcon;
     use freminal_common::buffer_states::pointer_shape::PointerShape;
-    use freminal_common::geometry::{Rect, point};
+    use freminal_common::geometry::{Point, Rect, point};
 
     use super::{
-        HoverSample, PaneHoverTargets, PanePositionGeometry, PaneSnapshotInputs,
+        HoverSample, HoverSampling, PaneHoverTargets, PanePositionGeometry, PaneSnapshotInputs,
         PointerMotionInputs, PointerObservation, PointerRegion, SelectingPanes,
         animation_in_flight_composed, classify_pointer_position, gutter_positional_force,
         hover_target_force, pointer_motion_needs_repaint_decision, resolve_pane_under_pointer,
@@ -1950,6 +1990,131 @@ mod tests {
         targets.refresh(None, std::iter::empty(), PointerShape::Default);
         assert_eq!(targets, PaneHoverTargets::default());
         assert_eq!(targets.sample_at(point(50.0, 50.0)), HoverSample::NONE);
+    }
+
+    /// Positions spread over the strip, the placeholder, ordinary content, the
+    /// rect edges and a point outside every rect.
+    fn probe_positions() -> [Point; 7] {
+        [
+            point(5.0, 10.0),
+            point(5.0, 50.0),
+            point(50.0, 50.0),
+            point(50.0, 10.0),
+            point(20.0, 40.0),
+            point(120.0, 60.0),
+            point(500.0, 500.0),
+        ]
+    }
+
+    /// The plain-content shortcut applies exactly when the pane has no strip,
+    /// no placeholder and the default shape, and on those inputs it answers
+    /// what the resolver answers. Where it does not apply the resolver runs.
+    #[test]
+    fn the_plain_content_shortcut_agrees_with_the_resolver_wherever_it_applies() {
+        let plain_cases: [(&str, PaneHoverTargets); 3] = [
+            ("never refreshed", PaneHoverTargets::default()),
+            ("refreshed with nothing", {
+                let mut targets = PaneHoverTargets::default();
+                targets.refresh(None, std::iter::empty(), PointerShape::Default);
+                targets
+            }),
+            ("refreshed back to nothing", {
+                let mut targets = PaneHoverTargets::default();
+                targets.refresh(
+                    Some(strip_rect()),
+                    [placeholder_rect()],
+                    PointerShape::Crosshair,
+                );
+                targets.refresh(None, std::iter::empty(), PointerShape::Default);
+                targets
+            }),
+        ];
+        for (what, targets) in &plain_cases {
+            assert_eq!(targets.sampling, HoverSampling::PlainContent, "{what}");
+            for pos in probe_positions() {
+                assert_eq!(
+                    targets.sample_at(pos),
+                    targets.sample_resolved(pos),
+                    "{what}"
+                );
+                assert_eq!(targets.sample_at(pos), HoverSample::NONE, "{what}");
+            }
+        }
+    }
+
+    /// Each target on its own, and a non-default shape on its own, keeps the
+    /// resolver running, and `sample_at` returns what it returns.
+    #[test]
+    fn any_target_or_shape_keeps_the_resolver_running() {
+        let cases: [(&str, Option<Rect>, Vec<Rect>, PointerShape); 4] = [
+            (
+                "gutter strip",
+                Some(strip_rect()),
+                vec![],
+                PointerShape::Default,
+            ),
+            (
+                "fold placeholder",
+                None,
+                vec![placeholder_rect()],
+                PointerShape::Default,
+            ),
+            ("osc 22 shape", None, vec![], PointerShape::Crosshair),
+            (
+                "everything",
+                Some(strip_rect()),
+                vec![placeholder_rect()],
+                PointerShape::Text,
+            ),
+        ];
+        for (what, strip, placeholders, shape) in cases {
+            let mut targets = PaneHoverTargets::default();
+            targets.refresh(strip, placeholders, shape);
+            assert_eq!(targets.sampling, HoverSampling::Targeted, "{what}");
+            for pos in probe_positions() {
+                assert_eq!(
+                    targets.sample_at(pos),
+                    targets.sample_resolved(pos),
+                    "{what}"
+                );
+            }
+        }
+        // The resolver still distinguishes positions on a targeted pane.
+        let mut gutter = PaneHoverTargets::default();
+        gutter.refresh(
+            Some(strip_rect()),
+            std::iter::empty(),
+            PointerShape::Default,
+        );
+        assert_ne!(gutter.sample_at(point(5.0, 10.0)), HoverSample::NONE);
+        let mut shaped = PaneHoverTargets::default();
+        shaped.refresh(None, std::iter::empty(), PointerShape::Crosshair);
+        assert_ne!(shaped.sample_at(point(50.0, 10.0)), HoverSample::NONE);
+    }
+
+    /// The shortcut is invisible to the whole gate: entering a placeholder on
+    /// a pane that had none a frame earlier still forces once it is published,
+    /// and the same crossing on a plain pane is suppressed.
+    #[test]
+    fn publishing_a_target_ends_the_shortcut_for_the_gate() {
+        let mut ids = PaneIdGenerator::new(0);
+        let pane = ids.next_id();
+        let layout = [(pane, pane_rect())];
+        let above = point(50.0, 20.0);
+        let inside = point(50.0, 50.0);
+
+        let plain = PaneHoverTargets::default();
+        assert!(!gate_forces(
+            observe(above, &layout, |_| Some(hover_inputs(&plain))),
+            observe(inside, &layout, |_| Some(hover_inputs(&plain))),
+        ));
+
+        let mut targeted = PaneHoverTargets::default();
+        targeted.refresh(None, [placeholder_rect()], PointerShape::Default);
+        assert!(gate_forces(
+            observe(above, &layout, |_| Some(hover_inputs(&targeted))),
+            observe(inside, &layout, |_| Some(hover_inputs(&targeted))),
+        ));
     }
 
     #[test]

@@ -30,6 +30,14 @@
 //! the "image style changed" scenario is then just another steady frame there.
 //! The grid size is honoured everywhere.
 //!
+//! [`DirtyFrameScenario::image`] says whether the pane has a background image
+//! at all. The decision compares the image style only for a pane that has one,
+//! so a scenario whose two opacities differ reports a content change only with
+//! [`BenchImage::Configured`]; with [`BenchImage::Absent`] the opacities are
+//! never compared. A version of the decision that predates image support has no
+//! such notion, so a mirror of this seam built there accepts the field and
+//! ignores it.
+//!
 //! Not part of the supported API: the module is `#[doc(hidden)]` and its
 //! contents may change whenever a benchmark needs them to.
 
@@ -41,8 +49,8 @@ use freminal_common::config::{BackgroundImageMode, CommandBlocksConfig};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use super::{
-    BackgroundImageStyle, CursorFrameInputs, FrameDirtyContext, FrameDirtyGeometry, VertexRebuild,
-    evaluate_frame_dirty_state,
+    BackgroundImagePresence, BackgroundImageStyle, CursorFrameInputs, FrameDirtyContext,
+    FrameDirtyGeometry, VertexRebuild, evaluate_frame_dirty_state,
 };
 use crate::gui::renderer::{
     CursorBlinkPhase, CursorImageColors, CursorVertRange, WindowPostRenderer,
@@ -64,6 +72,28 @@ pub struct DirtyFrameScenario {
     /// The background image opacity this frame draws with. Equal to
     /// [`Self::recorded_image_opacity`] for a frame that changed nothing.
     pub drawn_image_opacity: f32,
+    /// Whether the pane has a background image. The two opacities above only
+    /// matter for a pane that has one.
+    pub image: BenchImage,
+}
+
+/// Whether the benchmarked pane has a background image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BenchImage {
+    /// No background image: the common case.
+    Absent,
+    /// A background image is configured.
+    Configured,
+}
+
+impl BenchImage {
+    /// The presence the render state records for this choice.
+    const fn presence(self) -> BackgroundImagePresence {
+        match self {
+            Self::Absent => BackgroundImagePresence::Absent,
+            Self::Configured => BackgroundImagePresence::Configured,
+        }
+    }
 }
 
 /// Which vertex-rebuild path the decision chose.
@@ -162,10 +192,13 @@ impl DirtyFrame {
         cache.previous_text_blink_fast_visible = true;
 
         let render_state = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
-        render_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .cursor_vert_range = Some(CursorVertRange { start: 0, len: 1 });
+        {
+            let mut rs = render_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            rs.cursor_vert_range = Some(CursorVertRange { start: 0, len: 1 });
+            rs.bg_image_presence = scenario.image.presence();
+        }
 
         let layout = FoldLayout::new(&snap, &view_state.folded_blocks);
 
@@ -237,12 +270,13 @@ mod tests {
     //! same state, so the seam cannot drift from production.
     use super::*;
 
-    const fn scenario(recorded: f32, drawn: f32) -> DirtyFrameScenario {
+    const fn scenario(recorded: f32, drawn: f32, image: BenchImage) -> DirtyFrameScenario {
         DirtyFrameScenario {
             cols: 80,
             rows: 50,
             recorded_image_opacity: recorded,
             drawn_image_opacity: drawn,
+            image,
         }
     }
 
@@ -280,7 +314,7 @@ mod tests {
 
     #[test]
     fn a_steady_frame_reports_no_change_and_matches_the_direct_call() {
-        let mut frame = DirtyFrame::new(scenario(0.5, 0.5));
+        let mut frame = DirtyFrame::new(scenario(0.5, 0.5, BenchImage::Absent));
 
         let via_seam = frame.evaluate();
         let (rebuild, content_changed) = direct(&mut frame);
@@ -300,7 +334,7 @@ mod tests {
     /// reported as a content change, which a steady frame never is.
     #[test]
     fn a_background_image_style_change_is_a_content_change_and_matches_the_direct_call() {
-        let mut frame = DirtyFrame::new(scenario(0.5, 0.8));
+        let mut frame = DirtyFrame::new(scenario(0.5, 0.8, BenchImage::Configured));
 
         let via_seam = frame.evaluate();
         let (rebuild, content_changed) = direct(&mut frame);
@@ -326,10 +360,34 @@ mod tests {
                 rows,
                 recorded_image_opacity: 0.5,
                 drawn_image_opacity: 0.5,
+                image: BenchImage::Absent,
             });
 
             assert_eq!(frame.evaluate().content, ContentVerdict::Unchanged);
             assert_eq!(frame.snap.row_epochs.len(), rows);
+        }
+    }
+
+    /// The image field reaches the render state the decision reads: the same
+    /// differing opacities are a content change only with an image.
+    #[test]
+    fn the_image_field_decides_whether_a_differing_style_is_compared() {
+        let mut without = DirtyFrame::new(scenario(0.5, 0.8, BenchImage::Absent));
+        let mut with = DirtyFrame::new(scenario(0.5, 0.8, BenchImage::Configured));
+
+        assert_eq!(without.evaluate().content, ContentVerdict::Unchanged);
+        assert!(!direct(&mut without).1);
+        assert_eq!(with.evaluate().content, ContentVerdict::Changed);
+        assert!(direct(&mut with).1);
+    }
+
+    /// A steady frame is steady whether or not the pane has an image.
+    #[test]
+    fn a_steady_frame_is_unchanged_with_or_without_an_image() {
+        for image in [BenchImage::Absent, BenchImage::Configured] {
+            let mut frame = DirtyFrame::new(scenario(0.5, 0.5, image));
+
+            assert_eq!(frame.evaluate().content, ContentVerdict::Unchanged);
         }
     }
 }

@@ -60,9 +60,9 @@ use super::{
     cursor_appearance::{CursorAppearance, CursorFocus, CursorVisibility, EchoState},
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
     frame_dirty::{
-        BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame, CursorFrameInputs,
-        CursorQuadRect, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry, FrameDirtyObservations,
-        VertexRebuild, evaluate_frame_dirty_state,
+        BackgroundImagePresence, BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame,
+        CursorFrameInputs, CursorQuadRect, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry,
+        FrameDirtyObservations, VertexRebuild, evaluate_frame_dirty_state,
     },
     input::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
@@ -1352,6 +1352,12 @@ pub struct RenderState {
     /// `Some(PendingGpuOp::Clear)` → clear the current image.
     /// `None` → no pending change this frame.
     pub(super) pending_bg_image: Option<PendingGpuOp<std::path::PathBuf>>,
+    /// Whether this pane has a background image to draw, which is what makes
+    /// its opacity and fit mode matter. Written only by
+    /// [`Self::set_pending_bg_image`]; read by the dirty decision, which
+    /// compares the image style only for a [`BackgroundImagePresence::Configured`]
+    /// pane.
+    pub(super) bg_image_presence: BackgroundImagePresence,
     /// Live, feature-gated render-work profile for this pane (`show()` and this pane's
     /// `PaintCallback` both feed it). Both need to reach the SAME instance --
     /// `show()` computes the raw/resolved classification and starts a
@@ -1398,7 +1404,15 @@ impl RenderState {
     ///
     /// `path = Some(p)` → load the image at `p`.
     /// `path = None` → clear the current image.
+    ///
+    /// Also records whether the pane now has an image (the render state's
+    /// `bg_image_presence`); this is the only place that does.
     pub fn set_pending_bg_image(&mut self, path: Option<std::path::PathBuf>) {
+        self.bg_image_presence = if path.is_some() {
+            BackgroundImagePresence::Configured
+        } else {
+            BackgroundImagePresence::Absent
+        };
         self.pending_bg_image = Some(path.map_or(PendingGpuOp::Clear, PendingGpuOp::Load));
     }
 }
@@ -1439,6 +1453,7 @@ pub fn new_render_state(window_post: Arc<Mutex<WindowPostRenderer>>) -> Arc<Mute
         bg_image_mode: freminal_common::config::BackgroundImageMode::Cover,
         window_post,
         pending_bg_image: None,
+        bg_image_presence: BackgroundImagePresence::Absent,
         #[cfg(feature = "frame-profiling")]
         live_profile: LiveRenderProfile::new(),
         retire_queue,
@@ -6621,6 +6636,7 @@ mod render_state_tests {
             bg_image_mode: freminal_common::config::BackgroundImageMode::Cover,
             window_post: Arc::new(Mutex::new(WindowPostRenderer::new())),
             pending_bg_image: None,
+            bg_image_presence: BackgroundImagePresence::Absent,
             #[cfg(feature = "frame-profiling")]
             live_profile: LiveRenderProfile::new(),
             retire_queue: GlRetireQueue::new(),

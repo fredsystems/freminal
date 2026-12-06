@@ -17,12 +17,12 @@
 //! # What each timed method covers
 //!
 //! * [`WindowFixture::stage_chrome_frame`] is the chrome part of one drawn
-//!   frame: take the window's spare snapshot, refill its tab-bar sample and
-//!   layout sample, `stage_chrome_snapshot` (pane ids, popups, bell flash,
-//!   recording dot, diff against the previous snapshot), commit the snapshot
-//!   and recycle the retired one, and publish the staged signals. It does not
-//!   draw the tab bar, the panes or the menu bar, and it does not decide
-//!   `FrameDamage`.
+//!   frame: begin the window's chrome snapshot (the tab-bar sample, taken only
+//!   when the tab bar changed), `stage_chrome_frame` (compare the frame's
+//!   observations with the previous snapshot, and when anything differs build,
+//!   diff and commit the new one, recycling the retired one), and publish the
+//!   staged signals. It does not draw the tab bar, the panes or the menu bar,
+//!   and it does not decide `FrameDamage`.
 //! * [`WindowFixture::pointer_needs_repaint`] is the whole decision for one
 //!   motion as `App::pointer_motion_needs_repaint` composes it: the chrome
 //!   hit test, the overlay and animation terms, the selecting-pane scan, one
@@ -322,26 +322,19 @@ impl WindowFixture {
     /// The staging step of [`Self::stage_chrome_frame`], returning the signals.
     fn stage_signals(&mut self) -> ChromeSignals {
         let win = &mut self.win;
-        let mut snapshot = win.take_chrome_snapshot_buffers();
-        snapshot.tab_bar.refill(
-            &win.tabs,
+        let start = win.begin_chrome_snapshot(
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
         );
-        snapshot.layout.refill(
-            win.published.chrome_head_rects(),
-            self.central_rect,
-            &self.pane_layout,
-        );
-        let (snapshot, signals) = super::stage_chrome_snapshot(
+        let signals = super::stage_chrome_frame(
             win,
-            snapshot,
+            start,
             &self.pane_layout,
+            self.central_rect,
             None,
             &self.per_pane_damage,
             &quiet_inputs(),
         );
-        win.commit_chrome_snapshot(snapshot);
         win.published.publish_pending_chrome_signals(signals);
         signals
     }

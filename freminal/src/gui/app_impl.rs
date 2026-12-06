@@ -536,16 +536,34 @@ fn stage_chrome_snapshot(
     snapshot
         .popups
         .refill(inputs.menu_dropdown, win.renaming_tab, &inputs.pane_popups);
-    snapshot.bell_flash = if per_pane_damage.iter().any(|p| p.bell_active) {
-        chrome_damage::BellFlash::Active
-    } else {
-        chrome_damage::BellFlash::Idle
-    };
+    snapshot.bell_flash = bell_flash_of(per_pane_damage);
     snapshot.recording_dot = inputs.recording_dot;
     let chrome_tab_diff =
         chrome_damage::diff_tab_snapshots(&win.prev_chrome_tab_snapshot, &snapshot);
 
-    let chrome_signals = chrome_damage::ChromeSignals {
+    let chrome_signals = chrome_signals_of(inputs, per_pane_damage, chrome_tab_diff);
+
+    (snapshot, chrome_signals)
+}
+
+/// The bell-flash state a frame records: `Active` when any rendered pane still
+/// has its flash set.
+fn bell_flash_of(per_pane_damage: &[frame_damage::PaneDamageInput]) -> chrome_damage::BellFlash {
+    if per_pane_damage.iter().any(|p| p.bell_active) {
+        chrome_damage::BellFlash::Active
+    } else {
+        chrome_damage::BellFlash::Idle
+    }
+}
+
+/// The [`chrome_damage::ChromeSignals`] of a frame: its own per-frame inputs
+/// plus the rows `chrome_tab_diff` reports from the snapshot comparison.
+fn chrome_signals_of(
+    inputs: &ChromeSignalInputs,
+    per_pane_damage: &[frame_damage::PaneDamageInput],
+    chrome_tab_diff: chrome_damage::ChromeTabSnapshotDiff,
+) -> chrome_damage::ChromeSignals {
+    chrome_damage::ChromeSignals {
         any_overlay_open: inputs.ui_overlay_open,
         style_changed: inputs.chrome_style_changed,
         active_pane_changed: inputs.active_pane_changed,
@@ -564,9 +582,114 @@ fn stage_chrome_snapshot(
         popup_presence_changed: chrome_tab_diff.popup_presence_changed,
         bell_flash_cleared: chrome_tab_diff.bell_flash_cleared,
         recording_dot_changed: chrome_tab_diff.recording_dot_changed,
-    };
+    }
+}
 
-    (snapshot, chrome_signals)
+/// Whether everything this frame observes of the chrome, other than the tab
+/// bar, equals what the previous snapshot recorded: the one comparison that
+/// decides a frame can skip building, diffing and committing a snapshot.
+///
+/// Compares the same values [`stage_chrome_snapshot`] would write into a new
+/// snapshot, field for field: the previous snapshot is destructured without a
+/// `..`, so a field added to [`chrome_damage::ChromeTabSnapshot`] is a compile
+/// error here until it is compared (or, like `tab_bar`, deliberately left to
+/// the caller). `tab_bar` is not compared here: the caller establishes it
+/// through [`chrome_damage::ChromeSnapshotStart::TabBarUnchanged`], which
+/// means the live tabs equal the previous snapshot's tab-bar sample.
+///
+/// Every comparison is exact equality of an observed value with the recorded
+/// one, so a changed value always fails it; the only effect of a mismatch is
+/// that the caller takes the full path. There is deliberately no change
+/// counter standing in for any of these comparisons.
+fn chrome_snapshot_unchanged(
+    win: &PerWindowState,
+    pane_layout: &[(panes::PaneId, egui::Rect)],
+    central_rect: egui::Rect,
+    zoomed_pane: Option<panes::PaneId>,
+    per_pane_damage: &[frame_damage::PaneDamageInput],
+    inputs: &ChromeSignalInputs,
+) -> bool {
+    let chrome_damage::ChromeTabSnapshot {
+        tab_bar: _,
+        pane_ids,
+        zoomed_pane: previous_zoomed_pane,
+        layout,
+        broadcast_input,
+        popups,
+        bell_flash,
+        recording_dot,
+    } = &win.prev_chrome_tab_snapshot;
+    pane_ids
+        .iter()
+        .copied()
+        .eq(pane_layout.iter().map(|(id, _)| *id))
+        && *previous_zoomed_pane == zoomed_pane
+        && layout.still_lays_out(win.published.chrome_head_rects(), central_rect, pane_layout)
+        && *broadcast_input == win.tabs.active_tab().broadcast_input
+        && popups.still_open(inputs.menu_dropdown, win.renaming_tab, &inputs.pane_popups)
+        && *bell_flash == bell_flash_of(per_pane_damage)
+        && *recording_dot == inputs.recording_dot
+}
+
+/// Stage this frame's chrome signals from the frame's start (see
+/// [`chrome_damage::ChromeSnapshotStart`]) and leave the window's baseline
+/// snapshot describing this frame.
+///
+/// When the tab bar was unchanged and [`chrome_snapshot_unchanged`] holds, the
+/// new snapshot would equal the baseline: the snapshot comparison reports no
+/// row, and committing it would replace the baseline with an equal one. So
+/// neither is done, the spare is not touched, and the signals are the frame's
+/// own inputs with an all-quiet comparison. In every other case the snapshot is
+/// built, compared and committed through [`stage_chrome_snapshot`], exactly as
+/// before.
+fn stage_chrome_frame(
+    win: &mut PerWindowState,
+    start: chrome_damage::ChromeSnapshotStart,
+    pane_layout: &[(panes::PaneId, egui::Rect)],
+    central_rect: egui::Rect,
+    zoomed_pane: Option<panes::PaneId>,
+    per_pane_damage: &[frame_damage::PaneDamageInput],
+    inputs: &ChromeSignalInputs,
+) -> chrome_damage::ChromeSignals {
+    let mut snapshot = match start {
+        chrome_damage::ChromeSnapshotStart::TabBarUnchanged => {
+            if chrome_snapshot_unchanged(
+                win,
+                pane_layout,
+                central_rect,
+                zoomed_pane,
+                per_pane_damage,
+                inputs,
+            ) {
+                return chrome_signals_of(
+                    inputs,
+                    per_pane_damage,
+                    chrome_damage::ChromeTabSnapshotDiff::default(),
+                );
+            }
+            let mut snapshot = win.take_chrome_snapshot_buffers();
+            snapshot
+                .tab_bar
+                .clone_from(&win.prev_chrome_tab_snapshot.tab_bar);
+            snapshot
+        }
+        chrome_damage::ChromeSnapshotStart::TabBarSampledIntoSpare => {
+            win.take_chrome_snapshot_buffers()
+        }
+    };
+    snapshot
+        .layout
+        .refill(win.published.chrome_head_rects(), central_rect, pane_layout);
+    let (snapshot, signals) = stage_chrome_snapshot(
+        win,
+        snapshot,
+        pane_layout,
+        zoomed_pane,
+        per_pane_damage,
+        inputs,
+    );
+    win.commit_chrome_snapshot(snapshot);
+    signals
 }
 
 /// [`stage_chrome_snapshot`] for a caller that has a tab-bar sample and a
@@ -2083,9 +2206,7 @@ impl freminal_windowing::App for FreminalGui {
         // is drawn, so the chrome-damage snapshot uses this sample rather than
         // a post-drain read, and a post-drain difference requests a follow-up
         // frame (see `chrome_damage::TabBarSample`).
-        let mut chrome_snapshot = win.take_chrome_snapshot_buffers();
-        chrome_snapshot.tab_bar.refill(
-            &win.tabs,
+        let chrome_snapshot = win.begin_chrome_snapshot(
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
         );
@@ -2256,7 +2377,7 @@ impl freminal_windowing::App for FreminalGui {
 
             // The drain writes OSC 0/2 titles and background-tab bells after
             // the tab bar drew them; the next frame draws the new labels.
-            if !chrome_snapshot.tab_bar.still_shows(
+            if !win.chrome_tab_bar_sample(chrome_snapshot).still_shows(
                 &win.tabs,
                 self.config.tab_title.policy,
                 &self.config.tab_title.separator,
@@ -3529,16 +3650,11 @@ impl freminal_windowing::App for FreminalGui {
             // toast overlay renders after it) — so `win.published`'s staged
             // chrome signals are a staging value, combined into
             // `win.pending_chrome_damage` near the end of `update()`.
-            let mut staged_snapshot = std::mem::take(&mut chrome_snapshot);
-            staged_snapshot.layout.refill(
-                win.published.chrome_head_rects(),
+            let chrome_signals = stage_chrome_frame(
+                &mut win,
+                chrome_snapshot,
+                &pane_layout,
                 available_rect,
-                &pane_layout,
-            );
-            let (chrome_tab_snapshot, chrome_signals) = stage_chrome_snapshot(
-                &win,
-                staged_snapshot,
-                &pane_layout,
                 zoomed_pane,
                 &per_pane_damage,
                 &ChromeSignalInputs {
@@ -3557,7 +3673,6 @@ impl freminal_windowing::App for FreminalGui {
                     recording_dot: drawn_recording_dot,
                 },
             );
-            win.commit_chrome_snapshot(chrome_tab_snapshot);
             win.published.publish_pending_chrome_signals(chrome_signals);
 
             // Frame-profiling diagnostic: count which individual
@@ -6710,5 +6825,568 @@ mod popup_and_geometry_damage_tests {
             &composed(&gui, &mut win, &stopped),
             "the idle frame after recording stopped",
         );
+    }
+}
+
+#[cfg(test)]
+mod chrome_snapshot_shortcut_tests {
+    //! A frame whose chrome observations all equal the previous snapshot skips
+    //! building, diffing and committing a new one. Each test runs the
+    //! production staging (`begin_chrome_snapshot` + `stage_chrome_frame`) and,
+    //! on the same state, the reference staging that always samples afresh and
+    //! diffs (`stage_chrome_signals`); the two must report the same signals.
+    //! Every value the snapshot records is changed through the field or call
+    //! that writes it in production, and each such change must take the full
+    //! path and be reported.
+
+    use super::{
+        ChromeSignalInputs, FrameDamageInputs, chrome_snapshot_unchanged, stage_chrome_frame,
+        stage_chrome_signals, stage_frame_damage,
+    };
+    use crate::gui::FreminalGui;
+    use crate::gui::chrome_damage::{
+        self, ChromeLayoutSample, ChromeSignals, ChromeSnapshotStart, MenuDropdown, RecordingDot,
+        TabBarSample,
+    };
+    use crate::gui::panes::{PaneId, PaneIdGenerator};
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+    use freminal_common::config::{Config, TabTitlePolicy};
+    use freminal_windowing::WindowId;
+
+    /// Which staging path a frame took.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Staging {
+        /// The snapshot was left alone.
+        Shortcut,
+        /// A snapshot was built, diffed and committed.
+        FullPath,
+    }
+
+    /// What one frame reported and how it got there.
+    struct Run {
+        signals: ChromeSignals,
+        reference: ChromeSignals,
+        staging: Staging,
+    }
+
+    /// A window plus every per-frame observation the staging reads that does
+    /// not live on the window itself.
+    struct Scenario {
+        gui: FreminalGui,
+        win: PerWindowState,
+        layout: Vec<(PaneId, egui::Rect)>,
+        central: egui::Rect,
+        zoomed: Option<PaneId>,
+        menu_dropdown: MenuDropdown,
+        recording_dot: RecordingDot,
+        policy: TabTitlePolicy,
+        separator: String,
+    }
+
+    fn rect(min: (f32, f32), max: (f32, f32)) -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(min.0, min.1), egui::pos2(max.0, max.1))
+    }
+
+    impl Scenario {
+        fn new(tabs: u64) -> Self {
+            let (mut gui, _panes) = gui_with_windows(&Config::default(), &[tabs]);
+            let win = gui
+                .windows
+                .remove(&WindowId::for_test(1))
+                .expect("window 1 exists");
+            let pane = win.tabs.active_tab().active_pane;
+            Self {
+                gui,
+                win,
+                layout: vec![(pane, rect((0.0, 28.0), (800.0, 600.0)))],
+                central: rect((0.0, 28.0), (800.0, 600.0)),
+                zoomed: None,
+                menu_dropdown: MenuDropdown::Closed,
+                recording_dot: RecordingDot::Hidden,
+                policy: TabTitlePolicy::Prefix,
+                separator: ": ".to_owned(),
+            }
+        }
+
+        /// A scenario that has drawn two frames: the first builds the
+        /// baseline, the second is the first steady one.
+        fn settled(tabs: u64) -> Self {
+            let mut scenario = Self::new(tabs);
+            assert_eq!(scenario.frame().staging, Staging::FullPath);
+            assert_eq!(scenario.frame().staging, Staging::Shortcut);
+            scenario
+        }
+
+        /// One frame, as `update()` stages it, next to the reference.
+        fn frame(&mut self) -> Run {
+            let ctx = egui::Context::default();
+            let active = self.win.tabs.active_tab().active_pane;
+            let (_decided, observed) = stage_frame_damage(
+                &self.win,
+                &ctx,
+                &self.layout,
+                active,
+                &FrameDamageInputs {
+                    ui_overlay_open: false,
+                    active_pane_changed: false,
+                    border_drag_active: false,
+                },
+                &self.gui.toasts,
+            );
+            let inputs = ChromeSignalInputs {
+                ui_overlay_open: false,
+                chrome_style_changed: false,
+                active_pane_changed: false,
+                shader_recomposites: observed.shader_recomposites,
+                toast_active: observed.toast_active,
+                chrome_size_changed: false,
+                ppp_changed: false,
+                chrome_focus_changed: false,
+                chrome_warming_up: false,
+                foreground_overlay_open: observed.foreground_overlay_open,
+                menu_dropdown: self.menu_dropdown,
+                pane_popups: observed.pane_popups,
+                recording_dot: self.recording_dot,
+            };
+
+            let (_snapshot, reference) = stage_chrome_signals(
+                &self.win,
+                TabBarSample::sample(&self.win.tabs, self.policy, &self.separator),
+                ChromeLayoutSample::of(
+                    self.win.published.chrome_head_rects(),
+                    self.central,
+                    &self.layout,
+                ),
+                &self.layout,
+                self.zoomed,
+                &observed.per_pane_damage,
+                &inputs,
+            );
+
+            let start = self.win.begin_chrome_snapshot(self.policy, &self.separator);
+            let staging = if matches!(start, ChromeSnapshotStart::TabBarUnchanged)
+                && chrome_snapshot_unchanged(
+                    &self.win,
+                    &self.layout,
+                    self.central,
+                    self.zoomed,
+                    &observed.per_pane_damage,
+                    &inputs,
+                ) {
+                Staging::Shortcut
+            } else {
+                Staging::FullPath
+            };
+            let signals = stage_chrome_frame(
+                &mut self.win,
+                start,
+                &self.layout,
+                self.central,
+                self.zoomed,
+                &observed.per_pane_damage,
+                &inputs,
+            );
+            Run {
+                signals,
+                reference,
+                staging,
+            }
+        }
+
+        fn pane_mut(&mut self, tab: usize) -> &mut crate::gui::panes::Pane {
+            self.win
+                .tabs
+                .iter_mut()
+                .nth(tab)
+                .and_then(crate::gui::tabs::Tab::active_pane_mut)
+                .expect("the tab has an active pane")
+        }
+    }
+
+    /// Change one thing through its writer, then check the frame that observes
+    /// it takes the full path and reports what the reference reports, with
+    /// `expected` among it, and that the frame after (nothing further
+    /// changing) is back on the shortcut and still agrees.
+    fn assert_change_is_reported(
+        mut scenario: Scenario,
+        change: impl FnOnce(&mut Scenario),
+        expected: impl Fn(&ChromeSignals) -> bool,
+        what: &str,
+    ) {
+        change(&mut scenario);
+        let changed = scenario.frame();
+        assert_eq!(changed.staging, Staging::FullPath, "{what}: staging");
+        assert_eq!(changed.signals, changed.reference, "{what}: signals");
+        assert!(expected(&changed.signals), "{what}: expected signal fired");
+
+        let settled = scenario.frame();
+        assert_eq!(
+            settled.staging,
+            Staging::Shortcut,
+            "{what}: settled staging"
+        );
+        assert_eq!(
+            settled.signals, settled.reference,
+            "{what}: settled signals"
+        );
+    }
+
+    #[test]
+    fn a_steady_frame_takes_the_shortcut_and_agrees_with_the_reference() {
+        let mut scenario = Scenario::settled(3);
+
+        let baseline_buffers = {
+            let snapshot = &scenario.win.prev_chrome_tab_snapshot;
+            (
+                snapshot.tab_bar.tab_ids.as_ptr(),
+                snapshot.pane_ids.as_ptr(),
+                scenario.win.chrome_snapshot_spare.tab_bar.tab_ids.as_ptr(),
+            )
+        };
+        for _ in 0..3 {
+            let run = scenario.frame();
+            assert_eq!(run.staging, Staging::Shortcut);
+            assert_eq!(run.signals, run.reference);
+            assert_eq!(run.signals, ChromeSignals::default());
+        }
+        let snapshot = &scenario.win.prev_chrome_tab_snapshot;
+        assert_eq!(
+            (
+                snapshot.tab_bar.tab_ids.as_ptr(),
+                snapshot.pane_ids.as_ptr(),
+                scenario.win.chrome_snapshot_spare.tab_bar.tab_ids.as_ptr(),
+            ),
+            baseline_buffers,
+            "a shortcut frame neither commits nor takes the spare"
+        );
+    }
+
+    #[test]
+    fn the_first_frame_has_no_baseline_and_takes_the_full_path() {
+        let mut scenario = Scenario::new(2);
+
+        let run = scenario.frame();
+
+        assert_eq!(run.staging, Staging::FullPath);
+        assert_eq!(run.signals, run.reference);
+        assert!(run.signals.tab_set_changed && run.signals.pane_layout_changed);
+    }
+
+    #[test]
+    fn a_frame_after_a_full_path_frame_is_equivalent_to_one_after_the_shortcut() {
+        // The shortcut leaves the baseline in place; the full path replaces it
+        // with an equal snapshot. Alternating them must never drift.
+        let mut scenario = Scenario::settled(2);
+        for _ in 0..4 {
+            "x".clone_into(&mut scenario.pane_mut(0).title);
+            let changed = scenario.frame();
+            assert_eq!(changed.staging, Staging::FullPath);
+            assert_eq!(changed.signals, changed.reference);
+            "y".clone_into(&mut scenario.pane_mut(0).title);
+            let changed = scenario.frame();
+            assert_eq!(changed.staging, Staging::FullPath);
+            assert_eq!(changed.signals, changed.reference);
+            assert_eq!(scenario.frame().staging, Staging::Shortcut);
+        }
+    }
+
+    // ── the tab bar ──────────────────────────────────────────────────────
+
+    #[test]
+    fn switching_the_active_tab_is_reported() {
+        assert_change_is_reported(
+            Scenario::settled(3),
+            |s| s.win.tabs.switch_to(1).expect("tab 1 exists"),
+            |signals| signals.tab_set_changed,
+            "tab switch",
+        );
+    }
+
+    #[test]
+    fn closing_a_tab_is_reported() {
+        assert_change_is_reported(
+            Scenario::settled(3),
+            |s| {
+                s.win.tabs.close_tab(2).expect("tab 2 exists");
+            },
+            |signals| signals.tab_set_changed,
+            "tab close",
+        );
+    }
+
+    #[test]
+    fn reordering_tabs_is_reported() {
+        assert_change_is_reported(
+            Scenario::settled(3),
+            |s| s.win.tabs.move_tab(0, 1).expect("both tabs exist"),
+            |signals| signals.tab_set_changed,
+            "tab move",
+        );
+    }
+
+    #[test]
+    fn a_shell_title_change_is_reported() {
+        assert_change_is_reported(
+            Scenario::settled(2),
+            |s| "renamed".clone_into(&mut s.pane_mut(1).title),
+            |signals| signals.tab_title_changed,
+            "shell title",
+        );
+    }
+
+    #[test]
+    fn a_custom_tab_name_is_reported() {
+        assert_change_is_reported(
+            Scenario::settled(2),
+            |s| {
+                s.win.tabs.active_tab_mut().custom_name = Some("mine".to_owned());
+            },
+            |signals| signals.tab_title_changed,
+            "custom name",
+        );
+    }
+
+    #[test]
+    fn a_background_tab_bell_dot_is_reported() {
+        // The active tab never shows a dot, so tab 0 must be the active one
+        // for tab 1 to be a background tab.
+        let mut scenario = Scenario::new(2);
+        scenario.win.tabs.switch_to(0).expect("tab 0 exists");
+        assert_eq!(scenario.frame().staging, Staging::FullPath);
+        assert_eq!(scenario.frame().staging, Staging::Shortcut);
+        assert_change_is_reported(
+            scenario,
+            |s| s.pane_mut(1).bell_active = true,
+            |signals| signals.tab_title_changed,
+            "bell dot",
+        );
+    }
+
+    /// The active tab never draws a dot, so a bell on it changes nothing the
+    /// tab bar shows: the shortcut applies, and the reference agrees.
+    #[test]
+    fn a_bell_on_the_active_tab_is_not_a_tab_bar_change() {
+        let mut scenario = Scenario::new(2);
+        scenario.win.tabs.switch_to(0).expect("tab 0 exists");
+        assert_eq!(scenario.frame().staging, Staging::FullPath);
+        assert_eq!(scenario.frame().staging, Staging::Shortcut);
+
+        scenario.pane_mut(0).bell_active = true;
+        let run = scenario.frame();
+
+        assert_eq!(run.staging, Staging::Shortcut);
+        assert_eq!(run.signals, run.reference);
+        assert!(!run.signals.tab_title_changed);
+    }
+
+    #[test]
+    fn a_title_policy_or_separator_change_is_reported() {
+        let titled = || {
+            let mut scenario = Scenario::new(1);
+            scenario.win.tabs.active_tab_mut().custom_name = Some("mine".to_owned());
+            "shell".clone_into(&mut scenario.pane_mut(0).title);
+            assert_eq!(scenario.frame().staging, Staging::FullPath);
+            assert_eq!(scenario.frame().staging, Staging::Shortcut);
+            scenario
+        };
+        assert_change_is_reported(
+            titled(),
+            |s| s.policy = TabTitlePolicy::Suffix,
+            |signals| signals.tab_title_changed,
+            "policy",
+        );
+        assert_change_is_reported(
+            titled(),
+            |s| " | ".clone_into(&mut s.separator),
+            |signals| signals.tab_title_changed,
+            "separator",
+        );
+    }
+
+    // ── layout, panes and zoom ───────────────────────────────────────────
+
+    #[test]
+    fn moved_bars_the_central_rect_and_pane_rects_are_each_reported() {
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| {
+                s.win
+                    .published
+                    .publish_chrome_head_rects(vec![rect((0.0, 0.0), (800.0, 28.0))]);
+            },
+            |signals| signals.pane_layout_changed,
+            "head rects",
+        );
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| s.central = rect((0.0, 28.0), (800.0, 572.0)),
+            |signals| signals.pane_layout_changed,
+            "central rect",
+        );
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| s.layout[0].1 = rect((0.0, 28.0), (400.0, 600.0)),
+            |signals| signals.pane_layout_changed,
+            "pane rect",
+        );
+    }
+
+    #[test]
+    fn a_different_pane_set_or_zoom_is_reported() {
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| {
+                let other = PaneIdGenerator::new(1_000).next_id();
+                s.layout.push((other, rect((400.0, 28.0), (800.0, 600.0))));
+            },
+            |signals| signals.pane_layout_changed,
+            "pane added to the layout",
+        );
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| s.zoomed = Some(s.win.tabs.active_tab().active_pane),
+            |signals| signals.pane_layout_changed,
+            "zoom entered",
+        );
+    }
+
+    #[test]
+    fn a_broadcast_toggle_is_reported() {
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| s.win.tabs.active_tab_mut().broadcast_input = true,
+            |signals| signals.broadcast_state_changed,
+            "broadcast",
+        );
+    }
+
+    // ── popups, bell, recording ──────────────────────────────────────────
+
+    #[test]
+    fn each_kind_of_popup_opening_is_reported() {
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| s.menu_dropdown = MenuDropdown::Open,
+            |signals| signals.popup_presence_changed,
+            "menu dropdown",
+        );
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| s.win.renaming_tab = Some(s.win.tabs.active_tab().id),
+            |signals| signals.popup_presence_changed,
+            "rename editor",
+        );
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| s.pane_mut(0).view_state.context_menu_pos = Some(egui::pos2(10.0, 10.0)),
+            |signals| signals.popup_presence_changed,
+            "context menu",
+        );
+        assert_change_is_reported(
+            Scenario::settled(1),
+            |s| s.pane_mut(0).view_state.command_history.is_open = true,
+            |signals| signals.popup_presence_changed,
+            "command history",
+        );
+    }
+
+    #[test]
+    fn a_bell_flash_starting_and_clearing_are_both_reported() {
+        let mut scenario = Scenario::settled(1);
+
+        scenario.pane_mut(0).view_state.bell_since = Some(std::time::Instant::now());
+        let started = scenario.frame();
+        assert_eq!(started.staging, Staging::FullPath);
+        assert_eq!(started.signals, started.reference);
+        assert!(started.signals.bell_active);
+
+        // Still flashing: the snapshot rows are unchanged, so the shortcut
+        // applies, and the level signal is still reported.
+        let flashing = scenario.frame();
+        assert_eq!(flashing.staging, Staging::Shortcut);
+        assert_eq!(flashing.signals, flashing.reference);
+        assert!(flashing.signals.bell_active);
+
+        scenario.pane_mut(0).view_state.bell_since = None;
+        let cleared = scenario.frame();
+        assert_eq!(cleared.staging, Staging::FullPath);
+        assert_eq!(cleared.signals, cleared.reference);
+        assert!(cleared.signals.bell_flash_cleared);
+
+        assert_eq!(scenario.frame().staging, Staging::Shortcut);
+    }
+
+    #[test]
+    fn the_recording_dot_appearing_and_disappearing_are_both_reported() {
+        let mut scenario = Scenario::settled(1);
+
+        scenario.recording_dot = RecordingDot::Shown;
+        let shown = scenario.frame();
+        assert_eq!(shown.staging, Staging::FullPath);
+        assert_eq!(shown.signals, shown.reference);
+        assert!(shown.signals.recording_dot_changed);
+        assert_eq!(scenario.frame().staging, Staging::Shortcut);
+
+        scenario.recording_dot = RecordingDot::Hidden;
+        let hidden = scenario.frame();
+        assert_eq!(hidden.staging, Staging::FullPath);
+        assert_eq!(hidden.signals, hidden.reference);
+        assert!(hidden.signals.recording_dot_changed);
+        assert_eq!(scenario.frame().staging, Staging::Shortcut);
+    }
+
+    /// The decision the shortcut rests on is exactly equality with the fresh
+    /// sample: for every sampled value, comparing in place says the same as
+    /// building the sample and comparing it.
+    #[test]
+    fn in_place_comparisons_agree_with_fresh_samples() {
+        let head = [rect((0.0, 0.0), (800.0, 28.0))];
+        let central = rect((0.0, 28.0), (800.0, 600.0));
+        let mut ids = PaneIdGenerator::new(0);
+        let (first, second) = (ids.next_id(), ids.next_id());
+        let layout = [
+            (first, rect((0.0, 28.0), (400.0, 600.0))),
+            (second, rect((400.0, 28.0), (800.0, 600.0))),
+        ];
+        let sample = ChromeLayoutSample::of(Some(&head), central, &layout);
+
+        assert!(sample.still_lays_out(Some(&head), central, &layout));
+        assert!(!sample.still_lays_out(None, central, &layout));
+        assert!(!sample.still_lays_out(Some(&head), central, &layout[..1]));
+        assert!(!sample.still_lays_out(Some(&head), rect((0.0, 0.0), (800.0, 600.0)), &layout));
+        let mut moved = layout;
+        moved[1].1 = rect((300.0, 28.0), (800.0, 600.0));
+        assert!(!sample.still_lays_out(Some(&head), central, &moved));
+        // A sample taken with no head rects equals one with an empty slice.
+        let bare = ChromeLayoutSample::of(None, central, &layout);
+        assert!(bare.still_lays_out(Some(&[]), central, &layout));
+        assert!(bare.still_lays_out(None, central, &layout));
+
+        let tab = crate::gui::tabs::TabId::first();
+        let pane_popups = [chrome_damage::OpenPopup::ContextMenu(first)];
+        for menu in [MenuDropdown::Open, MenuDropdown::Closed] {
+            for rename in [Some(tab), None] {
+                for popups in [&pane_popups[..], &[]] {
+                    let sampled = chrome_damage::PopupPresence::sample(menu, rename, popups);
+                    assert!(sampled.still_open(menu, rename, popups));
+                    for other_menu in [MenuDropdown::Open, MenuDropdown::Closed] {
+                        for other_rename in [Some(tab), None] {
+                            for other_popups in [&pane_popups[..], &[]] {
+                                assert_eq!(
+                                    sampled.still_open(other_menu, other_rename, other_popups),
+                                    sampled
+                                        == chrome_damage::PopupPresence::sample(
+                                            other_menu,
+                                            other_rename,
+                                            other_popups
+                                        )
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
