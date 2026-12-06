@@ -6872,6 +6872,38 @@ started. The cause is not yet profiled: the only snapshot change is one `Copy` f
 through a `const fn` accessor in `collect_mode_fields`, so struct layout or code placement is
 the first suspect.
 
+**137.13 gate re-run after 137.C9** (2026-12-06, quiet slot granted: Tasks 136 and 154 paused).
+Two interleaved pairs, base binary `fd237d8c` (`regate13_1`, `regate13_2`) against `417ebd95`.
+Before each run: 1-minute load 13.2 → 8.2 → 5.6 → 5.6, falling; CPU PSI `some avg10`
+0.04–0.63; `vmstat` 94–96% idle, except one sample of 79% idle (18% user) at the start of
+pair 2's base run, so pair 2's base may be slowed and its "after" deltas biased faster.
+
+| ID                                 | Pair 1                      | Pair 2                       |
+| ---------------------------------- | --------------------------- | ---------------------------- |
+| `80x24_dirty`                      | [−5.9% +2.3% +12.3%] n.s.   | [−13.1% −3.5% +6.4%] n.s.    |
+| `80x24_clean`                      | [−2.2% −1.5% −0.7%]         | [−0.5% +0.3% +0.9%] n.s.     |
+| `80x24_partial_dirty`              | [−16.0% −1.5% +16.0%] n.s.  | [−9.3% +5.3% +22.5%] n.s.    |
+| `80x24_dirty_cjk`                  | [−16.1% −0.9% +18.7%] n.s.  | [−7.3% +8.4% +26.7%] n.s.    |
+| `80x24_dirty_combining`            | [−14.2% +6.7% +31.3%] n.s.  | [−3.8% +16.5% +41.0%] n.s.   |
+| `80x24_dirty_emoji_zwj_flags`      | [−19.0% −2.7% +15.7%] n.s.  | [−4.5% +13.3% +35.6%] n.s.   |
+| `80x24_dirty_mixed`                | [−15.2% −3.0% +11.8%] n.s.  | [−21.2% −8.3% +5.7%] n.s.    |
+| `snapshot_10k_scrollback_dirty`    | [−0.4% +0.8% +2.1%] n.s.    | [−27.7% −17.1% −6.0%]        |
+| `snapshot_10k_scrollback_clean`    | [−0.1% +0.4% +0.8%] n.s.    | [−3.6% −2.9% −2.3%]          |
+| `command_blocks/clean/0`           | [−1.5% −1.1% −0.8%]         | [−0.6% −0.3% −0.0%] n.s.     |
+| `command_blocks/text_change/0`     | [−5.0% −4.6% −4.1%]         | [−2.9% −2.2% −1.5%]          |
+| `command_blocks/clean/500`         | [−7.9% −7.5% −7.1%]         | [−3.4% −2.8% −2.1%]          |
+| `command_blocks/text_change/500`   | [−0.5% +0.0% +0.4%] n.s.    | [−4.2% −3.3% −2.2%]          |
+| `command_blocks/clean/10000`       | [−4.2% −3.9% −3.5%]         | [−2.1% −1.8% −1.5%]          |
+| `command_blocks/text_change/10000` | [−3.8% −3.4% −3.0%]         | [−0.3% −0.1% +0.2%] n.s.     |
+
+**Result.** The three IDs that failed are fixed: `command_blocks/text_change/0` −4.6% / −2.2%,
+`snapshot_10k_scrollback_dirty` +0.8% (n.s.) / −17.1% (disturbed pair), and
+`command_blocks/text_change/500` +0.0% / −3.3%. Every tight-interval ID is within 5% in both
+pairs. One 10-sample `dirty` ID has its mean over 5% in both pairs and is reported to the
+orchestrator with its intervals, not called (gate procedure): `80x24_dirty_combining`, +6.7%
+[−14.2%, +31.3%] and +16.5% [−3.8%, +41.0%], neither significant. `dirty_emoji_zwj_flags`
+(+13.3%) and `dirty_cjk` (+8.4%) are over 5% in pair 2 only.
+
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
 **Goal.** On macOS, Option can act as Alt for terminal input, so Option+b sends `ESC b`
