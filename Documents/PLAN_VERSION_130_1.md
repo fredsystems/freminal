@@ -4801,6 +4801,7 @@ recommendation is reported back before implementation.
 - **D2:** (c). The spec is silent, so kitty's observed behaviour is the tie-breaker; 136.1 establishes it from kitty's docs and observable behaviour (clean room, no copied code). If kitty has no clear rule, fall back to (a): the anchor follows its origin cell through `ReflowRemap::map_cell` and the image is clipped at the right edge.
 - **D3:** (a). Over the cap the oldest placement is evicted; `MAX_PLACEMENTS_PER_SCREEN = 4096`, `MAX_VIRTUAL_PLACEMENTS_PER_SCREEN = 4096`.
 - **D4:** (b). The base fill is drawn per cell, only under default-background cells and outside the grid. Revisit if 136.1 shows kitty's opacity handling differs.
+  **Revised by the user (2026-12-06), after 136.1:** kitty's behaviour. At `background_opacity < 1` only default-background cells are translucent; cells with any other background are opaque. The base fill stays per cell, under default-background cells and outside the grid. kitty's `transparent_background_colors` list (OSC 21) is a follow-up absorbed by Task 144 (v0.13.2).
 - **D5:** (b). **The spec's rule wins over kitty's:** after a placement the cursor moves right by the placement rectangle's columns and down by its rows (spec, "Controlling displayed image layout": "the cursor must be moved to the right by the number of cols in the image placement rectangle and down by the number of rows"). kitty's down-by-rows − 1 is recorded as a deliberate difference in `KITTY_PROTOCOL_REFERENCE.md`. `C=1` and relative placements still do not move the cursor.
 - **D6:** (a). The page area is the DECSTBM rows intersected with the DECLRMM columns (when DECLRMM is set).
 
@@ -4896,7 +4897,7 @@ below it, and a placement made with the cursor below the region still scrolls th
 Freminal keeps a cursor that started inside the region on the bottom margin (as LF/IND at the
 bottom margin do, DEC STD 070) and makes no region scroll for a cursor that started outside it
 (it scrolls the screen instead). kitty's result there follows from the order of its checks, not
-from a stated rule, and the spec calls the case undefined.
+from a stated rule, and the spec calls the case undefined. **Accepted by the user (2026-12-06)** as a documented difference.
 
 _Scrolling._ kitty moves placements on index-up (LF/IND at the bottom margin, SU, ED 22's
 scroll) and index-down (RI at the top margin, SD); **IL and DL do not move placements**
@@ -4974,7 +4975,8 @@ in the snapshot's extended window, so a child whose parent's placeholders have a
 window is not drawn (**differs from kitty**). Reason: matching kitty means keeping rendering-
 derived state for rows after they leave the window, or scanning the whole scrollback for
 placeholder cells on every resolution (O(scrollback rows) per snapshot); the bound is cost, and
-the case only arises once the parent itself is scrolled out of view. A child of an evicted
+the case only arises once the parent itself is scrolled out of view (**accepted by the user,
+2026-12-06**, as a documented difference). A child of an evicted
 non-virtual parent is deleted (kitty).
 
 _B9 and draw order (D4 revisit trigger)._ kitty's `background_opacity` applies **only to cells
@@ -5229,11 +5231,13 @@ Tests (rewritten): the sixel tests in `B/buffer/mod.rs`, `eviction.rs`,
 
 #### 136.16 — B9
 
-Scope (D4 (b)): `freminal/src/gui/renderer/gpu.rs` (base fill), `vertex.rs` (background
+Scope (D4 as revised): `freminal/src/gui/renderer/gpu.rs` (base fill), `bg_inst.frag` (opacity applies to default backgrounds only), `vertex.rs` (background
 instances), `pixel_harness.rs` (`translucent_base_fill_pixel_tests`), and tests.
 
-What: explicit-background cells composite once at `background_opacity < 1` under DECSCNM and
-an OSC 11 override, per D4. The B9 characterisation test is rewritten to the corrected value.
+What (D4 as revised): at `background_opacity < 1` only default-background cells are
+translucent; every explicit (non-default) background is drawn opaque, under DECSCNM and under an
+OSC 11 override too; the base fill is drawn only under default-background cells and outside the
+grid, so nothing composites twice. The B9 characterisation test is rewritten to the corrected value.
 Verification adds `cargo xtask check-gl-pixel`; `instanced_bg*` within the 5% gate.
 
 #### 136.17 — Feature-query table re-audit
