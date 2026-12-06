@@ -134,12 +134,15 @@ pub fn is_discarded(c: char) -> bool {
 /// a tail back until the rest arrives.
 #[must_use]
 pub fn decode_terminal_text(bytes: &[u8]) -> Cow<'_, str> {
-    let decoded = String::from_utf8_lossy(bytes);
     // Printable ASCII is valid, discards nothing and is the commonest chunk,
-    // so a byte scan answers it without decoding code points.
-    if decoded.bytes().all(|b| matches!(b, b' '..=b'~')) {
-        return decoded;
+    // so a byte scan answers it before any UTF-8 decoding (the lossy decoder
+    // walks the chunk in maximal subparts, which is wasted work here).
+    if bytes.iter().all(|b| matches!(b, b' '..=b'~'))
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return Cow::Borrowed(text);
     }
+    let decoded = String::from_utf8_lossy(bytes);
     if !decoded.chars().any(is_discarded) {
         return decoded;
     }

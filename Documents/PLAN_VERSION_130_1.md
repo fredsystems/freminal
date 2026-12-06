@@ -1347,6 +1347,20 @@ released" issue. Skill `freminal-unicode-tables` and its `agents.md` row added.
 - **Verification:** evidence recorded here; re-measurement in a quiet slot (reported as "ready
   for capture"), never concurrent with an implementer in this worktree.
 - **Schedule:** Task 134, after 134.16 and 134.C2, before the final reviewer pass.
+- **Findings (2026-12-05).** Counters scoped to the criterion timed closure with an
+  `LD_PRELOAD` shim reading a perf counter group at criterion's `clock_gettime` brackets
+  (backtraces identify the closure), plus `perf record -k CLOCK_MONOTONIC` samples filtered to
+  those windows; base `f171cf67` against HEAD, pinned, under load. Timed-routine cycles +3.9% to
+  +6.2% with instructions +0.2% / -0.1%, no extra allocations. Cycle deltas sit in the eviction
+  drop (`_int_free_create_chunk` +25k, `drop_glue<[Cell]>` +10k per iteration; identical cell size
+  and row count) and in a load stall that moved from `handle_data` / `from_vec` to
+  `decode_terminal_text` (same cache misses, about 400 per iteration). In the bench binary the
+  gap follows glibc's allocator state: `tcache_count=0` -3.7%, `tcache_count=65535` +2.7%,
+  `MALLOC_TOP_PAD_=256M` +1.0%, `MALLOC_ARENA_MAX=1` +2.4%, with instructions equal.
+  Conclusion: heap-state sensitivity of the eviction drop, not a code cost. One real code cost was
+  fixed: `decode_terminal_text` ran `String::from_utf8_lossy` before the printable-ASCII
+  shortcut; the scan now runs first (covered by the exhaustive shortcut test); the timed gap
+  moved from +4.1% to +3.5%. A quiet re-capture follows.
 
 ### 134 benchmark record
 
