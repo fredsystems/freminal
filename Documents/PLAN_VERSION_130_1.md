@@ -2520,6 +2520,56 @@ then -4.5%); together with 134.13b's +7.4% / +11.0% and 134.13c's counters (equa
 and allocations, fewer cache misses, sign flipping with glibc's tcache setting), it is recorded
 as heap-state-sensitive. The 134.13 regression line (134.13, 134.13b, 134.13c) is closed.
 
+**Final capture (134.17 + 134.C12 + 134.C29; 2026-12-05, no other lane).** Base `f171cf67` (with
+the identical uncommitted bench edits: alternate-screen, steady-state sustained output, the
+cluster row) against HEAD `9e688148`; the prebuilt bench executables were run directly (cargo
+recompiled crates when switching packages); each side started at load under 3 (2.3–2.8);
+interleaved, twice per side (`j`, `k`); `MALLOC_TRIM_THRESHOLD_=2147483648`, 200 samples, 20 s.
+C12 rows pass with large wins (`seq_200_burst` -11.1% / -10.7%, `lf_eviction_*` -11% to -22%,
+`feed_data_incremental` -20%). **The gate fires on the shaping rows** (over 5% on both clean
+runs): `shape_placeholder_line` +48.8% / +24.2% and +45.6% / +18.6%,
+`shaping_crossframe/shape_visible_persistent_fm_cache` +12.9% / +13.0%,
+`shape_visible_scroll_by_one_line` +16.0% / +17.7%, `shaping_ligatures/shape_visible`
+`ligatures_off` +42.8% / +16.3% and `ligatures_on` +25.6% / +19.5%, `partial_dirty` +13.0% /
++9.3%. The cluster row (data) is bimodal on both sides (88 ms or ~305 ms per run), so its delta
+is not meaningful. Stopped and reported; no fix applied.
+
+| Benchmark (group/id)                                                    | base j     | HEAD j     | change j    | base k     | HEAD k     | change k     |
+| ----------------------------------------------------------------------- | ---------- | ---------- | ----------- | ---------- | ---------- | ------------ |
+| bench_lf_eviction_at_capacity/compressed                                | 154.415 us | 120.742 us | -21.8%      | 148.007 us | 129.548 us | -12.5%       |
+| bench_lf_eviction_at_capacity/image                                     | 239.394 us | 211.537 us | -11.6%      | 243.528 us | 208.662 us | -14.3%       |
+| bench_lf_eviction_at_capacity/plain                                     | 220.950 us | 192.111 us | -13.1%      | 219.637 us | 189.483 us | -13.7%       |
+| bench_lf_eviction_at_capacity/prompts                                   | 216.738 us | 192.419 us | -11.2%      | 223.470 us | 186.087 us | -16.7%       |
+| bench_lf_eviction_long_run/plain/10000                                  | 21.014 ms  | 16.873 ms  | -19.7%      | 20.921 ms  | 17.302 ms  | -17.3%       |
+| bench_lf_eviction_scaling/plain/1000                                    | 160.643 us | 128.382 us | -20.1%      | 162.614 us | 127.748 us | -21.4%       |
+| bench_lf_eviction_scaling/plain/10000                                   | 228.970 us | 184.802 us | -19.3%      | 218.906 us | 183.585 us | -16.1%       |
+| bench_lf_eviction_scaling/plain/50000                                   | 257.313 us | 223.560 us | -13.1%      | 256.582 us | 222.453 us | -13.3%       |
+| bench_lf_flatten_at_capacity/lf_then_flatten_steady_state/100           | 64.481 us  | 16.560 us  | -74.3%      | 77.230 us  | 16.272 us  | -78.9%       |
+| bench_lf_flatten_at_capacity/lf_then_flatten_steady_state/24            | 5.881 us   | 5.921 us   | +0.7%       | 5.663 us   | 5.698 us   | +0.6%        |
+| bench_sustained_output_at_capacity/seq_200_burst                        | 28.399 us  | 25.234 us  | -11.1%      | 28.648 us  | 25.586 us  | -10.7%       |
+| instanced_fg/build_fg_instances/200x50                                  | 927.646 us | 897.841 us | -3.2%       | 938.638 us | 898.381 us | -4.3%        |
+| instanced_fg/build_fg_instances/80x24                                   | 768.351 us | 752.656 us | -2.0%       | 765.642 us | 765.205 us | -0.1%        |
+| instanced_fg_atlas_rasterization/build_fg_instances_cold_atlas/200x50   | 930.903 us | 880.777 us | -5.4%       | 931.319 us | 883.913 us | -5.1%        |
+| instanced_fg_partial_dirty/build_fg_instances_all_rows/200x50           | 184.974 us | 151.472 us | -18.1%      | 186.427 us | 153.862 us | -17.5%       |
+| instanced_fg_partial_dirty/build_fg_instances_one_row/200x50            | 3.717 us   | 3.032 us   | -18.4%      | 3.669 us   | 3.027 us   | -17.5%       |
+| render_terminal_text/feed_data_incremental/1000_lines                   | 1.839 ms   | 1.458 ms   | -20.7%      | 1.843 ms   | 1.465 ms   | -20.5%       |
+| render_terminal_text/feed_data_incremental/100_lines                    | 179.864 us | 144.208 us | -19.8%      | 179.186 us | 144.724 us | -19.2%       |
+| render_terminal_text_snapshot/build_snapshot_after_ansi_feed            | 31.123 us  | 19.910 us  | -36.0%      | 30.594 us  | 20.490 us  | -33.0%       |
+| render_terminal_text_snapshot/build_snapshot_after_feed_cjk             | 44.952 us  | 37.455 us  | -16.7%      | 43.621 us  | 38.395 us  | -12.0%       |
+| render_terminal_text_snapshot/build_snapshot_after_feed_combining       | 46.958 us  | 34.865 us  | -25.8%      | 46.606 us  | 33.000 us  | -29.2%       |
+| render_terminal_text_snapshot/build_snapshot_after_feed_emoji_zwj_flags | 42.074 us  | 36.583 us  | -13.1%      | 41.750 us  | 36.647 us  | -12.2%       |
+| render_terminal_text_snapshot/build_snapshot_after_feed_mixed           | 55.765 us  | 38.410 us  | -31.1%      | 56.334 us  | 35.001 us  | -37.9%       |
+| shape_placeholder_line/typical_w80                                      | 410.385 us | 610.852 us | +48.8% OVER | 537.314 us | 667.462 us | +24.2% OVER  |
+| shape_placeholder_line/wide_w200                                        | 416.217 us | 605.985 us | +45.6% OVER | 582.504 us | 690.681 us | +18.6% OVER  |
+| shaping_crossframe/shape_visible_identical_redraw                       | 15.479 us  | 15.791 us  | +2.0%       | 15.350 us  | 15.898 us  | +3.6%        |
+| shaping_crossframe/shape_visible_persistent_fm_cache                    | 390.008 us | 440.355 us | +12.9% OVER | 388.413 us | 438.716 us | +13.0% OVER  |
+| shaping_crossframe/shape_visible_scroll_by_one_line                     | 198.163 us | 229.859 us | +16.0% OVER | 198.063 us | 233.056 us | +17.7% OVER  |
+| shaping_ligatures/shape_visible/ligatures_off                           | 514.974 us | 735.448 us | +42.8% OVER | 669.976 us | 779.274 us | +16.3% OVER  |
+| shaping_ligatures/shape_visible/ligatures_on                            | 909.146 us | 1.142 ms   | +25.6% OVER | 1.094 ms   | 1.307 ms   | +19.5% OVER  |
+| shaping_ligatures/shape_visible_cache_hit                               | 5.799 us   | 6.006 us   | +3.6%       | 5.844 us   | 5.925 us   | +1.4%        |
+| shaping_ligatures/shape_visible_clusters                                | 306.010 ms | 88.131 ms  | -71.2%      | 88.188 ms  | 303.009 ms | +243.6% OVER |
+| shaping_ligatures/shape_visible_partial_dirty_200x50                    | 26.688 us  | 30.145 us  | +13.0% OVER | 27.181 us  | 29.704 us  | +9.3% OVER   |
+
 ## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
 
 **Goal.** Fix every protocol-level graphics deviation that does not need the placement-model
