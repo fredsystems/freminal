@@ -6773,6 +6773,26 @@ changed" rule was rejected because a skipped-draw frame can apply a load unobser
 later clear undetected. One existing test (`configuring_and_clearing_an_image_are_each_detected_
 through_the_real_writer`) changed to follow the new `Clearing` state and consumption path; on
 screen nothing changes.
+Both accepted by the orchestrator (the three-state presence as more correct than a cache rule,
+and that test's update as following the new state).
+
+**Third capture, after the second trim (2026-12-06, 23:04:10Z–23:07:05Z).** Same method (quiet
+check before every side: PSI `some avg10` 0.00, vmstat idle 94.2–96.2%). Head `107a92ac`.
+Criterion mean, run 1 / run 2:
+
+| ID                                        | Base 46a0 (ns) | Base153 (ns)  | Head (ns)     | vs 46a0         | vs base153      |
+| ----------------------------------------- | -------------- | ------------- | ------------- | --------------- | --------------- |
+| `evaluate_dirty_steady_frame`             | 62.79 / 62.25  | 62.54 / 62.58 | 71.43 / 71.73 | +13.8% / +15.2% | +14.2% / +14.6% |
+| `evaluate_dirty_image_style_change`       | 62.68 / 62.17  | 62.19 / 62.15 | 70.30 / 70.79 | +12.2% / +13.9% | +13.0% / +13.9% |
+| `stage_chrome_steady_frame`               | 58.94 / 59.48  | —             | 32.92 / 32.68 | −44.1% / −45.1% | —               |
+| `pointer_gate_move_within_content`        | 90.52 / 91.91  | —             | 93.53 / 95.59 | +3.3% / +4.0%   | —               |
+| `pointer_gate_move_into_fold_placeholder` | 90.77 / 91.61  | —             | 94.38 / 95.82 | +4.0% / +4.6%   | —               |
+
+The pointer check is now inside the gate and chrome staging stays 44–45% faster. The dirty
+decision got worse with the second trim (steady +5–6% before it, +14–15% now, both against
+base153, whose numbers did not move), so the three-state presence change costs about 5 ns more
+on every frame than the version it replaced. The task stopped again for the orchestrator's
+ruling.
 
 **Cleanup entries (Task 155).**
 
