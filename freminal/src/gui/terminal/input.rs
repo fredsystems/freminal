@@ -1676,6 +1676,17 @@ const fn is_zoom_wheel(modifiers: Modifiers, super_pressed: bool) -> bool {
     modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.mac_cmd && !super_pressed
 }
 
+/// The most zoom steps one wheel event may queue.
+///
+/// A wheel event's delta is not bounded by the hardware's usual one notch: a
+/// driver, remote-desktop client or synthetic source can report a `Line` or
+/// `Page` delta in the thousands, and each whole notch would queue one deferred
+/// zoom action (each a font rebuild) for a single event. Real wheels and
+/// trackpads stay far below this per event, so the cap never shortens a
+/// genuine gesture, and the font-size range is far narrower than it anyway.
+/// The notches beyond the cap are dropped, not carried to the next event.
+const MAX_WHEEL_ZOOM_STEPS_PER_EVENT: usize = 10;
+
 /// Turn one zoom-gesture wheel event into zoom actions: feed the pane's
 /// [`ZoomWheelAccumulator`](crate::gui::view_state::ZoomWheelAccumulator) and
 /// send one `ZoomIn` (wheel up) or `ZoomOut` (wheel down) per whole notch
@@ -1684,7 +1695,9 @@ const fn is_zoom_wheel(modifiers: Modifiers, super_pressed: bool) -> bool {
 ///
 /// Shared by the normal input path and the search-overlay wheel passthrough,
 /// so Ctrl + wheel behaves identically whether or not the overlay is open.
-/// Returns the number of zoom actions dispatched.
+/// Returns the number of zoom actions dispatched, at most
+/// [`MAX_WHEEL_ZOOM_STEPS_PER_EVENT`]; whole notches beyond the cap are
+/// discarded, not carried over to the next event.
 fn dispatch_wheel_zoom(
     view_state: &mut ViewState,
     input_tx: &Sender<InputEvent>,
@@ -1701,7 +1714,9 @@ fn dispatch_wheel_zoom(
     } else {
         KeyAction::ZoomOut
     };
-    let count = usize::try_from(steps.unsigned_abs()).unwrap_or(0);
+    let count = usize::try_from(steps.unsigned_abs())
+        .unwrap_or(0)
+        .min(MAX_WHEEL_ZOOM_STEPS_PER_EVENT);
     for _ in 0..count {
         dispatch_binding_action(action, view_state, input_tx, snap, deferred_actions);
     }
@@ -6065,6 +6080,32 @@ mod zoom_wheel_tests {
             vec![KeyAction::ZoomOut],
             "one notch per page"
         );
+    }
+
+    #[test]
+    fn one_huge_wheel_event_queues_at_most_the_step_cap() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        let up = ctrl_frame(&snap, &mut view_state, vec![line(1.0e6, CTRL)]);
+        assert_eq!(
+            up.deferred,
+            vec![KeyAction::ZoomIn; MAX_WHEEL_ZOOM_STEPS_PER_EVENT]
+        );
+        let down = ctrl_frame(
+            &snap,
+            &mut view_state,
+            vec![wheel(egui::MouseWheelUnit::Page, -500.0, CTRL)],
+        );
+        assert_eq!(
+            down.deferred,
+            vec![KeyAction::ZoomOut; MAX_WHEEL_ZOOM_STEPS_PER_EVENT]
+        );
+
+        // The notches over the cap were dropped, not carried: the next
+        // ordinary notch is exactly one step.
+        let next = ctrl_frame(&snap, &mut view_state, vec![line(-1.0, CTRL)]);
+        assert_eq!(next.deferred, vec![KeyAction::ZoomOut]);
     }
 
     #[test]

@@ -178,15 +178,6 @@ pub struct Pane {
     /// Whether a bell has fired in this pane and not yet been cleared.
     pub bell_active: bool,
 
-    /// An `ExtractSelection` request was sent outside the widget (e.g. from
-    /// the Edit menu) and the widget has not yet registered it.  The widget
-    /// drains this flag at the start of its next `show()` call and records
-    /// the copy as in flight on `ViewState::copy_request`; the PTY thread's
-    /// reply on `clipboard_rx` is then received without blocking on that or a
-    /// later frame and copied to the system clipboard.  In-widget copies
-    /// register themselves at the point they send the request.
-    pub pending_copy: bool,
-
     /// Per-pane title stack for `SaveWindowTitleToStack` /
     /// `RestoreWindowTitleFromStack` (CSI 22/23 t). Each pane maintains its
     /// own stack so that background shells pushing/popping titles do not
@@ -336,7 +327,6 @@ impl Pane {
             pty_dead_rx: channels.pty_dead_rx,
             title,
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: super::view_state::ViewState::new(),
             echo_off: channels.echo_off,
@@ -1766,7 +1756,6 @@ mod tests {
             pty_dead_rx,
             title: title.to_owned(),
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: ViewState::new(),
             echo_off: Arc::new(AtomicBool::new(false)),

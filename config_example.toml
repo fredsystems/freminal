@@ -678,8 +678,11 @@ limit = 10000
 #     scrolling add up to notches). It needs Ctrl alone; Ctrl+Shift, Ctrl+Alt
 #     and Ctrl+Super + wheel keep their usual behaviour. The wheel event is
 #     consumed, so it is never reported to a mouse-aware application and never
-#     scrolls, even while the search box is open. The same three actions are in
-#     the Window menu.
+#     scrolls, even while the search box is open. It does nothing while a modal
+#     or dialog, a pane-border drag, the right-click context menu, the command
+#     history palette or a scrollbar drag has the wheel. A single wheel event
+#     zooms at most 10 steps.
+#     The same three actions are in the Window menu.
 #
 #   UI:
 #     toggle_menu_bar = (unbound)      (show/hide the menu bar for this session

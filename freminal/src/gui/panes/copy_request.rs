@@ -8,8 +8,12 @@
 //! A copy is a round trip: the GUI sends `InputEvent::ExtractSelection` to the
 //! PTY thread, which owns the buffer, and the PTY thread answers on the pane's
 //! `clipboard_rx` channel. The GUI thread must never wait for that answer, so
-//! [`CopyTracker`] records the request when it is sent and the pane's frame
-//! polls for the answer with `try_recv` on later frames.
+//! [`CopyTracker`] records the request when it is sent and the window's frame
+//! polls for the answer with `try_recv` on later frames. The poll covers every
+//! pane of the window ([`poll_all_panes`]), including panes in background tabs
+//! and panes hidden by a zoom: a copy must complete (and a stalled one must
+//! fail) when its reply arrives or its deadline passes, not when its pane
+//! next happens to be drawn.
 //!
 //! # Matching replies to requests
 //!
@@ -28,6 +32,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
 
+use crate::gui::panes::PaneId;
+use crate::gui::tabs::TabManager;
 use crate::gui::view_state::SelectionState;
 
 /// How long a copy may wait for the PTY thread's reply before it is reported
@@ -65,8 +71,9 @@ pub enum CopyPoll {
     TimedOut,
 }
 
-/// What a frame tells the app about a copy, so it can raise the matching
-/// toast.
+/// The toast a copy outcome calls for. Each outcome is reported on its own:
+/// a frame can complete several copies (one per pane, plus a link copied from
+/// a context menu), and none of them may hide another's toast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyNotice {
     /// Nothing to report.
@@ -75,6 +82,25 @@ pub enum CopyNotice {
     Copied,
     /// A copy got no reply in time.
     Failed,
+}
+
+impl From<&CopyPoll> for CopyNotice {
+    fn from(poll: &CopyPoll) -> Self {
+        match poll {
+            CopyPoll::Quiet => Self::None,
+            CopyPoll::Copied(_) => Self::Copied,
+            CopyPoll::TimedOut => Self::Failed,
+        }
+    }
+}
+
+/// A copy that finished this frame, and the pane it belonged to.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PaneCopyOutcome {
+    /// The pane whose copy finished.
+    pub pane_id: PaneId,
+    /// How it finished: never [`CopyPoll::Quiet`].
+    pub poll: CopyPoll,
 }
 
 /// Per-pane state of the asynchronous copy: at most one copy is in flight.
@@ -160,6 +186,46 @@ impl CopyTracker {
 
         CopyPoll::Quiet
     }
+}
+
+/// Poll the copy tracker of every pane in `tabs` -- the active tab's panes and
+/// those of background tabs, shown or hidden -- and return the copies that
+/// finished. The caller owns what completion means (the clipboard write and
+/// the toast), so shown and hidden panes complete identically.
+pub fn poll_all_panes(tabs: &mut TabManager, now: Instant) -> Vec<PaneCopyOutcome> {
+    let mut outcomes = Vec::new();
+    for tab in tabs.iter_mut() {
+        let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
+            continue;
+        };
+        for pane in panes {
+            let view_state = &mut pane.view_state;
+            let poll =
+                view_state
+                    .copy_request
+                    .poll(&pane.clipboard_rx, now, &mut view_state.selection);
+            if poll != CopyPoll::Quiet {
+                outcomes.push(PaneCopyOutcome {
+                    pane_id: pane.id,
+                    poll,
+                });
+            }
+        }
+    }
+    outcomes
+}
+
+/// Time until the soonest in-flight copy among all panes in `tabs` times out,
+/// or `None` when no pane has a copy in flight. The frame schedules a wake-up
+/// for it so a copy whose reply never arrives still fails on time, even if its
+/// pane is not on screen.
+#[must_use]
+pub fn earliest_copy_deadline(tabs: &TabManager, now: Instant) -> Option<Duration> {
+    tabs.iter()
+        .filter_map(|tab| tab.pane_tree.iter_panes().ok())
+        .flatten()
+        .filter_map(|pane| pane.view_state.copy_request.time_remaining(now))
+        .min()
 }
 
 /// Whether two selections cover the same cells in the same shape. Endpoints
@@ -385,6 +451,163 @@ mod tests {
 
         // The failure is reported only once.
         assert_eq!(tracker.poll(&rx, deadline, &mut sel), CopyPoll::Quiet);
+    }
+
+    /// A two-tab window (tab 0 active) whose panes' reply channels are driven
+    /// by the returned senders, in tab order. Each pane starts with `sel`
+    /// selected.
+    fn window_with_reply_senders(
+        sel: &SelectionState,
+    ) -> (
+        TabManager,
+        Vec<PaneId>,
+        Vec<crossbeam_channel::Sender<String>>,
+    ) {
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(0);
+        let (mut tabs, _input_rxs) = crate::gui::test_support::window_of(&mut ids, 2);
+        let mut pane_ids = Vec::new();
+        let mut senders = Vec::new();
+        for tab in tabs.iter_mut() {
+            let pane = tab.active_pane_mut().unwrap();
+            let (tx, rx) = crossbeam_channel::unbounded::<String>();
+            pane.clipboard_rx = rx;
+            pane.view_state.selection = sel.clone();
+            pane_ids.push(pane.id);
+            senders.push(tx);
+        }
+        tabs.switch_to(0).unwrap();
+        (tabs, pane_ids, senders)
+    }
+
+    fn pane_mut(tabs: &mut TabManager, index: usize) -> &mut crate::gui::panes::Pane {
+        tabs.iter_mut()
+            .nth(index)
+            .and_then(crate::gui::tabs::Tab::active_pane_mut)
+            .unwrap()
+    }
+
+    #[test]
+    fn hidden_pane_reply_completes_its_copy() {
+        let sel = selection(1, 2);
+        let (mut tabs, pane_ids, senders) = window_with_reply_senders(&sel);
+        let t0 = Instant::now();
+        // The copy belongs to the background tab's pane.
+        pane_mut(&mut tabs, 1)
+            .view_state
+            .copy_request
+            .begin(clear_if_unchanged(&sel), t0);
+        senders[1].send("hidden text".to_owned()).unwrap();
+
+        let outcomes = poll_all_panes(&mut tabs, t0);
+
+        assert_eq!(
+            outcomes,
+            vec![PaneCopyOutcome {
+                pane_id: pane_ids[1],
+                poll: CopyPoll::Copied("hidden text".to_owned()),
+            }]
+        );
+        let pane = pane_mut(&mut tabs, 1);
+        assert!(!pane.view_state.copy_request.is_in_flight());
+        assert!(
+            !pane.view_state.selection.has_selection(),
+            "the unchanged selection is cleared on completion"
+        );
+        assert!(
+            pane_mut(&mut tabs, 0).view_state.selection.has_selection(),
+            "the other pane is untouched"
+        );
+    }
+
+    #[test]
+    fn hidden_pane_copy_times_out_without_being_drawn() {
+        let sel = selection(1, 2);
+        let (mut tabs, pane_ids, _senders) = window_with_reply_senders(&sel);
+        let t0 = Instant::now();
+        pane_mut(&mut tabs, 1)
+            .view_state
+            .copy_request
+            .begin(clear_if_unchanged(&sel), t0);
+
+        assert_eq!(poll_all_panes(&mut tabs, t0), Vec::new());
+        let outcomes = poll_all_panes(&mut tabs, t0 + COPY_REPLY_TIMEOUT);
+
+        assert_eq!(
+            outcomes,
+            vec![PaneCopyOutcome {
+                pane_id: pane_ids[1],
+                poll: CopyPoll::TimedOut,
+            }]
+        );
+    }
+
+    #[test]
+    fn copies_that_finish_in_one_poll_are_all_reported() {
+        let sel = selection(1, 2);
+        let (mut tabs, pane_ids, senders) = window_with_reply_senders(&sel);
+        let t0 = Instant::now();
+        // Pane 0's copy times out while pane 1's copy is answered: neither
+        // outcome may displace the other.
+        pane_mut(&mut tabs, 0)
+            .view_state
+            .copy_request
+            .begin(clear_if_unchanged(&sel), t0);
+        let t1 = t0 + COPY_REPLY_TIMEOUT;
+        pane_mut(&mut tabs, 1)
+            .view_state
+            .copy_request
+            .begin(SelectionAfterCopy::Keep, t1);
+        senders[1].send("answer".to_owned()).unwrap();
+
+        let outcomes = poll_all_panes(&mut tabs, t1);
+
+        assert_eq!(
+            outcomes,
+            vec![
+                PaneCopyOutcome {
+                    pane_id: pane_ids[0],
+                    poll: CopyPoll::TimedOut,
+                },
+                PaneCopyOutcome {
+                    pane_id: pane_ids[1],
+                    poll: CopyPoll::Copied("answer".to_owned()),
+                },
+            ]
+        );
+        let notices: Vec<CopyNotice> = outcomes
+            .iter()
+            .map(|outcome| CopyNotice::from(&outcome.poll))
+            .collect();
+        assert_eq!(notices, vec![CopyNotice::Failed, CopyNotice::Copied]);
+    }
+
+    #[test]
+    fn earliest_deadline_covers_hidden_panes() {
+        let sel = selection(1, 2);
+        let (mut tabs, _pane_ids, _senders) = window_with_reply_senders(&sel);
+        let t0 = Instant::now();
+        assert_eq!(earliest_copy_deadline(&tabs, t0), None);
+
+        // Only the background tab's pane has a copy in flight.
+        let later = t0 + Duration::from_millis(500);
+        pane_mut(&mut tabs, 1)
+            .view_state
+            .copy_request
+            .begin(SelectionAfterCopy::Keep, later);
+        assert_eq!(
+            earliest_copy_deadline(&tabs, later),
+            Some(COPY_REPLY_TIMEOUT)
+        );
+
+        // The soonest deadline across panes wins: pane 0's copy began first.
+        pane_mut(&mut tabs, 0)
+            .view_state
+            .copy_request
+            .begin(SelectionAfterCopy::Keep, t0);
+        assert_eq!(
+            earliest_copy_deadline(&tabs, later),
+            Some(Duration::from_millis(1500))
+        );
     }
 
     #[test]

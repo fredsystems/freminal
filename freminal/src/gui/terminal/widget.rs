@@ -10,7 +10,7 @@ use crate::gui::{
     fonts::{FontConfig, setup_font_files},
     icons::ChromeIcon,
     mouse::PreviousMouseState,
-    panes::copy_request::{CopyNotice, CopyPoll, SelectionAfterCopy},
+    panes::copy_request::{CopyNotice, SelectionAfterCopy},
     pointer_motion::PaneHoverTargets,
     published_frame_state::PanePointerReportInputs,
     shaping::ShapedLine,
@@ -2963,7 +2963,6 @@ impl FreminalTerminalWidget {
     /// - `render_state` — per-pane GPU resources (renderer, atlas, vertex buffers).
     /// - `cache` — per-pane dirty-tracking cache for incremental rendering.
     /// - `input_tx` — channel to send keyboard/resize/focus events to the PTY.
-    /// - `clipboard_rx` — received from without blocking each frame to complete the in-flight copy.
     /// - `search_buffer_rx` — receives full-buffer search content from the PTY thread.
     /// - `ui_overlay_open` — suppresses terminal input while a modal or menu dropdown is visible.
     /// - `border_drag_active` — suppresses terminal input and clears any
@@ -2984,11 +2983,11 @@ impl FreminalTerminalWidget {
     ///   broadcast is off or this is not the active pane.
     ///
     /// Returns `(left_mouse_button_pressed, copy_notice, deferred_actions)`.
-    /// `copy_notice` is [`CopyNotice::Copied`] iff text was copied to the
-    /// system clipboard this frame, and [`CopyNotice::Failed`] iff a copy's
-    /// reply did not arrive in time. A copy is asynchronous: it is requested
-    /// on one frame and completes on the frame that finds the PTY thread's
-    /// reply, so the notice can belong to a copy requested earlier.
+    /// `copy_notice` is `CopyNotice::Copied` iff a link was copied to the
+    /// system clipboard from the context menu this frame, and `CopyNotice::None`
+    /// otherwise. Selection copies are asynchronous and are completed (and
+    /// their toasts raised) by the window's per-frame poll of every pane,
+    /// not by this method.
     // Inherently large: the main per-frame terminal widget handler — processes input, handles
     // blink/scroll/mouse, and orchestrates layout. Each section is tightly coupled.
     #[allow(clippy::too_many_lines)]
@@ -3008,7 +3007,6 @@ impl FreminalTerminalWidget {
         render_state: &Arc<Mutex<RenderState>>,
         cache: &mut PaneRenderCache,
         input_tx: &Sender<InputEvent>,
-        clipboard_rx: &Receiver<String>,
         search_buffer_rx: &Receiver<SearchCorpus>,
         ui_overlay_open: bool,
         border_drag_active: bool,
@@ -3023,7 +3021,6 @@ impl FreminalTerminalWidget {
         window_focus: WindowFocus,
         pane_id: crate::gui::panes::PaneId,
         recording_ctx: Option<&freminal_terminal_emulator::recording::RecordingContext<'_>>,
-        pending_copy: &mut bool,
         key_broadcast_targets: &[Sender<InputEvent>],
         present_region: &Arc<Mutex<freminal_windowing::PresentRegion>>,
         split_border_hover: SplitBorderHover,
@@ -3288,36 +3285,14 @@ impl FreminalTerminalWidget {
         // A gutter click never reaches `write_input_to_terminal` (it is outside
         // `terminal_rect`), so its click-to-focus intent is carried here.
         let mut left_mouse_button_pressed = left_mouse_button_pressed_gutter;
-        // Set to `true` iff text is actually copied to the system clipboard
-        // this frame.
+        // Set to `true` iff a link is copied to the system clipboard from the
+        // context menu this frame (selection copies complete elsewhere).
         let mut copied_to_clipboard = false;
-        let mut copy_failed = false;
 
-        // Complete the asynchronous copy. A copy requested outside the widget
-        // (the Edit menu) is registered first so its reply is never seen
-        // before the request it answers; then whatever has arrived is
-        // received without blocking. This runs before this frame's input
-        // handling, which may register a new copy that a later frame
-        // completes. `copy_text()` takes a write lock on the `Context`, so it
-        // must not be called from inside a `ui.input()` closure.
-        if std::mem::take(pending_copy) {
-            view_state.copy_request.begin(
-                SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
-                std::time::Instant::now(),
-            );
-        }
-        match view_state.copy_request.poll(
-            clipboard_rx,
-            std::time::Instant::now(),
-            &mut view_state.selection,
-        ) {
-            CopyPoll::Copied(text) => {
-                ui.ctx().copy_text(text);
-                copied_to_clipboard = true;
-            }
-            CopyPoll::TimedOut => copy_failed = true,
-            CopyPoll::Quiet => {}
-        }
+        // A copy requested here registers itself on `view_state.copy_request`
+        // when it sends its request and is completed by the window's frame
+        // (`poll_all_panes`), which polls every pane whether or not it is
+        // drawn.
         let pane_focus_now = if is_active_pane {
             PaneFocus::Active
         } else {
@@ -5224,21 +5199,10 @@ impl FreminalTerminalWidget {
             &mut copied_to_clipboard,
         );
 
-        // Wake for the copy's deadline. The PTY thread wakes the GUI when it
-        // sends the reply, so this only matters if that wake never arrives;
-        // without it a lost reply would leave the copy in flight until
-        // unrelated activity next produced a frame.
-        if let Some(remaining) = view_state
-            .copy_request
-            .time_remaining(std::time::Instant::now())
-        {
-            cache.request_repaint_after(remaining);
-        }
-
-        let copy_notice = match (copy_failed, copied_to_clipboard) {
-            (true, _) => CopyNotice::Failed,
-            (false, true) => CopyNotice::Copied,
-            (false, false) => CopyNotice::None,
+        let copy_notice = if copied_to_clipboard {
+            CopyNotice::Copied
+        } else {
+            CopyNotice::None
         };
 
         (left_mouse_button_pressed, copy_notice, deferred_actions)

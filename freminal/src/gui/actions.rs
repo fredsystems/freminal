@@ -9,6 +9,7 @@ use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
 use super::panes::PaneId;
+use super::panes::copy_request::SelectionAfterCopy;
 use super::tabs::TabManager;
 use super::window::PerWindowState;
 
@@ -484,7 +485,14 @@ impl super::FreminalGui {
                 }) {
                     error!("Menu Copy: failed to send ExtractSelection to PTY: {e}");
                 } else {
-                    pane.pending_copy = true;
+                    // Register the copy now, with the selection as it is at
+                    // this send: the pane may not be drawn for several frames
+                    // (background tab, hidden by a zoom), and a selection made
+                    // meanwhile must not be mistaken for the one copied.
+                    pane.view_state.copy_request.begin(
+                        SelectionAfterCopy::ClearIfUnchanged(pane.view_state.selection.clone()),
+                        std::time::Instant::now(),
+                    );
                 }
             }
             KeyAction::Paste => {
@@ -1209,7 +1217,6 @@ mod tests {
             command_texts: std::collections::HashMap::new(),
             title: format!("pane-{pane_id}"),
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: ViewState::new(),
             echo_off: Arc::new(AtomicBool::new(false)),
@@ -1768,5 +1775,120 @@ mod follow_up_tests {
             Ok(InputEvent::FocusChange(false)) => {}
             other => panic!("expected FocusChange(false), got {other:?}"),
         }
+    }
+}
+
+/// The Edit menu's Copy registers its copy with the selection as it was when
+/// the request was sent, however long the pane then goes undrawn.
+#[cfg(test)]
+mod menu_copy_tests {
+    use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_common::config::Config;
+    use freminal_common::keybindings::KeyAction;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_windowing::WindowId;
+
+    use crate::gui::FreminalGui;
+    use crate::gui::panes::copy_request::{CopyPoll, PaneCopyOutcome, poll_all_panes};
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::view_state::{LogicalCell, SelectionState};
+
+    fn selection(anchor_row: u64, end_row: u64) -> SelectionState {
+        SelectionState {
+            anchor: Some(LogicalCell {
+                col: 0,
+                row: RowNumber::new(anchor_row),
+            }),
+            end: Some(LogicalCell {
+                col: 4,
+                row: RowNumber::new(end_row),
+            }),
+            ..SelectionState::default()
+        }
+    }
+
+    #[test]
+    fn menu_copy_compares_against_the_selection_at_send_time() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (pane_id, input_rx) = &panes[0][0];
+        let (reply_tx, reply_rx) = crossbeam_channel::unbounded::<String>();
+        {
+            let pane = win
+                .tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("active pane");
+            pane.clipboard_rx = reply_rx;
+            pane.view_state.selection = selection(1, 2);
+        }
+
+        let mut deferred = Vec::new();
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::Copy, &mut deferred);
+
+        assert!(deferred.is_empty(), "Copy is applied directly");
+        assert!(
+            matches!(input_rx.try_recv(), Ok(InputEvent::ExtractSelection { .. })),
+            "the request is sent"
+        );
+        // The copy is in flight from the moment of the send, with no frame
+        // having drawn the pane in between.
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane");
+        assert!(pane.view_state.copy_request.is_in_flight());
+
+        // The user selects something else before the pane is next drawn,
+        // and the reply then arrives.
+        pane.view_state.selection = selection(7, 9);
+        reply_tx.send("copied text".to_owned()).unwrap();
+
+        let outcomes = poll_all_panes(&mut win.tabs, std::time::Instant::now());
+
+        assert_eq!(
+            outcomes,
+            vec![PaneCopyOutcome {
+                pane_id: *pane_id,
+                poll: CopyPoll::Copied("copied text".to_owned()),
+            }]
+        );
+        let pane = win.tabs.active_tab().active_pane().expect("active pane");
+        assert_eq!(
+            pane.view_state.selection.anchor.map(|cell| cell.row),
+            Some(RowNumber::new(7)),
+            "the newer selection survives the copy of the older one"
+        );
+    }
+
+    #[test]
+    fn menu_copy_clears_the_selection_it_copied() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_pane_id, _input_rx) = &panes[0][0];
+        let (reply_tx, reply_rx) = crossbeam_channel::unbounded::<String>();
+        {
+            let pane = win
+                .tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("active pane");
+            pane.clipboard_rx = reply_rx;
+            pane.view_state.selection = selection(1, 2);
+        }
+
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::Copy, &mut Vec::new());
+        reply_tx.send("copied text".to_owned()).unwrap();
+        poll_all_panes(&mut win.tabs, std::time::Instant::now());
+
+        let pane = win.tabs.active_tab().active_pane().expect("active pane");
+        assert!(!pane.view_state.selection.has_selection());
     }
 }

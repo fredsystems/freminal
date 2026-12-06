@@ -2439,6 +2439,25 @@ impl freminal_windowing::App for FreminalGui {
                 Self::dispatch_menu_action(&mut win, action, &mut all_deferred_actions);
             }
 
+            // Complete asynchronous copies for every pane of this window, not
+            // just the ones drawn below: a pane in a background tab (or
+            // hidden by a zoom) still has a reply on its way, and the
+            // clipboard write and any "Copy failed" toast belong to the
+            // moment the reply arrives or the deadline passes. Runs after the
+            // menu actions above so an Edit-menu copy is registered first, and
+            // before the pane loop so a reply is never seen before the
+            // request it answers. `copy_text` takes a write lock on the
+            // `Context`, so this stays outside any `ui.input()` closure.
+            for outcome in
+                panes::copy_request::poll_all_panes(&mut win.tabs, std::time::Instant::now())
+            {
+                let notice = panes::copy_request::CopyNotice::from(&outcome.poll);
+                if let panes::copy_request::CopyPoll::Copied(text) = outcome.poll {
+                    ctx.copy_text(text);
+                }
+                self.raise_copy_toast(notice, window_id, outcome.pane_id);
+            }
+
             // Track repaint needs across all panes.
             let mut shortest_repaint_delay: Option<std::time::Duration> = None;
 
@@ -2993,8 +3012,10 @@ impl freminal_windowing::App for FreminalGui {
                 // show() returns (left_clicked, copy_notice, deferred_key_actions).
                 // left_clicked is true when a primary left-click was pressed inside
                 // this pane's rect — used below for click-to-focus. copy_notice
-                // says whether a copy completed or failed this frame, used
-                // below to route the "Copied to clipboard" / "Copy failed" toast.
+                // says whether a link was copied from the context menu this
+                // frame, used below to route the "Copied to clipboard" toast.
+                // Selection copies are completed by the per-window poll before
+                // the pane loop.
                 // Frame-profiling harness: time only this pane's
                 // `terminal_widget.show()` call (via the `scope_builder`
                 // wrapper), summed across every pane into
@@ -3010,7 +3031,6 @@ impl freminal_windowing::App for FreminalGui {
                             &pane.render_state,
                             &mut pane.render_cache,
                             &pane.input_tx,
-                            &pane.clipboard_rx,
                             &pane.search_buffer_rx,
                             ui_overlay_open,
                             border_drag_active,
@@ -3025,7 +3045,6 @@ impl freminal_windowing::App for FreminalGui {
                             WindowFocus::from_bool(window_focused),
                             pane_id,
                             rec_ctx.as_ref(),
-                            &mut pane.pending_copy,
                             &key_broadcast_targets,
                             &present_region_for_panes,
                             split_border_hover,
@@ -3069,23 +3088,7 @@ impl freminal_windowing::App for FreminalGui {
                 win.published
                     .publish_pane_hover_targets(pane_id, &pane.render_cache.hover_targets);
 
-                match copy_notice {
-                    panes::copy_request::CopyNotice::None => {}
-                    panes::copy_request::CopyNotice::Copied => self.route_freminal_toast(
-                        freminal_common::config::FreminalToastCategory::ClipboardCopy,
-                        crate::gui::toast::ToastKind::Info,
-                        "Copied to clipboard",
-                        None,
-                        crate::gui::toast::ToastPlacement::pane_centered(window_id, pane_id),
-                    ),
-                    panes::copy_request::CopyNotice::Failed => self.route_freminal_toast(
-                        freminal_common::config::FreminalToastCategory::ClipboardCopy,
-                        crate::gui::toast::ToastKind::Warning,
-                        "Copy failed: the terminal did not respond",
-                        None,
-                        crate::gui::toast::ToastPlacement::pane_centered(window_id, pane_id),
-                    ),
-                }
+                self.raise_copy_toast(copy_notice, window_id, pane_id);
 
                 // Drain any egui-blocked raw key events queued
                 // this frame (keypad operators/directional, media,
@@ -3954,6 +3957,19 @@ impl freminal_windowing::App for FreminalGui {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(win.last_window_title.clone()));
             }
 
+            // Wake for the soonest copy deadline among all panes, shown or
+            // not. The PTY thread wakes the GUI when it sends the reply, so
+            // this only matters if that wake never arrives; without it a
+            // lost reply would leave the copy in flight until unrelated
+            // activity next produced a frame. Computed after the pane loop
+            // so a copy requested this frame is covered.
+            if let Some(remaining) =
+                panes::copy_request::earliest_copy_deadline(&win.tabs, std::time::Instant::now())
+            {
+                shortest_repaint_delay =
+                    Some(shortest_repaint_delay.map_or(remaining, |prev| prev.min(remaining)));
+            }
+
             // Stash this frame's own repaint request (drained by
             // `App::take_terminal_requested_delay`): the windowing layer's
             // `effective_repaint_delay` uses it to stand in for
@@ -4579,6 +4595,35 @@ impl freminal_windowing::App for FreminalGui {
 }
 
 impl FreminalGui {
+    /// Raise the toast a copy outcome calls for, centered on the copy's pane
+    /// (the toast layout falls back to the window when that pane is not on
+    /// screen). Every copy outcome of a frame goes through here, so a failure
+    /// and a success in the same frame each get their own toast.
+    fn raise_copy_toast(
+        &self,
+        notice: panes::copy_request::CopyNotice,
+        window_id: WindowId,
+        pane_id: panes::PaneId,
+    ) {
+        use panes::copy_request::CopyNotice;
+
+        let (kind, title) = match notice {
+            CopyNotice::None => return,
+            CopyNotice::Copied => (crate::gui::toast::ToastKind::Info, "Copied to clipboard"),
+            CopyNotice::Failed => (
+                crate::gui::toast::ToastKind::Warning,
+                "Copy failed: the terminal did not respond",
+            ),
+        };
+        self.route_freminal_toast(
+            freminal_common::config::FreminalToastCategory::ClipboardCopy,
+            kind,
+            title,
+            None,
+            crate::gui::toast::ToastPlacement::pane_centered(window_id, pane_id),
+        );
+    }
+
     /// Sample the presence of every dismissible chrome element.
     ///
     /// Called twice per `update()` for the window being rendered — once as

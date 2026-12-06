@@ -95,7 +95,6 @@ pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<In
         command_texts: std::collections::HashMap::new(),
         title: format!("pane-{pane_id}"),
         bell_active: false,
-        pending_copy: false,
         title_stack: TitleStack::new(),
         view_state: ViewState::new(),
         echo_off: Arc::new(AtomicBool::new(false)),

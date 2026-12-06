@@ -2160,7 +2160,14 @@ mod echo_off_event_driven_tests {
                 String::from("/bin/sh"),
                 vec![
                     String::from("-c"),
-                    String::from("stty -echo icanon 2>/dev/null; printf x; sleep 30"),
+                    // The child outlives this call (dropping the
+                    // `run_terminal` result does not kill it) and the test
+                    // runs this 30 times, so it exits on its own after a few
+                    // seconds instead of leaving 30 sleepers behind for the
+                    // rest of the test run. The marker is printed at once and
+                    // the test returns as soon as it is read, far inside this
+                    // window.
+                    String::from("stty -echo icanon 2>/dev/null; printf x; sleep 5"),
                 ],
             )),
             shell: None,
