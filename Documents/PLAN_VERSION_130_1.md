@@ -5780,6 +5780,32 @@ What: a new `[keyboard]` section with `macos_option_as_alt`, typed
 `MacosOptionAsAlt { None, Left, Right, Both }`, default `None`, wired through every step of
 the checklist. No input behaviour yet.
 
+**Done** (2026-12-06, `1bf67c1c`). `MacosOptionAsAlt` and `KeyboardConfig` in `config.rs`,
+wired through `ConfigPartial`, `apply_partial` and the guard test; `[keyboard]` in
+`config_example.toml`; a combo box at the top of the Settings Keybindings tab; the Nix
+module option. Eight config tests and two settings tests.
+
+**Stop raised before 152.2 (2026-12-06): the plan's base-key source loses Shift.** Read from
+winit 0.30.13 (`platform_impl/macos/event.rs`, `view.rs`, `platform/macos.rs`):
+
+- On macOS, `key_without_modifiers` comes from `UCKeyTranslate` with modifiers 0, so it
+  ignores Shift as well as Option. Option+Shift+b would send `ESC b`. kitty and Ghostty send
+  `ESC B`, and so does the 147.24 rule off macOS (`shifted_alt_text_keeps_its_case_after_the_prefix`).
+  The record carries no "Shift but not Option" text: `logical_key` and `text` hold the
+  composed character, and winit's Shift-only helper (`get_logical_key_char`) is private.
+- winit 0.30 has native support: `WindowExtMacOS::set_option_as_alt(OptionAsAlt { None,
+  OnlyLeft, OnlyRight, Both })` (also `WindowAttributesExtMacOS::with_option_as_alt`). For a
+  matching side with neither Control nor Command held, it rebuilds the `NSEvent` with
+  `characters = charactersIgnoringModifiers` (Shift kept, Option dropped) before
+  `interpretKeyEvents` and before building the `KeyEvent`. The modifier flags are kept, so
+  egui still reports `alt` and the record's sides are unchanged.
+- That route needs a windowing mechanism (a `WindowConfig` field and a `WindowHandle` op,
+  like `set_title`), with the policy staying in the GUI. 152.2's decision would then read
+  the held Alt side from `SideModifiers` against the policy, as now planned, but take the
+  text from `Event::Text` (already the base character), not from `KeyIdentity`. It is
+  outside 152.2/152.3's file scope and reverses the 2026-11-19 approach, so it is the
+  orchestrator's decision.
+
 #### 152.2 — The per-side decision in `alt_text`
 
 Scope: `freminal/src/gui/terminal/alt_text.rs` and its tests.
