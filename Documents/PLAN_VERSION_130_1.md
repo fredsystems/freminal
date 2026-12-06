@@ -1506,7 +1506,8 @@ top; a ZWJ sequence the face does not ligate draws its parts side by side.
   not boxed, because they are non-empty for every non-empty row whenever URL detection is on
   (the default), so boxing them adds an allocation per row rebuild; `wide_heads` keeps `usize`
   (the entry size does not depend on the element type, and nothing bounds row width to a
-  `u16`). A test pins `size_of::<RowCacheEntry>() <= 152`. (3) `handle_data` takes an ASCII
+  `u16`). A test pins `size_of::<RowCacheEntry>() <= 152`. The deviation is orchestrator-approved
+  (2026-12-05). (3) `handle_data` takes an ASCII
   shortcut when the chunk is printable ASCII and the previous cell is absent, a printable
   `Ascii` cell or a `Space`: one single-column cluster per byte into a reusable scratch vector,
   no decode, segmentation or previous-cell handle; the equivalence test runs 14 previous-cell
@@ -1600,6 +1601,14 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   before the 134.17 capture is taken (it changes the render path being measured).
   **Ruling (2026-12-05):** accepted as scheduled; kitty's rendering may be observed as a
   tie-breaker, no kitty code copied (GPLv3 clean room); the spec-silent choice is recorded.
+- **Done (134.C29).** Rule (spec-silent, chosen for grid integrity; documented on
+  `build_shaped_glyphs`): a cell's first glyph is always drawn; a further colour glyph is
+  never drawn (it is fitted to a cell and cannot be placed as a mark), so an unfused ZWJ
+  sequence shows its first component inside the cell; a further non-colour glyph is drawn only
+  if its pen position is strictly inside the cell's columns (checked at rebase, where the
+  pixel width is known). Marks over their base are unaffected; single-glyph cells unchanged.
+  kitty's rendering was not observed (no display in the session); the tie-breaker comparison
+  is open for the maintainer by eye.
 - **134.C30 (134.17) — real-font coverage for Thai, Devanagari and Hebrew.** The bundled font
   lacks these scripts, so the real-shaper test checks only what the host can shape. Proposal:
   test-only font fixtures, subset to the code points the tests use (a few kilobytes each),

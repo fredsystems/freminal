@@ -224,6 +224,12 @@ struct TemplateGlyph {
     x_offset_em: f32,
     /// Upward shift, in ems.
     y_offset_em: f32,
+    /// For a further glyph of a cell: the cell's width in columns. Rebasing
+    /// drops the glyph when its pen position (`x_offset_em`, measured from
+    /// the cell origin) is at or beyond that width in pixels, because the
+    /// cell's pixel width is unknown until then. `None` for a cell's first
+    /// glyph, which is never dropped.
+    confined_to_columns: Option<usize>,
 }
 
 /// Two-generation, content-addressed cache of [`GlyphTemplate`]s, owned by
@@ -1136,7 +1142,9 @@ fn shape_run_canonical(
 /// `col_start`).
 ///
 /// `pixels_per_em` turns the template's em-fraction offsets (a mark's
-/// font-given position over its base) into pixels.
+/// font-given position over its base) into pixels. A further glyph of a cell
+/// whose pen position then lies at or beyond the cell's right edge is
+/// dropped (see [`build_shaped_glyphs`] for the rule).
 ///
 /// The metadata always comes from `run` — the caller — never from whatever
 /// run originally produced the template. That is what makes a run-cache hit
@@ -1153,6 +1161,12 @@ fn build_shaped_run_from_template(
     let col_start_f: f32 = run.col_start.approx_as::<f32>().unwrap_or(0.0);
     let glyphs = template
         .iter()
+        .filter(|g| {
+            g.confined_to_columns.is_none_or(|columns| {
+                let span_px = columns.approx_as::<f32>().unwrap_or(0.0) * cell_width;
+                g.x_offset_em * pixels_per_em < span_px
+            })
+        })
         .map(|g| ShapedGlyph {
             x_px: g
                 .x_offset_em
@@ -1192,6 +1206,8 @@ struct CellGlyphs {
     cell: usize,
     /// Index in the output vector of the cell's first glyph.
     first_glyph: usize,
+    /// The cell's width in columns: the columns of its first glyph.
+    columns: usize,
     /// Glyphs of the cell seen so far.
     glyph_count: usize,
     /// The first glyph's `(x_offset, y_offset)` in font units.
@@ -1316,6 +1332,18 @@ impl<'a> RunCells<'a> {
 /// font puts a mark over its base.  In a cell of several glyphs every glyph
 /// carries its offsets (right-to-left output lists a mark before its base);
 /// a glyph alone in its cell sits on the grid with no offset.
+///
+/// Every glyph of a cell stays inside the cell's column span, because glyphs
+/// drawn into the neighbouring cells would cover their content. The rule
+/// (terminal specifications are silent on it; this keeps the grid intact):
+/// the cell's first glyph is always drawn; a further colour (emoji) glyph is
+/// never drawn, since a colour glyph is fitted to a cell width and cannot be
+/// shifted or clipped to a mark's position, so an unfused ZWJ sequence shows
+/// its first component in the cell; any other further glyph is drawn only
+/// when its pen position (cell origin plus the advances before it plus its
+/// own x offset) lies inside the span, a test made when the template is
+/// rebased to pixels (see `confined_to_columns`).  A mark positioned over
+/// its base starts inside the span and is unaffected.
 fn build_shaped_glyphs(
     shaped: &ShaperOutput<'_>,
     run_text: &str,
@@ -1352,7 +1380,15 @@ fn build_shaped_glyphs(
         // A further glyph of the cell the previous glyph belongs to: it
         // advances no columns and is placed by the font.
         if let Some(cell) = current_cell.as_mut().filter(|c| c.cell == cell_idx) {
-            if cell.glyph_count == 1
+            let pen_before = cell.pen;
+            cell.pen = cell.pen.saturating_add(position.x_advance);
+            cell.glyph_count += 1;
+            if is_color {
+                // A colour glyph is fitted to a cell width: a further one
+                // cannot be placed inside the cell, so it is not drawn.
+                continue;
+            }
+            if cell.glyph_count == 2
                 && let Some(first) = glyphs.get_mut(cell.first_glyph)
             {
                 first.x_offset_em = to_em(cell.first_offset.0);
@@ -1368,21 +1404,12 @@ fn build_shaped_glyphs(
                     cell_width: 0,
                     source_char: '\0',
                 },
-                x_offset_em: to_em(cell.pen.saturating_add(position.x_offset)),
+                x_offset_em: to_em(pen_before.saturating_add(position.x_offset)),
                 y_offset_em: to_em(position.y_offset),
+                confined_to_columns: Some(cell.columns),
             });
-            cell.pen = cell.pen.saturating_add(position.x_advance);
-            cell.glyph_count += 1;
             continue;
         }
-
-        current_cell = Some(CellGlyphs {
-            cell: cell_idx,
-            first_glyph: glyphs.len(),
-            glyph_count: 1,
-            first_offset: (position.x_offset, position.y_offset),
-            pen: position.x_advance,
-        });
 
         // Determine how many input characters this glyph covers: from its
         // cell up to the cell of the next glyph that starts a different cell,
@@ -1401,6 +1428,15 @@ fn build_shaped_glyphs(
             // Defensive: glyph covers zero characters (shouldn't happen).
             char_widths.get(cell_idx).copied().unwrap_or(1)
         };
+
+        current_cell = Some(CellGlyphs {
+            cell: cell_idx,
+            first_glyph: glyphs.len(),
+            columns: cw,
+            glyph_count: 1,
+            first_offset: (position.x_offset, position.y_offset),
+            pen: position.x_advance,
+        });
 
         // Source char, but only for single-char clusters — a ligature spanning
         // multiple chars, or a cell with combining marks, has no single source
@@ -1423,6 +1459,7 @@ fn build_shaped_glyphs(
             },
             x_offset_em: 0.0,
             y_offset_em: 0.0,
+            confined_to_columns: None,
         });
     }
 
@@ -1455,6 +1492,7 @@ fn build_tofu_glyphs(
             },
             x_offset_em: 0.0,
             y_offset_em: 0.0,
+            confined_to_columns: None,
         });
 
         col += cw;
@@ -4108,6 +4146,25 @@ mod cell_cluster_shaping {
         widths: &[usize],
         cell_width: f32,
     ) -> Vec<TemplateGlyph> {
+        place_in_face(
+            infos,
+            positions,
+            text,
+            widths,
+            cell_width,
+            FaceId::PrimaryRegular,
+        )
+    }
+
+    /// [`place`] for glyphs of `face_id` (the emoji face makes them colour).
+    fn place_in_face(
+        infos: &[harfrust::GlyphInfo],
+        positions: &[harfrust::GlyphPosition],
+        text: &str,
+        widths: &[usize],
+        cell_width: f32,
+        face_id: FaceId,
+    ) -> Vec<TemplateGlyph> {
         build_shaped_glyphs(
             &ShaperOutput {
                 infos,
@@ -4117,10 +4174,30 @@ mod cell_cluster_shaping {
             text,
             widths,
             0,
-            FaceId::PrimaryRegular,
-            false,
+            face_id,
+            face_id == FaceId::Emoji,
             cell_width,
         )
+    }
+
+    /// Place and then rebase onto a run at `col_start` with 10px columns and
+    /// 20px per em: the glyphs the renderer would be given.
+    fn drawn(
+        infos: &[harfrust::GlyphInfo],
+        positions: &[harfrust::GlyphPosition],
+        text: &str,
+        widths: &[usize],
+        face_id: FaceId,
+    ) -> Vec<ShapedGlyph> {
+        let template = place_in_face(infos, positions, text, widths, 1.0, face_id);
+        let run = TextRun {
+            col_start: 0,
+            text: text.to_string(),
+            char_widths: widths.to_vec(),
+            face_id,
+            ..make_one_cell_run()
+        };
+        build_shaped_run_from_template(&run, &template, 10.0, 20.0).glyphs
     }
 
     // -- run text and widths --
@@ -4440,11 +4517,13 @@ mod cell_cluster_shaping {
                 glyph: glyph(1, 1, 0.0),
                 x_offset_em: 0.0,
                 y_offset_em: 0.0,
+                confined_to_columns: None,
             },
             TemplateGlyph {
                 glyph: glyph(2, 0, 0.0),
                 x_offset_em: 0.25,
                 y_offset_em: 0.5,
+                confined_to_columns: Some(1),
             },
         ];
         let shaped = build_shaped_run_from_template(&run, &template, 10.0, 20.0);
@@ -4476,6 +4555,132 @@ mod cell_cluster_shaping {
         }
     }
 
+    // -- confinement to the cell's columns --
+
+    /// A ZWJ sequence the font does not fuse is three colour glyphs, each
+    /// with a full-em advance: only the first is drawn, in the cell's two
+    /// columns, and the cell after it keeps its own column.
+    #[test]
+    fn an_unfused_colour_sequence_draws_only_its_first_glyph_inside_the_cell() {
+        let text = "a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}b";
+        let widths = [1, 2, 0, 0, 0, 0, 1];
+        // Byte offsets: a=0, man=1, woman and girl share the man's cluster
+        // when merged; b follows the 4+3+4+3+4 bytes of the sequence.
+        let infos = [info(1, 0), info(2, 1), info(3, 1), info(4, 1), info(5, 19)];
+        let positions = [
+            position(600, 0, 0),
+            position(1000, 0, 0),
+            position(1000, 0, 0),
+            position(1000, 0, 0),
+            position(600, 0, 0),
+        ];
+        let glyphs = drawn(&infos, &positions, text, &widths, FaceId::Emoji);
+        assert_eq!(glyphs.len(), 3, "a, the first emoji, b");
+        assert_eq!(glyphs[1].glyph_id, 2);
+        assert_eq!(glyphs[1].cell_width, 2);
+        assert!((glyphs[1].x_px - 10.0).abs() < f32::EPSILON, "column 1");
+        assert_eq!(glyphs[2].glyph_id, 5);
+        assert!((glyphs[2].x_px - 30.0).abs() < f32::EPSILON, "column 3");
+        // Nothing starts between the emoji and the next cell's column.
+        let cell_end = glyphs[1].x_px + 20.0;
+        assert!(glyphs[1..2].iter().all(|g| g.x_px < cell_end));
+    }
+
+    /// A further colour glyph is not drawn even when its pen position is
+    /// inside the span: a colour glyph is fitted to a cell width and cannot
+    /// be placed inside a cell.
+    #[test]
+    fn a_further_colour_glyph_is_dropped_even_when_it_starts_inside_the_cell() {
+        let glyphs = drawn(
+            &[info(1, 0), info(2, 0)],
+            &[position(100, 0, 0), position(100, 0, 0)],
+            "\u{1F468}\u{200D}",
+            &[2, 0],
+            FaceId::Emoji,
+        );
+        assert_eq!(glyphs.len(), 1);
+        assert_eq!(glyphs[0].cell_width, 2);
+    }
+
+    /// A ZWJ sequence the font fuses is one glyph and is unchanged.
+    #[test]
+    fn a_fused_colour_sequence_is_one_glyph_in_its_columns() {
+        let glyphs = drawn(
+            &[info(7, 0)],
+            &[position(1000, 0, 0)],
+            "\u{1F468}\u{200D}\u{1F4BB}",
+            &[2, 0, 0],
+            FaceId::Emoji,
+        );
+        assert_eq!(glyphs.len(), 1);
+        assert_eq!(glyphs[0].cell_width, 2);
+        assert!(glyphs[0].x_px.abs() < f32::EPSILON);
+    }
+
+    /// A mark whose pen position is inside the cell is drawn with its base:
+    /// base advance 12px, mark offset -6px puts it at 6px of a 10px cell.
+    #[test]
+    fn a_mark_starting_inside_the_cell_is_drawn_with_its_base() {
+        let glyphs = drawn(
+            &[info(1, 0), info(2, 0)],
+            &[position(600, 0, 0), position(0, -300, 200)],
+            "e\u{0301}",
+            &[1, 0],
+            FaceId::PrimaryRegular,
+        );
+        assert_eq!(glyphs.len(), 2);
+        assert!(
+            (glyphs[1].x_px - 6.0).abs() < 1e-4,
+            "(600 - 300)/1000 em at 20px"
+        );
+        assert!((glyphs[1].y_offset - 4.0).abs() < 1e-4);
+    }
+
+    /// A further glyph whose pen position is at or beyond the cell's right
+    /// edge is not drawn: base advance 10px of a 10px cell leaves the next
+    /// pen exactly on the edge.
+    #[test]
+    fn a_further_glyph_starting_at_or_past_the_right_edge_is_dropped() {
+        let at_edge = drawn(
+            &[info(1, 0), info(2, 0)],
+            &[position(500, 0, 0), position(500, 0, 0)],
+            "a\u{0301}",
+            &[1, 0],
+            FaceId::PrimaryRegular,
+        );
+        assert_eq!(at_edge.len(), 1, "pen 10px is the edge of a 10px cell");
+        let past_edge = drawn(
+            &[info(1, 0), info(2, 0)],
+            &[position(1000, 0, 0), position(500, 0, 0)],
+            "a\u{0301}",
+            &[1, 0],
+            FaceId::PrimaryRegular,
+        );
+        assert_eq!(past_edge.len(), 1);
+        let inside = drawn(
+            &[info(1, 0), info(2, 0)],
+            &[position(499, 0, 0), position(500, 0, 0)],
+            "a\u{0301}",
+            &[1, 0],
+            FaceId::PrimaryRegular,
+        );
+        assert_eq!(inside.len(), 2, "pen just inside the edge is drawn");
+    }
+
+    /// The span is the cell's columns: a wide cell admits a glyph starting
+    /// in its second column.
+    #[test]
+    fn a_wide_cell_admits_a_further_glyph_in_its_second_column() {
+        let glyphs = drawn(
+            &[info(1, 0), info(2, 0)],
+            &[position(750, 0, 0), position(0, 0, 0)],
+            "\u{4E2D}\u{0301}",
+            &[2, 0],
+            FaceId::PrimaryRegular,
+        );
+        assert_eq!(glyphs.len(), 2, "pen 15px of a 20px cell");
+    }
+
     // -- the real shaper --
 
     /// Through the real shaper and the bundled fonts: every kind of cell takes
@@ -4505,6 +4710,14 @@ mod cell_cluster_shaping {
             );
 
             let face_id = glyphs[0].face_id;
+            if glyphs[0].is_color {
+                // A colour cell draws its first glyph only, whether or not
+                // the face fuses the sequence.
+                assert_eq!(glyphs.len(), 1, "{name}: one colour glyph per cell");
+                assert_eq!(glyphs[0].cell_width, columns, "{name}");
+                assert!(glyphs[0].x_px.abs() < f32::EPSILON, "{name}");
+                continue;
+            }
             let Some(output) = fm.shape_cached(face_id, LigatureShaping::Disabled, cell) else {
                 continue;
             };
