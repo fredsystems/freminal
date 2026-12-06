@@ -2557,6 +2557,17 @@ worktree): 1.80–1.85 ms base, 1.89–2.00 ms HEAD, spread under 3%. Switching 
 placeholder rows to `iter_batched_ref` would remove the timed `FontManager` drop but changes
 what they measure; not applied, decision with the maintainer.
 
+**User ruling (2026-12-05): 134.17b fix pass with candidates A–D.** (A) exact-size `Vec` for
+template re-placement, or filter only templates that hold a confined glyph; identical output.
+(B) skip `mul_add` when the em offset is zero; bit-identical, tested. (C) a fast path for runs
+with no zero-width entries emitting the old glyphs, with an equivalence test against the
+general path (single-code-point lines including wide cells, ligatures on and off, box drawing,
+and a line mixing both kinds so the dispatch boundary is covered). (D) reuse per-run scratch
+vectors. Not authorised: shrinking `TemplateGlyph`. The `iter_batched_ref` change to the
+ligature and placeholder rows awaits the user; those benches stay unchanged. After the pass:
+counters on the seven rows (data), then "ready for capture"; the capture waits for the bench
+answer.
+
 | Benchmark (group/id)                                                    | base j     | HEAD j     | change j    | base k     | HEAD k     | change k     |
 | ----------------------------------------------------------------------- | ---------- | ---------- | ----------- | ---------- | ---------- | ------------ |
 | bench_lf_eviction_at_capacity/compressed                                | 154.415 us | 120.742 us | -21.8%      | 148.007 us | 129.548 us | -12.5%       |
