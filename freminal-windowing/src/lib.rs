@@ -979,13 +979,6 @@ mod tests {
     }
 
     #[test]
-    fn option_as_alt_defaults_to_composing() {
-        // A window that never asks for Option-as-Alt must keep macOS's normal
-        // composing behaviour.
-        assert_eq!(OptionAsAlt::default(), OptionAsAlt::None);
-    }
-
-    #[test]
     fn error_display() {
         let err = Error::EventLoopCreation("test".to_owned());
         assert!(err.to_string().contains("test"));

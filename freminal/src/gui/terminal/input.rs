@@ -1528,6 +1528,9 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     /// Which macOS Option keys act as the Alt prefix key for typed text
     /// (config `[keyboard] macos_option_as_alt`). Ignored on other hosts.
     pub(super) macos_option_as_alt: MacosOptionAsAlt,
+    /// The platform whose Alt / Option rules apply to typed text. Production
+    /// passes [`HostPlatform::CURRENT`].
+    pub(super) host_platform: HostPlatform,
     pub(super) carry: InputCarryState,
 }
 
@@ -1699,6 +1702,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         key_broadcast_targets,
         key_identities,
         macos_option_as_alt,
+        host_platform,
         carry:
             InputCarryState {
                 last_reported_mouse_pos,
@@ -1941,16 +1945,18 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             Event::Text(text)
                 if repeat_characters == Decarm::RepeatKey || previous_key.is_none() =>
             {
-                // Alt is read from the modifiers of the key event this text
-                // belongs to (`text_modifiers`): `Event::Text` carries none
-                // of its own. The prefix is built here, from `?1036` as it
-                // is now, never added to encoded bytes.
+                // Alt is read from the key event this text belongs to:
+                // `Event::Text` carries no modifiers of its own, so off macOS
+                // they are the ones carried from the last key event
+                // (`text_modifiers`) and on macOS the per-side state recorded
+                // for this event. The prefix is built here, from `?1036` as
+                // it is now, never added to encoded bytes.
                 text_inputs(
                     text,
                     text_modifiers,
-                    HostPlatform::CURRENT,
+                    host_platform,
                     macos_option_as_alt,
-                    key_identities.sides_at(event_index).alt,
+                    key_identities.sides_at(event_index),
                     snap.meta_sends_escape,
                 )
             }
@@ -4350,6 +4356,7 @@ mod pointer_moved_frame_path_tests {
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -4419,6 +4426,7 @@ mod pointer_moved_frame_path_tests {
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -4479,6 +4487,7 @@ mod pointer_moved_frame_path_tests {
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -4518,6 +4527,7 @@ mod pointer_moved_frame_path_tests {
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
             carry: result.carry,
         });
 
@@ -4535,12 +4545,23 @@ mod pointer_moved_frame_path_tests {
 mod alt_text_tests {
     use super::*;
     use freminal_terminal_emulator::interface::TerminalEmulator;
-    use freminal_windowing::ModifierSide;
+    use freminal_windowing::{
+        EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition, ModifierSide,
+    };
+    use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, PhysicalKey, SmolStr};
 
     const ALT: Modifiers = Modifiers {
         alt: true,
         ..Modifiers::NONE
     };
+
+    /// The platform and Option-as-Alt policy a test drives the text path
+    /// under.
+    #[derive(Clone, Copy)]
+    struct OptionRules {
+        host_platform: HostPlatform,
+        policy: MacosOptionAsAlt,
+    }
 
     fn snapshot_after(sequence: &[u8]) -> TerminalSnapshot {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
@@ -4548,8 +4569,9 @@ mod alt_text_tests {
         emu.build_snapshot()
     }
 
-    /// The bytes Alt contributes in front of its text on this host: the `ESC`
-    /// prefix everywhere but macOS, where Option composes and sends none.
+    /// The bytes Alt contributes in front of its text on this host under the
+    /// default `none` policy: the `ESC` prefix everywhere but macOS, where
+    /// Option composes and sends none.
     fn alt_prefix() -> &'static [u8] {
         match HostPlatform::CURRENT {
             HostPlatform::MacOs => b"",
@@ -4599,7 +4621,10 @@ mod alt_text_tests {
         drive_configured(
             binding_map,
             snap,
-            MacosOptionAsAlt::None,
+            OptionRules {
+                host_platform: HostPlatform::CURRENT,
+                policy: MacosOptionAsAlt::None,
+            },
             &KeyIdentityTable::default(),
             carried,
             final_mods,
@@ -4607,12 +4632,13 @@ mod alt_text_tests {
         )
     }
 
-    /// [`drive_carrying`] with the Option-as-Alt `policy` and the window's
-    /// key identities (which carry the held Alt side) chosen by the caller.
+    /// [`drive_carrying`] with the platform and Option-as-Alt policy (`rules`)
+    /// and the window's key identities (which carry the held sides) chosen by
+    /// the caller.
     fn drive_configured(
         binding_map: &BindingMap,
         snap: &TerminalSnapshot,
-        policy: MacosOptionAsAlt,
+        rules: OptionRules,
         key_identities: &KeyIdentityTable,
         carried: Modifiers,
         final_mods: Modifiers,
@@ -4639,7 +4665,8 @@ mod alt_text_tests {
             placeholder_rects: &[],
             key_broadcast_targets: &[],
             key_identities,
-            macos_option_as_alt: policy,
+            macos_option_as_alt: rules.policy,
+            host_platform: rules.host_platform,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -4690,54 +4717,202 @@ mod alt_text_tests {
         );
     }
 
-    /// The held-Alt side `alt_side`, as the window's key identities report it
-    /// for every event of the pass.
-    fn alt_held_on(alt_side: ModifierSide) -> KeyIdentityTable {
-        KeyIdentityTable::build(
-            &[text("b")],
-            SideModifiers {
-                alt: alt_side,
-                ..SideModifiers::default()
+    /// A record for the `b` key whose text is `events[0]`, delivered with
+    /// `sides` held.
+    fn text_record(sides: SideModifiers) -> KeyRecord {
+        KeyRecord {
+            physical_key: PhysicalKey::Code(KeyCode::KeyB),
+            location: KeyLocation::Standard,
+            logical_key: WinitKey::Character(SmolStr::new("b")),
+            key_without_modifiers: WinitKey::Character(SmolStr::new("b")),
+            text: Some(SmolStr::new("b")),
+            text_with_all_modifiers: Some(SmolStr::new("b")),
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides,
+            emitted: EmittedEvents {
+                text: Some(EventIndex::new(0)),
+                ..EmittedEvents::default()
             },
-            Vec::new(),
+            queued_at: EventIndex::new(0),
+        }
+    }
+
+    /// Per-side state with only Alt held, on `alt`.
+    fn alt_on(alt: ModifierSide) -> SideModifiers {
+        SideModifiers {
+            alt,
+            ..SideModifiers::default()
+        }
+    }
+
+    /// The bytes sent for one `Event::Text("b")` that the window recorded
+    /// under `recorded` sides, with the window holding `window_sides` before
+    /// the frame and `egui_carried` as the modifiers carried from the last
+    /// key event.
+    fn drive_recorded_text(
+        rules: OptionRules,
+        recorded: SideModifiers,
+        window_sides: SideModifiers,
+        egui_carried: Modifiers,
+    ) -> Vec<Vec<u8>> {
+        let events = vec![text("b")];
+        let table = KeyIdentityTable::build(&events, window_sides, vec![text_record(recorded)]);
+        drive_configured(
+            &BindingMap::default(),
+            &snapshot_after(b""),
+            rules,
+            &table,
+            egui_carried,
+            egui_carried,
+            events,
         )
     }
 
+    const MACOS_ALT_B: [(MacosOptionAsAlt, ModifierSide, &[u8]); 8] = [
+        (MacosOptionAsAlt::None, ModifierSide::Left, b"b"),
+        (MacosOptionAsAlt::None, ModifierSide::Right, b"b"),
+        (MacosOptionAsAlt::Both, ModifierSide::Left, b"\x1bb"),
+        (MacosOptionAsAlt::Both, ModifierSide::Right, b"\x1bb"),
+        (MacosOptionAsAlt::Left, ModifierSide::Left, b"\x1bb"),
+        (MacosOptionAsAlt::Left, ModifierSide::Right, b"b"),
+        (MacosOptionAsAlt::Right, ModifierSide::Left, b"b"),
+        (MacosOptionAsAlt::Right, ModifierSide::Right, b"\x1bb"),
+    ];
+
     #[test]
-    fn the_configured_policy_and_held_alt_side_reach_the_text_decision() {
-        // (policy, held side, bytes Alt+b gives on macOS). Every other host
-        // ignores both and always sends the ESC prefix, so for it the whole
-        // table collapses to ESC b: a policy that changed bytes there would
-        // be a bug.
-        let cases = [
-            (MacosOptionAsAlt::None, ModifierSide::Left, &b"b"[..]),
-            (MacosOptionAsAlt::None, ModifierSide::Right, &b"b"[..]),
-            (MacosOptionAsAlt::Both, ModifierSide::Left, &b"\x1bb"[..]),
-            (MacosOptionAsAlt::Both, ModifierSide::Right, &b"\x1bb"[..]),
-            (MacosOptionAsAlt::Left, ModifierSide::Left, &b"\x1bb"[..]),
-            (MacosOptionAsAlt::Left, ModifierSide::Right, &b"b"[..]),
-            (MacosOptionAsAlt::Right, ModifierSide::Left, &b"b"[..]),
-            (MacosOptionAsAlt::Right, ModifierSide::Right, &b"\x1bb"[..]),
-        ];
-        let snap = snapshot_after(b"");
-        for (policy, side, on_macos) in cases {
-            let sent = drive_configured(
-                &BindingMap::default(),
-                &snap,
-                policy,
-                &alt_held_on(side),
+    fn the_configured_policy_and_recorded_alt_side_reach_the_text_decision_on_macos() {
+        for (policy, side, expected) in MACOS_ALT_B {
+            let sent = drive_recorded_text(
+                OptionRules {
+                    host_platform: HostPlatform::MacOs,
+                    policy,
+                },
+                alt_on(side),
+                SideModifiers::default(),
                 ALT,
-                ALT,
-                vec![text("b")],
             );
-            let expected = match HostPlatform::CURRENT {
-                HostPlatform::MacOs => on_macos,
-                HostPlatform::Other => b"\x1bb",
-            };
             assert_eq!(
                 sent,
                 vec![expected.to_vec()],
-                "policy {policy:?}, held Alt side {side:?}"
+                "policy {policy:?}, recorded Alt side {side:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_platforms_ignore_the_policy_and_the_recorded_sides() {
+        // Off macOS the rule reads the carried egui modifiers only: Alt held
+        // is the prefix whatever the policy or the recorded side says, and no
+        // Alt in egui's modifiers is plain even when a side says Alt is held.
+        for (policy, side, _) in MACOS_ALT_B {
+            let rules = OptionRules {
+                host_platform: HostPlatform::Other,
+                policy,
+            };
+            assert_eq!(
+                drive_recorded_text(rules, alt_on(side), SideModifiers::default(), ALT),
+                vec![b"\x1bb".to_vec()],
+                "policy {policy:?}, recorded Alt side {side:?}, egui Alt"
+            );
+            assert_eq!(
+                drive_recorded_text(
+                    rules,
+                    alt_on(side),
+                    SideModifiers::default(),
+                    Modifiers::NONE
+                ),
+                vec![b"b".to_vec()],
+                "policy {policy:?}, recorded Alt side {side:?}, no egui Alt"
+            );
+        }
+    }
+
+    #[test]
+    fn macos_reads_the_side_from_the_texts_own_record_not_the_window_state() {
+        let left_policy = OptionRules {
+            host_platform: HostPlatform::MacOs,
+            policy: MacosOptionAsAlt::Left,
+        };
+        // The window was holding the right Option before the frame, but this
+        // text's record says the left one: the record decides.
+        assert_eq!(
+            drive_recorded_text(
+                left_policy,
+                alt_on(ModifierSide::Left),
+                alt_on(ModifierSide::Right),
+                ALT
+            ),
+            vec![b"\x1bb".to_vec()]
+        );
+        // And the other way round.
+        assert_eq!(
+            drive_recorded_text(
+                left_policy,
+                alt_on(ModifierSide::Right),
+                alt_on(ModifierSide::Left),
+                ALT
+            ),
+            vec![b"b".to_vec()]
+        );
+    }
+
+    #[test]
+    fn macos_text_is_plain_when_the_record_says_option_is_not_held_whatever_egui_carries() {
+        // The last key event left Alt in the carried egui modifiers, but the
+        // text's own record has no Option held: the text is plain.
+        let rules = OptionRules {
+            host_platform: HostPlatform::MacOs,
+            policy: MacosOptionAsAlt::Both,
+        };
+        assert_eq!(
+            drive_recorded_text(
+                rules,
+                SideModifiers::default(),
+                alt_on(ModifierSide::Left),
+                ALT
+            ),
+            vec![b"b".to_vec()]
+        );
+    }
+
+    #[test]
+    fn macos_text_is_prefixed_from_the_record_even_when_egui_carries_no_alt() {
+        let rules = OptionRules {
+            host_platform: HostPlatform::MacOs,
+            policy: MacosOptionAsAlt::Both,
+        };
+        assert_eq!(
+            drive_recorded_text(
+                rules,
+                alt_on(ModifierSide::Left),
+                SideModifiers::default(),
+                Modifiers::NONE
+            ),
+            vec![b"\x1bb".to_vec()]
+        );
+    }
+
+    #[test]
+    fn macos_command_or_control_in_the_record_blocks_the_prefix() {
+        let rules = OptionRules {
+            host_platform: HostPlatform::MacOs,
+            policy: MacosOptionAsAlt::Both,
+        };
+        let with_command = SideModifiers {
+            super_key: ModifierSide::Left,
+            ..alt_on(ModifierSide::Left)
+        };
+        let with_control = SideModifiers {
+            control: ModifierSide::Left,
+            ..alt_on(ModifierSide::Left)
+        };
+        for recorded in [with_command, with_control] {
+            assert_eq!(
+                drive_recorded_text(rules, recorded, SideModifiers::default(), ALT),
+                vec![b"b".to_vec()],
+                "{recorded:?}"
             );
         }
     }
@@ -4958,6 +5133,7 @@ mod alt_text_tests {
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -4986,6 +5162,7 @@ mod alt_text_tests {
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
             carry: result.carry,
         });
         assert_eq!(result.carry.text_modifiers, Modifiers::NONE);
@@ -5043,6 +5220,7 @@ mod mouse_report_raw_path_tests {
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
             carry,
         });
         input_rx
@@ -5214,6 +5392,7 @@ mod logical_row_seam_tests {
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
             macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -5673,6 +5852,7 @@ mod super_hold_state_tests {
             key_broadcast_targets: &[],
             key_identities: table,
             macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,

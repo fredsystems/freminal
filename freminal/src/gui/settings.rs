@@ -3730,21 +3730,27 @@ mod tests {
     }
 
     #[test]
-    fn macos_option_as_alt_persists_through_draft() {
-        let mut modal = SettingsModal::new(None);
-        let mut cfg = Config::default();
-        cfg.keyboard.macos_option_as_alt = config::MacosOptionAsAlt::Right;
-        modal.open(&cfg, Vec::new(), false);
+    fn macos_option_as_alt_is_saved_by_apply_and_reloads() {
+        let (mut modal, dir) = modal_with_temp_config();
         assert_eq!(
             modal.draft.keyboard.macos_option_as_alt,
-            config::MacosOptionAsAlt::Right,
+            config::MacosOptionAsAlt::None,
             "the draft starts from the committed config"
         );
         modal.draft.keyboard.macos_option_as_alt = config::MacosOptionAsAlt::Both;
-        let applied = modal.draft.clone();
+
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+
         assert_eq!(
-            applied.keyboard.macos_option_as_alt,
+            modal.applied_config().keyboard.macos_option_as_alt,
             config::MacosOptionAsAlt::Both
+        );
+        let reloaded = config::load_config(Some(&dir.path().join("config.toml")))
+            .expect("the saved config loads");
+        assert_eq!(
+            reloaded.keyboard.macos_option_as_alt,
+            config::MacosOptionAsAlt::Both,
+            "the value written by Apply is the value read back"
         );
     }
 

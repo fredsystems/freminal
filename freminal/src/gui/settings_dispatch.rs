@@ -24,8 +24,9 @@ use super::window::PerWindowState;
 /// `[keyboard] macos_option_as_alt` policy.
 ///
 /// The windowing crate owns its own enum so it needs no config types; this is
-/// the one place the two are tied together, used for every terminal window
-/// at creation.
+/// the one place the two are tied together. It is used when a terminal window
+/// is created, on every config apply, and by the Reload Config action, so a
+/// change to the policy reaches windows that are already open.
 pub(super) const fn option_as_alt_for(
     policy: freminal_common::config::MacosOptionAsAlt,
 ) -> freminal_windowing::OptionAsAlt {

@@ -16,14 +16,24 @@
 //! `WindowExtMacOS::set_option_as_alt`: for a named Option key, and with
 //! neither Control nor Command held, winit rewrites the key event so that its
 //! text is the base character with Shift applied and Option dropped (Option+B
-//! is `b`, Option+Shift+B is `B`). This module adds the prefix under exactly
-//! that condition, so the two never disagree: when winit rewrote the event the
-//! text is the base character and gets the prefix; when it did not, the text
-//! is composed (`∫`) and is sent as typed. A held Option side that cannot be
-//! compared with a `Left` or `Right` policy ([`ModifierSide::Unknown`]) is not
-//! a match.
+//! is `b`, Option+Shift+B is `B`). This module adds the prefix under that
+//! condition: when winit rewrote the event the text is the base character and
+//! gets the prefix; when it did not, the text is composed (`∫`) and is sent as
+//! typed.
 //!
-//! Every other platform ignores the policy and treats Alt as the prefix.
+//! winit reads Option, Control and Command from the flags of the key event
+//! itself, so on macOS this module reads them from the per-side modifier state
+//! the window recorded for the same key event ([`SideModifiers`]), not from
+//! egui's modifiers: `Event::Text` carries none, and the ones carried over from
+//! the last `Event::Key` can be stale. The two agree as long as macOS reports
+//! the Option side in the key event's flags. The side comes from the window's
+//! per-side tracker, which on macOS takes sides from the Option key's own event
+//! and from winit's left/right state; a held Option with no side reported
+//! ([`ModifierSide::Unknown`]) is held but matches only the `Both` policy.
+//!
+//! Every other platform ignores the policy and the sides and uses egui's
+//! modifiers: Alt is the prefix unless Ctrl is held (Windows reports `AltGr`
+//! as Ctrl+Alt).
 
 use std::borrow::Cow;
 
@@ -31,7 +41,7 @@ use egui::Modifiers;
 use freminal_common::buffer_states::modes::meta_sends_escape::MetaSendsEscape;
 use freminal_common::config::MacosOptionAsAlt;
 use freminal_terminal_emulator::input::{TerminalInput, collect_alt_text, collect_text};
-use freminal_windowing::ModifierSide;
+use freminal_windowing::{ModifierSide, SideModifiers};
 
 /// The platform whose Alt / Option rules apply.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,10 +70,10 @@ enum TextModifier {
 
 /// Classify held Option for typed text under `policy`.
 ///
-/// Alt is already known to be held. [`MacosOptionAsAlt::Both`] needs nothing
-/// more; `Left` and `Right` need the held side to be that side (or both).
-/// [`ModifierSide::Unknown`] and [`ModifierSide::None`] name no side, so they
-/// match neither.
+/// Option is already known to be held. [`MacosOptionAsAlt::Both`] needs
+/// nothing more; `Left` and `Right` need the held side to be that side (or
+/// both). [`ModifierSide::Unknown`] and [`ModifierSide::None`] name no side,
+/// so they match neither.
 const fn option_modifier(policy: MacosOptionAsAlt, alt_side: ModifierSide) -> TextModifier {
     match (policy, alt_side) {
         (MacosOptionAsAlt::Both, _)
@@ -75,34 +85,47 @@ const fn option_modifier(policy: MacosOptionAsAlt, alt_side: ModifierSide) -> Te
     }
 }
 
-/// Classify `mods` for typed text.
+/// Classify the held modifiers for typed text.
 ///
-/// Ctrl+Alt is never a prefix: on Windows `AltGr` arrives as Ctrl+Alt and the
-/// text it types must reach the application as typed. (On Linux `AltGr` is not
-/// Alt at all.) On macOS Option is the prefix only when `policy` names the
-/// held Option side and Command is not held, which is when winit rewrites the
-/// key event to its base character; Ctrl is excluded above for the same
-/// reason. Other platforms ignore `policy` and `alt_side`.
+/// Off macOS the rule reads egui's `mods`: Alt without Ctrl is the prefix.
+/// Ctrl+Alt is never a prefix because on Windows `AltGr` arrives as Ctrl+Alt
+/// and the text it types must reach the application as typed. (On Linux
+/// `AltGr` is not Alt at all.)
+///
+/// On macOS Option composes, so the rule mirrors winit's: the prefix applies
+/// only when Option is held, neither Control nor Command is held, and `policy`
+/// names the held Option side, all read from `sides`, the state recorded for
+/// the key event the text belongs to. An [`ModifierSide::Unknown`] Control or
+/// Command counts as held, as it does in winit's aggregate flags.
 const fn text_modifier(
     mods: Modifiers,
     platform: HostPlatform,
     policy: MacosOptionAsAlt,
-    alt_side: ModifierSide,
+    sides: SideModifiers,
 ) -> TextModifier {
-    if !mods.alt || mods.ctrl {
-        return TextModifier::Plain;
-    }
     match platform {
-        HostPlatform::MacOs if mods.mac_cmd => TextModifier::Plain,
-        HostPlatform::MacOs => option_modifier(policy, alt_side),
-        HostPlatform::Other => TextModifier::AltPrefix,
+        HostPlatform::Other => {
+            if mods.alt && !mods.ctrl {
+                TextModifier::AltPrefix
+            } else {
+                TextModifier::Plain
+            }
+        }
+        HostPlatform::MacOs => {
+            if !sides.alt.is_held() || sides.control.is_held() || sides.super_key.is_held() {
+                TextModifier::Plain
+            } else {
+                option_modifier(policy, sides.alt)
+            }
+        }
     }
 }
 
 /// The inputs for text typed with `mods` held.
 ///
-/// `policy` is the macOS Option-as-Alt setting and `alt_side` the Alt (Option)
-/// side held for the key event the text belongs to; neither matters off macOS.
+/// `policy` is the macOS Option-as-Alt setting and `sides` the per-side
+/// modifier state of the key event the text belongs to. On macOS only `policy`
+/// and `sides` are read; elsewhere only `mods` is.
 ///
 /// The Alt prefix is built here, as a [`TerminalInput::AltText`], when Alt
 /// applies and `?1036` is set; otherwise the text is collected as plain
@@ -113,11 +136,11 @@ pub(super) fn text_inputs(
     mods: Modifiers,
     platform: HostPlatform,
     policy: MacosOptionAsAlt,
-    alt_side: ModifierSide,
+    sides: SideModifiers,
     meta_sends_escape: MetaSendsEscape,
 ) -> Cow<'static, [TerminalInput]> {
     match (
-        text_modifier(mods, platform, policy, alt_side),
+        text_modifier(mods, platform, policy, sides),
         meta_sends_escape,
     ) {
         (TextModifier::AltPrefix, MetaSendsEscape::Set) => collect_alt_text(text),
@@ -185,6 +208,10 @@ mod tests {
         command: true,
         ..Modifiers::NONE
     };
+    const SHIFT: Modifiers = Modifiers {
+        shift: true,
+        ..Modifiers::NONE
+    };
 
     const ALL_POLICIES: [MacosOptionAsAlt; 4] = [
         MacosOptionAsAlt::None,
@@ -201,8 +228,37 @@ mod tests {
     ];
     const BOTH_META: [MetaSendsEscape; 2] = [MetaSendsEscape::Set, MetaSendsEscape::Reset];
 
-    /// Typed with the default policy and no Alt side: what every case that
-    /// does not depend on the macOS policy uses.
+    /// What a table row expects the text to be sent as.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Expect {
+        /// `ESC` followed by the text.
+        Prefixed,
+        /// The text alone.
+        Plain,
+    }
+
+    /// Per-side state with only Option held, on `alt`.
+    const fn option(alt: ModifierSide) -> SideModifiers {
+        option_with(alt, ModifierSide::None, ModifierSide::None)
+    }
+
+    /// Per-side state with Option on `alt`, Control on `control` and Command
+    /// on `command`.
+    const fn option_with(
+        alt: ModifierSide,
+        control: ModifierSide,
+        command: ModifierSide,
+    ) -> SideModifiers {
+        SideModifiers {
+            shift: ModifierSide::None,
+            control,
+            alt,
+            super_key: command,
+        }
+    }
+
+    /// Typed with the default policy and no modifier sides: what every case
+    /// that does not depend on the macOS policy uses.
     fn typed(
         text: &str,
         mods: Modifiers,
@@ -215,7 +271,7 @@ mod tests {
             mods,
             platform,
             MacosOptionAsAlt::None,
-            ModifierSide::None,
+            SideModifiers::default(),
             meta,
             kitty_flags,
         )
@@ -226,25 +282,29 @@ mod tests {
         mods: Modifiers,
         platform: HostPlatform,
         policy: MacosOptionAsAlt,
-        alt_side: ModifierSide,
+        sides: SideModifiers,
         meta: MetaSendsEscape,
         kitty_flags: u32,
     ) -> Vec<u8> {
         encode(
-            &text_inputs(text, mods, platform, policy, alt_side, meta),
+            &text_inputs(text, mods, platform, policy, sides, meta),
             kitty_flags,
         )
     }
 
-    /// On macOS with `?1036` set and Alt held: `text` as sent for `policy`
-    /// and `alt_side`.
-    fn macos(text: &str, mods: Modifiers, policy: MacosOptionAsAlt, side: ModifierSide) -> Vec<u8> {
+    /// On macOS with `?1036` set: `text` as sent for `policy` and `sides`.
+    fn macos(
+        text: &str,
+        mods: Modifiers,
+        policy: MacosOptionAsAlt,
+        sides: SideModifiers,
+    ) -> Vec<u8> {
         typed_with(
             text,
             mods,
             HostPlatform::MacOs,
             policy,
-            side,
+            sides,
             MetaSendsEscape::Set,
             0,
         )
@@ -302,7 +362,7 @@ mod tests {
             ALT,
             HostPlatform::Other,
             MacosOptionAsAlt::None,
-            ModifierSide::None,
+            SideModifiers::default(),
             MetaSendsEscape::Set,
         );
         assert_eq!(inputs.len(), 1);
@@ -316,7 +376,7 @@ mod tests {
                 ALT,
                 HostPlatform::Other,
                 MacosOptionAsAlt::None,
-                ModifierSide::None,
+                SideModifiers::default(),
                 MetaSendsEscape::Set,
             )
             .is_empty()
@@ -349,29 +409,52 @@ mod tests {
     #[test]
     fn altgr_text_is_never_prefixed() {
         // Windows reports AltGr as Ctrl+Alt; the text it types goes through
-        // as typed, whatever the mode.
-        for platform in [HostPlatform::Other, HostPlatform::MacOs] {
-            for meta in [MetaSendsEscape::Set, MetaSendsEscape::Reset] {
-                assert_eq!(
-                    typed("@", CTRL_ALT, platform, meta, 0),
-                    b"@",
-                    "{platform:?} {meta:?}"
-                );
-            }
+        // as typed, whatever the mode. On macOS the same holds when Control
+        // is held with Option, even under the policy that prefixes Option.
+        for meta in BOTH_META {
+            assert_eq!(
+                typed("@", CTRL_ALT, HostPlatform::Other, meta, 0),
+                b"@",
+                "Other {meta:?}"
+            );
+            assert_eq!(
+                typed_with(
+                    "@",
+                    CTRL_ALT,
+                    HostPlatform::MacOs,
+                    MacosOptionAsAlt::Both,
+                    option_with(ModifierSide::Left, ModifierSide::Left, ModifierSide::None),
+                    meta,
+                    0
+                ),
+                b"@",
+                "MacOs {meta:?}"
+            );
         }
     }
 
     #[test]
-    fn option_text_on_macos_is_plain_whatever_1036_says() {
-        // Option composes characters on macOS; the composed text is sent as
-        // typed, with no prefix, in either `?1036` state.
-        for meta in [MetaSendsEscape::Set, MetaSendsEscape::Reset] {
+    fn option_text_on_macos_is_plain_under_the_default_policy_whatever_1036_says() {
+        // Under the default `none` policy Option composes characters on
+        // macOS; the composed text is sent as typed, with no prefix, in
+        // either `?1036` state and whichever Option key is held.
+        for meta in BOTH_META {
             for text in ["\u{222b}", "b"] {
-                assert_eq!(
-                    typed(text, ALT, HostPlatform::MacOs, meta, 0),
-                    text.as_bytes(),
-                    "{text:?} {meta:?}"
-                );
+                for side in ALL_SIDES {
+                    assert_eq!(
+                        typed_with(
+                            text,
+                            ALT,
+                            HostPlatform::MacOs,
+                            MacosOptionAsAlt::None,
+                            option(side),
+                            meta,
+                            0
+                        ),
+                        text.as_bytes(),
+                        "{text:?} {side:?} {meta:?}"
+                    );
+                }
             }
         }
     }
@@ -388,69 +471,206 @@ mod tests {
         );
     }
 
-    #[test]
-    fn macos_matrix_prefixes_exactly_when_the_option_key_is_rewritten() {
-        // (name, modifiers, whether Ctrl or Cmd is held). Every set holds Alt.
-        let modifier_sets = [
-            ("Alt", ALT, false),
-            ("Alt+Shift", SHIFT_ALT, false),
-            ("Ctrl+Alt", CTRL_ALT, true),
-            ("Cmd+Alt", CMD_ALT, true),
-            ("Ctrl+Cmd+Alt", CTRL_CMD_ALT, true),
-        ];
-        for policy in ALL_POLICIES {
-            for side in ALL_SIDES {
-                // The (policy, side) pairs for which the Option key acts as
-                // Alt, written out literally.
-                let side_matches = match policy {
-                    MacosOptionAsAlt::None => false,
-                    MacosOptionAsAlt::Left => {
-                        matches!(side, ModifierSide::Left | ModifierSide::Both)
-                    }
-                    MacosOptionAsAlt::Right => {
-                        matches!(side, ModifierSide::Right | ModifierSide::Both)
-                    }
-                    MacosOptionAsAlt::Both => true,
-                };
-                for (name, mods, blocked) in modifier_sets {
-                    for meta in BOTH_META {
-                        let prefixed = side_matches && !blocked && meta == MetaSendsEscape::Set;
-                        let expected: &[u8] = if prefixed { b"\x1bb" } else { b"b" };
-                        assert_eq!(
-                            typed_with("b", mods, HostPlatform::MacOs, policy, side, meta, 0),
-                            expected,
-                            "{policy:?} {side:?} {name} {meta:?}"
-                        );
-                    }
-                }
-            }
+    /// Assert every `(policy, per-side state, egui modifiers, expected)` row
+    /// on macOS. The per-side state decides; the egui modifiers are there to
+    /// show that they do not.
+    fn assert_macos_rows(rows: &[(MacosOptionAsAlt, SideModifiers, Modifiers, Expect)]) {
+        for &(policy, sides, mods, expect) in rows {
+            let expected: &[u8] = match expect {
+                Expect::Prefixed => b"\x1bb",
+                Expect::Plain => b"b",
+            };
+            assert_eq!(
+                macos("b", mods, policy, sides),
+                expected,
+                "{policy:?} {sides:?} {mods:?}"
+            );
+            // With `?1036` reset nothing is ever prefixed.
+            assert_eq!(
+                typed_with(
+                    "b",
+                    mods,
+                    HostPlatform::MacOs,
+                    policy,
+                    sides,
+                    MetaSendsEscape::Reset,
+                    0
+                ),
+                b"b",
+                "{policy:?} {sides:?} {mods:?} with ?1036 reset"
+            );
         }
     }
 
     #[test]
-    fn other_platform_matrix_ignores_policy_and_side() {
-        // Off macOS the rule is: prefix iff Alt is held, Ctrl is not, and
-        // `?1036` is set. Cmd (`mac_cmd`) is not part of that rule and does
-        // not block the prefix there.
-        let modifier_sets = [
-            ("Alt", ALT, true),
-            ("Alt+Shift", SHIFT_ALT, true),
-            ("Ctrl+Alt", CTRL_ALT, false),
-            ("Cmd+Alt", CMD_ALT, true),
-            ("Ctrl+Cmd+Alt", CTRL_CMD_ALT, false),
+    fn macos_policy_selects_the_option_side_that_acts_as_alt() {
+        use Expect::{Plain, Prefixed};
+        use MacosOptionAsAlt as P;
+        use ModifierSide as S;
+        assert_macos_rows(&[
+            // policy none: never.
+            (P::None, option(S::None), Modifiers::NONE, Plain),
+            (P::None, option(S::Left), ALT, Plain),
+            (P::None, option(S::Right), ALT, Plain),
+            (P::None, option(S::Both), ALT, Plain),
+            (P::None, option(S::Unknown), ALT, Plain),
+            // policy left.
+            (P::Left, option(S::None), Modifiers::NONE, Plain),
+            (P::Left, option(S::Left), ALT, Prefixed),
+            (P::Left, option(S::Right), ALT, Plain),
+            (P::Left, option(S::Both), ALT, Prefixed),
+            (P::Left, option(S::Unknown), ALT, Plain),
+            // policy right.
+            (P::Right, option(S::None), Modifiers::NONE, Plain),
+            (P::Right, option(S::Left), ALT, Plain),
+            (P::Right, option(S::Right), ALT, Prefixed),
+            (P::Right, option(S::Both), ALT, Prefixed),
+            (P::Right, option(S::Unknown), ALT, Plain),
+            // policy both: any held Option, side known or not.
+            (P::Both, option(S::None), Modifiers::NONE, Plain),
+            (P::Both, option(S::Left), ALT, Prefixed),
+            (P::Both, option(S::Right), ALT, Prefixed),
+            (P::Both, option(S::Both), ALT, Prefixed),
+            (P::Both, option(S::Unknown), ALT, Prefixed),
+        ]);
+    }
+
+    #[test]
+    fn macos_control_or_command_on_any_side_blocks_the_prefix() {
+        use Expect::Plain;
+        use MacosOptionAsAlt as P;
+        use ModifierSide as S;
+        assert_macos_rows(&[
+            // Control held on any side blocks the prefix.
+            (
+                P::Both,
+                option_with(S::Left, S::Left, S::None),
+                CTRL_ALT,
+                Plain,
+            ),
+            (
+                P::Both,
+                option_with(S::Left, S::Right, S::None),
+                CTRL_ALT,
+                Plain,
+            ),
+            (
+                P::Both,
+                option_with(S::Left, S::Both, S::None),
+                CTRL_ALT,
+                Plain,
+            ),
+            (
+                P::Both,
+                option_with(S::Left, S::Unknown, S::None),
+                CTRL_ALT,
+                Plain,
+            ),
+            (
+                P::Left,
+                option_with(S::Left, S::Left, S::None),
+                CTRL_ALT,
+                Plain,
+            ),
+            // Command held on any side blocks the prefix.
+            (
+                P::Both,
+                option_with(S::Left, S::None, S::Left),
+                CMD_ALT,
+                Plain,
+            ),
+            (
+                P::Both,
+                option_with(S::Left, S::None, S::Right),
+                CMD_ALT,
+                Plain,
+            ),
+            (
+                P::Both,
+                option_with(S::Left, S::None, S::Both),
+                CMD_ALT,
+                Plain,
+            ),
+            (
+                P::Both,
+                option_with(S::Left, S::None, S::Unknown),
+                CMD_ALT,
+                Plain,
+            ),
+            (
+                P::Left,
+                option_with(S::Left, S::None, S::Left),
+                CMD_ALT,
+                Plain,
+            ),
+            (
+                P::Both,
+                option_with(S::Left, S::Left, S::Left),
+                CTRL_CMD_ALT,
+                Plain,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn macos_shift_is_not_option_and_the_sides_win_over_egui_modifiers() {
+        use Expect::{Plain, Prefixed};
+        use MacosOptionAsAlt as P;
+        use ModifierSide as S;
+        assert_macos_rows(&[
+            // Shift alone is not Option; Shift with Option keeps the prefix.
+            (P::Both, SideModifiers::default(), SHIFT, Plain),
+            (P::Both, option(S::Left), SHIFT_ALT, Prefixed),
+            (P::Left, option(S::Left), SHIFT_ALT, Prefixed),
+            (P::Left, option(S::Right), SHIFT_ALT, Plain),
+            // The per-side state wins over egui's modifiers: stale egui
+            // modifiers cannot add or remove the prefix.
+            (P::Both, option(S::Left), Modifiers::NONE, Prefixed),
+            (P::Both, option(S::None), ALT, Plain),
+            (P::Both, option(S::Left), CTRL_ALT, Prefixed),
+            (P::Both, option(S::Left), CMD_ALT, Prefixed),
+            (P::Both, option_with(S::Left, S::Left, S::None), ALT, Plain),
+            (P::Both, option_with(S::Left, S::None, S::Left), ALT, Plain),
+            (P::Left, option(S::Right), ALT, Plain),
+            (P::Left, option(S::Left), SHIFT, Prefixed),
+        ]);
+    }
+
+    #[test]
+    fn other_platform_table_uses_egui_modifiers_and_ignores_policy_and_sides() {
+        use Expect::{Plain, Prefixed};
+        use ModifierSide as S;
+        // (per-side state, egui modifiers, expected) for every policy: off
+        // macOS the rule is prefix iff Alt is held and Ctrl is not. Cmd
+        // (`mac_cmd`) is not part of that rule and does not block it.
+        let rows: &[(SideModifiers, Modifiers, Expect)] = &[
+            (SideModifiers::default(), ALT, Prefixed),
+            (SideModifiers::default(), SHIFT_ALT, Prefixed),
+            (SideModifiers::default(), CMD_ALT, Prefixed),
+            (SideModifiers::default(), CTRL_ALT, Plain),
+            (SideModifiers::default(), CTRL_CMD_ALT, Plain),
+            (SideModifiers::default(), SHIFT, Plain),
+            (SideModifiers::default(), Modifiers::NONE, Plain),
+            // Sides that say otherwise change nothing.
+            (option(S::Left), Modifiers::NONE, Plain),
+            (option(S::Unknown), Modifiers::NONE, Plain),
+            (option(S::Right), ALT, Prefixed),
+            (option_with(S::Left, S::Left, S::Left), ALT, Prefixed),
+            (option_with(S::Left, S::Left, S::Left), CTRL_ALT, Plain),
+            (option_with(S::None, S::None, S::Left), CMD_ALT, Prefixed),
         ];
         for policy in ALL_POLICIES {
-            for side in ALL_SIDES {
-                for (name, mods, alt_prefix) in modifier_sets {
-                    for meta in BOTH_META {
-                        let prefixed = alt_prefix && meta == MetaSendsEscape::Set;
-                        let expected: &[u8] = if prefixed { b"\x1bb" } else { b"b" };
-                        assert_eq!(
-                            typed_with("b", mods, HostPlatform::Other, policy, side, meta, 0),
-                            expected,
-                            "{policy:?} {side:?} {name} {meta:?}"
-                        );
-                    }
+            for &(sides, mods, expect) in rows {
+                for meta in BOTH_META {
+                    let expected: &[u8] = match (expect, meta) {
+                        (Expect::Prefixed, MetaSendsEscape::Set) => b"\x1bb",
+                        _ => b"b",
+                    };
+                    assert_eq!(
+                        typed_with("b", mods, HostPlatform::Other, policy, sides, meta, 0),
+                        expected,
+                        "{policy:?} {sides:?} {mods:?} {meta:?}"
+                    );
                 }
             }
         }
@@ -459,7 +679,7 @@ mod tests {
     #[test]
     fn left_option_under_left_policy_sends_escape_b() {
         assert_eq!(
-            macos("b", ALT, MacosOptionAsAlt::Left, ModifierSide::Left),
+            macos("b", ALT, MacosOptionAsAlt::Left, option(ModifierSide::Left)),
             b"\x1bb"
         );
     }
@@ -468,7 +688,12 @@ mod tests {
     fn shifted_left_option_under_left_policy_keeps_the_upper_case() {
         // winit hands over "B" for Option+Shift+b once it rewrites the event.
         assert_eq!(
-            macos("B", SHIFT_ALT, MacosOptionAsAlt::Left, ModifierSide::Left),
+            macos(
+                "B",
+                SHIFT_ALT,
+                MacosOptionAsAlt::Left,
+                option(ModifierSide::Left)
+            ),
             b"\x1bB"
         );
     }
@@ -476,7 +701,12 @@ mod tests {
     #[test]
     fn right_option_under_left_policy_sends_the_composed_text() {
         assert_eq!(
-            macos("\u{222b}", ALT, MacosOptionAsAlt::Left, ModifierSide::Right),
+            macos(
+                "\u{222b}",
+                ALT,
+                MacosOptionAsAlt::Left,
+                option(ModifierSide::Right)
+            ),
             "\u{222b}".as_bytes()
         );
     }
@@ -484,88 +714,61 @@ mod tests {
     #[test]
     fn left_option_under_right_policy_sends_the_composed_text() {
         assert_eq!(
-            macos("\u{222b}", ALT, MacosOptionAsAlt::Right, ModifierSide::Left),
+            macos(
+                "\u{222b}",
+                ALT,
+                MacosOptionAsAlt::Right,
+                option(ModifierSide::Left)
+            ),
             "\u{222b}".as_bytes()
         );
     }
 
     #[test]
-    fn both_policy_prefixes_whichever_option_is_held() {
-        for side in [
-            ModifierSide::Left,
-            ModifierSide::Right,
-            ModifierSide::Both,
-            ModifierSide::Unknown,
+    fn unknown_side_prefixes_under_both_but_not_under_a_single_side_policy() {
+        let unknown = option(ModifierSide::Unknown);
+        assert_eq!(macos("b", ALT, MacosOptionAsAlt::Both, unknown), b"\x1bb");
+        for policy in [MacosOptionAsAlt::Left, MacosOptionAsAlt::Right] {
+            assert_eq!(
+                macos("\u{222b}", ALT, policy, unknown),
+                "\u{222b}".as_bytes(),
+                "{policy:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_control_or_command_blocks_the_macos_prefix() {
+        // winit's aggregate Control / Command flags are set whatever side is
+        // known, so an unknown side still blocks.
+        for blocked in [
+            option_with(
+                ModifierSide::Left,
+                ModifierSide::Unknown,
+                ModifierSide::None,
+            ),
+            option_with(
+                ModifierSide::Left,
+                ModifierSide::None,
+                ModifierSide::Unknown,
+            ),
         ] {
             assert_eq!(
-                macos("b", ALT, MacosOptionAsAlt::Both, side),
-                b"\x1bb",
-                "{side:?}"
+                macos("b", ALT, MacosOptionAsAlt::Both, blocked),
+                b"b",
+                "{blocked:?}"
             );
         }
     }
 
     #[test]
-    fn unknown_side_prefixes_under_both_but_not_under_a_single_side_policy() {
+    fn stale_egui_modifiers_do_not_make_text_prefixed_on_macos() {
+        // The last key event left Alt in egui's modifiers, but the record for
+        // this text says no Option is held: the text is plain.
         assert_eq!(
-            macos("b", ALT, MacosOptionAsAlt::Both, ModifierSide::Unknown),
-            b"\x1bb"
+            macos("b", ALT, MacosOptionAsAlt::Both, SideModifiers::default()),
+            b"b"
         );
-        for policy in [MacosOptionAsAlt::Left, MacosOptionAsAlt::Right] {
-            assert_eq!(
-                macos("\u{222b}", ALT, policy, ModifierSide::Unknown),
-                "\u{222b}".as_bytes(),
-                "{policy:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn both_options_held_match_either_single_side_policy() {
-        for policy in [MacosOptionAsAlt::Left, MacosOptionAsAlt::Right] {
-            assert_eq!(
-                macos("b", ALT, policy, ModifierSide::Both),
-                b"\x1bb",
-                "{policy:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn command_option_is_never_the_prefix_on_macos() {
-        for policy in ALL_POLICIES {
-            for side in ALL_SIDES {
-                assert_eq!(
-                    macos("b", CMD_ALT, policy, side),
-                    b"b",
-                    "{policy:?} {side:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn control_option_is_never_the_prefix_on_macos() {
-        for policy in ALL_POLICIES {
-            for side in ALL_SIDES {
-                assert_eq!(
-                    macos("b", CTRL_ALT, policy, side),
-                    b"b",
-                    "{policy:?} {side:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn none_policy_never_prefixes_on_macos() {
-        for side in ALL_SIDES {
-            assert_eq!(
-                macos("\u{222b}", ALT, MacosOptionAsAlt::None, side),
-                "\u{222b}".as_bytes(),
-                "{side:?}"
-            );
-        }
     }
 
     #[test]
@@ -577,7 +780,7 @@ mod tests {
                     ALT,
                     HostPlatform::MacOs,
                     MacosOptionAsAlt::Left,
-                    ModifierSide::Left,
+                    option(ModifierSide::Left),
                     MetaSendsEscape::Set,
                     flags,
                 );

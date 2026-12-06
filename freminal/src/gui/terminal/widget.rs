@@ -53,6 +53,7 @@ use super::{
             show_search_bar,
         },
     },
+    alt_text::HostPlatform,
     coords::{encode_egui_mouse_pos_as_usize, flat_index_for_cell, running_block_extent},
     cursor_appearance::{CursorAppearance, CursorFocus, CursorVisibility, EchoState},
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
@@ -3324,6 +3325,7 @@ impl FreminalTerminalWidget {
                     key_broadcast_targets,
                     key_identities: &self.key_identities,
                     macos_option_as_alt: self.macos_option_as_alt,
+                    host_platform: HostPlatform::CURRENT,
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         previous_key: cache.previous_key,
