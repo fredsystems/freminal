@@ -43,13 +43,32 @@
 //! `has_urls`/`scroll_offset > 0` vetoes are gone entirely; the gutter's
 //! already-positional test is generalized rather than duplicated.
 //!
+//! # Hover targets follow the cursor-icon resolver
+//!
+//! The cursor icon a pane shows is resolved once per frame in
+//! `terminal/widget.rs` from [`PointerHover`] and [`cursor_icon_for`]. A
+//! motion the gate suppresses draws no frame, so any target that resolver
+//! knows about but the gate does not would never take effect until some
+//! unrelated frame. [`PaneHoverTargets`] therefore carries, per pane, the
+//! geometry of every target that resolver resolves against (the gutter
+//! strip, the fold placeholder rows) plus the pane's OSC 22 shape; the frame
+//! publishes it and [`PaneHoverTargets::sample_at`] answers through the same
+//! `PointerHover::resolve` / `cursor_icon_for` the widget uses.
+//! [`hover_target_force`] then asks one question: does the sample under the
+//! previous position differ from the one under the current position?
+//!
 //! `App::pointer_motion_needs_repaint` and `App::is_chrome_interactive_at`
 //! themselves stay in `app_impl.rs` — they are trait-impl methods needing
 //! `&self` — and call into this module.
 use conv2::ConvUtil;
-use freminal_common::geometry::{Point, Rect};
+use egui::CursorIcon;
+use freminal_common::{
+    buffer_states::pointer_shape::PointerShape,
+    geometry::{Point, Rect},
+};
 
 use super::panes;
+use super::terminal::widget::{PointerHover, PointerTarget, cursor_icon_for};
 
 /// Where one pointer position falls relative to a pane's published
 /// geometry.
@@ -111,6 +130,132 @@ pub(super) struct PanePositionGeometry {
     /// did not render — verbatim from
     /// `PanePointerReportInputs::scrollbar_hit_rect`.
     pub(super) scrollbar_hit_rect: Option<Rect>,
+}
+
+/// What the frame's cursor-icon resolver shows under one position: the
+/// resolved [`PointerTarget`] and the [`CursorIcon`] it maps to.
+///
+/// Compared between the previous and current pointer position by
+/// [`hover_target_force`]. Both parts are compared so a target that gains its
+/// own visual later cannot be missed merely because its icon matches a
+/// neighbour's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct HoverSample {
+    /// The target the resolver picked.
+    target: PointerTarget,
+    /// The icon the resolver writes for that target.
+    icon: CursorIcon,
+}
+
+impl HoverSample {
+    /// Ordinary terminal content with the default icon: what a position over
+    /// no pane at all, or over a pane with no hover targets and no OSC 22
+    /// shape, resolves to.
+    pub(super) const NONE: Self = Self {
+        target: PointerTarget::TerminalContent,
+        icon: CursorIcon::Default,
+    };
+}
+
+/// One pane's hover-sensitive targets, as the frame resolved them.
+///
+/// Filled in by the pane's frame code (`terminal/widget.rs`, next to the
+/// cursor-icon resolution) and published through
+/// [`super::published_frame_state::PublishedFrameState`], so the gate reads
+/// the same description the resolver drew from. Rects are toolkit-neutral and
+/// in the same coordinate space as [`PanePositionGeometry`]: egui logical
+/// points, window origin.
+///
+/// URL hover is not described here: it is cell-granular and already answered
+/// by [`url_positional_force`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct PaneHoverTargets {
+    /// The command-block gutter strip, exactly the rect the widget registers
+    /// for gutter hover, or `None` when it registered none this frame.
+    /// Independent of whether the pane has any command blocks.
+    gutter_strip: Option<Rect>,
+    /// Hit rects of the collapsed fold placeholder rows.
+    fold_placeholders: Vec<Rect>,
+    /// The pane's resolved OSC 22 pointer shape, which applies over ordinary
+    /// terminal content.
+    osc22_shape: PointerShape,
+    /// Whether the fields above leave nothing for a position to resolve to.
+    /// Derived from them by [`Self::refresh`] and by nothing else, so it can
+    /// never disagree with them.
+    sampling: HoverSampling,
+}
+
+/// Whether sampling a position over a pane has to run the cursor-icon
+/// resolver, derived from the pane's [`PaneHoverTargets`] fields.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum HoverSampling {
+    /// No gutter strip, no fold placeholder and the default OSC 22 shape:
+    /// every position resolves to ordinary content with the default icon,
+    /// which is [`HoverSample::NONE`]. Also the state of a pane that has
+    /// published nothing, which has the same (empty) fields.
+    #[default]
+    PlainContent,
+    /// At least one target or a non-default OSC 22 shape exists, so the answer
+    /// depends on the position and the resolver runs.
+    Targeted,
+}
+
+impl PaneHoverTargets {
+    /// Replace this description with the current frame's. Reuses the
+    /// placeholder allocation across frames.
+    pub(super) fn refresh(
+        &mut self,
+        gutter_strip: Option<Rect>,
+        fold_placeholders: impl IntoIterator<Item = Rect>,
+        osc22_shape: PointerShape,
+    ) {
+        self.gutter_strip = gutter_strip;
+        self.fold_placeholders.clear();
+        self.fold_placeholders.extend(fold_placeholders);
+        self.osc22_shape = osc22_shape;
+        self.sampling = if self.gutter_strip.is_none()
+            && self.fold_placeholders.is_empty()
+            && self.osc22_shape == PointerShape::default()
+        {
+            HoverSampling::PlainContent
+        } else {
+            HoverSampling::Targeted
+        };
+    }
+
+    /// What the cursor-icon resolver would show with the pointer at `pos`
+    /// (a position already known to be inside this pane).
+    ///
+    /// A pane with nothing to resolve to answers [`HoverSample::NONE`]
+    /// directly, which is exactly what [`Self::sample_resolved`] returns for
+    /// it; every other pane runs the resolver.
+    pub(super) fn sample_at(&self, pos: Point) -> HoverSample {
+        match self.sampling {
+            HoverSampling::PlainContent => HoverSample::NONE,
+            HoverSampling::Targeted => self.sample_resolved(pos),
+        }
+    }
+
+    /// What the cursor-icon resolver would show with the pointer at `pos`,
+    /// always running it.
+    ///
+    /// Built from the resolver's own [`PointerHover`] / `resolve` and
+    /// [`cursor_icon_for`], so precedence between targets cannot diverge from
+    /// what the frame draws. A linear scan over the placeholder rects, which
+    /// number at most one per folded block. Inclusive edges, matching
+    /// `Rect::contains` and the widget's own placeholder hit test.
+    fn sample_resolved(&self, pos: Point) -> HoverSample {
+        let target = PointerHover {
+            command_block_gutter: self.gutter_strip.is_some_and(|r| r.contains(pos)),
+            fold_placeholder: self.fold_placeholders.iter().any(|r| r.contains(pos)),
+            url: false,
+        }
+        .resolve();
+        HoverSample {
+            target,
+            icon: cursor_icon_for(target, self.osc22_shape),
+        }
+    }
 }
 
 /// Is `v` usable as a cell width/height for position classification?
@@ -230,7 +375,7 @@ pub(super) const fn animation_in_flight_composed(
 /// closure so the resolution chain itself needs no `&PaneTree`/`&Pane` and
 /// is headlessly unit-testable.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct PaneSnapshotInputs {
+pub(super) struct PaneSnapshotInputs<'a> {
     /// `TerminalSnapshot::has_urls`.
     pub(super) has_urls: bool,
     /// Whether the command-block gutter is eligible for this pane THIS
@@ -252,6 +397,10 @@ pub(super) struct PaneSnapshotInputs {
     /// This pane's published position-classification geometry, or `None`
     /// if it has never published one.
     pub(super) geometry: Option<PanePositionGeometry>,
+    /// This pane's published hover targets, or `None` if it has never
+    /// published any (it resolves to [`HoverSample::NONE`]; missing
+    /// `geometry` already forces on its own).
+    pub(super) hover_targets: Option<&'a PaneHoverTargets>,
 }
 
 /// One resolved pointer position: which pane (if any) it falls over, and
@@ -292,6 +441,10 @@ pub(super) struct PointerObservation {
     /// [`scrollbar_boundary_force`]'s doc for the exact comparison this
     /// field exists to make correct.
     pub(super) scrollbar_pane: Option<panes::PaneId>,
+    /// What the cursor-icon resolver shows at this position
+    /// ([`PaneHoverTargets::sample_at`]), or [`HoverSample::NONE`] when no
+    /// pane resolved.
+    pub(super) hover: HoverSample,
 }
 
 impl PointerObservation {
@@ -306,6 +459,7 @@ impl PointerObservation {
             has_urls: false,
             gutter_eligible: false,
             scrollbar_pane: None,
+            hover: HoverSample::NONE,
         }
     }
 
@@ -335,6 +489,7 @@ impl PointerObservation {
             has_urls: false,
             gutter_eligible: false,
             scrollbar_pane: None,
+            hover: HoverSample::NONE,
         }
     }
 }
@@ -387,12 +542,12 @@ impl PointerObservation {
 /// recomputing `PaneTree::layout` independently), so the two
 /// resulting [`PointerObservation`]s are directly comparable by the
 /// `*_positional_force` functions.
-pub(super) fn resolve_pane_under_pointer(
+pub(super) fn resolve_pane_under_pointer<'a>(
     pos: Point,
     central_rect: Rect,
     zoomed_pane: Option<panes::PaneId>,
     split_layout: &[(panes::PaneId, Rect)],
-    pane_inputs: impl Fn(panes::PaneId) -> Option<PaneSnapshotInputs>,
+    pane_inputs: impl Fn(panes::PaneId) -> Option<PaneSnapshotInputs<'a>>,
 ) -> PointerObservation {
     let hit = zoomed_pane.map_or_else(
         || {
@@ -428,6 +583,9 @@ pub(super) fn resolve_pane_under_pointer(
         has_urls: inputs.has_urls,
         gutter_eligible: inputs.gutter_eligible,
         scrollbar_pane,
+        hover: inputs
+            .hover_targets
+            .map_or(HoverSample::NONE, |targets| targets.sample_at(pos)),
     }
 }
 
@@ -610,6 +768,19 @@ pub(super) fn selection_positional_force(
     }
 }
 
+/// Does the hover target or cursor icon under the pointer differ between the
+/// previous and current position?
+///
+/// Covers every target the cursor-icon resolver knows about by construction:
+/// the gutter strip (with or without command blocks), fold placeholder rows,
+/// and each pane's OSC 22 shape, including crossing from one pane to another
+/// with a different shape or off a pane onto no pane. Motion that stays on
+/// one sample (plain content with no targets, or moving between two
+/// placeholder rows) does not force.
+pub(super) fn hover_target_force(prev: PointerObservation, curr: PointerObservation) -> bool {
+    prev.hover != curr.hover
+}
+
 /// `Unknown` geometry may only ever cause a repaint, never
 /// suppress one.
 ///
@@ -673,6 +844,8 @@ pub(super) struct PointerMotionInputs {
     pub(super) url_forced: bool,
     /// [`gutter_positional_force`]'s answer.
     pub(super) gutter_forced: bool,
+    /// [`hover_target_force`]'s answer.
+    pub(super) hover_target_forced: bool,
     /// [`scrollbar_boundary_force`]'s answer.
     pub(super) scrollbar_boundary_forced: bool,
     /// A scrollbar drag is in progress for at least one pane in this
@@ -703,6 +876,7 @@ pub(super) const fn pointer_motion_needs_repaint_decision(inputs: PointerMotionI
         || inputs.unknown_geometry
         || inputs.url_forced
         || inputs.gutter_forced
+        || inputs.hover_target_forced
         || inputs.scrollbar_boundary_forced
         || inputs.scrollbar_drag_forced
         || inputs.selection_forced
@@ -710,16 +884,20 @@ pub(super) const fn pointer_motion_needs_repaint_decision(inputs: PointerMotionI
 
 #[cfg(test)]
 mod tests {
-    use freminal_common::geometry::{Rect, point};
+    use egui::CursorIcon;
+    use freminal_common::buffer_states::pointer_shape::PointerShape;
+    use freminal_common::geometry::{Point, Rect, point};
 
     use super::{
-        PanePositionGeometry, PaneSnapshotInputs, PointerMotionInputs, PointerObservation,
-        PointerRegion, SelectingPanes, animation_in_flight_composed, classify_pointer_position,
-        gutter_positional_force, pointer_motion_needs_repaint_decision, resolve_pane_under_pointer,
+        HoverSample, HoverSampling, PaneHoverTargets, PanePositionGeometry, PaneSnapshotInputs,
+        PointerMotionInputs, PointerObservation, PointerRegion, SelectingPanes,
+        animation_in_flight_composed, classify_pointer_position, gutter_positional_force,
+        hover_target_force, pointer_motion_needs_repaint_decision, resolve_pane_under_pointer,
         scrollbar_boundary_force, selection_positional_force, unknown_geometry_force,
         url_positional_force,
     };
-    use crate::gui::panes::PaneIdGenerator;
+    use crate::gui::panes::{PaneId, PaneIdGenerator};
+    use crate::gui::terminal::widget::PointerTarget;
 
     // ── `animation_in_flight_composed` ───────────────────
 
@@ -950,11 +1128,12 @@ mod tests {
 
     /// A `PaneSnapshotInputs` with every field at its "quiet" (non-forcing)
     /// value.
-    fn quiet_inputs() -> PaneSnapshotInputs {
+    fn quiet_inputs() -> PaneSnapshotInputs<'static> {
         PaneSnapshotInputs {
             has_urls: false,
             gutter_eligible: false,
             geometry: Some(geometry()),
+            hover_targets: None,
         }
     }
 
@@ -1158,6 +1337,7 @@ mod tests {
             has_urls: false,
             gutter_eligible: false,
             scrollbar_pane: None,
+            hover: HoverSample::NONE,
         }
     }
 
@@ -1262,6 +1442,7 @@ mod tests {
             has_urls: false,
             gutter_eligible: true,
             scrollbar_pane: None,
+            hover: HoverSample::NONE,
         }
     }
 
@@ -1542,6 +1723,7 @@ mod tests {
         assert!(!d.unknown_geometry);
         assert!(!d.url_forced);
         assert!(!d.gutter_forced);
+        assert!(!d.hover_target_forced);
         assert!(!d.scrollbar_boundary_forced);
         assert!(!d.scrollbar_drag_forced);
         assert!(!d.selection_forced);
@@ -1612,6 +1794,14 @@ mod tests {
     }
 
     #[test]
+    fn pointer_motion_needs_repaint_decision_hover_target_forced_forces_true() {
+        assert!(pointer_motion_needs_repaint_decision(PointerMotionInputs {
+            hover_target_forced: true,
+            ..PointerMotionInputs::default()
+        }));
+    }
+
+    #[test]
     fn pointer_motion_needs_repaint_decision_scrollbar_boundary_forced_forces_true() {
         assert!(pointer_motion_needs_repaint_decision(PointerMotionInputs {
             scrollbar_boundary_forced: true,
@@ -1667,6 +1857,410 @@ mod tests {
         ));
     }
 
+    // ── Hover targets: `PaneHoverTargets` / `hover_target_force` ─────────
+    //
+    // These drive the real chain the gate runs per motion: published
+    // `PaneHoverTargets` -> `resolve_pane_under_pointer` -> every
+    // `*_force` term -> `pointer_motion_needs_repaint_decision`. The
+    // `App`-side glue that feeds it cannot be built headlessly.
+
+    /// The decision `App::pointer_motion_needs_repaint` composes from two
+    /// observations, with no selection in progress and none of the
+    /// window-level terms active.
+    fn gate_forces(prev: PointerObservation, curr: PointerObservation) -> bool {
+        pointer_motion_needs_repaint_decision(PointerMotionInputs {
+            url_forced: url_positional_force(prev, curr),
+            gutter_forced: gutter_positional_force(prev, curr),
+            hover_target_forced: hover_target_force(prev, curr),
+            scrollbar_boundary_forced: scrollbar_boundary_force(prev, curr),
+            selection_forced: selection_positional_force(prev, curr, SelectingPanes::None),
+            unknown_geometry: unknown_geometry_force(prev, curr),
+            ..PointerMotionInputs::default()
+        })
+    }
+
+    fn observe<'a>(
+        pos: freminal_common::geometry::Point,
+        layout: &[(PaneId, Rect)],
+        inputs: impl Fn(PaneId) -> Option<PaneSnapshotInputs<'a>>,
+    ) -> PointerObservation {
+        let central = Rect::from_min_max(point(0.0, 0.0), point(120.0, 100.0));
+        resolve_pane_under_pointer(pos, central, None, layout, inputs)
+    }
+
+    /// One pane filling `pane_rect()`, gutter strip `[0, 20)` wide, with no
+    /// command blocks (`gutter_eligible: false`).
+    fn hover_inputs(targets: &PaneHoverTargets) -> PaneSnapshotInputs<'_> {
+        PaneSnapshotInputs {
+            hover_targets: Some(targets),
+            ..quiet_inputs()
+        }
+    }
+
+    /// A lookup for two panes, each with its own rect (used as its terminal
+    /// rect) and published hover targets.
+    fn two_pane_inputs<'a>(
+        first: (PaneId, Rect, &'a PaneHoverTargets),
+        second: (PaneId, Rect, &'a PaneHoverTargets),
+    ) -> impl Fn(PaneId) -> Option<PaneSnapshotInputs<'a>> {
+        let build = |(_, rect, targets): (PaneId, Rect, &'a PaneHoverTargets)| PaneSnapshotInputs {
+            geometry: Some(PanePositionGeometry {
+                terminal_rect: rect,
+                ..geometry()
+            }),
+            hover_targets: Some(targets),
+            ..quiet_inputs()
+        };
+        let (first_id, first_inputs, second_inputs) = (first.0, build(first), build(second));
+        move |id| {
+            Some(if id == first_id {
+                first_inputs
+            } else {
+                second_inputs
+            })
+        }
+    }
+
+    fn strip_rect() -> Rect {
+        Rect::from_min_max(point(0.0, 0.0), point(20.0, 100.0))
+    }
+
+    fn placeholder_rect() -> Rect {
+        Rect::from_min_max(point(20.0, 40.0), point(120.0, 60.0))
+    }
+
+    #[test]
+    fn sample_at_gutter_strip_resolves_the_gutter_target_with_a_pointing_hand() {
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(Some(strip_rect()), std::iter::empty(), PointerShape::Text);
+        let sample = targets.sample_at(point(5.0, 10.0));
+        assert_eq!(sample.target, PointerTarget::CommandBlockGutter);
+        assert_eq!(sample.icon, CursorIcon::PointingHand);
+    }
+
+    #[test]
+    fn sample_at_follows_the_resolvers_precedence_when_targets_overlap() {
+        // A placeholder row that reaches into the gutter strip: the gutter
+        // outranks it, exactly as `PointerHover::resolve` orders them.
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(
+            Some(strip_rect()),
+            [Rect::from_min_max(point(0.0, 40.0), point(120.0, 60.0))],
+            PointerShape::Default,
+        );
+        assert_eq!(
+            targets.sample_at(point(5.0, 50.0)).target,
+            PointerTarget::CommandBlockGutter
+        );
+        assert_eq!(
+            targets.sample_at(point(50.0, 50.0)).target,
+            PointerTarget::FoldPlaceholder
+        );
+        assert_eq!(
+            targets.sample_at(point(50.0, 10.0)).target,
+            PointerTarget::TerminalContent
+        );
+    }
+
+    #[test]
+    fn sample_at_plain_content_uses_the_panes_osc22_shape() {
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(None, std::iter::empty(), PointerShape::Crosshair);
+        let sample = targets.sample_at(point(50.0, 10.0));
+        assert_eq!(sample.target, PointerTarget::TerminalContent);
+        assert_eq!(sample.icon, CursorIcon::Crosshair);
+    }
+
+    #[test]
+    fn default_hover_targets_sample_to_none() {
+        assert_eq!(
+            PaneHoverTargets::default().sample_at(point(50.0, 50.0)),
+            HoverSample::NONE
+        );
+    }
+
+    #[test]
+    fn refresh_replaces_the_previous_frames_targets() {
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(
+            Some(strip_rect()),
+            [placeholder_rect()],
+            PointerShape::Crosshair,
+        );
+        targets.refresh(None, std::iter::empty(), PointerShape::Default);
+        assert_eq!(targets, PaneHoverTargets::default());
+        assert_eq!(targets.sample_at(point(50.0, 50.0)), HoverSample::NONE);
+    }
+
+    /// Positions spread over the strip, the placeholder, ordinary content, the
+    /// rect edges and a point outside every rect.
+    fn probe_positions() -> [Point; 7] {
+        [
+            point(5.0, 10.0),
+            point(5.0, 50.0),
+            point(50.0, 50.0),
+            point(50.0, 10.0),
+            point(20.0, 40.0),
+            point(120.0, 60.0),
+            point(500.0, 500.0),
+        ]
+    }
+
+    /// The plain-content shortcut applies exactly when the pane has no strip,
+    /// no placeholder and the default shape, and on those inputs it answers
+    /// what the resolver answers. Where it does not apply the resolver runs.
+    #[test]
+    fn the_plain_content_shortcut_agrees_with_the_resolver_wherever_it_applies() {
+        let plain_cases: [(&str, PaneHoverTargets); 3] = [
+            ("never refreshed", PaneHoverTargets::default()),
+            ("refreshed with nothing", {
+                let mut targets = PaneHoverTargets::default();
+                targets.refresh(None, std::iter::empty(), PointerShape::Default);
+                targets
+            }),
+            ("refreshed back to nothing", {
+                let mut targets = PaneHoverTargets::default();
+                targets.refresh(
+                    Some(strip_rect()),
+                    [placeholder_rect()],
+                    PointerShape::Crosshair,
+                );
+                targets.refresh(None, std::iter::empty(), PointerShape::Default);
+                targets
+            }),
+        ];
+        for (what, targets) in &plain_cases {
+            assert_eq!(targets.sampling, HoverSampling::PlainContent, "{what}");
+            for pos in probe_positions() {
+                assert_eq!(
+                    targets.sample_at(pos),
+                    targets.sample_resolved(pos),
+                    "{what}"
+                );
+                assert_eq!(targets.sample_at(pos), HoverSample::NONE, "{what}");
+            }
+        }
+    }
+
+    /// Each target on its own, and a non-default shape on its own, keeps the
+    /// resolver running, and `sample_at` returns what it returns.
+    #[test]
+    fn any_target_or_shape_keeps_the_resolver_running() {
+        let cases: [(&str, Option<Rect>, Vec<Rect>, PointerShape); 4] = [
+            (
+                "gutter strip",
+                Some(strip_rect()),
+                vec![],
+                PointerShape::Default,
+            ),
+            (
+                "fold placeholder",
+                None,
+                vec![placeholder_rect()],
+                PointerShape::Default,
+            ),
+            ("osc 22 shape", None, vec![], PointerShape::Crosshair),
+            (
+                "everything",
+                Some(strip_rect()),
+                vec![placeholder_rect()],
+                PointerShape::Text,
+            ),
+        ];
+        for (what, strip, placeholders, shape) in cases {
+            let mut targets = PaneHoverTargets::default();
+            targets.refresh(strip, placeholders, shape);
+            assert_eq!(targets.sampling, HoverSampling::Targeted, "{what}");
+            for pos in probe_positions() {
+                assert_eq!(
+                    targets.sample_at(pos),
+                    targets.sample_resolved(pos),
+                    "{what}"
+                );
+            }
+        }
+        // The resolver still distinguishes positions on a targeted pane.
+        let mut gutter = PaneHoverTargets::default();
+        gutter.refresh(
+            Some(strip_rect()),
+            std::iter::empty(),
+            PointerShape::Default,
+        );
+        assert_ne!(gutter.sample_at(point(5.0, 10.0)), HoverSample::NONE);
+        let mut shaped = PaneHoverTargets::default();
+        shaped.refresh(None, std::iter::empty(), PointerShape::Crosshair);
+        assert_ne!(shaped.sample_at(point(50.0, 10.0)), HoverSample::NONE);
+    }
+
+    /// The shortcut is invisible to the whole gate: entering a placeholder on
+    /// a pane that had none a frame earlier still forces once it is published,
+    /// and the same crossing on a plain pane is suppressed.
+    #[test]
+    fn publishing_a_target_ends_the_shortcut_for_the_gate() {
+        let mut ids = PaneIdGenerator::new(0);
+        let pane = ids.next_id();
+        let layout = [(pane, pane_rect())];
+        let above = point(50.0, 20.0);
+        let inside = point(50.0, 50.0);
+
+        let plain = PaneHoverTargets::default();
+        assert!(!gate_forces(
+            observe(above, &layout, |_| Some(hover_inputs(&plain))),
+            observe(inside, &layout, |_| Some(hover_inputs(&plain))),
+        ));
+
+        let mut targeted = PaneHoverTargets::default();
+        targeted.refresh(None, [placeholder_rect()], PointerShape::Default);
+        assert!(gate_forces(
+            observe(above, &layout, |_| Some(hover_inputs(&targeted))),
+            observe(inside, &layout, |_| Some(hover_inputs(&targeted))),
+        ));
+    }
+
+    #[test]
+    fn placeholder_hover_entering_and_leaving_forces_a_frame() {
+        let mut ids = PaneIdGenerator::new(0);
+        let pane = ids.next_id();
+        let layout = [(pane, pane_rect())];
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(None, [placeholder_rect()], PointerShape::Default);
+        let at = |x: f32, y: f32| observe(point(x, y), &layout, |_| Some(hover_inputs(&targets)));
+
+        // Content -> placeholder row, and back out.
+        assert!(gate_forces(at(50.0, 10.0), at(50.0, 50.0)));
+        assert!(gate_forces(at(50.0, 50.0), at(50.0, 10.0)));
+        // Neither the positional URL/gutter terms nor anything else covers
+        // this; only the hover term does.
+        assert!(!url_positional_force(at(50.0, 10.0), at(50.0, 50.0)));
+        assert!(!gutter_positional_force(at(50.0, 10.0), at(50.0, 50.0)));
+    }
+
+    #[test]
+    fn motion_inside_one_placeholder_row_or_across_plain_content_stays_suppressed() {
+        let mut ids = PaneIdGenerator::new(0);
+        let pane = ids.next_id();
+        let layout = [(pane, pane_rect())];
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(None, [placeholder_rect()], PointerShape::Default);
+        let at = |x: f32, y: f32| observe(point(x, y), &layout, |_| Some(hover_inputs(&targets)));
+
+        assert!(!gate_forces(at(50.0, 45.0), at(90.0, 55.0)));
+        assert!(!gate_forces(at(50.0, 10.0), at(90.0, 20.0)));
+    }
+
+    #[test]
+    fn gutter_strip_without_command_blocks_entering_and_leaving_forces_a_frame() {
+        let mut ids = PaneIdGenerator::new(0);
+        let pane = ids.next_id();
+        let layout = [(pane, pane_rect())];
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(
+            Some(strip_rect()),
+            std::iter::empty(),
+            PointerShape::Default,
+        );
+        let at = |x: f32, y: f32| observe(point(x, y), &layout, |_| Some(hover_inputs(&targets)));
+
+        let outside = at(60.0, 10.0);
+        let inside = at(5.0, 10.0);
+        assert!(!inside.gutter_eligible, "fixture: the pane has no blocks");
+        assert!(matches!(inside.region, PointerRegion::Gutter { .. }));
+
+        assert!(gate_forces(outside, inside));
+        assert!(gate_forces(inside, outside));
+        // The block-eligibility term alone stays quiet for this pane, which
+        // is the gap the hover term closes.
+        assert!(!gutter_positional_force(outside, inside));
+        // Moving down the strip stays on one target and one icon.
+        assert!(!gate_forces(at(5.0, 10.0), at(5.0, 70.0)));
+    }
+
+    #[test]
+    fn no_gutter_strip_published_means_the_strip_area_is_plain_content() {
+        let mut ids = PaneIdGenerator::new(0);
+        let pane = ids.next_id();
+        let layout = [(pane, pane_rect())];
+        let targets = PaneHoverTargets::default();
+        let at = |x: f32, y: f32| observe(point(x, y), &layout, |_| Some(hover_inputs(&targets)));
+        assert!(!gate_forces(at(60.0, 10.0), at(5.0, 10.0)));
+    }
+
+    #[test]
+    fn crossing_between_panes_with_different_osc22_shapes_forces_a_frame() {
+        let mut ids = PaneIdGenerator::new(0);
+        let (pane_a, pane_b) = (ids.next_id(), ids.next_id());
+        let rect_a = Rect::from_min_max(point(0.0, 0.0), point(60.0, 100.0));
+        let rect_b = Rect::from_min_max(point(60.0, 0.0), point(120.0, 100.0));
+        let layout = [(pane_a, rect_a), (pane_b, rect_b)];
+        let mut text = PaneHoverTargets::default();
+        text.refresh(None, std::iter::empty(), PointerShape::Text);
+        let mut plain = PaneHoverTargets::default();
+        plain.refresh(None, std::iter::empty(), PointerShape::Default);
+
+        let inputs = |targets_a, targets_b| {
+            two_pane_inputs((pane_a, rect_a, targets_a), (pane_b, rect_b, targets_b))
+        };
+
+        // Different shapes: forces, in both directions.
+        let differing = inputs(&text, &plain);
+        let from_a = observe(point(30.0, 10.0), &layout, &differing);
+        let to_b = observe(point(90.0, 10.0), &layout, &differing);
+        assert!(gate_forces(from_a, to_b));
+        assert!(gate_forces(to_b, from_a));
+
+        // Same shape in both panes: crossing alone does not force.
+        let same = inputs(&text, &text);
+        let from_a = observe(point(30.0, 10.0), &layout, &same);
+        let to_b = observe(point(90.0, 10.0), &layout, &same);
+        assert!(!gate_forces(from_a, to_b));
+
+        // Motion within one pane keeps its shape: suppressed.
+        let within = observe(point(40.0, 30.0), &layout, &differing);
+        let first = observe(point(30.0, 10.0), &layout, &differing);
+        assert!(!gate_forces(first, within));
+    }
+
+    #[test]
+    fn leaving_a_pane_with_a_non_default_shape_onto_no_pane_forces_a_frame() {
+        let mut ids = PaneIdGenerator::new(0);
+        let pane = ids.next_id();
+        let rect = Rect::from_min_max(point(0.0, 0.0), point(60.0, 100.0));
+        let layout = [(pane, rect)];
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(None, std::iter::empty(), PointerShape::Text);
+        let inputs = PaneSnapshotInputs {
+            geometry: Some(PanePositionGeometry {
+                terminal_rect: rect,
+                ..geometry()
+            }),
+            hover_targets: Some(&targets),
+            ..quiet_inputs()
+        };
+        let inside = observe(point(30.0, 10.0), &layout, |_| Some(inputs));
+        let gap = observe(point(90.0, 10.0), &layout, |_| Some(inputs));
+        assert_eq!(gap.pane, None);
+        assert!(hover_target_force(inside, gap));
+
+        // A pane whose shape is the default matches the no-pane sample.
+        let mut plain = PaneHoverTargets::default();
+        plain.refresh(None, std::iter::empty(), PointerShape::Default);
+        let plain_inputs = PaneSnapshotInputs {
+            hover_targets: Some(&plain),
+            ..inputs
+        };
+        let inside = observe(point(30.0, 10.0), &layout, |_| Some(plain_inputs));
+        assert!(!hover_target_force(inside, gap));
+    }
+
+    #[test]
+    fn unpublished_hover_targets_resolve_to_none() {
+        let mut ids = PaneIdGenerator::new(0);
+        let pane = ids.next_id();
+        let layout = [(pane, pane_rect())];
+        let observation = observe(point(50.0, 10.0), &layout, |_| Some(quiet_inputs()));
+        assert_eq!(observation.hover, HoverSample::NONE);
+    }
+
     // ── Composed invariant with `pty_mouse_report.rs` ───────
     //
     // `pty_mouse_report.rs`'s
@@ -1716,6 +2310,7 @@ mod tests {
             has_urls: false,
             gutter_eligible: false,
             scrollbar_pane: None,
+            hover: HoverSample::NONE,
         };
         let curr = PointerObservation {
             pane: Some(pane),
@@ -1723,6 +2318,7 @@ mod tests {
             has_urls: false,
             gutter_eligible: false,
             scrollbar_pane: None,
+            hover: HoverSample::NONE,
         };
 
         // The repaint gate: same pane, same cell, no other forcing
@@ -1769,14 +2365,15 @@ mod tests {
 #[cfg(test)]
 mod suppression_rates {
     use conv2::ConvUtil;
+    use freminal_common::buffer_states::pointer_shape::PointerShape;
     use freminal_common::geometry::{Rect, point};
 
     use super::{
-        PanePositionGeometry, PaneSnapshotInputs, PointerMotionInputs, PointerObservation,
-        PointerRegion, SelectingPanes, endpoints_share_content_cell, gutter_positional_force,
-        pointer_motion_needs_repaint_decision, resolve_pane_under_pointer,
-        scrollbar_boundary_force, selection_positional_force, unknown_geometry_force,
-        url_positional_force,
+        PaneHoverTargets, PanePositionGeometry, PaneSnapshotInputs, PointerMotionInputs,
+        PointerObservation, PointerRegion, SelectingPanes, endpoints_share_content_cell,
+        gutter_positional_force, hover_target_force, pointer_motion_needs_repaint_decision,
+        resolve_pane_under_pointer, scrollbar_boundary_force, selection_positional_force,
+        unknown_geometry_force, url_positional_force,
     };
     use crate::gui::panes::PaneIdGenerator;
 
@@ -1840,7 +2437,7 @@ mod suppression_rates {
     /// stride's phase. This makes the whole-window sweep itself, not only a
     /// separate one-off assertion, genuinely exercise inside-pane
     /// same-content-cell pairs for every scenario that calls `sweep`.
-    fn sweep(inputs: PaneSnapshotInputs, selecting: SelectingPanes) -> Outcome {
+    fn sweep(inputs: PaneSnapshotInputs<'_>, selecting: SelectingPanes) -> Outcome {
         let mut ids = PaneIdGenerator::default();
         let pane_id = ids.next_id();
         let layout = [(pane_id, CENTRAL)];
@@ -1855,6 +2452,7 @@ mod suppression_rates {
             let needs_repaint = pointer_motion_needs_repaint_decision(PointerMotionInputs {
                 url_forced: url_positional_force(prev, current),
                 gutter_forced: gutter_positional_force(prev, current),
+                hover_target_forced: hover_target_force(prev, current),
                 scrollbar_boundary_forced: scrollbar_boundary_force(prev, current),
                 selection_forced: selection_positional_force(prev, current, selecting),
                 unknown_geometry: unknown_geometry_force(prev, current),
@@ -1931,13 +2529,14 @@ mod suppression_rates {
         }
     }
 
-    const CLEAN: PaneSnapshotInputs = PaneSnapshotInputs {
+    const CLEAN: PaneSnapshotInputs<'static> = PaneSnapshotInputs {
         has_urls: false,
         gutter_eligible: false,
         geometry: None,
+        hover_targets: None,
     };
 
-    fn clean_with_geometry() -> PaneSnapshotInputs {
+    fn clean_with_geometry() -> PaneSnapshotInputs<'static> {
         PaneSnapshotInputs {
             geometry: Some(PanePositionGeometry {
                 terminal_rect: Rect::from_min_max(
@@ -2079,6 +2678,50 @@ mod suppression_rates {
         assert_eq!(
             out.suppressed, 0,
             "a selection drag on a pane that never resolves under the sweep must force every check"
+        );
+    }
+
+    /// A pane that published an empty hover-target description (no gutter
+    /// strip, no placeholders, default shape) suppresses every pair, exactly
+    /// like one that published none: the hover term adds no cost where there
+    /// is no target.
+    #[test]
+    fn a_pane_with_empty_published_hover_targets_suppresses_everything() {
+        let targets = PaneHoverTargets::default();
+        let inputs = PaneSnapshotInputs {
+            hover_targets: Some(&targets),
+            ..clean_with_geometry()
+        };
+        let out = sweep(inputs, SelectingPanes::None);
+        assert_eq!(out.suppressed, out.checks);
+    }
+
+    /// A published gutter strip costs only the strip's own entries and exits,
+    /// not the pane.
+    #[test]
+    fn a_published_gutter_strip_without_blocks_forces_only_at_its_edges() {
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(
+            Some(Rect::from_min_max(
+                CENTRAL.min,
+                point(CENTRAL.min.x + GUTTER_INSET, CENTRAL.max.y),
+            )),
+            std::iter::empty(),
+            PointerShape::Default,
+        );
+        let inputs = PaneSnapshotInputs {
+            hover_targets: Some(&targets),
+            ..clean_with_geometry()
+        };
+        let out = sweep(inputs, SelectingPanes::None);
+        assert!(
+            out.suppressed < out.checks,
+            "entering and leaving the strip must force at least once"
+        );
+        assert!(
+            out.rate() > 0.9,
+            "the strip is a narrow fraction of the pane: {:.2}% suppressed",
+            out.rate() * 100.0
         );
     }
 

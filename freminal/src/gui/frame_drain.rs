@@ -634,7 +634,6 @@ mod tests {
             pty_dead_rx,
             title: String::new(),
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: crate::gui::view_state::ViewState::new(),
             echo_off: Arc::new(AtomicBool::new(false)),

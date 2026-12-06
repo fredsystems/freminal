@@ -19,7 +19,11 @@ use winit::window::{Window, WindowAttributes};
 use crate::egui_integration::EguiState;
 use crate::error::Error;
 use crate::gl_context::GlState;
+use crate::input_since_frame::InputSinceFrame;
 use crate::monitor_size::RefreshCause;
+use crate::repaint_schedule::{
+    FrameFollowUp, MIN_REPAINT_INTERVAL, RepaintSchedule, clamp_repaint_delay,
+};
 use crate::{
     App, FrameSignals, GlContextState, PointerButton, PointerButtonAction, PointerButtonEvent,
     PointerMotionEvent, PointerMotionPositions, PointerPresenceLoss, RawKeyEvent, RawKeyMods,
@@ -57,35 +61,6 @@ fn logical_coord_to_i32(v: f64) -> i32 {
             i32::MAX
         }
     })
-}
-
-/// Minimum interval between *delay-scheduled* repaints — the 60fps frame
-/// budget.
-///
-/// Every path that schedules a repaint *after a delay* (both the cross-thread
-/// [`UserEvent::RequestRepaintAfter`] and the same-thread
-/// [`WindowOp::RequestRepaintAfter`], plus egui's own
-/// `frame_output.repaint_delay`) floors that delay to this value so that no
-/// single source can drive the GUI faster than ~60fps while idle. (Discrete
-/// *immediate* repaints — `RequestRepaint`, resize/scale/occlusion redraws —
-/// are one-shot responses to real events, not continuous streams, and are
-/// intentionally not throttled here.)
-///
-/// This closes a loophole where the cross-thread
-/// [`UserEvent::RequestRepaintAfter`] path (used by the PTY consumer thread)
-/// accepted an unclamped sub-16ms delay and `min`'d below any already-floored
-/// deadline, letting a bursty PTY output stream (btop, htop, vim, less) drive
-/// ~40+ full frames/sec for a screen that visually changes ~2x/sec.
-const MIN_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
-
-/// Floor a requested repaint delay to [`MIN_REPAINT_INTERVAL`].
-///
-/// Pure so it can be unit-tested without a running event loop. A caller may
-/// legitimately request a longer delay (e.g. a 500ms cursor-blink wake or a
-/// 250ms toast-fade); those pass through unchanged. Only sub-16ms requests
-/// are raised to the floor.
-fn clamp_repaint_delay(delay: std::time::Duration) -> std::time::Duration {
-    delay.max(MIN_REPAINT_INTERVAL)
 }
 
 /// Fallback wake interval used when pointer motion was
@@ -135,8 +110,11 @@ const SUPPRESSED_POINTER_FALLBACK_DELAY: std::time::Duration =
 /// `on_window_event` (egui's pointer state must stay fresh), so they sit in
 /// that queue and egui re-arms an immediate frame from *inside* the frame —
 /// a self-sustaining ~60fps loop that input-side suppression alone cannot
-/// break. When `suppressed_only` holds, that zero is attributable to those
-/// events and is overridden with whatever the app itself asked for.
+/// break. When `input` is [`InputSinceFrame::SuppressedPointerOnly`], that
+/// zero is attributable to those events and is overridden with whatever the
+/// app itself asked for. Any other classification — including
+/// [`InputSinceFrame::RealInput`] that merely *also* saw suppressed motion —
+/// leaves egui's delay alone, because a real event needs its follow-up frame.
 ///
 /// The fallback is deliberately bounded, NOT `Duration::MAX`: the app requests
 /// nothing when it has no blink schedule to honour (e.g. `DECTCEM` hid the
@@ -147,11 +125,11 @@ const SUPPRESSED_POINTER_FALLBACK_DELAY: std::time::Duration =
 /// Pure so the liveness-critical substitution is unit-testable without a live
 /// event loop — this is the highest-risk logic here.
 fn effective_repaint_delay(
-    suppressed_only: bool,
+    input: InputSinceFrame,
     repaint_delay: std::time::Duration,
     app_requested_delay: Option<std::time::Duration>,
 ) -> std::time::Duration {
-    if suppressed_only && repaint_delay.is_zero() {
+    if input == InputSinceFrame::SuppressedPointerOnly && repaint_delay.is_zero() {
         app_requested_delay.unwrap_or(SUPPRESSED_POINTER_FALLBACK_DELAY)
     } else {
         repaint_delay
@@ -285,7 +263,7 @@ fn pointer_button_event_for(
 }
 
 /// Should THIS `CursorMoved` event actually schedule a
-/// repaint (i.e. set `WindowState::repaint_at`)?
+/// repaint (i.e. request a next frame on `WindowState::schedule`)?
 ///
 /// `chrome_drag_latched` (`chrome_drag_pressed_count > 0`) always forces
 /// `true` — a chrome-border drag in progress must keep repainting regardless
@@ -370,8 +348,8 @@ struct WindowState {
     window: Window,
     gl: GlState,
     egui: EguiState,
-    /// Next scheduled repaint time (if any).
-    repaint_at: Option<Instant>,
+    /// This window's pending repaint deadlines.
+    schedule: RepaintSchedule,
     /// Pointer-motion history: owns the last-observed
     /// `CursorMoved` position and builds the `PointerMotionPositions` pair
     /// `App::pointer_motion_needs_repaint` needs. `None`/cleared before the
@@ -396,18 +374,21 @@ struct WindowState {
     /// repaint (up to the ~500ms blink interval). `true` before the first
     /// `CursorMoved`, matching this trait method's conservative default.
     pointer_motion_needed_last: bool,
-    /// Set when a `CursorMoved` was suppressed; cleared when
-    /// the next frame consumes it.
+    /// What kind of input arrived since the last frame; consumed by the next
+    /// frame.
     ///
-    /// Suppressed events are still handed to `on_window_event` (egui's pointer
-    /// state must stay fresh), so they queue in egui's `RawInput.events` until
-    /// the next `take_egui_input`. `InputState::wants_repaint_after` returns
-    /// `Duration::ZERO` whenever that queue is non-empty, so egui re-arms a
-    /// 16ms frame from *inside* the frame no matter how thoroughly we
-    /// suppressed the input-side scheduling — a self-sustaining ~60fps loop.
-    /// This flag lets the `RedrawRequested` arm recognise that specific case
-    /// and substitute the app's own requested delay for egui's zero.
-    suppressed_pointer_since_last_frame: bool,
+    /// Suppressed pointer events are still handed to `on_window_event` (egui's
+    /// pointer state must stay fresh), so they queue in egui's
+    /// `RawInput.events` until the next `take_egui_input`.
+    /// `InputState::wants_repaint_after` returns `Duration::ZERO` whenever
+    /// that queue is non-empty, so egui re-arms a 16ms frame from *inside* the
+    /// frame no matter how thoroughly we suppressed the input-side scheduling
+    /// — a self-sustaining ~60fps loop. This classification lets the
+    /// `RedrawRequested` arm recognise that specific case (only suppressed
+    /// motion arrived) and substitute the app's own requested delay for
+    /// egui's zero, without mistaking real input that was also followed by
+    /// suppressed motion for it.
+    input_since_frame: InputSinceFrame,
 }
 
 impl WindowState {
@@ -548,15 +529,17 @@ impl<A: App> Handler<A> {
         let window_id = WindowId(winit_id);
         let phys = window.inner_size();
 
+        let mut schedule = RepaintSchedule::default();
+        schedule.request_next_frame(Instant::now());
         let state = WindowState {
             window,
             gl,
             egui,
-            repaint_at: Some(Instant::now()),
+            schedule,
             pointer_history: PointerMotionHistory::default(),
             chrome_drag_pressed_count: 0,
             pointer_motion_needed_last: true,
-            suppressed_pointer_since_last_frame: false,
+            input_since_frame: InputSinceFrame::default(),
         };
 
         self.windows.insert(winit_id, state);
@@ -588,7 +571,7 @@ impl<A: App> Handler<A> {
         // Track the first window as the primary clipboard source.
 
         // Request an immediate redraw so the first frame renders as soon as
-        // the event loop is ready.  `repaint_at` alone only fires in
+        // the event loop is ready.  The schedule alone only fires in
         // `about_to_wait`, which may not schedule a second frame quickly
         // enough for the terminal to display the initial shell prompt.
         self.windows[&winit_id].window.request_redraw();
@@ -631,7 +614,7 @@ impl<A: App> Handler<A> {
     fn earliest_deadline(&self) -> Option<Instant> {
         self.windows
             .values()
-            .filter_map(|state| state.repaint_at)
+            .filter_map(|state| state.schedule.earliest())
             .min()
     }
 
@@ -651,7 +634,7 @@ impl<A: App> Handler<A> {
                 }
                 WindowOp::RequestRepaint(id) => {
                     if let Some(state) = self.windows.get_mut(&id.0) {
-                        state.repaint_at = Some(Instant::now());
+                        state.schedule.request_next_frame(Instant::now());
                         state.window.request_redraw();
                     }
                 }
@@ -663,12 +646,13 @@ impl<A: App> Handler<A> {
                         // the "no scheduling path can drive the GUI past
                         // ~60fps" invariant true for every caller, present and
                         // future.
-                        let deadline = Instant::now() + clamp_repaint_delay(delay);
-                        state.repaint_at = Some(
-                            state
-                                .repaint_at
-                                .map_or(deadline, |existing| existing.min(deadline)),
-                        );
+                        //
+                        // An explicit deadline, not a next-frame request: an
+                        // earlier frame (a 16ms follow-up, say) must not spend
+                        // it, so it is kept until a frame runs at or after it.
+                        state
+                            .schedule
+                            .request_at_or_after(Instant::now() + clamp_repaint_delay(delay));
                     }
                 }
                 WindowOp::SetTitle(id, title) => {
@@ -869,27 +853,28 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     ),
                 }
 
-                // `suppressed_pointer_since_last_frame` must
-                // mean "the ONLY input since the last frame was pointer
-                // motion we classified as needing no frame". So ANY event
-                // that genuinely schedules — a click, a wheel tick, a
-                // pointer enter/leave, or a `CursorMoved` the app said
-                // mattered — invalidates that premise and clears the flag.
+                // `InputSinceFrame::SuppressedPointerOnly` must mean "the
+                // ONLY input since the last frame was pointer motion we
+                // classified as needing no frame". So ANY event that
+                // genuinely schedules — a click, a wheel tick, a pointer
+                // enter/leave, or a `CursorMoved` the app said mattered —
+                // records real input, and a suppressed motion arriving
+                // afterwards can no longer downgrade it.
                 //
                 // Without this, a suppressed motion followed by a click
-                // would leave the flag set when the click's own frame runs,
-                // and the `RedrawRequested` override would then substitute
-                // the app's long delay for the immediate follow-up frame the
-                // click legitimately needed.
-                state.suppressed_pointer_since_last_frame = !schedule_repaint;
-
+                // would leave the classification suppressed-only when the
+                // click's own frame runs, and the `RedrawRequested` override
+                // would then substitute the app's long delay for the
+                // immediate follow-up frame the click legitimately needed.
+                // Likewise a click followed by a suppressed motion must not
+                // be reclassified as suppressed-only.
                 if schedule_repaint {
-                    let deadline = Instant::now() + MIN_REPAINT_INTERVAL;
-                    state.repaint_at = Some(
-                        state
-                            .repaint_at
-                            .map_or(deadline, |existing| existing.min(deadline)),
-                    );
+                    state.input_since_frame.record_real_input();
+                    state
+                        .schedule
+                        .request_next_frame(Instant::now() + MIN_REPAINT_INTERVAL);
+                } else {
+                    state.input_since_frame.record_suppressed_pointer();
                 }
             }
             self.update_control_flow(event_loop);
@@ -938,10 +923,10 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                         && let Some(state) = self.windows.get_mut(&winit_id)
                     {
                         state.egui.inject_paste(text);
-                        state.repaint_at = Some(Instant::now());
+                        state.schedule.request_next_frame(Instant::now());
                         // Real input scheduled a frame — see the pointer fast
                         // path for why this invalidates the suppression premise.
-                        state.suppressed_pointer_since_last_frame = false;
+                        state.input_since_frame.record_real_input();
                         // Don't pass to egui-winit — it would produce a
                         // duplicate paste on windows where its clipboard works.
                         self.update_control_flow(event_loop);
@@ -983,10 +968,10 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 };
                 self.app
                     .on_raw_key_event(WindowId(winit_id), raw_event, raw_mods);
-                state.repaint_at = Some(Instant::now());
+                state.schedule.request_next_frame(Instant::now());
                 // Real input scheduled a frame — see the pointer fast path for
                 // why this invalidates the suppression premise.
-                state.suppressed_pointer_since_last_frame = false;
+                state.input_since_frame.record_real_input();
             }
             // Don't pass to egui-winit — this key has no egui `Key` variant
             // and would otherwise be silently dropped.
@@ -998,20 +983,20 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
         let egui_consumed = if let Some(state) = self.windows.get_mut(&winit_id) {
             let response = state.egui.on_window_event(&state.window, &event);
 
-            // Real input that schedules a frame invalidates the suppression
-            // premise — see the pointer fast path for why.
+            // Real input invalidates the suppression premise — see the
+            // pointer fast path for why.
             //
             // `RedrawRequested` MUST be excluded: `egui-winit` reports
             // `repaint: true` unconditionally for it, and it is the event
             // that drives every frame, so treating it as "real input" here
-            // would clear the flag every single frame, defeating the
+            // would record real input every single frame, defeating the
             // `RedrawRequested` override entirely.
             if !matches!(event, WindowEvent::RedrawRequested) {
-                state.suppressed_pointer_since_last_frame = false;
+                state.input_since_frame.record_real_input();
             }
 
             if response.repaint {
-                state.repaint_at = Some(Instant::now());
+                state.schedule.request_next_frame(Instant::now());
             }
 
             response.consumed
@@ -1060,7 +1045,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     } else {
                         state.gl.resize(w, h);
                     }
-                    state.repaint_at = Some(Instant::now());
+                    state.schedule.request_next_frame(Instant::now());
                     state.window.request_redraw();
                 }
                 // A resize can carry the window to another monitor.
@@ -1189,6 +1174,11 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 // inject `Event::Paste` here, mirroring the keyboard paste
                 // interceptor. The cross-window `find_map` works around the
                 // Wayland per-window clipboard quirk documented there.
+                //
+                // The injected paste sits in egui's queue until the NEXT
+                // frame, so that frame must run: `follow_up` tells the
+                // schedule to request it after this frame's own scheduling.
+                let mut follow_up = FrameFollowUp::None;
                 if paste_requested {
                     let text = windows
                         .values_mut()
@@ -1199,7 +1189,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                             && let Some(state) = windows.get_mut(&winit_id)
                         {
                             state.egui.inject_paste(text);
-                            state.repaint_at = Some(Instant::now());
+                            follow_up = FrameFollowUp::InjectedInput;
                         }
                     }
                 }
@@ -1208,7 +1198,6 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     self.update_control_flow(event_loop);
                     return;
                 };
-                state.repaint_at = None;
 
                 // Honour egui's repaint_delay but clamp to the shared
                 // MIN_REPAINT_INTERVAL floor to prevent unbounded rendering
@@ -1230,22 +1219,31 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 // zero. This overrides egui's judgement, but on OUR evidence
                 // (we classified the events) rather than by pattern-matching
                 // egui internals.
-                // NOTE for future refactors: this `mem::take` deliberately sits
+                // NOTE for future refactors: this `take` deliberately sits
                 // AFTER the `make_current` and window-lookup early-returns
-                // above. If we bail before this point the flag is simply left
-                // set for the next successful pass, which is correct — do not
-                // move it earlier without re-checking that.
-                let suppressed_only =
-                    std::mem::take(&mut state.suppressed_pointer_since_last_frame);
+                // above. If we bail before this point the classification is
+                // simply left in place for the next successful pass, which is
+                // correct — do not move it earlier without re-checking that.
+                let input_since_frame = state.input_since_frame.take();
                 let effective_delay = effective_repaint_delay(
-                    suppressed_only,
+                    input_since_frame,
                     frame_output.repaint_delay,
                     frame_output.app_requested_delay,
                 );
 
-                if effective_delay < std::time::Duration::from_hours(1) {
-                    let deadline = Instant::now() + clamp_repaint_delay(effective_delay);
-                    state.repaint_at = Some(deadline);
+                // This frame satisfied every next-frame request and every
+                // explicit deadline at or before now; explicit deadlines still
+                // in the future survive it. The effective delay replaces the
+                // cleared next-frame request, and an injected paste is
+                // scheduled after that so the replacement cannot erase it.
+                state
+                    .schedule
+                    .finish_frame(Instant::now(), effective_delay, follow_up);
+                match follow_up {
+                    FrameFollowUp::None => {}
+                    // The injected paste is input the next frame consumes, so
+                    // it counts as real input for that frame.
+                    FrameFollowUp::InjectedInput => state.input_since_frame.record_real_input(),
                 }
 
                 // Process any ops queued during update.
@@ -1285,12 +1283,9 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     // throttled to the shared MIN_REPAINT_INTERVAL floor (same
                     // as window_event / RequestRepaintAfter) to prevent
                     // unbounded rendering.
-                    let min_deadline = Instant::now() + MIN_REPAINT_INTERVAL;
-                    state.repaint_at = Some(
-                        state
-                            .repaint_at
-                            .map_or(min_deadline, |existing| existing.min(min_deadline)),
-                    );
+                    state
+                        .schedule
+                        .request_next_frame(Instant::now() + MIN_REPAINT_INTERVAL);
                 }
             }
             UserEvent::RequestRepaintAfter(id, delay) => {
@@ -1305,12 +1300,13 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     // output stream drive the GUI past 60fps. Flooring here
                     // closes the loophole for every caller of this path, not
                     // just the one we know about today.
-                    let deadline = Instant::now() + clamp_repaint_delay(delay);
-                    state.repaint_at = Some(
-                        state
-                            .repaint_at
-                            .map_or(deadline, |existing| existing.min(deadline)),
-                    );
+                    //
+                    // This is a throttled "soonest frame" wake, so any frame
+                    // that runs satisfies it (a next-frame request), unlike
+                    // `WindowOp::RequestRepaintAfter`'s at-or-after deadline.
+                    state
+                        .schedule
+                        .request_next_frame(Instant::now() + clamp_repaint_delay(delay));
                 }
             }
         }
@@ -1324,17 +1320,15 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Check if any windows need repaint based on timers.
-        // Clear `repaint_at` immediately so spurious wake-ups between
+        // Clear the due deadlines immediately so spurious wake-ups between
         // now and the actual `RedrawRequested` delivery don't re-fire
         // `request_redraw()` on every pass through `about_to_wait`.
         let now = Instant::now();
         let ids: Vec<winit::window::WindowId> = self.windows.keys().copied().collect();
         for winit_id in ids {
             if let Some(state) = self.windows.get_mut(&winit_id)
-                && let Some(deadline) = state.repaint_at
-                && deadline <= now
+                && state.schedule.take_due(now)
             {
-                state.repaint_at = None;
                 state.window.request_redraw();
             }
         }
@@ -1507,60 +1501,18 @@ pub fn run(config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        App, MIN_REPAINT_INTERVAL, PointerMotionHistory, SUPPRESSED_POINTER_FALLBACK_DELAY,
-        ViewportCommandFlags, WindowId, clamp_repaint_delay, effective_repaint_delay,
-        is_blocked_key, logical_coord_to_i32, logical_dim_to_u32, physical_to_logical_pos,
-        pointer_button_event_for, should_schedule_cursor_moved, update_chrome_drag_latch,
-        viewport_command_flags,
+        App, PointerMotionHistory, SUPPRESSED_POINTER_FALLBACK_DELAY, ViewportCommandFlags,
+        WindowId, effective_repaint_delay, is_blocked_key, logical_coord_to_i32,
+        logical_dim_to_u32, physical_to_logical_pos, pointer_button_event_for,
+        should_schedule_cursor_moved, update_chrome_drag_latch, viewport_command_flags,
     };
+    use crate::input_since_frame::InputSinceFrame;
     use crate::tests::DummyApp;
     use crate::{
         PointerButton, PointerButtonAction, PointerButtonEvent, PointerMotionEvent,
         PointerMotionPositions,
     };
     use winit::keyboard::KeyCode;
-
-    #[test]
-    fn clamp_repaint_delay_raises_sub_floor_delays_to_the_floor() {
-        // The PTY consumer thread once requested an 8ms
-        // repaint delay through the unclamped cross-thread path, bypassing the
-        // 60fps floor and letting bursty output (btop, htop, vim, less) drive
-        // the GUI past 60fps. Any sub-16ms request must now be raised.
-        assert_eq!(
-            clamp_repaint_delay(std::time::Duration::from_millis(8)),
-            MIN_REPAINT_INTERVAL,
-            "the historical 8ms bypass must be floored to 16ms"
-        );
-        assert_eq!(
-            clamp_repaint_delay(std::time::Duration::ZERO),
-            MIN_REPAINT_INTERVAL,
-            "a zero-delay (immediate) request must still respect the floor"
-        );
-        assert_eq!(
-            clamp_repaint_delay(std::time::Duration::from_millis(15)),
-            MIN_REPAINT_INTERVAL,
-            "just-below-floor must be raised"
-        );
-    }
-
-    #[test]
-    fn clamp_repaint_delay_passes_through_at_and_above_the_floor() {
-        // Exactly the floor is unchanged.
-        assert_eq!(
-            clamp_repaint_delay(MIN_REPAINT_INTERVAL),
-            MIN_REPAINT_INTERVAL
-        );
-        // Longer legitimate delays (cursor-blink ~500ms, toast-fade ~250ms)
-        // must pass through untouched — the floor is a minimum, not a cap.
-        for ms in [17u64, 50, 100, 250, 500, 1000] {
-            let d = std::time::Duration::from_millis(ms);
-            assert_eq!(
-                clamp_repaint_delay(d),
-                d,
-                "delay {ms}ms >= floor must pass through unchanged"
-            );
-        }
-    }
 
     #[test]
     fn request_paste_command_sets_only_paste_flag() {
@@ -2114,6 +2066,7 @@ mod tests {
 
     const MS16: std::time::Duration = std::time::Duration::from_millis(16);
     const MS500: std::time::Duration = std::time::Duration::from_millis(500);
+    const SUPPRESSED: InputSinceFrame = InputSinceFrame::SuppressedPointerOnly;
 
     #[test]
     fn effective_repaint_delay_substitutes_app_delay_when_suppressed_and_egui_wants_immediate() {
@@ -2122,7 +2075,7 @@ mod tests {
         // 500ms blink wake. Without the substitution this is a 16ms-floored
         // frame, i.e. ~60fps for zero visible change.
         assert_eq!(
-            effective_repaint_delay(true, std::time::Duration::ZERO, Some(MS500)),
+            effective_repaint_delay(SUPPRESSED, std::time::Duration::ZERO, Some(MS500)),
             MS500
         );
     }
@@ -2132,7 +2085,7 @@ mod tests {
         // Cursor hidden via DECTCEM (btop/vim): the app requests no delay at
         // all. Must NOT become `Duration::MAX`/no-schedule — that stalls the
         // window until an unrelated event arrives.
-        let got = effective_repaint_delay(true, std::time::Duration::ZERO, None);
+        let got = effective_repaint_delay(SUPPRESSED, std::time::Duration::ZERO, None);
         assert_eq!(got, SUPPRESSED_POINTER_FALLBACK_DELAY);
         assert!(
             got < std::time::Duration::from_secs(1),
@@ -2161,10 +2114,53 @@ mod tests {
         // Nothing was suppressed, so egui's request is authoritative even when
         // it is zero — a real interaction needs the immediate frame.
         assert_eq!(
-            effective_repaint_delay(false, std::time::Duration::ZERO, Some(MS500)),
+            effective_repaint_delay(
+                InputSinceFrame::Nothing,
+                std::time::Duration::ZERO,
+                Some(MS500)
+            ),
             std::time::Duration::ZERO
         );
-        assert_eq!(effective_repaint_delay(false, MS16, Some(MS500)), MS16);
+        assert_eq!(
+            effective_repaint_delay(InputSinceFrame::Nothing, MS16, Some(MS500)),
+            MS16
+        );
+    }
+
+    #[test]
+    fn effective_repaint_delay_substitutes_only_for_suppressed_pointer_only() {
+        // A key press followed by a suppressed `CursorMoved` before the frame
+        // runs is `RealInput`, not suppressed-only: the key's follow-up frame
+        // must stay immediate instead of becoming the 500ms blink wake.
+        let mut input = InputSinceFrame::default();
+        input.record_real_input();
+        input.record_suppressed_pointer();
+        assert_eq!(
+            effective_repaint_delay(input, std::time::Duration::ZERO, Some(MS500)),
+            std::time::Duration::ZERO
+        );
+        assert_eq!(
+            effective_repaint_delay(input, std::time::Duration::ZERO, None),
+            std::time::Duration::ZERO
+        );
+
+        // Nothing at all since the last frame: egui's request is authoritative.
+        assert_eq!(
+            effective_repaint_delay(
+                InputSinceFrame::Nothing,
+                std::time::Duration::ZERO,
+                Some(MS500)
+            ),
+            std::time::Duration::ZERO
+        );
+
+        // Suppressed motion alone still substitutes.
+        let mut input = InputSinceFrame::default();
+        input.record_suppressed_pointer();
+        assert_eq!(
+            effective_repaint_delay(input, std::time::Duration::ZERO, Some(MS500)),
+            MS500
+        );
     }
 
     #[test]
@@ -2172,8 +2168,8 @@ mod tests {
         // Suppression only ever reinterprets a ZERO delay. A non-zero egui
         // request is a genuine animation/timer cadence and must survive, or we
         // would stutter egui-driven animations.
-        assert_eq!(effective_repaint_delay(true, MS16, Some(MS500)), MS16);
-        assert_eq!(effective_repaint_delay(true, MS16, None), MS16);
+        assert_eq!(effective_repaint_delay(SUPPRESSED, MS16, Some(MS500)), MS16);
+        assert_eq!(effective_repaint_delay(SUPPRESSED, MS16, None), MS16);
     }
 
     #[test]
@@ -2182,7 +2178,7 @@ mod tests {
         // through untouched so the caller's `< 1 hour` check still parks the
         // window correctly.
         assert_eq!(
-            effective_repaint_delay(false, std::time::Duration::MAX, None),
+            effective_repaint_delay(InputSinceFrame::Nothing, std::time::Duration::MAX, None),
             std::time::Duration::MAX
         );
     }

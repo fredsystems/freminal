@@ -342,6 +342,20 @@ fuzz or trust-boundary finding that drives it. **Scope:** Small to medium.
 
 ---
 
+### B.18 — Notice an Echo Change That No Output Follows
+
+**Severity: Low** | **Reference: Task 155.C5(b)**
+
+The PTY reader refreshes the `echo_off` flag (lock icon, hidden cursor) only after a read. A
+program that restores echo and then prints nothing (`sudo` or `ssh` before a silent command)
+leaves the stale state until the next output. Noticing it needs a timed poll in the reader while
+echo is off (`freminal-terminal-emulator/src/io/pty.rs`, a readiness method in the vendored
+`portable-pty`, and a wake in `freminal/src/gui/pty.rs`); Unix only, since ConPTY reports no echo
+state. **Trigger:** a user report of a wrong echo state that persists until the next output.
+**Scope:** Medium.
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**

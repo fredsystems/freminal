@@ -10,7 +10,7 @@ use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
 use super::{
     PaneBorderDrag,
-    chrome_damage::{ChromeTabSnapshot, DismissiblePresence},
+    chrome_damage::{ChromeSnapshotStart, ChromeTabSnapshot, DismissiblePresence},
     published_frame_state::PublishedFrameState,
     renderer::{WindowGlTeardown, WindowPostRenderer, gl_facade::Gl},
     tabs::TabId,
@@ -607,6 +607,19 @@ pub(super) struct PerWindowState {
     /// by the warm-up counter below.
     pub(super) prev_chrome_tab_snapshot: ChromeTabSnapshot,
 
+    /// The snapshot from the frame before [`Self::prev_chrome_tab_snapshot`],
+    /// kept only for its buffers.
+    ///
+    /// Each frame builds a new snapshot to diff against the previous one, so
+    /// two snapshots are alive at once. Rather than allocating the tab-bar
+    /// sample, pane ids and layout rects anew every frame, the frame takes
+    /// this one ([`Self::take_chrome_snapshot_buffers`]), refills it in place,
+    /// and when the frame ends the retired previous snapshot becomes the next
+    /// spare ([`Self::commit_chrome_snapshot`]). Its *contents* are stale and
+    /// are never read; a frame that is abandoned before committing simply
+    /// leaves it empty, and the next frame allocates once.
+    pub(super) chrome_snapshot_spare: ChromeTabSnapshot,
+
     /// Previous frame's `window_focused` value ("Window focus
     /// change" row). Compared each frame to the freshly-read value to
     /// detect focus in/out. `false` before the first frame.
@@ -632,6 +645,12 @@ pub(super) struct PerWindowState {
     /// the window does not busy-loop. Defaults to `None`.
     pub(super) pending_terminal_requested_delay: Option<std::time::Duration>,
 
+    /// Whether this frame changed state after the region showing it was
+    /// drawn, so the next frame must run. Set by every post-draw step of
+    /// `update()` and delivered as one repaint request at its end; see
+    /// [`super::follow_up_frame`].
+    pub(super) follow_up: super::follow_up_frame::FollowUpFrame,
+
     /// Per-frame render attribution counters (diagnostic), flushed to a
     /// `debug` log line every [`FrameStats::FLUSH_EVERY`] drawn frames. Lets
     /// a CPU investigation see, without a profiler, how many frames are
@@ -642,6 +661,60 @@ pub(super) struct PerWindowState {
 }
 
 impl PerWindowState {
+    /// Begin this frame's chrome snapshot at the moment the tab bar is about
+    /// to be drawn.
+    ///
+    /// If the live tabs still show exactly what the previous snapshot's tab-bar
+    /// sample recorded ([`super::chrome_damage::TabBarSample::still_shows`],
+    /// which is equivalent to resampling and comparing), a fresh sample would
+    /// equal it, so nothing is sampled. Otherwise the spare snapshot's tab bar
+    /// is sampled in place, as every frame once did.
+    pub(super) fn begin_chrome_snapshot(
+        &mut self,
+        title_policy: freminal_common::config::TabTitlePolicy,
+        title_separator: &str,
+    ) -> ChromeSnapshotStart {
+        if self.prev_chrome_tab_snapshot.tab_bar.still_shows(
+            &self.tabs,
+            title_policy,
+            title_separator,
+        ) {
+            return ChromeSnapshotStart::TabBarUnchanged;
+        }
+        self.chrome_snapshot_spare
+            .tab_bar
+            .refill(&self.tabs, title_policy, title_separator);
+        ChromeSnapshotStart::TabBarSampledIntoSpare
+    }
+
+    /// The tab-bar sample the frame that began with `start` is working from:
+    /// the previous snapshot's when nothing was sampled, else the spare's
+    /// fresh one.
+    pub(super) const fn chrome_tab_bar_sample(
+        &self,
+        start: ChromeSnapshotStart,
+    ) -> &super::chrome_damage::TabBarSample {
+        match start {
+            ChromeSnapshotStart::TabBarUnchanged => &self.prev_chrome_tab_snapshot.tab_bar,
+            ChromeSnapshotStart::TabBarSampledIntoSpare => &self.chrome_snapshot_spare.tab_bar,
+        }
+    }
+
+    /// Take the spare snapshot whose buffers this frame fills in.
+    ///
+    /// Its contents are stale; the caller overwrites every field before the
+    /// snapshot is read.
+    pub(super) fn take_chrome_snapshot_buffers(&mut self) -> ChromeTabSnapshot {
+        std::mem::take(&mut self.chrome_snapshot_spare)
+    }
+
+    /// Make `snapshot` next frame's baseline, and keep the snapshot it
+    /// replaces as the spare whose buffers the next frame reuses.
+    pub(super) fn commit_chrome_snapshot(&mut self, snapshot: ChromeTabSnapshot) {
+        self.chrome_snapshot_spare =
+            std::mem::replace(&mut self.prev_chrome_tab_snapshot, snapshot);
+    }
+
     /// Destroy every pane renderer retired since the last frame.
     /// Returns how many were destroyed.
     ///
@@ -790,13 +863,13 @@ pub(super) struct FrameStats {
     #[cfg(feature = "frame-profiling")]
     pub(super) phase_app_update_max: std::time::Duration,
     /// Frame-profiling diagnostic: cumulative per-frame fired count for
-    /// each of the 15 `chrome_damage::ChromeSignals` fields, indexed
+    /// each of the 18 `chrome_damage::ChromeSignals` fields, indexed
     /// the SAME as `ChromeSignals::named_fields()`'s array order (see that
     /// method's doc for the exhaustiveness guarantee this indexing relies
     /// on). Incremented in `app_impl.rs` right after
     /// `win.published`'s chrome signals are published for the frame.
     #[cfg(feature = "frame-profiling")]
-    pub(super) chrome_signal_fired_counts: [u64; 15],
+    pub(super) chrome_signal_fired_counts: [u64; 18],
 
     // ── Pointer-motion repaint-gate condition counters (diagnostic;
     // feature-gated) ────────────────────────────────────────────────────
@@ -852,6 +925,12 @@ pub(super) struct FrameStats {
     /// `gutter_forced` fired count (`pointer_motion::gutter_positional_force`).
     #[cfg(feature = "frame-profiling")]
     pub(super) pointer_cond_gutter_forced: std::cell::Cell<u64>,
+    /// `hover_target_forced` fired count (`pointer_motion::hover_target_force`)
+    /// — the hover target or cursor icon under the pointer differs between
+    /// the previous and current position (gutter strip, fold placeholder,
+    /// per-pane OSC 22 shape).
+    #[cfg(feature = "frame-profiling")]
+    pub(super) pointer_cond_hover_target_forced: std::cell::Cell<u64>,
     /// `scrollbar_forced` fired count — either the exact hit-rect boundary
     /// crossed (`pointer_motion::scrollbar_boundary_force`) or a scrollbar
     /// drag is in progress somewhere in the window
@@ -863,7 +942,7 @@ pub(super) struct FrameStats {
     pub(super) pointer_cond_selection_forced: std::cell::Cell<u64>,
 }
 
-/// Pointer-motion repaint-gate diagnostic (feature-gated): which of the ten
+/// Pointer-motion repaint-gate diagnostic (feature-gated): which of the
 /// top-level conditions `pointer_motion_needs_repaint_decision` considers
 /// actually FORCED a repaint for one call.
 ///
@@ -899,6 +978,7 @@ pub(super) struct PointerMotionConditionFlags {
     pub(super) unknown_geometry: bool,
     pub(super) url_forced: bool,
     pub(super) gutter_forced: bool,
+    pub(super) hover_target_forced: bool,
     pub(super) scrollbar_forced: bool,
     pub(super) selection_forced: bool,
 }
@@ -978,6 +1058,10 @@ impl FrameStats {
         Self::bump_if(&self.pointer_cond_unknown_geometry, flags.unknown_geometry);
         Self::bump_if(&self.pointer_cond_url_forced, flags.url_forced);
         Self::bump_if(&self.pointer_cond_gutter_forced, flags.gutter_forced);
+        Self::bump_if(
+            &self.pointer_cond_hover_target_forced,
+            flags.hover_target_forced,
+        );
         Self::bump_if(&self.pointer_cond_scrollbar_forced, flags.scrollbar_forced);
         Self::bump_if(&self.pointer_cond_selection_forced, flags.selection_forced);
     }
@@ -991,7 +1075,7 @@ impl FrameStats {
         }
     }
 
-    /// The ten pointer-motion condition counters paired with their names, in
+    /// The pointer-motion condition counters paired with their names, in
     /// declaration order.
     ///
     /// Exists so the names and the counter reads cannot drift apart: keeping
@@ -1000,7 +1084,7 @@ impl FrameStats {
     /// type system to catch it. Mirrors
     /// `chrome_damage::ChromeSignals::named_fields()`, which solves the same
     /// problem for the chrome signals.
-    pub(super) const fn pointer_condition_counts(&self) -> [(&'static str, u64); 10] {
+    pub(super) const fn pointer_condition_counts(&self) -> [(&'static str, u64); 11] {
         [
             ("first_motion", self.pointer_cond_first_motion.get()),
             (
@@ -1019,6 +1103,10 @@ impl FrameStats {
             ("unknown_geometry", self.pointer_cond_unknown_geometry.get()),
             ("url_forced", self.pointer_cond_url_forced.get()),
             ("gutter_forced", self.pointer_cond_gutter_forced.get()),
+            (
+                "hover_target_forced",
+                self.pointer_cond_hover_target_forced.get(),
+            ),
             ("scrollbar_forced", self.pointer_cond_scrollbar_forced.get()),
             ("selection_forced", self.pointer_cond_selection_forced.get()),
         ]
@@ -1038,6 +1126,7 @@ impl FrameStats {
         self.pointer_cond_unknown_geometry.set(0);
         self.pointer_cond_url_forced.set(0);
         self.pointer_cond_gutter_forced.set(0);
+        self.pointer_cond_hover_target_forced.set(0);
         self.pointer_cond_scrollbar_forced.set(0);
         self.pointer_cond_selection_forced.set(0);
     }
@@ -1133,10 +1222,10 @@ mod frame_profiling_tests {
     // ── Pointer-motion repaint-gate condition counters, counting FORCING
     // conditions, exhaustively over every top-level `PointerMotionInputs` term ────────
 
-    /// The ten pointer-motion condition names, in the same order
+    /// The eleven pointer-motion condition names, in the same order
     /// `record_pointer_motion_check`/the app-side flush build their
     /// parallel `counts` array.
-    const POINTER_CONDITION_NAMES: [&str; 10] = [
+    const POINTER_CONDITION_NAMES: [&str; 11] = [
         "first_motion",
         "focus_change_pending",
         "chrome_interactive",
@@ -1145,6 +1234,7 @@ mod frame_profiling_tests {
         "unknown_geometry",
         "url_forced",
         "gutter_forced",
+        "hover_target_forced",
         "scrollbar_forced",
         "selection_forced",
     ];
@@ -1157,7 +1247,7 @@ mod frame_profiling_tests {
 
     #[test]
     fn format_nonzero_pointer_condition_counts_all_zero_is_none() {
-        let counts = [0u64; 10];
+        let counts = [0u64; 11];
         assert_eq!(
             FrameStats::format_nonzero_counts(&pairs(&POINTER_CONDITION_NAMES, &counts)),
             "none"
@@ -1166,7 +1256,7 @@ mod frame_profiling_tests {
 
     #[test]
     fn format_nonzero_pointer_condition_counts_shows_only_the_nonzero_entries() {
-        let mut counts = [0u64; 10];
+        let mut counts = [0u64; 11];
         counts[6] = 12; // url_forced
         counts[7] = 3; // gutter_forced
         assert_eq!(
@@ -1177,8 +1267,8 @@ mod frame_profiling_tests {
 
     #[test]
     fn format_nonzero_pointer_condition_counts_preserves_declaration_order() {
-        let mut counts = [0u64; 10];
-        counts[9] = 1; // selection_forced
+        let mut counts = [0u64; 11];
+        counts[10] = 1; // selection_forced
         counts[0] = 1; // first_motion
         assert_eq!(
             FrameStats::format_nonzero_counts(&pairs(&POINTER_CONDITION_NAMES, &counts)),
@@ -1205,13 +1295,14 @@ mod frame_profiling_tests {
         assert_eq!(stats.pointer_cond_unknown_geometry.get(), 0);
         assert_eq!(stats.pointer_cond_url_forced.get(), 1);
         assert_eq!(stats.pointer_cond_gutter_forced.get(), 0);
+        assert_eq!(stats.pointer_cond_hover_target_forced.get(), 0);
         assert_eq!(stats.pointer_cond_scrollbar_forced.get(), 0);
         assert_eq!(stats.pointer_cond_selection_forced.get(), 0);
     }
 
     #[test]
     fn record_pointer_motion_check_counts_each_condition_independently() {
-        // All ten conditions true at once must all be counted -- several
+        // All eleven conditions true at once must all be counted -- several
         // can be true simultaneously, count each independently, do not
         // stop at the first.
         let stats = FrameStats::default();
@@ -1224,6 +1315,7 @@ mod frame_profiling_tests {
             unknown_geometry: true,
             url_forced: true,
             gutter_forced: true,
+            hover_target_forced: true,
             scrollbar_forced: true,
             selection_forced: true,
         });
@@ -1237,6 +1329,7 @@ mod frame_profiling_tests {
         assert_eq!(stats.pointer_cond_unknown_geometry.get(), 1);
         assert_eq!(stats.pointer_cond_url_forced.get(), 1);
         assert_eq!(stats.pointer_cond_gutter_forced.get(), 1);
+        assert_eq!(stats.pointer_cond_hover_target_forced.get(), 1);
         assert_eq!(stats.pointer_cond_scrollbar_forced.get(), 1);
         assert_eq!(stats.pointer_cond_selection_forced.get(), 1);
     }
@@ -1253,6 +1346,7 @@ mod frame_profiling_tests {
             unknown_geometry: true,
             url_forced: true,
             gutter_forced: true,
+            hover_target_forced: true,
             scrollbar_forced: true,
             selection_forced: true,
         });
@@ -1268,6 +1362,7 @@ mod frame_profiling_tests {
         assert_eq!(stats.pointer_cond_unknown_geometry.get(), 0);
         assert_eq!(stats.pointer_cond_url_forced.get(), 0);
         assert_eq!(stats.pointer_cond_gutter_forced.get(), 0);
+        assert_eq!(stats.pointer_cond_hover_target_forced.get(), 0);
         assert_eq!(stats.pointer_cond_scrollbar_forced.get(), 0);
         assert_eq!(stats.pointer_cond_selection_forced.get(), 0);
     }

@@ -18,6 +18,8 @@
 //! the tree structure — they just own their `TerminalEmulator` and publish
 //! snapshots via `ArcSwap`.
 
+pub(crate) mod copy_request;
+
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -176,14 +178,6 @@ pub struct Pane {
     /// Whether a bell has fired in this pane and not yet been cleared.
     pub bell_active: bool,
 
-    /// Pending "Copy to clipboard" request triggered outside the widget
-    /// (e.g. from the Edit menu).  The widget drains this flag on its next
-    /// `show()` call: if set, it waits briefly for the PTY thread to reply
-    /// on `clipboard_rx` with the extracted selection text, then copies to
-    /// the system clipboard.  This is the menu-side analogue of the
-    /// `clipboard_pending` flag used by the in-widget keybinding path.
-    pub pending_copy: bool,
-
     /// Per-pane title stack for `SaveWindowTitleToStack` /
     /// `RestoreWindowTitleFromStack` (CSI 22/23 t). Each pane maintains its
     /// own stack so that background shells pushing/popping titles do not
@@ -333,7 +327,6 @@ impl Pane {
             pty_dead_rx: channels.pty_dead_rx,
             title,
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: super::view_state::ViewState::new(),
             echo_off: channels.echo_off,
@@ -1763,7 +1756,6 @@ mod tests {
             pty_dead_rx,
             title: title.to_owned(),
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: ViewState::new(),
             echo_off: Arc::new(AtomicBool::new(false)),

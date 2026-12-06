@@ -533,7 +533,6 @@ mod tests {
             command_texts: std::collections::HashMap::new(),
             title: title.to_owned(),
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: ViewState::new(),
             echo_off: Arc::new(AtomicBool::new(false)),

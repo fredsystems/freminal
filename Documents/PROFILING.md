@@ -101,8 +101,8 @@ historical.
 | `phase_orchestration_*` | `central_body` minus `phase_panes` |
 | `frame_damage_full` / `frame_damage_partial` | final, post-composition damage |
 | `frame_damage_none_precomposition` / `frame_damage_none` | frames whose damage was `FrameDamage::None` before / after chrome composition (Task 124.2; replaces `zero_change_presented`) |
-| `chrome_signals_fired` | which chrome-damage signals fired |
-| `pointer_repaint_conditions_fired` | **which condition FORCED a repaint** (Task 124.3b, ten counters: `first_motion`, `focus_change_pending`, `chrome_interactive`, `overlay_open`, `pointer_pane_unresolved`, `unknown_geometry`, `url_forced`, `gutter_forced`, `scrollbar_forced`, `selection_forced` — each counted only when it actually forced, not merely when the underlying observation was true) |
+| `chrome_signals_fired` | which chrome-damage signals fired (eighteen, including `popup_presence_changed`, `bell_flash_cleared` and `recording_dot_changed` from Task 155) |
+| `pointer_repaint_conditions_fired` | **which condition FORCED a repaint** (Task 124.3b, eleven counters: `first_motion`, `focus_change_pending`, `chrome_interactive`, `overlay_open`, `pointer_pane_unresolved`, `unknown_geometry`, `url_forced`, `gutter_forced`, `hover_target_forced` (the hover target or cursor icon under the pointer changed: gutter strip, fold placeholder, OSC 22 shape; Task 155), `scrollbar_forced`, `selection_forced` — each counted only when it actually forced, not merely when the underlying observation was true) |
 
 That last row is usually the one you want when asking "why isn't pointer
 suppression engaging?"

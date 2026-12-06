@@ -262,7 +262,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 152 | macOS Option as Alt & Per-Side Alt          | `PLAN_VERSION_130_1.md` (Task 152)            | Complete    | Task 147; Tasks 137.3–137.4   |
 | 153 | Cursor-Trail Damage (#592)                  | `PLAN_VERSION_130_1.md` (Task 153)            | Complete    | Task 134 (merge order)        |
 | 154 | xdg-terminal-exec: --app-id, --hold (#593)  | `PLAN_VERSION_130_1.md` (Task 154)            | Planned     | `main` merged (#594, #595)    |
-| 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | In progress | None                          |
+| 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | Complete    | None                          |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | `PLAN_VERSION_130_1.md` (Task 156)            | Planned     | None                          |
 | 157 | Replies While a Window Is Hidden            | `PLAN_VERSION_130_1.md` (Task 157)            | Planned     | Task 155                      |
 
@@ -876,7 +876,7 @@ Update this section as tasks complete:
 | 134  | 2026-11-21 | 2026-12-06 | All subtasks + C1-C37; merged into v0.13.1-conformance (not yet on main)           |
 | 135  | 2026-11-21 |            | Part A merged into v0.13.1-conformance 2026-11-23; part B ships with Task 136      |
 | 137  | 2026-11-23 |            | Phase 1 (137.1-137.4) merged into v0.13.1-conformance 2026-12-05; K2-K14 remain    |
-| 155  | 2026-12-06 |            | On task-155/repaint-audit (integration branch v0.13.1-conformance)                 |
+| 155  | 2026-12-06 | 2026-12-07 | 155.1-155.2m, C1-C15, 16 review findings; merged into v0.13.1-conformance          |
 | 153  | 2026-12-06 | 2026-12-06 | 153.1-153.5, C1; merged into v0.13.1-conformance (C2 to Task 137 Phase 2)          |
 | 152  | 2026-12-06 | 2026-12-06 | 152.1-152.4, C1-C2; merged into v0.13.1-conformance; macOS run deferred (152.C2)   |
 | 136  | 2026-12-06 |            | On task-136/placement-model (with 135 part B; decisions D1-D6 ruled)               |

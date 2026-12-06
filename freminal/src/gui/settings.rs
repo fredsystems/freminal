@@ -518,6 +518,8 @@ impl SettingsModal {
         self.key_recording = KeyRecordingState::Idle;
         self.baseline_toml = Self::serialize_for_baseline(live_config);
         self.pending_close = PendingClose::None;
+        // A click held back for a later frame must not outlive its session.
+        self.clear_pending_clicks();
         self.is_open = true;
     }
 
@@ -621,17 +623,75 @@ impl SettingsModal {
             action = prompt_action;
         }
 
-        // Revert / preview logic (same as show())
-        if let Some(path) = self.pending_delete_layout.take() {
-            return SettingsAction::DeleteLayout(path);
+        let result = self.resolve_frame_action(action, &preview_before);
+        if self.has_pending_click() {
+            // A click was held back so this frame's edit could be previewed
+            // first; schedule the frame that delivers it.
+            ctx.request_repaint();
+        }
+        result
+    }
+
+    /// Whether a click handled during the last frame is still waiting to be
+    /// delivered as its own [`SettingsAction`].
+    const fn has_pending_click(&self) -> bool {
+        self.pending_delete_layout.is_some()
+            || self.pending_test_notification
+            || self.pending_test_paste
+    }
+
+    /// Forget every click that is still waiting to be delivered.
+    fn clear_pending_clicks(&mut self) {
+        self.pending_delete_layout = None;
+        self.pending_test_notification = false;
+        self.pending_test_paste = false;
+    }
+
+    /// Decide the single [`SettingsAction`] a settings frame returns.
+    ///
+    /// `preview_before` is the draft's [`VisualPreview`] sampled before the
+    /// frame was drawn. A frame returns exactly one action, and the next
+    /// frame samples a new `preview_before` from the already-edited draft,
+    /// so an edit that is not reported this frame is never previewed. When a
+    /// Delete Layout, Test Notification or Test Paste click lands in the
+    /// same frame as a previewable edit, the edit is therefore returned first
+    /// and the click stays pending: it is delivered by the following frame,
+    /// where the draft no longer differs from `preview_before`.
+    ///
+    /// `SettingsAction::Applied` always wins: it commits the draft, and a
+    /// frame that loses it would leave the saved settings out of the running
+    /// app. A click that shared the frame stays pending and is delivered by
+    /// the next frame when the session is still open (the Apply button; the
+    /// applied draft is what the click then acts on). When the Apply also
+    /// closed the session (the OK button) no further frame runs, so the click
+    /// is dropped explicitly rather than left for the next `open()` to clear.
+    fn resolve_frame_action(
+        &mut self,
+        action: SettingsAction,
+        preview_before: &VisualPreview,
+    ) -> SettingsAction {
+        if action == SettingsAction::Applied {
+            if !self.is_open {
+                self.clear_pending_clicks();
+            }
+            return action;
         }
 
-        if std::mem::take(&mut self.pending_test_notification) {
-            return SettingsAction::TestNotification;
-        }
+        let preview_after = VisualPreview::from_config(&self.draft, self.os_dark_mode);
+        let edit_to_preview = (preview_after != *preview_before).then_some(preview_after);
 
-        if std::mem::take(&mut self.pending_test_paste) {
-            return SettingsAction::TestPaste;
+        if edit_to_preview.is_none() || !self.has_pending_click() {
+            if let Some(path) = self.pending_delete_layout.take() {
+                return SettingsAction::DeleteLayout(path);
+            }
+
+            if std::mem::take(&mut self.pending_test_notification) {
+                return SettingsAction::TestNotification;
+            }
+
+            if std::mem::take(&mut self.pending_test_paste) {
+                return SettingsAction::TestPaste;
+            }
         }
 
         // Closing without applying must ALWAYS re-preview the committed
@@ -648,12 +708,20 @@ impl SettingsModal {
         // and cheap to always emit: `apply_visual_preview` diffs against
         // `self.applied_preview` and the debounce holders' own baselines, so
         // every field that already matches is a no-op.
-        if !self.is_open && action != SettingsAction::Applied {
+        //
+        // A click held back behind this frame's edit cannot be delivered as
+        // well: a frame returns one action, and the session is over, so it is
+        // dropped here rather than left for the next `open()` to clear
+        // unnoticed. The revert wins because the discarded draft's previews
+        // are live; the click only acted on that draft (a sample
+        // notification, a sample paste dialog, a layout the user can delete
+        // again), so losing it leaves nothing behind.
+        if !self.is_open {
+            self.clear_pending_clicks();
             return SettingsAction::Preview(self.committed_preview.clone(), PreviewTrigger::Revert);
         }
 
-        let preview_after = VisualPreview::from_config(&self.draft, self.os_dark_mode);
-        if preview_after != preview_before && action != SettingsAction::Applied {
+        if let Some(preview_after) = edit_to_preview {
             return SettingsAction::Preview(preview_after, PreviewTrigger::Edit);
         }
 
@@ -752,34 +820,13 @@ impl SettingsModal {
             action = prompt_action;
         }
 
-        // If the modal just closed (Cancel or X) without Apply, revert any
-        // previewed settings to their originals.
-        if let Some(path) = self.pending_delete_layout.take() {
-            return SettingsAction::DeleteLayout(path);
+        let result = self.resolve_frame_action(action, &preview_before);
+        if self.has_pending_click() {
+            // A click was held back so this frame's edit could be previewed
+            // first; schedule the frame that delivers it.
+            ctx.request_repaint();
         }
-
-        if std::mem::take(&mut self.pending_test_notification) {
-            return SettingsAction::TestNotification;
-        }
-
-        if std::mem::take(&mut self.pending_test_paste) {
-            return SettingsAction::TestPaste;
-        }
-
-        // See the matching comment in `show_standalone` for why this must
-        // be unconditional rather than gated on `committed_preview !=
-        // preview_before`.
-        if !self.is_open && action != SettingsAction::Applied {
-            return SettingsAction::Preview(self.committed_preview.clone(), PreviewTrigger::Revert);
-        }
-
-        // If any previewable field changed this frame, signal a live preview.
-        let preview_after = VisualPreview::from_config(&self.draft, self.os_dark_mode);
-        if preview_after != preview_before && action != SettingsAction::Applied {
-            return SettingsAction::Preview(preview_after, PreviewTrigger::Edit);
-        }
-
-        action
+        result
     }
 
     /// Returns a reference to the draft config. Only meaningful after
@@ -3778,6 +3825,167 @@ mod tests {
         let drained = std::mem::take(&mut modal.pending_test_notification);
         assert!(drained);
         assert!(!modal.pending_test_notification);
+    }
+
+    /// An edit and a Test Paste click in the same frame: the edit is
+    /// previewed first and the click is delivered by the following frame.
+    #[test]
+    fn edit_and_test_paste_click_in_one_frame_previews_the_edit() {
+        let mut modal = SettingsModal::new(None);
+        modal.open(&Config::default(), Vec::new(), false);
+
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        modal.draft.ui.background_opacity =
+            (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
+        modal.pending_test_paste = true;
+
+        let first = modal.resolve_frame_action(SettingsAction::None, &preview_before);
+        let expected = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        assert_eq!(
+            first,
+            SettingsAction::Preview(expected, PreviewTrigger::Edit)
+        );
+        assert!(modal.has_pending_click(), "the click must not be dropped");
+
+        // Next frame samples its baseline from the already-edited draft.
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        let second = modal.resolve_frame_action(SettingsAction::None, &preview_before);
+        assert_eq!(second, SettingsAction::TestPaste);
+        assert!(!modal.has_pending_click());
+    }
+
+    #[test]
+    fn edit_and_test_notification_click_in_one_frame_previews_the_edit() {
+        let mut modal = SettingsModal::new(None);
+        modal.open(&Config::default(), Vec::new(), false);
+
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        modal.draft.ui.background_opacity =
+            (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
+        modal.pending_test_notification = true;
+
+        assert!(matches!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::Preview(_, PreviewTrigger::Edit)
+        ));
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::TestNotification
+        );
+    }
+
+    #[test]
+    fn edit_and_delete_layout_click_in_one_frame_previews_the_edit() {
+        let mut modal = SettingsModal::new(None);
+        modal.open(&Config::default(), Vec::new(), false);
+
+        let path = std::path::PathBuf::from("layout.toml");
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        modal.draft.ui.background_opacity =
+            (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
+        modal.pending_delete_layout = Some(path.clone());
+
+        assert!(matches!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::Preview(_, PreviewTrigger::Edit)
+        ));
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::DeleteLayout(path)
+        );
+    }
+
+    /// An edit, a held-back click and a close in one frame: the revert is the
+    /// frame's action and the click is dropped, not left pending.
+    #[test]
+    fn closing_in_the_frame_of_an_edit_and_a_click_reverts_and_drops_the_click() {
+        let mut modal = SettingsModal::new(None);
+        modal.open(&Config::default(), Vec::new(), false);
+
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        modal.draft.ui.background_opacity =
+            (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
+        modal.pending_test_notification = true;
+        modal.pending_test_paste = true;
+        modal.pending_delete_layout = Some(std::path::PathBuf::from("layout.toml"));
+        modal.is_open = false;
+
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::Preview(modal.committed_preview.clone(), PreviewTrigger::Revert)
+        );
+        assert!(
+            !modal.has_pending_click(),
+            "the click is dropped explicitly"
+        );
+    }
+
+    /// Apply and a click in one frame, session still open (Apply button):
+    /// `Applied` is returned, the click is delivered by the next frame.
+    #[test]
+    fn apply_and_a_click_in_one_frame_returns_applied_then_the_click() {
+        let mut modal = SettingsModal::new(None);
+        modal.open(&Config::default(), Vec::new(), false);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        modal.pending_test_notification = true;
+
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::Applied, &preview_before),
+            SettingsAction::Applied
+        );
+        assert!(modal.has_pending_click(), "the click is held back");
+
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::TestNotification
+        );
+        assert!(!modal.has_pending_click());
+    }
+
+    /// Apply that also closes the session (OK button) with a click in the same
+    /// frame: `Applied` is returned and the click is dropped, not left pending.
+    #[test]
+    fn apply_that_closes_the_session_returns_applied_and_drops_the_click() {
+        let mut modal = SettingsModal::new(None);
+        modal.open(&Config::default(), Vec::new(), false);
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        modal.pending_delete_layout = Some(std::path::PathBuf::from("layout.toml"));
+        modal.pending_test_paste = true;
+        modal.is_open = false;
+
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::Applied, &preview_before),
+            SettingsAction::Applied
+        );
+        assert!(!modal.has_pending_click());
+    }
+
+    /// A click with no edit in the same frame is delivered immediately.
+    #[test]
+    fn click_without_edit_is_delivered_immediately() {
+        let mut modal = SettingsModal::new(None);
+        modal.open(&Config::default(), Vec::new(), false);
+
+        let preview_before = VisualPreview::from_config(&modal.draft, modal.os_dark_mode);
+        modal.pending_test_paste = true;
+        assert_eq!(
+            modal.resolve_frame_action(SettingsAction::None, &preview_before),
+            SettingsAction::TestPaste
+        );
+    }
+
+    /// Opening a new session discards a click held back by the previous one.
+    #[test]
+    fn open_discards_a_held_back_click() {
+        let mut modal = SettingsModal::new(None);
+        modal.open(&Config::default(), Vec::new(), false);
+        modal.pending_test_paste = true;
+        modal.pending_test_notification = true;
+        modal.pending_delete_layout = Some(std::path::PathBuf::from("layout.toml"));
+        modal.open(&Config::default(), Vec::new(), false);
+        assert!(!modal.has_pending_click());
     }
 
     #[test]

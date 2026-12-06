@@ -32,6 +32,26 @@ use super::title_stack::TitleStack;
 use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
 
+/// A [`RepaintSink`](super::follow_up_frame::RepaintSink) that records the
+/// repaint requests made to it, in order, instead of waking an event loop.
+#[derive(Debug, Default)]
+pub(super) struct RecordingSink {
+    requests: std::cell::RefCell<Vec<WindowId>>,
+}
+
+impl RecordingSink {
+    /// The windows asked to repaint so far, in request order.
+    pub(super) fn requests(&self) -> Vec<WindowId> {
+        self.requests.borrow().clone()
+    }
+}
+
+impl super::follow_up_frame::RepaintSink for RecordingSink {
+    fn request_repaint(&self, window_id: WindowId) {
+        self.requests.borrow_mut().push(window_id);
+    }
+}
+
 /// The natural column spans for `chars`, as the snapshot's `visible_widths`
 /// would carry them for plain content: 0 at `NewLine`, otherwise the
 /// character's own width (2 for wide characters, 1 for the rest).
@@ -95,7 +115,6 @@ pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<In
         command_texts: std::collections::HashMap::new(),
         title: format!("pane-{pane_id}"),
         bell_active: false,
-        pending_copy: false,
         title_stack: TitleStack::new(),
         view_state: ViewState::new(),
         echo_off: Arc::new(AtomicBool::new(false)),

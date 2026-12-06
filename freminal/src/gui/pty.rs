@@ -18,7 +18,9 @@ use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, RecvError, Sender, TryRecvError, unbounded};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::command_block::CommandBlock;
+use freminal_common::buffer_states::modes::sync_updates::SynchronizedUpdates;
 use freminal_common::buffer_states::modes::theme::Theming;
+use freminal_common::buffer_states::progress::ProgressReport;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::config::ShellIntegrationConfig;
 use freminal_common::pty_write::FreminalTerminalSize;
@@ -124,28 +126,51 @@ pub(crate) fn forward_command_events(
 /// while bounding worst-case input-handling latency to one batch of parses.
 const MAX_PTY_READ_BATCH: usize = 64;
 
+/// The channel carrying `ExtractSelection` replies to the GUI.
+///
+/// Unbounded on purpose. The PTY thread answers every request, in order, and
+/// the GUI tells the replies of abandoned requests apart from the current one
+/// by counting them (see `panes::copy_request`), which only works if no reply
+/// is ever dropped. A bounded channel would force a choice between blocking
+/// the PTY thread when it is full and dropping a reply, and the PTY thread
+/// must never block on the GUI. The queue length is bounded by the number of
+/// copy requests the user has made, and the GUI empties it on every frame its
+/// pane is shown.
+fn clipboard_channel() -> (
+    crossbeam_channel::Sender<String>,
+    crossbeam_channel::Receiver<String>,
+) {
+    unbounded::<String>()
+}
+
+/// Send an `ExtractSelection` reply to the GUI. Never blocks (the channel is
+/// unbounded). A send error means the GUI dropped the pane, in which case
+/// nobody wants the text.
+fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: String) {
+    let _ = clipboard_tx.send(text);
+}
+
 /// Outcome of processing one [`InputEvent`] on the PTY consumer thread.
 /// Distinguishes "this input changed something the GUI must render"
 /// ([`InputOutcome::Repaint`]) from "this input changed nothing visible"
-/// ([`InputOutcome::NoRepaint`] — a pure child-fd write, or a read-only request
-/// whose response the GUI consumes synchronously on a side channel), so the
-/// trailing `post_event` can skip the wasteful GUI wake-up for the latter.
+/// ([`InputOutcome::NoRepaint`] — a pure child-fd write or a handler-only
+/// update), so the trailing `post_event` can skip the wasteful GUI wake-up for
+/// the latter.
 /// [`InputOutcome::Closed`] means the input channel dropped (pane teardown).
 ///
 /// Classification (verified by review):
 ///
 /// - `NoRepaint`: `Key`, `FocusChange` (child-fd writes only, no emulator state
 ///   change — the echo arrives later via `pty_read_rx`, which requests its own
-///   repaint); `ExtractSelection` (read-only; the GUI blocks on `clipboard_rx`
-///   in the SAME frame, so no future wake is needed); `HostCapabilitiesChange`
-///   (updates a handler field no snapshot carries); `Reply` (a GUI-originated
-///   reply serialised to the child fd; no emulator state change).
+///   repaint); `HostCapabilitiesChange` (updates a handler field no snapshot
+///   carries); `Reply` (a GUI-originated reply serialised to the child fd; no
+///   emulator state change).
 /// - `Repaint`: `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback` (all mutate
-///   snapshot-visible state), and `RequestSearchBuffer` (read-only, but the GUI
-///   POLLS `search_buffer_rx` on a LATER frame, so it needs a guaranteed wake or
-///   the result can stall while the terminal is idle and the cursor-blink wake
-///   is suppressed).
+///   snapshot-visible state), and `RequestSearchBuffer` / `ExtractSelection`
+///   (read-only, but the GUI POLLS `search_buffer_rx` / `clipboard_rx` on a
+///   LATER frame, so each needs a guaranteed wake or the result can stall while
+///   the terminal is idle and the cursor-blink wake is suppressed).
 enum InputOutcome {
     Repaint,
     NoRepaint,
@@ -167,9 +192,6 @@ enum InputOutcome {
 /// - `Key` / `FocusChange`: pure child-fd writes; they mutate no emulator
 ///   state. The visible change (the echo) arrives later via `pty_read_rx`,
 ///   which requests its own repaint.
-/// - `ExtractSelection`: read-only; the result is delivered on `clipboard_tx`
-///   and the GUI consumes it with a BLOCKING `clipboard_rx.recv_timeout` in the
-///   SAME frame that requested it, so no future wake is needed.
 /// - `HostCapabilitiesChange`: updates a handler field that no snapshot
 ///   carries; it only changes how later protocol queries are answered.
 /// - `Reply`: a GUI-originated reply written to the child fd; no emulator
@@ -179,15 +201,16 @@ enum InputOutcome {
 /// - `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback`: all mutate
 ///   snapshot-visible state.
-/// - `RequestSearchBuffer`: read-only, BUT the GUI POLLS `search_buffer_rx` on
-///   a LATER frame (not a blocking recv), so it needs a guaranteed wake or the
-///   result can stall while the terminal is idle and the cursor-blink wake is
-///   suppressed.
+/// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
+///   `search_buffer_rx` / `clipboard_rx` on a LATER frame (never a blocking
+///   recv), so each needs a guaranteed wake or the result can stall while the
+///   terminal is idle and the cursor-blink wake is suppressed. For
+///   `ExtractSelection` the wake is sent after the reply, so the frame it
+///   causes finds the reply waiting.
 const fn input_event_needs_repaint(event: &InputEvent) -> bool {
     match event {
         InputEvent::Key(_)
         | InputEvent::FocusChange(_)
-        | InputEvent::ExtractSelection { .. }
         | InputEvent::HostCapabilitiesChange(_)
         | InputEvent::Reply(_) => false,
         InputEvent::Resize(..)
@@ -195,10 +218,120 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::ThemeChange(_)
         | InputEvent::ThemeModeUpdate(..)
         | InputEvent::RequestSearchBuffer
+        | InputEvent::ExtractSelection { .. }
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::ClearScrollback
         | InputEvent::CursorConfigChange(_) => true,
     }
+}
+
+/// Whether the PTY consumer thread asks the GUI to wake after publishing a
+/// snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepaintRequest {
+    /// Wake the GUI: what the snapshot carries needs rendering.
+    Requested,
+    /// Publish the snapshot but do not wake the GUI.
+    NotRequested,
+}
+
+/// Display-affecting state that changes with the passage of time rather than
+/// in response to input: `?2026` synchronized updates auto-resume after their
+/// timeout, and an OSC 9;4 progress report expires when it goes stale. Both are
+/// applied inside `build_snapshot`, so a snapshot built for any event can change
+/// what the GUI draws even when the event itself changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TimeDrivenState {
+    synchronized_updates: SynchronizedUpdates,
+    progress: ProgressReport,
+}
+
+impl TimeDrivenState {
+    /// Read the time-driven state without mutating the emulator.
+    fn capture(emulator: &TerminalEmulator) -> Self {
+        Self {
+            synchronized_updates: emulator.internal.modes.synchronized_updates.clone(),
+            progress: emulator.internal.handler.progress(),
+        }
+    }
+}
+
+/// The wake decision for a snapshot build: a caller that asked for no wake still
+/// gets one if the build changed time-driven state (`before` differs from
+/// `after`), because the GUI would otherwise keep showing the old frame until
+/// unrelated activity. A caller that asked for a wake always gets it.
+fn effective_repaint_request(
+    requested: RepaintRequest,
+    before: &TimeDrivenState,
+    after: &TimeDrivenState,
+) -> RepaintRequest {
+    match requested {
+        RepaintRequest::Requested => RepaintRequest::Requested,
+        RepaintRequest::NotRequested if before != after => RepaintRequest::Requested,
+        RepaintRequest::NotRequested => RepaintRequest::NotRequested,
+    }
+}
+
+/// Build a snapshot, publish it, and return whether the GUI must be woken for
+/// it (see [`effective_repaint_request`]).
+fn publish_snapshot(
+    emulator: &mut TerminalEmulator,
+    arc_swap: &ArcSwap<TerminalSnapshot>,
+    requested: RepaintRequest,
+) -> RepaintRequest {
+    let before = TimeDrivenState::capture(emulator);
+    let snap = emulator.build_snapshot();
+    arc_swap.store(Arc::new(snap));
+    effective_repaint_request(requested, &before, &TimeDrivenState::capture(emulator))
+}
+
+/// Whether the scrollback compaction/compression backlog still has work, which
+/// decides if the idle arm re-arms at the compaction cadence or may disarm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompactionBacklog {
+    Pending,
+    Drained,
+}
+
+/// How long the PTY consumer's idle arm should sleep before its next wake, or
+/// `None` to disarm it entirely (zero idle wakes).
+///
+/// The wake is the earliest of the compaction cadence (only while a backlog
+/// remains) and the exact remaining time of each pending time-driven deadline:
+/// OSC 9;4 progress staleness and the `?2026` synchronized-update timeout.
+/// `None` for a deadline means "nothing pending", never "fire now".
+fn idle_wake_delay(
+    backlog: CompactionBacklog,
+    compaction_interval: std::time::Duration,
+    progress_deadline: Option<std::time::Duration>,
+    sync_deadline: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    let time_driven = match (progress_deadline, sync_deadline) {
+        (Some(progress), Some(sync)) => Some(progress.min(sync)),
+        (progress, sync) => progress.or(sync),
+    };
+    match backlog {
+        CompactionBacklog::Pending => Some(time_driven.map_or(compaction_interval, |deadline| {
+            deadline.min(compaction_interval)
+        })),
+        CompactionBacklog::Drained => time_driven,
+    }
+}
+
+/// The idle-arm timer for the emulator's current state: [`idle_wake_delay`]
+/// applied to the live progress and synchronized-update deadlines.
+fn idle_deadline_for(
+    emulator: &TerminalEmulator,
+    backlog: CompactionBacklog,
+    compaction_interval: std::time::Duration,
+) -> Receiver<std::time::Instant> {
+    idle_wake_delay(
+        backlog,
+        compaction_interval,
+        emulator.internal.handler.time_until_progress_stale(),
+        emulator.time_until_sync_updates_timeout(),
+    )
+    .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
 }
 
 /// Feed a just-received `PtyRead` and every `PtyRead` already queued behind it
@@ -813,7 +946,7 @@ pub fn spawn_pty_tab(
     let (input_tx, input_rx) = unbounded::<InputEvent>();
     let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
     let window_cmd_budget = WindowCommandBudget::default();
-    let (clipboard_tx, clipboard_rx) = crossbeam_channel::bounded::<String>(1);
+    let (clipboard_tx, clipboard_rx) = clipboard_channel();
     let (search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
     let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<()>(1);
     let (command_event_tx, command_event_rx) = unbounded::<CommandFinishedEvent>();
@@ -852,6 +985,7 @@ pub fn spawn_pty_tab(
                 program.clone(),
                 env_snapshot,
                 Arc::clone(&history_seed),
+                crate::gui::shell_history::repaint_wake(Arc::clone(repaint_handle)),
             );
         }
         resolved_shell
@@ -1037,7 +1171,7 @@ fn spawn_pty_consumer_thread(
                               window_cmd_tx: &crossbeam_channel::Sender<WindowCommand>,
                               arc_swap: &ArcSwap<TerminalSnapshot>,
                               repaint_handle: &OnceLock<(RepaintProxy, WindowId)>,
-                              request_repaint: bool| {
+                              request_repaint: RepaintRequest| {
                 let cmds = std::mem::take(&mut emulator.internal.window_commands);
                 for cmd in cmds {
                     let wc = match &cmd {
@@ -1089,10 +1223,14 @@ fn spawn_pty_consumer_thread(
                 let events = emulator.internal.handler.drain_command_events();
                 forward_command_events(events, recording_pane_id, &command_event_tx);
 
-                let snap = emulator.build_snapshot();
-                arc_swap.store(Arc::new(snap));
+                // A `NotRequested` caller is still woken when the build itself
+                // resumed synchronized updates or expired progress: those change
+                // what the GUI draws with no input to announce them.
+                let request_repaint = publish_snapshot(emulator, arc_swap, request_repaint);
 
-                if request_repaint && let Some((proxy, wid)) = repaint_handle.get() {
+                if request_repaint == RepaintRequest::Requested
+                    && let Some((proxy, wid)) = repaint_handle.get()
+                {
                     // 16ms == the 60fps frame budget and the same floor
                     // enforced everywhere else. The previous
                     // 8ms value bypassed that floor via the unclamped
@@ -1213,15 +1351,14 @@ fn spawn_pty_consumer_thread(
                             end_col,
                             is_block,
                         } => {
-                            // Read-only extraction; the result is sent on
-                            // `clipboard_tx` here and the GUI consumes it with a
-                            // BLOCKING `clipboard_rx.recv_timeout` in the SAME
-                            // frame that requested it, so no future GUI wake is
-                            // needed (NoRepaint).
+                            // Read-only extraction. The reply is sent first, then
+                            // the trailing `post_event` wakes the GUI
+                            // (classified Repaint), so the frame that wake
+                            // causes finds the reply already waiting.
                             let text = emulator.extract_selection_text(
                                 start_row, start_col, end_row, end_col, is_block,
                             );
-                            let _ = clipboard_tx.send(text);
+                            send_clipboard_reply(clipboard_tx, text);
                         }
                         InputEvent::RequestSearchBuffer => {
                             // Read-only, BUT the GUI POLLS `search_buffer_rx` on a
@@ -1319,11 +1456,12 @@ fn spawn_pty_consumer_thread(
                                     }
                                     emulator.handle_incoming_data(data);
                                 });
-                                idle_deadline = crossbeam_channel::after(IDLE_COMPACTION_INTERVAL);
+                                // The idle deadline is re-armed after the
+                                // trailing `post_event` at the bottom of the loop.
                                 None
                             } else {
                                 info!("PTY read channel closed; signaling tab death");
-                                post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, true);
+                                post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
                                 let _ = pty_dead_tx.send(());
                                 if let Some((proxy, wid)) = repaint_handle.get() {
                                     proxy.request_repaint(*wid);
@@ -1342,7 +1480,7 @@ fn spawn_pty_consumer_thread(
                             }
 
                             info!("PTY drain complete; signaling tab death");
-                            post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, true);
+                            post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
                             let _ = pty_dead_tx.send(());
                             if let Some((proxy, wid)) = repaint_handle.get() {
                                 proxy.request_repaint(*wid);
@@ -1358,14 +1496,16 @@ fn spawn_pty_consumer_thread(
                             // idle/battery goal. `continue` at the bottom still
                             // skips the trailing unconditional `post_event` call.
                             //
-                            // A second, independent
-                            // reason for this arm to fire: OSC 9;4 progress
-                            // staleness expiry (below), which — unlike
-                            // compaction/compression — CAN change what the GUI
-                            // renders (the progress bar disappearing), so it is
-                            // allowed its own conditional `post_event` call
-                            // further down, gated on `progress_became_inactive`
-                            // so a tick that finds nothing stale stays silent.
+                            // Two further, independent reasons for this arm to
+                            // fire: OSC 9;4 progress staleness expiry and the
+                            // `?2026` synchronized-update timeout (both below),
+                            // which — unlike compaction/compression — CAN
+                            // change what the GUI renders (the progress bar
+                            // disappearing, drawing resuming), so they are
+                            // allowed their own conditional `post_event` call,
+                            // gated on `progress_became_inactive` /
+                            // `sync_timeout_due` so a tick that finds nothing
+                            // due stays silent.
                             //
                             // Compact first, compress second: a row must be
                             // compacted before it is a
@@ -1395,31 +1535,41 @@ fn spawn_pty_consumer_thread(
                             let progress_became_inactive = was_progress_active
                                 && !emulator.internal.handler.progress().is_active();
 
-                            // Exact remaining time until the (possibly
-                            // just-expired) progress report goes stale, or
-                            // `None` when no progress is active. `None` here
-                            // means "no progress deadline to race against" —
-                            // NOT "arm immediately" — so it must never be
-                            // treated as a zero duration below.
-                            let progress_deadline =
-                                emulator.internal.handler.time_until_progress_stale();
+                            // `?2026` synchronized updates: the 200 ms
+                            // auto-resume is applied only inside
+                            // `build_snapshot()`, so a program that set DontDraw
+                            // and went silent froze the display until unrelated
+                            // activity. `Some(ZERO)` means the deadline has
+                            // elapsed but no snapshot has applied it yet.
+                            let sync_timeout_due = emulator.time_until_sync_updates_timeout()
+                                == Some(std::time::Duration::ZERO);
 
-                            if compacted > 0 || compressed > 0 {
+                            if progress_became_inactive || sync_timeout_due {
+                                // The cases this arm publishes: staleness expiry
+                                // or the synchronized-update timeout actually
+                                // changes what the GUI would render (the
+                                // progress bar disappearing, drawing resuming),
+                                // so unlike the byte-identical
+                                // compaction/compression case this needs a real
+                                // snapshot + repaint, not a silent tick. Done
+                                // before re-arming so the deadlines below
+                                // reflect the post-resume state.
+                                post_event(
+                                    &mut emulator,
+                                    &window_cmd_tx,
+                                    &arc_swap,
+                                    &repaint_handle,
+                                    RepaintRequest::Requested,
+                                );
+                            }
+
+                            let backlog = if compacted > 0 || compressed > 0 {
                                 // More may remain — keep draining on the next
-                                // tick. If an active progress deadline falls
-                                // sooner than the next compaction slice, arm for
-                                // that instead so staleness expiry is not
-                                // delayed behind an ongoing drain; otherwise
-                                // (the common case, no active progress or a
-                                // deadline farther out than the next slice) arm
-                                // at the compaction cadence exactly as before.
+                                // tick (unless a time-driven deadline falls
+                                // sooner, so progress staleness and the sync
+                                // timeout are not delayed behind a drain).
                                 work_since_trim = true;
-                                idle_deadline = match progress_deadline {
-                                    Some(remaining) if remaining < IDLE_COMPACTION_INTERVAL => {
-                                        crossbeam_channel::after(remaining)
-                                    }
-                                    _ => crossbeam_channel::after(IDLE_COMPACTION_INTERVAL),
-                                };
+                                CompactionBacklog::Pending
                             } else {
                                 // Both backlogs fully drained. If we actually did
                                 // work since the last trim, release the freed
@@ -1433,36 +1583,18 @@ fn spawn_pty_consumer_thread(
                                     release_freed_heap();
                                     work_since_trim = false;
                                 }
-                                // Stay armed at the EXACT progress staleness
-                                // deadline while progress is still active —
-                                // `never()` would permanently disarm this arm
-                                // and a stale progress report on a truly idle
-                                // pane (no further compaction/compression work,
-                                // no PTY/GUI activity) would never be
-                                // re-checked, let alone expire. Once progress is
-                                // inactive (here or already, e.g. a normal
-                                // `s=0` clear), fall back to `never()` exactly
-                                // as before.
-                                idle_deadline = progress_deadline.map_or_else(
-                                    crossbeam_channel::never,
-                                    crossbeam_channel::after,
-                                );
-                            }
+                                CompactionBacklog::Drained
+                            };
 
-                            if progress_became_inactive {
-                                // The one case this arm publishes: staleness
-                                // expiry actually changed what the GUI would
-                                // render, so unlike the byte-identical
-                                // compaction/compression case this needs a real
-                                // snapshot + repaint, not a silent tick.
-                                post_event(
-                                    &mut emulator,
-                                    &window_cmd_tx,
-                                    &arc_swap,
-                                    &repaint_handle,
-                                    true,
-                                );
-                            }
+                            // Stay armed at the EXACT remaining time of each
+                            // pending time-driven deadline (progress staleness,
+                            // `?2026` timeout) — `never()` would permanently
+                            // disarm this arm and a stale report on a truly idle
+                            // pane (no compaction work, no PTY/GUI activity)
+                            // would never be re-checked. With nothing pending
+                            // and no backlog it is `never()`: zero idle wakes.
+                            idle_deadline =
+                                idle_deadline_for(&emulator, backlog, IDLE_COMPACTION_INTERVAL);
                             continue;
                         }
                     }
@@ -1493,24 +1625,26 @@ fn spawn_pty_consumer_thread(
                             // byte written to the child fd). Still fall through
                             // to `post_event` so any window-command/command-event
                             // drains and the snapshot store run — but tell it NOT
-                            // to request a GUI wake. `request_repaint =
-                            // false` below.
-                            idle_deadline =
-                                crossbeam_channel::after(IDLE_COMPACTION_INTERVAL);
+                            // to request a GUI wake — unless the build itself
+                            // resumed synchronized updates or expired progress,
+                            // which `post_event` detects and wakes for anyway.
                             post_event(
                                 &mut emulator,
                                 &window_cmd_tx,
                                 &arc_swap,
                                 &repaint_handle,
-                                false,
+                                RepaintRequest::NotRequested,
+                            );
+                            idle_deadline = idle_deadline_for(
+                                &emulator,
+                                CompactionBacklog::Pending,
+                                IDLE_COMPACTION_INTERVAL,
                             );
                             continue;
                         }
                         InputOutcome::Repaint => {
-                            idle_deadline =
-                                crossbeam_channel::after(IDLE_COMPACTION_INTERVAL);
                             // Fall through to the trailing `post_event` (with
-                            // `request_repaint = true`).
+                            // `RepaintRequest::Requested`).
                         }
                     }
                 }
@@ -1522,7 +1656,15 @@ fn spawn_pty_consumer_thread(
                     &window_cmd_tx,
                     &arc_swap,
                     &repaint_handle,
-                    true,
+                    RepaintRequest::Requested,
+                );
+                // Re-armed AFTER the snapshot build: a `?2026` DontDraw clock
+                // starts inside `build_snapshot`, so its deadline is only
+                // knowable now.
+                idle_deadline = idle_deadline_for(
+                    &emulator,
+                    CompactionBacklog::Pending,
+                    IDLE_COMPACTION_INTERVAL,
                 );
             }
         })
@@ -1534,6 +1676,7 @@ fn spawn_pty_consumer_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::progress::ProgressUpdate;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::host_capabilities::{
         HostCapabilities, Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport,
@@ -1811,18 +1954,10 @@ mod tests {
         use freminal_common::cursor::CursorVisualStyle;
         use freminal_common::themes::DRACULA;
 
-        // NoRepaint: pure child-fd writes (Key/FocusChange) and the
-        // synchronously-consumed ExtractSelection.
+        // NoRepaint: pure child-fd writes (Key/FocusChange).
         assert!(!input_event_needs_repaint(&InputEvent::Key(vec![b'a'])));
         assert!(!input_event_needs_repaint(&InputEvent::FocusChange(true)));
         assert!(!input_event_needs_repaint(&InputEvent::FocusChange(false)));
-        assert!(!input_event_needs_repaint(&InputEvent::ExtractSelection {
-            start_row: RowNumber::ZERO,
-            start_col: 0,
-            end_row: RowNumber::new(1),
-            end_col: 1,
-            is_block: false,
-        }));
         // HostCapabilitiesChange only updates a handler field no snapshot
         // carries.
         assert!(!input_event_needs_repaint(
@@ -1834,8 +1969,8 @@ mod tests {
         )));
 
         // Repaint: everything that mutates snapshot-visible state, plus
-        // RequestSearchBuffer (polled on a later frame -> needs a guaranteed
-        // wake).
+        // RequestSearchBuffer and ExtractSelection (their replies are polled
+        // on a later frame -> need a guaranteed wake).
         assert!(input_event_needs_repaint(&InputEvent::Resize(
             80, 24, 8, 16
         )));
@@ -1851,11 +1986,46 @@ mod tests {
             true,
         )));
         assert!(input_event_needs_repaint(&InputEvent::RequestSearchBuffer));
+        assert!(input_event_needs_repaint(&InputEvent::ExtractSelection {
+            start_row: RowNumber::ZERO,
+            start_col: 0,
+            end_row: RowNumber::new(1),
+            end_col: 1,
+            is_block: false,
+        }));
         assert!(input_event_needs_repaint(&InputEvent::AutoDetectUrls(true)));
         assert!(input_event_needs_repaint(&InputEvent::ClearScrollback));
         assert!(input_event_needs_repaint(&InputEvent::CursorConfigChange(
             CursorVisualStyle::VerticalLineCursorBlink,
         )));
+    }
+
+    /// The reply channel has no capacity limit, so replies sent while the GUI
+    /// is not receiving (a hidden pane, a stalled frame) never block the PTY
+    /// thread, and none is dropped: the GUI's request counting depends on
+    /// that. A bounded channel fails the capacity assertion at once instead of
+    /// hanging the send loop.
+    #[test]
+    fn clipboard_replies_never_block_the_pty_thread_or_get_dropped() {
+        let (tx, rx) = clipboard_channel();
+        assert_eq!(tx.capacity(), None, "the reply channel must be unbounded");
+
+        for i in 0..1_000 {
+            send_clipboard_reply(&tx, format!("reply {i}"));
+        }
+
+        let received: Vec<String> = rx.try_iter().collect();
+        assert_eq!(received.len(), 1_000);
+        assert_eq!(received.first().map(String::as_str), Some("reply 0"));
+        assert_eq!(received.last().map(String::as_str), Some("reply 999"));
+    }
+
+    /// A dropped receiver (pane teardown) makes the reply a silent no-op.
+    #[test]
+    fn clipboard_reply_to_a_dropped_receiver_is_ignored() {
+        let (tx, rx) = clipboard_channel();
+        drop(rx);
+        send_clipboard_reply(&tx, "orphan".to_owned());
     }
 
     // ---------------------------------------------------------------
@@ -2555,5 +2725,326 @@ mod tests {
         );
         cfg.sudo_preserve_terminfo = false;
         assert_eq!(sudo_terminfo_from_config(&cfg), SudoTerminfo::Unchanged);
+    }
+
+    // ── time-driven wake decisions ────────────────────────────────────────
+
+    /// A `TimeDrivenState` with synchronized updates and progress as given.
+    fn time_state(
+        synchronized_updates: SynchronizedUpdates,
+        progress: ProgressUpdate,
+    ) -> TimeDrivenState {
+        let mut report = ProgressReport::default();
+        report.apply(progress);
+        TimeDrivenState {
+            synchronized_updates,
+            progress: report,
+        }
+    }
+
+    const MS_50: std::time::Duration = std::time::Duration::from_millis(50);
+    const MS_100: std::time::Duration = std::time::Duration::from_millis(100);
+    const MS_200: std::time::Duration = std::time::Duration::from_millis(200);
+    const SEC_15: std::time::Duration = std::time::Duration::from_secs(15);
+
+    #[test]
+    fn requested_repaint_is_never_downgraded() {
+        let state = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::Requested, &state, &state),
+            RepaintRequest::Requested,
+            "a caller that wants a wake keeps it even when nothing time-driven changed"
+        );
+    }
+
+    #[test]
+    fn no_repaint_stays_silent_when_nothing_time_driven_changed() {
+        let state = time_state(
+            SynchronizedUpdates::DontDraw,
+            ProgressUpdate::InProgress(40),
+        );
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::NotRequested, &state, &state.clone()),
+            RepaintRequest::NotRequested
+        );
+    }
+
+    #[test]
+    fn no_repaint_wakes_when_the_build_resumed_synchronized_updates() {
+        let before = time_state(SynchronizedUpdates::DontDraw, ProgressUpdate::Clear);
+        let after = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::NotRequested, &before, &after),
+            RepaintRequest::Requested,
+            "resuming drawing changes what the GUI renders"
+        );
+    }
+
+    #[test]
+    fn no_repaint_wakes_when_the_build_expired_progress() {
+        let before = time_state(SynchronizedUpdates::Draw, ProgressUpdate::InProgress(70));
+        let after = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::NotRequested, &before, &after),
+            RepaintRequest::Requested,
+            "an expired progress bar changes what the GUI renders"
+        );
+    }
+
+    #[test]
+    fn publish_snapshot_stores_the_snapshot_and_stays_silent_when_unchanged() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026h\x1b]9;4;1;40\x07hello");
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+
+        // Both time-driven states are fresh, so building another snapshot
+        // changes neither and a no-wake caller stays un-woken.
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+        assert!(
+            arc_swap.load().skip_draw,
+            "the published snapshot reflects the still-active synchronized update"
+        );
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::Requested);
+        assert_eq!(request, RepaintRequest::Requested);
+    }
+
+    #[test]
+    fn idle_wake_delay_disarms_with_nothing_pending() {
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None),
+            None,
+            "no backlog and no deadline must keep the idle arm disarmed"
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_uses_the_compaction_cadence_while_a_backlog_remains() {
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None),
+            Some(MS_100)
+        );
+        // Deadlines farther out than the next slice do not delay the drain.
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Pending,
+                MS_100,
+                Some(SEC_15),
+                Some(MS_200)
+            ),
+            Some(MS_100)
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_arms_for_the_sync_deadline_alone() {
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, Some(MS_50)),
+            Some(MS_50)
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_arms_for_the_progress_deadline_alone() {
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, Some(SEC_15), None),
+            Some(SEC_15)
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_picks_the_earlier_of_progress_and_sync() {
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(SEC_15),
+                Some(MS_200)
+            ),
+            Some(MS_200),
+            "the sync timeout is sooner than progress staleness"
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(MS_50),
+                Some(MS_200)
+            ),
+            Some(MS_50),
+            "progress staleness is sooner than the sync timeout"
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Pending,
+                MS_100,
+                Some(MS_200),
+                Some(MS_50)
+            ),
+            Some(MS_50),
+            "a deadline sooner than the compaction slice wins over the cadence"
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_passes_an_elapsed_deadline_through_as_zero() {
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                None,
+                Some(std::time::Duration::ZERO)
+            ),
+            Some(std::time::Duration::ZERO),
+            "an already-due sync timeout must fire immediately, not disarm"
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_is_disarmed_for_a_quiet_emulator() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.build_snapshot();
+        // `never()` has capacity 0; `after()` has capacity 1.
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(0),
+            "a quiet drained pane must not wake at all"
+        );
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Pending, MS_100).capacity(),
+            Some(1),
+            "a pending backlog re-arms at the compaction cadence"
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_arms_for_a_running_sync_update() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026h");
+
+        // Before the snapshot starts the clock there is no deadline to arm.
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(0)
+        );
+
+        let _ = emu.build_snapshot();
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(1),
+            "a silent program holding DontDraw must leave the arm armed for the timeout"
+        );
+    }
+
+    #[test]
+    fn no_repaint_publish_after_the_sync_timeout_wakes_and_resumes_drawing() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026hhello");
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+
+        // The first publish starts the clock; nothing has expired yet.
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+        assert!(arc_swap.load().skip_draw, "drawing is still suppressed");
+
+        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(
+            request,
+            RepaintRequest::Requested,
+            "the timeout resuming drawing must wake the GUI even though the caller did not ask"
+        );
+        assert!(
+            !arc_swap.load().skip_draw,
+            "the stored snapshot carries the resumed drawing state"
+        );
+
+        // The timeout was applied once: the next publish is silent again.
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+    }
+
+    #[test]
+    fn no_repaint_publish_after_progress_goes_stale_wakes_and_clears_it() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b]9;4;1;40\x07");
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+        assert!(arc_swap.load().progress.is_active());
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+
+        emu.backdate_time_driven_clocks(
+            TerminalHandler::PROGRESS_STALE_TIMEOUT + std::time::Duration::from_secs(1),
+        );
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(
+            request,
+            RepaintRequest::Requested,
+            "an expired progress bar must wake the GUI even though the caller did not ask"
+        );
+        assert!(
+            !arc_swap.load().progress.is_active(),
+            "the stored snapshot no longer shows the stale progress report"
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_a_running_sync_update_is_the_remaining_time() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+
+        let fresh = emu
+            .time_until_sync_updates_timeout()
+            .expect("the first snapshot started the clock");
+        emu.backdate_time_driven_clocks(MS_100);
+        let aged = emu
+            .time_until_sync_updates_timeout()
+            .expect("the clock is still running");
+
+        assert!(
+            aged <= fresh.saturating_sub(MS_100),
+            "backdating by 100 ms must shorten the remaining time by at least 100 ms \
+             (was {fresh:?}, now {aged:?})"
+        );
+        assert!(
+            aged <= MS_100,
+            "no more than 100 ms of the 200 ms can remain"
+        );
+
+        // The idle delay the wake arm would choose is exactly that remaining time.
+        let progress = emu.internal.handler.time_until_progress_stale();
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, progress, Some(aged)),
+            Some(aged)
+        );
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, SEC_15).capacity(),
+            Some(1),
+            "the live emulator arms the idle timer for the running timeout"
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_an_expired_sync_update_fires_immediately() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+
+        assert_eq!(
+            emu.time_until_sync_updates_timeout(),
+            Some(std::time::Duration::ZERO),
+            "the timeout has elapsed but no snapshot has applied it"
+        );
+        let deadline = idle_deadline_for(&emu, CompactionBacklog::Drained, SEC_15);
+        assert!(
+            deadline.try_recv().is_ok(),
+            "a due timeout arms the idle timer for an immediate wake, not the 15 s cadence"
+        );
     }
 }

@@ -41,12 +41,15 @@ pub mod view_state;
 mod actions;
 mod app_icon;
 mod app_impl;
+#[doc(hidden)]
+pub use app_impl::window_bench;
 mod broadcast_guard;
 mod chrome_damage;
 pub mod chrome_style;
 mod close_guard;
 mod command_blocks;
 mod command_history;
+mod follow_up_frame;
 mod frame_damage;
 mod frame_drain;
 mod geometry_interop;
@@ -57,6 +60,7 @@ pub(crate) mod icons;
 mod layout_ops;
 mod link_open;
 mod menu;
+mod menu_bar_visibility;
 mod notifications;
 mod notify_wake;
 mod osc99;
@@ -176,6 +180,11 @@ struct FreminalGui {
     /// `SettingsAction::Preview` against this so it only redoes the work for
     /// fields that actually changed, then stores the new value here.
     applied_preview: visual_preview::VisualPreview,
+
+    /// The session-only override of `ui.hide_menu_bar` set by the bound
+    /// `ToggleMenuBar` key. Kept outside [`Config`] so the Settings draft and
+    /// Apply never see it; see `menu_bar_visibility` for the semantics.
+    menu_bar_override: menu_bar_visibility::MenuBarSessionOverride,
 
     /// Time-based debounce holder for the font family/size/line-height
     /// preview fields.
@@ -676,6 +685,7 @@ impl FreminalGui {
             gui_theme,
             preview_theme: None,
             applied_preview,
+            menu_bar_override: menu_bar_visibility::MenuBarSessionOverride::default(),
             font_preview_debounce,
             background_image_preview_debounce,
             shader_preview_debounce,
@@ -769,6 +779,31 @@ impl FreminalGui {
             Err(_) => {
                 tracing::warn!("toast stack was already borrowed; dropping error toast");
             }
+        }
+    }
+
+    /// Wake every terminal window that displays the toast stack, if a producer
+    /// changed it since the last call.
+    ///
+    /// The stack is shared, but each terminal window draws it only inside its
+    /// own frame. A producer that ran where the stack is not drawn (the
+    /// Settings window's test buttons, another window's frame, a window
+    /// creation failure) or after this window's draw would otherwise leave the
+    /// toast invisible until some unrelated frame. Called at the end of every
+    /// `update()` and window callback that can push; a stack nobody changed
+    /// wakes nothing, so an idle frame never requests another.
+    ///
+    /// The window being updated is in `self.windows` by then (it is reinserted
+    /// before the frame ends), so one pass over the map covers it. The
+    /// Settings window is not in the map and never draws toasts.
+    pub(super) fn wake_toast_displays(&self, sink: &impl follow_up_frame::RepaintSink) {
+        let change = match self.toasts.try_borrow_mut() {
+            Ok(mut stack) => stack.take_change(),
+            // Contended: leave the record for the next call rather than lose it.
+            Err(_) => return,
+        };
+        for window_id in change.windows_to_wake(self.windows.keys().copied()) {
+            sink.request_repaint(window_id);
         }
     }
 
@@ -994,5 +1029,56 @@ mod initial_size_tests {
             (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
         );
         assert_eq!((size.pixel_width, size.pixel_height), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod toast_wake_tests {
+    use super::test_support::{RecordingSink, gui_with_windows};
+    use freminal_common::config::Config;
+    use freminal_windowing::WindowId;
+
+    #[test]
+    fn a_toast_change_requests_one_repaint_per_displaying_window() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1, 1]);
+        let sink = RecordingSink::default();
+
+        gui.push_info_toast("hello", None);
+        gui.wake_toast_displays(&sink);
+
+        let requests = sink.requests();
+        let woken: std::collections::HashSet<WindowId> = requests.iter().copied().collect();
+        let expected: std::collections::HashSet<WindowId> =
+            (1..=3).map(WindowId::for_test).collect();
+        assert_eq!(requests.len(), 3, "one request per window, none repeated");
+        assert_eq!(woken, expected, "every terminal window is woken");
+    }
+
+    #[test]
+    fn a_toast_change_is_delivered_once() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let sink = RecordingSink::default();
+
+        gui.push_error_toast("boom", None);
+        gui.wake_toast_displays(&sink);
+        let after_first = sink.requests().len();
+        gui.wake_toast_displays(&sink);
+
+        assert_eq!(after_first, 2);
+        assert_eq!(
+            sink.requests().len(),
+            after_first,
+            "the record was consumed by the first call"
+        );
+    }
+
+    #[test]
+    fn an_idle_frame_requests_no_toast_repaint() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let sink = RecordingSink::default();
+
+        gui.wake_toast_displays(&sink);
+
+        assert_eq!(sink.requests(), []);
     }
 }

@@ -41,6 +41,10 @@ nix = { workspace = true, features = ["fs", "hostname", "mman", "term", "user"] 
 [target.'cfg(windows)'.dependencies]
 winapi = { workspace = true, features = ["fileapi", "handleapi", "memoryapi", "minwinbase", "winbase", "winnt"] }
 
+# The PTY tests signal the child they spawn so no process outlives its test.
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true, features = ["signal"] }
+
 # dev dependencies
 [dev-dependencies]
 anyhow.workspace = true
@@ -58,6 +62,10 @@ vergen.workspace = true
 
 [features]
 default = []
+# `test-utils` exposes `TerminalEmulator::backdate_time_driven_clocks`, which
+# ages the `?2026` and OSC 9;4 clocks so wake-path tests need not sleep;
+# production builds never enable it.
+test-utils = []
 
 [lints]
 workspace = true

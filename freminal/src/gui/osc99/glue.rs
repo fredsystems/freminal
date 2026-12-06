@@ -36,6 +36,7 @@ use super::{
 };
 use crate::gui::FreminalGui;
 use crate::gui::actions::{PaneFocusOutcome, focus_pane_in_tabs};
+use crate::gui::follow_up_frame::FollowUpFrame;
 use crate::gui::frame_drain::WindowFocus;
 use crate::gui::host_capabilities::PlainNotifyEntry;
 use crate::gui::notifications::NotificationRouter;
@@ -736,11 +737,16 @@ impl FreminalGui {
     /// Ask for one more frame when OSC 99 work is waiting for one, so the
     /// next `update()` does it even on an otherwise idle window: focus
     /// requests to drain, or requests a busy cell deferred.
-    pub(in crate::gui) fn wake_for_osc99_pending_work(&self, ctx: &egui::Context) {
+    ///
+    /// The request goes through the window's [`FollowUpFrame`], which becomes
+    /// one windowing-layer repaint request when `update()` ends; a bare egui
+    /// repaint request can be replaced by the windowing layer's
+    /// suppressed-pointer substitution.
+    pub(in crate::gui) fn wake_for_osc99_pending_work(&self, follow_up: &mut FollowUpFrame) {
         if has_queued_work(&self.osc99_focus_requests)
             || has_queued_work(&self.deferred_osc99_requests)
         {
-            ctx.request_repaint();
+            follow_up.request();
         }
     }
 
@@ -1813,5 +1819,26 @@ mod tests {
 
         assert_eq!(rig.toasts.len(), 1);
         assert_eq!(rig.registry.instances().len(), 1);
+    }
+
+    #[test]
+    fn queued_focus_work_requests_a_follow_up_frame_and_an_empty_queue_does_not() {
+        use crate::gui::follow_up_frame::FollowUpFrame;
+        use crate::gui::test_support::gui_with_windows;
+        use freminal_common::config::Config;
+
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut follow_up = FollowUpFrame::default();
+
+        gui.wake_for_osc99_pending_work(&mut follow_up);
+        assert_eq!(follow_up, FollowUpFrame::NotNeeded, "nothing is waiting");
+
+        gui.queue_osc99_focus_requests(vec![LivePane::first().origin]);
+        gui.wake_for_osc99_pending_work(&mut follow_up);
+        assert_eq!(
+            follow_up,
+            FollowUpFrame::Needed,
+            "a queued focus request needs a frame to be drained"
+        );
     }
 }
