@@ -18,6 +18,8 @@
 //! the tree structure — they just own their `TerminalEmulator` and publish
 //! snapshots via `ArcSwap`.
 
+pub(crate) mod copy_request;
+
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -176,12 +178,13 @@ pub struct Pane {
     /// Whether a bell has fired in this pane and not yet been cleared.
     pub bell_active: bool,
 
-    /// Pending "Copy to clipboard" request triggered outside the widget
-    /// (e.g. from the Edit menu).  The widget drains this flag on its next
-    /// `show()` call: if set, it waits briefly for the PTY thread to reply
-    /// on `clipboard_rx` with the extracted selection text, then copies to
-    /// the system clipboard.  This is the menu-side analogue of the
-    /// `clipboard_pending` flag used by the in-widget keybinding path.
+    /// An `ExtractSelection` request was sent outside the widget (e.g. from
+    /// the Edit menu) and the widget has not yet registered it.  The widget
+    /// drains this flag at the start of its next `show()` call and records
+    /// the copy as in flight on `ViewState::copy_request`; the PTY thread's
+    /// reply on `clipboard_rx` is then received without blocking on that or a
+    /// later frame and copied to the system clipboard.  In-widget copies
+    /// register themselves at the point they send the request.
     pub pending_copy: bool,
 
     /// Per-pane title stack for `SaveWindowTitleToStack` /

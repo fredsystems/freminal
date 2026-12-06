@@ -31,6 +31,7 @@ use freminal_terminal_emulator::{
 };
 
 use super::mouse::ImmediateMouseReportState;
+use super::panes::copy_request::CopyTracker;
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -1354,6 +1355,13 @@ pub struct ViewState {
     /// This is distinct from `selection.is_selecting`,
     /// which is already `false` by the time the release branch runs.
     pub selection_committed_this_frame: bool,
+
+    /// The clipboard copy waiting for the PTY thread's reply, if any.
+    ///
+    /// Registered where an `ExtractSelection` request is sent and completed by
+    /// a later frame's non-blocking receive, so the GUI thread never waits for
+    /// the reply.
+    pub copy_request: CopyTracker,
 }
 
 impl Default for ViewState {
@@ -1391,6 +1399,7 @@ impl Default for ViewState {
             command_history: CommandHistoryState::default(),
             image_anim_clocks: HashMap::new(),
             selection_committed_this_frame: false,
+            copy_request: CopyTracker::default(),
         }
     }
 }

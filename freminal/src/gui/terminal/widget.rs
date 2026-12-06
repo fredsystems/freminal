@@ -10,6 +10,7 @@ use crate::gui::{
     fonts::{FontConfig, setup_font_files},
     icons::ChromeIcon,
     mouse::PreviousMouseState,
+    panes::copy_request::{CopyNotice, CopyPoll, SelectionAfterCopy},
     pointer_motion::PaneHoverTargets,
     published_frame_state::PanePointerReportInputs,
     shaping::ShapedLine,
@@ -937,7 +938,6 @@ fn render_context_menu(
     snap: &TerminalSnapshot,
     view_state: &mut ViewState,
     input_tx: &Sender<InputEvent>,
-    clipboard_rx: &Receiver<String>,
     deferred_actions: &mut Vec<freminal_common::keybindings::KeyAction>,
     copied: &mut bool,
 ) {
@@ -978,7 +978,6 @@ fn render_context_menu(
         view_state,
         snap,
         input_tx,
-        clipboard_rx,
         deferred_actions,
         copied,
     );
@@ -1147,7 +1146,7 @@ fn truncate_url(url: &str, max_len: usize) -> String {
 /// Actions that require full GUI state (e.g. `NewTerminal`) are pushed onto
 /// `deferred_actions` rather than executed directly, because this function
 /// does not have access to `FreminalGui` or `TabManager`.
-// All eight parameters are cohesive context-menu-dispatch state (mirrors the
+// The seven parameters are cohesive context-menu-dispatch state (mirrors the
 // existing `too_many_arguments` allowance on `compute_command_block_hover_rows`
 // above); splitting them into a struct would not meaningfully improve clarity.
 #[allow(clippy::too_many_arguments)]
@@ -1157,7 +1156,6 @@ fn dispatch_context_menu_action(
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
     input_tx: &Sender<InputEvent>,
-    clipboard_rx: &Receiver<String>,
     deferred_actions: &mut Vec<freminal_common::keybindings::KeyAction>,
     copied: &mut bool,
 ) {
@@ -1175,13 +1173,12 @@ fn dispatch_context_menu_action(
                 is_block: view_state.selection.is_block,
             }) {
                 error!("Context menu: failed to send ExtractSelection: {e}");
-            } else if let Ok(text) =
-                clipboard_rx.recv_timeout(std::time::Duration::from_millis(100))
-                && !text.is_empty()
-            {
-                ui.ctx().copy_text(text);
-                view_state.selection.clear();
-                *copied = true;
+            } else {
+                // Completed by a later frame's non-blocking receive.
+                view_state.copy_request.begin(
+                    SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
+                    std::time::Instant::now(),
+                );
             }
         }
         ContextMenuAction::Copy => {}
@@ -1221,12 +1218,12 @@ fn dispatch_context_menu_action(
                 is_block: false,
             }) {
                 error!("Context menu Copy Command Output: failed to send ExtractSelection: {e}");
-            } else if let Ok(text) =
-                clipboard_rx.recv_timeout(std::time::Duration::from_millis(100))
-                && !text.is_empty()
-            {
-                ui.ctx().copy_text(text);
-                *copied = true;
+            } else {
+                // Completed by a later frame's non-blocking receive; the
+                // selection is not part of this copy and is left alone.
+                view_state
+                    .copy_request
+                    .begin(SelectionAfterCopy::Keep, std::time::Instant::now());
             }
         }
     }
@@ -2966,7 +2963,7 @@ impl FreminalTerminalWidget {
     /// - `render_state` — per-pane GPU resources (renderer, atlas, vertex buffers).
     /// - `cache` — per-pane dirty-tracking cache for incremental rendering.
     /// - `input_tx` — channel to send keyboard/resize/focus events to the PTY.
-    /// - `clipboard_rx` — receives clipboard content from the PTY write-back.
+    /// - `clipboard_rx` — received from without blocking each frame to complete the in-flight copy.
     /// - `search_buffer_rx` — receives full-buffer search content from the PTY thread.
     /// - `ui_overlay_open` — suppresses terminal input while a modal or menu dropdown is visible.
     /// - `border_drag_active` — suppresses terminal input and clears any
@@ -2986,9 +2983,12 @@ impl FreminalTerminalWidget {
     ///   keyboard input to when broadcast mode is active; empty when
     ///   broadcast is off or this is not the active pane.
     ///
-    /// Returns `(left_mouse_button_pressed, copied_to_clipboard, deferred_actions)`.
-    /// The second `bool`, `copied_to_clipboard`, is `true` iff a non-empty
-    /// local selection was copied to the system clipboard this frame.
+    /// Returns `(left_mouse_button_pressed, copy_notice, deferred_actions)`.
+    /// `copy_notice` is [`CopyNotice::Copied`] iff text was copied to the
+    /// system clipboard this frame, and [`CopyNotice::Failed`] iff a copy's
+    /// reply did not arrive in time. A copy is asynchronous: it is requested
+    /// on one frame and completes on the frame that finds the PTY thread's
+    /// reply, so the notice can belong to a copy requested earlier.
     // Inherently large: the main per-frame terminal widget handler — processes input, handles
     // blink/scroll/mouse, and orchestrates layout. Each section is tightly coupled.
     #[allow(clippy::too_many_lines)]
@@ -3027,7 +3027,11 @@ impl FreminalTerminalWidget {
         key_broadcast_targets: &[Sender<InputEvent>],
         present_region: &Arc<Mutex<freminal_windowing::PresentRegion>>,
         split_border_hover: SplitBorderHover,
-    ) -> (bool, bool, Vec<freminal_common::keybindings::KeyAction>) {
+    ) -> (
+        bool,
+        CopyNotice,
+        Vec<freminal_common::keybindings::KeyAction>,
+    ) {
         // `sync_pixels_per_point()` has already been called by
         // `FreminalGui::ui()` before this method, so font metrics are
         // up-to-date.  We just read `ppp` for logical-pixel conversions.
@@ -3284,9 +3288,36 @@ impl FreminalTerminalWidget {
         // A gutter click never reaches `write_input_to_terminal` (it is outside
         // `terminal_rect`), so its click-to-focus intent is carried here.
         let mut left_mouse_button_pressed = left_mouse_button_pressed_gutter;
-        // Set to `true` below iff a non-empty local selection is actually
-        // copied to the system clipboard this frame.
+        // Set to `true` iff text is actually copied to the system clipboard
+        // this frame.
         let mut copied_to_clipboard = false;
+        let mut copy_failed = false;
+
+        // Complete the asynchronous copy. A copy requested outside the widget
+        // (the Edit menu) is registered first so its reply is never seen
+        // before the request it answers; then whatever has arrived is
+        // received without blocking. This runs before this frame's input
+        // handling, which may register a new copy that a later frame
+        // completes. `copy_text()` takes a write lock on the `Context`, so it
+        // must not be called from inside a `ui.input()` closure.
+        if std::mem::take(pending_copy) {
+            view_state.copy_request.begin(
+                SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
+                std::time::Instant::now(),
+            );
+        }
+        match view_state.copy_request.poll(
+            clipboard_rx,
+            std::time::Instant::now(),
+            &mut view_state.selection,
+        ) {
+            CopyPoll::Copied(text) => {
+                ui.ctx().copy_text(text);
+                copied_to_clipboard = true;
+            }
+            CopyPoll::TimedOut => copy_failed = true,
+            CopyPoll::Quiet => {}
+        }
         let pane_focus_now = if is_active_pane {
             PaneFocus::Active
         } else {
@@ -3361,7 +3392,6 @@ impl FreminalTerminalWidget {
             }
         } else {
             let repeat_characters = snap.repeat_keys;
-            let ctx = ui.ctx().clone();
             let result = ui.input(|input_state| {
                 write_input_to_terminal(WriteInputParams {
                     input: input_state,
@@ -3392,31 +3422,7 @@ impl FreminalTerminalWidget {
             cache.previous_key = result.carry.previous_key;
             cache.previous_scroll_amount = result.carry.scroll_amount;
             cache.text_modifiers = result.carry.text_modifiers;
-            let clipboard_pending = result.clipboard_pending;
             deferred_actions = result.deferred_actions;
-
-            // Perform the clipboard copy OUTSIDE the ui.input() closure.
-            // copy_text() calls ctx.output_mut() which needs a write lock on
-            // the Context, but ui.input() holds a read lock — calling
-            // copy_text() inside the closure would deadlock.
-            //
-            // If we sent an ExtractSelection request, wait briefly for the
-            // PTY thread to respond with the extracted text.  Either the
-            // in-widget keybinding path (`clipboard_pending`) or an external
-            // trigger such as the Edit menu (`pending_copy`) can request
-            // this round-trip.
-            let copy_requested = clipboard_pending || *pending_copy;
-            *pending_copy = false;
-            if copy_requested
-                && let Ok(text) = clipboard_rx.recv_timeout(std::time::Duration::from_millis(100))
-                && !text.is_empty()
-            {
-                ctx.copy_text(text);
-                copied_to_clipboard = true;
-                // Clear the selection highlight now that the text has been
-                // copied to the clipboard.
-                view_state.selection.clear();
-            }
         }
 
         // Blink state must be computed here — cannot call `ui.input` inside
@@ -5214,16 +5220,28 @@ impl FreminalTerminalWidget {
             snap,
             view_state,
             input_tx,
-            clipboard_rx,
             &mut deferred_actions,
             &mut copied_to_clipboard,
         );
 
-        (
-            left_mouse_button_pressed,
-            copied_to_clipboard,
-            deferred_actions,
-        )
+        // Wake for the copy's deadline. The PTY thread wakes the GUI when it
+        // sends the reply, so this only matters if that wake never arrives;
+        // without it a lost reply would leave the copy in flight until
+        // unrelated activity next produced a frame.
+        if let Some(remaining) = view_state
+            .copy_request
+            .time_remaining(std::time::Instant::now())
+        {
+            cache.request_repaint_after(remaining);
+        }
+
+        let copy_notice = match (copy_failed, copied_to_clipboard) {
+            (true, _) => CopyNotice::Failed,
+            (false, true) => CopyNotice::Copied,
+            (false, false) => CopyNotice::None,
+        };
+
+        (left_mouse_button_pressed, copy_notice, deferred_actions)
     }
 
     /// Apply config changes that can be hot-reloaded at runtime.

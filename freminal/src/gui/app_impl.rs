@@ -2935,11 +2935,11 @@ impl freminal_windowing::App for FreminalGui {
                 });
 
                 // Render this pane into a child UI scoped to its content rect.
-                // show() returns (left_clicked, copied_to_clipboard, deferred_key_actions).
+                // show() returns (left_clicked, copy_notice, deferred_key_actions).
                 // left_clicked is true when a primary left-click was pressed inside
-                // this pane's rect — used below for click-to-focus. copied_to_clipboard
-                // is true when a non-empty local selection was copied this frame,
-                // used below to route a "Copied to clipboard" toast.
+                // this pane's rect — used below for click-to-focus. copy_notice
+                // says whether a copy completed or failed this frame, used
+                // below to route the "Copied to clipboard" / "Copy failed" toast.
                 // Frame-profiling harness: time only this pane's
                 // `terminal_widget.show()` call (via the `scope_builder`
                 // wrapper), summed across every pane into
@@ -2980,7 +2980,7 @@ impl freminal_windowing::App for FreminalGui {
                 {
                     phase_panes_this_frame += pane_show_start.elapsed();
                 }
-                let (left_clicked, copied_to_clipboard, deferred_actions) = show_result.inner;
+                let (left_clicked, copy_notice, deferred_actions) = show_result.inner;
                 all_deferred_actions.extend(deferred_actions);
 
                 // Drain this pane's in-frame repaint needs
@@ -3014,14 +3014,22 @@ impl freminal_windowing::App for FreminalGui {
                 win.published
                     .publish_pane_hover_targets(pane_id, &pane.render_cache.hover_targets);
 
-                if copied_to_clipboard {
-                    self.route_freminal_toast(
+                match copy_notice {
+                    panes::copy_request::CopyNotice::None => {}
+                    panes::copy_request::CopyNotice::Copied => self.route_freminal_toast(
                         freminal_common::config::FreminalToastCategory::ClipboardCopy,
                         crate::gui::toast::ToastKind::Info,
                         "Copied to clipboard",
                         None,
                         crate::gui::toast::ToastPlacement::pane_centered(window_id, pane_id),
-                    );
+                    ),
+                    panes::copy_request::CopyNotice::Failed => self.route_freminal_toast(
+                        freminal_common::config::FreminalToastCategory::ClipboardCopy,
+                        crate::gui::toast::ToastKind::Warning,
+                        "Copy failed: the terminal did not respond",
+                        None,
+                        crate::gui::toast::ToastPlacement::pane_centered(window_id, pane_id),
+                    ),
                 }
 
                 // Drain any egui-blocked raw key events queued

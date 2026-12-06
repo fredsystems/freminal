@@ -6253,7 +6253,8 @@ Done: C1 (`resolve_frame_action`: an edit in the same frame as a Delete Layout /
 previewed first and the click delivered next frame), C2 (`os_prefers_dark` reads egui's
 system theme via `ctx.theme()`, never `Visuals::dark_mode`), C3 for `SelectAll` (one
 `select_all_in_active_pane` shared with the menu) and `ToggleMenuBar` (live toggle of
-`ui.hide_menu_bar` plus the preview baseline; not persisted, as the settings preview is not),
+`ui.hide_menu_bar` plus the preview baseline; session-only, not written to `config.toml`:
+maintainer decision 2026-12-06),
 C4 (`settled_repaint_delay`: the next hover-hold or fade boundary, capped at 250 ms). C3's
 `LoadLayout` is 155.C14.
 
@@ -6266,6 +6267,21 @@ Done: sizing recorded in the entries below.
 Scope and fix as in 155.C7. Tests: a slow reply completes on a later frame without blocking;
 a late reply is not applied to the next copy; the selection is cleared only if unchanged; a
 timeout shows a toast; `ExtractSelection` wakes the GUI.
+
+Deviation (orchestrator ruling): instead of draining stale replies before a request with a
+bounded channel that replaces or drops, the GUI counts outstanding `ExtractSelection` requests
+and a reply completes the in-flight copy only when it is the last one outstanding. Replies
+carry no request id, so draining cannot tell an older reply from a newer one and breaks when
+two requests go out before a receive; an id would change `InputEvent` in
+`freminal-terminal-emulator`. Keeping the count right means a reply is never dropped, so the
+reply channel is unbounded and the PTY-side send never blocks; it is bounded in practice by
+user-initiated copies.
+
+Done: `CopyTracker` (`panes/copy_request.rs`) on `ViewState`; `show()` polls with `try_recv`
+and wakes for the 2 s deadline; `CopyNotice` drives the "Copied" toast or a "Copy failed"
+warning in the clipboard category; a new selection made while a copy is in flight is kept;
+`ExtractSelection` wakes the GUI. Not unit-tested: `show()` and the toast routing in
+`app_impl` (no harness calls `show()`); the tracker covers the decisions.
 
 #### 155.2k — `echo_off` stored before the read is announced (155.C5a)
 
@@ -6372,12 +6388,12 @@ at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
   schedule: 155.2m.
 - **155.C14** — A user-bound `load_layout` key does nothing. Surface: 155.2h. `KeyAction::LoadLayout`
   is documented as opening a Load Layout dialog that does not exist; the Layouts menu loads a
-  named layout from `discovered_layouts`, so a bare key has no defined meaning. Options: a
-  layout picker (new feature), loading a fixed layout (arbitrary), removing the action (breaks
-  configs that bind it), or documenting it as having no effect. Proposed: a layout picker with
-  Task 83 (Command Palette, v0.14.0), which already needs a filterable list UI; until then
-  `config_example.toml` and the action's doc say it has no effect. Awaiting the orchestrator's
-  ruling.
+  named layout from `discovered_layouts`, so a bare key has no defined meaning. Scheduled
+  (orchestrator ruling): the layout picker, Task 83 (Command Palette, v0.14.0; recorded in
+  `PLAN_VERSION_140.md`). In this task `config_example.toml` and the action's doc comment say
+  the key currently has no effect. `ToggleMenuBar` is session-only (not written to
+  `config.toml`; maintainer decision 2026-12-06), as its doc comment and `config_example.toml`
+  say.
 
 ## Task 156 — Steady-load CPU: diagnose, then fix
 

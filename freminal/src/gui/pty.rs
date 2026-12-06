@@ -126,28 +126,51 @@ pub(crate) fn forward_command_events(
 /// while bounding worst-case input-handling latency to one batch of parses.
 const MAX_PTY_READ_BATCH: usize = 64;
 
+/// The channel carrying `ExtractSelection` replies to the GUI.
+///
+/// Unbounded on purpose. The PTY thread answers every request, in order, and
+/// the GUI tells the replies of abandoned requests apart from the current one
+/// by counting them (see `panes::copy_request`), which only works if no reply
+/// is ever dropped. A bounded channel would force a choice between blocking
+/// the PTY thread when it is full and dropping a reply, and the PTY thread
+/// must never block on the GUI. The queue length is bounded by the number of
+/// copy requests the user has made, and the GUI empties it on every frame its
+/// pane is shown.
+fn clipboard_channel() -> (
+    crossbeam_channel::Sender<String>,
+    crossbeam_channel::Receiver<String>,
+) {
+    unbounded::<String>()
+}
+
+/// Send an `ExtractSelection` reply to the GUI. Never blocks (the channel is
+/// unbounded). A send error means the GUI dropped the pane, in which case
+/// nobody wants the text.
+fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: String) {
+    let _ = clipboard_tx.send(text);
+}
+
 /// Outcome of processing one [`InputEvent`] on the PTY consumer thread.
 /// Distinguishes "this input changed something the GUI must render"
 /// ([`InputOutcome::Repaint`]) from "this input changed nothing visible"
-/// ([`InputOutcome::NoRepaint`] — a pure child-fd write, or a read-only request
-/// whose response the GUI consumes synchronously on a side channel), so the
-/// trailing `post_event` can skip the wasteful GUI wake-up for the latter.
+/// ([`InputOutcome::NoRepaint`] — a pure child-fd write or a handler-only
+/// update), so the trailing `post_event` can skip the wasteful GUI wake-up for
+/// the latter.
 /// [`InputOutcome::Closed`] means the input channel dropped (pane teardown).
 ///
 /// Classification (verified by review):
 ///
 /// - `NoRepaint`: `Key`, `FocusChange` (child-fd writes only, no emulator state
 ///   change — the echo arrives later via `pty_read_rx`, which requests its own
-///   repaint); `ExtractSelection` (read-only; the GUI blocks on `clipboard_rx`
-///   in the SAME frame, so no future wake is needed); `HostCapabilitiesChange`
-///   (updates a handler field no snapshot carries); `Reply` (a GUI-originated
-///   reply serialised to the child fd; no emulator state change).
+///   repaint); `HostCapabilitiesChange` (updates a handler field no snapshot
+///   carries); `Reply` (a GUI-originated reply serialised to the child fd; no
+///   emulator state change).
 /// - `Repaint`: `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback` (all mutate
-///   snapshot-visible state), and `RequestSearchBuffer` (read-only, but the GUI
-///   POLLS `search_buffer_rx` on a LATER frame, so it needs a guaranteed wake or
-///   the result can stall while the terminal is idle and the cursor-blink wake
-///   is suppressed).
+///   snapshot-visible state), and `RequestSearchBuffer` / `ExtractSelection`
+///   (read-only, but the GUI POLLS `search_buffer_rx` / `clipboard_rx` on a
+///   LATER frame, so each needs a guaranteed wake or the result can stall while
+///   the terminal is idle and the cursor-blink wake is suppressed).
 enum InputOutcome {
     Repaint,
     NoRepaint,
@@ -169,9 +192,6 @@ enum InputOutcome {
 /// - `Key` / `FocusChange`: pure child-fd writes; they mutate no emulator
 ///   state. The visible change (the echo) arrives later via `pty_read_rx`,
 ///   which requests its own repaint.
-/// - `ExtractSelection`: read-only; the result is delivered on `clipboard_tx`
-///   and the GUI consumes it with a BLOCKING `clipboard_rx.recv_timeout` in the
-///   SAME frame that requested it, so no future wake is needed.
 /// - `HostCapabilitiesChange`: updates a handler field that no snapshot
 ///   carries; it only changes how later protocol queries are answered.
 /// - `Reply`: a GUI-originated reply written to the child fd; no emulator
@@ -181,15 +201,16 @@ enum InputOutcome {
 /// - `Resize`, `ScrollOffset`, `ThemeChange`, `CursorConfigChange`,
 ///   `AutoDetectUrls`, `ThemeModeUpdate`, `ClearScrollback`: all mutate
 ///   snapshot-visible state.
-/// - `RequestSearchBuffer`: read-only, BUT the GUI POLLS `search_buffer_rx` on
-///   a LATER frame (not a blocking recv), so it needs a guaranteed wake or the
-///   result can stall while the terminal is idle and the cursor-blink wake is
-///   suppressed.
+/// - `RequestSearchBuffer` / `ExtractSelection`: read-only, BUT the GUI POLLS
+///   `search_buffer_rx` / `clipboard_rx` on a LATER frame (never a blocking
+///   recv), so each needs a guaranteed wake or the result can stall while the
+///   terminal is idle and the cursor-blink wake is suppressed. For
+///   `ExtractSelection` the wake is sent after the reply, so the frame it
+///   causes finds the reply waiting.
 const fn input_event_needs_repaint(event: &InputEvent) -> bool {
     match event {
         InputEvent::Key(_)
         | InputEvent::FocusChange(_)
-        | InputEvent::ExtractSelection { .. }
         | InputEvent::HostCapabilitiesChange(_)
         | InputEvent::Reply(_) => false,
         InputEvent::Resize(..)
@@ -197,6 +218,7 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::ThemeChange(_)
         | InputEvent::ThemeModeUpdate(..)
         | InputEvent::RequestSearchBuffer
+        | InputEvent::ExtractSelection { .. }
         | InputEvent::AutoDetectUrls(_)
         | InputEvent::ClearScrollback
         | InputEvent::CursorConfigChange(_) => true,
@@ -924,7 +946,7 @@ pub fn spawn_pty_tab(
     let (input_tx, input_rx) = unbounded::<InputEvent>();
     let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
     let window_cmd_budget = WindowCommandBudget::default();
-    let (clipboard_tx, clipboard_rx) = crossbeam_channel::bounded::<String>(1);
+    let (clipboard_tx, clipboard_rx) = clipboard_channel();
     let (search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
     let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<()>(1);
     let (command_event_tx, command_event_rx) = unbounded::<CommandFinishedEvent>();
@@ -1329,15 +1351,14 @@ fn spawn_pty_consumer_thread(
                             end_col,
                             is_block,
                         } => {
-                            // Read-only extraction; the result is sent on
-                            // `clipboard_tx` here and the GUI consumes it with a
-                            // BLOCKING `clipboard_rx.recv_timeout` in the SAME
-                            // frame that requested it, so no future GUI wake is
-                            // needed (NoRepaint).
+                            // Read-only extraction. The reply is sent first, then
+                            // the trailing `post_event` wakes the GUI
+                            // (classified Repaint), so the frame that wake
+                            // causes finds the reply already waiting.
                             let text = emulator.extract_selection_text(
                                 start_row, start_col, end_row, end_col, is_block,
                             );
-                            let _ = clipboard_tx.send(text);
+                            send_clipboard_reply(clipboard_tx, text);
                         }
                         InputEvent::RequestSearchBuffer => {
                             // Read-only, BUT the GUI POLLS `search_buffer_rx` on a
@@ -1933,18 +1954,10 @@ mod tests {
         use freminal_common::cursor::CursorVisualStyle;
         use freminal_common::themes::DRACULA;
 
-        // NoRepaint: pure child-fd writes (Key/FocusChange) and the
-        // synchronously-consumed ExtractSelection.
+        // NoRepaint: pure child-fd writes (Key/FocusChange).
         assert!(!input_event_needs_repaint(&InputEvent::Key(vec![b'a'])));
         assert!(!input_event_needs_repaint(&InputEvent::FocusChange(true)));
         assert!(!input_event_needs_repaint(&InputEvent::FocusChange(false)));
-        assert!(!input_event_needs_repaint(&InputEvent::ExtractSelection {
-            start_row: RowNumber::ZERO,
-            start_col: 0,
-            end_row: RowNumber::new(1),
-            end_col: 1,
-            is_block: false,
-        }));
         // HostCapabilitiesChange only updates a handler field no snapshot
         // carries.
         assert!(!input_event_needs_repaint(
@@ -1956,8 +1969,8 @@ mod tests {
         )));
 
         // Repaint: everything that mutates snapshot-visible state, plus
-        // RequestSearchBuffer (polled on a later frame -> needs a guaranteed
-        // wake).
+        // RequestSearchBuffer and ExtractSelection (their replies are polled
+        // on a later frame -> need a guaranteed wake).
         assert!(input_event_needs_repaint(&InputEvent::Resize(
             80, 24, 8, 16
         )));
@@ -1973,11 +1986,46 @@ mod tests {
             true,
         )));
         assert!(input_event_needs_repaint(&InputEvent::RequestSearchBuffer));
+        assert!(input_event_needs_repaint(&InputEvent::ExtractSelection {
+            start_row: RowNumber::ZERO,
+            start_col: 0,
+            end_row: RowNumber::new(1),
+            end_col: 1,
+            is_block: false,
+        }));
         assert!(input_event_needs_repaint(&InputEvent::AutoDetectUrls(true)));
         assert!(input_event_needs_repaint(&InputEvent::ClearScrollback));
         assert!(input_event_needs_repaint(&InputEvent::CursorConfigChange(
             CursorVisualStyle::VerticalLineCursorBlink,
         )));
+    }
+
+    /// The reply channel has no capacity limit, so replies sent while the GUI
+    /// is not receiving (a hidden pane, a stalled frame) never block the PTY
+    /// thread, and none is dropped: the GUI's request counting depends on
+    /// that. A bounded channel fails the capacity assertion at once instead of
+    /// hanging the send loop.
+    #[test]
+    fn clipboard_replies_never_block_the_pty_thread_or_get_dropped() {
+        let (tx, rx) = clipboard_channel();
+        assert_eq!(tx.capacity(), None, "the reply channel must be unbounded");
+
+        for i in 0..1_000 {
+            send_clipboard_reply(&tx, format!("reply {i}"));
+        }
+
+        let received: Vec<String> = rx.try_iter().collect();
+        assert_eq!(received.len(), 1_000);
+        assert_eq!(received.first().map(String::as_str), Some("reply 0"));
+        assert_eq!(received.last().map(String::as_str), Some("reply 999"));
+    }
+
+    /// A dropped receiver (pane teardown) makes the reply a silent no-op.
+    #[test]
+    fn clipboard_reply_to_a_dropped_receiver_is_ignored() {
+        let (tx, rx) = clipboard_channel();
+        drop(rx);
+        send_clipboard_reply(&tx, "orphan".to_owned());
     }
 
     // ---------------------------------------------------------------

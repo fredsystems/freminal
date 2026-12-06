@@ -43,6 +43,7 @@ use freminal_terminal_emulator::{
 };
 use freminal_windowing::SideModifiers;
 use std::borrow::Cow;
+use std::time::Instant;
 
 use super::alt_text::{HostPlatform, text_inputs};
 use super::coords::{
@@ -52,6 +53,7 @@ use super::key_identity::KeyIdentityTable;
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
+use crate::gui::panes::copy_request::SelectionAfterCopy;
 
 /// Build an [`InputEvent::ScrollOffset`] for a target raw scroll offset,
 /// computing the fold-aware `extra_rows` the renderer needs at that offset.
@@ -786,14 +788,18 @@ pub(super) fn find_block_containing_row(
 /// clamps per-row to actual cell length, so trailing empty columns
 /// don't produce spurious whitespace.
 ///
-/// Returns `true` if the send succeeded. Failure is logged at error
-/// level and the caller should leave `clipboard_pending` untouched.
-fn send_extract_output_range(
+/// On success the copy is registered as in flight on
+/// `view_state.copy_request`; the reply is received by a later frame. The
+/// selection is cleared when the copy completes only if it is still the one
+/// that was current when the copy was requested. Failure to send is logged
+/// at error level and nothing is registered.
+fn request_output_range_copy(
+    view_state: &mut ViewState,
     input_tx: &Sender<InputEvent>,
     snap: &TerminalSnapshot,
     start_row: usize,
     end_row: usize,
-) -> bool {
+) {
     let end_col = snap.term_width.saturating_sub(1);
     // `start_row` / `end_row` are retained indices of `snap`; the event
     // carries stable row numbers so the PTY thread extracts the same rows even
@@ -805,11 +811,11 @@ fn send_extract_output_range(
         end_col,
         is_block: false,
     }) {
-        Ok(()) => true,
-        Err(e) => {
-            error!("Failed to send ExtractSelection (command output): {e}");
-            false
-        }
+        Ok(()) => view_state.copy_request.begin(
+            SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
+            Instant::now(),
+        ),
+        Err(e) => error!("Failed to send ExtractSelection (command output): {e}"),
     }
 }
 
@@ -836,7 +842,6 @@ pub(super) fn dispatch_binding_action(
     view_state: &mut ViewState,
     input_tx: &Sender<InputEvent>,
     snap: &TerminalSnapshot,
-    clipboard_pending: &mut bool,
     deferred_actions: &mut Vec<KeyAction>,
 ) {
     match action {
@@ -855,7 +860,10 @@ pub(super) fn dispatch_binding_action(
             }) {
                 error!("Failed to send ExtractSelection to PTY consumer: {e}");
             } else {
-                *clipboard_pending = true;
+                view_state.copy_request.begin(
+                    SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
+                    Instant::now(),
+                );
             }
         }
         KeyAction::ScrollPageUp => {
@@ -975,17 +983,15 @@ pub(super) fn dispatch_binding_action(
         KeyAction::CopyLastCommandOutput => {
             if let Some(block) = find_last_copyable_block(snap)
                 && let Some((start_row, end_row)) = block_output_range(block, snap.row_base)
-                && send_extract_output_range(input_tx, snap, start_row, end_row)
             {
-                *clipboard_pending = true;
+                request_output_range_copy(view_state, input_tx, snap, start_row, end_row);
             }
         }
         KeyAction::CopyCommandOutputAtCursor => {
             if let Some(block) = find_block_at_cursor(snap)
                 && let Some((start_row, end_row)) = block_output_range(block, snap.row_base)
-                && send_extract_output_range(input_tx, snap, start_row, end_row)
             {
-                *clipboard_pending = true;
+                request_output_range_copy(view_state, input_tx, snap, start_row, end_row);
             }
         }
         // All other actions (zoom, settings, tabs, etc.) require GUI state
@@ -1573,20 +1579,17 @@ pub(super) struct WriteInputParams<'a, 'rec> {
 /// fields, updated by this call, that the caller folds back onto the
 /// matching `PaneRenderCache` fields for the next frame.
 ///
-/// `left_mouse_button_pressed` and `clipboard_pending` stay bare `bool`s
-/// rather than becoming an enum — by maintainer decision. They are
-/// independent, simultaneously-observable per-frame flags that the caller
-/// composes with other frame-local state it already holds
-/// (`left_mouse_button_pressed |= inner`, `clipboard_pending || *pending_copy`),
-/// not two states of one concept — the "independent simultaneous signals"
-/// exemption in `freminal-state-representation`. Naming them as struct
-/// fields (rather than tuple positions) already removes the
-/// positional-transport hazard that skill exists to prevent; do not "fix"
-/// these into an enum.
+/// `left_mouse_button_pressed` stays a bare `bool` rather than becoming an
+/// enum — by maintainer decision. It is an independent per-frame signal that
+/// the caller composes with other frame-local state it already holds
+/// (`left_mouse_button_pressed |= inner`), not two states of one concept —
+/// the "independent simultaneous signals" exemption in
+/// `freminal-state-representation`. Naming it as a struct field (rather than
+/// a tuple position) already removes the positional-transport hazard that
+/// skill exists to prevent; do not "fix" it into an enum.
 pub(super) struct WriteInputResult {
     pub(super) carry: InputCarryState,
     pub(super) left_mouse_button_pressed: bool,
-    pub(super) clipboard_pending: bool,
     pub(super) deferred_actions: Vec<KeyAction>,
 }
 
@@ -1698,18 +1701,9 @@ fn dispatch_wheel_zoom(
     } else {
         KeyAction::ZoomOut
     };
-    // Zoom actions are never handled in place, so this flag stays false.
-    let mut clipboard_pending = false;
     let count = usize::try_from(steps.unsigned_abs()).unwrap_or(0);
     for _ in 0..count {
-        dispatch_binding_action(
-            action,
-            view_state,
-            input_tx,
-            snap,
-            &mut clipboard_pending,
-            deferred_actions,
-        );
+        dispatch_binding_action(action, view_state, input_tx, snap, deferred_actions);
     }
     count
 }
@@ -1768,7 +1762,6 @@ fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
 /// - `carry.scroll_amount` — accumulated fractional scroll pixels not yet converted to full line units.
 /// - `carry.text_modifiers` — this frame's final modifiers, for text with no key event before it in the next call's batch.
 /// - `left_mouse_button_pressed` — true if a primary left-click was pressed inside this pane's rect this frame (used for click-to-focus by the caller).
-/// - `clipboard_pending` — true if a selection-copy was queued; the caller reads the clipboard channel.
 /// - `deferred_actions` — [`KeyAction`]s dispatched by the binding map this frame that the caller must still apply (e.g. actions that need state outside this function's scope).
 ///
 /// ## Active-pane gating
@@ -1825,7 +1818,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 text_modifiers: input.modifiers,
             },
             left_mouse_button_pressed: false,
-            clipboard_pending: false,
             deferred_actions: Vec::new(),
         };
     }
@@ -1835,7 +1827,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     let mut last_reported_mouse_pos = last_reported_mouse_pos;
     let mut left_mouse_button_pressed = false;
     let mut scroll_amount = scroll_amount;
-    let mut clipboard_pending = false;
     let mut deferred_actions: Vec<KeyAction> = Vec::new();
     // The modifiers `Event::Text` is typed with. The text carries none of its
     // own, and the frame's final modifiers can differ from the ones held when
@@ -1966,14 +1957,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             let combo = KeyCombo::new(binding_key, egui_mods_to_binding_mods(*modifiers));
             if let Some(action) = binding_map.lookup(&combo) {
                 tracing::debug!("binding map: {combo:?} -> {action:?}");
-                dispatch_binding_action(
-                    action,
-                    view_state,
-                    input_tx,
-                    snap,
-                    &mut clipboard_pending,
-                    &mut deferred_actions,
-                );
+                dispatch_binding_action(action, view_state, input_tx, snap, &mut deferred_actions);
                 state_changed = true;
                 bound_alt_key_text_pending = modifiers.alt;
                 continue;
@@ -1997,14 +1981,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 },
             );
             if let Some(action) = binding_map.lookup(&combo) {
-                dispatch_binding_action(
-                    action,
-                    view_state,
-                    input_tx,
-                    snap,
-                    &mut clipboard_pending,
-                    &mut deferred_actions,
-                );
+                dispatch_binding_action(action, view_state, input_tx, snap, &mut deferred_actions);
                 state_changed = true;
                 continue;
             }
@@ -3096,7 +3073,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             text_modifiers: input.modifiers,
         },
         left_mouse_button_pressed,
-        clipboard_pending,
         deferred_actions,
     }
 }
@@ -5373,7 +5349,6 @@ mod logical_row_seam_tests {
         vs.selection.anchor = Some(logical(1, 105));
         vs.selection.end = Some(logical(6, 107));
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = false;
         let mut deferred = Vec::new();
 
         // Whatever the snapshot's base, the request is the stored numbers.
@@ -5383,7 +5358,6 @@ mod logical_row_seam_tests {
                 &mut vs,
                 &tx,
                 &snapshot_at_base(base),
-                &mut pending,
                 &mut deferred,
             );
             let sent: Vec<InputEvent> = rx.try_iter().collect();
@@ -5401,7 +5375,8 @@ mod logical_row_seam_tests {
                 "base {base}: unexpected request {sent:?}"
             );
         }
-        assert!(pending);
+        // The request is registered as in flight; nothing waited for a reply.
+        assert!(vs.copy_request.is_in_flight());
     }
 
     /// `CopyLastCommandOutput` resolves the block's boundary rows against the
@@ -5424,7 +5399,6 @@ mod logical_row_seam_tests {
         }]);
         let mut vs = ViewState::new();
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = false;
         let mut deferred = Vec::new();
 
         dispatch_binding_action(
@@ -5432,7 +5406,6 @@ mod logical_row_seam_tests {
             &mut vs,
             &tx,
             &snap,
-            &mut pending,
             &mut deferred,
         );
 
@@ -5445,7 +5418,7 @@ mod logical_row_seam_tests {
             ),
             "unexpected request {sent:?}"
         );
-        assert!(pending);
+        assert!(vs.copy_request.is_in_flight());
     }
 }
 
