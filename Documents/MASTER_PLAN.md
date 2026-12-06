@@ -870,7 +870,7 @@ Update this section as tasks complete:
 | 147  | 2026-11-19 | 2026-11-20 | All subtasks + C1-C5, three review rounds; merged via PR #589 (`7cbaa865`)         |
 | 134  | 2026-11-21 |            | On task-134/unicode-width (integration branch v0.13.1-conformance)                 |
 | 135  | 2026-11-21 |            | Part A merged into v0.13.1-conformance 2026-11-23; part B ships with Task 136      |
-| 137  | 2026-11-23 |            | 137.1-137.4 (seam) on task-137/keyboard-seam                                       |
+| 137  | 2026-11-23 |            | Phase 1 (137.1-137.4) merged into v0.13.1-conformance 2026-12-05; K2-K14 remain    |
 
 ---
 

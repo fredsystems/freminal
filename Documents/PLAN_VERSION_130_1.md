@@ -1921,6 +1921,9 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   `gpu.rs`; included in the C25 render-path confirmation run.
 - **Scheduling:** Task 135, executed after 135.C27 and before 135.11.
 - **Render-path confirmation passed** (see 135.C31).
+- **Done** (no behaviour change): `CursorOnlyDrawInputs`, `BackgroundInstanceUniforms`, test helpers
+  on `FrameDrawInputs`, the stale `draw_images` allow removed; no `too_many_arguments` left in
+  `gpu.rs`.
 
 #### 135.C29 — A compressed raw payload that inflates short: `ENODATA`
 
@@ -1975,6 +1978,41 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** `instanced_*` and `render_terminal_text*` within 5% of base `1a6d0f06^` on a
   quiet machine (decorated cases included); vertex tests unchanged and green.
 - **Scheduling:** Task 135, now (before 135.11 is resumed); the confirmation needs a quiet slot.
+- **Implemented** (step 2; `#[inline]` alone made the decorated build +9.7% in instructions, as
+  in 135.C26, and was reverted): `build_background_instances` converts a run's colour only when
+  the colour or faintness changes; bit-identical (a test compares against per-cell conversion).
+  Instructions per iteration: sparse −6.0%, decorated −1.8%, decorated DHL −0.4%; the decorated
+  profile keeps its C26 shape. **Pending the quiet-slot confirmation** with 135.C25 and C28.
+- **Confirmation (2026-11-22, quiet; base `1a6d0f06^`, HEAD `8ff26afc`; two interleaved passes plus a
+  confirming pair):** sparse −8.8% / −8.6% and the decorated cases −1.4% to −2.0% (fixed), but
+  `instanced_bg_indexed` 80x24 4.21 → 4.42 µs (+5.0%) and 200x50 20.81 → 22.14 µs (+6.4%), and
+  `instanced_bg` 80x24 50.6 → 54.0 ns (+6.8%, nanosecond-scale, the step bisected to C25).
+  Everything else within ±5% after the confirming pair (`ansi_heavy`/`bursty` first-pass outliers
+  did not repeat). **Over the 5% gate: stopped and reported.**
+- **Amendment (orchestrator ruling 2026-11-22):** profile `instanced_bg_indexed` and
+  `instanced_bg` 80x24 at base and HEAD with `perf` (no quiet slot needed); if the memo is the
+  cause, replace it with a small per-call palette cache (option (b)) unless the profile shows a
+  per-row memo (option (a)) is clearly better, with the evidence reported; no lint suppression,
+  bit-identical output (the equivalence test extended to indexed palettes). Runs after 135.11 is
+  committed (one implementer at a time); then one quiet slot for the full `instanced`/`render`
+  confirmation against `1a6d0f06^`.
+- **Profile and ruling (2026-11-22):** at base `internal_color_to_gl` is inlined into
+  `build_background_instances`; at HEAD it is an out-of-line call (2.9% of `instanced_bg_indexed`,
+  whose runs change colour almost every run), so the memo saves nothing there and adds a
+  compare-and-store. Fix (orchestrator ruling, option c′): a private `#[inline]` core conversion
+  holding the body; `pub fn internal_color_to_gl` stays out of line as a thin wrapper (the
+  decoration path keeps its 135.C26 shape); `build_background_instances` calls the core directly.
+  `perf` must show it inlined into the background builder; if the compiler declines the hint, stop
+  and report (no `#[inline(always)]`: `clippy::inline_always` is denied). The memo stays only if
+  the profile shows it still pays on the sparse case.
+- **Amendment done** (`63f2b7e4`): `internal_color_to_gl_core` (`pub(super)`, `#[inline]`) holds the
+  body; `pub fn internal_color_to_gl` is an `#[inline(never)]` wrapper (without it LLVM inlined
+  the wrapper into `push_run_decorations`, +2.5% instructions on the decorated build). `perf`: no
+  conversion symbol left in `instanced_bg_indexed` or sparse. Instructions per iteration against
+  the previous HEAD: sparse −8.8%, indexed 200x50 −4.5%, indexed 80x24 −4.3%, `instanced_bg`
+  80x24 −3.1%, decorated +0.1%. The memo is kept (it pays about 9% on sparse; without it indexed
+  would be about 4% lower still). Equivalence test covers all 256 palette indices, faint and not.
+  Wall-clock confirmation against `1a6d0f06^` pending a quiet slot.
 
 **Confirmed (2026-11-22, quiet machine; base `1a6d0f06^`, HEAD `bd3a85cb`, two interleaved passes):** every
 `render_terminal_text*` and `instanced_*` group within ±5% or faster; `bg_partial_dirty` sparse
@@ -1999,6 +2037,8 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
   under 5% and only loosens the cap slightly); cite the spec/kitty limit, no plan reference.
 - **Verification:** `check-docs` and clippy clean.
 - **Scheduling:** Task 135, right after 135.12.
+- **Done.** Both comments state 400 MiB against kitty's 400,000,000 bytes; the file-cap comment
+  also says the read is limited to the `S` window or the raw pixel size first.
 
 #### 135.C34 — Older images with the same number become unreachable by `I=`
 
@@ -2212,58 +2252,6 @@ Phase 2 against the seam as built, on `task-137/keyboard-encoder`.
 ### Subtasks (Phase 1: harness and seam)
 
 Verification, prohibitions and stop condition are as for Task 134's subtasks.
-
-- **Done.** `CSI 16 t` answers `6;0;0` and the XTSMGRAPHICS geometry read `?2;3S` while
-  `CellSizeKnowledge::Unknown`; real values after the first resize (the geometry read now
-  uses `grid_pixel_size`).
-
-- **Done** (`ec6c56d4`): `#[inline(never)]` on the four underline-style helpers (adding
-  `#[inline]` made it 14% worse in instructions, so the loops were taken out of line instead),
-  curly strips reuse each edge, dotted offsets cached per run (16-entry stack cache); output
-  bit-identical (hash over all styles and metrics). Re-measure 2026-11-22, quiet machine, two
-  interleaved passes against the `84fd1138` base: `instanced_bg_decorated` 80x24 −7.1%,
-  200x50 −9.0%, `_dhl` −6.1% / −6.5%; every other `instanced_*` group within ±3% (the sparse
-  background cases −6 to −9%). **Passes the gate**; 135.13's render-path confirmation passes.
-- **Done** (no behaviour change): `CursorOnlyDrawInputs`, `BackgroundInstanceUniforms`, test helpers
-  on `FrameDrawInputs`, the stale `draw_images` allow removed; no `too_many_arguments` left in
-  `gpu.rs`. Pending render-path confirmation together with 135.C25.
-- **Implemented** (step 2; `#[inline]` alone made the decorated build +9.7% in instructions, as
-  in 135.C26, and was reverted): `build_background_instances` converts a run's colour only when
-  the colour or faintness changes; bit-identical (a test compares against per-cell conversion).
-  Instructions per iteration: sparse −6.0%, decorated −1.8%, decorated DHL −0.4%; the decorated
-  profile keeps its C26 shape. **Pending the quiet-slot confirmation** with 135.C25 and C28.
-- **Confirmation (2026-11-22, quiet; base `1a6d0f06^`, HEAD `8ff26afc`; two interleaved passes plus a
-  confirming pair):** sparse −8.8% / −8.6% and the decorated cases −1.4% to −2.0% (fixed), but
-  `instanced_bg_indexed` 80x24 4.21 → 4.42 µs (+5.0%) and 200x50 20.81 → 22.14 µs (+6.4%), and
-  `instanced_bg` 80x24 50.6 → 54.0 ns (+6.8%, nanosecond-scale, the step bisected to C25).
-  Everything else within ±5% after the confirming pair (`ansi_heavy`/`bursty` first-pass outliers
-  did not repeat). **Over the 5% gate: stopped and reported.**
-- **Amendment (orchestrator ruling 2026-11-22):** profile `instanced_bg_indexed` and
-  `instanced_bg` 80x24 at base and HEAD with `perf` (no quiet slot needed); if the memo is the
-  cause, replace it with a small per-call palette cache (option (b)) unless the profile shows a
-  per-row memo (option (a)) is clearly better, with the evidence reported; no lint suppression,
-  bit-identical output (the equivalence test extended to indexed palettes). Runs after 135.11 is
-  committed (one implementer at a time); then one quiet slot for the full `instanced`/`render`
-  confirmation against `1a6d0f06^`.
-- **Profile and ruling (2026-11-22):** at base `internal_color_to_gl` is inlined into
-  `build_background_instances`; at HEAD it is an out-of-line call (2.9% of `instanced_bg_indexed`,
-  whose runs change colour almost every run), so the memo saves nothing there and adds a
-  compare-and-store. Fix (orchestrator ruling, option c′): a private `#[inline]` core conversion
-  holding the body; `pub fn internal_color_to_gl` stays out of line as a thin wrapper (the
-  decoration path keeps its 135.C26 shape); `build_background_instances` calls the core directly.
-  `perf` must show it inlined into the background builder; if the compiler declines the hint, stop
-  and report (no `#[inline(always)]`: `clippy::inline_always` is denied). The memo stays only if
-  the profile shows it still pays on the sparse case.
-- **Amendment done** (`63f2b7e4`): `internal_color_to_gl_core` (`pub(super)`, `#[inline]`) holds the
-  body; `pub fn internal_color_to_gl` is an `#[inline(never)]` wrapper (without it LLVM inlined
-  the wrapper into `push_run_decorations`, +2.5% instructions on the decorated build). `perf`: no
-  conversion symbol left in `instanced_bg_indexed` or sparse. Instructions per iteration against
-  the previous HEAD: sparse −8.8%, indexed 200x50 −4.5%, indexed 80x24 −4.3%, `instanced_bg`
-  80x24 −3.1%, decorated +0.1%. The memo is kept (it pays about 9% on sparse; without it indexed
-  would be about 4% lower still). Equivalence test covers all 256 palette indices, faint and not.
-  Wall-clock confirmation against `1a6d0f06^` pending a quiet slot.
-- **Done.** Both comments state 400 MiB against kitty's 400,000,000 bytes; the file-cap comment
-  also says the read is limited to the `S` window or the raw pixel size first.
 
 #### 137.1 — Audit: golden vectors, egui-winit emission, side modifiers (READ-ONLY)
 
@@ -3116,7 +3104,9 @@ dead code, so it is deleted:
 - **Visibility.** `key_identity` is `pub mod`, because the identity accessors have no
   production consumer until Phase 2.
 - **Benchmarks.** The encoder (`bench_to_payload`'s subject) is unchanged. The per-frame input
-  loop gained one table build and one lookup per event; capture awaits the orchestrator.
+  loop gained one table build and one lookup per event. Orchestrator ruling at merge: no
+  capture. `freminal-terminal-emulator/src` is unchanged on the branch, so `bench_to_payload`
+  measures identical code, and the GUI loop's added work grows only with the pass's events.
 
 ### Cleanup entries (Task 137)
 
@@ -3134,6 +3124,9 @@ dead code, so it is deleted:
   remains in the Task 137 section.
 - **Scheduling:** the orchestrator moves them at merge time (decision 2026-11-23). The move
   edits the Task 135 section, which is outside this lane's edit scope.
+- **Done** (orchestrator, at the phase 1 merge): the `CSI 16 t` and underline bullets duplicated
+  the existing done notes on 135.C21 and 135.C26 and were deleted; the draw-input bullet moved to
+  135.C28, the colour-memo history to 135.C31 and the 400 MiB note to 135.C33.
 
 #### Final review dispositions (2026-12-05)
 
