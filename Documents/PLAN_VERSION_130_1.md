@@ -2144,6 +2144,10 @@ too high; characterisation tests in `pixel_harness.rs` (`translucent_base_fill_p
 pin today's values. Also: an `Inline` image placement clears same-column image cells below
 the new image's own rows when the cursor is mid-screen.
 
+**Absorbs 134.C9 (scheduled 2026-12-06).** A diacritic arriving after a Unicode-placeholder
+cell is dropped. Keep U+10EEEE as the cell's text so the diacritic can attach (kitty
+difference 3 in `KITTY_PROTOCOL_REFERENCE.md`).
+
 **Activation note (2026-11-21).** Decomposed when Phase 2 starts, after Task 134 merges: both
 rewrite `Buffer::insert_text` (the text-over-image sweep at `buffer/mod.rs` ~1039–1052), the
 `Cell` struct (`image` field) and the handler's placeholder path. 136 absorbs Task 135 part B
