@@ -5882,6 +5882,10 @@ still only when `cursor_state_changed`, so search-only empty damage stays `Uncha
 Tests: a mid-glide bounded frame carries both fractional quad rects and **no** full-width rect
 for rows only the cursor touched.
 
+Done: the quads are separate `from_cursor_cells` rects after the row runs; an unresolvable
+drawn quad escalates to `Full`. The dead real-row plumbing (`cursor_screen_row`,
+`DrawnCursor::screen_row`, `previous_cursor_screen_row`) is removed from `frame_dirty.rs`.
+
 #### 153.3 — Cursor-only path: the previous drawn quad, every frame
 
 Scope: `widget.rs` (the `VertexRebuild::CursorOnly` arm) and tests.

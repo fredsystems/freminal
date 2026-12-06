@@ -311,10 +311,6 @@ pub(super) struct DirtyTrackingOutcome {
     /// unioned into [`build_bounded_damage`]'s row set, and needs no second
     /// field either.
     pub(super) command_block_hover_rows: Option<(usize, usize)>,
-    /// This frame's cursor screen row, or `None` when the cursor is hidden.
-    /// Used with the prior rendered row to bound cursor damage during a full
-    /// rebuild without repeating the snapshot-to-screen translation.
-    pub(super) cursor_screen_row: Option<usize>,
     /// Whether blink, position, visibility, color, or trail state changed.
     /// The bounded-damage caller uses this same signal rather than duplicating
     /// the cursor-change predicate.
@@ -424,13 +420,6 @@ impl CursorQuadRect {
     ///
     /// [`PaneDamageRect::from_cursor_cells`]: crate::gui::renderer::PaneDamageRect::from_cursor_cells
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "TODO(153.3): the cursor damage cells will be built from the recorded quads"
-        )
-    )]
     pub(super) const fn as_damage_cell(self) -> (f32, f32, f32, f32) {
         (self.x, self.y, self.width, self.height)
     }
@@ -451,8 +440,6 @@ pub(super) struct DrawnCursor {
     pub(super) focus: CursorFocus,
     /// The cursor position in the snapshot.
     pub(super) pos: freminal_common::buffer_states::cursor::CursorPos,
-    /// The cursor's screen row ([`DirtyTrackingOutcome::cursor_screen_row`]).
-    pub(super) screen_row: Option<usize>,
     /// How the cursor was drawn ([`DirtyTrackingOutcome::cursor_appearance`]).
     pub(super) appearance: CursorAppearance,
     /// The cursor colour override in the snapshot.
@@ -495,7 +482,6 @@ impl PaneRenderCache {
         self.previous_cursor_blink_phase = drawn.blink_phase;
         self.previous_cursor_focus = drawn.focus;
         self.previous_cursor_pos = drawn.pos;
-        self.previous_cursor_screen_row = drawn.screen_row;
         self.previous_cursor_quad = drawn.quad;
         self.previous_cursor_appearance = drawn.appearance;
         self.previous_cursor_color_override = drawn.color_override;
@@ -1214,9 +1200,6 @@ pub(super) fn evaluate_frame_dirty_state(
         screen_selection,
         search_epoch,
         command_block_hover_rows: command_block_hover_rows_early,
-        cursor_screen_row: (cursor_appearance != CursorAppearance::Hidden)
-            .then_some(cursor_screen_row)
-            .flatten(),
         cursor_state_changed,
         cursor_blink_phase,
         cursor_appearance,
@@ -4044,8 +4027,7 @@ mod evaluate_frame_dirty_state_tests {
 
     /// A pane whose application hid the cursor (DECTCEM off) resolves to
     /// `Hidden` even when unfocused with a hollow preference, and a pane that
-    /// already was hidden stays settled -- no cursor-only rebuild, no cursor
-    /// row to damage.
+    /// already was hidden stays settled -- no cursor-only rebuild.
     #[test]
     fn dectcem_off_inactive_pane_stays_hidden() {
         let snap = base_snapshot();
@@ -4073,7 +4055,6 @@ mod evaluate_frame_dirty_state_tests {
 
         assert!(!outcome.cursor_state_changed);
         assert_eq!(outcome.cursor_appearance, CursorAppearance::Hidden);
-        assert_eq!(outcome.cursor_screen_row, None);
     }
 
     /// Fold/off-screen visibility maps ANY visible appearance to `Hidden`,
@@ -4096,29 +4077,7 @@ mod evaluate_frame_dirty_state_tests {
         );
 
         assert_eq!(outcome.cursor_appearance, CursorAppearance::Hidden);
-        assert_eq!(outcome.cursor_screen_row, None);
         assert!(outcome.cursor_state_changed);
-    }
-
-    /// A visible hollow cursor reports its screen row, so a bounded rebuild
-    /// can damage the inactive pane's cursor row.
-    #[test]
-    fn visible_hollow_cursor_reports_its_screen_row() {
-        let snap = base_snapshot();
-        let cache = settled_cache(&snap, true, CursorAppearance::Hollow);
-        let mut view_state = ViewState::new();
-        let render_state = render_state_with_deco_verts(true);
-
-        let outcome = call(
-            &snap,
-            &mut view_state,
-            &cache,
-            &render_state,
-            true,
-            CursorAppearance::Hollow,
-        );
-
-        assert!(outcome.cursor_screen_row.is_some());
     }
 
     /// What `show()` records for a drawn frame whose cursor state is exactly
@@ -4132,7 +4091,6 @@ mod evaluate_frame_dirty_state_tests {
             blink_phase: CursorBlinkPhase::On,
             focus,
             pos: snap.cursor_pos,
-            screen_row: Some(0),
             appearance,
             color_override: snap.cursor_color_override,
             quad: None,
@@ -4270,7 +4228,6 @@ mod evaluate_frame_dirty_state_tests {
             blink_phase: CursorBlinkPhase::Off,
             focus: CursorFocus::InactivePane,
             pos: snap.cursor_pos,
-            screen_row: Some(2),
             appearance: CursorAppearance::Hollow,
             color_override: snap.cursor_color_override,
             quad: None,
@@ -4279,7 +4236,6 @@ mod evaluate_frame_dirty_state_tests {
         assert_eq!(cache.previous_cursor_blink_phase, CursorBlinkPhase::Off);
         assert_eq!(cache.previous_cursor_focus, CursorFocus::InactivePane);
         assert_eq!(cache.previous_cursor_pos, snap.cursor_pos);
-        assert_eq!(cache.previous_cursor_screen_row, Some(2));
         assert_eq!(cache.previous_cursor_appearance, CursorAppearance::Hollow);
         assert_eq!(cache.previous_cursor_color_override, Some((9, 8, 7)));
 
@@ -4288,7 +4244,6 @@ mod evaluate_frame_dirty_state_tests {
         assert_eq!(cache.previous_cursor_blink_phase, CursorBlinkPhase::Off);
         assert_eq!(cache.previous_cursor_focus, CursorFocus::InactivePane);
         assert_eq!(cache.previous_cursor_pos, snap.cursor_pos);
-        assert_eq!(cache.previous_cursor_screen_row, Some(2));
         assert_eq!(cache.previous_cursor_appearance, CursorAppearance::Hollow);
         assert_eq!(cache.previous_cursor_color_override, Some((9, 8, 7)));
     }
@@ -4379,7 +4334,6 @@ mod evaluate_frame_dirty_state_tests {
                 blink_phase: CursorBlinkPhase::On,
                 focus: CursorFocus::Focused,
                 pos: snap.cursor_pos,
-                screen_row: Some(0),
                 appearance: solid(),
                 color_override: None,
                 quad,

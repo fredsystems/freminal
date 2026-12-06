@@ -309,7 +309,6 @@ mod cursor_blink_phase_tests {
             blink_phase: CursorBlinkPhase::On,
             focus: CursorFocus::UnfocusedWindow,
             pos: CursorPos::default(),
-            screen_row: Some(0),
             appearance: CursorAppearance::Hollow,
             color_override: None,
             quad: None,
