@@ -119,6 +119,19 @@ const fn cursor_blink_wants_repaint(appearance: &CursorAppearance, focus: Cursor
     is_blink_style && matches!(focus, CursorFocus::Focused)
 }
 
+/// Whether the OS asks for a dark theme, as reported to egui by the windowing
+/// layer.
+///
+/// This reads egui's theme resolution (`RawInput::system_theme`, falling back
+/// to egui's default until the OS has reported one) and never
+/// `Visuals::dark_mode`: freminal overwrites the active visuals every frame
+/// with a `dark_mode` derived from the palette background, so reading that back
+/// would report the palette's lightness as an OS preference and flip
+/// `os_dark_mode` whenever a dark-on-light or light-on-dark theme is chosen.
+fn os_prefers_dark(ctx: &egui::Context) -> bool {
+    ctx.theme() == egui::Theme::Dark
+}
+
 /// Whether the cursor described by `inputs` needs the periodic blink wake.
 ///
 /// The scheduler-side counterpart of the drawing side's appearance
@@ -728,7 +741,7 @@ impl freminal_windowing::App for FreminalGui {
             return;
         }
 
-        let os_dark_mode = ctx.global_style().visuals.dark_mode;
+        let os_dark_mode = os_prefers_dark(ctx);
 
         if let Some(initial) = self.initial_state.take() {
             // Start the periodic session auto-save timer, bound to the first
@@ -1442,7 +1455,7 @@ impl freminal_windowing::App for FreminalGui {
             let os_dark = self
                 .settings_owner
                 .and_then(|owner| self.windows.get(&owner))
-                .map_or_else(|| ctx.global_style().visuals.dark_mode, |w| w.os_dark_mode);
+                .map_or_else(|| os_prefers_dark(ctx), |w| w.os_dark_mode);
 
             // Apply the centralized themed chrome `Visuals` to the settings
             // window's own egui context. The settings window is a separate OS
@@ -1708,7 +1721,7 @@ impl freminal_windowing::App for FreminalGui {
             .flush_egui_fonts_if_dirty(ctx, &self.config);
 
         // ── Detect OS dark/light preference changes ───────────────────────────
-        let current_os_dark = ctx.global_style().visuals.dark_mode;
+        let current_os_dark = os_prefers_dark(ctx);
         if current_os_dark != win.os_dark_mode {
             win.os_dark_mode = current_os_dark;
 
@@ -5114,8 +5127,8 @@ fn shader_hot_reload_poll_delay(
 mod tests {
     use super::{
         SHADER_HOT_RELOAD_RETRY_POLL, SettingsOwnerCloseDecision, WindowShaderState,
-        cursor_blink_wants_repaint, cursor_wants_blink_wake, pointer_forces_full_present,
-        settings_owner_close_decision, shader_hot_reload_poll_delay,
+        cursor_blink_wants_repaint, cursor_wants_blink_wake, os_prefers_dark,
+        pointer_forces_full_present, settings_owner_close_decision, shader_hot_reload_poll_delay,
     };
     use crate::gui::frame_damage::{self, PaneDamageInput};
     use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
@@ -5124,6 +5137,48 @@ mod tests {
     };
     use freminal_common::config::UnfocusedCursorStyle;
     use freminal_common::cursor::CursorVisualStyle;
+
+    /// Run one egui pass with `system_theme` reported by the OS and
+    /// `palette_dark_mode` written into the active visuals the way the
+    /// chrome-style pass does.
+    fn run_pass(ctx: &egui::Context, system_theme: Option<egui::Theme>, palette_dark_mode: bool) {
+        let raw = egui::RawInput {
+            system_theme,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |_ui| {
+            ctx.global_style_mut(|style| style.visuals.dark_mode = palette_dark_mode);
+        });
+        // No painter consumes this pass, so defuse the unapplied-textures
+        // drop check.
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn palette_dark_mode_does_not_register_as_os_preference() {
+        let ctx = egui::Context::default();
+        run_pass(&ctx, Some(egui::Theme::Light), true);
+        // The palette wrote `dark_mode = true`; the OS still says light.
+        assert!(ctx.global_style().visuals.dark_mode);
+        assert!(!os_prefers_dark(&ctx));
+
+        // Stable across frames even though the palette keeps writing dark.
+        run_pass(&ctx, Some(egui::Theme::Light), true);
+        assert!(!os_prefers_dark(&ctx));
+    }
+
+    #[test]
+    fn os_theme_change_registers() {
+        let ctx = egui::Context::default();
+        run_pass(&ctx, Some(egui::Theme::Dark), false);
+        assert!(os_prefers_dark(&ctx));
+
+        run_pass(&ctx, Some(egui::Theme::Light), false);
+        assert!(!os_prefers_dark(&ctx));
+
+        run_pass(&ctx, Some(egui::Theme::Dark), false);
+        assert!(os_prefers_dark(&ctx));
+    }
 
     fn shader_config(
         path: Option<&str>,

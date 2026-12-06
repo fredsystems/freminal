@@ -98,6 +98,14 @@ const MIN_FIXED_LIFETIME: Duration = ANIM_IN.saturating_add(ANIM_OUT);
 /// small makes the toast start fading promptly once the pointer leaves.
 const HOVER_HOLD: Duration = Duration::from_millis(200);
 
+/// Longest a stack whose toasts are all settled sleeps between frames: the
+/// ceiling on the wake-up delay, lowered to the next fade or hold boundary
+/// when that is sooner (see [`ToastStack::settled_repaint_delay`]).
+const SETTLED_POLL: Duration = Duration::from_millis(250);
+
+/// Repaint cadence while any toast is animating (about 60 fps).
+const ANIMATING_REPAINT: Duration = Duration::from_millis(16);
+
 /// Severity of a toast.  Drives color and default duration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToastKind {
@@ -430,6 +438,38 @@ impl Toast {
     fn hovered_recently(&self, now: Instant) -> bool {
         self.last_hovered
             .is_some_and(|hover| now.saturating_duration_since(hover) < HOVER_HOLD)
+    }
+
+    /// How long from `now` until this toast next leaves a settled state, or
+    /// `None` when nothing about it will change on its own.
+    ///
+    /// The boundaries are the ones [`Self::anim`] and [`Self::is_expired`]
+    /// switch on: the end of an active hover hold, the start of the exit fade
+    /// (`ANIM_OUT` before the nominal end of life), the end of a post-hover
+    /// fade, and the end of a close fade. A toast already inside a fade
+    /// reports `Duration::ZERO`; the caller is animating it on its own
+    /// cadence then.
+    fn time_to_next_boundary(&self, now: Instant) -> Option<Duration> {
+        if let Some(start) = self.closing {
+            return Some(ANIM_OUT.saturating_sub(now.saturating_duration_since(start)));
+        }
+        let total = self.total_lifetime()?;
+        if let Some(hover) = self.last_hovered
+            && self.hovered_recently(now)
+        {
+            return Some(HOVER_HOLD.saturating_sub(now.saturating_duration_since(hover)));
+        }
+        let age = now.saturating_duration_since(self.life_start);
+        if age <= total {
+            return Some(total.saturating_sub(ANIM_OUT).saturating_sub(age));
+        }
+        // Past nominal life: only a hover-extended toast is still here, fading
+        // out until `HOVER_HOLD + ANIM_OUT` after the last hover.
+        self.last_hovered.map(|hover| {
+            HOVER_HOLD
+                .saturating_add(ANIM_OUT)
+                .saturating_sub(now.saturating_duration_since(hover))
+        })
     }
 
     /// Compute this toast's animation phase at `now`.
@@ -1144,8 +1184,9 @@ impl ToastStack {
     ///
     /// Returns a [`ToastShowOutcome`] bundling the repaint delay this call
     /// needs to keep expiry/animation going without further input (`Some(16ms)` while any toast is
-    /// animating, `Some(250ms)` if the stack is non-empty but settled, `None`
-    /// when empty) and the laid-out pill hit-rects (logical points, window
+    /// animating, `Some(delay)` if the stack is non-empty but settled where
+    /// `delay` is the time to the next fade or hover-hold boundary capped at
+    /// 250ms (see [`Self::settled_repaint_delay`]), `None` when empty) and the laid-out pill hit-rects (logical points, window
     /// space — same rects [`Self::interact`] hit-tests against). THE CALLER MUST
     /// SCHEDULE THE RETURNED DELAY AND CACHE THE RETURNED RECTS — this
     /// method deliberately does NOT call `ctx.request_repaint_after()`
@@ -1266,8 +1307,8 @@ impl ToastStack {
 
         // Report the delay needed so expiry/animation happens even without
         // input: a fast (16ms, ~60fps) cadence while any toast is animating
-        // (entry/exit fade+slide+scale), otherwise a slow (250ms) cadence
-        // just to catch expiry. The caller schedules this —
+        // (entry/exit fade+slide+scale), otherwise a wake at the next fade or
+        // hold boundary (at most 250ms away). The caller schedules this —
         // see this method's doc comment for why.
         //
         // Also caches `is_animating` from the SAME
@@ -1281,15 +1322,34 @@ impl ToastStack {
             None
         } else if any_animating {
             self.cached_is_animating = true;
-            Some(Duration::from_millis(16))
+            Some(ANIMATING_REPAINT)
         } else {
             self.cached_is_animating = pointer_over == PointerOver::Toast;
-            Some(Duration::from_millis(250))
+            Some(self.settled_repaint_delay(Instant::now()))
         };
         ToastShowOutcome {
             repaint_delay,
             rects,
         }
+    }
+
+    /// The delay before the next frame while every toast is settled: the time
+    /// to the earliest upcoming state boundary among the entries (a hover hold
+    /// ending, an exit fade starting), never more than [`SETTLED_POLL`].
+    ///
+    /// Waking at the boundary rather than on a fixed poll means an exit fade
+    /// starts at full opacity instead of being picked up partway through. The
+    /// worst case is [`SETTLED_POLL`], so a settled stack wakes no more
+    /// often than the fixed poll it replaces unless a boundary is sooner;
+    /// each such wake is followed by the animating cadence for at most
+    /// [`ANIM_OUT`].
+    fn settled_repaint_delay(&self, now: Instant) -> Duration {
+        self.entries
+            .iter()
+            .filter_map(|toast| toast.time_to_next_boundary(now))
+            .fold(SETTLED_POLL, Duration::min)
+            // Never ask for an immediate repaint: zero would be read as "now".
+            .max(Duration::from_millis(1))
     }
 
     /// Register the single `PaintCallback` that draws every toast pill,
@@ -1550,6 +1610,150 @@ mod tests {
             placement: ToastPlacement::TOP_RIGHT,
         };
         assert!(!toast.is_expired(later));
+    }
+
+    /// A toast living `lifetime`, created at `created`, hovered at
+    /// `last_hovered`.
+    fn timed_toast(
+        created: Instant,
+        lifetime: ToastLifetime,
+        last_hovered: Option<Instant>,
+    ) -> Toast {
+        Toast {
+            kind: ToastKind::Info,
+            title: "t".to_owned(),
+            detail: None,
+            buttons: Vec::new(),
+            icon: None,
+            id: 0,
+            created,
+            life_start: created,
+            lifetime,
+            key: None,
+            last_hovered,
+            closing: None,
+            placement: ToastPlacement::TOP_RIGHT,
+        }
+    }
+
+    fn stack_of(toasts: Vec<Toast>) -> ToastStack {
+        ToastStack {
+            entries: toasts,
+            ..ToastStack::default()
+        }
+    }
+
+    const FIVE_SECONDS: ToastLifetime = ToastLifetime::Fixed(Duration::from_secs(5));
+
+    #[test]
+    fn settled_stack_far_from_any_boundary_sleeps_the_poll_ceiling() {
+        let t0 = Instant::now();
+        let stack = stack_of(vec![timed_toast(t0, FIVE_SECONDS, None)]);
+
+        // 1 s into a 5 s life: the fade is 3.6 s away.
+        assert_eq!(
+            stack.settled_repaint_delay(t0 + Duration::from_secs(1)),
+            SETTLED_POLL
+        );
+        assert_eq!(
+            ToastStack::default().settled_repaint_delay(t0),
+            SETTLED_POLL,
+            "an empty stack never asks for less than the ceiling"
+        );
+    }
+
+    #[test]
+    fn settled_stack_wakes_at_the_exit_fade_start() {
+        let t0 = Instant::now();
+        let stack = stack_of(vec![timed_toast(t0, FIVE_SECONDS, None)]);
+
+        // The fade starts ANIM_OUT before the end of life, at 4.6 s.
+        let fade_start = Duration::from_secs(5).saturating_sub(ANIM_OUT);
+        let before = fade_start.saturating_sub(Duration::from_millis(100));
+        assert_eq!(
+            stack.settled_repaint_delay(t0 + before),
+            Duration::from_millis(100),
+            "wakes exactly when the fade begins, not on the next 250 ms poll"
+        );
+
+        // Exactly at the boundary the delay is floored, never zero.
+        assert_eq!(
+            stack.settled_repaint_delay(t0 + fade_start),
+            Duration::from_millis(1)
+        );
+    }
+
+    #[test]
+    fn settled_stack_wakes_at_the_end_of_a_hover_hold() {
+        let t0 = Instant::now();
+        let now = t0 + Duration::from_secs(1);
+        let hovered = now.checked_sub(Duration::from_millis(50)).unwrap_or(now);
+        let stack = stack_of(vec![timed_toast(t0, FIVE_SECONDS, Some(hovered))]);
+
+        // 50 ms into a 200 ms hold: 150 ms left.
+        assert_eq!(
+            stack.settled_repaint_delay(now),
+            HOVER_HOLD.saturating_sub(Duration::from_millis(50))
+        );
+    }
+
+    #[test]
+    fn settled_stack_uses_the_earliest_boundary_among_entries() {
+        let t0 = Instant::now();
+        let near = Duration::from_secs(5)
+            .saturating_sub(ANIM_OUT)
+            .saturating_sub(Duration::from_millis(80));
+        let stack = stack_of(vec![
+            timed_toast(t0, ToastLifetime::UntilDismissed, None),
+            timed_toast(t0, ToastLifetime::Fixed(Duration::from_secs(60)), None),
+            timed_toast(t0, FIVE_SECONDS, None),
+        ]);
+
+        assert_eq!(
+            stack.settled_repaint_delay(t0 + near),
+            Duration::from_millis(80)
+        );
+    }
+
+    #[test]
+    fn settled_delay_never_exceeds_the_poll_ceiling() {
+        let t0 = Instant::now();
+        let stack = stack_of(vec![
+            timed_toast(t0, ToastLifetime::UntilDismissed, None),
+            timed_toast(t0, FIVE_SECONDS, None),
+        ]);
+        for ms in (0..6_000_u64).step_by(37) {
+            let delay = stack.settled_repaint_delay(t0 + Duration::from_millis(ms));
+            assert!(
+                delay <= SETTLED_POLL && delay >= Duration::from_millis(1),
+                "{ms} ms: {delay:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn time_to_next_boundary_covers_closing_and_post_hover_fades() {
+        let t0 = Instant::now();
+
+        let mut closing = timed_toast(t0, ToastLifetime::UntilDismissed, None);
+        closing.closing = Some(t0);
+        assert_eq!(
+            closing.time_to_next_boundary(t0 + Duration::from_millis(100)),
+            Some(ANIM_OUT.saturating_sub(Duration::from_millis(100)))
+        );
+
+        // Hovered past nominal life, hold over: fading until HOVER_HOLD +
+        // ANIM_OUT after the last hover.
+        let hover = t0 + Duration::from_secs(5);
+        let after = hover + HOVER_HOLD + Duration::from_millis(100);
+        let extended = timed_toast(t0, FIVE_SECONDS, Some(hover));
+        assert_eq!(
+            extended.time_to_next_boundary(after),
+            Some(ANIM_OUT.saturating_sub(Duration::from_millis(100)))
+        );
+
+        let dismissible = timed_toast(t0, ToastLifetime::UntilDismissed, None);
+        assert_eq!(dismissible.time_to_next_boundary(after), None);
     }
 
     #[test]

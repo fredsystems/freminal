@@ -6249,6 +6249,14 @@ covers the damage decision; the per-frame additions are a few comparisons, so no
 
 Scope: the files each entry names, tests.
 
+Done: C1 (`resolve_frame_action`: an edit in the same frame as a Delete Layout / Test click is
+previewed first and the click delivered next frame), C2 (`os_prefers_dark` reads egui's
+system theme via `ctx.theme()`, never `Visuals::dark_mode`), C3 for `SelectAll` (one
+`select_all_in_active_pane` shared with the menu) and `ToggleMenuBar` (live toggle of
+`ui.hide_menu_bar` plus the preview baseline; not persisted, as the settings preview is not),
+C4 (`settled_repaint_delay`: the next hover-hold or fade boundary, capped at 250 ms). C3's
+`LoadLayout` is 155.C14.
+
 #### 155.2i — Size 155.C5–155.C7 (READ-ONLY), then fix or schedule
 
 Done: sizing recorded in the entries below.
@@ -6265,6 +6273,22 @@ Scope: `freminal-terminal-emulator/src/io/pty.rs`, tests. What: the reader reads
 stores `echo_off` before `send_tx.send`, so the consumer (and the GUI frame it wakes) never
 sees new bytes with the old echo state. Test: the flag is already updated when the `PtyRead`
 arrives.
+
+#### 155.2l — Test seam for the sync-update clock (155.C9)
+
+Scope and fix as in 155.C9.
+
+#### 155.2m — Popup close, divider, bell clear and REC dot damage (155.C10–155.C13)
+
+Scope: the GUI files those entries name, tests. What: the fixes they describe; the
+`popup_and_geometry_damage_tests` characterisation tests are inverted to "the frame
+presents", not deleted.
+
+**Benchmark gate (orchestrator ruling).** No bench covers the damage decision; Task 153 adds
+one shared damage-decision group to `freminal/benches/render_loop_bench.rs` (no second bench
+here). Before this branch merges, report "ready for capture" with that group (and any bench
+that applies to the pointer-motion gate), with a base worktree mirroring the bench uncommitted
+at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
 
 **Cleanup entries (Task 155).**
 
@@ -6333,19 +6357,27 @@ arrives.
   decision level, not by pixels (the pixel harnesses cannot drive egui chrome from `update()`).
   Fix: a closed-popup transition (the overlays' presence sampled before and after, like
   `DismissiblePresence`), GLOBAL as chrome overlays are today. Verify: invert the
-  characterisation tests to "the closing frame presents". Proposed schedule: 155.2m.
+  characterisation tests to "the closing frame presents". Scheduled (orchestrator ruling): 155.2m.
 - **155.C11** — A pane divider moved by keyboard resize is not damaged when the PTY grid does
   not change (same pane ids, zoom and bars). Decision-level confirmed. Fix: pane rects in
-  `ChromeLayoutSample`. Verify: inverted characterisation test. Proposed schedule: 155.2m.
+  `ChromeLayoutSample`. Verify: inverted characterisation test. Scheduled (orchestrator ruling): 155.2m.
 - **155.C12** — The bell flash's clear frame is not forced to present: `bell_since` is cleared
   before `stage_frame_damage` reads it, so a tint of at most about 6/255 can remain.
   Decision-level confirmed. Fix: a "bell cleared this frame" damage edge. Verify: inverted
-  characterisation test. Proposed schedule: 155.2m.
+  characterisation test. Scheduled (orchestrator ruling): 155.2m.
 - **155.C13** — The menu-bar REC dot has no chrome signal, so a keyboard toggle with the
   recording toast disabled can leave it stale. Code-read only (no test: recording state is not
   a chrome-signal input and a recording handle cannot be built in a unit test). Fix: recording
   state as a chrome-signal input. Verify: a chrome-signal test with the new input. Proposed
   schedule: 155.2m.
+- **155.C14** — A user-bound `load_layout` key does nothing. Surface: 155.2h. `KeyAction::LoadLayout`
+  is documented as opening a Load Layout dialog that does not exist; the Layouts menu loads a
+  named layout from `discovered_layouts`, so a bare key has no defined meaning. Options: a
+  layout picker (new feature), loading a fixed layout (arbitrary), removing the action (breaks
+  configs that bind it), or documenting it as having no effect. Proposed: a layout picker with
+  Task 83 (Command Palette, v0.14.0), which already needs a filterable list UI; until then
+  `config_example.toml` and the action's doc say it has no effect. Awaiting the orchestrator's
+  ruling.
 
 ## Task 156 — Steady-load CPU: diagnose, then fix
 

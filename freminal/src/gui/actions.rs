@@ -72,7 +72,29 @@ pub(super) fn focus_pane_in_tabs(tabs: &mut TabManager, pane: PaneId) -> PaneFoc
     PaneFocusOutcome::Focused
 }
 
+/// What [`PerWindowState::select_all_in_active_pane`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectAllOutcome {
+    /// The active pane's whole visible window is now selected.
+    Selected,
+    /// The active tab has no active pane. Nothing was changed.
+    NoActivePane,
+}
+
 impl PerWindowState {
+    /// Select the visible window of the active pane.
+    ///
+    /// The one definition of Select All, shared by the menu entry and the
+    /// `SelectAll` key binding.
+    pub(super) fn select_all_in_active_pane(&mut self) -> SelectAllOutcome {
+        let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() else {
+            return SelectAllOutcome::NoActivePane;
+        };
+        let snap = pane.arc_swap.load();
+        pane.view_state.selection.select_all(&snap);
+        SelectAllOutcome::Selected
+    }
+
     pub(super) fn close_tab(&mut self, index: usize) {
         // If the tab being closed is the one currently being renamed,
         // clear the rename state so the inline editor doesn't linger on
@@ -473,12 +495,9 @@ impl super::FreminalGui {
                 all_deferred_actions.push(KeyAction::Paste);
             }
             KeyAction::SelectAll => {
-                let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() else {
+                if win.select_all_in_active_pane() == SelectAllOutcome::NoActivePane {
                     warn!("Menu SelectAll: active tab has no active pane");
-                    return;
-                };
-                let snap = pane.arc_swap.load();
-                pane.view_state.selection.select_all(&snap);
+                }
             }
             // Everything else (OpenSearch, SaveLayout, etc.) needs full GUI
             // state — route through the existing deferred-action pipeline.
@@ -521,6 +540,13 @@ impl super::FreminalGui {
             return;
         }
         self.apply_deferred_action(action, win, window_id);
+        if action == freminal_common::keybindings::KeyAction::ToggleMenuBar {
+            // `win` is out of the map; every other window re-lays out around
+            // the bar too.
+            for &other in self.windows.keys() {
+                handle.request_repaint(other);
+            }
+        }
     }
 
     /// Apply a deferred key action to `win`, requesting a follow-up frame
@@ -826,9 +852,22 @@ impl super::FreminalGui {
             }
             KeyAction::Paste => self.guarded_paste(win),
             KeyAction::PasteUnsafe => Self::unguarded_paste(win),
+            KeyAction::SelectAll => {
+                if win.select_all_in_active_pane() == SelectAllOutcome::NoActivePane {
+                    return;
+                }
+            }
+            KeyAction::ToggleMenuBar => {
+                // The same live state the Settings preview of "hide menu bar"
+                // writes, so the next render shows or hides the bar. The
+                // applied-preview baseline follows it, otherwise the next
+                // Settings session would diff its preview against a stale
+                // value and skip a change back.
+                let hidden = !self.config.ui.hide_menu_bar;
+                self.config.ui.hide_menu_bar = hidden;
+                self.applied_preview.hide_menu_bar = hidden;
+            }
             KeyAction::Copy
-            | KeyAction::SelectAll
-            | KeyAction::ToggleMenuBar
             | KeyAction::ScrollPageUp
             | KeyAction::ScrollPageDown
             | KeyAction::ScrollToTop
@@ -1526,6 +1565,8 @@ mod follow_up_tests {
             KeyAction::ResizePaneDown,
             KeyAction::ZoomPane,
             KeyAction::ToggleBroadcastInput,
+            KeyAction::SelectAll,
+            KeyAction::ToggleMenuBar,
         ] {
             assert_eq!(
                 follow_up_after(&mut gui, &mut win, action),
@@ -1533,6 +1574,54 @@ mod follow_up_tests {
                 "{action:?}"
             );
         }
+    }
+
+    #[test]
+    fn bound_select_all_selects_the_active_pane_like_the_menu() {
+        let (mut gui, mut win) = app_with_window(1);
+        let has_selection = |win: &PerWindowState| {
+            win.tabs.active_tab().active_pane().is_some_and(|pane| {
+                let selection = &pane.view_state.selection;
+                selection.anchor.is_some() && selection.end.is_some()
+            })
+        };
+        assert!(!has_selection(&win), "setup: nothing selected");
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::SelectAll),
+            FollowUpFrame::Needed
+        );
+        assert!(has_selection(&win), "the bound key selects everything");
+
+        // The menu entry reaches the same helper and ends in the same state.
+        if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
+            pane.view_state.selection.clear();
+        }
+        assert!(!has_selection(&win));
+        let mut deferred = Vec::new();
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::SelectAll, &mut deferred);
+        assert!(has_selection(&win));
+        assert!(deferred.is_empty(), "Select All is applied directly");
+    }
+
+    #[test]
+    fn bound_toggle_menu_bar_flips_the_live_setting_and_its_preview_baseline() {
+        let (mut gui, mut win) = app_with_window(1);
+        let initially_hidden = gui.config.ui.hide_menu_bar;
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::ToggleMenuBar),
+            FollowUpFrame::Needed
+        );
+        assert_eq!(gui.config.ui.hide_menu_bar, !initially_hidden);
+        assert_eq!(
+            gui.applied_preview.hide_menu_bar, !initially_hidden,
+            "the applied-preview baseline follows the live setting"
+        );
+
+        follow_up_after(&mut gui, &mut win, KeyAction::ToggleMenuBar);
+        assert_eq!(gui.config.ui.hide_menu_bar, initially_hidden);
+        assert_eq!(gui.applied_preview.hide_menu_bar, initially_hidden);
     }
 
     #[test]
@@ -1550,8 +1639,6 @@ mod follow_up_tests {
             // are returned to the deferred queue by the input layer; they
             // change nothing and must not cost a frame.
             KeyAction::Copy,
-            KeyAction::SelectAll,
-            KeyAction::ToggleMenuBar,
             KeyAction::ScrollPageUp,
             KeyAction::ScrollPageDown,
             KeyAction::ScrollToTop,
