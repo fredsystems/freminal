@@ -7584,6 +7584,9 @@ mod build_bounded_damage_tests {
     }
 }
 
+#[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
+mod cursor_trail_pixel_harness_tests;
+
 #[cfg(test)]
 mod cursor_only_damage_tests {
     //! [`cursor_only_damage`] is the whole damage decision of a cursor-only

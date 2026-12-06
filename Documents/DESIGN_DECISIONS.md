@@ -1831,6 +1831,10 @@ monotonic counter compared against a baseline the consumer holds cannot be lost 
   spaces alias when the window moves. Hover tint is baked into the background buffer.
 - Search crosses the terminal/chrome split: the framebuffer is one surface, so search highlight rows
   and the floating search-bar bounds (plus egui's popup shadow margin) are composed into `FrameDamage`.
+- Cursor damage is the extent of the quad actually drawn, old and new, never the real cursor row. With
+  the cursor trail the quad is painted at a fractional, animated position, so a bound derived from the
+  cursor's cell misses the pixels drawn last frame. Each quad is its own cell-sized rect, and the
+  previous quad is damaged on every frame, content-changing and cursor-only glide frames alike.
 
 ### Partial present was inert, and three defects hid behind it
 

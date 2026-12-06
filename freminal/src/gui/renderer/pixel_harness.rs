@@ -313,6 +313,83 @@ pub fn capture_scissored_overdraw(
     Ok((before, after))
 }
 
+/// How one step of [`capture_damage_scissored_sequence`] repaints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepRepaint {
+    /// A full rebuild: the whole frame is drawn, clipped to each damage rect.
+    FullRebuild,
+    /// The cursor-only fast path: the retained content is redrawn with the
+    /// step's cursor, clipped to each damage rect.
+    CursorOnly,
+}
+
+/// One step of [`capture_damage_scissored_sequence`]: the frame to draw, how
+/// to draw it, and the damage rects the present is restricted to.
+#[derive(Debug, Clone)]
+pub struct DamageScissoredStep {
+    /// The state this step draws.
+    pub frame: SyntheticFrame,
+    /// Which draw arm repaints it.
+    pub repaint: StepRepaint,
+    /// The damage rects, each `(x, y, width, height)` in physical framebuffer
+    /// pixels, bottom-left origin ([`capture_scissored_overdraw`]'s
+    /// convention).
+    pub scissors: Vec<(i32, i32, i32, i32)>,
+}
+
+/// Draw `initial` in full onto a fresh framebuffer, then apply `steps` in
+/// order to that same framebuffer, and capture the result.
+///
+/// Each step is presented the way a damaged frame is in production: the
+/// damage region is cleared to transparent black (the state a fresh
+/// framebuffer starts in, standing in for the windowing layer's scissored
+/// clear, which this renderer never issues itself) and the frame is drawn
+/// clipped to it. Pixels outside every rect keep whatever earlier steps left
+/// there. A pixel that should have been repainted but was not therefore
+/// survives to the capture, which is what lets a test see stale pixels.
+///
+/// Every rect is cleared and drawn **separately**, with its own scissor,
+/// rather than as one bounding box as production presents them. That is
+/// strictly harder to pass: if every rect alone repaints what it must, their
+/// bounding box does too, whereas a bounding box can hide a rect that was
+/// itself too small.
+///
+/// # Errors
+///
+/// As [`capture`].
+pub fn capture_damage_scissored_sequence(
+    initial: &SyntheticFrame,
+    steps: &[DamageScissoredStep],
+) -> Result<PixelFrame, PixelHarnessError> {
+    let (mut driver, off, width, height) = setup_capture(initial)?;
+    let gl = Gl::real(off.gl());
+
+    driver.draw_frame(&gl, initial);
+
+    for step in steps {
+        set_blend_for(&off, &step.frame);
+        unsafe {
+            off.gl().enable(glow::SCISSOR_TEST);
+            off.gl().clear_color(0.0, 0.0, 0.0, 0.0);
+        }
+        for &(x, y, w, h) in &step.scissors {
+            unsafe {
+                off.gl().scissor(x, y, w, h);
+                off.gl().clear(glow::COLOR_BUFFER_BIT);
+            }
+            match step.repaint {
+                StepRepaint::FullRebuild => driver.draw_frame(&gl, &step.frame),
+                StepRepaint::CursorOnly => driver.draw_cursor_only(&gl, &step.frame),
+            }
+        }
+        unsafe {
+            off.gl().disable(glow::SCISSOR_TEST);
+        }
+    }
+
+    Ok(read_back(off.gl(), width, height))
+}
+
 /// Draw `frame` once with `SCISSOR_TEST` enabled and set to exactly the
 /// full viewport, then capture the result.
 ///
@@ -451,7 +528,7 @@ fn read_back(gl: &glow::Context, width: u32, height: u32) -> PixelFrame {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::headless::{CursorPresence, SyntheticFrame, ToastPresence};
     use super::super::pixel_golden::{
         GoldenComparison, compare, recorded_renderer, update_requested, write_golden,
@@ -485,7 +562,7 @@ mod tests {
     /// Everywhere else a missing context still skips, because a developer
     /// on macOS or outside the Linux dev shell cannot have one, and a suite
     /// that always fails for them is a suite they learn to ignore.
-    pub(super) fn capture_or_skip(frame: &SyntheticFrame, what: &str) -> Option<PixelFrame> {
+    pub fn capture_or_skip(frame: &SyntheticFrame, what: &str) -> Option<PixelFrame> {
         match capture(frame) {
             Ok(f) => Some(f),
             Err(PixelHarnessError::NoContext(e)) => {
