@@ -463,18 +463,36 @@ pub(super) struct PerWindowState {
     ///
     /// Encoding cannot happen inside `on_raw_key_event` itself — that
     /// callback fires outside the render/`update()` path, where the active
-    /// pane, its snapshot, and the true per-pane `super_pressed` state are
-    /// not in scope (and `super_pressed` is only updated during render, so
-    /// encoding at event time risks a stale-super hazard for chorded keys).
+    /// pane, its snapshot, and the window's current per-side modifier state
+    /// are not in scope (the state is refreshed from the key records at the
+    /// top of `update()`, so encoding at event time risks a stale-super
+    /// hazard for chorded keys).
     /// Instead, events are pushed here and drained once per frame on the
     /// render path — mirroring the `pending_menu_actions` /
     /// `pending_close_pane` deferred-queue precedent on this struct — at the
-    /// point where the active pane's fresh `super_pressed` state is
-    /// available.
+    /// point where the window's fresh `key_side_modifiers` are available.
     pub(super) pending_raw_keys: Vec<(
         freminal_windowing::RawKeyEvent,
         freminal_windowing::RawKeyMods,
     )>,
+
+    /// Key records queued by `App::on_key_record`, one per keyboard event
+    /// forwarded to egui-winit, in order.
+    ///
+    /// The windowing layer delivers them immediately before the `update` pass
+    /// whose events they index, so the queue is taken once at the top of that
+    /// pass (see `KeyIdentityTable::resolve_pass`) and is empty again for any
+    /// later pass of the same frame. It therefore cannot grow while a
+    /// window's frames are not running: the windowing layer drops records
+    /// whose events were never taken.
+    pub(super) pending_key_records: Vec<freminal_windowing::KeyRecord>,
+
+    /// The window's per-side modifier state as of the last resolved `update`
+    /// pass, advanced from every key record whether or not the frame's input
+    /// path ran for any pane. It is the single source of "is Super held":
+    /// panes read it through the pass's `KeyIdentityTable`, and the raw-key
+    /// drain reads it directly.
+    pub(super) key_side_modifiers: freminal_windowing::SideModifiers,
 
     /// Frame-damage report for the most recent `update()` of this window,
     /// drained by `App::take_frame_damage`.

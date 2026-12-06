@@ -741,6 +741,8 @@ impl FreminalGui {
             close_dialog: super::close_guard::CloseGuardDialog::default(),
             pending_force_close: false,
             pending_raw_keys: Vec::new(),
+            pending_key_records: Vec::new(),
+            key_side_modifiers: freminal_windowing::SideModifiers::default(),
             pending_frame_damage: freminal_windowing::FrameDamage::Full,
             pending_terminal_band_range: 0..0,
             present_region: std::sync::Arc::new(std::sync::Mutex::new(

@@ -64,6 +64,7 @@ use super::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
         write_input_to_terminal,
     },
+    key_identity::KeyIdentityTable,
 };
 
 use conv2::{ApproxFrom, ConvUtil};
@@ -1530,14 +1531,6 @@ pub struct PaneRenderCache {
     pub(super) previous_mouse_state: Option<PreviousMouseState>,
     /// Last key processed by input handling.
     pub(super) previous_key: Option<Key>,
-    /// Physical Super/Command key hold-state from the most recently
-    /// processed frame, tracked per side. egui exposes no
-    /// `Modifiers` bit for the physical Super/Windows key on Linux/Windows,
-    /// so this is tracked across frames via discrete `SuperLeft`/`SuperRight`
-    /// press/release events observed in `write_input_to_terminal`. Tracking
-    /// each side independently avoids losing state when both are held and one
-    /// is released.
-    pub(super) super_state: super::input::SuperKeyState,
     /// The modifiers at the end of the last input pass, carried into the next
     /// one for typed text with no key event before it (`InputCarryState`).
     pub(super) text_modifiers: egui::Modifiers,
@@ -1869,7 +1862,6 @@ impl PaneRenderCache {
         Self {
             previous_mouse_state: None,
             previous_key: None,
-            super_state: super::input::SuperKeyState::default(),
             text_modifiers: egui::Modifiers::NONE,
             previous_scroll_amount: 0.0,
             previous_cursor_blink_phase: CursorBlinkPhase::On,
@@ -1916,28 +1908,14 @@ impl PaneRenderCache {
         }
     }
 
-    /// Physical Super/Command key hold-state as of the most recently
-    /// rendered frame.
-    ///
-    /// `super_pressed` is `pub(super)` (visible only within `gui::terminal`)
-    /// because it is render-pipeline-internal state; this narrow accessor
-    /// lets `app_impl.rs`'s raw-key drain read the true
-    /// physical Super state for the active pane without widening the
-    /// field's visibility.
-    #[must_use]
-    pub(crate) const fn super_pressed(&self) -> bool {
-        self.super_state.any()
-    }
-
     /// Whether a URL-hover tooltip is currently displayed for this pane.
     /// `cached_hovered_url` is `pub(super)` (render-pipeline internal); this
     /// narrow accessor lets `app_impl.rs`'s chrome-damage aggregation know
     /// the `Order::Tooltip` URL tooltip is on screen — TAIL chrome that must
     /// force `ChromeDamage::Changed`, which composes into
     /// `FrameDamage::Full` (see `compose_with_chrome_damage`), so a frame
-    /// with the tooltip visible is never presented `Partial`. Mirrors
-    /// [`Self::super_pressed`]'s pattern rather than widening the field's
-    /// visibility.
+    /// with the tooltip visible is never presented `Partial`. The
+    /// accessor is used rather than widening the field's visibility.
     #[must_use]
     pub(crate) const fn hover_tooltip_active(&self) -> bool {
         self.cached_hovered_url.is_some()
@@ -1976,7 +1954,7 @@ impl PaneRenderCache {
     /// repaint decision. `last_observed_row_epochs` is `pub(super)`
     /// (render-pipeline internal); this narrow accessor lets `app_impl.rs`'s
     /// repaint scheduler consult it without widening the field's visibility,
-    /// mirroring [`Self::super_pressed`] / [`Self::hover_tooltip_active`].
+    /// mirroring [`Self::hover_tooltip_active`].
     pub(crate) fn observe_row_epochs(&mut self, row_epochs: &Arc<[u64]>) -> bool {
         let is_new = self
             .last_observed_row_epochs
@@ -2753,6 +2731,15 @@ pub struct FreminalTerminalWidget {
     /// Cleared on the next frame when the terminal window calls
     /// `flush_egui_fonts_if_dirty`.
     egui_fonts_dirty: bool,
+    /// The window's key identities and per-event modifier state for the
+    /// current `update` pass, parallel to the pass's `RawInput::events`.
+    ///
+    /// The window owns one widget and every pane of it is shown from the
+    /// same `update` pass, so the widget is where the shared, read-only table
+    /// meets the per-pane input path without widening `show`'s parameters.
+    /// `set_key_identities` replaces it at the top of every pass, before any
+    /// pane is shown, so `show` never reads a previous pass's table.
+    key_identities: KeyIdentityTable,
 }
 
 /// Hot-reloadable feature toggles [`FreminalTerminalWidget`] caches from
@@ -2836,7 +2823,17 @@ impl FreminalTerminalWidget {
             unfocused_cursor_style: config.cursor.unfocused_style,
             base_font_defs,
             egui_fonts_dirty: false,
+            key_identities: KeyIdentityTable::default(),
         })
+    }
+
+    /// Install this pass's key identities for every pane shown during it.
+    ///
+    /// Called once at the top of each window `update` pass, before any pane
+    /// is shown; the table is shared read-only by all panes and never
+    /// consumed per pane.
+    pub fn set_key_identities(&mut self, table: KeyIdentityTable) {
+        self.key_identities = table;
     }
 
     /// Returns the authoritative cell size in integer pixels `(width, height)`.
@@ -3319,11 +3316,11 @@ impl FreminalTerminalWidget {
                     recording_ctx,
                     placeholder_rects: &cache.placeholder_hit_rects,
                     key_broadcast_targets,
+                    key_identities: &self.key_identities,
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         previous_key: cache.previous_key,
                         scroll_amount: cache.previous_scroll_amount,
-                        super_state: cache.super_state,
                         text_modifiers: cache.text_modifiers,
                     },
                 })
@@ -3332,7 +3329,6 @@ impl FreminalTerminalWidget {
             cache.previous_mouse_state = result.carry.last_reported_mouse_pos;
             cache.previous_key = result.carry.previous_key;
             cache.previous_scroll_amount = result.carry.scroll_amount;
-            cache.super_state = result.carry.super_state;
             cache.text_modifiers = result.carry.text_modifiers;
             let clipboard_pending = result.clipboard_pending;
             deferred_actions = result.deferred_actions;

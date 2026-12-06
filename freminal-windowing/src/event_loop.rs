@@ -158,7 +158,7 @@ fn effective_repaint_delay(
     }
 }
 
-/// Returns `true` for the narrow set of physical keys that egui 0.35 cannot
+/// Returns `true` for the narrow set of physical keys that the pinned egui cannot
 /// deliver: print/pause/menu keys, keypad operators and digits, and the
 /// media keys winit's `KeyCode` exposes. These are intercepted
 /// BEFORE egui-winit sees them and routed to [`App::on_raw_key_event`]
@@ -920,7 +920,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
             }
         }
 
-        // Intercept the narrow set of physical keys egui 0.35 cannot deliver
+        // Intercept the narrow set of physical keys the pinned egui cannot deliver
         // (keypad operators/digits, media, print/pause/menu)
         // BEFORE egui-winit sees them, and route them to
         // `App::on_raw_key_event` instead. Every other key falls through to
@@ -1106,7 +1106,14 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 }
 
                 // Collect raw input, let app hook modify it, then run the frame.
-                let mut raw_input = state.egui.take_egui_input(&state.window);
+                //
+                // The key records are taken with the events they index and are
+                // delivered to the app below, inside the first update pass:
+                // egui hands only that pass the events, so only that pass may
+                // receive the records.
+                let taken = state.egui.take_egui_input(&state.window);
+                let mut raw_input = taken.raw_input;
+                let mut key_records = taken.key_records;
                 app.raw_input_hook(window_id, &mut raw_input);
 
                 // Fetch the partial-present flag up front (immutable borrow of
@@ -1122,6 +1129,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     raw_input,
                     present_flag.as_ref(),
                     |ctx, gl| {
+                        key_records.deliver_once(|record| app.on_key_record(window_id, record));
                         app.update(window_id, ctx, gl, &handle);
                         FrameSignals {
                             frame_damage: app.take_frame_damage(window_id),

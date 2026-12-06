@@ -41,12 +41,14 @@ use freminal_terminal_emulator::{
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
 };
+use freminal_windowing::SideModifiers;
 use std::borrow::Cow;
 
 use super::alt_text::{HostPlatform, text_inputs};
 use super::coords::{
     cursor_buffer_row, encode_egui_mouse_pos, visible_window_start, visible_window_start_for,
 };
+use super::key_identity::KeyIdentityTable;
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
@@ -353,36 +355,12 @@ fn legacy_keypad_bytes(
 /// does NOT come from `RawKeyMods.super_key` — that field is
 /// `egui::Modifiers::command`, which equals `ctrl` on Linux/Windows and so
 /// over-reports super. Instead it comes from the
-/// caller-supplied `super_pressed`, the active pane's real physical
-/// Super/Command hold-state, read fresh on the render
+/// caller-supplied `super_pressed`, the window's real physical
+/// Super/Command hold-state (see [`SideModifiers`]), read fresh on the render
 /// path where this is called. `hyper`/`meta` remain `false` (permanent gap,
 /// same as `egui_mods_to_key_modifiers`); `caps_lock`/`num_lock` are
 /// likewise hardcoded `false` — not sourced (ambient lock-key state cannot
 /// be read correctly across platforms; see winit#1426, egui#3653).
-/// Cross-frame physical Super/Command hold-state, tracked per side.
-///
-/// egui delivers the physical Super/Windows key only as discrete
-/// `SuperLeft`/`SuperRight` press/release events (there is no `Modifiers`
-/// bit for it on Linux/Windows), so the hold-state is tracked across frames.
-/// A single `bool` would lose state when both sides are held and one is
-/// released; tracking each side independently and deriving "any side down"
-/// via [`SuperKeyState::any`] fixes that.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SuperKeyState {
-    /// Whether the left Super/Command key is currently held.
-    pub left: bool,
-    /// Whether the right Super/Command key is currently held.
-    pub right: bool,
-}
-
-impl SuperKeyState {
-    /// True if either Super/Command side is currently held.
-    #[must_use]
-    pub const fn any(self) -> bool {
-        self.left || self.right
-    }
-}
-
 #[must_use]
 pub const fn raw_mods_to_key_modifiers(
     mods: freminal_windowing::RawKeyMods,
@@ -406,14 +384,16 @@ pub const fn raw_mods_to_key_modifiers(
 ///
 /// ## Why this runs on the render path, not inside `on_raw_key_event`
 ///
-/// `App::on_raw_key_event` fires at winit-event time, before the active
-/// pane's `super_pressed` state has been refreshed for the current frame
-/// (that only happens inside [`super::widget::FreminalTerminalWidget::show`]).
-/// Encoding immediately would risk reading a stale `super_pressed` for a
+/// `App::on_raw_key_event` fires at winit-event time, before the window's
+/// per-side modifier state has been refreshed for the current frame (that
+/// happens at the top of `update`, from the key records). Encoding
+/// immediately would risk reading a stale `super_pressed` for a
 /// Super+blocked-key chord. Instead, the raw events are queued on
 /// `PerWindowState::pending_raw_keys` and this function is called once per
-/// frame, after the active pane's `show()` has returned — so `super_pressed`
-/// and `snap` both reflect the current frame.
+/// frame. `super_pressed` is already final for the frame when `update` begins,
+/// so the call does not need to wait for `show()` on its account; it runs
+/// after the active pane's `show()` because it needs that pane's snapshot and
+/// the overlay and border-drag suppression state `show()` was handed.
 ///
 /// ## KKP gating and legacy fallback
 ///
@@ -536,21 +516,20 @@ pub fn drain_pending_raw_keys(
     }
 }
 
-/// The physical held-key tracking state (currently just physical Super) that
-/// should carry across a focus change.
+/// The per-side held-modifier state that should carry across a focus change.
 ///
 /// On focus-loss we clear held-key tracking: the terminal may miss the
 /// release of a key held at the moment focus left (the user releases it in
-/// another window), so retaining `true` would report a phantom-held key
+/// another window), so retaining a held side would report a phantom-held key
 /// afterward. Per the transition-only binding decision no synthetic release is
 /// emitted — the next real key press rebuilds tracking honestly. On focus-gain
 /// the current value is preserved (real modifier state arrives via the
-/// compositor's `ModifiersChanged`).
-const fn held_keys_after_focus_change(focused: bool, current_super_pressed: bool) -> bool {
+/// compositor's `ModifiersChanged`, or synthetic key presses).
+pub(super) fn held_keys_after_focus_change(focused: bool, current: SideModifiers) -> SideModifiers {
     if focused {
-        current_super_pressed
+        current
     } else {
-        false
+        SideModifiers::default()
     }
 }
 
@@ -1483,7 +1462,6 @@ pub enum PaneFocus {
 /// | `last_reported_mouse_pos` | `previous_mouse_state`           |
 /// | `previous_key`            | `previous_key`                   |
 /// | `scroll_amount`           | `previous_scroll_amount`          |
-/// | `super_state`             | `super_state`                    |
 /// | `text_modifiers`          | `text_modifiers`                 |
 ///
 /// Grouping them into one struct — appearing in both the params and result
@@ -1501,9 +1479,6 @@ pub(super) struct InputCarryState {
     /// Accumulated fractional scroll pixels not yet converted to full line
     /// units.
     pub(super) scroll_amount: f32,
-    /// Physical Super/Command hold-state, tracked per side across frames
-    /// (See [`SuperKeyState`]).
-    pub(super) super_state: SuperKeyState,
     /// The modifiers in effect for typed text that arrives with no key event
     /// before it in the batch: the frame's final modifiers, as of the last
     /// call. Within a batch the modifiers of the preceding `Event::Key` win.
@@ -1545,6 +1520,10 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     pub(super) recording_ctx: Option<&'a RecordingContext<'rec>>,
     pub(super) placeholder_rects: &'a [(Rect, CommandBlockId)],
     pub(super) key_broadcast_targets: &'a [Sender<InputEvent>],
+    /// The window's key identities and per-event modifier state for this
+    /// pass, parallel to `input.raw.events`. Shared read-only by every pane:
+    /// it is built once per window pass, never consumed per pane.
+    pub(super) key_identities: &'a KeyIdentityTable,
     pub(super) carry: InputCarryState,
 }
 
@@ -1679,7 +1658,6 @@ fn finalize_selection_drag(
 /// - `carry.last_reported_mouse_pos` — updated mouse tracking state for the next call.
 /// - `carry.previous_key` — last pressed key (used for key-repeat deduplication).
 /// - `carry.scroll_amount` — accumulated fractional scroll pixels not yet converted to full line units.
-/// - `carry.super_state` — updated physical Super/Command hold-state for the next call.
 /// - `carry.text_modifiers` — this frame's final modifiers, for text with no key event before it in the next call's batch.
 /// - `left_mouse_button_pressed` — true if a primary left-click was pressed inside this pane's rect this frame (used for click-to-focus by the caller).
 /// - `clipboard_pending` — true if a selection-copy was queued; the caller reads the clipboard channel.
@@ -1715,12 +1693,12 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         recording_ctx,
         placeholder_rects,
         key_broadcast_targets,
+        key_identities,
         carry:
             InputCarryState {
                 last_reported_mouse_pos,
                 previous_key,
                 scroll_amount,
-                super_state,
                 text_modifiers,
             },
     } = params;
@@ -1731,7 +1709,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 last_reported_mouse_pos,
                 previous_key,
                 scroll_amount,
-                super_state,
                 text_modifiers: input.modifiers,
             },
             left_mouse_button_pressed: false,
@@ -1747,16 +1724,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     let mut scroll_amount = scroll_amount;
     let mut clipboard_pending = false;
     let mut deferred_actions: Vec<KeyAction> = Vec::new();
-    // Physical Super/Command key hold-state. On macOS this is redundant with
-    // `Modifiers::mac_cmd` (handled directly in `egui_mods_to_key_modifiers`);
-    // on Linux/Windows, egui exposes no `Modifiers` bit for the physical
-    // Super/Windows key, so it must be tracked across frames via the
-    // `Key::SuperLeft`/`Key::SuperRight` press/release events observed below.
-    // Each side is tracked independently (see `SuperKeyState`) so releasing
-    // one side does not clear the state while the other side is still held;
-    // `super_pressed` is the derived "any side down" value consumed below.
-    let mut super_state = super_state;
-    let mut super_pressed = super_state.any();
     // The modifiers `Event::Text` is typed with. The text carries none of its
     // own, and the frame's final modifiers can differ from the ones held when
     // the key went down (Alt released, or pressed, later in the same frame),
@@ -1787,11 +1754,21 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     // press, which starts a new keystroke.
     let mut bound_alt_key_text_pending = false;
 
-    for event in &input.raw.events {
+    for (event_index, event) in input.raw.events.iter().enumerate() {
         // `trace`, not `info`: `Event::Text` / `Event::Paste` carry typed
         // text and clipboard contents, and this runs before active-pane
         // filtering. Keep raw input off the default log path.
         trace!("event: {event:?}");
+
+        // Physical Super/Command key hold-state as of this event. On macOS
+        // this is redundant with `Modifiers::mac_cmd` (handled directly in
+        // `egui_mods_to_key_modifiers`); on Linux/Windows, egui exposes no
+        // `Modifiers` bit for the physical Super/Windows key, so it comes from
+        // the window's per-side key records. The window computes it once per
+        // pass for every event (including those of inactive panes and
+        // suppressed frames), so a Super press sees its own bit and releasing
+        // one side keeps Super held while the other is down.
+        let super_pressed = key_identities.sides_at(event_index).super_key.is_held();
 
         // Non-active panes: only detect primary left-click press so the caller
         // can implement click-to-focus.  All other events (keyboard, scroll,
@@ -1808,33 +1785,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 left_mouse_button_pressed = true;
             }
             continue;
-        }
-
-        // ── Physical Super/Command hold-state ───────────────
-        // egui delivers the physical Super/Windows key only as discrete
-        // `SuperLeft`/`SuperRight` press/release events — there is no
-        // `Modifiers` bit for it on Linux/Windows. Track the hold-state
-        // across frames so `egui_mods_to_key_modifiers` can set `super_key`
-        // for keys pressed while Super is held. This is purely observational
-        // — it does not consume the event, so any future encoding of the
-        // Super key itself still sees it.
-        if let Event::Key {
-            key: Key::SuperLeft,
-            pressed,
-            ..
-        } = event
-        {
-            super_state.left = *pressed;
-            super_pressed = super_state.any();
-        }
-        if let Event::Key {
-            key: Key::SuperRight,
-            pressed,
-            ..
-        } = event
-        {
-            super_state.right = *pressed;
-            super_pressed = super_state.any();
         }
 
         if let Event::Key { modifiers, .. } = event {
@@ -2276,9 +2226,9 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             // corresponding `Modifiers::ctrl`/`alt`/`shift` bit already set,
             // which would otherwise be swallowed by that wildcard.
             //
-            // `super_pressed` is updated by the observational block above
-            // before this match runs, so a Super press sees its own
-            // `super_key` bit set in the resulting modifier report.
+            // `super_pressed` is read from the event's own key record, so a
+            // Super press sees its own `super_key` bit set in the resulting
+            // modifier report.
             Event::Key {
                 key: Key::ShiftLeft,
                 pressed: true,
@@ -2431,19 +2381,10 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     view_state.mouse_position = None;
                     last_reported_mouse_pos = None;
                 }
-                // Clear the held-key tracking (physical Super) on
-                // focus-loss so stale "held" state cannot leak into a later
-                // key report. Per the transition-only binding decision we emit
-                // NO synthetic release for it — the next real key rebuilds
-                // tracking honestly on focus-gain. If the user released Super
-                // in another window while we were unfocused, we simply never
-                // saw it; resetting here avoids reporting a phantom-held Super
-                // afterward. Factored into `held_keys_after_focus_change` so
-                // the invariant is unit-testable without an egui harness.
-                if !held_keys_after_focus_change(*focused, super_pressed) {
-                    super_state = SuperKeyState::default();
-                }
-                super_pressed = super_state.any();
+                // The held-key tracking (physical Super) is cleared on
+                // focus-loss by the window's key-identity table, which sees
+                // this same event (see `held_keys_after_focus_change`), so
+                // stale "held" state cannot leak into a later key report.
 
                 continue;
             }
@@ -3007,7 +2948,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             last_reported_mouse_pos,
             previous_key,
             scroll_amount,
-            super_state,
             text_modifiers: input.modifiers,
         },
         left_mouse_button_pressed,
@@ -3550,6 +3490,14 @@ mod key_modifiers_tests {
     //! is no longer folded into `ctrl`.
 
     use super::*;
+    use freminal_windowing::ModifierSide;
+
+    fn held_super() -> SideModifiers {
+        SideModifiers {
+            super_key: ModifierSide::Left,
+            ..SideModifiers::default()
+        }
+    }
 
     #[test]
     fn super_held_true_sets_super_key() {
@@ -3564,8 +3512,16 @@ mod key_modifiers_tests {
     fn focus_loss_clears_held_super() {
         // On focus-loss, held-key tracking (physical Super) is
         // cleared so a phantom-held Super cannot leak into a later report.
-        assert!(!held_keys_after_focus_change(false, true));
-        assert!(!held_keys_after_focus_change(false, false));
+        assert!(
+            !held_keys_after_focus_change(false, held_super())
+                .super_key
+                .is_held()
+        );
+        assert!(
+            !held_keys_after_focus_change(false, SideModifiers::default())
+                .super_key
+                .is_held()
+        );
     }
 
     #[test]
@@ -3573,8 +3529,16 @@ mod key_modifiers_tests {
         // Focus-gain does not fabricate or drop held state — the
         // current value carries through (real modifiers arrive via the
         // compositor's ModifiersChanged).
-        assert!(held_keys_after_focus_change(true, true));
-        assert!(!held_keys_after_focus_change(true, false));
+        assert!(
+            held_keys_after_focus_change(true, held_super())
+                .super_key
+                .is_held()
+        );
+        assert!(
+            !held_keys_after_focus_change(true, SideModifiers::default())
+                .super_key
+                .is_held()
+        );
     }
 
     #[test]
@@ -4049,16 +4013,17 @@ mod raw_key_tests {
 
     #[test]
     fn super_key_state_tracks_sides_independently() {
-        let mut s = SuperKeyState::default();
-        assert!(!s.any());
-        s.left = true;
-        s.right = true;
-        assert!(s.any());
-        // Releasing one side keeps `any()` true while the other is held.
-        s.left = false;
-        assert!(s.any(), "right Super still held");
-        s.right = false;
-        assert!(!s.any());
+        use freminal_windowing::ModifierSide;
+
+        let mut s = SideModifiers::default();
+        assert!(!s.super_key.is_held());
+        s.super_key = ModifierSide::Both;
+        assert!(s.super_key.is_held());
+        // Releasing one side keeps the modifier held while the other is held.
+        s.super_key = ModifierSide::Right;
+        assert!(s.super_key.is_held(), "right Super still held");
+        s.super_key = ModifierSide::None;
+        assert!(!s.super_key.is_held());
     }
 }
 
@@ -4367,11 +4332,11 @@ mod pointer_moved_frame_path_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
                 scroll_amount: 0.0,
-                super_state: SuperKeyState::default(),
                 text_modifiers: Modifiers::NONE,
             },
         });
@@ -4435,11 +4400,11 @@ mod pointer_moved_frame_path_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
                 scroll_amount: 0.0,
-                super_state: SuperKeyState::default(),
                 text_modifiers: Modifiers::NONE,
             },
         });
@@ -4494,11 +4459,11 @@ mod pointer_moved_frame_path_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
                 scroll_amount: 0.0,
-                super_state: SuperKeyState::default(),
                 text_modifiers: Modifiers::NONE,
             },
         });
@@ -4532,6 +4497,7 @@ mod pointer_moved_frame_path_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
             carry: result.carry,
         });
 
@@ -4629,11 +4595,11 @@ mod alt_text_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
                 scroll_amount: 0.0,
-                super_state: SuperKeyState::default(),
                 text_modifiers: carried,
             },
         });
@@ -4894,11 +4860,11 @@ mod alt_text_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
                 scroll_amount: 0.0,
-                super_state: SuperKeyState::default(),
                 text_modifiers: Modifiers::NONE,
             },
         });
@@ -4921,6 +4887,7 @@ mod alt_text_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
             carry: result.carry,
         });
         assert_eq!(result.carry.text_modifiers, Modifiers::NONE);
@@ -4976,6 +4943,7 @@ mod mouse_report_raw_path_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
             carry,
         });
         input_rx
@@ -4992,7 +4960,6 @@ mod mouse_report_raw_path_tests {
             last_reported_mouse_pos: None,
             previous_key: None,
             scroll_amount: 0.0,
-            super_state: SuperKeyState::default(),
             text_modifiers: Modifiers::NONE,
         }
     }
@@ -5146,11 +5113,11 @@ mod logical_row_seam_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
                 scroll_amount: 0.0,
-                super_state: SuperKeyState::default(),
                 text_modifiers: Modifiers::NONE,
             },
         });
@@ -5480,5 +5447,363 @@ mod key_encoding_characterisation_tests {
             control_covered, plain_covered,
             "the two functions cover different key sets by design"
         );
+    }
+}
+
+/// The window-level Super hold-state reaches the pane input path through the
+/// key-identity table, whichever pane is active and whether or not earlier
+/// frames ran any pane's input path.
+#[cfg(test)]
+mod super_hold_state_tests {
+    use super::*;
+    use freminal_windowing::{
+        EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition, ModifierSide,
+    };
+    use winit::keyboard::{KeyCode, KeyLocation, NamedKey, PhysicalKey};
+
+    /// Up arrow with Super held: modifier parameter 1 + 8.
+    const ARROW_UP_WITH_SUPER: &[u8] = b"\x1b[1;9A";
+    const ARROW_UP_PLAIN: &[u8] = b"\x1b[A";
+
+    fn sides_with_super(side: ModifierSide) -> SideModifiers {
+        SideModifiers {
+            super_key: side,
+            ..SideModifiers::default()
+        }
+    }
+
+    fn key_event(key: Key, pressed: bool) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn record(
+        key: winit::keyboard::Key,
+        code: KeyCode,
+        origin: KeyOrigin,
+        sides: SideModifiers,
+        key_index: Option<usize>,
+    ) -> KeyRecord {
+        KeyRecord {
+            physical_key: PhysicalKey::Code(code),
+            location: KeyLocation::Standard,
+            key_without_modifiers: key.clone(),
+            logical_key: key,
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin,
+            sides,
+            emitted: EmittedEvents {
+                key: key_index.map(EventIndex::new),
+                ..EmittedEvents::default()
+            },
+            queued_at: EventIndex::new(0),
+        }
+    }
+
+    fn super_record(sides: SideModifiers, key_index: Option<usize>) -> KeyRecord {
+        record(
+            winit::keyboard::Key::Named(NamedKey::Super),
+            KeyCode::SuperLeft,
+            KeyOrigin::Physical,
+            sides,
+            key_index,
+        )
+    }
+
+    fn arrow_record(sides: SideModifiers, key_index: usize) -> KeyRecord {
+        record(
+            winit::keyboard::Key::Named(NamedKey::ArrowUp),
+            KeyCode::ArrowUp,
+            KeyOrigin::Physical,
+            sides,
+            Some(key_index),
+        )
+    }
+
+    /// Run one pass the way `update` does and then give the events to a pane
+    /// with `pane_focus`. Returns the key bytes the pane sent.
+    fn pass(
+        events: Vec<Event>,
+        records: Vec<KeyRecord>,
+        window_sides: &mut SideModifiers,
+        pane_focus: PaneFocus,
+    ) -> Vec<Vec<u8>> {
+        let mut pending = records;
+        let table = KeyIdentityTable::resolve_pass(&events, &mut pending, window_sides);
+        assert!(pending.is_empty(), "the queue is taken once per pass");
+        run_pane(events, &table, pane_focus)
+    }
+
+    /// Give a frame's `events` to one pane under an already-built `table`,
+    /// as every pane of a window receives the same table. Returns the key
+    /// bytes the pane sent.
+    fn run_pane(
+        events: Vec<Event>,
+        table: &KeyIdentityTable,
+        pane_focus: PaneFocus,
+    ) -> Vec<Vec<u8>> {
+        let snap = TerminalSnapshot::empty();
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut view_state = ViewState::new();
+        let mut input_state = InputState::default();
+        input_state.raw.events.extend(events);
+        let binding_map = BindingMap::default();
+        let _ = write_input_to_terminal(WriteInputParams {
+            input: &input_state,
+            snap: &snap,
+            input_tx: &input_tx,
+            view_state: &mut view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: table,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                previous_key: None,
+                scroll_amount: 0.0,
+                text_modifiers: Modifiers::NONE,
+            },
+        });
+        input_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                InputEvent::Key(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn arrow_up() -> Vec<Event> {
+        vec![key_event(Key::ArrowUp, true)]
+    }
+
+    #[test]
+    fn pane_activated_while_super_is_held_sees_it_held() {
+        // Super went down while another pane was active; this pane's first
+        // key press after activation still carries it.
+        let mut window = sides_with_super(ModifierSide::Left);
+        let sent = pass(
+            arrow_up(),
+            vec![arrow_record(window, 0)],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![ARROW_UP_WITH_SUPER.to_vec()]);
+
+        // The same key with nothing held is the unmodified arrow.
+        let mut window = SideModifiers::default();
+        let sent = pass(
+            arrow_up(),
+            vec![arrow_record(window, 0)],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![ARROW_UP_PLAIN.to_vec()]);
+    }
+
+    #[test]
+    fn super_press_and_release_in_a_frame_without_pane_input_are_not_lost() {
+        let mut window = SideModifiers::default();
+
+        // A frame in which no pane runs its input path (modal, search
+        // overlay, scrollbar drag): the pass still resolves the records.
+        let held = sides_with_super(ModifierSide::Left);
+        let events = vec![key_event(Key::SuperLeft, true)];
+        let mut pending = vec![super_record(held, Some(0))];
+        let _ = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window);
+        assert_eq!(window, held, "the press was recorded by the window");
+
+        let sent = pass(arrow_up(), Vec::new(), &mut window, PaneFocus::Active);
+        assert_eq!(sent, vec![ARROW_UP_WITH_SUPER.to_vec()]);
+
+        // The release arrives in another suppressed frame.
+        let events = vec![key_event(Key::SuperLeft, false)];
+        let mut pending = vec![super_record(SideModifiers::default(), Some(0))];
+        let _ = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window);
+        assert_eq!(window, SideModifiers::default());
+
+        let sent = pass(arrow_up(), Vec::new(), &mut window, PaneFocus::Active);
+        assert_eq!(sent, vec![ARROW_UP_PLAIN.to_vec()]);
+    }
+
+    #[test]
+    fn super_already_held_at_focus_in_is_held() {
+        // X11 and Windows report a key already held at focus-in as a
+        // synthetic press, which egui-winit drops: the record has no event.
+        let held = sides_with_super(ModifierSide::Left);
+        let synthetic = record(
+            winit::keyboard::Key::Named(NamedKey::Super),
+            KeyCode::SuperLeft,
+            KeyOrigin::FocusSynthesized,
+            held,
+            None,
+        );
+
+        // The next key has a record of its own, which carries the state.
+        let mut window = SideModifiers::default();
+        let sent = pass(
+            vec![Event::WindowFocused(true), key_event(Key::ArrowUp, true)],
+            vec![synthetic.clone(), arrow_record(held, 1)],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![ARROW_UP_WITH_SUPER.to_vec()]);
+        assert_eq!(window, held);
+
+        // Even a key event without a record of its own sees it, and so does
+        // the window afterwards.
+        let mut window = SideModifiers::default();
+        let sent = pass(
+            vec![Event::WindowFocused(true), key_event(Key::ArrowUp, true)],
+            vec![synthetic],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![ARROW_UP_WITH_SUPER.to_vec()]);
+        assert_eq!(window, held);
+    }
+
+    #[test]
+    fn super_pressed_while_another_pane_was_active_is_held_after_activation() {
+        let held = sides_with_super(ModifierSide::Left);
+        let mut window = SideModifiers::default();
+
+        // Frame 1: Super goes down while pane 1 is active. Both panes see
+        // the same table; the inactive pane's input path runs too and sends
+        // nothing.
+        let events = vec![key_event(Key::SuperLeft, true)];
+        let mut pending = vec![super_record(held, Some(0))];
+        let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window);
+        assert_eq!(window, held);
+        let _ = run_pane(events.clone(), &table, PaneFocus::Active);
+        let pane_two = run_pane(events.clone(), &table, PaneFocus::Inactive);
+        assert_eq!(pane_two, Vec::<Vec<u8>>::new());
+
+        // Frame 2: pane 2 became active and Up is pressed with Super still
+        // down. Its record carries the window's side state.
+        let events = arrow_up();
+        let mut pending = vec![arrow_record(held, 0)];
+        let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window);
+        let pane_one = run_pane(events.clone(), &table, PaneFocus::Inactive);
+        let pane_two = run_pane(events.clone(), &table, PaneFocus::Active);
+        assert_eq!(pane_one, Vec::<Vec<u8>>::new());
+        assert_eq!(pane_two, vec![ARROW_UP_WITH_SUPER.to_vec()]);
+    }
+
+    #[test]
+    fn unknown_side_counts_as_held() {
+        let mut window = SideModifiers::default();
+        let unknown = sides_with_super(ModifierSide::Unknown);
+        let sent = pass(
+            arrow_up(),
+            vec![arrow_record(unknown, 0)],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![ARROW_UP_WITH_SUPER.to_vec()]);
+    }
+
+    #[test]
+    fn inactive_pane_sends_nothing_but_the_window_still_tracks_super() {
+        let mut window = SideModifiers::default();
+        let held = sides_with_super(ModifierSide::Right);
+        let sent = pass(
+            vec![key_event(Key::SuperRight, true)],
+            vec![super_record(held, Some(0))],
+            &mut window,
+            PaneFocus::Inactive,
+        );
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+        assert_eq!(window, held);
+    }
+
+    #[test]
+    fn super_press_then_key_in_one_frame_sees_super_held() {
+        let held = sides_with_super(ModifierSide::Left);
+        let mut window = SideModifiers::default();
+        let sent = pass(
+            vec![
+                key_event(Key::SuperLeft, true),
+                key_event(Key::ArrowUp, true),
+            ],
+            vec![super_record(held, Some(0)), arrow_record(held, 1)],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![ARROW_UP_WITH_SUPER.to_vec()]);
+    }
+
+    #[test]
+    fn super_release_then_key_in_one_frame_sees_super_released() {
+        let held = sides_with_super(ModifierSide::Left);
+        let mut window = held;
+        let none = SideModifiers::default();
+        let sent = pass(
+            vec![
+                key_event(Key::SuperLeft, false),
+                key_event(Key::ArrowUp, true),
+            ],
+            vec![super_record(none, Some(0)), arrow_record(none, 1)],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![ARROW_UP_PLAIN.to_vec()]);
+        assert_eq!(window, none);
+    }
+
+    #[test]
+    fn releasing_one_super_side_keeps_super_held_while_the_other_is_down() {
+        let mut window = sides_with_super(ModifierSide::Both);
+        let right_only = sides_with_super(ModifierSide::Right);
+        let sent = pass(
+            vec![
+                key_event(Key::SuperLeft, false),
+                key_event(Key::ArrowUp, true),
+            ],
+            vec![
+                super_record(right_only, Some(0)),
+                arrow_record(right_only, 1),
+            ],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![ARROW_UP_WITH_SUPER.to_vec()]);
+    }
+
+    #[test]
+    fn focus_loss_clears_super_for_later_events_and_the_window() {
+        let mut window = sides_with_super(ModifierSide::Left);
+        let sent = pass(
+            vec![Event::WindowFocused(false), key_event(Key::ArrowUp, true)],
+            Vec::new(),
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![ARROW_UP_PLAIN.to_vec()]);
+        assert_eq!(window, SideModifiers::default());
+    }
+
+    #[test]
+    fn second_pass_of_a_frame_leaves_the_window_state_alone() {
+        let mut window = sides_with_super(ModifierSide::Left);
+        // Records were already taken by the first pass; the events are gone.
+        let sent = pass(Vec::new(), Vec::new(), &mut window, PaneFocus::Active);
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+        assert_eq!(window, sides_with_super(ModifierSide::Left));
     }
 }

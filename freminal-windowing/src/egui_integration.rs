@@ -27,6 +27,7 @@ use crate::gpu_profiling::{
     FrameGpuTiming, FramePhaseBoundary, GlowTimestampSource, LOG_TARGET as GPU_TIMING_LOG_TARGET,
     detect_from_glow,
 };
+use crate::key_record::{KeyRecord, KeyRecordBatch, KeyRecorder};
 use crate::modifier_tracker::ModifierTracker;
 use crate::monitor_size::{MonitorRefresh, MonitorSize, RefreshCause};
 
@@ -46,6 +47,19 @@ pub struct FrameOutput {
     pub app_requested_delay: Option<std::time::Duration>,
 }
 
+/// The input taken for one frame, together with the key records that index
+/// into its events.
+///
+/// The two are taken at the same moment and travel together: a caller that
+/// runs an update delivers the records to it, and a caller that discards the
+/// input discards the records with it.
+pub struct TakenInput {
+    /// The input to hand to egui.
+    pub(crate) raw_input: egui::RawInput,
+    /// The records whose [`crate::EmittedEvents`] index `raw_input.events`.
+    pub(crate) key_records: KeyRecordBatch,
+}
+
 /// Per-window egui state.
 pub struct EguiState {
     pub(crate) ctx: egui::Context,
@@ -56,6 +70,10 @@ pub struct EguiState {
     /// no accessor for its replacement — see [`ModifierTracker`] for why the
     /// egui-side `Context::input(|i| i.modifiers)` is not a substitute.
     modifier_tracker: ModifierTracker,
+    /// The identity of every key event forwarded to `egui-winit` since the
+    /// last [`Self::take_egui_input`], and this window's per-side modifier
+    /// state. See [`crate::key_record`].
+    key_recorder: KeyRecorder,
     /// Cached size of the monitor this window is on, injected into every
     /// frame's `RawInput` because `egui-winit` does not populate it.
     /// Refreshed on window creation and on `Moved` / `Resized`
@@ -466,6 +484,7 @@ impl EguiState {
             winit_state,
             painter,
             modifier_tracker: ModifierTracker::default(),
+            key_recorder: KeyRecorder::default(),
             monitor_size,
             #[cfg(feature = "frame-profiling")]
             frame_profile: FrameProfile::default(),
@@ -480,15 +499,22 @@ impl EguiState {
     /// `egui_winit::State::take_egui_input` leaves
     /// `ViewportInfo::monitor_size` unset, so the cached monitor size is
     /// injected afterwards (see [`crate::monitor_size`]).
-    pub(crate) fn take_egui_input(&mut self, window: &Window) -> egui::RawInput {
+    ///
+    /// The key records buffered since the previous take are taken in the same
+    /// call: their indices refer to exactly the events returned here.
+    pub(crate) fn take_egui_input(&mut self, window: &Window) -> TakenInput {
         let mut raw_input = self.winit_state.take_egui_input(window);
+        let key_records = self.key_recorder.take();
         // Retry a geometry refresh that was debounced during a drag (no monitor
         // query unless one is owed and the interval has passed).
         if self.monitor_size.deferred_due(Instant::now()) == MonitorRefresh::Now {
             self.monitor_size = MonitorSize::query(window, window.scale_factor());
         }
         self.monitor_size.inject(&mut raw_input);
-        raw_input
+        TakenInput {
+            raw_input,
+            key_records,
+        }
     }
 
     /// Re-query the monitor size for this window, unless `cause` is debounced
@@ -919,10 +945,33 @@ impl EguiState {
         // See `ModifierTracker`'s module doc for the full invariant and the
         // one way to break it.
         self.modifier_tracker.on_window_event(event);
-        self.winit_state.on_window_event(window, event)
+
+        let Some(draft) = KeyRecord::from_window_event(event) else {
+            self.key_recorder.observe_window_event(event);
+            return self.winit_state.on_window_event(window, event);
+        };
+
+        // A forwarded key event: record which of egui's events it produced.
+        // egui-winit only ever appends to the pending list while handling a
+        // `KeyboardInput`, so the events it produced are exactly the tail
+        // added by this call, and their absolute indices are the lengths
+        // around it.
+        let before = self.winit_state.egui_input().events.len();
+        let response = self.winit_state.on_window_event(window, event);
+        let tail = self
+            .winit_state
+            .egui_input()
+            .events
+            .get(before..)
+            .unwrap_or_default();
+        self.key_recorder.record_key(draft, tail, before);
+        response
     }
 
     /// Inject a paste event directly into egui's input queue.
+    ///
+    /// Appends only. Key records index into the pending events, so nothing may
+    /// insert before, remove or reorder events that are already queued.
     pub(crate) fn inject_paste(&mut self, text: String) {
         self.winit_state
             .egui_input_mut()
