@@ -4636,8 +4636,10 @@ recorded in Task 135's section and scheduled here (added with orchestrator autho
 
 ## Task 137 — Keyboard Protocol Conformance (stub, v0.13.1)
 
-**Goal.** The bytes emitted for every key event match kitty's `key_encoding.c` for every flag
-combination, in legacy mode as well.
+**Goal.** The bytes emitted for every key event match the kitty keyboard protocol spec for every
+flag combination, in legacy mode as well, with kitty's behaviour (`key_encoding.c`) as the
+tie-breaker only where the spec is silent. (Reworded 2026-12-06 from "match kitty's
+`key_encoding.c`", which contradicted the spec-first rule the 137.1 vectors follow.)
 
 **Audit findings (B1–B18).**
 
@@ -5719,8 +5721,9 @@ Tasks 152, 153 and 134, and `main`. Four READ-ONLY recon passes fed it: the enco
 key path, windowing with the frame-path harness, and xterm and kitty behaviour. kitty was read
 for behaviour only, and nothing was copied.
 
-**Status: awaiting maintainer decisions P2-D1 to P2-D12 below.** Nothing in Phase 2 starts
-until they are answered. Subtasks whose contract depends on an open decision say so.
+**Status: decided.** The maintainer ruled every P2-D1 to P2-D12 as recommended on 2026-12-06
+(see "Maintainer rulings" below the table). Implementation starts at 137.5. Where a subtask
+says "if P2-Dn is (b) …", the condition is moot: every decision is (a), or (b) for P2-D8.
 
 #### Phase 2 findings
 
@@ -5936,6 +5939,49 @@ They are P2-D1 to P2-D12 below.
 | P2-D10 | Composed text (macOS Option not used as Alt, AltGr) under flags 8 and 16: the key code | (a) The physical key's unshifted code, with the composing modifiers removed (`CSI 97;;229u`). (b) Key 0, as in the spec's example `CSI 0;;229u`.                                                                                                                                                                                                                        | (a). The spec uses 0 only "if the terminal emulator receives no key information", and freminal has it. It also keeps press and release codes equal.                                                                                                       |
 | P2-D11 | K13 (IME)                                                                              | (a) Defer to Task 88 (v0.16.0); Phase 2 ships only the encoder's pure-text path. (b) Enable IME on the terminal widget now.                                                                                                                                                                                                                                             | (a). Enabling IME is Task 88's scope (candidate window, preedit rendering).                                                                                                                                                                               |
 | P2-D12 | Structure: the encoder API and the harness split                                       | (a) As decomposed below: a new mode-free `KeyEvent` plus `EncodeModes` in the emulator crate; the shared vector table behind a `test-utils` feature; a GUI-level vector driver on the real GUI path. (b) Extend `TerminalInput` variants in place.                                                                                                                      | (a). (b) cannot carry key identity without becoming (a) with worse names. Per-destination broadcast (R33) needs a mode-free event.                                                                                                                        |
+
+#### Maintainer rulings (2026-12-06)
+
+Every decision is ruled as recommended. Details the rulings add:
+
+- **P2-D1.** Legacy Ctrl+Shift+digit or punctuation sends `CSI <unshifted>;6u`. Differs from
+  kitty.
+- **P2-D2.** A text key's release under flag 2 without flag 8 is reported (`\e[97;1:3u`).
+- **P2-D3.** Modified Enter, Tab and Backspace under flag 1 use `CSI u`; unmodified keys keep
+  their legacy bytes. Recorded interpretation: the spec sentence "The only exceptions are the
+  Enter, Tab and Backspace keys which still generate the same bytes as in legacy mode" exists so
+  that `reset` can be typed after a crashed program, which needs only the unmodified keys.
+- **P2-D4.** xterm's default: with NumLock on the keypad sends its character even under
+  DECKPAM; NumLock is inferred per key from the keypad key's logical key; DECRQM `?1035` answers
+  3 (permanently set). **This changes Task 147.5's behaviour** (DECKPAM sent SS3 for every
+  keypad key). The 147.5 tests and the coverage documents are updated with it (137.18 and
+  137.25).
+- **P2-D5.** Pure text: `CSI 0;;<cps>u` under flags 8 and 16, raw UTF-8 under flag 8 alone.
+- **P2-D6.** Lock-key events ship under flag 8 without lock bits, as the documented
+  `LOCK-STATE` deviation.
+- **P2-D7.** Legacy F13–F35, media, print and pause send `CSI u`.
+- **P2-D8.** A lone Ctrl+V reaches the application. The hard-coded windowing paste on
+  `command` + `v` is removed; paste stays on the `BindingMap`'s Ctrl+Shift+V (and the Paste
+  key, and Cmd+V on macOS). The user-visible change is documented in `config_example.toml` and
+  in "v0.13.1 release notes material" below (137.21).
+- **P2-D9.** ESC prefix at `modifyOtherKeys` 1, `CSI 27;3;<c>~` at 2.
+- **P2-D10.** Composed text uses the physical key's unshifted code.
+- **P2-D11.** IME is deferred to Task 88; the absorption line is in `PLAN_VERSION_160.md`.
+- **P2-D12.** The new `KeyEvent` encoder and the two-level ratchet, as decomposed.
+
+The corrections listed above are applied: the goal line is reworded to spec-first; Q1 is
+answered `-`; O03 and O06 are corrected in 137.14; the 137.C5 alternative is replaced by
+137.5's seam; P18's snapshot field is in 137.13.
+
+#### v0.13.1 release notes material (Task 137)
+
+User-visible keyboard changes, collected for the v0.13.1 release notes as each lands:
+
+- (137.21) On Linux and Windows, Ctrl+V no longer pastes; it reaches the application (vim's
+  visual-block mode, readline's quoted-insert). Paste with Ctrl+Shift+V (configurable as
+  `paste` under `[keybindings]`).
+- (137.18) With NumLock on, the numeric keypad types digits even when an application enables
+  the application keypad (`smkx`), matching xterm's default.
 
 #### Phase 2 subtasks
 
@@ -6381,6 +6427,11 @@ Sequencing:
     deleted.
   - Ordering stays as today (drained after the pane's other input), and the done note records
     it.
+- **P2-D4 goes live here.** The GUI infers NumLock per keypad key from the record's logical key.
+  DECRQM `?1035` answers 3 (permanently set): scope adds the `?1035` arm in
+  `freminal-terminal-emulator/src/terminal_handler/mod.rs` and its DECRQM test. The 147.5 GUI
+  tests that pinned SS3 for a NumLock-on keypad digit in DECKPAM change to the digit; NumLock-off
+  keys keep SS3. Add the release-notes line above.
 - **Ratchet.** At GUI level: B11 ×13 and P03.
 - **Verification** includes `cargo xtask check-windows`.
 
@@ -6412,13 +6463,14 @@ Sequencing:
   - `KeyAction::Paste` dispatch (`dispatch_deferred_action`) and its clipboard read on Wayland
     child windows.
 - **Deliverable.** The exact change that makes P2-D8 (b) work without regressing the Wayland
-  child-window paste fix, as a file list and a step list for 137.21. If P2-D8 is (a), this
-  subtask and 137.21 are withdrawn and the three Q15 vectors become `ACCEPTED_DIVERGENCES`.
+  child-window paste fix, as a file list and a step list for 137.21.
 
 ##### 137.21 — Q15: a lone Ctrl+V reaches the application
 
-- **Scope:** fixed by 137.20.
-- **What:** per 137.20.
+- **Scope:** fixed by 137.20, plus `config_example.toml` (the `[keybindings]` paste comment
+  states that Ctrl+V is sent to the application) and this plan's release-notes material.
+- **What:** per 137.20. The windowing `command` + `v` intercept is removed; paste stays on the
+  `BindingMap`.
 - **Ratchet:** resolve OPEN Q15 ×3.
 - **Tests.**
   - Ctrl+Shift+V pastes through `BindingMap`.
