@@ -100,7 +100,7 @@ Lane B: 135 part A ─► 137.1–137.4 ─► 152 ─► 137 K2–K14 ───
 
 ---
 
-## Task 134 — Unicode Width & Segmentation Conformance (stub, v0.13.1)
+## Task 134 — Unicode Width & Segmentation Conformance (v0.13.1)
 
 **Goal.** Ordinary text is split into cells exactly per kitty's algorithm ("The algorithm for
 splitting text into cells", text-sizing spec). The buffer's stored cell width becomes the
@@ -1385,7 +1385,8 @@ top; a ZWJ sequence the face does not ligate draws its parts side by side.
 - **Schedule:** Task 134, right after 134.11 (with 134.C11).
 - **Done.** The soft-wrap start column (from `row_wrap_bounds`, so DECDWL halving holds) is
   treated like x = 0. With a left margin above 0, column 0 (outside the margins) now has no
-  previous cell (freminal decision: text never wraps to it). Tests in `attach_cells.rs` and
+  previous cell (freminal decision: text never wraps to it); a cursor at the left margin of a hard-broken row
+  has no previous cell either. Tests in `attach_cells.rs` and
   `unicode_cells_split_chunks.rs` fail on the old lookup.
 
 #### 134.C11 — Extract the attach code to `buffer/attach.rs`
@@ -1552,15 +1553,21 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   after exhaustion every new long cluster in that pane is U+FFFD until the pane closes.
   Proposed: document both in `KITTY_PROTOCOL_REFERENCE.md`; add a named entry-count cap with
   a boundary test. Schedule: Task 134.
+  **Docs done.** Exhaustion and the text-byte cap (with its 5–7 MiB worst case) documented in
+  the kitty reference. The named entry-count cap with its boundary test follows in the code
+  batch with 134.C33.
 - **134.C17 (R5) — copy-on-write copies the whole entries vector once per snapshot cycle while
   the table grows** (O(n^2) over a table's life, bounded by the cap). **Ruling: bound accepted for Task 134.** The
   copy-per-growing-snapshot cost and its cap-derived bound are documented with 134.C16 in
   `KITTY_PROTOCOL_REFERENCE.md`, and `FUTURE_PLANS.md` gets an entry for paged / chunked
   cluster storage, triggered when a profile shows cluster-table copy cost in a real workload or
   in a fuzz or trust-boundary finding. Schedule: Task 134 (docs), `FUTURE_PLANS.md` (paging).
+  **Done.** Documented with 134.C16; `FUTURE_PLANS.md` B.17 holds paged storage and its trigger.
 - **134.C18 (R6) — DECLRMM difference incomplete in the docs.** A cursor at the left margin of a
   hard-broken row has no previous cell although x-1 holds text. Proposed: add to the kitty
   reference's difference 4 and to 134.C10's note. Schedule: Task 134.
+  **Done.** The kitty reference's difference 4 now covers the hard-broken row; 134.C10's note
+  below is updated.
 - **134.C19 (R7) — stale fast-path comment; previous-cell lookup always runs** (it can decompress
   a scrollback block per chunk at column 0 of the top row). Proposed: fix the comment; defer
   the previous-row lookup until the first code point needs it. Schedule: Task 134.
@@ -1584,8 +1591,10 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
 - **134.C24 (R12) — stale bookkeeping:** the Task 134 heading says "(stub, v0.13.1)" and the
   Tasks table says `Planned`. The orchestrator updates the table at merge; the task-lead fixes the
   heading. Schedule: Task 134 (heading), orchestrator (table).
+  **Done.** Heading fixed; the Tasks table is the orchestrator's.
 - **134.C25 (R13) — checkout pin comment `# v7`; `ci-workflow-setup` wants the exact tag.**
   Proposed: `# v7.0.1` (verify the SHA's tag). Schedule: Task 134.
+  **Done.** `# v7.0.1` (the same SHA is tagged `v7.0.1` in `update-flakes.yaml`).
 - **134.C26 (R14) — the Unicode version is written twice in the generator** (`UNICODE_VERSION`
   and the `unicode-17` data path). Proposed: derive the path from the constant. Schedule:
   Task 134.

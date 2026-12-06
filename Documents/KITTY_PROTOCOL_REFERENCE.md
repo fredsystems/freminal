@@ -1786,6 +1786,17 @@ listed under "Documented differences from kitty (text cells)" below.
 - **Cell cap.** A cell holds at most 256 bytes of text. A code point that would
   grow it past that is discarded, so a cluster stops growing, and the cell keeps
   what it had.
+- **Cluster table.** Cell text longer than 14 bytes is stored once per pane in an
+  append-only, deduplicated cluster table shared by both screens; the cell holds an
+  id. The table never shrinks and RIS keeps it (snapshots taken before RIS still
+  hold ids). It refuses new entries past 1 MiB of cluster text; from then on every
+  new long cluster in that pane is stored as U+FFFD until the pane closes. The cap
+  counts text bytes only: at the 15-byte minimum entry that is about 70,000 entries,
+  and with each entry's shared-string, list and map overhead a full table costs
+  roughly 5–7 MiB per pane. Each snapshot holds a read-only view of the table; the
+  first new entry interned after a snapshot copies the table's list of entry
+  handles (not the text), so a table that keeps growing while snapshots are taken
+  costs O(n) per snapshot cycle, bounded by the cap.
 - **Discarded code points.** NUL, every other control character (including the
   UTF-8 encodings of `U+0080`..`U+009F`) and the 66 noncharacters never reach a
   cell. Surrogates cannot occur in decoded text.
@@ -1823,7 +1834,10 @@ listed under "Documented differences from kitty (text cells)" below.
 4. **DECLRMM margins.** kitty has no left and right margins and the spec is silent.
    Under DECLRMM the previous cell at the left margin of a soft-wrapped row is the
    last in-margin cell of the row above, and column 0 outside the margins has no
-   previous cell, because text never wraps to it. Without DECLRMM the previous cell
+   previous cell, because text never wraps to it. A cursor at the left margin of a row that
+   did not soft-wrap (a hard line break) also has no previous cell, although the
+   column left of the margin may hold text: the margin is where the row's text
+   starts. Without DECLRMM the previous cell
    at column 0 is the last cell of the soft-wrapped row above, as the spec says.
 
 ### Where it lives
