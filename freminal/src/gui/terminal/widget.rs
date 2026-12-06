@@ -2099,29 +2099,47 @@ fn build_image_pixel_ptrs(
 ) -> std::collections::HashMap<u64, usize> {
     images
         .iter()
-        .map(|(id, img)| {
-            let px = if img.is_animated() {
-                img.frame_pixels(selected(*id)).unwrap_or(&img.pixels)
-            } else {
-                &img.pixels
-            };
-            (*id, Arc::as_ptr(px).addr())
-        })
+        .map(|(id, img)| (*id, selected_pixel_ptr(*id, img, &selected)))
         .collect()
+}
+
+/// The address of the pixel buffer `img` is drawn from: the single definition
+/// of "which pixels, and which pointer" shared by [`build_image_pixel_ptrs`]
+/// (which records it) and [`image_pixels_changed`] (which compares it), so the
+/// two cannot drift.
+///
+/// For an animated image it is the frame `selected` names for `id`, falling
+/// back to the root `pixels` if that frame no longer exists; for a still image
+/// it is the root `pixels`.
+fn selected_pixel_ptr(id: u64, img: &InlineImage, selected: &impl Fn(u64) -> u32) -> usize {
+    let px = if img.is_animated() {
+        img.frame_pixels(selected(id)).unwrap_or(&img.pixels)
+    } else {
+        &img.pixels
+    };
+    Arc::as_ptr(px).addr()
 }
 
 /// Returns `true` if the selected-frame pixel `Arc` pointer for any image in
 /// `images` differs from what is recorded in `prev` (including images that
 /// appeared or disappeared since `prev` was captured).
 ///
-/// See [`build_image_pixel_ptrs`] for exactly which pixel buffer is compared
-/// per image.
+/// Equal to `build_image_pixel_ptrs(images, selected) != *prev`, but compares
+/// in place and allocates nothing: this runs every frame, usually over an empty
+/// image store. The two maps are equal exactly when they have the same number
+/// of entries and every image's pointer equals the recorded one for its id.
+///
+/// See [`selected_pixel_ptr`] for exactly which pixel buffer is compared per
+/// image.
 pub(super) fn image_pixels_changed(
     images: &std::collections::HashMap<u64, InlineImage>,
     selected: impl Fn(u64) -> u32,
     prev: &std::collections::HashMap<u64, usize>,
 ) -> bool {
-    build_image_pixel_ptrs(images, selected) != *prev
+    images.len() != prev.len()
+        || images
+            .iter()
+            .any(|(id, img)| prev.get(id) != Some(&selected_pixel_ptr(*id, img, &selected)))
 }
 
 /// Pixel geometry shared by every row-range rect a [`build_bounded_damage`]
@@ -7091,6 +7109,69 @@ mod image_pixels_changed_tests {
         assert!(
             !image_pixels_changed(&images, |_| 1, &prev),
             "a mutation to a frame that isn't currently selected must not force a rebuild"
+        );
+    }
+
+    /// The in-place comparison equals building the pointer map and comparing
+    /// it, for every shape of difference between two frames' image stores.
+    #[test]
+    fn the_allocation_free_check_agrees_with_building_the_map() {
+        type Images = std::collections::HashMap<u64, InlineImage>;
+        let store =
+            |ids: &[u64]| -> Images { ids.iter().map(|id| (*id, still_image(*id))).collect() };
+        let agrees = |what: &str,
+                      images: &Images,
+                      selected: u32,
+                      prev: &std::collections::HashMap<u64, usize>,
+                      expected: bool| {
+            let full = build_image_pixel_ptrs(images, |_| selected) != *prev;
+            let direct = image_pixels_changed(images, |_| selected, prev);
+            assert_eq!(direct, full, "{what}: direct vs full");
+            assert_eq!(direct, expected, "{what}: expected verdict");
+        };
+
+        let empty = store(&[]);
+        let empty_prev = build_image_pixel_ptrs(&empty, |_| 1);
+        agrees("empty/empty", &empty, 1, &empty_prev, false);
+
+        let two = store(&[1, 2]);
+        let two_prev = build_image_pixel_ptrs(&two, |_| 1);
+        agrees("same set", &two, 1, &two_prev, false);
+
+        let mut changed_pointer = store(&[1, 2]);
+        changed_pointer.insert(2, still_image(2));
+        agrees("changed pointer", &changed_pointer, 1, &two_prev, true);
+
+        agrees("added image", &store(&[1, 2, 3]), 1, &two_prev, true);
+        agrees("added to empty", &two, 1, &empty_prev, true);
+        agrees("removed image", &store(&[1]), 1, &two_prev, true);
+        agrees("removed to empty", &empty, 1, &two_prev, true);
+
+        // Same size, different id: the pointers cannot be matched by id.
+        let mut swapped: Images = std::collections::HashMap::new();
+        swapped.insert(1, two[&1].clone());
+        swapped.insert(3, two[&2].clone());
+        agrees("same size, different id", &swapped, 1, &two_prev, true);
+
+        // An animated image whose selected frame changes: same store, same
+        // id, but the pointer follows the playback cursor.
+        let mut animated: Images = std::collections::HashMap::new();
+        animated.insert(1, animated_image(1));
+        let animated_prev = build_image_pixel_ptrs(&animated, |_| 1);
+        agrees("animated, same frame", &animated, 1, &animated_prev, false);
+        agrees(
+            "animated, frame advanced",
+            &animated,
+            2,
+            &animated_prev,
+            true,
+        );
+        agrees(
+            "animated, missing frame falls back",
+            &animated,
+            9,
+            &animated_prev,
+            false,
         );
     }
 
