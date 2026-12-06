@@ -3259,12 +3259,18 @@ impl FreminalTerminalWidget {
                         view_state,
                         logical_cell_h,
                         cache.previous_scroll_amount,
+                        &self.key_identities,
                     )
                 });
                 cache.previous_scroll_amount = result.carry;
+                // Ctrl + wheel zooms even with the search overlay open.
+                deferred_actions.extend(result.deferred_actions);
                 result.scrolled
             } else {
                 cache.previous_scroll_amount = 0.0;
+                // Wheel events are not read while suppressed, so a zoom
+                // gesture cannot continue across the gap.
+                view_state.zoom_wheel.reset();
                 false
             };
             // Must be outside the `ui.input` closure above. Routed through the
@@ -5216,8 +5222,9 @@ impl FreminalTerminalWidget {
     ///
     /// Callers reserve this for changes that actually touch family or line
     /// height -- a size-only change should go through the cheaper
-    /// [`Self::apply_font_zoom`] instead, exactly as it does for Ctrl+Scroll
-    /// zoom. `FontManager::rebuild` reads only `config.font.family` /
+    /// [`Self::apply_font_zoom`] instead, exactly as the zoom actions do (the
+    /// zoom keys, the Window menu entries and Ctrl + wheel all dispatch the
+    /// same zoom `KeyAction`s). `FontManager::rebuild` reads only `config.font.family` /
     /// `config.font.size` / `config.font.line_height`, so it is safe to
     /// build a throwaway [`Config`] carrying just those three values rather
     /// than threading the caller's real (uncommitted) config through here.

@@ -1345,6 +1345,9 @@ pub(super) struct ScrollPassthrough {
     pub(super) carry: f32,
     /// Whether the pane's scroll offset actually moved.
     pub(super) scrolled: bool,
+    /// Zoom actions from Ctrl + wheel, for the caller to hand to the GUI
+    /// layer exactly like the deferred actions of the normal input path.
+    pub(super) deferred_actions: Vec<KeyAction>,
 }
 
 /// Apply mouse-wheel scrolling to the pane's scrollback while an overlay is
@@ -1368,6 +1371,13 @@ pub(super) struct ScrollPassthrough {
 /// - Nothing is reported to the terminal's mouse-tracking protocol, for the
 ///   same reason.
 ///
+/// The one exception is Ctrl + wheel (see [`is_zoom_wheel`]), which zooms and
+/// never scrolls, as it does without the overlay: the zoom keys are
+/// suppressed here because they are typing input, but the wheel is not. Those
+/// events are turned into zoom actions returned in
+/// [`ScrollPassthrough::deferred_actions`], and nothing is written to the PTY
+/// for them.
+///
 /// Returns the carry remainder to store back on the pane cache, and whether
 /// the view moved (so the caller can request a repaint -- do that *outside*
 /// the `ui.input` closure, which holds a read lock on the egui context).
@@ -1378,11 +1388,37 @@ pub(super) fn scroll_overlay_passthrough(
     view_state: &mut ViewState,
     character_size_y: f32,
     carry: f32,
+    key_identities: &KeyIdentityTable,
 ) -> ScrollPassthrough {
     let mut scroll_amount = carry;
+    let mut deferred_actions: Vec<KeyAction> = Vec::new();
 
-    for event in &input.events {
-        if let Event::MouseWheel { delta, unit, .. } = event {
+    // Releasing Ctrl ends a zoom gesture even on a frame with no wheel event.
+    if !input.modifiers.ctrl {
+        view_state.zoom_wheel.reset();
+    }
+
+    for (event_index, event) in input.raw.events.iter().enumerate() {
+        if let Event::MouseWheel {
+            delta,
+            modifiers,
+            unit,
+            ..
+        } = event
+        {
+            let super_pressed = key_identities.sides_at(event_index).super_key.is_held();
+            if is_zoom_wheel(*modifiers, super_pressed) {
+                dispatch_wheel_zoom(
+                    view_state,
+                    input_tx,
+                    snap,
+                    *unit,
+                    delta.y,
+                    &mut deferred_actions,
+                );
+                continue;
+            }
+            view_state.zoom_wheel.reset();
             match unit {
                 egui::MouseWheelUnit::Point => scroll_amount += delta.y,
                 egui::MouseWheelUnit::Line => {
@@ -1400,6 +1436,7 @@ pub(super) fn scroll_overlay_passthrough(
         return ScrollPassthrough {
             carry: scroll_amount,
             scrolled: false,
+            deferred_actions,
         };
     }
 
@@ -1412,6 +1449,7 @@ pub(super) fn scroll_overlay_passthrough(
         return ScrollPassthrough {
             carry: scroll_amount,
             scrolled: false,
+            deferred_actions,
         };
     }
 
@@ -1427,6 +1465,7 @@ pub(super) fn scroll_overlay_passthrough(
     ScrollPassthrough {
         carry: scroll_amount,
         scrolled: view_state.scroll_offset != before,
+        deferred_actions,
     }
 }
 
@@ -1620,6 +1659,74 @@ fn finalize_selection_drag(
     }
 }
 
+/// Whether a wheel event made with `modifiers` is a zoom gesture: Ctrl held
+/// and no other modifier.
+///
+/// egui's `Modifiers::ctrl` is the physical Control key on every platform
+/// (on macOS it is distinct from `mac_cmd`, the Command key; `command` is the
+/// one that aliases Ctrl off macOS and Command on it, and is deliberately not
+/// used). Shift, Alt and Super/Command each leave the event to the ordinary
+/// wheel path, which reports it or scrolls with the modifier bits it always
+/// had. `super_pressed` is the physical Super key from the window's key
+/// records, because egui has no modifier bit for Super off macOS.
+const fn is_zoom_wheel(modifiers: Modifiers, super_pressed: bool) -> bool {
+    modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.mac_cmd && !super_pressed
+}
+
+/// Turn one zoom-gesture wheel event into zoom actions: feed the pane's
+/// [`ZoomWheelAccumulator`](crate::gui::view_state::ZoomWheelAccumulator) and
+/// send one `ZoomIn` (wheel up) or `ZoomOut` (wheel down) per whole notch
+/// through [`dispatch_binding_action`], the path the zoom keys take, so they
+/// land in `deferred_actions` and reach `apply_deferred_action`.
+///
+/// Shared by the normal input path and the search-overlay wheel passthrough,
+/// so Ctrl + wheel behaves identically whether or not the overlay is open.
+/// Returns the number of zoom actions dispatched.
+fn dispatch_wheel_zoom(
+    view_state: &mut ViewState,
+    input_tx: &Sender<InputEvent>,
+    snap: &TerminalSnapshot,
+    unit: egui::MouseWheelUnit,
+    delta_y: f32,
+    deferred_actions: &mut Vec<KeyAction>,
+) -> usize {
+    let steps = view_state
+        .zoom_wheel
+        .push(wheel_zoom_notches(unit, delta_y));
+    let action = if steps > 0 {
+        KeyAction::ZoomIn
+    } else {
+        KeyAction::ZoomOut
+    };
+    // Zoom actions are never handled in place, so this flag stays false.
+    let mut clipboard_pending = false;
+    let count = usize::try_from(steps.unsigned_abs()).unwrap_or(0);
+    for _ in 0..count {
+        dispatch_binding_action(
+            action,
+            view_state,
+            input_tx,
+            snap,
+            &mut clipboard_pending,
+            deferred_actions,
+        );
+    }
+    count
+}
+
+/// Convert a wheel delta to a fractional notch count for zoom.
+///
+/// A `Line` unit is one notch per `1.0` and a `Page` unit one notch per
+/// page. A `Point` (pixel) delta is divided by egui's own pixels-per-line
+/// factor, `InputOptions::line_scroll_speed` (40 on native), which is how
+/// egui itself turns a notch into points and is never overridden here.
+fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
+    match unit {
+        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta_y,
+        egui::MouseWheelUnit::Point => delta_y / egui::InputOptions::default().line_scroll_speed,
+    }
+}
+
 #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 /// Translate egui input events into terminal input and send them to the PTY.
 ///
@@ -1639,6 +1746,7 @@ fn finalize_selection_drag(
 /// | `Key` (special)      | Arrows, Home/End, Delete, Insert, PgUp/Dn, F1–F12 → xterm escape sequences via `to_payload()`. |
 /// | `PointerButton`      | Translated to X10/X11/SGR mouse report bytes when mouse tracking is active. |
 /// | `PointerMoved`       | Mouse-move report when button-motion or any-event tracking is active; updates text selection when tracking is off. |
+/// | `MouseWheel` (Ctrl alone) | Zoom: wheel up defers `ZoomIn`, down `ZoomOut`, one per notch. Consumed: never reported to the application, never scrolls. |
 /// | `Scroll`             | Alternate screen: unconditionally converted to arrow-key bytes (matching kitty/Alacritty/WezTerm). Primary screen: updates `ViewState::scroll_offset` and sends `InputEvent::ScrollOffset`. |
 /// | `WindowFocused`      | Sends `InputEvent::FocusChange`; clears mouse position on unfocus. |
 /// | `Paste`              | Bracketed-paste wrapped if `RlBracket::Bracketed` is set. |
@@ -1702,6 +1810,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 text_modifiers,
             },
     } = params;
+
+    // Releasing Ctrl ends a zoom gesture even on a frame with no wheel event.
+    if !input.modifiers.ctrl {
+        view_state.zoom_wheel.reset();
+    }
 
     if input.raw.events.is_empty() {
         return WriteInputResult {
@@ -2757,6 +2870,29 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 unit,
                 ..
             } => {
+                // Ctrl + wheel zooms and is consumed here: no wheel report
+                // reaches the application (mouse tracking on or off), nothing
+                // scrolls, and nothing is recorded, like any other bound key.
+                // The zoom goes through the same binding dispatch as the zoom
+                // keys, so it reaches `apply_deferred_action` and its
+                // follow-up frame request.
+                if is_zoom_wheel(*modifiers, super_pressed) {
+                    let steps = dispatch_wheel_zoom(
+                        view_state,
+                        input_tx,
+                        snap,
+                        *unit,
+                        delta.y,
+                        &mut deferred_actions,
+                    );
+                    if steps > 0 {
+                        state_changed = true;
+                    }
+                    continue;
+                }
+                // Any other wheel event ends a zoom gesture.
+                view_state.zoom_wheel.reset();
+
                 match unit {
                     egui::MouseWheelUnit::Point => {
                         scroll_amount += delta.y;
@@ -5805,5 +5941,497 @@ mod super_hold_state_tests {
         let sent = pass(Vec::new(), Vec::new(), &mut window, PaneFocus::Active);
         assert_eq!(sent, Vec::<Vec<u8>>::new());
         assert_eq!(window, sides_with_super(ModifierSide::Left));
+    }
+}
+
+/// Ctrl + wheel zooms: one `ZoomIn` / `ZoomOut` per notch, deferred like the
+/// zoom keys, consumed (never reported to the application, never scrolling),
+/// and with any other modifier combination left on the ordinary wheel path.
+#[cfg(test)]
+mod zoom_wheel_tests {
+    use super::*;
+    use crate::gui::mouse::FreminalMousePosition;
+    use freminal_common::buffer_states::modes::mouse::MouseEncoding;
+    use freminal_windowing::ModifierSide;
+
+    const CTRL: Modifiers = Modifiers {
+        ctrl: true,
+        ..Modifiers::NONE
+    };
+
+    /// A primary-screen snapshot with scrollback to scroll through and the
+    /// given mouse-tracking mode.
+    fn snapshot(tracking: MouseTrack) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = tracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 124;
+        snap.max_scroll_offset = 100;
+        snap
+    }
+
+    fn wheel(unit: egui::MouseWheelUnit, y: f32, modifiers: Modifiers) -> Event {
+        Event::MouseWheel {
+            unit,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers,
+        }
+    }
+
+    fn line(y: f32, modifiers: Modifiers) -> Event {
+        wheel(egui::MouseWheelUnit::Line, y, modifiers)
+    }
+
+    /// 10 points is a quarter notch: exactly representable, so four of them
+    /// are exactly one notch.
+    fn quarter_notch(sign: f32, modifiers: Modifiers) -> Event {
+        wheel(egui::MouseWheelUnit::Point, 10.0 * sign, modifiers)
+    }
+
+    fn tracked_mouse() -> PreviousMouseState {
+        PreviousMouseState::new(
+            PointerButton::Primary,
+            false,
+            FreminalMousePosition::new(4, 2),
+            Modifiers::default(),
+        )
+    }
+
+    struct Outcome {
+        sent: Vec<InputEvent>,
+        deferred: Vec<KeyAction>,
+        carry_scroll: f32,
+    }
+
+    /// One frame through the real input path. `held` is the window's
+    /// modifier state at the end of the frame (what `InputState::modifiers`
+    /// reports); `sides` the physical Super state.
+    fn frame(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        held: Modifiers,
+        sides: SideModifiers,
+        events: Vec<Event>,
+    ) -> Outcome {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut input_state = InputState::default();
+        input_state.modifiers = held;
+        let mut sides = sides;
+        let table = KeyIdentityTable::resolve_pass(&events, &mut Vec::new(), &mut sides);
+        input_state.raw.events.extend(events);
+        let binding_map = BindingMap::default();
+        let result = write_input_to_terminal(WriteInputParams {
+            input: &input_state,
+            snap,
+            input_tx: &input_tx,
+            view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: PaneFocus::Active,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &table,
+            carry: InputCarryState {
+                last_reported_mouse_pos: Some(tracked_mouse()),
+                previous_key: None,
+                scroll_amount: 0.0,
+                text_modifiers: Modifiers::NONE,
+            },
+        });
+        Outcome {
+            sent: input_rx.try_iter().collect(),
+            deferred: result.deferred_actions,
+            carry_scroll: result.carry.scroll_amount,
+        }
+    }
+
+    fn ctrl_frame(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        events: Vec<Event>,
+    ) -> Outcome {
+        frame(snap, view_state, CTRL, SideModifiers::default(), events)
+    }
+
+    #[test]
+    fn ctrl_wheel_defers_one_zoom_step_per_line_notch() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        let up = ctrl_frame(&snap, &mut view_state, vec![line(1.0, CTRL)]);
+        assert_eq!(up.deferred, vec![KeyAction::ZoomIn]);
+        let down = ctrl_frame(&snap, &mut view_state, vec![line(-1.0, CTRL)]);
+        assert_eq!(down.deferred, vec![KeyAction::ZoomOut]);
+        let three = ctrl_frame(&snap, &mut view_state, vec![line(3.0, CTRL)]);
+        assert_eq!(three.deferred, vec![KeyAction::ZoomIn; 3]);
+        let page = ctrl_frame(
+            &snap,
+            &mut view_state,
+            vec![wheel(egui::MouseWheelUnit::Page, -1.0, CTRL)],
+        );
+        assert_eq!(
+            page.deferred,
+            vec![KeyAction::ZoomOut],
+            "one notch per page"
+        );
+    }
+
+    #[test]
+    fn ctrl_point_wheel_accumulates_below_a_notch_then_zooms_once() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        for _ in 0..3 {
+            let out = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(1.0, CTRL)]);
+            assert!(out.deferred.is_empty(), "under one notch zooms nothing");
+        }
+        let fourth = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(1.0, CTRL)]);
+        assert_eq!(fourth.deferred, vec![KeyAction::ZoomIn]);
+        let fifth = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(1.0, CTRL)]);
+        assert!(
+            fifth.deferred.is_empty(),
+            "the remainder starts over at zero"
+        );
+
+        // Several small deltas in one frame add up the same way.
+        let batch = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(-1.0, CTRL); 4]);
+        assert_eq!(batch.deferred, vec![KeyAction::ZoomOut]);
+    }
+
+    #[test]
+    fn reversing_the_wheel_drops_the_remainder() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        // +0.5 notch up, then -0.75 down: the half notch up must not eat
+        // into the downward gesture, so nothing is due yet...
+        let first = ctrl_frame(
+            &snap,
+            &mut view_state,
+            vec![quarter_notch(1.0, CTRL), quarter_notch(1.0, CTRL)],
+        );
+        assert_eq!(first.deferred, Vec::new());
+        let down = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(-1.0, CTRL); 3]);
+        assert_eq!(down.deferred, Vec::new());
+        // ...and one more quarter notch down completes a full notch (it
+        // would be only -0.5 had the upward remainder been kept).
+        let done = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(-1.0, CTRL)]);
+        assert_eq!(done.deferred, vec![KeyAction::ZoomOut]);
+    }
+
+    #[test]
+    fn releasing_ctrl_drops_the_remainder() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        let held = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(1.0, CTRL); 3]);
+        assert_eq!(held.deferred, Vec::new());
+        // A frame with Ctrl up and no events at all.
+        let released = frame(
+            &snap,
+            &mut view_state,
+            Modifiers::NONE,
+            SideModifiers::default(),
+            Vec::new(),
+        );
+        assert_eq!(released.deferred, Vec::new());
+        // Three quarters were pending; without the reset this would zoom.
+        let again = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(1.0, CTRL)]);
+        assert_eq!(again.deferred, Vec::new());
+    }
+
+    #[test]
+    fn a_plain_wheel_event_between_ctrl_events_drops_the_remainder() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        let out = ctrl_frame(
+            &snap,
+            &mut view_state,
+            vec![
+                quarter_notch(1.0, CTRL),
+                quarter_notch(1.0, CTRL),
+                quarter_notch(1.0, CTRL),
+                line(0.0, Modifiers::NONE),
+                quarter_notch(1.0, CTRL),
+            ],
+        );
+        assert_eq!(out.deferred, Vec::new());
+    }
+
+    #[test]
+    fn ctrl_wheel_is_never_reported_and_never_scrolls_under_mouse_tracking() {
+        for tracking in [
+            MouseTrack::XtMsex10,
+            MouseTrack::XtMseX11,
+            MouseTrack::XtMseBtn,
+            MouseTrack::XtMseAny,
+        ] {
+            let snap = snapshot(tracking.clone());
+            let mut view_state = ViewState::new();
+            let out = ctrl_frame(&snap, &mut view_state, vec![line(1.0, CTRL)]);
+            assert_eq!(out.deferred, vec![KeyAction::ZoomIn], "{tracking:?}");
+            assert!(
+                out.sent.is_empty(),
+                "{tracking:?}: no wheel report may reach the PTY, got {:?}",
+                out.sent
+            );
+            assert_eq!(view_state.scroll_offset, 0, "{tracking:?}");
+            assert!(out.carry_scroll.abs() < f32::EPSILON, "{tracking:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_wheel_never_scrolls_the_alternate_screen_or_the_scrollback() {
+        let mut snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+        let primary = ctrl_frame(&snap, &mut view_state, vec![line(1.0, CTRL)]);
+        assert_eq!(primary.deferred, vec![KeyAction::ZoomIn]);
+        assert!(primary.sent.is_empty(), "no scroll offset sent");
+        assert_eq!(view_state.scroll_offset, 0);
+
+        snap.is_alternate_screen = true;
+        let alternate = ctrl_frame(&snap, &mut view_state, vec![line(1.0, CTRL)]);
+        assert_eq!(alternate.deferred, vec![KeyAction::ZoomIn]);
+        assert!(alternate.sent.is_empty(), "no arrow keys sent");
+    }
+
+    #[test]
+    fn plain_wheel_is_unchanged() {
+        // Mouse tracking on: a wheel report, no zoom.
+        let snap = snapshot(MouseTrack::XtMseAny);
+        let mut view_state = ViewState::new();
+        let reported = frame(
+            &snap,
+            &mut view_state,
+            Modifiers::NONE,
+            SideModifiers::default(),
+            vec![line(1.0, Modifiers::NONE)],
+        );
+        assert_eq!(reported.deferred, Vec::new());
+        assert_eq!(reported.sent.len(), 1, "one wheel report");
+        assert!(
+            matches!(&reported.sent[0], InputEvent::Key(bytes) if bytes == b"\x1b[<64;5;3M"),
+            "{:?}",
+            reported.sent
+        );
+
+        // Mouse tracking off: scrolls the scrollback, no zoom.
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+        let scrolled = frame(
+            &snap,
+            &mut view_state,
+            Modifiers::NONE,
+            SideModifiers::default(),
+            vec![line(1.0, Modifiers::NONE)],
+        );
+        assert_eq!(scrolled.deferred, Vec::new());
+        assert_eq!(view_state.scroll_offset, 3, "three lines per notch");
+    }
+
+    #[test]
+    fn other_modifier_combinations_keep_the_ordinary_wheel_behaviour() {
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::NONE
+        };
+        let ctrl_mac_cmd = Modifiers {
+            ctrl: true,
+            mac_cmd: true,
+            ..Modifiers::NONE
+        };
+        let super_held = SideModifiers {
+            super_key: ModifierSide::Left,
+            ..SideModifiers::default()
+        };
+
+        for (name, modifiers, sides) in [
+            ("Ctrl+Shift", ctrl_shift, SideModifiers::default()),
+            ("Ctrl+Alt", ctrl_alt, SideModifiers::default()),
+            ("Ctrl+Cmd", ctrl_mac_cmd, SideModifiers::default()),
+            ("Ctrl+Super", CTRL, super_held),
+        ] {
+            // Tracking on: still reported, never zoomed.
+            let snap = snapshot(MouseTrack::XtMseAny);
+            let mut view_state = ViewState::new();
+            let out = frame(
+                &snap,
+                &mut view_state,
+                modifiers,
+                sides,
+                vec![line(1.0, modifiers)],
+            );
+            assert!(out.deferred.is_empty(), "{name}: no zoom");
+            assert_eq!(out.sent.len(), 1, "{name}: still reported");
+
+            // Tracking off: still scrolls.
+            let snap = snapshot(MouseTrack::NoTracking);
+            let mut view_state = ViewState::new();
+            let out = frame(
+                &snap,
+                &mut view_state,
+                modifiers,
+                sides,
+                vec![line(1.0, modifiers)],
+            );
+            assert!(out.deferred.is_empty(), "{name}: no zoom");
+            assert_eq!(view_state.scroll_offset, 3, "{name}: still scrolls");
+        }
+    }
+
+    #[test]
+    fn deferred_wheel_zoom_zooms_the_active_pane_and_requests_a_frame() {
+        use crate::gui::follow_up_frame::FollowUpFrame;
+        use crate::gui::test_support::gui_with_windows;
+        use freminal_common::config::Config;
+        use freminal_windowing::WindowId;
+
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let window_id = WindowId::for_test(1);
+        let mut win = gui.windows.remove(&window_id).expect("window 1 exists");
+        let base = gui.config.font.size;
+        let snap = snapshot(MouseTrack::XtMseAny);
+        let mut input_view = ViewState::new();
+
+        for (events, expected_size) in [
+            (vec![line(1.0, CTRL)], base + 1.0),
+            (vec![line(-1.0, CTRL)], base),
+            (vec![line(2.0, CTRL)], base + 2.0),
+        ] {
+            let out = ctrl_frame(&snap, &mut input_view, events);
+            assert_eq!(win.follow_up, FollowUpFrame::NotNeeded, "setup: idle");
+            for action in out.deferred {
+                gui.apply_deferred_action(action, &mut win, window_id);
+            }
+            assert_eq!(win.follow_up.take(), FollowUpFrame::Needed);
+            let effective = win
+                .tabs
+                .active_tab()
+                .active_pane()
+                .map(|pane| pane.view_state.effective_font_size(base));
+            assert_eq!(effective, Some(expected_size));
+        }
+    }
+
+    /// The search overlay suppresses typing, and with it the zoom keys, but
+    /// the wheel is not typing: Ctrl + wheel still zooms there and still
+    /// scrolls nothing, while the plain wheel keeps scrolling the scrollback.
+    mod search_overlay_open {
+        use super::*;
+
+        fn passthrough(
+            snap: &TerminalSnapshot,
+            view_state: &mut ViewState,
+            held: Modifiers,
+            events: Vec<Event>,
+        ) -> (ScrollPassthrough, Vec<InputEvent>) {
+            let (input_tx, input_rx) = crossbeam_channel::unbounded();
+            let mut input_state = InputState::default();
+            input_state.modifiers = held;
+            let table = KeyIdentityTable::resolve_pass(
+                &events,
+                &mut Vec::new(),
+                &mut SideModifiers::default(),
+            );
+            input_state.raw.events.extend(events);
+            let result = scroll_overlay_passthrough(
+                &input_state,
+                snap,
+                &input_tx,
+                view_state,
+                16.0,
+                0.0,
+                &table,
+            );
+            (result, input_rx.try_iter().collect())
+        }
+
+        #[test]
+        fn ctrl_wheel_zooms_and_writes_and_scrolls_nothing() {
+            for tracking in [MouseTrack::NoTracking, MouseTrack::XtMseAny] {
+                let snap = snapshot(tracking.clone());
+                let mut view_state = ViewState::new();
+                view_state.search_state.is_open = true;
+
+                let (up, sent) = passthrough(&snap, &mut view_state, CTRL, vec![line(1.0, CTRL)]);
+                assert_eq!(up.deferred_actions, vec![KeyAction::ZoomIn], "{tracking:?}");
+                assert!(!up.scrolled, "{tracking:?}");
+                assert!(sent.is_empty(), "{tracking:?}: nothing written to the PTY");
+                assert_eq!(view_state.scroll_offset, 0, "{tracking:?}");
+                assert!(up.carry.abs() < f32::EPSILON, "{tracking:?}");
+
+                let (down, sent) =
+                    passthrough(&snap, &mut view_state, CTRL, vec![line(-2.0, CTRL)]);
+                assert_eq!(
+                    down.deferred_actions,
+                    vec![KeyAction::ZoomOut; 2],
+                    "{tracking:?}"
+                );
+                assert!(sent.is_empty(), "{tracking:?}");
+                assert_eq!(view_state.scroll_offset, 0, "{tracking:?}");
+            }
+        }
+
+        #[test]
+        fn ctrl_point_wheel_accumulates_notches_across_frames() {
+            let snap = snapshot(MouseTrack::NoTracking);
+            let mut view_state = ViewState::new();
+            for _ in 0..3 {
+                let (out, _) =
+                    passthrough(&snap, &mut view_state, CTRL, vec![quarter_notch(1.0, CTRL)]);
+                assert_eq!(out.deferred_actions, Vec::new());
+            }
+            let (out, _) =
+                passthrough(&snap, &mut view_state, CTRL, vec![quarter_notch(1.0, CTRL)]);
+            assert_eq!(out.deferred_actions, vec![KeyAction::ZoomIn]);
+
+            // Ctrl released: the remainder is dropped.
+            passthrough(&snap, &mut view_state, CTRL, vec![quarter_notch(1.0, CTRL)]);
+            passthrough(&snap, &mut view_state, Modifiers::NONE, Vec::new());
+            let (out, _) =
+                passthrough(&snap, &mut view_state, CTRL, vec![quarter_notch(1.0, CTRL)]);
+            assert_eq!(out.deferred_actions, Vec::new());
+        }
+
+        #[test]
+        fn other_wheel_events_still_scroll_the_scrollback() {
+            let snap = snapshot(MouseTrack::NoTracking);
+            for modifiers in [
+                Modifiers::NONE,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Modifiers::NONE
+                },
+            ] {
+                let mut view_state = ViewState::new();
+                let (out, sent) = passthrough(
+                    &snap,
+                    &mut view_state,
+                    modifiers,
+                    vec![line(1.0, modifiers)],
+                );
+                assert!(out.deferred_actions.is_empty(), "{modifiers:?}");
+                assert!(out.scrolled, "{modifiers:?}");
+                assert_eq!(view_state.scroll_offset, 3, "{modifiers:?}");
+                assert_eq!(sent.len(), 1, "{modifiers:?}: the scroll offset update");
+            }
+        }
     }
 }

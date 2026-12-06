@@ -673,6 +673,14 @@ limit = 10000
 #     zoom_out        = "Ctrl+Minus"
 #     zoom_reset      = "Ctrl+0"
 #
+#     Ctrl + mouse wheel also zooms, and is not rebindable: wheel up zooms in
+#     and wheel down zooms out, one step per wheel notch (smooth and trackpad
+#     scrolling add up to notches). It needs Ctrl alone; Ctrl+Shift, Ctrl+Alt
+#     and Ctrl+Super + wheel keep their usual behaviour. The wheel event is
+#     consumed, so it is never reported to a mouse-aware application and never
+#     scrolls, even while the search box is open. The same three actions are in
+#     the Window menu.
+#
 #   UI:
 #     toggle_menu_bar = (unbound)
 #     open_settings   = "Ctrl+Shift+Comma"

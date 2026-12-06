@@ -1007,6 +1007,51 @@ impl CommandHistoryState {
     }
 }
 
+/// Whole-notch accumulator for Ctrl + wheel zoom.
+///
+/// A wheel notch is one `Line` unit of `1.0`. Smooth wheels and trackpads
+/// report many small pixel deltas instead, so each delta is converted to a
+/// fractional notch count and added to `pending`; only whole notches leave
+/// the accumulator, and the fractional remainder stays for the next event.
+/// Without it a trackpad would zoom once per reported pixel.
+///
+/// The accumulator is dropped ([`Self::reset`]) when the gesture that fed it
+/// ends: when Ctrl is released or any other modifier joins it, and when the
+/// wheel reverses direction, so a leftover fraction of an upward scroll can
+/// never cancel or complete the first notch of a downward one.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ZoomWheelAccumulator {
+    /// Fractional notches not yet reported; positive is wheel up.
+    pending: f32,
+}
+
+impl ZoomWheelAccumulator {
+    /// Add `notches` (positive = wheel up) and return the whole notches now
+    /// due, with the same sign. The sub-notch remainder is kept.
+    ///
+    /// A non-finite input is ignored: it would otherwise poison `pending`
+    /// permanently.
+    pub fn push(&mut self, notches: f32) -> i32 {
+        if !notches.is_finite() {
+            return 0;
+        }
+        if self.pending * notches < 0.0 {
+            // Direction reversed: the remainder belonged to the old gesture.
+            self.pending = 0.0;
+        }
+        self.pending += notches;
+        // `trunc` rounds toward zero so the remainder keeps its sign.
+        let whole = self.pending.trunc();
+        self.pending -= whole;
+        whole.approx_as::<i32>().unwrap_or(0)
+    }
+
+    /// Drop any pending fraction.
+    pub const fn reset(&mut self) {
+        self.pending = 0.0;
+    }
+}
+
 /// GUI-local view state for the terminal widget.
 ///
 /// A paste payload awaiting handling by the GUI layer.
@@ -1057,6 +1102,12 @@ pub struct ViewState {
     /// Accumulated scroll delta (in fractional lines) carried over between
     /// frames so sub-line scroll events are not lost.
     pub previous_scroll_amount: f32,
+
+    /// Whole-notch accumulator for Ctrl + wheel zoom. Kept apart from
+    /// `previous_scroll_amount`: that one counts scrollback pixels and is
+    /// carried through `InputCarryState`, while a zoom gesture never scrolls
+    /// and has its own reset rule (see [`ZoomWheelAccumulator`]).
+    pub zoom_wheel: ZoomWheelAccumulator,
 
     /// GUI-owned, per-pane state for the out-of-frame immediate PTY
     /// motion-report path. Read and written by
@@ -1282,6 +1333,7 @@ impl Default for ViewState {
             last_sent_size: (0, 0),
             previous_key: None,
             previous_scroll_amount: 0.0,
+            zoom_wheel: ZoomWheelAccumulator::default(),
             immediate_mouse_report: ImmediateMouseReportState::default(),
             selection: SelectionState::default(),
             pending_paste: None,
@@ -1897,6 +1949,40 @@ mod tests {
     use super::*;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::row_number::RowNumber;
+
+    #[test]
+    fn zoom_wheel_returns_whole_notches_and_keeps_the_remainder() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(0.5), 0);
+        assert_eq!(acc.push(0.75), 1, "1.25 notches: one now, 0.25 kept");
+        assert_eq!(acc.push(0.75), 1, "1.0 notches exactly");
+        assert_eq!(acc.push(-2.5), -2, "downward: sign preserved");
+        assert_eq!(
+            acc.push(-0.5),
+            -1,
+            "the downward remainder of -0.5 is kept and completes a notch"
+        );
+    }
+
+    #[test]
+    fn zoom_wheel_reversal_and_reset_drop_the_remainder() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(0.75), 0);
+        assert_eq!(acc.push(-0.5), 0, "reversed: starts again at -0.5");
+        assert_eq!(acc.push(-0.5), -1);
+
+        assert_eq!(acc.push(0.75), 0);
+        acc.reset();
+        assert_eq!(acc.push(0.25), 0, "reset: 0.25, not 1.0");
+    }
+
+    #[test]
+    fn zoom_wheel_ignores_non_finite_input() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(f32::NAN), 0);
+        assert_eq!(acc.push(f32::INFINITY), 0);
+        assert_eq!(acc.push(1.0), 1, "the accumulator is not poisoned");
+    }
 
     // ── Command-block folding ──────────────────────────────────────────
 

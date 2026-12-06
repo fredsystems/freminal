@@ -3700,6 +3700,13 @@ the `BindingMap`; Ctrl + wheel zoom as ruled above. Tests: each menu entry dispa
 action and requests a frame; Ctrl + wheel up/down zooms the active pane and requests a frame;
 with mouse reporting on, no wheel report reaches the PTY; plain wheel is unchanged.
 
+Done: Window menu gets Zoom In / Zoom Out / Reset Zoom via `menu_button_for` and
+`pending_menu_actions`. Ctrl alone + wheel defers `ZoomIn`/`ZoomOut` through
+`dispatch_binding_action` (one per notch, `ZoomWheelAccumulator` on `ViewState`, points
+converted by egui's `line_scroll_speed`), consumed, also while the search box is open
+(maintainer ruling). Wheel input is still not read while a modal, context menu, history palette
+or scrollbar drag holds it, so Ctrl + wheel does nothing there, as plain wheel.
+
 #### 155.2d — Shared producers wake their displays (R5 check, R6, R10, R12, R13, R14)
 
 Scope: `freminal/src/gui/toast/**`, `mod.rs`, `app_impl.rs`, `settings_dispatch.rs`,
