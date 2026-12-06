@@ -6743,6 +6743,26 @@ id a configured image. Option 3: a second base mirror at `2b39f783` (the integra
 Task 153, in `freminal-155-base153`) carries the two `evaluate_dirty_*` ids, so the dirty
 decision is also compared against a base that already has Task 153.
 
+**Re-capture after the shortcuts (2026-12-06, 22:46:18Z–22:49:13Z).** Same method (head dev
+shell, prebuilt binaries, interleaved base / base153 / head twice; quiet check before every side:
+PSI `some avg10` 0.00–0.70, vmstat idle 96.0–96.4%; logs before and after each side). Head
+`33962c17`. Criterion mean, run 1 / run 2:
+
+| ID                                        | Base 46a0 (ns) | Base153 (ns)  | Head (ns)     | vs 46a0         | vs base153    |
+| ----------------------------------------- | -------------- | ------------- | ------------- | --------------- | ------------- |
+| `evaluate_dirty_steady_frame`             | 62.46 / 62.32  | 63.20 / 62.57 | 66.40 / 66.21 | +6.3% / +6.2%   | +5.1% / +5.8% |
+| `evaluate_dirty_image_style_change`       | 62.62 / 63.13  | 62.93 / 62.91 | 64.97 / 64.48 | +3.8% / +2.1%   | +3.2% / +2.5% |
+| `stage_chrome_steady_frame`               | 61.46 / 59.68  | —             | 32.90 / 33.58 | −46.5% / −43.7% | —             |
+| `pointer_gate_move_within_content`        | 87.13 / 90.12  | —             | 99.01 / 99.19 | +13.6% / +10.1% | —             |
+| `pointer_gate_move_into_fold_placeholder` | 88.14 / 90.41  | —             | 99.94 / 98.98 | +13.4% / +9.5%  | —             |
+
+Chrome staging is now 44–47% faster than the base. Still over the gate on both runs for 155's
+own reasons: `evaluate_dirty_steady_frame` against base153 (+5.1% / +5.8%; Task 153's own share is
+the base153-vs-46a0 difference, about +1%) and both pointer-gate ids (+10–14%). The
+within-content move runs before any placeholder is published, so the hover-sampling shortcut
+applies there; the remaining cost is outside the sampling (the per-endpoint hover-target lookup
+and the larger observation). The task stopped again for the orchestrator's ruling.
+
 **Cleanup entries (Task 155).**
 
 - **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,
