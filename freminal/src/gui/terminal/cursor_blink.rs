@@ -312,6 +312,7 @@ mod cursor_blink_phase_tests {
             screen_row: Some(0),
             appearance: CursorAppearance::Hollow,
             color_override: None,
+            quad: None,
         }));
 
         // Focus returns during a skipped frame, which re-anchors on its own

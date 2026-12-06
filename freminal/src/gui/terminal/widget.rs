@@ -57,8 +57,8 @@ use super::{
     cursor_appearance::{CursorAppearance, CursorFocus, CursorVisibility, EchoState},
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
     frame_dirty::{
-        CursorFrame, CursorFrameInputs, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry,
-        FrameDirtyObservations, VertexRebuild, evaluate_frame_dirty_state,
+        CursorFrame, CursorFrameInputs, CursorQuadRect, DrawnCursor, FrameDirtyContext,
+        FrameDirtyGeometry, FrameDirtyObservations, VertexRebuild, evaluate_frame_dirty_state,
     },
     input::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
@@ -1553,6 +1553,12 @@ pub struct PaneRenderCache {
     /// Cursor screen row from the most recently drawn frame. This advances
     /// only after damage has consumed the old row and never on `skip_draw`.
     pub(super) previous_cursor_screen_row: Option<usize>,
+    /// The pixel rect of the cursor quad on screen after the most recently
+    /// drawn frame, or `None` when that frame drew no cursor (hidden, or a
+    /// blinking cursor in its off phase). Advances only on a drawn frame, never
+    /// on `skip_draw`, and is the extent the *next* frame must repaint when the
+    /// cursor moves or disappears.
+    pub(super) previous_cursor_quad: Option<CursorQuadRect>,
     /// How the cursor was drawn in the most recently rendered frame
     /// (visibility and focus-driven shape together: a hidden-to-hollow or
     /// solid-to-hollow switch is a change even when the cursor did not move).
@@ -1869,6 +1875,7 @@ impl PaneRenderCache {
             previous_cursor_focus: CursorFocus::Focused,
             previous_cursor_pos: freminal_common::buffer_states::cursor::CursorPos::default(),
             previous_cursor_screen_row: None,
+            previous_cursor_quad: None,
             previous_cursor_appearance: CursorAppearance::Hidden,
             previous_cursor_color_override: None,
             last_rendered_visible: None,
@@ -3596,6 +3603,11 @@ impl FreminalTerminalWidget {
             };
             let cursor_animating = dirty.cursor_animating;
             let anim_tick = dirty.image_anim_tick;
+            // The cursor quad on screen after this frame. The no-op reuse
+            // branch redraws nothing, so the previous quad stays on screen;
+            // each arm that rebuilds cursor geometry overwrites this with what
+            // it actually emitted.
+            let mut drawn_quad = cache.previous_cursor_quad;
 
             // Default: this pane rendered no change (the no-op reuse branch).
             // The cursor-only and full-rebuild branches below overwrite this
@@ -3741,11 +3753,11 @@ impl FreminalTerminalWidget {
                 // (`None` cannot reach here -- see
                 // `patch_cursor_only_deco_verts`.)
                 let range = rs.cursor_vert_range;
-                rs.cursor_vert_range = Some(patch_cursor_only_deco_verts(
-                    &mut rs.deco_verts,
-                    range,
-                    &cursor_verts,
-                ));
+                let patched =
+                    patch_cursor_only_deco_verts(&mut rs.deco_verts, range, &cursor_verts);
+                rs.cursor_vert_range = Some(patched);
+                drop(rs);
+                drawn_quad = CursorQuadRect::drawn(&cursor_draw, cell_w, cell_h, patched);
             } else if let Some(full_rebuild_damage) = full_rebuild {
                 // Full rebuild path: the whole pane changed, so the frame
                 // must clear + present fully -- or, when the change is
@@ -4033,6 +4045,7 @@ impl FreminalTerminalWidget {
                         }
                     }
                     rs_ref.cursor_vert_range = Some(cursor_range);
+                    drawn_quad = CursorQuadRect::drawn(&cursor_draw, cell_w, cell_h, cursor_range);
                     rs_ref.cell_width_px = f32::approx_from(cell_w).unwrap_or(0.0);
                     rs_ref.cell_height_px = f32::approx_from(cell_h).unwrap_or(0.0);
                     rs_ref.bg_opacity = bg_opacity;
@@ -4189,6 +4202,7 @@ impl FreminalTerminalWidget {
                 screen_row: dirty.cursor_screen_row,
                 appearance: cursor_appearance,
                 color_override: snap.cursor_color_override,
+                quad: drawn_quad,
             })
         };
 

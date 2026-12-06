@@ -5867,6 +5867,10 @@ What: `DrawnCursor` records the pixel rect of the quad actually drawn (from
 appearance), or "none drawn". Draw and damage then read one source of truth. No damage
 behaviour changes yet.
 
+Done: `CursorQuadRect` (from `pixel_origin`, width x `x_scale`), recorded as
+`DrawnCursor::quad` / `PaneRenderCache::previous_cursor_quad`; "drawn" is the builder's
+`CursorVertRange::len > 0`, and the no-op reuse branch keeps the previous quad.
+
 #### 153.2 — Bounded full-rebuild path: cursor rects beside the row runs
 
 Scope: `widget.rs` (`build_bounded_damage`, `BoundedDamageSpans`, the
