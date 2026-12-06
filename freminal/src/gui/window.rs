@@ -16,6 +16,7 @@ use super::{
     tabs::TabId,
     tabs::TabManager,
     terminal::FreminalTerminalWidget,
+    terminal::key_identity::KeyIdentityTable,
     window_lifecycle::WindowLifecycleRequests,
 };
 
@@ -642,6 +643,27 @@ pub(super) struct PerWindowState {
 }
 
 impl PerWindowState {
+    /// Resolve this window's queued key records against the egui events of
+    /// the current pass and install the resulting table on the window's
+    /// terminal widget, for every pane shown during the pass.
+    ///
+    /// Runs once per `update` pass, before anything that can return early and
+    /// whether or not any pane runs its input path: a modifier press or
+    /// release in a frame where input is suppressed is never lost, because the
+    /// queue is emptied and `key_side_modifiers` advanced regardless. A later
+    /// pass of the same frame finds an empty queue and no events, and so
+    /// installs an empty table.
+    pub(super) fn resolve_key_pass(&mut self, ctx: &egui::Context) {
+        let key_identities = ctx.input(|input| {
+            KeyIdentityTable::resolve_pass(
+                &input.raw.events,
+                &mut self.pending_key_records,
+                &mut self.key_side_modifiers,
+            )
+        });
+        self.terminal_widget.set_key_identities(key_identities);
+    }
+
     /// Destroy every pane renderer retired since the last frame.
     /// Returns how many were destroyed.
     ///
@@ -1820,6 +1842,104 @@ mod held_pointer_button_tests {
             held, None,
             "releasing a button that the escape hatch declined to arm \
               must leave the (already-None) state untouched"
+        );
+    }
+}
+
+#[cfg(test)]
+mod key_pass_tests {
+    //! [`PerWindowState::resolve_key_pass`] resolves a window's queued key
+    //! records against the egui events of the pass and hands the table to the
+    //! window's terminal widget.
+
+    use crate::gui::test_support::gui_with_windows;
+    use freminal_common::config::Config;
+    use freminal_windowing::{
+        App as _, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
+        ModifierSide, SideModifiers, WindowId,
+    };
+    use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey};
+
+    /// An Up arrow press, as the windowing layer reports it with Super held,
+    /// that produced the pass's event at index 0.
+    fn arrow_up_with_super_held() -> KeyRecord {
+        KeyRecord {
+            physical_key: PhysicalKey::Code(KeyCode::ArrowUp),
+            location: KeyLocation::Standard,
+            logical_key: Key::Named(NamedKey::ArrowUp),
+            key_without_modifiers: Key::Named(NamedKey::ArrowUp),
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides: SideModifiers {
+                super_key: ModifierSide::Left,
+                ..SideModifiers::default()
+            },
+            emitted: EmittedEvents {
+                key: Some(EventIndex::new(0)),
+                ..EmittedEvents::default()
+            },
+            queued_at: EventIndex::new(0),
+        }
+    }
+
+    /// Run one egui pass over `events` in a headless context and return the
+    /// context, so `ctx.input` reports those events as the pass's raw input.
+    fn context_after_pass(events: Vec<egui::Event>) -> egui::Context {
+        let ctx = egui::Context::default();
+        let raw_input = egui::RawInput {
+            events,
+            ..egui::RawInput::default()
+        };
+        // No painter consumes this pass, so the texture deltas it carries must
+        // be defused explicitly.
+        ctx.run_ui(raw_input, |_| {}).drop_without_applying_deltas();
+        ctx
+    }
+
+    #[test]
+    fn pass_takes_the_queue_advances_the_modifiers_and_installs_the_table() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let id = WindowId::for_test(1);
+        gui.on_key_record(id, arrow_up_with_super_held());
+
+        let ctx = context_after_pass(vec![egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: Some(egui::Key::ArrowUp),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let window = gui.windows.get_mut(&id).expect("the fixture window exists");
+        assert!(!window.key_side_modifiers.super_key.is_held());
+
+        window.resolve_key_pass(&ctx);
+
+        assert!(
+            window.pending_key_records.is_empty(),
+            "the queue is taken once per pass"
+        );
+        assert!(
+            window.key_side_modifiers.super_key.is_held(),
+            "the window's modifier state advances from the record"
+        );
+        let table = window.terminal_widget.key_identities();
+        assert_eq!(table.len(), 1, "the table covers the pass's one event");
+        assert!(
+            table.identity_at(0).is_some(),
+            "the record resolves to the event it produced"
+        );
+
+        // A later pass of the frame finds an empty queue and no events.
+        let later = context_after_pass(Vec::new());
+        window.resolve_key_pass(&later);
+
+        assert!(window.terminal_widget.key_identities().is_empty());
+        assert!(
+            window.key_side_modifiers.super_key.is_held(),
+            "an empty pass carries the held state forward"
         );
     }
 }

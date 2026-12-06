@@ -5713,6 +5713,7 @@ The other findings:
   overlay open, and asserts that `key_side_modifiers` advanced and the queue is empty.
 - **Scheduling:** Phase 2 (`task-137/keyboard-encoder`), before the first K-item that
   consumes `KeyIdentity`. Placed in 137.5 (narrowed seam; see the Phase 2 findings).
+- **Done** in 137.5.
 
 ### Phase 2: activation (2026-12-06)
 
@@ -6093,6 +6094,16 @@ Sequencing:
   - No change to `show`'s parameters.
   - No helper extracted only for a test, apart from the prologue, which 137.C5 names and which
     is one cohesive unit: the window's key state, resolved once per pass.
+
+**Done** (2026-12-06). `PerWindowState::resolve_key_pass` is called first after
+`windows.remove`. `ShowHarness` lives in `freminal/src/gui/test_support.rs` (the contract's
+`terminal/test_support.rs` path does not exist). Seven tests: one prologue test (`window.rs`)
+and six `show_frame_tests` (`widget.rs`), each shown to fail when its arm, the gate, or the
+table hand-off is broken. The cursor-only premise holds once the first frame touches the
+bottom row: a buffer grows rows only down to the cursor, so a `CUP` to a new lower row
+changes `row_epochs` by itself. Untested, as listed: the prologue's position before the two
+later early returns, the `PaintCallback`, and `update`'s damage aggregation. Closes 137.C5
+and 153.C2.
 
 ##### 137.6 — Side tracker: macOS no-side, AltGr focus-in (152.C1, 137.C4)
 
@@ -7101,6 +7112,7 @@ Same procedure. The quiet test passed before every side (PSI some avg10 0.00, id
   helper only to make a test possible (`freminal-extend-or-extract`).
 - Verification: tests that fail if any arm records the wrong quad, through `show()` itself.
 - Scheduled: Task 137 Phase 2, with 137.C5 (one GUI frame-path harness). Placed in 137.5.
+- Done in 137.5 (`show_frame_tests` in `widget.rs`).
 
 **Out of scope.** Presenting several rects instead of one bounding box
 (`PresentRegion::Region` is a single `DamageRect`). That is measured in Task 156.

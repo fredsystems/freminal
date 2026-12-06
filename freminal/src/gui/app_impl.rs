@@ -38,7 +38,6 @@ use super::terminal::cursor_appearance::{
     cursor_focus, resolve_cursor_appearance,
 };
 use super::terminal::input::PaneFocus;
-use super::terminal::key_identity::KeyIdentityTable;
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
 use super::view_state;
 use super::visual_preview::ShaderErrorRoute;
@@ -1562,19 +1561,13 @@ impl freminal_windowing::App for FreminalGui {
             return;
         };
 
-        // Resolve this pass's key records against its egui events. Done here,
-        // before any early return below and whether or not any pane runs its
-        // input path, so a modifier press or release in a frame where input
-        // is suppressed is never lost; every pane reads the same table. A
-        // later pass of the frame finds an empty queue and empty events.
-        let key_identities = ctx.input(|input| {
-            KeyIdentityTable::resolve_pass(
-                &input.raw.events,
-                &mut win.pending_key_records,
-                &mut win.key_side_modifiers,
-            )
-        });
-        win.terminal_widget.set_key_identities(key_identities);
+        // Resolve this pass's key records against its egui events. First, so
+        // that it runs before any early return below and whether or not any
+        // pane runs its input path: a modifier press or release in a frame
+        // where input is suppressed is never lost, and every pane reads the
+        // same table. A later pass of the frame finds an empty queue and
+        // empty events.
+        win.resolve_key_pass(ctx);
 
         // Keep the OSC 99 notification service's wake-up pointed at a window
         // that exists: this one is rendering right now.

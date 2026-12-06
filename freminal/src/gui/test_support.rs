@@ -7,12 +7,16 @@
 //! [`FreminalGui`]: panes whose `input_tx` is observable, windows made of
 //! them, and an app holding those windows.
 //!
+//! It also holds a headless harness that runs the terminal widget's `show`
+//! over real snapshots, frame by frame.
+//!
 //! None of it spawns a PTY or a notification service.
 
 use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
 
 use arc_swap::ArcSwap;
 use clap::Parser;
+use conv2::ConvUtil;
 use crossbeam_channel::Receiver;
 use freminal_common::args::Args;
 use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
@@ -182,4 +186,178 @@ pub(super) fn gui_with_windows(
         panes.push(pane_ids.into_iter().zip(receivers).collect());
     }
     (gui, panes)
+}
+
+/// The number of columns every [`ShowHarness`] pane is sized to.
+const HARNESS_COLS: u16 = 40;
+/// The number of rows every [`ShowHarness`] pane is sized to.
+const HARNESS_ROWS: u16 = 12;
+
+/// A pixel count as `f32`. A cell dimension is a few dozen pixels, far inside
+/// what `u16` (and so a lossless `f32` conversion) holds.
+fn pixels_f32(pixels: u32) -> f32 {
+    f32::from(u16::try_from(pixels).unwrap_or(u16::MAX))
+}
+
+/// A terminal widget that [`FreminalTerminalWidget::show`] can be driven
+/// through, frame by frame, without a window or a GL context.
+///
+/// `show` touches GL only inside the `PaintCallback` closure it registers for
+/// egui's paint phase. The harness runs `show` inside a headless egui pass and
+/// discards the pass output unpainted, so that closure never runs: everything
+/// `show` decides on the CPU (the dirty evaluation, the cursor-quad baselines,
+/// the pane damage, the input path) is exercised, and nothing it would draw is.
+///
+/// The harness holds the pieces one pane needs: the widget, its render state
+/// and cache, the view state, the channels, a present region and a binding
+/// map. Snapshots come from a headless emulator sized to the harness grid,
+/// with a steady cursor and the cursor trail off, so the cursor's blink phase
+/// and glide never contribute to a frame's outcome.
+pub(super) struct ShowHarness {
+    /// The egui context every pass runs in.
+    pub(super) ctx: egui::Context,
+    pub(super) widget: FreminalTerminalWidget,
+    pub(super) render_state: Arc<Mutex<super::terminal::RenderState>>,
+    pub(super) cache: super::terminal::PaneRenderCache,
+    pub(super) view_state: ViewState,
+    /// Receives what the pane's input path sends to the PTY.
+    pub(super) input_rx: Receiver<InputEvent>,
+    input_tx: crossbeam_channel::Sender<InputEvent>,
+    clipboard_rx: Receiver<String>,
+    search_buffer_rx: Receiver<SearchCorpus>,
+    present_region: Arc<Mutex<freminal_windowing::PresentRegion>>,
+    binding_map: freminal_common::keybindings::BindingMap,
+    command_blocks: freminal_common::config::CommandBlocksConfig,
+    emulator: freminal_terminal_emulator::interface::TerminalEmulator,
+    /// Keeps the emulator's reply channel open and drained.
+    _pty_write_rx: Receiver<freminal_terminal_emulator::io::PtyWrite>,
+    screen_rect: egui::Rect,
+}
+
+impl ShowHarness {
+    /// A harness over the default configuration with the cursor trail off.
+    pub(super) fn new() -> Self {
+        let mut config = Config::default();
+        config.cursor.trail = false;
+        let ctx = egui::Context::default();
+        let widget = FreminalTerminalWidget::new(&ctx, &config)
+            .unwrap_or_else(|e| panic!("terminal widget: {e}"));
+
+        let (cell_w, cell_h) = widget.cell_size();
+        let (mut emulator, pty_write_rx) =
+            freminal_terminal_emulator::interface::TerminalEmulator::new_headless(None);
+        emulator
+            .set_win_size(
+                usize::from(HARNESS_COLS),
+                usize::from(HARNESS_ROWS),
+                usize::try_from(cell_w).unwrap_or(1),
+                usize::try_from(cell_h).unwrap_or(1),
+            )
+            .unwrap_or_else(|e| panic!("emulator size: {e}"));
+        // DECSCUSR 2: a steady block cursor.
+        emulator.handle_incoming_data(b"\x1b[2 q");
+
+        // The grid plus a margin, in logical points (the context scale is 1).
+        let screen_rect = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                f32::from(HARNESS_COLS).mul_add(pixels_f32(cell_w), 40.0),
+                f32::from(HARNESS_ROWS).mul_add(pixels_f32(cell_h), 40.0),
+            ),
+        );
+
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
+        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded(1);
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+
+        Self {
+            ctx,
+            widget,
+            render_state: super::terminal::new_render_state(window_post),
+            cache: super::terminal::PaneRenderCache::new(),
+            view_state: ViewState::new(),
+            input_rx,
+            input_tx,
+            clipboard_rx,
+            search_buffer_rx,
+            present_region: Arc::new(Mutex::new(freminal_windowing::PresentRegion::Full)),
+            binding_map: freminal_common::keybindings::BindingMap::default(),
+            command_blocks: Config::default().command_blocks,
+            emulator,
+            _pty_write_rx: pty_write_rx,
+            screen_rect,
+        }
+    }
+
+    /// Feed `bytes` to the harness's emulator and snapshot the result.
+    pub(super) fn feed(&mut self, bytes: &[u8]) -> TerminalSnapshot {
+        self.emulator.handle_incoming_data(bytes);
+        self.emulator.build_snapshot()
+    }
+
+    /// The cell size the widget measured, in physical pixels as `f32`.
+    pub(super) fn cell_size_f32(&self) -> (f32, f32) {
+        let (cell_w, cell_h) = self.widget.cell_size();
+        (pixels_f32(cell_w), pixels_f32(cell_h))
+    }
+
+    /// The framebuffer height in physical pixels that `show` derives from the
+    /// harness's screen rect (the context scale is 1).
+    pub(super) fn framebuffer_height_px(&self) -> i32 {
+        self.screen_rect
+            .max
+            .y
+            .ceil()
+            .approx_as_by::<i32, conv2::RoundToNearest>()
+            .unwrap_or(0)
+    }
+
+    /// Run `show` for the active pane over `snap` in one headless egui pass
+    /// whose raw input carries `events`, then discard the pass output.
+    pub(super) fn show_frame(&mut self, snap: &TerminalSnapshot, events: Vec<egui::Event>) {
+        let raw_input = egui::RawInput {
+            screen_rect: Some(self.screen_rect),
+            events,
+            ..egui::RawInput::default()
+        };
+        // Named so the call below does not pass bare `true` / `false`.
+        let ui_overlay_open = false;
+        let border_drag_active = false;
+        let is_echo_off = false;
+        let is_active_pane = true;
+        let mut pending_copy = false;
+        let output = self.ctx.run_ui(raw_input, |ui| {
+            let _ = self.widget.show(
+                ui,
+                snap,
+                &mut self.view_state,
+                &self.render_state,
+                &mut self.cache,
+                &self.input_tx,
+                &self.clipboard_rx,
+                &self.search_buffer_rx,
+                ui_overlay_open,
+                border_drag_active,
+                1.0,
+                0.5,
+                freminal_common::config::BackgroundImageMode::Cover,
+                &self.command_blocks,
+                0.0,
+                &self.binding_map,
+                is_echo_off,
+                is_active_pane,
+                super::frame_drain::WindowFocus::Focused,
+                PaneId::first(),
+                None,
+                &mut pending_copy,
+                &[],
+                &self.present_region,
+                super::terminal::SplitBorderHover::Clear,
+            );
+        });
+        // No painter consumes this pass, so the texture deltas it carries must
+        // be defused explicitly.
+        output.drop_without_applying_deltas();
+    }
 }

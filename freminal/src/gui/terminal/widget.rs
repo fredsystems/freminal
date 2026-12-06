@@ -2960,6 +2960,13 @@ impl FreminalTerminalWidget {
         self.key_identities = table;
     }
 
+    /// The table installed for the current pass, so a test can check what a
+    /// pass handed to the widget.
+    #[cfg(test)]
+    pub(in crate::gui) const fn key_identities(&self) -> &KeyIdentityTable {
+        &self.key_identities
+    }
+
     /// Returns the authoritative cell size in integer pixels `(width, height)`.
     ///
     /// Computed once from swash font metrics and updated on font change.
@@ -9665,5 +9672,261 @@ mod pane_cursor_focus_geometry_tests {
         both.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
         widget.apply_config_changes(&ctx, &right, &both);
         assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Both);
+    }
+}
+
+/// What `show` records and reports across frames, driven through `show`
+/// itself in a headless egui pass over real emulator snapshots.
+///
+/// The harness never runs the paint callback, so none of this covers what is
+/// drawn: it covers which render arm a frame takes, the cursor quad each arm
+/// leaves as the baseline for the next frame, and the pane damage each arm
+/// reports. Expected quads and rects are worked out from literal cell
+/// coordinates, never through the code under test.
+#[cfg(test)]
+mod show_frame_tests {
+    use super::*;
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+    use crate::gui::terminal::key_identity::KeyIdentityTable;
+    use crate::gui::test_support::ShowHarness;
+    use freminal_windowing::{
+        EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition, ModifierSide,
+        SideModifiers,
+    };
+    use winit::keyboard::{KeyCode, KeyLocation, NamedKey, PhysicalKey};
+
+    /// Touches the bottom row so the buffer holds every row of the grid, then
+    /// puts the cursor on the third row, fourth column (zero-based `(3, 2)`).
+    /// A buffer only grows rows down to the cursor, so without the first move
+    /// a later cursor move to a lower row would add rows and change the
+    /// snapshot's row epochs by itself.
+    const GRID_WITH_CURSOR_AT_3_2: &[u8] = b"\x1b[12;1H\x1b[3;4H";
+
+    /// The quad a steady block cursor at `(col, row)` is drawn as.
+    fn quad_at(harness: &ShowHarness, col: u16, row: u16) -> CursorQuadRect {
+        let (cell_w, cell_h) = harness.cell_size_f32();
+        CursorQuadRect {
+            x: f32::from(col) * cell_w,
+            y: f32::from(row) * cell_h,
+            width: cell_w,
+            height: cell_h,
+        }
+    }
+
+    /// The damage rect for `cells` (top-left origin, viewport-relative), under
+    /// the viewport the last frame published.
+    fn rect_of(harness: &ShowHarness, cells: &[(f32, f32, f32, f32)]) -> PaneDamageRect {
+        let terminal_rect = harness.cache.pointer_report_inputs.terminal_rect;
+        PaneDamageRect::from_cursor_cells(
+            terminal_rect.min.x,
+            terminal_rect.min.y,
+            harness.framebuffer_height_px(),
+            cells,
+        )
+        .expect("the literal cells lie inside the framebuffer")
+    }
+
+    /// The rect of the cell a quad covers.
+    fn cell_rect(harness: &ShowHarness, quad: CursorQuadRect) -> PaneDamageRect {
+        rect_of(harness, &[quad.as_damage_cell()])
+    }
+
+    /// The full-width rect of one screen row.
+    fn row_rect(harness: &ShowHarness, row: u16) -> PaneDamageRect {
+        let (_, cell_h) = harness.cell_size_f32();
+        let width = harness.cache.pointer_report_inputs.terminal_rect.width();
+        rect_of(harness, &[(0.0, f32::from(row) * cell_h, width, cell_h)])
+    }
+
+    /// Show a first frame with the cursor at `(3, 2)`, which takes the full
+    /// rebuild arm because nothing was built yet. Returns its snapshot.
+    fn first_frame(harness: &mut ShowHarness) -> TerminalSnapshot {
+        let snap = harness.feed(GRID_WITH_CURSOR_AT_3_2);
+        harness.show_frame(&snap, Vec::new());
+        snap
+    }
+
+    #[test]
+    fn first_frame_full_rebuild_records_the_drawn_cursor_quad() {
+        let mut harness = ShowHarness::new();
+        assert_eq!(harness.cache.previous_cursor_quad, None);
+
+        first_frame(&mut harness);
+
+        assert_eq!(
+            harness.cache.previous_cursor_quad,
+            Some(quad_at(&harness, 3, 2)),
+            "the full rebuild must record the quad it just emitted"
+        );
+        assert_ne!(
+            harness.cache.last_frame_cursor_damage,
+            PaneFrameDamage::Unchanged,
+            "a first frame has everything to draw"
+        );
+    }
+
+    #[test]
+    fn unchanged_frame_reuses_the_previous_quad_and_reports_no_damage() {
+        let mut harness = ShowHarness::new();
+        let snap = first_frame(&mut harness);
+        let drawn = Some(quad_at(&harness, 3, 2));
+        assert_eq!(harness.cache.previous_cursor_quad, drawn);
+
+        harness.show_frame(&snap, Vec::new());
+
+        assert_eq!(
+            harness.cache.previous_cursor_quad, drawn,
+            "a frame that redraws nothing leaves the quad on screen as the baseline"
+        );
+        assert_eq!(
+            harness.cache.last_frame_cursor_damage,
+            PaneFrameDamage::Unchanged
+        );
+    }
+
+    #[test]
+    fn cursor_only_frame_records_the_new_quad_and_damages_both() {
+        let mut harness = ShowHarness::new();
+        let before = first_frame(&mut harness);
+        let old = quad_at(&harness, 3, 2);
+
+        // Moving the cursor must not touch any row's content epoch, or this
+        // is not a cursor-only frame.
+        let after = harness.feed(b"\x1b[6;8H");
+        assert_eq!(
+            *after.row_epochs, *before.row_epochs,
+            "a bare cursor move must leave every row epoch unchanged"
+        );
+
+        harness.show_frame(&after, Vec::new());
+
+        let new = quad_at(&harness, 7, 5);
+        assert_eq!(harness.cache.previous_cursor_quad, Some(new));
+        assert_eq!(
+            harness.cache.last_frame_cursor_damage,
+            PaneFrameDamage::CursorOnly(Some(rect_of(
+                &harness,
+                &[new.as_damage_cell(), old.as_damage_cell()]
+            )))
+        );
+    }
+
+    #[test]
+    fn content_change_with_a_moved_cursor_damages_the_row_and_both_quads() {
+        let mut harness = ShowHarness::new();
+        first_frame(&mut harness);
+        let old = quad_at(&harness, 3, 2);
+
+        // Text on row 5 moves the cursor to `(1, 5)`.
+        let snap = harness.feed(b"\x1b[6;1Hx");
+        harness.show_frame(&snap, Vec::new());
+
+        let new = quad_at(&harness, 1, 5);
+        assert_eq!(
+            harness.cache.previous_cursor_quad,
+            Some(new),
+            "the full rebuild must record the fresh quad"
+        );
+        assert_eq!(
+            harness.cache.last_frame_cursor_damage,
+            PaneFrameDamage::Region(vec![
+                row_rect(&harness, 5),
+                cell_rect(&harness, old),
+                cell_rect(&harness, new),
+            ]),
+            "a moved cursor adds its previous and current quads to the changed row"
+        );
+    }
+
+    #[test]
+    fn content_change_with_a_still_cursor_damages_only_the_row() {
+        let mut harness = ShowHarness::new();
+        first_frame(&mut harness);
+        let still = quad_at(&harness, 3, 2);
+
+        // Text on row 5, then back to where the cursor was.
+        let snap = harness.feed(b"\x1b[6;1Hx\x1b[3;4H");
+        harness.show_frame(&snap, Vec::new());
+
+        assert_eq!(harness.cache.previous_cursor_quad, Some(still));
+        assert_eq!(
+            harness.cache.last_frame_cursor_damage,
+            PaneFrameDamage::Region(vec![row_rect(&harness, 5)]),
+            "an unchanged cursor contributes no quad to a content-only change"
+        );
+    }
+
+    fn arrow_up_with_super_record() -> KeyRecord {
+        let key = winit::keyboard::Key::Named(NamedKey::ArrowUp);
+        KeyRecord {
+            physical_key: PhysicalKey::Code(KeyCode::ArrowUp),
+            location: KeyLocation::Standard,
+            key_without_modifiers: key.clone(),
+            logical_key: key,
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides: SideModifiers {
+                super_key: ModifierSide::Left,
+                ..SideModifiers::default()
+            },
+            emitted: EmittedEvents {
+                key: Some(EventIndex::new(0)),
+                ..EmittedEvents::default()
+            },
+            queued_at: EventIndex::new(0),
+        }
+    }
+
+    fn arrow_up_events() -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: Some(egui::Key::ArrowUp),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    /// The key bytes the pane has sent to the PTY since the last call.
+    fn sent_keys(harness: &ShowHarness) -> Vec<Vec<u8>> {
+        harness
+            .input_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                InputEvent::Key(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The table the widget holds reaches the pane's input path through
+    /// `show`: the same Up arrow encodes with Super held under a table built
+    /// from a Super record, and plain under an empty one.
+    #[test]
+    fn show_hands_the_key_identity_table_to_the_input_path() {
+        let mut harness = ShowHarness::new();
+        let snap = first_frame(&mut harness);
+        let _ = sent_keys(&harness);
+
+        let events = arrow_up_events();
+        let mut pending = vec![arrow_up_with_super_record()];
+        let mut window_sides = SideModifiers::default();
+        let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window_sides);
+        harness.widget.set_key_identities(table);
+        harness.show_frame(&snap, events);
+        assert_eq!(
+            sent_keys(&harness),
+            vec![b"\x1b[1;9A".to_vec()],
+            "the record's Super state must reach the encoder"
+        );
+
+        harness
+            .widget
+            .set_key_identities(KeyIdentityTable::default());
+        harness.show_frame(&snap, arrow_up_events());
+        assert_eq!(sent_keys(&harness), vec![b"\x1b[A".to_vec()]);
     }
 }
