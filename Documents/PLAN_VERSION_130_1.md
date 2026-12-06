@@ -1741,7 +1741,16 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   rustc-hash internals, guarded by the golden-key test); hash ASCII runs as length-prefixed
   byte slices (keys change, not persisted); two-lane hashing (keys change); Task 156's row-hash
   skip covers it only if `shape_visible` takes row identity and the bench passes it.
-  Schedule: awaiting the orchestrator's ruling; Task 134 cannot pass its gate until then.
+  **User ruling (2026-12-06):** candidate 2 only (length-prefixed ASCII runs through the
+  hasher's public `write`, allocation-free; keys change, golden-key test replaced by distinctness,
+  identity and a new golden constant). Candidate 1 not taken (made redundant by 2, depends on
+  rustc-hash internals). Candidate 3 (two lanes) is a possible later pass only if 2 is measured
+  insufficient.
+  **Candidate 2 done.** `hash_ascii_run` (discriminant, whole-run length, bytes in 64-byte
+  stack chunks through `Hasher::write`); tests: distinct keys (run boundaries across a non-ASCII
+  char or a space, single char, widths, tags, offset, chunk boundaries), the write order through
+  a recording hasher (the byte compressor already mixes each write's length, so key-level tests
+  alone do not pin the prefix), content-only keys, and a new golden. Capture pending.
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 

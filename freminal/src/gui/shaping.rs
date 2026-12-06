@@ -610,13 +610,45 @@ fn split_into_lines<'a>(chars: &'a [TChar], widths: &'a [u8]) -> Vec<LineSlices<
 //  Hashing
 // ---------------------------------------------------------------------------
 
-/// Feed `hasher` the bytes of a character that is neither printable ASCII nor
-/// a space: the same discriminant byte and payload `hash_line` has always
-/// hashed for it.
+/// Bytes of an ASCII run gathered on the stack before each `write`.
 ///
-/// Kept out of line so the per-character loop in [`hash_line`] holds only the
-/// two common cases. The hasher is passed and returned by value so that its
-/// state stays in a register across the loop instead of living in memory.
+/// 64 is four of the 16-byte blocks the hasher's byte compressor works in, and
+/// is long enough that an ordinary line (a few words, or one 200-column run)
+/// takes one to four writes, while the buffer stays one cache line.
+const ASCII_RUN_CHUNK: usize = 64;
+
+/// Feed `hasher` one run of consecutive `TChar::Ascii` characters: a
+/// discriminant byte, the length of the whole run, then its bytes, written in
+/// chunks of [`ASCII_RUN_CHUNK`] taken from the start of the run.
+///
+/// The length comes before the bytes, so the encoding is unambiguous whatever
+/// follows, and the chunking depends only on the run, so equal runs always
+/// feed the hasher equal writes. One `write` per chunk replaces a dependent
+/// multiply per character. The hasher is passed and returned by value so its
+/// state stays in a register across the loop in [`hash_line`]; it is generic
+/// so a test can read the writes it makes.
+#[inline(never)]
+fn hash_ascii_run<H: Hasher>(run: &[TChar], mut hasher: H) -> H {
+    0u8.hash(&mut hasher); // discriminant
+    run.len().hash(&mut hasher);
+    let mut buf = [0u8; ASCII_RUN_CHUNK];
+    for chunk in run.chunks(ASCII_RUN_CHUNK) {
+        for (dst, ch) in buf.iter_mut().zip(chunk) {
+            if let TChar::Ascii(byte) = ch {
+                *dst = *byte;
+            }
+        }
+        hasher.write(buf.get(..chunk.len()).unwrap_or_default());
+    }
+    hasher
+}
+
+/// Feed `hasher` the bytes of a character that is neither printable ASCII nor
+/// a space: a discriminant byte and its payload.
+///
+/// Kept out of line so the per-token loop in [`hash_line`] holds only the
+/// common cases. The hasher is passed and returned by value so that its state
+/// stays in a register across the loop instead of living in memory.
 #[inline(never)]
 fn hash_other_char(ch: &TChar, clusters: &impl ClusterLookup, mut hasher: FxHasher) -> FxHasher {
     match ch {
@@ -637,7 +669,8 @@ fn hash_other_char(ch: &TChar, clusters: &impl ClusterLookup, mut hasher: FxHash
 /// and the format tags that overlap this line's range.
 ///
 /// Uses `FxHasher` (non-cryptographic) for speed — these hashes are cache keys,
-/// not security-sensitive.
+/// not security-sensitive, and are never persisted, so the encoding may change
+/// freely as long as different content keeps getting different keys.
 fn hash_line(
     line_chars: &[TChar],
     line_widths: &[u8],
@@ -647,21 +680,30 @@ fn hash_line(
 ) -> u64 {
     let mut hasher = FxHasher::default();
 
-    // Hash character content. Printable ASCII and spaces are nearly every
-    // character, so they are tested first with plain conditional branches and
-    // everything else goes through a separate function. A single `match` over
-    // all variants in this loop compiles to a jump table and costs an indirect
-    // jump per character; with only these two cases left in the loop, there
-    // are too few targets for a table. The bytes hashed are the same either
-    // way: they are the cache key.
-    for ch in line_chars {
-        if let TChar::Ascii(b) = ch {
-            0u8.hash(&mut hasher); // discriminant
-            b.hash(&mut hasher);
-        } else if matches!(ch, TChar::Space) {
+    // Hash character content. Printable ASCII is nearly every character and
+    // hashing it a character at a time is a chain of dependent multiplies, so
+    // each run of consecutive ASCII characters is hashed as one length-prefixed
+    // byte string (see `hash_ascii_run`). Spaces are tested next with a plain
+    // branch, and everything else goes through a separate function. A single
+    // `match` over all variants in this loop would compile to a jump table and
+    // cost an indirect jump per token; with only these cases left here there
+    // are too few targets for a table.
+    let mut rest = line_chars;
+    while let Some((first, after_first)) = rest.split_first() {
+        if matches!(first, TChar::Ascii(_)) {
+            let run_len = rest
+                .iter()
+                .take_while(|ch| matches!(ch, TChar::Ascii(_)))
+                .count();
+            let (run, after_run) = rest.split_at_checked(run_len).unwrap_or((rest, &[]));
+            hasher = hash_ascii_run(run, hasher);
+            rest = after_run;
+        } else if matches!(first, TChar::Space) {
             2u8.hash(&mut hasher);
+            rest = after_first;
         } else {
-            hasher = hash_other_char(ch, clusters, hasher);
+            hasher = hash_other_char(first, clusters, hasher);
+            rest = after_first;
         }
     }
 
@@ -3182,18 +3224,241 @@ mod tests {
         );
     }
 
-    /// The line hash is a cache key, so the bytes it feeds the hasher (the
-    /// discriminant byte and payload of each variant, in order) must not
-    /// change: a line that mixes every `TChar` variant, with widths and a tag,
-    /// hashes to this value.
-    ///
-    /// The constant is the key the code produced before the common variants
-    /// were tested first; a rewrite of the per-character dispatch has to
-    /// reproduce it. (`FxHasher` is unseeded and the lengths hashed are
-    /// `usize`, so the value is fixed for 64-bit targets.)
+    // -- the line hash key --
+    //
+    // The line hash is a cache key and is never persisted, so only these
+    // properties matter: different content gets different keys, equal content
+    // gets equal keys however it was produced, and (as a pin on the current
+    // scheme) the key of one mixed line.
+
+    /// The text of `s` as `TChar`s: ASCII as `Ascii`/`Space`, anything else as
+    /// `Utf8`.
+    fn chars_of(s: &str) -> Vec<TChar> {
+        s.chars()
+            .map(|c| {
+                if c == ' ' {
+                    TChar::Space
+                } else {
+                    TChar::from(c)
+                }
+            })
+            .collect()
+    }
+
+    /// The key of `chars` with one column per character, no tag, offset 0.
+    fn plain_key(chars: &[TChar]) -> u64 {
+        hash_line(chars, &vec![1; chars.len()], &[], &ClusterTable::new(), 0)
+    }
+
+    /// Lines that differ only in where the ASCII runs begin and end, in a
+    /// single character, in widths, in a tag, or in the starting offset all get
+    /// different keys.
+    #[test]
+    fn hash_line_keys_differ_when_the_line_differs() {
+        let table = ClusterTable::new();
+        let base = chars_of("ab\u{00E9}c");
+        let widths = [1u8; 4];
+        let tags = [make_tag(0, 4), make_bold_tag(4, 8)];
+
+        let mut keys: Vec<(&str, u64)> = vec![
+            ("base", hash_line(&base, &widths, &tags, &table, 0)),
+            // The run boundary moves across the non-ASCII character.
+            (
+                "boundary moved",
+                hash_line(&chars_of("a\u{00E9}bc"), &widths, &tags, &table, 0),
+            ),
+            // A space where the non-ASCII character was, and the space moved.
+            (
+                "space instead",
+                hash_line(&chars_of("ab c"), &widths, &tags, &table, 0),
+            ),
+            (
+                "space moved",
+                hash_line(&chars_of("a bc"), &widths, &tags, &table, 0),
+            ),
+            // Same text without the non-ASCII character.
+            (
+                "one run",
+                hash_line(&chars_of("abc"), &[1u8; 3], &tags, &table, 0),
+            ),
+            // Single characters.
+            (
+                "single a",
+                hash_line(&chars_of("a"), &[1], &tags, &table, 0),
+            ),
+            (
+                "single b",
+                hash_line(&chars_of("b"), &[1], &tags, &table, 0),
+            ),
+            // Widths, tags and offset, with the text of `base`.
+            ("wider", hash_line(&base, &[1, 1, 2, 1], &tags, &table, 0)),
+            (
+                "other tag",
+                hash_line(&base, &widths, &[make_bold_tag(0, 4)], &table, 0),
+            ),
+            ("no tag", hash_line(&base, &widths, &[], &table, 0)),
+            ("later offset", hash_line(&base, &widths, &tags, &table, 4)),
+        ];
+        keys.sort_by_key(|&(_, key)| key);
+        for pair in keys.windows(2) {
+            assert_ne!(
+                pair[0].1, pair[1].1,
+                "{} and {} share a key",
+                pair[0].0, pair[1].0
+            );
+        }
+    }
+
+    /// A hasher that keeps each write, so a test can read what was fed to it.
+    #[derive(Default)]
+    struct Recorder {
+        writes: Vec<Vec<u8>>,
+    }
+
+    impl Hasher for Recorder {
+        fn write(&mut self, bytes: &[u8]) {
+            self.writes.push(bytes.to_vec());
+        }
+
+        fn finish(&self) -> u64 {
+            0
+        }
+    }
+
+    /// An ASCII run is fed as a discriminant byte, then the length of the
+    /// whole run, then its bytes in chunks of at most the buffer size, every
+    /// chunk but the last full: the encoding states how many bytes follow
+    /// before it writes them, so no run can be read as part of what comes
+    /// after it.
+    #[test]
+    fn an_ascii_run_is_written_length_first_then_its_bytes_in_chunks() {
+        for len in [1usize, 2, 63, 64, 65, 128, 129, 200] {
+            let bytes: Vec<u8> = (0..len)
+                .map(|i| b'a' + u8::try_from(i % 26).unwrap_or(0))
+                .collect();
+            let run: Vec<TChar> = bytes.iter().copied().map(TChar::Ascii).collect();
+            let writes = hash_ascii_run(&run, Recorder::default()).writes;
+
+            assert_eq!(
+                writes.first(),
+                Some(&vec![0u8]),
+                "run of {len}: discriminant"
+            );
+            assert_eq!(
+                writes.get(1),
+                Some(&len.to_ne_bytes().to_vec()),
+                "run of {len}: the whole run's length comes before its bytes"
+            );
+            let chunks = writes.get(2..).unwrap_or_default();
+            assert_eq!(
+                chunks.concat(),
+                bytes,
+                "run of {len}: the chunks are the run's bytes in order"
+            );
+            let (last, full) = chunks.split_last().expect("a run has at least one chunk");
+            assert!(
+                full.iter().all(|chunk| chunk.len() == ASCII_RUN_CHUNK),
+                "run of {len}: every chunk but the last is full"
+            );
+            assert!(
+                (1..=ASCII_RUN_CHUNK).contains(&last.len()),
+                "run of {len}: the last chunk is not empty and not over-long"
+            );
+        }
+    }
+
+    /// Runs around the buffer size: lengths 63, 64, 65, 128 and 129 are all
+    /// different keys, and so are runs that differ only in a byte past a
+    /// chunk boundary or in the last byte of a partial chunk.
+    #[test]
+    fn hash_line_keys_differ_across_chunk_boundaries() {
+        let run = |len: usize, byte: u8| -> Vec<TChar> { vec![TChar::Ascii(byte); len] };
+        let mut keys = Vec::new();
+        for len in [1, 2, 63, 64, 65, 127, 128, 129, 200] {
+            keys.push((format!("{len} x"), plain_key(&run(len, b'x'))));
+        }
+        for (len, at) in [(65, 64), (65, 63), (129, 128), (129, 64), (200, 199)] {
+            let mut line = run(len, b'x');
+            line[at] = TChar::Ascii(b'y');
+            keys.push((format!("{len} with y at {at}"), plain_key(&line)));
+        }
+        keys.sort_by_key(|(_, key)| *key);
+        for pair in keys.windows(2) {
+            assert_ne!(
+                pair[0].1, pair[1].1,
+                "{} and {} share a key",
+                pair[0].0, pair[1].0
+            );
+        }
+    }
+
+    /// Equal content gives an equal key however the line was produced: from a
+    /// string or pushed byte by byte, as a slice of a longer line, with runs
+    /// shorter than, equal to and longer than the stack buffer (crossing one
+    /// or more chunk boundaries), and with the other variants between runs.
+    #[test]
+    fn hash_line_key_depends_only_on_content() {
+        let mut table = ClusterTable::new();
+        let cluster = TChar::from_cluster(
+            "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut table,
+        );
+        for len in [0usize, 1, 5, 63, 64, 65, 128, 129, 300] {
+            let text: String = (0..len)
+                .map(|i| char::from(b'a' + u8::try_from(i % 26).unwrap_or(0)))
+                .collect();
+
+            let from_str = chars_of(&text);
+            let mut pushed = Vec::new();
+            for byte in text.bytes() {
+                pushed.push(TChar::Ascii(byte));
+            }
+            let widths = vec![1u8; len];
+            assert_eq!(
+                hash_line(&from_str, &widths, &[], &table, 0),
+                hash_line(&pushed, &widths, &[], &table, 0),
+                "run of {len}: built two ways"
+            );
+
+            // The same run as a slice of a longer line.
+            let mut longer = vec![TChar::Space, TChar::from('\u{00E9}')];
+            longer.extend_from_slice(&pushed);
+            longer.push(TChar::NewLine);
+            let sliced = &longer[2..2 + len];
+            assert_eq!(
+                hash_line(sliced, &widths, &[], &table, 0),
+                hash_line(&from_str, &widths, &[], &table, 0),
+                "run of {len}: as a slice"
+            );
+
+            // Runs between the other variants, built independently.
+            let mixed = |run: &[TChar]| -> Vec<TChar> {
+                let mut line = vec![TChar::from('\u{4E2D}'), TChar::Space];
+                line.extend_from_slice(run);
+                line.extend([cluster, TChar::NewLine]);
+                line.extend_from_slice(run);
+                line
+            };
+            let one = mixed(&from_str);
+            let other = mixed(&pushed);
+            let mixed_widths = vec![1u8; one.len()];
+            assert_eq!(
+                hash_line(&one, &mixed_widths, &[], &table, 0),
+                hash_line(&other, &mixed_widths, &[], &table, 0),
+                "run of {len}: between other variants"
+            );
+        }
+    }
+
+    /// The key of a line that mixes every `TChar` variant, with widths and
+    /// tags, pins the current scheme (one length-prefixed write per ASCII
+    /// run). Keys are never persisted, so a deliberate change of the scheme
+    /// replaces this constant; an accidental one fails it. (`FxHasher` is
+    /// unseeded and the lengths hashed are `usize`, so the value is fixed for
+    /// 64-bit targets.)
     #[cfg(target_pointer_width = "64")]
     #[test]
-    fn hash_line_key_is_unchanged_for_every_variant() {
+    fn hash_line_key_pins_the_current_scheme() {
         let mut table = ClusterTable::new();
         let cluster = TChar::from_cluster(
             "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
@@ -3216,13 +3481,13 @@ mod tests {
         let tags = [make_tag(0, 4), make_bold_tag(4, 10)];
         assert_eq!(
             hash_line(&chars, &widths, &tags, &table, 0),
-            7_349_457_871_199_102_428,
+            6_189_504_119_589_881_388,
             "the line hash key changed"
         );
         // A line that starts partway through the tags.
         assert_eq!(
             hash_line(&chars[4..], &widths[4..], &tags, &table, 4),
-            8_182_915_748_460_365_632,
+            10_129_453_472_597_456_344,
             "the offset line hash key changed"
         );
     }
