@@ -1735,6 +1735,13 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   ruled `if let` / `else if` / `match` chain compiled back to the same jump table (objdump); the
   loop now has two conditional branches and a direct call. A test pins the pre-change keys of a
   line covering every variant (and an offset slice). Capture pending.
+- **134.C37 (C36 capture) — `shape_visible_identical_redraw` over the gate.** The ASCII line
+  hash is latency-bound on `FxHasher`'s dependent multiply chain and sits at the threshold in
+  every layout. Candidates: fold ASCII runs on a local state, bit-identical keys (relies on
+  rustc-hash internals, guarded by the golden-key test); hash ASCII runs as length-prefixed
+  byte slices (keys change, not persisted); two-lane hashing (keys change); Task 156's row-hash
+  skip covers it only if `shape_visible` takes row identity and the bench passes it.
+  Schedule: awaiting the orchestrator's ruling; Task 134 cannot pass its gate until then.
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 
@@ -2824,6 +2831,40 @@ spread). Fix candidates are with the orchestrator (134.C36).
 | shaping_ligatures/shape_visible_cache_hit                            | 5.787 us   | 6.352 us   | +9.8% OVER  | 5.849 us   | 6.447 us   | +10.2% OVER |
 | shaping_ligatures/shape_visible_clusters                             | 465.038 us | 576.563 us | +24.0% OVER | 459.223 us | 572.670 us | +24.7% OVER |
 | shaping_ligatures/shape_visible_partial_dirty_200x50                 | 27.637 us  | 28.560 us  | +3.3%       | 26.864 us  | 29.139 us  | +8.5% OVER  |
+
+**134.C36 capture (2026-12-06).** Base `f171cf67` against HEAD `884764b8`, same method and
+groups as the F4 capture, scheduled quiet slot, runs `w` and `x`; every side started and ended at
+CPU pressure avg10 0.00–0.18 and `vmstat` idle 94–96%. `shape_visible_cache_hit` +0.2% / +1.1%
+(fixed). **The gate fails on `shaping_crossframe/shape_visible_identical_redraw`: +5.1% / +6.6%**
+(+4.7% / +5.9% at `e279ceae`, +3.8% / +3.1% at `0ac90256`). Stopped; no fix applied.
+
+Profile (data; counters per iteration, median of 3): the workload is ASCII only and never reaches
+`hash_other_char` (0 samples). `identical_redraw` cycles 82.95k base / 86.11k `0ac90256` / 88.79k
+HEAD with instructions 231.8k / 228.2k / 218.2k (-5.9%) and branch misses, L1 misses and mallocs
+unchanged; control `cache_hit` 32.30k / 35.48k / 32.32k cycles, branch misses 62 / 55 / 11. The
+line-hash loop is bound by `FxHasher`'s dependent `add`/`imul` chain (about 7 cycles per character,
+roughly 70k of the row's cycles); the new loop layout schedules that chain about 0.6 cycles per
+character worse. Layout and scheduling, not added work. Fix candidates are with the
+orchestrator (134.C37).
+
+| Benchmark (group/id)                                                 | base w     | HEAD w     | change w    | base x     | HEAD x     | change x    |
+| -------------------------------------------------------------------- | ---------- | ---------- | ----------- | ---------- | ---------- | ----------- |
+| bench_handle_incoming_data/handle_incoming_data_4096                 | 132.024 us | 99.668 us  | -24.5%      | 130.949 us | 100.551 us | -23.2%      |
+| bench_handle_incoming_data/handle_incoming_data_cjk/3960             | 145.141 us | 142.228 us | -2.0%       | 143.645 us | 142.268 us | -1.0%       |
+| bench_handle_incoming_data/handle_incoming_data_combining/4028       | 172.248 us | 163.447 us | -5.1%       | 169.260 us | 164.161 us | -3.0%       |
+| bench_handle_incoming_data/handle_incoming_data_emoji_zwj_flags/4050 | 131.348 us | 131.946 us | +0.5%       | 130.024 us | 131.981 us | +1.5%       |
+| bench_handle_incoming_data/handle_incoming_data_mixed/3920           | 156.287 us | 134.570 us | -13.9%      | 156.821 us | 134.318 us | -14.3%      |
+| bench_sustained_output_at_capacity/seq_200_burst                     | 32.442 us  | 26.524 us  | -18.2%      | 30.689 us  | 27.190 us  | -11.4%      |
+| shape_placeholder_line/typical_w80                                   | 62.653 us  | 62.380 us  | -0.4%       | 63.698 us  | 61.248 us  | -3.8%       |
+| shape_placeholder_line/wide_w200                                     | 65.704 us  | 62.159 us  | -5.4%       | 62.908 us  | 60.939 us  | -3.1%       |
+| shaping_crossframe/shape_visible_identical_redraw                    | 15.142 us  | 15.907 us  | +5.1% OVER  | 14.794 us  | 15.776 us  | +6.6% OVER  |
+| shaping_crossframe/shape_visible_persistent_fm_cache                 | 393.179 us | 398.138 us | +1.3%       | 394.922 us | 393.168 us | -0.4%       |
+| shaping_crossframe/shape_visible_scroll_by_one_line                  | 200.867 us | 210.172 us | +4.6%       | 202.307 us | 208.935 us | +3.3%       |
+| shaping_ligatures/shape_visible/ligatures_off                        | 193.459 us | 197.653 us | +2.2%       | 190.633 us | 198.463 us | +4.1%       |
+| shaping_ligatures/shape_visible/ligatures_on                         | 578.100 us | 590.005 us | +2.1%       | 581.319 us | 582.429 us | +0.2%       |
+| shaping_ligatures/shape_visible_cache_hit                            | 5.819 us   | 5.829 us   | +0.2%       | 5.762 us   | 5.822 us   | +1.1%       |
+| shaping_ligatures/shape_visible_clusters                             | 459.668 us | 560.763 us | +22.0% OVER | 462.964 us | 571.940 us | +23.5% OVER |
+| shaping_ligatures/shape_visible_partial_dirty_200x50                 | 27.712 us  | 27.211 us  | -1.8%       | 26.989 us  | 28.231 us  | +4.6%       |
 
 ## Task 135 — Graphics Protocol Conformance (stub, v0.13.1)
 
