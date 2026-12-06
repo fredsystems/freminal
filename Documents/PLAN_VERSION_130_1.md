@@ -5897,6 +5897,9 @@ translation) #592 flags. Tests: a steady-glide frame (real position unchanged, a
 position moving) includes the previous quad's rect; a fold or extra-rows case damages the
 right row.
 
+Done: `cursor_only_damage` unions the current quad with `previous_cursor_quad` every frame;
+the real-position `prev` cell and its untranslated `prev.y` are gone.
+
 #### 153.4 — Pixel test and documentation
 
 Scope: the `gl-pixel` harness tests, `DESIGN_DECISIONS.md` if the damage model section needs

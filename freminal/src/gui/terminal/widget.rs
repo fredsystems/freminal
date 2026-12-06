@@ -2450,6 +2450,43 @@ pub(super) fn pane_damage_for_full_rebuild(
     })
 }
 
+/// The pane-level damage of a frame that rebuilt only the cursor quad.
+///
+/// `current` is the quad about to be drawn; `previous` is the quad actually
+/// drawn last frame (`PaneRenderCache::previous_cursor_quad`). The result is
+/// one union rect over both, in the viewport-relative pixel space
+/// [`crate::gui::renderer::PaneDamageRect::from_cursor_cells`] takes.
+///
+/// The previous quad is used because it is the pixels really on screen: it is
+/// at the animated (glide) position rather than the real cursor cell, it is
+/// already in post-fold, post-extra-rows screen space, and it carries the
+/// x-scale of the row it was drawn on. It is added on every frame, whether or
+/// not the real cursor position moved, so a glide step that leaves the real
+/// position unchanged still repaints the pixels the last step covered. There
+/// is no previous quad when nothing was drawn last frame (hidden, or blink
+/// off), and then there is nothing to erase.
+///
+/// Extracted from `show()` so the damage decision can be tested without a
+/// live egui `Ui`.
+pub(super) fn cursor_only_damage(
+    current: CursorQuadRect,
+    previous: Option<CursorQuadRect>,
+    vp_left_px: f32,
+    vp_top_px: f32,
+    fb_height_px: i32,
+) -> crate::gui::renderer::PaneFrameDamage {
+    let mut cells = vec![current.as_damage_cell()];
+    cells.extend(previous.map(CursorQuadRect::as_damage_cell));
+    crate::gui::renderer::PaneFrameDamage::CursorOnly(
+        crate::gui::renderer::PaneDamageRect::from_cursor_cells(
+            vp_left_px,
+            vp_top_px,
+            fb_height_px,
+            &cells,
+        ),
+    )
+}
+
 /// The current/previous screen-row span for each of [`build_bounded_damage`]'s
 /// selection and hover union sources. Every field is already screen-row
 /// space -- see the hover fields' doc comments for why no
@@ -3738,49 +3775,22 @@ impl FreminalTerminalWidget {
                 let cursor_verts = build_cursor_verts_only(cell_w, cell_h, &cursor_draw);
                 is_cursor_only = true;
 
-                // Compute the frame-damage rect: the region that
-                // actually changed this frame, so the windowing layer can
-                // skip the full clear and present only this rect. The changed
-                // region is the union of the cursor's *previous* cell (whose
-                // glyph is revealed when the cursor moves or blinks off) and
-                // its *current* cell. Coordinates are physical framebuffer
-                // pixels; `PaneDamageRect` handles the Y-flip to GL origin.
-                let cell_w_px = cell_w_f * cursor_x_scale;
-                // Current cursor cell, relative to the viewport top-left.
-                let (cur_x, cur_y) = cursor_draw.pixel_origin(cell_w, cell_h);
-                let mut damage_cells: Vec<(f32, f32, f32, f32)> =
-                    vec![(cur_x, cur_y, cell_w_px, row_h_f)];
-                // If the cursor moved since last frame, also damage the old
-                // cell so the present covers the revealed glyph there.
-                let prev = cache.previous_cursor_pos;
-                if prev != snap.cursor_pos {
-                    // The vacated cell's horizontal scale is the PREVIOUS
-                    // row's line width, not the current row's — they can
-                    // differ (DECDWL/DECDHL), and using the current row's
-                    // scale would under-cover a revealed double-width glyph.
-                    let prev_x_scale = snap
-                        .visible_line_widths
-                        .get(prev.y)
-                        .copied()
-                        .unwrap_or(freminal_terminal_emulator::LineWidth::Normal);
-                    let prev_scale = if prev_x_scale.is_double_width() {
-                        2.0
-                    } else {
-                        1.0
-                    };
-                    let prev_x = prev.x.approx_as::<f32>().unwrap_or(0.0) * cell_w_f * prev_scale;
-                    let prev_y = prev.y.approx_as::<f32>().unwrap_or(0.0) * row_h_f;
-                    let prev_cell_w = cell_w_f * prev_scale;
-                    damage_cells.push((prev_x, prev_y, prev_cell_w, row_h_f));
-                }
-                let cursor_damage = crate::gui::renderer::PaneDamageRect::from_cursor_cells(
+                // The frame-damage rect: the region that actually changed
+                // this frame, so the windowing layer can skip the full clear
+                // and present only this rect. It is the union of the quad
+                // drawn last frame (its pixels are erased or replaced, and
+                // the glyph under it revealed) and the quad drawn now. The
+                // previous quad is taken from what was actually drawn, not
+                // re-derived from the real cursor position, so a glide step
+                // that leaves the real position unchanged still repaints
+                // the pixels the last step covered.
+                cache.last_frame_cursor_damage = cursor_only_damage(
+                    CursorQuadRect::of(&cursor_draw, cell_w, cell_h),
+                    cache.previous_cursor_quad,
                     vp_left_px,
                     vp_top_px,
                     fb_height_px,
-                    &damage_cells,
                 );
-                cache.last_frame_cursor_damage =
-                    crate::gui::renderer::PaneFrameDamage::CursorOnly(cursor_damage);
 
                 let mut rs = render_state
                     .lock()
@@ -7571,6 +7581,123 @@ mod build_bounded_damage_tests {
 
             assert_eq!(damage, PaneFrameDamage::Full);
         }
+    }
+}
+
+#[cfg(test)]
+mod cursor_only_damage_tests {
+    //! [`cursor_only_damage`] is the whole damage decision of a cursor-only
+    //! frame. Expected rects are worked out from literal pixel extents, never
+    //! through the function under test.
+    use super::*;
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+
+    /// Framebuffer height shared by every test, in physical pixels.
+    const FB_HEIGHT: i32 = 200;
+
+    const fn quad((x, y, width, height): (f32, f32, f32, f32)) -> CursorQuadRect {
+        CursorQuadRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// The rect a frame must report for `cells`, via the sanctioned transform
+    /// applied to literal pixel extents.
+    fn expected(cells: &[(f32, f32, f32, f32)]) -> PaneDamageRect {
+        PaneDamageRect::from_cursor_cells(0.0, 0.0, FB_HEIGHT, cells)
+            .expect("the literal cells lie inside the framebuffer")
+    }
+
+    /// The damage rect carried by a cursor-only report.
+    fn rect_of(damage: PaneFrameDamage) -> PaneDamageRect {
+        match damage {
+            PaneFrameDamage::CursorOnly(Some(rect)) => rect,
+            other => panic!("expected CursorOnly(Some(_)), got {other:?}"),
+        }
+    }
+
+    /// Whether `rect` (bottom-left origin) covers the top-left-origin pixel
+    /// extent `(x, y, width, height)`.
+    fn covers(rect: PaneDamageRect, (x, y, width, height): (f32, f32, f32, f32)) -> bool {
+        let fb_height: f32 = f32::from(i16::try_from(FB_HEIGHT).unwrap_or(0));
+        let gl_bottom = fb_height - (y + height);
+        let gl_top = fb_height - y;
+        let left = f32::from(i16::try_from(rect.x).unwrap_or(0));
+        let right = f32::from(i16::try_from(rect.x + rect.width).unwrap_or(0));
+        let bottom = f32::from(i16::try_from(rect.y).unwrap_or(0));
+        let top = f32::from(i16::try_from(rect.y + rect.height).unwrap_or(0));
+        left <= x && right >= x + width && bottom <= gl_bottom && top >= gl_top
+    }
+
+    /// A glide step: the real cursor cell did not change, but the drawn quad
+    /// moved to a new fractional position. The report must cover the quad
+    /// drawn last frame as well as the new one.
+    #[test]
+    fn steady_glide_frame_covers_the_previous_drawn_quad() {
+        let previous = (35.6, 24.4, 10.0, 10.0);
+        let current = (32.2, 36.8, 10.0, 10.0);
+
+        let damage = cursor_only_damage(quad(current), Some(quad(previous)), 0.0, 0.0, FB_HEIGHT);
+        let rect = rect_of(damage);
+
+        assert_eq!(rect, expected(&[current, previous]));
+        assert!(
+            covers(rect, previous),
+            "previous quad pixels must be damaged"
+        );
+        assert!(covers(rect, current), "current quad pixels must be damaged");
+        assert_ne!(
+            rect,
+            expected(&[current]),
+            "the previous quad must widen the rect beyond the current quad"
+        );
+    }
+
+    /// Nothing was drawn last frame (hidden or blinked off): only the current
+    /// quad is damaged.
+    #[test]
+    fn no_previous_quad_damages_only_the_current_quad() {
+        let current = (32.2, 36.8, 10.0, 10.0);
+
+        let damage = cursor_only_damage(quad(current), None, 0.0, 0.0, FB_HEIGHT);
+
+        assert_eq!(rect_of(damage), expected(&[current]));
+    }
+
+    /// A previous quad drawn on a double-width row is twice the cell width and
+    /// must be covered in full, not at the current row's width.
+    #[test]
+    fn double_width_previous_quad_is_fully_covered() {
+        let previous = (40.0, 24.0, 20.0, 10.0);
+        let current = (10.0, 24.0, 10.0, 10.0);
+
+        let damage = cursor_only_damage(quad(current), Some(quad(previous)), 0.0, 0.0, FB_HEIGHT);
+        let rect = rect_of(damage);
+
+        assert!(
+            covers(rect, previous),
+            "the 2x-wide previous quad must be covered"
+        );
+        assert!(covers(rect, current));
+        assert_eq!(rect, expected(&[current, previous]));
+    }
+
+    /// The viewport origin shifts the quads into framebuffer space.
+    #[test]
+    fn viewport_origin_offsets_both_quads() {
+        let previous = (5.0, 4.0, 10.0, 10.0);
+        let current = (25.0, 14.0, 10.0, 10.0);
+
+        let damage = cursor_only_damage(quad(current), Some(quad(previous)), 50.0, 30.0, FB_HEIGHT);
+
+        let shift = |(x, y, w, h): (f32, f32, f32, f32)| (x + 50.0, y + 30.0, w, h);
+        assert_eq!(
+            rect_of(damage),
+            expected(&[shift(current), shift(previous)])
+        );
     }
 }
 

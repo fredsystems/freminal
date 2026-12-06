@@ -4423,4 +4423,106 @@ mod evaluate_frame_dirty_state_tests {
         assert!((view_state.cursor_visual_col - 3.0).abs() < f32::EPSILON);
         assert!((view_state.cursor_visual_row - 2.0).abs() < f32::EPSILON);
     }
+
+    /// A finished block whose output rows are `output_start..=end` (logical
+    /// row numbers, equal to buffer indices because the snapshot's `row_base`
+    /// is zero).
+    fn finished_block(
+        prompt: u64,
+        output_start: u64,
+        end: u64,
+    ) -> freminal_common::buffer_states::command_block::CommandBlock {
+        use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+        use std::time::SystemTime;
+        CommandBlock {
+            id: CommandBlockId::next(),
+            fid: "t".to_owned(),
+            prompt_start_row: RowNumber::new(prompt),
+            command_start_row: Some(RowNumber::new(prompt)),
+            output_start_row: Some(RowNumber::new(output_start)),
+            end_row: Some(RowNumber::new(end)),
+            exit_code: Some(0),
+            cwd: None,
+            started_at: SystemTime::UNIX_EPOCH,
+            executed_at: Some(SystemTime::UNIX_EPOCH),
+            finished_at: Some(SystemTime::UNIX_EPOCH),
+        }
+    }
+
+    /// The cursor quad `show` would draw for `snap` after `block` is folded:
+    /// evaluate the frame, build the draw params from the outcome and the
+    /// animated position exactly as `show` does, and take the quad's extent
+    /// at a 10x20 cell size.
+    fn quad_for_snapshot_with_fold(
+        mut snap: TerminalSnapshot,
+        block: freminal_common::buffer_states::command_block::CommandBlock,
+    ) -> CursorQuadRect {
+        let mut view_state = ViewState::new();
+        view_state.folded_blocks.insert(block.id);
+        snap.command_blocks = Arc::from(vec![block]);
+        let cache = settled_cache(&snap, true, solid());
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        let params = CursorDrawParams {
+            appearance: outcome.cursor_appearance,
+            col: view_state.cursor_visual_col,
+            row: view_state.cursor_visual_row,
+            color: [1.0, 1.0, 1.0, 1.0],
+            x_scale: outcome.cursor_x_scale,
+            blink_on: outcome.cursor_blink_phase,
+        };
+        CursorQuadRect::of(&params, 10, 20)
+    }
+
+    /// A fold above the cursor shortens the rendered window, so the cursor is
+    /// drawn on a higher screen row than `cursor_pos.y`. The drawn quad (the
+    /// extent the next frame erases) must sit on that translated row, not the
+    /// real one.
+    #[test]
+    fn cursor_quad_follows_the_fold_translated_screen_row() {
+        // Rows 1..=3 are folded into one placeholder, so the 5-row window
+        // renders as 3 rows: row 0, the placeholder, and the cursor row.
+        let mut snap = base_snapshot();
+        snap.total_rows = 5;
+        snap.cursor_pos = freminal_common::buffer_states::cursor::CursorPos { x: 0, y: 4 };
+
+        let rect = quad_for_snapshot_with_fold(snap, finished_block(0, 1, 3));
+
+        // Screen row 2 at a 20px cell height; the untranslated row 4 is 80px.
+        assert_eq!(rect.y.to_bits(), 40.0_f32.to_bits());
+        assert_ne!(
+            rect.y.to_bits(),
+            80.0_f32.to_bits(),
+            "the quad must not sit on the untranslated row"
+        );
+    }
+
+    /// With extra flattened rows above the window and a fold inside them, the
+    /// cursor row is shifted into snapshot space, collapsed through the fold,
+    /// and only then mapped to the screen. Skipping the extra-row shift or the
+    /// fold translation lands on a different row.
+    #[test]
+    fn cursor_quad_follows_extra_rows_and_fold_translation() {
+        // Buffer rows 0..=19, 5-row window at the bottom (start 15), two extra
+        // rows above it (flattened window starts at 13). Buffer rows 13..=16
+        // (snapshot rows 0..=3) fold into one placeholder, leaving
+        // 7 - 3 = 4 rendered rows, so nothing scrolls off.
+        let mut snap = base_snapshot();
+        snap.total_rows = 20;
+        snap.window_extra_rows = 2;
+        snap.cursor_pos = freminal_common::buffer_states::cursor::CursorPos { x: 0, y: 3 };
+
+        let rect = quad_for_snapshot_with_fold(snap, finished_block(13, 13, 16));
+
+        // Cursor snapshot row 5 -> rendered row 2 (placeholder, row 4, row 5).
+        // Screen row 2 at a 20px cell height; the untranslated row 3 is 60px.
+        assert_eq!(rect.y.to_bits(), 40.0_f32.to_bits());
+        assert_ne!(
+            rect.y.to_bits(),
+            60.0_f32.to_bits(),
+            "the quad must not sit on the untranslated row"
+        );
+    }
 }
