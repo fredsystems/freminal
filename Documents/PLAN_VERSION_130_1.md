@@ -3661,6 +3661,10 @@ frame (drop only those at or before the frame that ran) instead of one min-merge
 also makes the dead write at EL:1171 and the 50 ms follow-ups at SD:146-149 / SD:575-580
 real. Unit tests for both. Idle and blinking-cursor frame counts before and after.
 
+Done: `InputSinceFrame` and `RepaintSchedule` (next-frame requests vs at-or-after deadlines,
+collapsed within 16 ms, capped at 8). Frame counts, release build, Xvfb, focused window,
+120 s after warm-up: blinking cursor 239 before / 240 after (2.0 fps); steady cursor 2 / 2.
+
 #### 155.2b — One owner for post-draw follow-up frames (R1, R3, R4, R7, R10 error, R15)
 
 Scope: `freminal/src/gui/app_impl.rs`, `actions.rs`, `window.rs`, a new GUI module for the

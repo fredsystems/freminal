@@ -42,9 +42,11 @@ pub mod gl_context_offscreen;
 // Linux-only by design.
 #[cfg(all(target_os = "linux", feature = "gl-offscreen"))]
 pub mod frame_paint_harness;
+mod input_since_frame;
 mod key_record;
 mod modifier_tracker;
 mod monitor_size;
+mod repaint_schedule;
 
 pub use error::Error;
 pub use event_loop::run;
@@ -775,7 +777,18 @@ impl WindowHandle<'_> {
             .push(WindowOp::RequestRepaint(id));
     }
 
-    /// Request a repaint after a delay.
+    /// Request a frame at or after `delay` from now.
+    ///
+    /// This is an explicit future deadline: a frame that runs *before* it
+    /// (an input-driven follow-up, say) does not satisfy it, and the request
+    /// survives until a frame runs at or after the instant. Use it for work
+    /// that must see a frame no sooner than a given time, such as a debounce.
+    /// Requests close together collapse into the later one, and a window
+    /// keeps a small bounded number of them.
+    ///
+    /// `delay` is floored to 16ms (the 60fps budget), like every other delayed
+    /// repaint path. Contrast [`RepaintProxy::request_repaint_after`], which
+    /// is a throttled "soonest frame" wake that any frame satisfies.
     pub fn request_repaint_after(&self, id: WindowId, delay: Duration) {
         self.pending_ops
             .borrow_mut()
@@ -847,7 +860,14 @@ impl RepaintProxy {
         let _ = self.proxy.send_event(UserEvent::RequestRepaint(id));
     }
 
-    /// Request a repaint after a delay for the given window.
+    /// Request a throttled "soonest frame" wake for the given window.
+    ///
+    /// The wake asks for a frame no later than `delay` from now, floored to
+    /// 16ms (the 60fps budget) so a bursty producer cannot drive the GUI
+    /// faster than ~60fps. *Any* frame that runs satisfies it, and the window
+    /// takes the earliest of its pending wakes. Contrast
+    /// [`WindowHandle::request_repaint_after`], an at-or-after deadline that
+    /// survives earlier frames.
     pub fn request_repaint_after(&self, id: WindowId, delay: Duration) {
         let _ = self
             .proxy
