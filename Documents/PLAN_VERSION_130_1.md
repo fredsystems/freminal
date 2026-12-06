@@ -6720,6 +6720,29 @@ task stopped for the orchestrator's ruling. The head side of `evaluate_dirty_*` 
 Task 153's `frame_dirty.rs` changes (merged at `dd0974ac`); the chrome and pointer ids are 155's
 own (the fix samples and the hover term).
 
+**Gate ruling and remediation (maintainer, 2026-12-06): options 2 and 3.** Option 2, three
+shortcuts with no visible behaviour change:
+
+- (a) `PaneHoverTargets` carries a `HoverSampling` flag set by `refresh`; a pane with no gutter
+  strip, no fold placeholders and the default OSC 22 shape returns the plain-content sample
+  without resolving (proved equal to the resolver).
+- (b) Deviation (accepted): exact in-place comparison instead of change counters. The sampled
+  fields are written from a dozen places, so counters could not be proven complete and a missed
+  writer would under-report damage. `TabBarSample::still_shows` and `chrome_snapshot_unchanged`
+  compare every live value against the previous snapshot without sampling or copying; a
+  mismatch takes the old full path; the comparison destructures the snapshot without `..`, so a
+  new field fails to compile until compared.
+- (c) The background-image style is compared only when `BackgroundImagePresence::Configured`
+  (set by `set_pending_bg_image`, its only writer). Deviation (accepted): a no-image pane whose
+  configured style differs from the recorded one now reports unchanged; nothing on screen
+  depends on it, and a test pins it.
+
+The dirty seam's `DirtyFrameScenario` gained an explicit `image` input: the steady id measures
+a pane without an image (the common case, and the only kind either base has), the style-change
+id a configured image. Option 3: a second base mirror at `2b39f783` (the integration tip with
+Task 153, in `freminal-155-base153`) carries the two `evaluate_dirty_*` ids, so the dirty
+decision is also compared against a base that already has Task 153.
+
 **Cleanup entries (Task 155).**
 
 - **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,
