@@ -9,20 +9,25 @@ use std::sync::Arc;
 use conv2::ValueFrom;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
+    cell_width::CellWidth,
+    cluster_table::ClusterTable,
     cursor::CursorState,
     format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm},
     row_number::RowNumber,
     tchar::TChar,
+    unicode_cells::Cluster,
     url::Url,
 };
 
 use crate::{
+    cell::natural_cluster,
     image_store::ImageStore,
     response::InsertResponse,
     row::{Row, RowJoin, RowOrigin},
 };
 
+pub use attach::{AttachOutcome, PrevCellRef};
 use command_block_log::CommandBlockLog;
 pub use command_block_log::CommandBlocksGeneration;
 use compression::BlockSlot;
@@ -47,6 +52,9 @@ use freminal_common::buffer_states::{
 
 #[cfg(test)]
 mod alt_wrap_below_margin_tests;
+mod attach;
+#[cfg(test)]
+mod cluster_table_tests;
 mod command_block_log;
 mod compression;
 mod cursor;
@@ -139,6 +147,16 @@ pub struct BlockId(u32);
 pub struct BlockRowRef {
     block_id: BlockId,
     offset_in_block: u32,
+}
+
+/// The row a soft-wrap writes into; see [`Buffer::wrap_landing_row`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WrapLanding {
+    /// A pushed or freshly blanked row, as wide as the screen.
+    Fresh,
+    /// The row at this index (which may not exist yet, in which case a row is
+    /// pushed), keeping its own width and line width.
+    Existing(usize),
 }
 
 /// The primary terminal buffer owning all rows, the cursor, and display state.
@@ -377,7 +395,8 @@ pub struct Buffer {
 
     /// DECAWM — whether soft-wrapping is enabled.
     /// `AutoWrap` (default): text wraps at the terminal width.
-    /// `NoAutoWrap`: text is clamped to the last column; overflow is discarded.
+    /// `NoAutoWrap`: text that does not fit overwrites the last column(s) and
+    /// the cursor stays pending-wrap.
     pub(in crate::buffer) wrap_enabled: Decawm,
 
     /// Preserve the scrollback anchor when resizing
@@ -473,6 +492,22 @@ pub struct Buffer {
     /// parking (`ParkedScreen` has no equivalent field) — each
     /// side just uses (and regrows) its own.
     pub(in crate::buffer) decompress_scratch: Vec<u8>,
+
+    /// The grapheme clusters too long to store inline in a cell, shared by the
+    /// primary and the alternate screen.
+    ///
+    /// A `TChar::Cluster` cell holds only an id into this table, so every
+    /// place that turns a cell into text resolves through it. It is one table
+    /// for the whole buffer, never parked or swapped with a screen: a cell
+    /// that moves between screens (or into compacted scrollback and back)
+    /// keeps its id, and the id stays valid.
+    ///
+    /// It is append-only and is deliberately *not* reset by
+    /// [`Buffer::full_reset`]: ids are also held outside the rows (the
+    /// snapshot-level flatten caches, published snapshots), which a reset
+    /// could not reach, and a reused index would then resolve to the wrong
+    /// text. The table is capped, so it cannot grow without bound.
+    pub(in crate::buffer) clusters: ClusterTable,
 }
 
 /// One screen's state, parked while the other screen is active.
@@ -607,11 +642,11 @@ pub struct BufferHeapBreakdown {
 ///
 /// Before this, such a glyph wrapped forever: a row pushed per iteration on the
 /// primary screen (OOM), a scroll per iteration on the alternate screen (hang).
-fn skip_unplaceable_glyphs(text: &[TChar], start: usize, fresh_span: usize) -> usize {
+fn skip_unplaceable_glyphs(text: &[Cluster], start: usize, fresh_span: usize) -> usize {
     text.iter()
         .enumerate()
         .skip(start)
-        .find(|(_, glyph)| glyph.display_width().max(1) <= fresh_span)
+        .find(|(_, glyph)| glyph.width.columns() <= fresh_span)
         .map_or_else(|| text.len().max(start), |(index, _)| index)
 }
 
@@ -652,11 +687,11 @@ const fn row_wrap_bounds(
 
 /// Compute the number of screen columns that `text` will occupy when
 /// inserted starting at column `col`, clamped so as not to exceed
-/// `wrap_col`.  Wide characters (`display_width` = 2) count for 2 columns.
-fn text_col_span(text: &[TChar], col: usize, wrap_col: usize) -> usize {
+/// `wrap_col`.  Each cluster counts for the columns its stored width covers.
+fn text_col_span(text: &[Cluster], col: usize, wrap_col: usize) -> usize {
     let mut span = 0usize;
     for t in text {
-        let w = t.display_width().max(1);
+        let w = t.width.columns();
         if col + span + w > wrap_col {
             break;
         }
@@ -856,10 +891,11 @@ impl Buffer {
 
         for entry in self.rows.cache().iter().flatten() {
             row_cache_bytes += entry.chars.capacity() * core::mem::size_of::<TChar>();
+            row_cache_bytes += entry.wide_heads.len() * core::mem::size_of::<usize>();
             row_cache_bytes += entry.tags.capacity() * core::mem::size_of::<FormatTag>();
             row_cache_bytes += entry.bytes.capacity();
             row_cache_bytes += entry.byte_to_char.capacity() * core::mem::size_of::<u32>();
-            row_cache_bytes += entry.auto_urls.capacity() * core::mem::size_of::<AutoUrlRange>();
+            row_cache_bytes += entry.auto_urls.len() * core::mem::size_of::<AutoUrlRange>();
         }
 
         let blocks_bytes: usize = self
@@ -913,9 +949,24 @@ impl Buffer {
     /// Insert `text` at the current cursor position, soft-wrapping as needed.
     ///
     /// Advances the cursor to the column after the last character written.
-    /// When `DECAWM` (auto-wrap) is disabled, overflow beyond the right margin
-    /// is silently discarded rather than wrapped.
+    /// When `DECAWM` (auto-wrap) is disabled, each cluster that does not fit
+    /// before the right margin is drawn over the last column(s) of the row
+    /// instead of wrapping, and the cursor is left in the pending-wrap state.
+    ///
+    /// Each character takes its natural width (see
+    /// [`crate::cell::natural_cluster`]); use [`Buffer::insert_clusters`] for
+    /// text whose widths are already decided.
     pub fn insert_text(&mut self, text: &[TChar]) {
+        let clusters: Vec<Cluster> = text.iter().map(|&t| natural_cluster(t)).collect();
+        self.insert_clusters(&clusters);
+    }
+
+    /// Insert `text` at the current cursor position, soft-wrapping as needed,
+    /// giving every cell the width its cluster carries.
+    ///
+    /// Advances the cursor to the column after the last cell written, and
+    /// behaves like [`Buffer::insert_text`] for wrapping, margins and `DECAWM`.
+    pub fn insert_clusters(&mut self, text: &[Cluster]) {
         // `start` is an index cursor into the original `text` slice.
         // We never clone the slice — `InsertResponse::Leftover` now returns
         // the index at which the un-inserted portion begins, so we just
@@ -990,13 +1041,14 @@ impl Buffer {
             // └─────────────────────────────────────────────┘
             if col >= wrap_col {
                 if self.wrap_enabled == Decawm::NoAutoWrap {
-                    // DECAWM NoAutoWrap: clamp cursor to last column and discard
-                    // all remaining text.
-                    self.cursor.pos.x = wrap_col.saturating_sub(1);
-                    self.cursor.pos.y = row_idx;
-                    // PTY always at scroll_offset=0; return value is always 0 here.
-                    let _ = self.enforce_scrollback_limit(0);
-                    return; // nothing left to insert
+                    // DECAWM NoAutoWrap: every remaining cluster is drawn over
+                    // the last column(s) instead of wrapping.
+                    self.overwrite_last_columns(
+                        &text[start..],
+                        row_idx,
+                        (wrap_col, wrap_start_col),
+                    );
+                    return;
                 }
 
                 // Wrap unless nothing remaining is placeable on the landing
@@ -1029,11 +1081,11 @@ impl Buffer {
             // │ buffer — images are atomic; overwriting any  │
             // │ part destroys the whole image.               │
             // │                                              │
-            // │ We must compute the column span from display │
-            // │ widths, not TChar count, because wide chars  │
-            // │ (display_width=2) occupy 2 columns each.     │
+            // │ We must compute the column span from stored  │
+            // │ widths, not cluster count, because wide      │
+            // │ cells occupy 2 columns each.                 │
             // │ Clamp to wrap_col so we don't scan past the  │
-            // │ columns insert_text_with_limit will write.   │
+            // │ columns insert_clusters_with_limit will write.│
             // └─────────────────────────────────────────────┘
             let col_span = text_col_span(&text[start..], col, wrap_col);
             self.clear_images_overwritten_by_text(row_idx, col, col_span);
@@ -1050,7 +1102,8 @@ impl Buffer {
             // │ Try to insert into this row (up to wrap_col)│
             // └─────────────────────────────────────────────┘
             self.image_cell_count -= kitty_images_in_range;
-            match self.rows[row_idx].insert_text_with_limit(col, &text[start..], &tag, wrap_col) {
+            match self.rows[row_idx].insert_clusters_with_limit(col, &text[start..], &tag, wrap_col)
+            {
                 InsertResponse::Consumed(final_col) => {
                     // All text fit on this row.
                     self.cursor.pos.x = final_col;
@@ -1070,11 +1123,14 @@ impl Buffer {
                     self.cursor.pos.y = row_idx;
 
                     if self.wrap_enabled == Decawm::NoAutoWrap {
-                        // DECAWM NoAutoWrap: clamp cursor to last column and discard
-                        // the overflow — do not continue onto the next row.
-                        self.cursor.pos.x = wrap_col.saturating_sub(1);
-                        // PTY always at scroll_offset=0; return value is always 0 here.
-                        let _ = self.enforce_scrollback_limit(0);
+                        // DECAWM NoAutoWrap: the overflow is drawn over the
+                        // last column(s) — do not continue onto the next row.
+                        // `leftover_start` is relative to `&text[start..]`.
+                        self.overwrite_last_columns(
+                            &text[start + leftover_start..],
+                            row_idx,
+                            (wrap_col, wrap_start_col),
+                        );
                         return;
                     }
 
@@ -1101,6 +1157,68 @@ impl Buffer {
         }
     }
 
+    /// Draw clusters that do not fit before the wrap column over the last
+    /// column(s) of `row_idx`, as `DECAWM` off requires.
+    ///
+    /// Each cluster of width `w` is drawn at `limit - w` over whatever is there
+    /// (a wide character partly covered is erased whole), and the cursor ends
+    /// pending-wrap at `limit`. A cluster wider than the row's whole span is
+    /// discarded; when nothing is drawn the cursor does not move.
+    ///
+    /// Drawing every cluster in turn is equivalent to drawing only the last one
+    /// (it covers every column an earlier cluster covered), preceded, when that
+    /// last one is narrow, by the last wide one: that is the only earlier
+    /// cluster whose erasure by the narrow cluster leaves a visible trace (a
+    /// blank in the second-to-last column). The cost is therefore constant
+    /// however long the overflowing run is. Enforces the scrollback limit
+    /// before returning, as the other exits of `insert_clusters` do.
+    fn overwrite_last_columns(
+        &mut self,
+        remaining: &[Cluster],
+        row_idx: usize,
+        (wrap_col, wrap_start_col): (usize, usize),
+    ) {
+        let limit = wrap_col.min(self.width);
+        let span = self.fresh_span_of(wrap_col, wrap_start_col);
+        let mut placeable = remaining
+            .iter()
+            .copied()
+            .filter(|cluster| cluster.width.columns() <= span);
+        let Some(last) = placeable.next_back() else {
+            let _ = self.enforce_scrollback_limit(0);
+            return;
+        };
+        let wide_before = if last.width == CellWidth::Single {
+            placeable.rfind(|cluster| cluster.width == CellWidth::Double)
+        } else {
+            None
+        };
+
+        for cluster in wide_before.into_iter().chain(Some(last)) {
+            let w = cluster.width.columns();
+            let col = limit - w;
+            self.push_missing_insert_row(row_idx, col, wrap_start_col);
+            let tag = self.current_tag.clone();
+            self.clear_images_overwritten_by_text(row_idx, col, w);
+            let kitty_images_in_range = if self.image_cell_count > 0 {
+                self.rows[row_idx].count_image_cells_in_range(col, col + w)
+            } else {
+                0
+            };
+            self.image_cell_count -= kitty_images_in_range;
+            let _ = self.rows[row_idx].insert_clusters_with_limit(
+                col,
+                std::slice::from_ref(&cluster),
+                &tag,
+                limit,
+            );
+        }
+        self.cursor.pos.x = limit;
+        self.cursor.pos.y = row_idx;
+        // PTY always at scroll_offset=0; return value is always 0 here.
+        let _ = self.enforce_scrollback_limit(0);
+    }
+
     /// Apply one wrap decision from [`Self::wrap_if_placeable`] for
     /// `insert_text`, returning the `(row_idx, col)` to continue from, or
     /// `None` when `insert_text` must return.
@@ -1115,7 +1233,7 @@ impl Buffer {
     /// `progress` is `insert_text`'s `(start, last_wrap_start)`.
     fn take_wrap(
         &mut self,
-        text: &[TChar],
+        text: &[Cluster],
         progress: (&mut usize, &mut Option<usize>),
         row: (usize, usize),
         base: (usize, usize),
@@ -1146,7 +1264,7 @@ impl Buffer {
     /// `(base_wrap_col, base_wrap_start_col)`.
     fn wrap_if_placeable(
         &mut self,
-        text: &[TChar],
+        text: &[Cluster],
         start: usize,
         row: (usize, usize),
         base: (usize, usize),
@@ -1182,7 +1300,7 @@ impl Buffer {
     /// `(base_wrap_col, base_wrap_start_col)`.
     fn nothing_placeable_on_landing_row(
         &self,
-        text: &[TChar],
+        text: &[Cluster],
         start: usize,
         row_idx: usize,
         base: (usize, usize),
@@ -1228,34 +1346,49 @@ impl Buffer {
         base_wrap_col: usize,
         base_wrap_start_col: usize,
     ) -> usize {
-        let at_region_bottom = self.is_cursor_at_scroll_region_bottom();
-        let is_full_screen_region = self.scroll_region_top == 0
-            && self.scroll_region_bottom == self.height.saturating_sub(1);
-
-        let landing_is_double_width =
-            if at_region_bottom && self.kind == BufferType::Primary && is_full_screen_region {
-                false
-            } else if at_region_bottom {
-                // The wrap-scroll (`scroll_region_up_for_wrap`) is confined to
-                // the DECLRMM columns on the primary screen, and on the
-                // alternate screen when the margins are narrower than the
-                // screen (xterm `xtermScroll`); otherwise it shifts whole rows.
-                let confined_to_columns = match self.kind {
-                    BufferType::Primary => self.declrmm_enabled == Declrmm::Enabled,
-                    BufferType::Alternate => self.declrmm_margins_are_partial(),
-                };
-                let scrolls_whole_row =
-                    !confined_to_columns && self.scroll_region_top < self.scroll_region_bottom;
-                !scrolls_whole_row && self.row_is_double_width(row_idx)
-            } else if self.is_cursor_on_last_screen_row() {
-                self.row_is_double_width(row_idx)
-            } else {
-                self.row_is_double_width(row_idx + 1)
-            };
+        let landing_is_double_width = match self.wrap_landing_row(row_idx) {
+            WrapLanding::Fresh => false,
+            WrapLanding::Existing(landing) => self.row_is_double_width(landing),
+        };
 
         let (wrap_col, wrap_start_col) =
             row_wrap_bounds(landing_is_double_width, base_wrap_col, base_wrap_start_col);
         self.fresh_span_of(wrap_col, wrap_start_col)
+    }
+
+    /// Which row a soft-wrap from the cursor's row `row_idx` writes into: a
+    /// fresh single-width row, or an existing row that keeps its own width and
+    /// `line_width`. The branches are those of [`Self::advance_row_for_wrap`],
+    /// described on [`Self::landing_row_span_for_wrap`].
+    fn wrap_landing_row(&self, row_idx: usize) -> WrapLanding {
+        let at_region_bottom = self.is_cursor_at_scroll_region_bottom();
+        let is_full_screen_region = self.scroll_region_top == 0
+            && self.scroll_region_bottom == self.height.saturating_sub(1);
+
+        if at_region_bottom && self.kind == BufferType::Primary && is_full_screen_region {
+            WrapLanding::Fresh
+        } else if at_region_bottom {
+            // The wrap-scroll (`scroll_region_up_for_wrap`) is confined to
+            // the DECLRMM columns on the primary screen, and on the
+            // alternate screen when the margins are narrower than the
+            // screen (xterm `xtermScroll`); otherwise it shifts whole rows.
+            let confined_to_columns = match self.kind {
+                BufferType::Primary => self.declrmm_enabled == Declrmm::Enabled,
+                BufferType::Alternate => self.declrmm_margins_are_partial(),
+            };
+            let scrolls_whole_row =
+                !confined_to_columns && self.scroll_region_top < self.scroll_region_bottom;
+            if scrolls_whole_row {
+                WrapLanding::Fresh
+            } else {
+                WrapLanding::Existing(row_idx)
+            }
+        } else if self.is_cursor_on_last_screen_row() {
+            WrapLanding::Existing(row_idx)
+        } else {
+            // The next row, or a pushed row when it does not exist yet.
+            WrapLanding::Existing(row_idx + 1)
+        }
     }
 
     /// The fresh-row span `insert_text` computes for the existing row
@@ -2796,6 +2929,11 @@ mod insert_space_tests {
                         let s = String::from_utf8_lossy(&buf[..*len as usize]);
                         s.chars().next().unwrap_or('�')
                     }
+                    TChar::Cluster(id) => buf
+                        .clusters
+                        .get(*id)
+                        .and_then(|s| s.chars().next())
+                        .unwrap_or('�'),
                 }
             })
             .collect()
@@ -2920,6 +3058,11 @@ mod dch_tests {
                         .chars()
                         .next()
                         .unwrap_or('?'),
+                    TChar::Cluster(id) => buf
+                        .clusters
+                        .get(*id)
+                        .and_then(|s| s.chars().next())
+                        .unwrap_or('?'),
                 }
             })
             .collect()
@@ -3031,6 +3174,11 @@ mod ech_tests {
                     TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize])
                         .chars()
                         .next()
+                        .unwrap_or('?'),
+                    TChar::Cluster(id) => buf
+                        .clusters
+                        .get(*id)
+                        .and_then(|s| s.chars().next())
                         .unwrap_or('?'),
                 }
             })
@@ -3872,6 +4020,7 @@ mod visible_as_tchars_and_tags_tests {
                 TChar::Space => " ".to_string(),
                 TChar::NewLine => "\n".to_string(),
                 TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize]).to_string(),
+                TChar::Cluster(_) => "\u{FFFD}".to_string(),
             })
             .collect()
     }
@@ -4104,6 +4253,7 @@ mod scrollback_limit_tests {
 mod image_tests {
     use super::*;
     use crate::image_store::{ImagePlacement, ImageProtocol, InlineImage, next_image_id};
+    use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
     use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
     use std::sync::Arc;
 
@@ -5070,7 +5220,12 @@ mod image_tests {
     #[test]
     fn cell_image_accessors() {
         // Normal cell has no image.
-        let cell = Cell::new(TChar::Ascii(b'A'), FormatTag::default());
+        let cell = Cell::new(
+            TChar::Ascii(b'A'),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        );
         assert!(!cell.has_image());
         assert!(cell.image_placement().is_none());
 
@@ -5755,6 +5910,7 @@ mod image_tests {
                 TChar::Ascii(b) => (*b as char).to_string(),
                 TChar::Space | TChar::NewLine => String::new(),
                 TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize]).to_string(),
+                TChar::Cluster(_) => "\u{FFFD}".to_string(),
             })
             .collect()
     }
@@ -7114,10 +7270,14 @@ mod softwrap_scrollback_tests {
         let vis_start_at_max_scroll = buf.visible_window_start(max_off);
         for i in 0..5 {
             let row = &buf.rows[vis_start_at_max_scroll + i];
-            let first_char = row.cells().first().map(Cell::into_utf8);
+            let first_char = row.cells().first().map(|c| c.into_utf8(&buf.clusters));
             let expected_prefix = format!("R{i}");
             // The row should start with "Ri" (R0, R1, ...).
-            let row_text: String = row.cells().iter().map(Cell::into_utf8).collect();
+            let row_text: String = row
+                .cells()
+                .iter()
+                .map(|c| c.into_utf8(&buf.clusters))
+                .collect();
             assert!(
                 row_text.starts_with(&expected_prefix),
                 "scrollback row {i} should start with {expected_prefix:?}, got {row_text:?} (first_char={first_char:?})"
@@ -7218,6 +7378,7 @@ mod reflow_to_width_tests {
                 TChar::Space => " ".to_string(),
                 TChar::NewLine => "\\n".to_string(),
                 TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize]).to_string(),
+                TChar::Cluster(_) => "\u{FFFD}".to_string(),
             })
             .collect()
     }
@@ -7464,6 +7625,11 @@ mod erase_operations_tests {
                     TChar::Utf8(b, len) => String::from_utf8_lossy(&b[..*len as usize])
                         .chars()
                         .next()
+                        .unwrap_or('?'),
+                    TChar::Cluster(id) => buf
+                        .clusters
+                        .get(*id)
+                        .and_then(|s| s.chars().next())
                         .unwrap_or('?'),
                 }
             })
@@ -8881,6 +9047,7 @@ mod column_scroll_and_misc_tests {
 mod resize_and_insert_tests {
     use super::*;
     use crate::image_store::{ImagePlacement, ImageProtocol};
+    use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
     use freminal_common::buffer_states::{
         buffer_type::BufferType, format_tag::FormatTag, modes::decawm::Decawm, tchar::TChar,
     };
@@ -9007,20 +9174,302 @@ mod resize_and_insert_tests {
 
     // ── `insert_text` with `NoAutoWrap` ──
 
-    #[test]
-    fn insert_text_no_auto_wrap_discards_excess() {
-        let mut buf = Buffer::new(5, 3);
+    /// Two wide characters (display width 2) used by the DECAWM-off tests.
+    const WIDE_A: char = '\u{3042}';
+    const WIDE_B: char = '\u{3044}';
+
+    fn no_wrap_buffer(width: usize) -> Buffer {
+        let mut buf = Buffer::new(width, 3);
         buf.wrap_enabled = Decawm::NoAutoWrap;
         buf.cursor.pos.x = 0;
         buf.cursor.pos.y = 0;
+        buf
+    }
+
+    /// The row as one string: a blank is `.`, a wide head is `#`, a wide
+    /// continuation is `+`, any other cell its ASCII character.
+    fn row_picture(buf: &Buffer, row: usize, cols: usize) -> String {
+        (0..cols)
+            .map(|col| {
+                let cell = buf.rows[row].resolve_cell(col);
+                if cell.is_head() {
+                    '#'
+                } else if cell.is_continuation() {
+                    '+'
+                } else {
+                    match cell.tchar() {
+                        TChar::Ascii(b' ') | TChar::Space => '.',
+                        TChar::Ascii(b) => char::from(*b),
+                        _ => '?',
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn narrow(c: u8) -> Cluster {
+        natural_cluster(TChar::Ascii(c))
+    }
+
+    fn wide(t: TChar) -> Cluster {
+        natural_cluster(t)
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_last_character_overwrites_last_column() {
+        let mut buf = no_wrap_buffer(5);
         buf.insert_text(&t("ABCDEFGHIJ")); // 10 chars into width=5
 
-        // Only first 5 chars fit. Cursor should be at last column (4).
-        assert_eq!(buf.cursor.pos.x, 4);
-        assert_eq!(cell_char(&buf, 0, 0), TChar::Ascii(b'A'));
-        assert_eq!(cell_char(&buf, 0, 4), TChar::Ascii(b'E'));
-        // Should still be 1 row (no wrapping, Buffer::new starts with 1 row).
+        // The last character wins the last column; the cursor is pending-wrap.
+        assert_eq!(row_picture(&buf, 0, 5), "ABCDJ");
+        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(buf.cursor.pos.y, 0);
+        // No wrapping: still one row.
         assert_eq!(buf.rows.len(), 1);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_exact_fit_leaves_cursor_pending_wrap() {
+        let mut buf = no_wrap_buffer(5);
+        buf.insert_text(&t("ABCDE"));
+        assert_eq!(row_picture(&buf, 0, 5), "ABCDE");
+        assert_eq!(buf.cursor.pos.x, 5);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_wide_with_one_column_left_covers_last_two() {
+        let mut buf = no_wrap_buffer(5);
+        buf.insert_text(&t("ABCD"));
+        buf.insert_text(&[TChar::from(WIDE_A)]);
+
+        // The wide character is drawn at `limit - 2`, covering the old `D`.
+        assert_eq!(row_picture(&buf, 0, 5), "ABC#+");
+        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(buf.rows.len(), 1);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_wide_in_one_call_with_one_column_left() {
+        let mut buf = no_wrap_buffer(5);
+        let mut text = t("ABCD");
+        text.push(TChar::from(WIDE_A));
+        buf.insert_text(&text);
+        assert_eq!(row_picture(&buf, 0, 5), "ABC#+");
+        assert_eq!(buf.cursor.pos.x, 5);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_wide_then_narrow_erases_wide_whole() {
+        let mut buf = no_wrap_buffer(5);
+        let mut text = t("ABCD");
+        text.push(TChar::from(WIDE_A));
+        text.extend(t("Z"));
+        buf.insert_text(&text);
+
+        // The wide character is drawn over columns 3-4, then `Z` overwrites
+        // column 4 and the wide character is erased whole: column 3 is blank.
+        assert_eq!(row_picture(&buf, 0, 5), "ABC.Z");
+        assert_eq!(buf.cursor.pos.x, 5);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_wide_then_several_narrow_erases_wide_whole() {
+        let mut buf = no_wrap_buffer(5);
+        let mut text = t("ABCDE");
+        text.push(TChar::from(WIDE_A));
+        text.extend(t("XYZ"));
+        buf.insert_text(&text);
+        assert_eq!(row_picture(&buf, 0, 5), "ABC.Z");
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_narrow_then_wide_keeps_only_wide() {
+        let mut buf = no_wrap_buffer(5);
+        let mut text = t("ABCDEXY");
+        text.push(TChar::from(WIDE_A));
+        buf.insert_text(&text);
+        assert_eq!(row_picture(&buf, 0, 5), "ABC#+");
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_overwrites_a_wide_character_partly_covered() {
+        let mut buf = no_wrap_buffer(5);
+        buf.insert_text(&t("ABC"));
+        buf.insert_text(&[TChar::from(WIDE_A)]); // columns 3-4
+        assert_eq!(row_picture(&buf, 0, 5), "ABC#+");
+
+        // The cursor is pending-wrap; a narrow character lands on column 4 and
+        // erases the wide character whole.
+        buf.insert_text(&t("Z"));
+        assert_eq!(row_picture(&buf, 0, 5), "ABC.Z");
+        assert_eq!(buf.cursor.pos.x, 5);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_stream_matches_drawing_each_cluster_in_turn() {
+        // Every stream of up to five clusters over {narrow, narrow, wide, wide}
+        // must leave the same row and cursor as feeding the clusters one call
+        // at a time, over a row that already ends in a wide character.
+        let alphabet = [
+            narrow(b'x'),
+            narrow(b'y'),
+            wide(TChar::from(WIDE_A)),
+            wide(TChar::from(WIDE_B)),
+        ];
+        let prepare = || {
+            let mut buf = no_wrap_buffer(6);
+            buf.insert_text(&t("ABCD"));
+            buf.insert_text(&[TChar::from(WIDE_A)]); // columns 4-5; the cursor is pending-wrap
+            buf
+        };
+
+        let mut streams: Vec<Vec<Cluster>> = vec![Vec::new()];
+        for len in 1..=5_usize {
+            let mut longer = Vec::new();
+            for stream in streams.iter().filter(|s| s.len() == len - 1) {
+                for cluster in alphabet {
+                    let mut next = stream.clone();
+                    next.push(cluster);
+                    longer.push(next);
+                }
+            }
+            streams.extend(longer);
+        }
+
+        for stream in streams.iter().filter(|s| !s.is_empty()) {
+            let mut whole = prepare();
+            whole.insert_clusters(stream);
+            let mut one_by_one = prepare();
+            for cluster in stream {
+                one_by_one.insert_clusters(std::slice::from_ref(cluster));
+            }
+            assert_eq!(
+                row_picture(&whole, 0, 6),
+                row_picture(&one_by_one, 0, 6),
+                "stream {stream:?}"
+            );
+            assert_eq!(whole.cursor.pos, one_by_one.cursor.pos, "stream {stream:?}");
+        }
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_overwrite_marks_row_dirty() {
+        let mut buf = no_wrap_buffer(5);
+        buf.insert_text(&t("ABCDE"));
+        buf.rows[0].dirty = false;
+
+        buf.insert_text(&t("Z"));
+        assert!(buf.rows[0].dirty);
+        assert_eq!(row_picture(&buf, 0, 5), "ABCDZ");
+    }
+
+    #[test]
+    fn insert_text_decawm_off_while_pending_wrap_overwrites_last_column() {
+        let mut buf = Buffer::new(5, 3);
+        buf.insert_text(&t("ABCDE"));
+        assert_eq!(buf.cursor.pos.x, 5, "pending wrap after filling the row");
+
+        buf.wrap_enabled = Decawm::NoAutoWrap;
+        buf.insert_text(&t("X"));
+
+        assert_eq!(row_picture(&buf, 0, 5), "ABCDX");
+        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(buf.cursor.pos.y, 0);
+        assert_eq!(buf.rows.len(), 1);
+    }
+
+    #[test]
+    fn insert_text_decawm_back_on_before_next_character_wraps() {
+        let mut buf = Buffer::new(5, 3);
+        buf.insert_text(&t("ABCDE"));
+        buf.wrap_enabled = Decawm::NoAutoWrap;
+        buf.wrap_enabled = Decawm::AutoWrap;
+        buf.insert_text(&t("X"));
+
+        assert_eq!(row_picture(&buf, 0, 5), "ABCDE");
+        assert_eq!(row_picture(&buf, 1, 1), "X");
+        assert_eq!(buf.cursor.pos.y, 1);
+        assert_eq!(buf.cursor.pos.x, 1);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_honours_right_margin() {
+        let mut buf = Buffer::new(10, 3);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 8); // columns 2..=7
+        buf.wrap_enabled = Decawm::NoAutoWrap;
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.insert_text(&t("ABCDEFGH"));
+
+        // Six columns hold `ABCDE` and then the last character, `H`; nothing
+        // is written outside the margins.
+        assert_eq!(row_picture(&buf, 0, 10), "..ABCDEH..");
+        assert_eq!(buf.cursor.pos.x, 8);
+        assert_eq!(buf.cursor.pos.y, 0);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_wide_at_right_margin_covers_last_two_margin_columns() {
+        let mut buf = Buffer::new(10, 3);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 8);
+        buf.wrap_enabled = Decawm::NoAutoWrap;
+        buf.set_cursor_pos(Some(2), Some(0));
+        let mut text = t("ABCDE");
+        text.push(TChar::from(WIDE_A));
+        buf.insert_text(&text);
+
+        assert_eq!(row_picture(&buf, 0, 10), "..ABCD#+..");
+        assert_eq!(buf.cursor.pos.x, 8);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_halves_span_on_double_width_row() {
+        let mut buf = Buffer::new(10, 3);
+        buf.wrap_enabled = Decawm::NoAutoWrap;
+        buf.set_cursor_line_width(crate::row::LineWidth::DoubleWidth);
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.insert_text(&t("ABCDEFG"));
+
+        // The span is five columns: the last character lands in column 4 and
+        // the cursor is pending-wrap at column 5.
+        assert_eq!(row_picture(&buf, 0, 6), "ABCDG.");
+        assert_eq!(buf.cursor.pos.x, 5);
+        assert_eq!(buf.rows.len(), 1);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_wide_cluster_on_one_column_line_is_discarded() {
+        let mut buf = no_wrap_buffer(1);
+        buf.insert_text(&[TChar::from(WIDE_A)]);
+        assert_eq!(row_picture(&buf, 0, 1), ".");
+        assert_eq!(buf.cursor.pos.x, 0);
+
+        // Narrow clusters still overwrite the only column; a wide one between
+        // them is dropped.
+        let mut text = t("a");
+        text.push(TChar::from(WIDE_A));
+        text.extend(t("b"));
+        buf.insert_text(&text);
+        assert_eq!(row_picture(&buf, 0, 1), "b");
+        assert_eq!(buf.cursor.pos.x, 1);
+    }
+
+    #[test]
+    fn insert_text_no_auto_wrap_wide_cluster_in_one_column_region_is_discarded() {
+        let mut buf = Buffer::new(10, 3);
+        buf.set_declrmm(Declrmm::Enabled);
+        // DECSLRM refuses a one-column region, so set the margins directly.
+        buf.scroll_region_left = 3;
+        buf.scroll_region_right = 3;
+        buf.wrap_enabled = Decawm::NoAutoWrap;
+        buf.set_cursor_pos(Some(3), Some(0));
+        let mut text = t("a");
+        text.push(TChar::from(WIDE_A));
+        buf.insert_text(&text);
+
+        assert_eq!(row_picture(&buf, 0, 10), "...a......");
+        assert_eq!(buf.cursor.pos.x, 4);
     }
 
     // ── `insert_text` creating new rows with SoftWrap/HardBreak ──
@@ -9139,7 +9588,12 @@ mod resize_and_insert_tests {
         // Insert enough text to have cells at indices 0-4.
         buf.insert_text(&t("ABXYZ"));
         // Manually overwrite cell 2 with NewLine.
-        buf.rows[0].cells_mut()[2] = Cell::new(TChar::NewLine, FormatTag::default());
+        buf.rows[0].cells_mut()[2] = Cell::new(
+            TChar::NewLine,
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        );
 
         let text = buf.extract_text(RowNumber::new(0), 0, RowNumber::new(0), 9);
         assert_eq!(text, "AB", "extraction should stop at NewLine");

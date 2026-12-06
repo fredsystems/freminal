@@ -1,9 +1,9 @@
 name: Nightly
 
 on:
-  schedule:
-    # Run at 06:00 UTC every day (midnight US Central)
-    - cron: "0 6 * * *"
+  # Dispatched daily at 06:00 UTC by github-ci-exporter's scheduler
+  # (freminal-nightly in fredsystems/nixos
+  # modules/monitoring/master/github-ci-exporter.nix).
   workflow_dispatch:
 
 permissions:
@@ -36,7 +36,7 @@ jobs:
           DATE=$(date -u +%Y%m%d)
           BASE_TAG="nightly-${DATE}"
 
-          # If a nightly tag for today already exists (e.g. the scheduled
+          # If a nightly tag for today already exists (e.g. the scheduler's
           # run already built one and this is a manual re-run after
           # merging more changes), append an incrementing ".N" suffix so
           # each same-day build gets its own unique tag/release instead of
@@ -116,6 +116,11 @@ jobs:
     name: Build Linux AMD64
     needs: [ci, check-changes]
     runs-on: ubuntu-26.04
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -173,6 +178,11 @@ jobs:
     name: Build Linux ARM64
     needs: [ci, check-changes]
     runs-on: ubuntu-26.04-arm
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -230,6 +240,11 @@ jobs:
     name: Build Windows
     needs: [ci, check-changes]
     runs-on: windows-latest
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -264,6 +279,7 @@ jobs:
     needs: [ci, check-changes]
     runs-on: macos-latest
     env:
+      RUSTUP_TOOLCHAIN: stable
       MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
     steps:
       - name: Checkout

@@ -4634,6 +4634,8 @@ impl FreminalGui {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next_id();
 
+        let first_tab_cwd = self.first_tab_cwd();
+
         let channels = match super::pty::spawn_pty_tab(
             &self.args,
             self.config.scrollback.limit,
@@ -4652,7 +4654,7 @@ impl FreminalGui {
             &repaint_handle,
             initial_size,
             super::pty::PtyTabConfig {
-                cwd: None,
+                cwd: first_tab_cwd.as_deref(),
                 shell_override: None,
                 extra_env: None,
                 term: TermName::resolve(&self.config.shell, TermPlatform::current(), None),
@@ -4928,7 +4930,8 @@ impl FreminalGui {
     /// 1. `--layout` CLI flag
     /// 2. `startup.layout` in config
     /// 3. `last_session.toml` when `startup.restore_last_session` is on
-    ///    and no positional command was supplied.
+    ///    and neither a positional command nor `--working-directory` was
+    ///    supplied.
     ///
     /// Returns `None` if no source applies or if loading/resolution
     /// fails.  On failure, pushes an error toast so the caller can fall
@@ -4968,7 +4971,10 @@ impl FreminalGui {
                         );
                         None
                     }
-                    Ok(resolved) => Some(resolved),
+                    Ok(mut resolved) => {
+                        self.apply_cli_working_directory(&mut resolved);
+                        Some(resolved)
+                    }
                     Err(e) => {
                         error!("Failed to resolve layout '{}': {e}", path.display());
                         self.push_error_toast(

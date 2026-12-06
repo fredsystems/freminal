@@ -66,10 +66,11 @@ impl CompressedBlock {
         // `compact_row.rs`.
         let row_count = u32::value_from(rows.len()).unwrap_or(u32::MAX);
 
-        let mut plain = Vec::new();
+        let mut plain =
+            Vec::with_capacity(4 + rows.iter().map(CompactRow::encoded_len_hint).sum::<usize>());
         plain.extend_from_slice(&row_count.to_le_bytes());
         for row in rows {
-            plain.extend_from_slice(&row.to_bytes());
+            row.write_bytes(&mut plain);
         }
 
         let decompressed_len = u32::value_from(plain.len()).unwrap_or(u32::MAX);
@@ -183,6 +184,8 @@ mod tests {
         buffer_states::{fonts::FontWeight, tchar::TChar},
         colors::TerminalColor,
     };
+
+    use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
 
     use crate::row::{LineWidth, Row, RowJoin, RowOrigin};
 
@@ -302,6 +305,53 @@ mod tests {
     }
 
     #[test]
+    fn round_trip_clusters_of_every_size() {
+        use freminal_common::buffer_states::cluster_table::ClusterTable;
+
+        let tag = freminal_common::buffer_states::format_tag::FormatTag::default();
+        let mut table = ClusterTable::new();
+        let texts: Vec<String> = [15usize, 17, 64, 256]
+            .iter()
+            .map(|&len| {
+                let mut text = String::from(if len % 2 == 1 { "a" } else { "\u{00E9}" });
+                while text.len() < len {
+                    text.push('\u{0301}');
+                }
+                assert_eq!(text.len(), len);
+                text
+            })
+            .collect();
+        let rows: Vec<Row> = texts
+            .iter()
+            .map(|text| {
+                let cluster = TChar::from_cluster(text, &mut table);
+                assert!(matches!(cluster, TChar::Cluster(_)), "len {}", text.len());
+                let mut row = Row::new(20);
+                row.insert_text(0, &[TChar::Ascii(b'x'), cluster, TChar::from('é')], &tag);
+                row
+            })
+            .collect();
+        assert_block_round_trip_exact(&rows);
+
+        // After the block round trip, the decoded cluster cells still resolve
+        // through the table to the original text.
+        let compact: Vec<CompactRow> = rows
+            .iter()
+            .map(|r| CompactRow::from_row(r).expect("row should be compactable"))
+            .collect();
+        let decoded = CompressedBlock::from_rows(&compact)
+            .decompress()
+            .expect("block should decompress");
+        for (text, row) in texts.iter().zip(decoded.iter()) {
+            let rebuilt = row.to_row();
+            assert_eq!(
+                rebuilt.cells()[1].tchar().as_bytes_with(&table),
+                text.as_bytes()
+            );
+        }
+    }
+
+    #[test]
     fn round_trip_wide_chars() {
         let mut row = Row::new(10);
         let tag = freminal_common::buffer_states::format_tag::FormatTag::default();
@@ -384,7 +434,12 @@ mod tests {
                 LineWidth::DoubleHeightBottom,
             ] {
                 let tag = freminal_common::buffer_states::format_tag::FormatTag::default();
-                let cells = vec![crate::cell::Cell::new(TChar::Ascii(b'x'), tag)];
+                let cells = vec![crate::cell::Cell::new(
+                    TChar::Ascii(b'x'),
+                    tag,
+                    CellWidth::Single,
+                    WidthSource::Natural,
+                )];
                 let mut row = Row::from_cells(10, origin, RowJoin::NewLogicalLine, cells);
                 row.line_width = line_width;
                 rows.push(row);

@@ -50,9 +50,16 @@ fn el_after_a_loud_sgr_leaves_only_the_blue_background() {
             &blue_background_only(),
             "col {col} carries only the blue background"
         );
-        assert_eq!(cell.into_utf8(), " ", "col {col} is blank");
+        assert_eq!(
+            cell.into_utf8(buffer(&state).clusters()),
+            " ",
+            "col {col} is blank"
+        );
     }
-    assert_eq!(row.resolve_cell(0).into_utf8(), "H");
+    assert_eq!(
+        row.resolve_cell(0).into_utf8(buffer(&state).clusters()),
+        "H"
+    );
     assert_eq!(row.resolve_cell(1).tag(), &FormatTag::default());
 }
 
@@ -91,7 +98,12 @@ fn ed2_and_ech_after_a_loud_sgr_also_leave_only_the_background() {
         let cell = buffer(&state).rows()[0].resolve_cell(col);
         assert_eq!(cell.tag(), &blue_background_only(), "ECH col {col}");
     }
-    assert_eq!(buffer(&state).rows()[0].resolve_cell(3).into_utf8(), "D");
+    assert_eq!(
+        buffer(&state).rows()[0]
+            .resolve_cell(3)
+            .into_utf8(buffer(&state).clusters()),
+        "D"
+    );
 }
 
 #[test]
@@ -114,12 +126,22 @@ fn dch_with_a_huge_count_does_not_panic_and_fills_the_edge() {
     state.handle_incoming_data(b"\x1b[18446744073709551615P");
 
     let row = &buffer(&state).rows()[0];
-    assert_eq!(row.resolve_cell(0).into_utf8(), "A");
-    assert_eq!(row.resolve_cell(2).into_utf8(), "C");
+    assert_eq!(
+        row.resolve_cell(0).into_utf8(buffer(&state).clusters()),
+        "A"
+    );
+    assert_eq!(
+        row.resolve_cell(2).into_utf8(buffer(&state).clusters()),
+        "C"
+    );
     for col in 3..20 {
         let cell = row.resolve_cell(col);
         assert_eq!(cell.tag(), &blue_background_only(), "col {col}");
-        assert_eq!(cell.into_utf8(), " ", "col {col} is blank");
+        assert_eq!(
+            cell.into_utf8(buffer(&state).clusters()),
+            " ",
+            "col {col} is blank"
+        );
     }
 }
 
@@ -131,7 +153,7 @@ fn dch_after_a_loud_sgr_fills_the_vacated_right_edge() {
 
     let row = &buffer(&state).rows()[0];
     let text: String = (0..6)
-        .map(|col| row.resolve_cell(col).into_utf8())
+        .map(|col| row.resolve_cell(col).into_utf8(buffer(&state).clusters()))
         .collect();
     assert_eq!(text, "ADEFGH");
     for col in 6..18 {

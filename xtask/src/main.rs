@@ -14,6 +14,7 @@
 
 mod fuzz;
 mod terminfo;
+mod unicode_tables;
 
 use std::{fmt::Debug, fs, io, process::Output, vec};
 
@@ -217,6 +218,16 @@ enum Command {
     #[command(visible_alias = "ti")]
     Terminfo,
 
+    /// Regenerate the committed Unicode width tables from the vendored data
+    ///
+    /// Reads the vendored Unicode files in `freminal-common/data/unicode-<major>/`
+    /// (the major version of the generator's `UNICODE_VERSION`) and writes
+    /// `freminal-common/src/buffer_states/unicode_cells/tables.rs`, rewriting
+    /// it only when its bytes change. Run it after changing the vendored data
+    /// or the generator; a unit test fails when the committed tables drift.
+    #[command(visible_alias = "ut")]
+    UnicodeTables,
+
     /// List the cargo-fuzz targets of the `fuzz/` crate
     ///
     /// Read from `fuzz/Cargo.toml`; works on stable (no fuzz shell needed).
@@ -340,6 +351,7 @@ impl Command {
             Self::BumpVersion { version } => bump_version(&version),
             Self::PackageLocal { formats } => package_local(&formats),
             Self::Terminfo => terminfo::terminfo(),
+            Self::UnicodeTables => unicode_tables::unicode_tables(),
             Self::FuzzList => fuzz::fuzz_list(),
             Self::Fuzz(args) => fuzz::fuzz(&args),
             Self::FuzzSmoke(args) => fuzz::fuzz_smoke(&args),

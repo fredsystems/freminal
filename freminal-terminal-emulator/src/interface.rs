@@ -14,21 +14,24 @@ use std::time::{Duration, Instant};
 /// directly, so the clean path (no dirty rows) is a pair of refcount bumps
 /// with no `Vec` allocation.
 ///
-/// Fields: `(chars, tags, row_offsets, url_tag_indices)`.
+/// Fields: `(chars, tags, row_offsets, url_tag_indices, widths)`, where
+/// `widths` is the column span of each entry of `chars`.
 type VisibleSnap = Option<(
     Arc<Vec<TChar>>,
     Arc<Vec<FormatTag>>,
     Arc<Vec<usize>>,
     Arc<Vec<usize>>,
+    Arc<Vec<u8>>,
 )>;
 
 /// Result of flattening visible rows:
-/// `(chars, tags, row_offsets, url_tag_indices)`.
+/// `(chars, tags, row_offsets, url_tag_indices, widths)`.
 type FlattenResult = (
     Arc<Vec<TChar>>,
     Arc<Vec<FormatTag>>,
     Arc<Vec<usize>>,
     Arc<Vec<usize>>,
+    Arc<Vec<u8>>,
 );
 
 /// Image data collected from the visible window for a snapshot.
@@ -889,7 +892,7 @@ impl TerminalEmulator {
         // Only flatten the *visible* rows (plus any fold-requested extra rows
         // above them) — scrollback below the window is not part of the
         // snapshot.
-        let (visible_chars, visible_tags, row_offsets, url_tag_indices) =
+        let (visible_chars, visible_tags, row_offsets, url_tag_indices, visible_widths) =
             self.flatten_visible(any_dirty, scroll_offset, extra_rows);
 
         // ── Remaining cheap reads ────────────────────────────────────────────
@@ -1011,16 +1014,22 @@ impl TerminalEmulator {
         // incremental `visible_as_tchars_and_tags_extended*` path would
         // silently defeat this and every downstream damage optimisation
         // with it.
-        let row_epochs: Arc<[u64]> = Arc::from(
-            self.internal
-                .handler
-                .buffer_mut()
-                .visible_row_epochs(scroll_offset, extra_rows),
-        );
+        let row_epochs: Arc<[u64]> = self
+            .internal
+            .handler
+            .buffer_mut()
+            .visible_row_epochs(scroll_offset, extra_rows);
+
+        // An `Arc` clone of the cluster table's entries. The table is
+        // append-only, so a fresh view resolves every id in `visible_chars`,
+        // including ids carried over unchanged from the previous snapshot.
+        let clusters = self.internal.handler.buffer().clusters().view();
 
         TerminalSnapshot {
             visible_chars,
+            visible_widths,
             visible_tags,
+            clusters,
             scroll_offset,
             max_scroll_offset,
             window_extra_rows: extra_rows,
@@ -1094,7 +1103,7 @@ impl TerminalEmulator {
     }
 
     /// Flatten the visible rows into
-    /// `(chars, tags, row_offsets, url_tag_indices)`, using the
+    /// `(chars, tags, row_offsets, url_tag_indices, widths)`, using the
     /// snapshot-level cache to avoid work when no visible row is dirty.
     ///
     /// The `row_offsets` contains per-row flat-index offsets into the chars vec
@@ -1108,7 +1117,7 @@ impl TerminalEmulator {
     ) -> FlattenResult {
         if any_dirty {
             // At least one visible row is dirty — re-flatten via the cache.
-            let (vc, vt, vr, vu) = self
+            let (vc, vt, vr, vu, vw) = self
                 .internal
                 .handler
                 .buffer_mut()
@@ -1119,10 +1128,16 @@ impl TerminalEmulator {
                 Arc::clone(&vt),
                 Arc::clone(&vr),
                 Arc::clone(&vu),
+                Arc::clone(&vw),
             ));
-            (vc, vt, vr, vu)
-        } else if let Some((prev_chars, prev_tags, prev_row_offsets, prev_url_indices)) =
-            &self.previous_visible_snap
+            (vc, vt, vr, vu, vw)
+        } else if let Some((
+            prev_chars,
+            prev_tags,
+            prev_row_offsets,
+            prev_url_indices,
+            prev_widths,
+        )) = &self.previous_visible_snap
         {
             // No visible row is dirty — reuse cached Arcs (refcount bump only).
             (
@@ -1130,11 +1145,12 @@ impl TerminalEmulator {
                 Arc::clone(prev_tags),
                 Arc::clone(prev_row_offsets),
                 Arc::clone(prev_url_indices),
+                Arc::clone(prev_widths),
             )
         } else {
             // First-ever snapshot and nothing is marked dirty yet (e.g. the
             // buffer was just created).  Flatten once to populate the cache.
-            let (vc, vt, vr, vu) = self
+            let (vc, vt, vr, vu, vw) = self
                 .internal
                 .handler
                 .buffer_mut()
@@ -1144,8 +1160,9 @@ impl TerminalEmulator {
                 Arc::clone(&vt),
                 Arc::clone(&vr),
                 Arc::clone(&vu),
+                Arc::clone(&vw),
             ));
-            (vc, vt, vr, vu)
+            (vc, vt, vr, vu, vw)
         }
     }
 
@@ -2519,5 +2536,90 @@ mod tests {
             snap.command_blocks.is_empty(),
             "plain FTCS markers without freminal=1 must not produce command blocks"
         );
+    }
+
+    /// A grapheme of 15 or 16 bytes is a `Cluster` cell; the snapshot carries
+    /// a view that resolves it, on the dirty and the clean path alike, and an
+    /// older snapshot's view never sees entries added after it was taken.
+    #[test]
+    fn build_snapshot_view_resolves_cluster_cells() {
+        use freminal_common::buffer_states::{cluster_table::ClusterLookup, tchar::TChar};
+
+        let first = "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let second = "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        assert_eq!(first.len(), 15);
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(format!("x{first}y").as_bytes());
+
+        let snap = emu.build_snapshot();
+        let ids: Vec<_> = snap
+            .visible_chars
+            .iter()
+            .filter_map(|c| match c {
+                TChar::Cluster(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 1, "one Cluster cell in the window");
+        assert_eq!(snap.clusters.cluster_str(ids[0]), Some(first));
+
+        // Nothing changed: the clean path reuses the chars and still resolves.
+        let idle = emu.build_snapshot();
+        assert!(Arc::ptr_eq(&snap.visible_chars, &idle.visible_chars));
+        assert_eq!(idle.clusters.cluster_str(ids[0]), Some(first));
+
+        // A later cluster is not visible through the older snapshot's view.
+        emu.handle_incoming_data(format!("\r\n{second}").as_bytes());
+        let later = emu.build_snapshot();
+        let new_id = later
+            .visible_chars
+            .iter()
+            .find_map(|c| match c {
+                TChar::Cluster(id) if *id != ids[0] => Some(*id),
+                _ => None,
+            })
+            .expect("the second cluster is in the window");
+        assert_eq!(later.clusters.cluster_str(new_id), Some(second));
+        assert_eq!(later.clusters.cluster_str(ids[0]), Some(first));
+        assert_eq!(snap.clusters.cluster_str(new_id), None);
+    }
+
+    /// RIS clears the screen but not the cluster table: a cluster written
+    /// afterwards gets a new id, so no id from before the reset can alias it,
+    /// and a snapshot taken before the reset keeps resolving its own cells.
+    #[test]
+    fn ris_does_not_let_a_new_cluster_alias_an_old_id() {
+        use freminal_common::buffer_states::{cluster_table::ClusterLookup, tchar::TChar};
+
+        let before = "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let after = "o\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}";
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(before.as_bytes());
+        let old = emu.build_snapshot();
+        let old_id = old
+            .visible_chars
+            .iter()
+            .find_map(|c| match c {
+                TChar::Cluster(id) => Some(*id),
+                _ => None,
+            })
+            .expect("a Cluster cell before RIS");
+
+        emu.handle_incoming_data(b"\x1bc");
+        emu.handle_incoming_data(after.as_bytes());
+        let new = emu.build_snapshot();
+        let new_id = new
+            .visible_chars
+            .iter()
+            .find_map(|c| match c {
+                TChar::Cluster(id) => Some(*id),
+                _ => None,
+            })
+            .expect("a Cluster cell after RIS");
+
+        assert_ne!(old_id, new_id);
+        assert_eq!(new.clusters.cluster_str(new_id), Some(after));
+        assert_eq!(new.clusters.cluster_str(old_id), Some(before));
+        assert_eq!(old.clusters.cluster_str(old_id), Some(before));
     }
 }

@@ -5,7 +5,7 @@
 
 use std::hash::{Hash as _, Hasher as _};
 
-use tracing::error;
+use tracing::{error, warn};
 
 use super::FreminalGui;
 use super::window;
@@ -259,9 +259,170 @@ impl FreminalGui {
         if !self.config.startup.restore_last_session {
             return false;
         }
-        if !self.args.command.is_empty() {
+        if !self.args.command.is_empty() || self.args.working_directory.is_some() {
             return false;
         }
         Self::last_session_path().is_some_and(|p| p.exists())
+    }
+
+    /// The directory the first window's default tab starts in, or `None` for
+    /// the home directory. See [`freminal_common::args::Args::resolve_initial_cwd`].
+    ///
+    /// `--working-directory` goes through the same bounded check as layout
+    /// directories, so a dead network mount cannot stall startup.
+    pub(super) fn first_tab_cwd(&self) -> Option<std::path::PathBuf> {
+        self.args
+            .resolve_initial_cwd(std::env::current_dir().ok(), |dir| {
+                match dir.to_str().map(super::platform::check_spawn_directory) {
+                    Some(Ok(())) => true,
+                    Some(Err(reason)) => {
+                        warn!(
+                            "--working-directory {} unusable ({reason}); ignoring it",
+                            dir.display()
+                        );
+                        false
+                    }
+                    None => {
+                        warn!(
+                            "--working-directory {} is not valid UTF-8; ignoring it",
+                            dir.display()
+                        );
+                        false
+                    }
+                }
+            })
+    }
+
+    /// Make `--working-directory` the directory of every pane in a startup
+    /// layout that does not name its own. A pane's own `directory` wins, and
+    /// each pane's directory is still checked when it spawns.
+    pub(super) fn apply_cli_working_directory(
+        &self,
+        layout: &mut freminal_common::layout::ResolvedLayout,
+    ) {
+        let Some(dir) = self.args.working_directory.as_deref() else {
+            return;
+        };
+        if let Some(dir_str) = dir.to_str() {
+            layout.fill_default_directory(dir_str);
+        } else {
+            warn!(
+                "--working-directory {} is not valid UTF-8; layout panes use their default",
+                dir.display()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use freminal_common::config::Config;
+
+    use crate::gui::test_support::gui_with_windows;
+
+    fn restoring_config() -> Config {
+        let mut config = Config::default();
+        config.startup.restore_last_session = true;
+        config.startup.layout = None;
+        config
+    }
+
+    #[test]
+    fn working_directory_skips_session_restore() {
+        let (mut gui, _) = gui_with_windows(&restoring_config(), &[]);
+        gui.args.working_directory = Some("/tmp".into());
+        assert!(!gui.will_layout_or_restore_apply());
+    }
+
+    #[test]
+    fn command_skips_session_restore() {
+        let (mut gui, _) = gui_with_windows(&restoring_config(), &[]);
+        gui.args.command = vec!["btop".to_owned()];
+        assert!(!gui.will_layout_or_restore_apply());
+    }
+
+    #[test]
+    fn unusable_working_directory_still_skips_session_restore() {
+        let (mut gui, _) = gui_with_windows(&restoring_config(), &[]);
+        gui.args.working_directory = Some("/nonexistent/freminal-test".into());
+        assert!(!gui.will_layout_or_restore_apply());
+    }
+
+    #[test]
+    fn first_tab_cwd_uses_usable_working_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[]);
+        gui.args.working_directory = Some(dir.path().to_path_buf());
+        assert_eq!(gui.first_tab_cwd().as_deref(), Some(dir.path()));
+    }
+
+    #[test]
+    fn first_tab_cwd_command_falls_back_to_launch_dir() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[]);
+        gui.args.working_directory = Some("/nonexistent/freminal-test".into());
+        gui.args.command = vec!["nvim".to_owned(), "notes.md".to_owned()];
+        assert_eq!(gui.first_tab_cwd(), std::env::current_dir().ok());
+    }
+
+    #[test]
+    fn first_tab_cwd_shell_falls_back_to_default() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[]);
+        gui.args.working_directory = Some("/nonexistent/freminal-test".into());
+        assert_eq!(gui.first_tab_cwd(), None);
+    }
+
+    #[test]
+    fn startup_layout_panes_without_directory_get_working_directory() {
+        const LAYOUT: &str = r#"
+[layout]
+name = "Two"
+
+[[tabs]]
+
+  [[tabs.panes]]
+  id = "root"
+  split = "vertical"
+
+  [[tabs.panes]]
+  id = "own"
+  parent = "root"
+  position = "first"
+  directory = "/own"
+
+  [[tabs.panes]]
+  id = "none"
+  parent = "root"
+  position = "second"
+"#;
+        let mut layout = freminal_common::layout::Layout::from_str_content(
+            std::path::Path::new("two.toml"),
+            LAYOUT,
+        )
+        .expect("parse")
+        .resolve()
+        .expect("resolve");
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[]);
+        gui.args.working_directory = Some("/cli".into());
+        gui.apply_cli_working_directory(&mut layout);
+
+        let Some(freminal_common::layout::ResolvedNode::Split { first, second, .. }) =
+            &layout.windows[0].tabs[0].root
+        else {
+            panic!("expected a split root");
+        };
+        let dir = |node: &freminal_common::layout::ResolvedNode| match node {
+            freminal_common::layout::ResolvedNode::Leaf(l) => l.directory.clone(),
+            freminal_common::layout::ResolvedNode::Split { .. } => panic!("expected a leaf"),
+        };
+        assert_eq!(dir(first).as_deref(), Some("/own"));
+        assert_eq!(dir(second).as_deref(), Some("/cli"));
+    }
+
+    #[test]
+    fn explicit_layout_applies_with_working_directory() {
+        let (mut gui, _) = gui_with_windows(&restoring_config(), &[]);
+        gui.args.working_directory = Some("/tmp".into());
+        gui.args.layout = Some("dev".to_owned());
+        assert!(gui.will_layout_or_restore_apply());
     }
 }

@@ -29,6 +29,7 @@ use freminal_common::buffer_states::{
         s8c1t::S8c1t,
     },
     sixel::parse_sixel,
+    tchar::TChar,
 };
 use freminal_terminal_emulator::{
     ansi::FreminalAnsiParser,
@@ -140,6 +141,111 @@ fn bursty_payload() -> Vec<Vec<u8>> {
 }
 
 // ---------------------------------------------------------------
+// Non-ASCII corpora
+//
+// The same text families as the ASCII payloads above, in UTF-8, so the parser
+// and handler are measured on multi-byte, wide and multi-scalar graphemes.
+// ---------------------------------------------------------------
+
+/// The non-ASCII text families the benchmarks exercise alongside the ASCII
+/// payloads. Every grapheme cluster in every family is at most 16 UTF-8 bytes
+/// (the inline capacity of `TChar::Utf8`); a longer cluster would make the
+/// handler drop the whole chunk and the workload would measure nothing. A corpus is lines of ASCII spaces and
+/// `\n` between non-ASCII words, the same shape as the ASCII payload.
+#[derive(Clone, Copy)]
+enum NonAsciiCorpus {
+    /// Wide (two-column) Han, Hiragana, Katakana and Hangul text: every
+    /// grapheme is a single wide scalar.
+    Cjk,
+    /// Latin letters followed by one or more combining marks: multi-scalar
+    /// grapheme clusters that occupy a single column.
+    Combining,
+    /// Single emoji, emoji with a variation selector, skin-tone modifiers,
+    /// ZWJ sequences, flag pairs and a keycap: wide multi-scalar clusters.
+    EmojiZwjFlags,
+    /// ASCII words interleaved with the other three families.
+    Mixed,
+}
+
+impl NonAsciiCorpus {
+    const ALL: [Self; 4] = [Self::Cjk, Self::Combining, Self::EmojiZwjFlags, Self::Mixed];
+
+    /// Benchmark-id suffix for this family.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Cjk => "cjk",
+            Self::Combining => "combining",
+            Self::EmojiZwjFlags => "emoji_zwj_flags",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    /// The fixed text a payload repeats.
+    const fn seed(self) -> &'static str {
+        match self {
+            Self::Cjk => {
+                "日本語のテキストを表示します 漢字かなカナ\n\
+                 한국어 텍스트 렌더링 시험 입니다\n\
+                 中文字符宽度测试 全角文字混合\n\
+                 東京 大阪 京都 名古屋 札幌 福岡\n"
+            }
+            Self::Combining => {
+                "cafe\u{301} re\u{301}sume\u{301} nai\u{308}ve a\u{308}\u{304} o\u{302}\u{323} n\u{303}\n\
+                 u\u{308}\u{301}\u{300} a\u{300}\u{301}\u{302}\u{303}\u{304} e\u{301} i\u{308} o\u{308}\n\
+                 t\u{300}\u{301}h\u{302}\u{303}e\u{304}\u{305} q\u{306}u\u{307}i\u{308}c\u{309}k\u{30a}\n"
+            }
+            Self::EmojiZwjFlags => {
+                "\u{1F600} \u{1F680} \u{1F389} \u{2764}\u{FE0F} \u{2600}\u{FE0F} \u{2714}\u{FE0F}\n\
+                 \u{1F44D}\u{1F3FD} \u{1F44B}\u{1F3FB} \u{1F9D1}\u{1F3FF}\n\
+                 \u{1F468}\u{200D}\u{1F4BB} \u{1F469}\u{200D}\u{1F680} \
+                 \u{1F469}\u{1F3FD}\u{200D}\u{1F4BB} \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}\n\
+                 \u{1F1FA}\u{1F1F8} \u{1F1EF}\u{1F1F5} \u{1F1E9}\u{1F1EA} \u{1F1EB}\u{1F1F7} 1\u{FE0F}\u{20E3}\n"
+            }
+            Self::Mixed => {
+                "Build \u{2714}\u{FE0F} finished in 日本語 mode for na\u{ef}ve and nai\u{308}ve\n\
+                 deploy \u{1F680} to \u{1F1FA}\u{1F1F8} region \u{1F468}\u{200D}\u{1F4BB} on-call: 山田 さん\n\
+                 n\u{303}o\u{308} warning \u{26A0}\u{FE0F} disk 92% 한국어 ok \u{1F44D}\u{1F3FD}\n\
+                 plain ascii line with no special characters at all, only words\n"
+            }
+        }
+    }
+}
+
+/// `kind`'s seed repeated as many whole times as fit in `target_bytes` (at
+/// least once), as UTF-8 bytes ending on a line boundary.
+fn non_ascii_payload(kind: NonAsciiCorpus, target_bytes: usize) -> Vec<u8> {
+    let seed = kind.seed();
+    let text = seed.repeat((target_bytes / seed.len()).max(1));
+    text.into_bytes()
+}
+
+/// A screen's worth of `non_ascii_payload` text with CR LF line ends, so each
+/// line starts at column 0 and the visible window fills the way a real
+/// program's output does.
+fn non_ascii_screen_payload(kind: NonAsciiCorpus) -> Vec<u8> {
+    let text = String::from_utf8(non_ascii_payload(kind, 4096))
+        .expect("a payload built from a str is valid UTF-8");
+    text.replace('\n', "\r\n").into_bytes()
+}
+
+/// Verify (once, outside timing) that feeding `payload` leaves non-ASCII cells
+/// in the visible buffer, so a benchmark built on it measures real text.
+fn assert_payload_inserts_text(payload: &[u8]) {
+    let mut emulator = TerminalEmulator::dummy_for_bench();
+    emulator.internal.set_win_size(80, 24, 8, 16);
+    emulator.internal.handle_incoming_data(payload);
+    let (chars, _, _, _) = emulator
+        .internal
+        .handler
+        .buffer_mut()
+        .visible_as_tchars_and_tags(0);
+    assert!(
+        chars.iter().any(|t| matches!(t, TChar::Utf8(..))),
+        "non-ASCII payload must insert multi-byte cells"
+    );
+}
+
+// ---------------------------------------------------------------
 // Real-world colored scrollback corpora (memory bench)
 //
 // These generate authentic ANSI byte streams that are fed through the REAL
@@ -225,6 +331,27 @@ fn bench_parse_plain_text(c: &mut Criterion) {
             BatchSize::SmallInput,
         );
     });
+
+    // Non-ASCII workloads: the same ~4 KB parser pass over each corpus.
+    for kind in NonAsciiCorpus::ALL {
+        let non_ascii = non_ascii_payload(kind, 4096);
+        group.throughput(Throughput::Bytes(
+            conv2::ConvUtil::value_as::<u64>(non_ascii.len()).unwrap(),
+        ));
+
+        group.bench_function(
+            BenchmarkId::new(format!("parser_push_{}", kind.label()), non_ascii.len()),
+            |b| {
+                b.iter_batched(
+                    FreminalAnsiParser::new,
+                    |mut parser| {
+                        std::hint::black_box(parser.push(&non_ascii));
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
+    }
 
     group.finish();
 }
@@ -557,6 +684,31 @@ fn bench_handle_incoming_data(c: &mut Criterion) {
         );
     });
 
+    // Non-ASCII workloads: the same ~4 KB feed over each corpus.
+    for kind in NonAsciiCorpus::ALL {
+        let non_ascii = non_ascii_payload(kind, 4096);
+        assert_payload_inserts_text(&non_ascii);
+        group.throughput(Throughput::Bytes(
+            conv2::ConvUtil::value_as::<u64>(non_ascii.len()).unwrap(),
+        ));
+
+        group.bench_function(
+            BenchmarkId::new(
+                format!("handle_incoming_data_{}", kind.label()),
+                non_ascii.len(),
+            ),
+            |b| {
+                b.iter_batched(
+                    TerminalState::default,
+                    |mut state| {
+                        state.handle_incoming_data(&non_ascii);
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
+    }
+
     group.finish();
 }
 
@@ -707,6 +859,33 @@ fn bench_build_snapshot(c: &mut Criterion) {
             criterion::BatchSize::SmallInput,
         );
     });
+
+    // ── Dirty path over non-ASCII text ──────────────────────────────────────
+    // Same shape as the dirty path above: a freshly filled emulator and one
+    // timed snapshot, so every visible row is dirty. The screen is filled
+    // through `handle_incoming_data` with each non-ASCII corpus.
+    for kind in NonAsciiCorpus::ALL {
+        let screen = non_ascii_screen_payload(kind);
+        assert_payload_inserts_text(&screen);
+
+        group.bench_function(
+            format!("build_snapshot_80x24_dirty_{}", kind.label()),
+            |b| {
+                b.iter_batched(
+                    || {
+                        let mut emulator = TerminalEmulator::dummy_for_bench();
+                        emulator.internal.set_win_size(80, 24, 8, 16);
+                        emulator.internal.handle_incoming_data(&screen);
+                        emulator
+                    },
+                    |mut emulator| {
+                        std::hint::black_box(emulator.build_snapshot());
+                    },
+                    criterion::BatchSize::SmallInput,
+                );
+            },
+        );
+    }
 
     group.finish();
 }
@@ -868,11 +1047,13 @@ fn bench_build_snapshot_command_blocks(c: &mut Criterion) {
 //     through `TerminalState::handle_incoming_data` in a single call. Each of
 //     the 200 line feeds evicts one row.
 //
-// A fresh emulator is pre-filled in the untimed setup for every iteration
-// (`iter_batched_ref` + `BatchSize::PerIteration`), and dropped outside the
-// timed span, so every timed iteration starts from exactly the same
-// at-capacity state. The pre-fill is 10,100 lines — past the 10,031-row
-// (`height + limit`) capacity — and the setup asserts that.
+// One emulator is pre-filled outside the timed loop and every timed burst runs
+// on it, so each burst evicts 200 rows from a full scrollback and each sample
+// averages many bursts on a warmed heap: the steady state sustained output
+// reaches. A burst leaves the emulator exactly at capacity, which is asserted
+// before and after measurement. The pre-fill is 10,100 lines — past the
+// 10,031-row (`height + limit`) capacity. (Building a fresh emulator per burst
+// made every sample a single burst on a freshly built heap.)
 // ---------------------------------------------------------------
 fn bench_sustained_output_at_capacity(c: &mut Criterion) {
     const WIDTH: usize = 124;
@@ -904,9 +1085,7 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
         emulator
     };
 
-    // Verify once, outside timing, that the setup really lands at capacity.
-    {
-        let emulator = build_at_capacity();
+    let assert_at_capacity = |emulator: &TerminalEmulator| {
         let buffer = emulator.internal.handler.buffer();
         assert_eq!(buffer.scrollback_limit(), DEFAULT_LIMIT);
         assert_eq!(
@@ -914,23 +1093,22 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
             HEIGHT + DEFAULT_LIMIT,
             "emulator must sit exactly at the default scrollback capacity"
         );
+    };
+
+    let mut emulator = build_at_capacity();
+    assert_at_capacity(&emulator);
+
+    {
+        let mut group = c.benchmark_group("bench_sustained_output_at_capacity");
+        group.throughput(Throughput::Bytes(burst.len() as u64));
+        group.bench_function("seq_200_burst", |b| {
+            b.iter(|| emulator.internal.handle_incoming_data(&burst));
+        });
+        group.finish();
     }
 
-    let mut group = c.benchmark_group("bench_sustained_output_at_capacity");
-    group.throughput(Throughput::Bytes(burst.len() as u64));
-    // Per-group override of the file-wide 2 s: a burst takes ~4.5 ms and 10
-    // samples with a fresh at-capacity emulator each exceed the default budget.
-    group.measurement_time(Duration::from_secs(3));
-
-    group.bench_function("seq_200_burst", |b| {
-        b.iter_batched_ref(
-            build_at_capacity,
-            |emulator| emulator.internal.handle_incoming_data(&burst),
-            BatchSize::PerIteration,
-        );
-    });
-
-    group.finish();
+    // Outside the timed spans: bursts kept the emulator at capacity.
+    assert_at_capacity(&emulator);
 }
 
 // ---------------------------------------------------------------
@@ -969,10 +1147,13 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_alt_screen_transition_e2e");
     group.throughput(Throughput::Elements((80 * 24) as u64));
+    // `iter_batched_ref` keeps dropping the emulator out of the timed span:
+    // with `iter_batched` the routine consumed it by value, and the drop of
+    // its rows dominated what was measured.
 
     // ── Enter alternate screen ───────────────────────────────────────────────
     group.bench_function("enter_alt_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
@@ -983,7 +1164,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 let _ = emulator.build_snapshot();
                 emulator
             },
-            |mut emulator| {
+            |emulator| {
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049h");
                 emulator.internal.handler.process_outputs(&parsed);
                 std::hint::black_box(emulator.build_snapshot());
@@ -994,7 +1175,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
 
     // ── Leave alternate screen, restore primary ──────────────────────────────
     group.bench_function("leave_alt_to_primary_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
@@ -1015,7 +1196,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 let _ = emulator.build_snapshot();
                 emulator
             },
-            |mut emulator| {
+            |emulator| {
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049l");
                 emulator.internal.handler.process_outputs(&parsed);
                 std::hint::black_box(emulator.build_snapshot());
@@ -1026,7 +1207,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
 
     // ── Full round trip: enter alt, snapshot, leave alt, snapshot ────────────
     group.bench_function("alt_roundtrip_80x24", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
@@ -1037,7 +1218,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 let _ = emulator.build_snapshot();
                 emulator
             },
-            |mut emulator| {
+            |emulator| {
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049h");
                 emulator.internal.handler.process_outputs(&parsed);
                 std::hint::black_box(emulator.build_snapshot());

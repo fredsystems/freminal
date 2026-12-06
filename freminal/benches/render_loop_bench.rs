@@ -32,7 +32,7 @@ use criterion::{
 };
 use freminal::gui::atlas::GlyphAtlas;
 use freminal::gui::colors::cursor_f;
-use freminal::gui::font_manager::FontManager;
+use freminal::gui::font_manager::{FontManager, GlyphStyle};
 use freminal::gui::ligature_shaping::LigatureShaping;
 use freminal::gui::renderer::{
     BackgroundFrame, CursorBlinkPhase, CursorDrawParams, FgRenderOptions,
@@ -40,6 +40,7 @@ use freminal::gui::renderer::{
 };
 use freminal::gui::shaping::ShapingCache;
 use freminal::gui::terminal::cursor_appearance::CursorAppearance;
+use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
 use freminal_common::buffer_states::cursor::StateColors;
 use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations, UnderlineStyle};
 use freminal_common::buffer_states::format_tag::FormatTag;
@@ -171,6 +172,80 @@ fn bursty_payload(rounds: usize) -> Vec<Vec<u8>> {
     chunks
 }
 
+/// The non-ASCII text families the snapshot benchmark exercises alongside the
+/// ASCII and SGR payloads. Every grapheme cluster in every family is at most
+/// 16 UTF-8 bytes (the longest grapheme `TChar` accepts); a longer cluster would
+/// make the handler drop the whole chunk and the workload would measure
+/// nothing. `non_ascii_screen_payload` checks that.
+#[derive(Clone, Copy)]
+enum NonAsciiCorpus {
+    /// Wide (two-column) Han, Hiragana, Katakana and Hangul text: every
+    /// grapheme is a single wide scalar.
+    Cjk,
+    /// Latin letters followed by one or more combining marks: multi-scalar
+    /// grapheme clusters that occupy a single column.
+    Combining,
+    /// Single emoji, emoji with a variation selector, skin-tone modifiers,
+    /// ZWJ sequences, flag pairs and a keycap: wide multi-scalar clusters.
+    EmojiZwjFlags,
+    /// ASCII words interleaved with the other three families.
+    Mixed,
+}
+
+impl NonAsciiCorpus {
+    const ALL: [Self; 4] = [Self::Cjk, Self::Combining, Self::EmojiZwjFlags, Self::Mixed];
+
+    /// Benchmark-id suffix for this family.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Cjk => "cjk",
+            Self::Combining => "combining",
+            Self::EmojiZwjFlags => "emoji_zwj_flags",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    /// The fixed text a payload repeats: lines of ASCII spaces and `\n`
+    /// between non-ASCII words.
+    const fn seed(self) -> &'static str {
+        match self {
+            Self::Cjk => {
+                "日本語のテキストを表示します 漢字かなカナ\n\
+                 한국어 텍스트 렌더링 시험 입니다\n\
+                 中文字符宽度测试 全角文字混合\n\
+                 東京 大阪 京都 名古屋 札幌 福岡\n"
+            }
+            Self::Combining => {
+                "cafe\u{301} re\u{301}sume\u{301} nai\u{308}ve a\u{308}\u{304} o\u{302}\u{323} n\u{303}\n\
+                 u\u{308}\u{301}\u{300} a\u{300}\u{301}\u{302}\u{303}\u{304} e\u{301} i\u{308} o\u{308}\n\
+                 t\u{300}\u{301}h\u{302}\u{303}e\u{304}\u{305} q\u{306}u\u{307}i\u{308}c\u{309}k\u{30a}\n"
+            }
+            Self::EmojiZwjFlags => {
+                "\u{1F600} \u{1F680} \u{1F389} \u{2764}\u{FE0F} \u{2600}\u{FE0F} \u{2714}\u{FE0F}\n\
+                 \u{1F44D}\u{1F3FD} \u{1F44B}\u{1F3FB} \u{1F9D1}\u{1F3FF}\n\
+                 \u{1F468}\u{200D}\u{1F4BB} \u{1F469}\u{200D}\u{1F680} \
+                 \u{1F469}\u{1F3FD}\u{200D}\u{1F4BB} \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}\n\
+                 \u{1F1FA}\u{1F1F8} \u{1F1EF}\u{1F1F5} \u{1F1E9}\u{1F1EA} \u{1F1EB}\u{1F1F7} 1\u{FE0F}\u{20E3}\n"
+            }
+            Self::Mixed => {
+                "Build \u{2714}\u{FE0F} finished in 日本語 mode for na\u{ef}ve and nai\u{308}ve\n\
+                 deploy \u{1F680} to \u{1F1FA}\u{1F1F8} region \u{1F468}\u{200D}\u{1F4BB} on-call: 山田 さん\n\
+                 n\u{303}o\u{308} warning \u{26A0}\u{FE0F} disk 92% 한국어 ok \u{1F44D}\u{1F3FD}\n\
+                 plain ascii line with no special characters at all, only words\n"
+            }
+        }
+    }
+}
+
+/// About a screen's worth (~4 KB) of `kind`'s seed, repeated as many whole
+/// times as fit, with CR LF line ends so each line starts at column 0 and the
+/// visible window fills the way a real program's output does.
+fn non_ascii_screen_payload(kind: NonAsciiCorpus) -> Vec<u8> {
+    let seed = kind.seed();
+    let text = seed.repeat((4096 / seed.len()).max(1));
+    text.replace('\n', "\r\n").into_bytes()
+}
+
 // ---------------------------------------------------------------
 // Helper: make a fresh DummyIo terminal
 // ---------------------------------------------------------------
@@ -293,6 +368,39 @@ fn bench_build_snapshot_after_feed(c: &mut Criterion) {
         );
     });
 
+    // Non-ASCII workloads: the same fill-then-snapshot over each corpus. Each
+    // payload is checked once, outside timing, to leave multi-byte cells in
+    // the visible window.
+    for kind in NonAsciiCorpus::ALL {
+        let screen = non_ascii_screen_payload(kind);
+        {
+            let mut terminal = make_terminal();
+            terminal.internal.handle_incoming_data(&screen);
+            let snapshot = terminal.build_snapshot();
+            assert!(
+                snapshot
+                    .visible_chars
+                    .iter()
+                    .any(|t| matches!(t, TChar::Utf8(..))),
+                "non-ASCII payload must produce multi-byte cells in the snapshot"
+            );
+        }
+
+        group.bench_function(format!("build_snapshot_after_feed_{}", kind.label()), |b| {
+            b.iter_batched(
+                || {
+                    let mut terminal = make_terminal();
+                    terminal.internal.handle_incoming_data(&screen);
+                    terminal
+                },
+                |mut terminal| {
+                    std::hint::black_box(terminal.build_snapshot());
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
     group.finish();
 }
 
@@ -335,6 +443,87 @@ fn bench_arcswap_roundtrip(c: &mut Criterion) {
 // ---------------------------------------------------------------
 // bench_shaping_ligatures
 // ---------------------------------------------------------------
+
+/// The column span of each entry of an ASCII-and-`NewLine` payload, as the
+/// snapshot's `visible_widths` carries it: one column per character, none for
+/// the row separator.
+fn ascii_widths(chars: &[freminal_common::buffer_states::tchar::TChar]) -> Vec<u8> {
+    chars
+        .iter()
+        .map(|c| {
+            u8::from(!matches!(
+                c,
+                freminal_common::buffer_states::tchar::TChar::NewLine
+            ))
+        })
+        .collect()
+}
+
+/// One cell's `TChar`.
+fn cell_tchar(cell: &str) -> TChar {
+    TChar::from_cluster(cell, &mut ClusterTable::new())
+}
+
+/// The column span of each entry, as the snapshot's `visible_widths` carries
+/// it: the cell's natural width, none for the row separator.
+fn natural_cell_widths(chars: &[TChar]) -> Vec<u8> {
+    chars
+        .iter()
+        .map(|c| match c {
+            TChar::NewLine => 0,
+            other => u8::try_from(other.natural_width().columns()).unwrap(),
+        })
+        .collect()
+}
+
+/// The cells of the cluster-bearing shaping workload, one entry per cell: base
+/// letters with combining marks, Indic and Thai vowel signs, a Hebrew point and
+/// ZWJ sequences. Every cell is at most 14 UTF-8 bytes, so it is stored inline
+/// on both sides of a before/after comparison.
+const CLUSTER_CELL_POOL: [&str; 10] = [
+    "e\u{301}",
+    "a\u{308}\u{304}",
+    "n\u{303}",
+    "\u{915}\u{93F}",
+    "\u{928}\u{94D}",
+    "\u{E01}\u{E34}",
+    "\u{E17}\u{E35}\u{E48}",
+    "\u{5E9}\u{5BC}",
+    "\u{1F468}\u{200D}\u{1F4BB}",
+    "\u{1F469}\u{200D}\u{1F680}",
+];
+
+/// The text of one row of the cluster-bearing workload: a cluster cell from
+/// [`CLUSTER_CELL_POOL`] alternating with an ASCII letter, 40 cells per row.
+fn cluster_row_cells(line: usize) -> Vec<String> {
+    (0..40)
+        .map(|k| {
+            if k % 2 == 0 {
+                CLUSTER_CELL_POOL[(k / 2 + line) % CLUSTER_CELL_POOL.len()].to_owned()
+            } else {
+                char::from(b'a' + u8::try_from((k + line) % 26).unwrap()).to_string()
+            }
+        })
+        .collect()
+}
+
+/// Lines of mixed cluster-bearing and ASCII cells, `height` rows separated by
+/// `NewLine`, with one format tag covering them all.
+fn cluster_heavy_visible_chars(height: usize) -> (Vec<TChar>, Vec<FormatTag>) {
+    let mut chars = Vec::new();
+    for line in 0..height {
+        if line > 0 {
+            chars.push(TChar::NewLine);
+        }
+        chars.extend(cluster_row_cells(line).iter().map(|c| cell_tchar(c)));
+    }
+    let tags = vec![FormatTag {
+        start: 0,
+        end: chars.len(),
+        ..FormatTag::default()
+    }];
+    (chars, tags)
+}
 
 /// Build a ligature-heavy payload: lines containing `->`, `=>`, `!=`, `==`,
 /// `<=`, `>=`, `::`, `//`, `&&`, `||` interspersed with regular text.
@@ -402,6 +591,9 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
     let width = 200usize;
     let height = 50usize;
     let (base_chars, base_tags) = ligature_heavy_visible_chars(width, height);
+    // The edited variant only replaces a character in place, so the base
+    // spans stay parallel to it.
+    let base_widths = ascii_widths(&base_chars);
     group.bench_function("shape_visible_partial_dirty_200x50", |b| {
         // `iter_batched_ref` (not `iter_batched`): the routine takes the
         // primed `FontManager`/`ShapingCache` by `&mut`, so their teardown
@@ -420,7 +612,9 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
                 // Prime the cache with the base content.
                 let _ = cache.shape_visible(
                     &base_chars,
+                    &base_widths,
                     &base_tags,
+                    &ClusterTableView::default(),
                     width,
                     &mut fm,
                     cell_w,
@@ -453,7 +647,9 @@ fn bench_shape_partial_dirty(group: &mut BenchmarkGroup<'_, WallTime>) {
             |(fm, cache, cell_w, edited)| {
                 std::hint::black_box(cache.shape_visible(
                     edited,
+                    &base_widths,
                     &base_tags,
+                    &ClusterTableView::default(),
                     width,
                     fm,
                     *cell_w,
@@ -470,9 +666,12 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
     let width = 80;
     let height = 50;
     let (chars, tags) = ligature_heavy_visible_chars(width, height);
+    let widths = ascii_widths(&chars);
     let total_chars = (width * height) as u64;
 
     let mut group = c.benchmark_group("shaping_ligatures");
+    // Rows that build a `FontManager` per iteration use `iter_batched_ref`, so
+    // dropping it (thousands of frees) stays outside the timed span.
     group.throughput(Throughput::Elements(total_chars));
 
     for (ligatures, label) in [
@@ -480,20 +679,22 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
         (LigatureShaping::Enabled, "ligatures_on"),
     ] {
         group.bench_function(BenchmarkId::new("shape_visible", label), |b| {
-            b.iter_batched(
+            b.iter_batched_ref(
                 || {
                     let fm = FontManager::new(&Config::default(), 1.0).unwrap();
                     let cache = ShapingCache::new();
                     (fm, cache)
                 },
-                |(mut fm, mut cache)| {
+                |(fm, cache)| {
                     #[allow(clippy::cast_precision_loss)]
                     let cell_w = fm.cell_width() as f32;
                     std::hint::black_box(cache.shape_visible(
                         &chars,
+                        &widths,
                         &tags,
+                        &ClusterTableView::default(),
                         width,
-                        &mut fm,
+                        fm,
                         cell_w,
                         ligatures,
                         &[],
@@ -513,7 +714,9 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
         // Prime the cache.
         let _ = cache.shape_visible(
             &chars,
+            &widths,
             &tags,
+            &ClusterTableView::default(),
             width,
             &mut fm,
             cell_w,
@@ -524,7 +727,9 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
         b.iter(|| {
             std::hint::black_box(cache.shape_visible(
                 &chars,
+                &widths,
                 &tags,
+                &ClusterTableView::default(),
                 width,
                 &mut fm,
                 cell_w,
@@ -535,6 +740,47 @@ fn bench_shaping_ligatures(c: &mut Criterion) {
     });
 
     bench_shape_partial_dirty(&mut group);
+
+    // Cluster-bearing lines: marks, Indic and Thai vowel signs, ZWJ
+    // sequences, mixed with ASCII. A cold shape, like the `shape_visible` rows
+    // above, with the fallback faces already loaded (see the setup closure).
+    let (cluster_chars, cluster_tags) = cluster_heavy_visible_chars(height);
+    let cluster_widths = natural_cell_widths(&cluster_chars);
+    group.bench_function("shape_visible_clusters", |b| {
+        b.iter_batched_ref(
+            || {
+                let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+                // Resolve every code point of the workload once, here, so the
+                // system fallback faces (found lazily, by scanning the font
+                // database) are loaded before the clock starts. What stays
+                // inside the timed span is shaping into a cold `ShapingCache`;
+                // the font-discovery scan, which dwarfs it and varies with the
+                // disk cache, does not.
+                for cell in CLUSTER_CELL_POOL {
+                    for ch in cell.chars() {
+                        fm.resolve_glyph(ch, GlyphStyle::new(false, false));
+                    }
+                }
+                let cache = ShapingCache::new();
+                (fm, cache)
+            },
+            |(fm, cache)| {
+                let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+                std::hint::black_box(cache.shape_visible(
+                    &cluster_chars,
+                    &cluster_widths,
+                    &cluster_tags,
+                    &ClusterTableView::default(),
+                    width,
+                    fm,
+                    cell_w,
+                    LigatureShaping::Disabled,
+                    &[],
+                ));
+            },
+            BatchSize::SmallInput,
+        );
+    });
 
     group.finish();
 }
@@ -594,6 +840,67 @@ fn crossframe_shaping_frames(
     frames
 }
 
+/// Cost of shaping a screen scrolled by one line each frame.
+///
+/// `ShapingCache` is keyed by **line index**,
+/// so every line lands in a different slot and the whole cache misses,
+/// even though all but one line is byte-identical to a line shaped on
+/// the previous frame. This is the measured case for the
+/// content-addressed run-level cache.
+///
+/// Expect this to cost about the same as a cold full-screen shape, and
+/// roughly the reciprocal of `shape_visible_identical_redraw`. That gap
+/// is the prize.
+fn bench_shape_scroll_by_one_line(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    width: usize,
+    height: usize,
+) {
+    let (tall_chars, tags) = ligature_heavy_visible_chars(width, height + 32);
+    let lines: Vec<Vec<TChar>> = tall_chars
+        .split(|c| matches!(c, TChar::NewLine))
+        .map(<[TChar]>::to_vec)
+        .collect();
+    let windows: Vec<Vec<TChar>> = (0..32)
+        .map(|top| {
+            let mut out = Vec::new();
+            for (i, line) in lines.iter().skip(top).take(height).enumerate() {
+                if i > 0 {
+                    out.push(TChar::NewLine);
+                }
+                out.extend_from_slice(line);
+            }
+            out
+        })
+        .collect();
+
+    let window_widths: Vec<Vec<u8>> = windows.iter().map(|w| ascii_widths(w)).collect();
+
+    group.bench_function("shape_visible_scroll_by_one_line", |b| {
+        let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
+        let mut cache = ShapingCache::new();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let mut idx = 0usize;
+
+        b.iter(|| {
+            let w = &windows[idx % windows.len()];
+            let w_widths = &window_widths[idx % windows.len()];
+            idx += 1;
+            std::hint::black_box(cache.shape_visible(
+                w,
+                w_widths,
+                &tags,
+                &ClusterTableView::default(),
+                width,
+                &mut fm,
+                cell_w,
+                LigatureShaping::Disabled,
+                &[],
+            ));
+        });
+    });
+}
+
 /// Measures cross-frame text-shaping cost when the `FontManager` and
 /// `ShapingCache` are reused across "frames" (like the real render loop,
 /// which keeps one of each for the whole session) but the visible content
@@ -615,6 +922,11 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
     let num_frames = 30usize;
 
     let frames = crossframe_shaping_frames(width, height, num_frames);
+    // Every frame mutates characters in place, so the spans never change.
+    let frame_widths = frames
+        .first()
+        .map(|(chars, _)| ascii_widths(chars))
+        .unwrap_or_default();
 
     let mut group = c.benchmark_group("shaping_crossframe");
     group.throughput(Throughput::Elements(total_chars));
@@ -631,7 +943,9 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
             idx += 1;
             std::hint::black_box(cache.shape_visible(
                 frame_chars,
+                &frame_widths,
                 frame_tags,
+                &ClusterTableView::default(),
                 width,
                 &mut fm,
                 cell_w,
@@ -660,6 +974,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
     // be justified by it.
     {
         let (chars, tags) = ligature_heavy_visible_chars(width, height);
+        let widths = ascii_widths(&chars);
         group.bench_function("shape_visible_identical_redraw", |b| {
             let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
             let mut cache = ShapingCache::new();
@@ -667,7 +982,9 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
             let cell_w = fm.cell_width() as f32;
             let _ = cache.shape_visible(
                 &chars,
+                &widths,
                 &tags,
+                &ClusterTableView::default(),
                 width,
                 &mut fm,
                 cell_w,
@@ -678,7 +995,9 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
             b.iter(|| {
                 std::hint::black_box(cache.shape_visible(
                     &chars,
+                    &widths,
                     &tags,
+                    &ClusterTableView::default(),
                     width,
                     &mut fm,
                     cell_w,
@@ -689,57 +1008,7 @@ fn bench_shaping_crossframe(c: &mut Criterion) {
         });
     }
 
-    // (2) A scroll by one line. `ShapingCache` is keyed by **line index**,
-    // so every line lands in a different slot and the whole cache misses,
-    // even though all but one line is byte-identical to a line shaped on
-    // the previous frame. This is the measured case for the
-    // content-addressed run-level cache.
-    //
-    // Expect this to cost about the same as a cold full-screen shape, and
-    // roughly the reciprocal of `shape_visible_identical_redraw`. That gap
-    // is the prize.
-    {
-        use freminal_common::buffer_states::tchar::TChar;
-        let (tall_chars, tags) = ligature_heavy_visible_chars(width, height + 32);
-        let lines: Vec<Vec<TChar>> = tall_chars
-            .split(|c| matches!(c, TChar::NewLine))
-            .map(<[TChar]>::to_vec)
-            .collect();
-        let windows: Vec<Vec<TChar>> = (0..32)
-            .map(|top| {
-                let mut out = Vec::new();
-                for (i, line) in lines.iter().skip(top).take(height).enumerate() {
-                    if i > 0 {
-                        out.push(TChar::NewLine);
-                    }
-                    out.extend_from_slice(line);
-                }
-                out
-            })
-            .collect();
-
-        group.bench_function("shape_visible_scroll_by_one_line", |b| {
-            let mut fm = FontManager::new(&Config::default(), 1.0).unwrap();
-            let mut cache = ShapingCache::new();
-            #[allow(clippy::cast_precision_loss)]
-            let cell_w = fm.cell_width() as f32;
-            let mut idx = 0usize;
-
-            b.iter(|| {
-                let w = &windows[idx % windows.len()];
-                idx += 1;
-                std::hint::black_box(cache.shape_visible(
-                    w,
-                    &tags,
-                    width,
-                    &mut fm,
-                    cell_w,
-                    LigatureShaping::Disabled,
-                    &[],
-                ));
-            });
-        });
-    }
+    bench_shape_scroll_by_one_line(&mut group, width, height);
 
     group.finish();
 }
@@ -766,7 +1035,9 @@ fn build_shaped_lines_for_size(
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
         &chars,
+        &ascii_widths(&chars),
         &tags,
+        &ClusterTableView::default(),
         width,
         &mut fm,
         cell_w,
@@ -848,7 +1119,9 @@ fn build_shaped_lines_for_background_corpus(
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
         &chars,
+        &ascii_widths(&chars),
         &tags,
+        &ClusterTableView::default(),
         width,
         &mut fm,
         cell_w,
@@ -954,7 +1227,9 @@ fn build_shaped_lines_for_decorated_size(
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
         &chars,
+        &ascii_widths(&chars),
         &tags,
+        &ClusterTableView::default(),
         width,
         &mut fm,
         cell_w,
@@ -990,7 +1265,9 @@ fn build_shaped_lines_for_indexed_size(
     let cell_w = fm.cell_width() as f32;
     let lines = cache.shape_visible(
         &snap.visible_chars,
+        &snap.visible_widths,
         &snap.visible_tags,
+        &snap.clusters,
         width,
         &mut fm,
         cell_w,
@@ -1610,21 +1887,23 @@ fn bench_shape_placeholder_line(c: &mut Criterion) {
     use freminal_common::colors::TerminalColor;
 
     let mut group = c.benchmark_group("shape_placeholder_line");
+    // Rows that build a `FontManager` per iteration use `iter_batched_ref`, so
+    // dropping it (thousands of frees) stays outside the timed span.
     // One element per call — each invocation shapes one row.
     group.throughput(Throughput::Elements(1));
 
     // Typical case: width 80, 7 lines hidden.
     group.bench_function("typical_w80", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || FontManager::new(&Config::default(), 1.0).unwrap(),
-            |mut fm| {
+            |fm| {
                 #[allow(clippy::cast_precision_loss)]
                 let cell_w = fm.cell_width() as f32;
                 let text = "▶ 7 lines hidden — click to unfold".to_string();
                 std::hint::black_box(shape_placeholder_line(
                     &text,
                     TerminalColor::BrightBlack,
-                    &mut fm,
+                    fm,
                     cell_w,
                     LigatureShaping::Disabled,
                 ));
@@ -1635,16 +1914,16 @@ fn bench_shape_placeholder_line(c: &mut Criterion) {
 
     // Wide terminal — still one row, same text.
     group.bench_function("wide_w200", |b| {
-        b.iter_batched(
+        b.iter_batched_ref(
             || FontManager::new(&Config::default(), 1.0).unwrap(),
-            |mut fm| {
+            |fm| {
                 #[allow(clippy::cast_precision_loss)]
                 let cell_w = fm.cell_width() as f32;
                 let text = "▶ 1234 lines hidden — click to unfold".to_string();
                 std::hint::black_box(shape_placeholder_line(
                     &text,
                     TerminalColor::BrightBlack,
-                    &mut fm,
+                    fm,
                     cell_w,
                     LigatureShaping::Disabled,
                 ));

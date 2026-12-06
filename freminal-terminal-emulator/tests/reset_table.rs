@@ -159,7 +159,12 @@ fn first_row_after_irm(reset: RisAfterIrm) -> String {
     let rows = rig.state.handler.buffer().visible_rows(0);
     let row = rows.first().expect("first visible row");
     (0..3)
-        .map(|col| row.resolve_cell(col).tchar().to_string())
+        .map(|col| {
+            row.resolve_cell(col)
+                .tchar()
+                .display_with(rig.state.handler.buffer().clusters())
+                .to_string()
+        })
         .collect::<String>()
 }
 
@@ -560,11 +565,12 @@ fn decstr_on_the_alternate_screen_leaves_the_primary_saved_charset_alone() {
     rig.feed(b"q");
 
     let handler = &rig.state.handler;
-    let cell_text = handler
-        .buffer()
-        .visible_rows(0)
-        .first()
-        .map(|row| row.resolve_cell(0).tchar().to_string());
+    let cell_text = handler.buffer().visible_rows(0).first().map(|row| {
+        row.resolve_cell(0)
+            .tchar()
+            .display_with(handler.buffer().clusters())
+            .to_string()
+    });
     assert_eq!(
         cell_text.as_deref(),
         Some("\u{2500}"),

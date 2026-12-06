@@ -24,7 +24,6 @@ use freminal_common::{
 
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlaceImageResult},
-    cell::Cell,
     image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
     row::Row,
 };
@@ -38,7 +37,7 @@ fn row_text(buf: &Buffer, index: usize) -> String {
     let text: String = buf.rows()[index]
         .cells()
         .iter()
-        .map(Cell::into_utf8)
+        .map(|cell| cell.into_utf8(buf.clusters()))
         .collect();
     text.trim_end().to_owned()
 }
@@ -376,7 +375,7 @@ fn clear_alternate_screen_applies_the_current_background_and_nothing_else() {
             assert_eq!(tag.colors.color, TerminalColor::Default, "no foreground");
             assert_eq!(tag.font_weight, FontWeight::Normal, "no weight");
             assert!(tag.url.is_none(), "no hyperlink");
-            assert_eq!(cell.into_utf8(), " ");
+            assert_eq!(cell.into_utf8(buf.clusters()), " ");
         }
     }
     assert_eq!(

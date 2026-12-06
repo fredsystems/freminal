@@ -120,7 +120,6 @@ tracing-appender = "0.2.5"
 tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "parking_lot"] }
 unicode-segmentation = "1.13.3"
-unicode-width = "0.2.3"
 vergen = { version = "10.0.4", features = ["build", "cargo", "rustc", "si"] }
 winapi = "0.3.9"
 # default-features is off because winit's default `wayland-csd-adwaita` pulls

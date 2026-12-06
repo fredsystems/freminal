@@ -15,6 +15,7 @@ use std::sync::Arc;
 use freminal_buffer::{buffer::Buffer, row::LineWidth};
 use freminal_common::{
     buffer_states::{
+        cluster_table::ClusterTable,
         cursor::{ReverseVideo, StateColors},
         fonts::{BlinkState, FontDecorationFlags, FontDecorations, FontWeight, UnderlineStyle},
         format_tag::FormatTag,
@@ -206,7 +207,7 @@ fn ich_under_declrmm_blanks_with_the_background_only() {
 // Test helper; not a #[test] fn, so clippy.toml's allow-*-in-tests does not cover it.
 #[allow(clippy::unwrap_used)]
 fn emoji(s: &str) -> TChar {
-    TChar::new_from_many_chars(s.as_bytes()).unwrap()
+    TChar::new_from_many_chars(s.as_bytes(), &mut ClusterTable::new()).unwrap()
 }
 
 #[test]

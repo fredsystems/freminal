@@ -114,7 +114,7 @@ impl VtTestHelper {
                     if cell.is_continuation() {
                         continue;
                     }
-                    let _ = write!(line, "{}", cell.tchar());
+                    let _ = write!(line, "{}", cell.tchar().display_with(buffer.clusters()));
                 }
             }
 

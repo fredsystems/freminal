@@ -94,6 +94,12 @@ drag and drop (105). Without it, each of those would build its own modal.
 6. Renderer, with mandatory benchmarks.
 7. Docs.
 
+**Absorbs 134.C28 (scheduled 2026-12-06).** Tall stacked combining marks are clipped at the
+cell's vertical extent (Task 134 draws every code point of a cluster but keeps glyphs inside
+the cell). Decide how far a glyph may draw outside its cell, and how that interacts with the
+rows above (damage, clearing, draw order), together with this task's per-cell vertical
+sizing.
+
 **Open questions (the spec is silent; do not guess).**
 
 - Block behaviour under scrolling, DECSTBM, DECLRMM, backspace, alternate-screen switch,

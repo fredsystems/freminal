@@ -139,8 +139,9 @@ impl TerminalHandler {
             window_commands: _,        // already-emitted events in transit: survives both
             pending_command_events: _, // already-emitted events in transit: survives both
             last_graphic_char,
+            ascii_cell_scratch: _, // reusable buffer, holds no state between chunks: survives both
             current_working_directory: _, // describes the process, not the screen: survives both
-            shell_histfile: _,            // describes the process, not the screen: survives both
+            shell_histfile: _,     // describes the process, not the screen: survives both
             ftcs_state,
             last_exit_code,
             color_state,

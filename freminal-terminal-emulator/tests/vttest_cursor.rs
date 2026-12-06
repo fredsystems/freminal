@@ -365,21 +365,19 @@ fn decawm_on_wraps_at_right_margin() {
 }
 
 #[test]
-fn decawm_off_cursor_stays_at_last_column() {
+fn decawm_off_overflow_overwrites_last_column() {
     let mut h = VtTestHelper::new_default();
     // Disable DECAWM.
     h.feed(b"\x1b[?7l");
     // Write exactly 80 characters — fills row 0 completely (cols 0-79).
     let line = "A".repeat(80);
     h.feed_str(&line);
-    // With DECAWM off, writing past the right margin discards the overflow and
-    // clamps the cursor to the last column (col 79). The 5 'X' characters are
-    // all discarded; row 0 remains unchanged.
+    // With DECAWM off, writing past the right margin overwrites the last
+    // column: the last of the five 'X' characters wins column 79.
     h.feed_str("XXXXX");
-    // Row 0 must still be 80 'A's; the 'X' writes were discarded.
-    h.assert_row(0, &line);
-    // Cursor remains at col 79.
-    h.assert_cursor_pos(79, 0);
+    h.assert_row(0, &format!("{}X", "A".repeat(79)));
+    // The cursor is pending-wrap (x = 80).
+    h.assert_cursor_pos(80, 0);
     // Row 1 must still be empty (no wrap occurred).
     h.assert_row(1, "");
 }

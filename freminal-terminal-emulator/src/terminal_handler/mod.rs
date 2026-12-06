@@ -14,6 +14,7 @@ use cursor_ops::SavedDecscState;
 use freminal_common::{
     buffer_states::{
         buffer_type::BufferType,
+        cell_width::CellWidth,
         charset::CharsetState,
         command_block::CommandBlock,
         cursor::CursorPos,
@@ -56,6 +57,7 @@ use freminal_common::{
         tchar::TChar,
         terminal_output::{TabClearMode, TerminalOutput},
         terminal_sections::TerminalSections,
+        unicode_cells::{self, Cluster},
         unicode_placeholder::{
             VirtualPlacement, color_to_image_id, color_to_placement_id, is_placeholder,
             parse_placeholder_diacritics,
@@ -81,7 +83,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::Instant;
 
-use freminal_buffer::buffer::Buffer;
+use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef};
 use freminal_buffer::image_store::{ImagePlacement, ImageProtocol};
 
 mod chunk_assembler;
@@ -239,6 +241,16 @@ pub(crate) struct RealPlacement {
     pub placement_instance: u64,
 }
 
+/// Most cells the printable-ASCII chunk buffer keeps between chunks; a longer
+/// chunk's buffer is released after it is used.
+const MAX_RETAINED_ASCII_CELLS: usize = 4096;
+
+/// Whether every byte is printable ASCII (U+0020 through U+007E): text that
+/// decodes to itself and holds nothing a cell discards.
+fn is_printable_ascii_run(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| matches!(byte, b' '..=b'~'))
+}
+
 /// Processes parsed terminal output sequences and drives mutations on the underlying [`Buffer`].
 ///
 /// `TerminalHandler` owns the buffer plus all terminal mode state (cursor style, color palette,
@@ -314,7 +326,12 @@ pub struct TerminalHandler {
     /// pane's `recent_commands` and to the notification system.
     pending_command_events: Vec<CommandBlock>,
     /// Last graphic character written (for REP — CSI b).
-    last_graphic_char: Option<TChar>,
+    ///
+    /// Stored with its width so REP repeats the cell as it was drawn.
+    last_graphic_char: Option<Cluster>,
+    /// Cells for a printable-ASCII chunk, kept between chunks so the common
+    /// case of short text runs does not allocate one vector per chunk.
+    ascii_cell_scratch: Vec<Cluster>,
     /// Current working directory reported by the shell via OSC 7.
     ///
     /// Stores the decoded path component from `file://hostname/path`.
@@ -546,6 +563,7 @@ impl TerminalHandler {
             window_commands: Vec::new(),
             pending_command_events: Vec::new(),
             last_graphic_char: None,
+            ascii_cell_scratch: Vec::new(),
             current_working_directory: None,
             shell_histfile: None,
             ftcs_state: FtcsState::default(),
@@ -904,11 +922,27 @@ impl TerminalHandler {
         &self.current_format
     }
 
-    /// Handle raw data bytes - convert to `TChar` and insert.
+    /// Handle raw data bytes: decode, segment into cells, attach and insert.
+    ///
+    /// The bytes are decoded as UTF-8 lossily (see
+    /// [`unicode_cells::decode_terminal_text`]): ill-formed sequences become
+    /// U+FFFD and NUL, control characters and noncharacters are dropped.
+    ///
     /// Printable bytes are first mapped through the character set GL invokes
-    /// (or a pending single shift), so DEC Special Graphics turns 0x5F–0x7E
+    /// (or a pending single shift), so DEC Special Graphics turns 0x5F-0x7E
     /// into box-drawing glyphs.  With GL ASCII and no shift pending the data
     /// is used as it is, without a copy.
+    ///
+    /// The text is then segmented against the cell before the cursor (see
+    /// [`freminal_buffer::buffer::Buffer::previous_cell_for_attach`], looked up
+    /// once per chunk), so a code point that continues that cell's grapheme
+    /// cluster, or has no width of its own, is attached to it even when the
+    /// cell was written by an earlier chunk. A printable-ASCII chunk after a
+    /// cell nothing can attach to (none, a printable ASCII character or a
+    /// space) skips decoding and segmentation altogether and becomes one
+    /// single-column cell per byte; after any other cell it takes the general
+    /// path, in which [`unicode_cells::Segmenter`] still emits a printable-ASCII
+    /// tail one cell per byte without boundary tests.
     ///
     /// If any grapheme cluster begins with U+10EEEE (the Kitty Unicode
     /// placeholder character), it is intercepted and converted into an image
@@ -919,83 +953,249 @@ impl TerminalHandler {
         }
 
         let remapped: Cow<[u8]> = self.charset.translate(data);
-        let Ok(text) = TChar::from_vec(&remapped) else {
-            return;
-        };
-
-        // Fast path: if no virtual placements exist, no placeholder can resolve.
-        if self.active_virtual_placements().is_empty() {
-            if let Some(last) = text.last() {
-                self.last_graphic_char = Some(*last);
+        if is_printable_ascii_run(&remapped) {
+            // One lookup serves the shortcut's test and, when it declines,
+            // the segmentation: the lookup can decompress a scrollback row.
+            let prev_ref = self.buffer.previous_cell_for_attach();
+            if Self::cell_takes_no_ascii(prev_ref) {
+                self.insert_ascii_run(&remapped);
+            } else {
+                let decoded = unicode_cells::decode_terminal_text(&remapped);
+                self.insert_text(&decoded, prev_ref);
             }
-            self.prev_placeholder = None;
-            self.insert_text_irm_aware(&text);
+            return;
+        }
+        self.insert_decoded_text(&remapped);
+    }
+
+    /// The general path of [`Self::handle_data`]: decode, segment against the
+    /// previous cell, attach and insert. Correct for any chunk; the
+    /// printable-ASCII shortcut produces what this produces for the chunks it
+    /// takes.
+    fn insert_decoded_text(&mut self, remapped: &[u8]) {
+        // Invalid UTF-8 becomes U+FFFD per maximal subpart and discarded code
+        // points are removed, so one bad byte never costs the rest of the
+        // chunk. Nothing here can fail: a grapheme the cluster table cannot
+        // hold is stored as U+FFFD.
+        let decoded = unicode_cells::decode_terminal_text(remapped);
+        if decoded.is_empty() {
             return;
         }
 
-        self.handle_data_with_placeholders(&text);
+        // The previous cell is needed by whatever the first code point is:
+        // a Prepend character before it continues with any non-control code
+        // point, and a zero-width code point attaches to it regardless, so
+        // the lookup cannot be skipped on the first code point's class alone.
+        let prev_ref = self.buffer.previous_cell_for_attach();
+        self.insert_text(&decoded, prev_ref);
+    }
+
+    /// Segment non-empty decoded text against `prev_ref` (the cell before the
+    /// cursor), attach what joins it and insert the rest.
+    fn insert_text(&mut self, decoded: &str, prev_ref: Option<PrevCellRef>) {
+        let (segmented, prev_cell) = self.segment_against_previous_cell(decoded, prev_ref);
+        if let (Some(prev), Some(attach)) = (prev_cell, segmented.attach)
+            && let AttachOutcome::Applied(width) = self.buffer.apply_attach(prev, attach)
+        {
+            // REP repeats what the cell now is, marks included, at the width
+            // it has now (a widen that could only store the text leaves it
+            // narrow). A dropped attach (an image cell) drew nothing, so REP
+            // keeps what it had.
+            self.last_graphic_char = Some(Cluster {
+                text: attach.text,
+                width,
+            });
+        }
+        if segmented.clusters.is_empty() {
+            return;
+        }
+
+        // Fast path: if no virtual placements exist, no placeholder can resolve.
+        if self.active_virtual_placements().is_empty() {
+            if let Some(last) = segmented.clusters.last() {
+                self.last_graphic_char = Some(*last);
+            }
+            self.prev_placeholder = None;
+            self.insert_clusters_irm_aware(&segmented.clusters);
+            return;
+        }
+
+        self.handle_data_with_placeholders(&segmented.clusters);
+    }
+
+    /// Whether nothing can attach to `prev`, the cell the cursor sits after,
+    /// when printable ASCII follows: there is no such cell, or it is a single
+    /// printable ASCII character or a space.
+    ///
+    /// UAX #29 puts a boundary between two such characters, so an ASCII run
+    /// after one is segmented exactly as if it began a line. Any other
+    /// previous cell may still be continued by ASCII (a Prepend character is),
+    /// so it takes the general path.
+    fn cell_takes_no_ascii(prev: Option<PrevCellRef>) -> bool {
+        prev.is_none_or(|cell| match cell.text {
+            TChar::Ascii(byte) => (0x20..=0x7E).contains(&byte),
+            TChar::Space => true,
+            TChar::Utf8(..) | TChar::Cluster(_) | TChar::NewLine => false,
+        })
+    }
+
+    /// Insert a printable-ASCII chunk that nothing can attach to (see
+    /// [`Self::cell_takes_no_ascii`]): one single-column cell per
+    /// byte, with no decode or segmentation step.
+    ///
+    /// Leaves the handler as the general path does for such a chunk: REP
+    /// repeats the last byte and no placeholder run is in progress. A
+    /// printable-ASCII chunk holds no U+10EEEE, so virtual placements cannot
+    /// change what it inserts.
+    fn insert_ascii_run(&mut self, bytes: &[u8]) {
+        let mut cells = std::mem::take(&mut self.ascii_cell_scratch);
+        cells.clear();
+        cells.extend(bytes.iter().map(|&byte| Cluster {
+            text: TChar::new_from_single_char(byte),
+            width: CellWidth::Single,
+        }));
+        self.last_graphic_char = cells.last().copied();
+        self.prev_placeholder = None;
+        self.insert_clusters_irm_aware(&cells);
+        // A very long chunk (a pasted file) should not pin its buffer.
+        if cells.capacity() <= MAX_RETAINED_ASCII_CELLS {
+            self.ascii_cell_scratch = cells;
+        }
+    }
+
+    /// Segment `decoded` against `prev_ref`, the cell the cursor sits after.
+    ///
+    /// The previous cell is returned with the segmentation so the caller can
+    /// apply an attach to it.
+    ///
+    /// When the text starts with printable ASCII and the previous cell is
+    /// itself a single ASCII byte (or there is none), nothing can attach to
+    /// it: UAX #29 puts a boundary between two such characters, so the text
+    /// is segmented as if there were no previous cell. A previous cell that
+    /// ends in anything else can still be continued by ASCII (a Prepend
+    /// character is), so that goes through the general path.
+    ///
+    /// In the general path the previous cell's text is resolved and handed to
+    /// the segmenter, which needs the cluster table mutably to intern the new
+    /// cells. An inline text is read from the (copied) cell itself; only a
+    /// `Cluster`, whose text lives in the table, is first copied out of it
+    /// (at most 256 bytes, sized to the text).
+    fn segment_against_previous_cell(
+        &mut self,
+        decoded: &str,
+        prev_ref: Option<PrevCellRef>,
+    ) -> (unicode_cells::Segmented, Option<PrevCellRef>) {
+        let starts_with_printable_ascii = decoded
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| (0x20..=0x7E).contains(byte));
+        let prev_is_single_ascii = prev_ref.is_none_or(|cell| {
+            matches!(cell.text, TChar::Ascii(_) | TChar::Space | TChar::NewLine)
+        });
+        if starts_with_printable_ascii && prev_is_single_ascii {
+            let segmented =
+                unicode_cells::Segmenter::segment(None, decoded, self.buffer.clusters_mut());
+            return (segmented, None);
+        }
+
+        let Some(cell) = prev_ref else {
+            let segmented =
+                unicode_cells::Segmenter::segment(None, decoded, self.buffer.clusters_mut());
+            return (segmented, None);
+        };
+        let segmented = if let Some(bytes) = cell.text.inline_bytes() {
+            let prev = std::str::from_utf8(bytes)
+                .ok()
+                .map(|text| unicode_cells::PrevCell {
+                    text,
+                    width: cell.width,
+                    source: cell.source,
+                });
+            unicode_cells::Segmenter::segment(prev, decoded, self.buffer.clusters_mut())
+        } else {
+            let owned = std::str::from_utf8(cell.text.as_bytes_with(self.buffer.clusters()))
+                .ok()
+                .map(str::to_owned);
+            let prev = owned.as_deref().map(|text| unicode_cells::PrevCell {
+                text,
+                width: cell.width,
+                source: cell.source,
+            });
+            unicode_cells::Segmenter::segment(prev, decoded, self.buffer.clusters_mut())
+        };
+        (segmented, Some(cell))
     }
 
     /// Slow path for `handle_data` when virtual placements exist.
     ///
-    /// Scans the parsed `TChar` sequence for U+10EEEE placeholder graphemes,
-    /// batching normal text for bulk insertion and converting placeholders
-    /// into image cells individually.
-    fn handle_data_with_placeholders(&mut self, text: &[TChar]) {
+    /// Scans the segmented cells for U+10EEEE placeholder graphemes, batching
+    /// normal cells for bulk insertion and converting placeholders into image
+    /// cells individually.
+    ///
+    /// A placeholder whose diacritics arrived in the same cluster is stamped
+    /// from them. A diacritic that arrives in a later chunk attaches to the
+    /// placeholder's image cell like any other mark (see
+    /// [`freminal_buffer::buffer::Buffer::apply_attach`]), which leaves an image
+    /// cell untouched, so it neither re-stamps the image nor changes
+    /// what the placeholder inherits for the next cell.
+    fn handle_data_with_placeholders(&mut self, clusters: &[Cluster]) {
         let mut batch_start: usize = 0;
 
-        for (i, tch) in text.iter().enumerate() {
-            let is_ph =
-                matches!(tch, TChar::Utf8(buf, len) if is_placeholder(&buf[..usize::from(*len)]));
+        for (i, cluster) in clusters.iter().enumerate() {
+            // A placeholder with several diacritics can exceed the inline
+            // `Utf8` capacity and be a `Cluster`, so test the resolved bytes,
+            // not the variant. The bytes borrow the buffer's cluster table, so
+            // a placeholder is copied out (they are at most 16 bytes) before
+            // the handler is borrowed mutably.
+            let bytes = cluster.text.as_bytes_with(self.buffer.clusters());
+            let placeholder = is_placeholder(bytes).then(|| bytes.to_vec());
 
-            if is_ph {
+            if let Some(placeholder) = placeholder {
                 // Flush any pending normal text batch.
                 if batch_start < i {
-                    let batch = &text[batch_start..i];
+                    let batch = &clusters[batch_start..i];
                     if let Some(last) = batch.last() {
                         self.last_graphic_char = Some(*last);
                     }
                     self.prev_placeholder = None;
-                    self.insert_text_irm_aware(batch);
+                    self.insert_clusters_irm_aware(batch);
                 }
                 batch_start = i + 1;
 
                 // Process the placeholder character.
-                if let TChar::Utf8(buf, len) = tch {
-                    self.handle_placeholder_char(&buf[..usize::from(*len)]);
-                }
+                self.handle_placeholder_char(&placeholder);
             }
         }
 
         // Flush remaining normal text.
-        if batch_start < text.len() {
-            let batch = &text[batch_start..];
+        if batch_start < clusters.len() {
+            let batch = &clusters[batch_start..];
             if let Some(last) = batch.last() {
                 self.last_graphic_char = Some(*last);
             }
             self.prev_placeholder = None;
-            self.insert_text_irm_aware(batch);
+            self.insert_clusters_irm_aware(batch);
         }
     }
 
-    /// Insert text into the buffer, honouring the current IRM state.
+    /// Insert cells into the buffer, honouring the current IRM state.
     ///
-    /// In replace mode (the default) the characters are written in bulk via
-    /// `self.buffer.insert_text(text)`.  In insert mode each character is
-    /// preceded by a `self.buffer.insert_spaces(1)` call that shifts existing
-    /// content right.
-    fn insert_text_irm_aware(&mut self, text: &[TChar]) {
+    /// In replace mode (the default) the cells are written in bulk via
+    /// `self.buffer.insert_clusters(clusters)`.  In insert mode each cell is
+    /// preceded by a `self.buffer.insert_spaces(..)` call, as wide as the
+    /// cell, that shifts existing content right.
+    fn insert_clusters_irm_aware(&mut self, clusters: &[Cluster]) {
         if self.insert_mode.is_insert() {
-            for ch in text {
-                // Open as many columns as the character is wide. A
-                // double-width glyph (emoji, CJK) needs two columns shifted
-                // open; opening only one leaves a stray blank cell in front of
-                // the glyph and drifts the cursor by one per wide character.
-                self.buffer.insert_spaces(ch.display_width().max(1));
-                self.buffer.insert_text(std::slice::from_ref(ch));
+            for cluster in clusters {
+                // Open as many columns as the cell is wide. A double-width
+                // glyph (emoji, CJK) needs two columns shifted open; opening
+                // only one leaves a stray blank cell in front of the glyph and
+                // drifts the cursor by one per wide character.
+                self.buffer.insert_spaces(cluster.width.columns());
+                self.buffer.insert_clusters(std::slice::from_ref(cluster));
             }
         } else {
-            self.buffer.insert_text(text);
+            self.buffer.insert_clusters(clusters);
         }
     }
 
@@ -1041,7 +1241,10 @@ impl TerminalHandler {
                  placement_id={placement_id}; inserting space"
             );
             // No matching virtual placement — insert a space and move on.
-            self.buffer.insert_text(&[TChar::Space]);
+            self.buffer.insert_clusters(&[Cluster {
+                text: TChar::Space,
+                width: CellWidth::Single,
+            }]);
             self.prev_placeholder = None;
             return;
         };
@@ -1334,23 +1537,34 @@ impl TerminalHandler {
     /// disagree.
     #[must_use]
     pub fn search_corpus(&mut self, scroll_offset: usize) -> SearchCorpus {
-        let (visible_chars, _, _, _) = self
+        let (visible_chars, _, _, _, visible_widths) = self
             .buffer
-            .visible_as_tchars_and_tags_full_merge(scroll_offset);
-        let (scrollback_chars, _, scrollback_row_offsets, _) =
-            self.buffer.scrollback_as_tchars_and_tags(scroll_offset);
+            .visible_as_tchars_tags_widths_full_merge(scroll_offset);
+        let (scrollback_chars, _, scrollback_row_offsets, _, scrollback_widths) =
+            self.buffer.scrollback_as_tchars_tags_widths(scroll_offset);
 
         let mut corpus = scrollback_chars;
+        let mut widths = scrollback_widths;
         if !scrollback_row_offsets.is_empty() {
             corpus.push(TChar::NewLine);
+            // The separator is a `NewLine` entry, which spans no column.
+            widths.push(0);
         }
         corpus.extend(visible_chars);
+        widths.extend(visible_widths);
+        debug_assert_eq!(
+            corpus.len(),
+            widths.len(),
+            "corpus widths must be parallel to corpus chars"
+        );
         SearchCorpus {
             extent: BufferExtent {
                 row_base: self.buffer.row_base(),
                 total_rows: self.buffer.rows().len(),
             },
             chars: corpus,
+            widths,
+            clusters: self.buffer.clusters().view(),
         }
     }
 
@@ -2477,6 +2691,66 @@ mod tests {
         assert_eq!(handler.buffer().cursor().pos.y, 0);
     }
 
+    /// The column span of every non-continuation cell of `rows`, rows joined
+    /// by a `0` entry -- what the corpus widths must equal if they came from
+    /// the cells themselves.
+    fn cell_spans(rows: &[freminal_buffer::row::Row]) -> Vec<u8> {
+        let mut spans = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 {
+                spans.push(0);
+            }
+            for cell in row.characters().iter().filter(|c| !c.is_continuation()) {
+                spans.push(u8::try_from(cell.columns()).unwrap_or(u8::MAX));
+            }
+        }
+        spans
+    }
+
+    #[test]
+    fn search_corpus_widths_are_parallel_to_chars_and_equal_cell_columns() {
+        // Three visible rows and more lines than fit, so scrollback exists
+        // and the corpus has a scrollback/visible seam.
+        let mut handler = TerminalHandler::new(10, 3);
+        for line in ["中x", "e\u{301}y", "plain", "tail", "last"] {
+            handler.handle_data(line.as_bytes());
+            handler.handle_newline();
+            handler.handle_carriage_return();
+        }
+
+        let corpus = handler.search_corpus(0);
+        assert_eq!(corpus.widths.len(), corpus.chars.len());
+        for (tc, width) in corpus.chars.iter().zip(&corpus.widths) {
+            assert_eq!(
+                matches!(tc, TChar::NewLine),
+                *width == 0,
+                "a width of 0 marks exactly the NewLine entries"
+            );
+        }
+        assert!(
+            corpus.widths.contains(&2),
+            "the wide cell must carry a span of 2"
+        );
+        assert_eq!(corpus.widths, cell_spans(handler.buffer().rows()));
+    }
+
+    #[test]
+    fn search_corpus_widths_without_scrollback_have_no_leading_separator() {
+        let mut handler = TerminalHandler::new(10, 5);
+        handler.handle_data("中a".as_bytes());
+        handler.handle_newline();
+        handler.handle_carriage_return();
+        handler.handle_data(b"b");
+
+        let corpus = handler.search_corpus(0);
+        assert_eq!(corpus.widths.len(), corpus.chars.len());
+        assert_eq!(
+            corpus.widths.first(),
+            Some(&2),
+            "no leading separator entry"
+        );
+    }
+
     #[test]
     fn test_handle_newline() {
         let mut handler = TerminalHandler::new(80, 24);
@@ -2801,6 +3075,7 @@ mod tests {
                 freminal_common::buffer_states::tchar::TChar::Utf8(buf, len) => {
                     String::from_utf8_lossy(&buf[..usize::from(*len)]).to_string()
                 }
+                freminal_common::buffer_states::tchar::TChar::Cluster(_) => "\u{FFFD}".to_string(),
             })
             .collect();
 
@@ -5495,7 +5770,7 @@ mod tests {
         handler.handle_cursor_pos(Some(3), Some(1)); // x=col 2 (0-based), y=row 0
         handler.process_outputs(&[TerminalOutput::Mode(Mode::Irm(Irm::Insert))]);
 
-        // Insert a wide CJK character (display_width == 2) at col 2.
+        // Insert a wide CJK character (two columns) at col 2.
         handler.handle_data("中".as_bytes());
 
         let cells = handler.buffer().rows()[0].cells();
@@ -5514,6 +5789,27 @@ mod tests {
         assert_eq!(cells[6].tchar(), &TChar::Ascii(b'E'));
         // Cursor advanced by the glyph width (2), from col 2 to col 4.
         assert_eq!(handler.buffer().cursor().pos.x, 4);
+    }
+
+    #[test]
+    fn irm_insert_khmer_sign_beyyal_opens_one_column() {
+        // KHMER SIGN BEYYAL is three columns to `unicode-width` but one in the
+        // Unicode 17 width tables the segmenter uses, so insert mode opens a
+        // single column for it. The change from two columns is intentional.
+        let mut handler = TerminalHandler::new(20, 5);
+        handler.handle_data(b"ABCDE");
+        handler.handle_cursor_pos(Some(3), Some(1)); // col 2, row 0
+        handler.process_outputs(&[TerminalOutput::Mode(Mode::Irm(Irm::Insert))]);
+
+        handler.handle_data("\u{17D8}".as_bytes());
+
+        let cells = handler.buffer().rows()[0].cells();
+        assert!(!cells[2].is_head(), "glyph is one column wide");
+        assert!(!cells[2].is_continuation());
+        assert_eq!(cells[3].tchar(), &TChar::Ascii(b'C'));
+        assert_eq!(cells[4].tchar(), &TChar::Ascii(b'D'));
+        assert_eq!(cells[5].tchar(), &TChar::Ascii(b'E'));
+        assert_eq!(handler.buffer().cursor().pos.x, 3);
     }
 
     #[test]
@@ -5678,7 +5974,16 @@ mod tests {
         // Send text that contains NO placeholders — should go through
         // handle_data_with_placeholders but only flush the batch, never
         // entering the placeholder branch.
-        handler.handle_data_with_placeholders(&[TChar::Ascii(b'A'), TChar::Ascii(b'B')]);
+        handler.handle_data_with_placeholders(&[
+            Cluster {
+                text: TChar::Ascii(b'A'),
+                width: CellWidth::Single,
+            },
+            Cluster {
+                text: TChar::Ascii(b'B'),
+                width: CellWidth::Single,
+            },
+        ]);
 
         // Verify text was inserted
         let row = &handler.buffer.rows()[0];
@@ -5730,13 +6035,16 @@ mod tests {
         // Build a placeholder TChar: U+10EEEE encoded as UTF-8
         // U+10EEEE = 0xF4 0x8E 0xBB 0xAE (no diacritics = rule 1)
         let placeholder_bytes: [u8; 4] = [0xF4, 0x8E, 0xBB, 0xAE];
-        let mut buf = [0u8; 16];
+        let mut buf = [0u8; 14];
         buf[..4].copy_from_slice(&placeholder_bytes);
 
         let placeholder = TChar::Utf8(buf, 4);
 
         // Mix text + placeholder + text
-        let text = vec![TChar::Ascii(b'X'), placeholder, TChar::Ascii(b'Y')];
+        let text = [TChar::Ascii(b'X'), placeholder, TChar::Ascii(b'Y')].map(|text| Cluster {
+            text,
+            width: CellWidth::Single,
+        });
 
         handler.handle_data_with_placeholders(&text);
 
@@ -5943,5 +6251,442 @@ mod tests {
             .image_placement()
             .expect("placeholder cell must carry an image placement");
         assert_eq!(placement.image_id, 42);
+    }
+
+    /// A placeholder followed by three diacritics that are each four bytes in
+    /// UTF-8 is sixteen bytes, longer than a `Utf8` cell holds inline. It must
+    /// still be recognised as a placeholder and stamp its image.
+    #[test]
+    fn placeholder_with_three_four_byte_diacritics_stamps_its_image() {
+        use freminal_common::buffer_states::cluster_table::ClusterTable;
+        use freminal_common::buffer_states::unicode_placeholder::{
+            VirtualPlacement, parse_placeholder_diacritics,
+        };
+
+        // U+1D242, U+1D243 and U+1D244 are in the diacritic table and encode
+        // to four bytes each.
+        let text = "\u{10EEEE}\u{1D242}\u{1D243}\u{1D244}";
+        assert_eq!(text.len(), 16);
+        let parsed = TChar::from_vec(text.as_bytes(), &mut ClusterTable::new()).unwrap();
+        assert_eq!(parsed.len(), 1, "the placeholder is a single grapheme");
+        assert!(matches!(parsed[0], TChar::Cluster(_)));
+
+        let diacritics = parse_placeholder_diacritics(text.as_bytes()).unwrap();
+        assert_eq!(diacritics.diacritic_count, 3);
+        let full_image_id = 1u64 | (u64::from(diacritics.id_msb) << 24);
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.active_virtual_placements_mut().insert(
+            (full_image_id, 0),
+            VirtualPlacement {
+                image_id: full_image_id,
+                placement_id: 0,
+                rows: 2,
+                cols: 2,
+                placement_instance: 7,
+            },
+        );
+        handler.current_format.colors.color =
+            freminal_common::colors::TerminalColor::Custom(0, 0, 1);
+        handler.current_format.colors.underline_color =
+            freminal_common::colors::TerminalColor::Custom(0, 0, 0);
+
+        handler.handle_data(text.as_bytes());
+
+        let cell = &handler.buffer.rows()[0].cells()[0];
+        let placement = cell
+            .image_placement()
+            .expect("a 16-byte placeholder must stamp its image");
+        assert_eq!(placement.image_id, full_image_id);
+        assert_eq!(placement.row_in_image, usize::from(diacritics.row));
+        assert_eq!(placement.col_in_image, usize::from(diacritics.col));
+        assert_eq!(placement.placement_instance, 7);
+    }
+
+    /// A handler with a virtual placement for image 1 and the colours that
+    /// encode it, ready for placeholder text.
+    fn handler_with_virtual_placement() -> TerminalHandler {
+        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.active_virtual_placements_mut().insert(
+            (1, 0),
+            VirtualPlacement {
+                image_id: 1,
+                placement_id: 0,
+                rows: 4,
+                cols: 4,
+                placement_instance: 3,
+            },
+        );
+        handler.current_format.colors.color =
+            freminal_common::colors::TerminalColor::Custom(0, 0, 1);
+        handler.current_format.colors.underline_color =
+            freminal_common::colors::TerminalColor::Custom(0, 0, 0);
+        handler
+    }
+
+    /// A diacritic that arrives after its placeholder was placed attaches to
+    /// the placeholder's image cell, which an attach leaves untouched: the
+    /// image keeps the row and column it was stamped with, the cursor stays
+    /// put, and the next placeholder still inherits from the one before.
+    #[test]
+    fn a_later_diacritic_does_not_restamp_a_placeholder_cell() {
+        use freminal_common::buffer_states::unicode_placeholder::parse_placeholder_diacritics;
+
+        // Row 0 diacritic, then a different row's diacritic arriving later.
+        let first = "\u{10EEEE}\u{0305}";
+        let later = "\u{030D}";
+        let first_row = parse_placeholder_diacritics(first.as_bytes()).unwrap().row;
+        let later_row = parse_placeholder_diacritics(format!("\u{10EEEE}{later}").as_bytes())
+            .unwrap()
+            .row;
+        assert_ne!(
+            first_row, later_row,
+            "the diacritics must differ in meaning"
+        );
+
+        let mut handler = handler_with_virtual_placement();
+        handler.handle_data(first.as_bytes());
+        let stamped = handler.buffer.rows()[0].cells()[0]
+            .image_placement()
+            .expect("the placeholder is an image cell")
+            .clone();
+        assert_eq!(handler.buffer.cursor().pos.x, 1);
+
+        handler.handle_data(later.as_bytes());
+
+        let cells = handler.buffer.rows()[0].cells();
+        assert_eq!(cells.len(), 1, "the diacritic made no cell of its own");
+        let after = cells[0]
+            .image_placement()
+            .expect("the cell is still an image cell");
+        assert_eq!(after.row_in_image, stamped.row_in_image);
+        assert_eq!(after.col_in_image, stamped.col_in_image);
+        assert_eq!(after.image_id, stamped.image_id);
+        assert_eq!(cells[0].tchar(), &TChar::Space, "its text is untouched");
+        assert_eq!(handler.buffer.cursor().pos.x, 1);
+
+        // The next placeholder, with no diacritics, inherits from the first.
+        handler.handle_data("\u{10EEEE}".as_bytes());
+        let cells = handler.buffer.rows()[0].cells();
+        let next = cells[1]
+            .image_placement()
+            .expect("the second placeholder is an image cell");
+        assert_eq!(next.row_in_image, usize::from(first_row));
+        assert_eq!(next.col_in_image, 1);
+    }
+
+    /// A diacritic dropped because its placeholder cell holds an image drew
+    /// nothing, so REP must keep repeating what it repeated before it and
+    /// never the dropped text.
+    #[test]
+    fn rep_after_a_dropped_attach_repeats_the_last_drawn_character() {
+        let mut handler = handler_with_virtual_placement();
+        handler.handle_data(b"a");
+        handler.handle_data("\u{10EEEE}\u{0305}".as_bytes());
+        assert!(
+            handler.buffer.rows()[0].cells()[1]
+                .image_placement()
+                .is_some(),
+            "the placeholder is an image cell"
+        );
+        let before = handler.last_graphic_char;
+        assert!(before.is_some(), "REP has the 'a' to repeat");
+
+        handler.handle_data("\u{030D}".as_bytes());
+        assert_eq!(handler.last_graphic_char, before, "nothing was drawn");
+
+        handler.handle_repeat_character(3);
+        let buffer = &handler.buffer;
+        let texts: Vec<String> = buffer.rows()[0]
+            .cells()
+            .iter()
+            .map(|cell| cell.into_utf8(buffer.clusters()))
+            .collect();
+        assert_eq!(texts.len(), 5, "the placeholder cell and three repeats");
+        assert!(
+            texts[2..].iter().all(|text| text == "a"),
+            "REP repeats the 'a': {texts:?}"
+        );
+    }
+
+    /// A 15- and a 16-byte grapheme (both `Cluster`) is written as one cell
+    /// carrying exactly the bytes it arrived with.
+    #[test]
+    fn fifteen_and_sixteen_byte_graphemes_insert_one_cell_each() {
+        for len in [15usize, 16] {
+            let mut grapheme = String::from(if len % 2 == 1 { "a" } else { "\u{00E9}" });
+            while grapheme.len() < len {
+                grapheme.push('\u{0301}');
+            }
+            assert_eq!(grapheme.len(), len);
+
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.handle_data(format!("x{grapheme}y").as_bytes());
+
+            let cells = handler.buffer.rows()[0].cells();
+            assert_eq!(cells.len(), 3, "len {len}");
+            assert_eq!(cells[0].tchar(), &TChar::Ascii(b'x'));
+            assert!(matches!(cells[1].tchar(), TChar::Cluster(_)));
+            assert_eq!(
+                cells[1].tchar().as_bytes_with(handler.buffer.clusters()),
+                grapheme.as_bytes()
+            );
+            assert_eq!(handler.buffer.clusters().len(), 1, "len {len}");
+            assert_eq!(cells[2].tchar(), &TChar::Ascii(b'y'));
+        }
+    }
+
+    /// A mark arriving in a later chunk attaches to a previous cell whose text
+    /// lives in the cluster table: the cell grows by exactly that mark.
+    #[test]
+    fn a_later_mark_attaches_to_a_cluster_cell() {
+        let mut base = String::from("a");
+        base.push_str(&"\u{0301}".repeat(14));
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_data(base.as_bytes());
+        assert!(matches!(
+            handler.buffer.rows()[0].cells()[0].tchar(),
+            TChar::Cluster(_)
+        ));
+
+        handler.handle_data("\u{0302}".as_bytes());
+
+        let cells = handler.buffer.rows()[0].cells();
+        assert_eq!(cells.len(), 1, "the mark made no cell of its own");
+        assert_eq!(
+            cells[0].into_utf8(handler.buffer.clusters()),
+            format!("{base}\u{0302}")
+        );
+    }
+
+    /// REP repeats a `Cluster` last character: every repeat is the same id, so
+    /// the table gains no entries.
+    #[test]
+    fn repeat_character_repeats_a_cluster() {
+        let mut grapheme = String::from("a");
+        while grapheme.len() < 15 {
+            grapheme.push('\u{0301}');
+        }
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_data(grapheme.as_bytes());
+        handler.handle_repeat_character(3);
+
+        let cells = handler.buffer.rows()[0].cells();
+        assert_eq!(cells.len(), 4);
+        for cell in cells {
+            assert_eq!(
+                cell.tchar().as_bytes_with(handler.buffer.clusters()),
+                grapheme.as_bytes()
+            );
+        }
+        assert_eq!(handler.buffer.clusters().len(), 1);
+    }
+
+    // ── printable-ASCII shortcut ─────────────────────────────────────────
+
+    /// Whether the shortcut accepts a printable-ASCII chunk at the handler's
+    /// current cursor.
+    fn takes_no_ascii(handler: &TerminalHandler) -> bool {
+        TerminalHandler::cell_takes_no_ascii(handler.buffer.previous_cell_for_attach())
+    }
+
+    /// The visible state a text chunk leaves behind: every cell of every row
+    /// (text and role), the cursor, and what REP would repeat.
+    type TextState = (
+        Vec<Vec<(String, freminal_buffer::cell::CellRole)>>,
+        (usize, usize),
+        Option<(String, usize)>,
+    );
+
+    fn text_state(handler: &TerminalHandler) -> TextState {
+        let buffer = handler.buffer();
+        let rows = buffer
+            .rows()
+            .iter()
+            .map(|row| {
+                row.cells()
+                    .iter()
+                    .map(|cell| (cell.into_utf8(buffer.clusters()), cell.role()))
+                    .collect()
+            })
+            .collect();
+        let pos = buffer.cursor().pos;
+        let rep = handler.last_graphic_char.map(|cluster| {
+            (
+                String::from_utf8_lossy(cluster.text.as_bytes_with(buffer.clusters())).into_owned(),
+                cluster.width.columns(),
+            )
+        });
+        (rows, (pos.x, pos.y), rep)
+    }
+
+    /// How a scenario starts: what is written first, then how the cursor and
+    /// modes are arranged before the chunk under test arrives.
+    #[derive(Clone, Copy)]
+    enum Setup {
+        /// Fresh line, cursor at column 0: no previous cell.
+        Blank,
+        /// The prefix on row 0, cursor right after it.
+        Prefix,
+        /// The prefix fills the 10-column row exactly: pending wrap.
+        PendingWrap,
+        /// A 14-character line soft-wraps; the cursor is at column 0 of the
+        /// continuation row, so the previous cell is the one above.
+        SoftWrapStart,
+        /// DECLRMM with margins 3..8; the prefix wraps inside them and the
+        /// cursor sits at the left margin of the continuation row.
+        MarginStart,
+        /// The prefix, then insert mode.
+        InsertMode,
+        /// The prefix, then autowrap off with the cursor in the last column.
+        NoWrapLastColumn,
+    }
+
+    fn arranged(setup: Setup, prefix: &str) -> TerminalHandler {
+        let mut handler = TerminalHandler::new(10, 5);
+        match setup {
+            Setup::Blank => {}
+            Setup::Prefix => handler.handle_data(prefix.as_bytes()),
+            Setup::PendingWrap => {
+                let filler = "x".repeat(9usize.saturating_sub(prefix.chars().count()));
+                handler.handle_data(format!("{filler}{prefix}").as_bytes());
+            }
+            Setup::SoftWrapStart => {
+                handler.handle_data(format!("abcdefghi{prefix}").as_bytes());
+                handler.handle_data(b"jklm");
+                handler.handle_data(b"\r");
+            }
+            Setup::MarginStart => {
+                handler.process_outputs(&[TerminalOutput::Mode(Mode::Declrmm(Declrmm::Enabled))]);
+                handler.handle_set_left_right_margins(3, 8);
+                handler.handle_cursor_pos(Some(3), Some(1));
+                handler.handle_data(format!("abcdef{prefix}").as_bytes());
+            }
+            Setup::InsertMode => {
+                handler.handle_data(prefix.as_bytes());
+                handler.process_outputs(&[TerminalOutput::Mode(Mode::Irm(Irm::Insert))]);
+            }
+            Setup::NoWrapLastColumn => {
+                handler.handle_data(prefix.as_bytes());
+                handler.process_outputs(&[TerminalOutput::Mode(Mode::Decawm(Decawm::NoAutoWrap))]);
+                handler.handle_cursor_pos(Some(10), Some(1));
+            }
+        }
+        handler
+    }
+
+    /// The shortcut for a printable-ASCII chunk must leave exactly the cells,
+    /// cursor and REP character the general path leaves, whatever the cell
+    /// before it holds and wherever the cursor is.
+    #[test]
+    fn ascii_shortcut_matches_the_general_path() {
+        let prefixes: [&str; 14] = [
+            "a",
+            " ",
+            "\u{00E9}",
+            "e\u{0301}",
+            "a\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            "\u{4E2D}",
+            "\u{0D4E}",
+            "\u{0600}",
+            "\u{1F468}\u{200D}",
+            "\u{2764}",
+            "\u{1F1FA}",
+            "\u{0E33}",
+            "\u{1F600}",
+            "ab",
+        ];
+        let chunks: [&str; 8] = [
+            "b",
+            "xyz",
+            " ",
+            "0123456789012345",
+            "~",
+            "\u{FE0F}",
+            "\u{0301}c",
+            "\u{200D}d",
+        ];
+        let setups = [
+            Setup::Blank,
+            Setup::Prefix,
+            Setup::PendingWrap,
+            Setup::SoftWrapStart,
+            Setup::MarginStart,
+            Setup::InsertMode,
+            Setup::NoWrapLastColumn,
+        ];
+        let mut shortcut_taken = 0usize;
+        for setup in setups {
+            for prefix in prefixes {
+                for chunk in chunks {
+                    let mut fast = arranged(setup, prefix);
+                    let mut general = arranged(setup, prefix);
+                    assert_eq!(text_state(&fast), text_state(&general), "setup differs");
+
+                    let eligible =
+                        is_printable_ascii_run(chunk.as_bytes()) && takes_no_ascii(&fast);
+                    if eligible {
+                        shortcut_taken += 1;
+                    }
+                    fast.handle_data(chunk.as_bytes());
+                    general.insert_decoded_text(chunk.as_bytes());
+                    assert_eq!(
+                        text_state(&fast),
+                        text_state(&general),
+                        "prefix {prefix:?}, chunk {chunk:?}, setup {}",
+                        setups
+                            .iter()
+                            .position(
+                                |s| core::mem::discriminant(s) == core::mem::discriminant(&setup)
+                            )
+                            .unwrap_or(usize::MAX)
+                    );
+                }
+            }
+        }
+        assert!(shortcut_taken > 100, "the shortcut was barely exercised");
+    }
+
+    /// A previous cell another code point can still join is never handed to
+    /// the shortcut: ASCII after a Prepend character attaches to it.
+    #[test]
+    fn ascii_after_a_prepend_cell_is_not_taken_by_the_shortcut() {
+        let mut handler = TerminalHandler::new(10, 3);
+        handler.handle_data("\u{0D4E}".as_bytes());
+        assert!(!takes_no_ascii(&handler));
+        handler.handle_data(b"a");
+        let cells = handler.buffer().rows()[0].cells();
+        assert_eq!(cells[0].into_utf8(handler.buffer().clusters()), "\u{0D4E}a");
+        assert_eq!(handler.buffer().cursor().pos.x, 1);
+    }
+
+    /// The shortcut accepts only what it can prove: no previous cell, a
+    /// printable ASCII cell and a space.
+    #[test]
+    fn shortcut_previous_cell_classes() {
+        let mut handler = TerminalHandler::new(10, 3);
+        assert!(takes_no_ascii(&handler), "no previous cell");
+        handler.handle_data(b"a");
+        assert!(takes_no_ascii(&handler), "ASCII cell");
+        handler.handle_data(b" ");
+        assert!(takes_no_ascii(&handler), "space");
+        handler.handle_data("\u{00E9}".as_bytes());
+        assert!(!takes_no_ascii(&handler), "non-ASCII cell");
+        handler.handle_data("\u{4E2D}".as_bytes());
+        assert!(!takes_no_ascii(&handler), "wide cell");
+    }
+
+    /// A chunk longer than the retained scratch size still inserts every
+    /// byte, and the scratch does not grow without bound.
+    #[test]
+    fn a_long_ascii_chunk_does_not_pin_its_buffer() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let long = "z".repeat(MAX_RETAINED_ASCII_CELLS + 10);
+        handler.handle_data(long.as_bytes());
+        assert!(handler.ascii_cell_scratch.capacity() <= MAX_RETAINED_ASCII_CELLS);
+        handler.handle_data(b"abc");
+        assert!(handler.ascii_cell_scratch.capacity() >= 3);
     }
 }

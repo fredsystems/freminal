@@ -40,7 +40,7 @@ fn visible_text(state: &TerminalState) -> String {
     for row in rows {
         let mut row_str = String::new();
         for cell in row.cells() {
-            row_str.push_str(&cell.into_utf8());
+            row_str.push_str(&cell.into_utf8(state.handler.buffer().clusters()));
         }
         let trimmed = row_str.trim_end().to_string();
         if !trimmed.is_empty() {

@@ -10,7 +10,6 @@
 //! The reference behaviour is the consensus of xterm, Ghostty, `WezTerm` and
 //! kitty.
 
-use freminal_buffer::cell::Cell;
 use freminal_common::cursor::CursorVisualStyle;
 use freminal_terminal_emulator::ansi::FreminalAnsiParser;
 use freminal_terminal_emulator::terminal_handler::TerminalHandler;
@@ -38,7 +37,7 @@ fn screen_text(handler: &TerminalHandler) -> String {
         .map(|row| {
             row.cells()
                 .iter()
-                .map(Cell::into_utf8)
+                .map(|cell| cell.into_utf8(handler.buffer().clusters()))
                 .collect::<String>()
                 .trim_end()
                 .to_owned()

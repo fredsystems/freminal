@@ -86,7 +86,7 @@ fn screen_text(state: &TerminalState) -> Vec<String> {
                     if cell.is_continuation() {
                         continue;
                     }
-                    line.push_str(&cell.tchar().to_string());
+                    line.push_str(&cell.tchar().display_with(buffer.clusters()).to_string());
                 }
             }
             line.trim_end().to_owned()

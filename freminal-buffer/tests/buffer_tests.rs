@@ -6,6 +6,7 @@
 // https://opensource.org/licenses/MIT.
 
 use freminal_buffer::buffer::Buffer;
+use freminal_common::buffer_states::cluster_table::ClusterTable;
 use freminal_common::buffer_states::cursor::StateColors;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::tchar::TChar;
@@ -18,7 +19,7 @@ const fn ascii(c: char) -> TChar {
 // Test helper; not a #[test] fn, so clippy.toml's allow-*-in-tests does not cover it.
 #[allow(clippy::unwrap_used)]
 fn emoji(s: &str) -> TChar {
-    TChar::new_from_many_chars(s.as_bytes()).unwrap()
+    TChar::new_from_many_chars(s.as_bytes(), &mut ClusterTable::new()).unwrap()
 }
 
 #[test]
@@ -321,7 +322,7 @@ fn bce_default_tag_leaves_rows_sparse() {
 fn row_text(buf: &Buffer, row: usize, width: usize) -> String {
     let row = &buf.rows()[row];
     (0..width)
-        .map(|col| row.resolve_cell(col).tchar().to_string())
+        .map(|col| row.resolve_cell(col).into_utf8(buf.clusters()))
         .collect()
 }
 

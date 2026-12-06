@@ -1019,6 +1019,7 @@ fn render_context_menu_area(
             cell.row,
             cell.col,
             &snap.visible_chars,
+            &snap.visible_widths,
             &snap.visible_tags,
             super::coords::visible_window_start(snap),
             &snap.row_offsets,
@@ -3444,8 +3445,15 @@ impl FreminalTerminalWidget {
                     let regex_mode = view_state.search_state.regex_mode;
                     let case_sensitive = view_state.search_state.case_sensitive;
                     // Corpus row `i` is buffer row `extent.row_base + i`.
-                    let (found, err) =
-                        run_search(&query, regex_mode, case_sensitive, buffer, extent.row_base);
+                    let (found, err) = run_search(
+                        &query,
+                        regex_mode,
+                        case_sensitive,
+                        buffer,
+                        &view_state.search_state.cached_full_buffer_widths,
+                        &view_state.search_state.cached_full_buffer_clusters,
+                        extent.row_base,
+                    );
                     view_state.search_state.replace_matches(found);
                     err
                 } else {
@@ -3768,7 +3776,9 @@ impl FreminalTerminalWidget {
                 {
                     let shaped_lines = cache.shaping_cache.shape_visible(
                         &snap.visible_chars,
+                        &snap.visible_widths,
                         &snap.visible_tags,
+                        &snap.clusters,
                         snap.term_width,
                         &mut self.font_manager,
                         cell_w_f,
@@ -4974,6 +4984,7 @@ impl FreminalTerminalWidget {
                         // `visible_chars`, using the O(1) row-offset table.
                         let flat_idx = flat_index_for_cell(
                             &snap.visible_chars,
+                            &snap.visible_widths,
                             snap_row,
                             col,
                             &snap.row_offsets,

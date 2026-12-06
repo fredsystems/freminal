@@ -21,7 +21,8 @@ use std::{
 use conv2::ConvUtil;
 use egui;
 use freminal_common::buffer_states::{
-    command_block::CommandBlockId, row_number::RowNumber, tchar::TChar,
+    cluster_table::ClusterTableView, command_block::CommandBlockId, row_number::RowNumber,
+    tchar::TChar,
 };
 use freminal_terminal_emulator::{
     AnimationControl, AnimationRunMode, InlineImage,
@@ -518,7 +519,11 @@ impl SelectionState {
             .saturating_sub(snap.term_height)
             .saturating_sub(snap.scroll_offset);
         let last_row = window_start + snap.height.saturating_sub(1);
-        let (_, last_col) = line_boundaries(&snap.visible_chars, snap.height.saturating_sub(1));
+        let (_, last_col) = line_boundaries(
+            &snap.visible_chars,
+            &snap.visible_widths,
+            snap.height.saturating_sub(1),
+        );
         self.anchor = Some(LogicalCell::at(
             snap,
             CellCoord {
@@ -745,6 +750,17 @@ pub struct SearchState {
     /// `matches` list.  When a new corpus is fetched from the PTY thread
     /// (because `total_rows` changed), the search is stale and must be re-run.
     pub cached_full_buffer: Option<Arc<Vec<TChar>>>,
+    /// The stored column span of each entry of [`Self::cached_full_buffer`]
+    /// (the corpus's `widths`), parallel to it.
+    ///
+    /// Comes with the same reply as the corpus. Empty (and unused) while
+    /// there is no corpus.
+    pub cached_full_buffer_widths: Arc<Vec<u8>>,
+    /// Resolves the `Cluster` cells of [`Self::cached_full_buffer`] to text.
+    ///
+    /// Comes with the same reply as the corpus, so it covers every id in it.
+    /// Empty (and unused) while there is no corpus.
+    pub cached_full_buffer_clusters: ClusterTableView,
     /// The buffer extent the cached corpus was cut from; `None` until one has
     /// been accepted.
     ///
@@ -832,6 +848,8 @@ impl SearchState {
     ) -> CorpusRequest {
         if let Some(reply) = reply {
             self.cached_full_buffer = Some(Arc::new(reply.chars));
+            self.cached_full_buffer_widths = Arc::new(reply.widths);
+            self.cached_full_buffer_clusters = reply.clusters;
             self.last_known_extent = Some(reply.extent);
             self.buffer_request_state = BufferRequestState::Idle;
         }
@@ -969,6 +987,8 @@ impl SearchState {
         self.last_searched_regex = false;
         self.last_searched_case_sensitive = false;
         self.cached_full_buffer = None;
+        self.cached_full_buffer_widths = Arc::default();
+        self.cached_full_buffer_clusters = ClusterTableView::default();
         self.last_known_extent = None;
         self.searched_extent = None;
         self.last_corpus_request_at = None;
@@ -1822,19 +1842,33 @@ const fn is_word_char(tc: &TChar) -> bool {
     match tc {
         TChar::Ascii(b) => b.is_ascii_alphanumeric() || *b == b'_',
         // Non-ASCII graphemes (e.g. accented letters, CJK) are word chars.
-        TChar::Utf8(..) => true,
+        TChar::Utf8(..) | TChar::Cluster(_) => true,
         TChar::Space | TChar::NewLine => false,
     }
 }
 
 /// Walk `visible_chars` and collect all displayable cells for `screen_row`.
 ///
-/// Returns a `Vec<(start_display_col, display_width, TChar)>` for each
+/// Returns a `Vec<(start_display_col, column_span, TChar)>` for each
 /// character in the row.  `TChar::NewLine` entries are skipped (they act as
 /// row delimiters, not content).
 ///
+/// `visible_widths` is the snapshot's per-entry column span, parallel to
+/// `visible_chars`.  A stored span of 0 on a content entry is treated as 1 so
+/// every cell keeps a column of its own; an entry missing from a short slice
+/// also counts as 1 (a caller bug, caught by a debug assertion).
+///
 /// Returns an empty `Vec` if `screen_row` is beyond the available data.
-fn collect_row_cells(visible_chars: &[TChar], screen_row: usize) -> Vec<(usize, usize, TChar)> {
+fn collect_row_cells(
+    visible_chars: &[TChar],
+    visible_widths: &[u8],
+    screen_row: usize,
+) -> Vec<(usize, usize, TChar)> {
+    debug_assert_eq!(
+        visible_chars.len(),
+        visible_widths.len(),
+        "visible_widths must be parallel to visible_chars"
+    );
     let mut current_row: usize = 0;
     let mut idx: usize = 0;
 
@@ -1856,9 +1890,12 @@ fn collect_row_cells(visible_chars: &[TChar], screen_row: usize) -> Vec<(usize, 
         if matches!(visible_chars[idx], TChar::NewLine) {
             break;
         }
-        // Use display_width, but treat zero-width graphemes as width 1 to
-        // avoid infinite loops and degenerate column offsets.
-        let w = visible_chars[idx].display_width().max(1);
+        // Treat a zero span as one column to avoid degenerate column offsets.
+        let w = visible_widths
+            .get(idx)
+            .copied()
+            .map_or(1, usize::from)
+            .max(1);
         cells.push((display_col, w, visible_chars[idx]));
         display_col += w;
         idx += 1;
@@ -1871,7 +1908,9 @@ fn collect_row_cells(visible_chars: &[TChar], screen_row: usize) -> Vec<(usize, 
 ///
 /// `visible_chars` is the flat terminal character buffer (from
 /// `TerminalSnapshot::visible_chars`), using `TChar::NewLine` as a row
-/// separator.  `screen_row` is **screen-relative** (0 = first visible row).
+/// separator, and `visible_widths` its parallel column spans (from
+/// `TerminalSnapshot::visible_widths`).  `screen_row` is **screen-relative**
+/// (0 = first visible row).
 ///
 /// Word characters are defined by [`is_word_char`]: ASCII alphanumerics, `_`,
 /// and non-ASCII Unicode graphemes.
@@ -1882,10 +1921,11 @@ fn collect_row_cells(visible_chars: &[TChar], screen_row: usize) -> Vec<(usize, 
 /// returned.
 pub(crate) fn word_boundaries(
     visible_chars: &[TChar],
+    visible_widths: &[u8],
     screen_row: usize,
     col: usize,
 ) -> (usize, usize) {
-    let cells = collect_row_cells(visible_chars, screen_row);
+    let cells = collect_row_cells(visible_chars, visible_widths, screen_row);
     if cells.is_empty() {
         return (col, col);
     }
@@ -1942,12 +1982,18 @@ pub(crate) fn word_boundaries(
 ///
 /// `visible_chars` is the flat terminal character buffer (from
 /// `TerminalSnapshot::visible_chars`), using `TChar::NewLine` as a row
-/// separator.  `screen_row` is **screen-relative** (0 = first visible row).
+/// separator, and `visible_widths` its parallel column spans (from
+/// `TerminalSnapshot::visible_widths`).  `screen_row` is **screen-relative**
+/// (0 = first visible row).
 ///
 /// Returns `(0, last_col)` where `last_col` is the last occupied display
 /// column in the row (inclusive).  Returns `(0, 0)` for an empty row.
-pub(crate) fn line_boundaries(visible_chars: &[TChar], screen_row: usize) -> (usize, usize) {
-    let cells = collect_row_cells(visible_chars, screen_row);
+pub(crate) fn line_boundaries(
+    visible_chars: &[TChar],
+    visible_widths: &[u8],
+    screen_row: usize,
+) -> (usize, usize) {
+    let cells = collect_row_cells(visible_chars, visible_widths, screen_row);
     if cells.is_empty() {
         return (0, 0);
     }
@@ -1958,6 +2004,8 @@ pub(crate) fn line_boundaries(visible_chars: &[TChar], screen_row: usize) -> (us
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::test_support::natural_widths;
+    use freminal_common::buffer_states::cluster_table::ClusterTable;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::row_number::RowNumber;
 
@@ -2290,9 +2338,18 @@ mod tests {
     fn word_boundaries_single_word() {
         // Row: "hello" — clicking anywhere gives (0, 4).
         let chars = make_visible(&["hello"]);
-        assert_eq!(word_boundaries(&chars, 0, 0), (0, 4));
-        assert_eq!(word_boundaries(&chars, 0, 2), (0, 4));
-        assert_eq!(word_boundaries(&chars, 0, 4), (0, 4));
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
+            (0, 4)
+        );
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
+            (0, 4)
+        );
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 4),
+            (0, 4)
+        );
     }
 
     #[test]
@@ -2300,44 +2357,86 @@ mod tests {
         // Row: "hi there" — click on 'h'/'i' gives word "hi" (0..1),
         // click on space gives just the space, click on "there" gives (3..7).
         let chars = make_visible(&["hi there"]);
-        assert_eq!(word_boundaries(&chars, 0, 0), (0, 1)); // 'h'
-        assert_eq!(word_boundaries(&chars, 0, 1), (0, 1)); // 'i'
-        assert_eq!(word_boundaries(&chars, 0, 2), (2, 2)); // space
-        assert_eq!(word_boundaries(&chars, 0, 3), (3, 7)); // 'there'
-        assert_eq!(word_boundaries(&chars, 0, 7), (3, 7)); // 'e' of 'there'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
+            (0, 1)
+        ); // 'h'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 1),
+            (0, 1)
+        ); // 'i'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
+            (2, 2)
+        ); // space
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 3),
+            (3, 7)
+        ); // 'there'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 7),
+            (3, 7)
+        ); // 'e' of 'there'
     }
 
     #[test]
     fn word_boundaries_underscore_included() {
         // '_' is a word character.
         let chars = make_visible(&["my_var"]);
-        assert_eq!(word_boundaries(&chars, 0, 0), (0, 5));
-        assert_eq!(word_boundaries(&chars, 0, 2), (0, 5)); // '_'
-        assert_eq!(word_boundaries(&chars, 0, 5), (0, 5));
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
+            (0, 5)
+        );
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 2),
+            (0, 5)
+        ); // '_'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 5),
+            (0, 5)
+        );
     }
 
     #[test]
     fn word_boundaries_punctuation_not_word() {
         // Punctuation breaks the word.  "foo.bar": '.' is not a word char.
         let chars = make_visible(&["foo.bar"]);
-        assert_eq!(word_boundaries(&chars, 0, 0), (0, 2)); // "foo"
-        assert_eq!(word_boundaries(&chars, 0, 3), (3, 3)); // '.'
-        assert_eq!(word_boundaries(&chars, 0, 4), (4, 6)); // "bar"
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
+            (0, 2)
+        ); // "foo"
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 3),
+            (3, 3)
+        ); // '.'
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 4),
+            (4, 6)
+        ); // "bar"
     }
 
     #[test]
     fn word_boundaries_second_row() {
         // Two rows — clicking on row 1.
         let chars = make_visible(&["abc", "def"]);
-        assert_eq!(word_boundaries(&chars, 1, 0), (0, 2));
-        assert_eq!(word_boundaries(&chars, 1, 2), (0, 2));
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 1, 0),
+            (0, 2)
+        );
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 1, 2),
+            (0, 2)
+        );
     }
 
     #[test]
     fn word_boundaries_empty_row() {
         // An empty row returns (col, col).
         let chars = make_visible(&["", "abc"]);
-        assert_eq!(word_boundaries(&chars, 0, 0), (0, 0));
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 0),
+            (0, 0)
+        );
     }
 
     #[test]
@@ -2345,7 +2444,50 @@ mod tests {
         // `col` beyond row content: should return the last cell's span.
         let chars = make_visible(&["hi"]);
         // 'h' at col 0, 'i' at col 1.  col=5 is beyond.
-        assert_eq!(word_boundaries(&chars, 0, 5), (0, 1)); // last cell is 'i' at col 1
+        assert_eq!(
+            word_boundaries(&chars, &natural_widths(&chars), 0, 5),
+            (0, 1)
+        ); // last cell is 'i' at col 1
+    }
+
+    #[test]
+    fn row_cells_follow_stored_widths() {
+        // Narrow ASCII entries whose stored spans are 2 and 1: the columns
+        // come from the widths, not from the characters.
+        let chars = make_visible(&["xy"]);
+        let widths: Vec<u8> = vec![2, 1];
+        let cells = collect_row_cells(&chars, &widths, 0);
+        assert_eq!(
+            cells.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+            vec![(0, 2), (2, 1)]
+        );
+        // Column 1 is still the first cell's second column, so the word is
+        // 'xy' and ends at column 2 (it would end at column 1 if the spans
+        // were ignored).
+        assert_eq!(word_boundaries(&chars, &widths, 0, 1), (0, 2));
+        assert_eq!(line_boundaries(&chars, &widths, 0), (0, 2));
+    }
+
+    #[test]
+    fn row_cells_widths_apply_on_later_rows() {
+        let chars = make_visible(&["ab", "xy"]);
+        let widths: Vec<u8> = vec![1, 1, 0, 2, 1];
+        let cells = collect_row_cells(&chars, &widths, 1);
+        assert_eq!(
+            cells.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+            vec![(0, 2), (2, 1)]
+        );
+    }
+
+    #[test]
+    fn row_cells_zero_stored_width_counts_as_one() {
+        let chars = make_visible(&["xy"]);
+        let widths: Vec<u8> = vec![0, 1];
+        let cells = collect_row_cells(&chars, &widths, 0);
+        assert_eq!(
+            cells.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+            vec![(0, 1), (1, 1)]
+        );
     }
 
     // ── line_boundaries tests ─────────────────────────────────────────────
@@ -2353,26 +2495,26 @@ mod tests {
     #[test]
     fn line_boundaries_simple_row() {
         let chars = make_visible(&["hello"]);
-        assert_eq!(line_boundaries(&chars, 0), (0, 4));
+        assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 0), (0, 4));
     }
 
     #[test]
     fn line_boundaries_second_row() {
         let chars = make_visible(&["abc", "xyz"]);
-        assert_eq!(line_boundaries(&chars, 0), (0, 2));
-        assert_eq!(line_boundaries(&chars, 1), (0, 2));
+        assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 0), (0, 2));
+        assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 1), (0, 2));
     }
 
     #[test]
     fn line_boundaries_empty_row() {
         let chars = make_visible(&["", "x"]);
-        assert_eq!(line_boundaries(&chars, 0), (0, 0));
+        assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 0), (0, 0));
     }
 
     #[test]
     fn line_boundaries_single_char() {
         let chars = make_visible(&["a"]);
-        assert_eq!(line_boundaries(&chars, 0), (0, 0));
+        assert_eq!(line_boundaries(&chars, &natural_widths(&chars), 0), (0, 0));
     }
 
     // ── integration-style selection tests ────────────────────────────────
@@ -2395,7 +2537,7 @@ mod tests {
             row: RowNumber::new(0),
         };
         vs.register_click(click_coord, t);
-        let (anchor_col, end_col) = word_boundaries(&chars, 0, 0);
+        let (anchor_col, end_col) = word_boundaries(&chars, &natural_widths(&chars), 0, 0);
         vs.selection.anchor = Some(LogicalCell {
             col: anchor_col,
             row: RowNumber::new(0),
@@ -2409,7 +2551,7 @@ mod tests {
         // Second click (double) — same position, within timeout.
         let count = vs.register_click(click_coord, t);
         assert_eq!(count, 2, "second click should be double");
-        let (anchor_col, end_col) = word_boundaries(&chars, 0, 0);
+        let (anchor_col, end_col) = word_boundaries(&chars, &natural_widths(&chars), 0, 0);
         vs.selection.anchor = Some(LogicalCell {
             col: anchor_col,
             row: RowNumber::new(0),
@@ -2463,7 +2605,7 @@ mod tests {
         let count = vs.register_click(click_coord, t);
         assert_eq!(count, 3, "third click should be triple");
 
-        let (start_col, end_col) = line_boundaries(&chars, 0);
+        let (start_col, end_col) = line_boundaries(&chars, &natural_widths(&chars), 0);
         vs.selection.anchor = Some(LogicalCell {
             col: start_col,
             row: RowNumber::new(0),
@@ -2547,7 +2689,8 @@ mod tests {
     ) -> usize {
         if vs.click_count >= 3 {
             let anchor_row = vs.selection.anchor.map_or(abs_row, |a| a.row);
-            let (line_start, line_end) = line_boundaries(visible_chars, y);
+            let widths = natural_widths(visible_chars);
+            let (line_start, line_end) = line_boundaries(visible_chars, &widths, y);
             if abs_row >= anchor_row {
                 line_end
             } else {
@@ -2556,7 +2699,8 @@ mod tests {
         } else if vs.click_count == 2 {
             let anchor_row = vs.selection.anchor.map_or(abs_row, |a| a.row);
             let anchor_col = vs.selection.anchor.map_or(x, |a| a.col);
-            let (word_start, word_end) = word_boundaries(visible_chars, y, x);
+            let widths = natural_widths(visible_chars);
+            let (word_start, word_end) = word_boundaries(visible_chars, &widths, y, x);
             if abs_row > anchor_row || (abs_row == anchor_row && word_end >= anchor_col) {
                 word_end
             } else {
@@ -2589,7 +2733,7 @@ mod tests {
         assert_eq!(count, 2);
 
         // Press handler: set anchor/end to word boundaries.
-        let (word_start, word_end) = word_boundaries(&chars, 0, 1);
+        let (word_start, word_end) = word_boundaries(&chars, &natural_widths(&chars), 0, 1);
         vs.selection.anchor = Some(LogicalCell {
             col: word_start,
             row: RowNumber::new(0),
@@ -2646,7 +2790,7 @@ mod tests {
         assert_eq!(count, 3);
 
         // Press handler: set anchor/end to line boundaries.
-        let (line_start, line_end) = line_boundaries(&chars, 0);
+        let (line_start, line_end) = line_boundaries(&chars, &natural_widths(&chars), 0);
         vs.selection.anchor = Some(LogicalCell {
             col: line_start,
             row: RowNumber::new(0),
@@ -2706,7 +2850,7 @@ mod tests {
         assert_eq!(count, 2);
 
         // Press handler: anchor/end to "qux" word boundaries on row 1.
-        let (ws, we) = word_boundaries(&chars, 1, 5);
+        let (ws, we) = word_boundaries(&chars, &natural_widths(&chars), 1, 5);
         vs.selection.anchor = Some(LogicalCell {
             col: ws,
             row: RowNumber::new(1),
@@ -2720,7 +2864,7 @@ mod tests {
         // Drag upward to row 0, col 1 (inside "foo").
         // The drag handler snaps to word boundaries:
         // abs_row (0) < anchor_row (1), so use word_start.
-        let (drag_word_start, _) = word_boundaries(&chars, 0, 1);
+        let (drag_word_start, _) = word_boundaries(&chars, &natural_widths(&chars), 0, 1);
         vs.selection.end = Some(LogicalCell {
             col: drag_word_start,
             row: RowNumber::new(0),
@@ -2768,7 +2912,7 @@ mod tests {
         assert_eq!(count, 3);
 
         // Press handler: anchor/end to full line on row 1.
-        let (ls, le) = line_boundaries(&chars, 1);
+        let (ls, le) = line_boundaries(&chars, &natural_widths(&chars), 1);
         vs.selection.anchor = Some(LogicalCell {
             col: ls,
             row: RowNumber::new(1),
@@ -2781,7 +2925,7 @@ mod tests {
 
         // Drag upward to row 0, col 3.
         // abs_row (0) < anchor_row (1), so use line_start.
-        let (drag_line_start, _) = line_boundaries(&chars, 0);
+        let (drag_line_start, _) = line_boundaries(&chars, &natural_widths(&chars), 0);
         vs.selection.end = Some(LogicalCell {
             col: drag_line_start,
             row: RowNumber::new(0),
@@ -3731,7 +3875,30 @@ mod tests {
         SearchCorpus {
             extent,
             chars: Vec::new(),
+            widths: Vec::new(),
+            clusters: ClusterTableView::default(),
         }
+    }
+
+    /// An accepted reply keeps its widths beside its chars, and closing the
+    /// search drops both.
+    #[test]
+    fn an_accepted_corpus_keeps_its_widths_until_the_search_closes() {
+        let mut st = SearchState::default();
+        let reply = SearchCorpus {
+            extent: extent(0, 1),
+            chars: vec![TChar::from('中'), TChar::from('x')],
+            widths: vec![2, 1],
+            clusters: ClusterTableView::default(),
+        };
+        let _ = st.step_corpus(Some(reply), extent(0, 1), 0.0);
+        assert_eq!(*st.cached_full_buffer_widths, vec![2, 1]);
+        assert_eq!(
+            st.cached_full_buffer.as_ref().map(|c| c.len()),
+            Some(st.cached_full_buffer_widths.len())
+        );
+        st.close();
+        assert!(st.cached_full_buffer_widths.is_empty());
     }
 
     #[test]
@@ -5179,5 +5346,20 @@ mod tests {
             }],
         );
         assert_eq!(a.render_epoch(), b.render_epoch());
+    }
+
+    /// A grapheme longer than the inline `Utf8` capacity is held as a
+    /// `Cluster`; it is a word constituent exactly like any other non-ASCII
+    /// grapheme.
+    #[test]
+    fn is_word_char_treats_a_cluster_as_a_word_character() {
+        let cluster = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut ClusterTable::new(),
+        );
+        assert!(matches!(cluster, TChar::Cluster(_)));
+        assert!(is_word_char(&cluster));
+        assert!(is_word_char(&TChar::from('é')));
+        assert!(!is_word_char(&TChar::Space));
     }
 }

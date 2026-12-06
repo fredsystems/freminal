@@ -16,6 +16,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use freminal_buffer::image_store::{ImagePlacement, InlineImage};
 use freminal_common::{
     buffer_states::{
+        cluster_table::ClusterTableView,
         command_block::CommandBlock,
         cursor::CursorPos,
         format_tag::FormatTag,
@@ -84,10 +85,25 @@ pub struct TerminalSnapshot {
     /// path — no visible rows changed) is a refcount bump, not a Vec copy.
     pub visible_chars: Arc<Vec<TChar>>,
 
+    /// Column span of each entry in `visible_chars`, index for index.
+    ///
+    /// `1` for a narrow cell, `2` for a wide head, and `0` for each
+    /// `TChar::NewLine` row separator. Always the same length as
+    /// `visible_chars`. Shared on the clean path exactly like `visible_chars`.
+    pub visible_widths: Arc<Vec<u8>>,
+
     /// Format tags corresponding to `visible_chars`.
     ///
     /// Wrapped in `Arc` for the same reason as `visible_chars`.
     pub visible_tags: Arc<Vec<FormatTag>>,
+
+    /// Resolves the `TChar::Cluster` cells in `visible_chars` to text.
+    ///
+    /// A cheap `Arc` clone of the pane's cluster table taken when the snapshot
+    /// was assembled. The table is append-only, so this view resolves every
+    /// id in `visible_chars` (including ones carried over from an earlier
+    /// snapshot on the clean path) and never changes under the GUI.
+    pub clusters: ClusterTableView,
 
     /// Current scroll offset (rows from the bottom, 0 = live view).
     ///
@@ -474,7 +490,9 @@ impl TerminalSnapshot {
     pub fn empty() -> Self {
         Self {
             visible_chars: Arc::new(Vec::new()),
+            visible_widths: Arc::new(Vec::new()),
             visible_tags: Arc::new(Vec::new()),
+            clusters: ClusterTableView::default(),
             scroll_offset: 0,
             max_scroll_offset: 0,
             window_extra_rows: 0,

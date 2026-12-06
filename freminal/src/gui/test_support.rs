@@ -15,19 +15,58 @@ use arc_swap::ArcSwap;
 use clap::Parser;
 use crossbeam_channel::Receiver;
 use freminal_common::args::Args;
+use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
 use freminal_common::config::Config;
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
 
+use super::font_manager::{FaceId, FontManager, GlyphStyle};
 use super::panes::{Pane, PaneId, PaneIdGenerator};
 use super::pty::WindowCommandBudget;
 use super::renderer::WindowPostRenderer;
+use super::shaping::TextRun;
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::FreminalTerminalWidget;
 use super::title_stack::TitleStack;
 use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
+
+/// The natural column spans for `chars`, as the snapshot's `visible_widths`
+/// would carry them for plain content: 0 at `NewLine`, otherwise the
+/// character's own width (2 for wide characters, 1 for the rest).
+pub(super) fn natural_widths(chars: &[freminal_common::buffer_states::tchar::TChar]) -> Vec<u8> {
+    chars
+        .iter()
+        .map(|c| match c {
+            freminal_common::buffer_states::tchar::TChar::NewLine => 0,
+            other => u8::try_from(other.natural_width().columns()).unwrap_or(1),
+        })
+        .collect()
+}
+
+/// A `FontManager` over the default configuration: the bundled font at scale 1.
+pub(super) fn test_font_manager() -> FontManager {
+    FontManager::new(&Config::default(), 1.0).unwrap()
+}
+
+/// A run of `text` in the primary regular face with one column width per code
+/// point (a cell's width on its first code point, 0 on the rest).
+pub(super) fn text_run(text: &str, widths: &[usize]) -> TextRun {
+    TextRun {
+        col_start: 0,
+        col_count: widths.iter().sum(),
+        face_id: FaceId::PrimaryRegular,
+        style: GlyphStyle::from_format(&FontWeight::Normal, FontDecorationFlags::empty()),
+        font_weight: FontWeight::Normal,
+        font_decorations: FontDecorationFlags::empty(),
+        colors: freminal_common::buffer_states::cursor::StateColors::default(),
+        url: None,
+        text: text.to_string(),
+        char_widths: widths.to_vec(),
+        blink: BlinkState::None,
+    }
+}
 
 /// A tab with one pane whose input receiver is returned.
 pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<InputEvent>) {
