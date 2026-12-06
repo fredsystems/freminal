@@ -35,6 +35,8 @@ pub mod recording;
 pub mod snapshot;
 pub mod state;
 pub mod terminal_handler;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_support;
 
 #[macro_use]
 extern crate tracing;

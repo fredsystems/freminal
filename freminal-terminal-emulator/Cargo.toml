@@ -48,6 +48,9 @@ criterion.workspace = true
 # `test-utils` exposes `terminfo_source` (the `res/freminal.ti` text and its
 # parser) for the table-of-truth tests; production builds never enable it.
 freminal-common = { path = "../freminal-common", features = ["test-utils"] }
+# The integration tests run the keyboard vectors from `test_support`, which only
+# exists with `test-utils`; this puts the feature on for them.
+freminal-terminal-emulator = { path = ".", features = ["test-utils"] }
 proptest.workspace = true
 test-log.workspace = true
 # assert_cmd.workspace = true
@@ -58,6 +61,10 @@ vergen.workspace = true
 
 [features]
 default = []
+# Exposes `test_support`, the keyboard golden vectors and their ratchet, to the
+# integration tests here and to the GUI crate's unit tests. Production builds
+# never enable it, and it adds no dependency.
+test-utils = []
 
 [lints]
 workspace = true

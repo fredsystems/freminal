@@ -3,236 +3,20 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Where freminal differs from the golden vectors, and what it does instead.
+//! Where the GUI's key path differs from the golden vectors, and what it sends
+//! instead.
 //!
-//! Every vector not named here must match its expected bytes. A vector named here
-//! is pinned to what freminal produces today, so a change that moves it, even to
-//! another wrong answer, is seen. The lists shrink as the encoder is fixed: a fix
-//! removes its entries, and the ratchet fails until it does.
+//! Every key vector not named here must match its expected bytes when it is run
+//! through the real key path. A vector named here is pinned to what the GUI
+//! produces, so a change that moves it, even to another wrong answer, is seen. The
+//! lists shrink as the GUI is fixed: a fix removes its entries, and the ratchet
+//! fails until it does. The key encoder keeps lists of its own, in the emulator
+//! crate's tests.
 
-/// A vector freminal gets wrong today, with the finding that explains why.
-#[derive(Clone, Copy, Debug)]
-pub struct KnownDeviation {
-    pub id: &'static str,
-    pub tag: &'static str,
-    pub today_bytes: &'static [u8],
-}
-
-/// A vector whose correct bytes are an open question, pinned to today's output.
-#[derive(Clone, Copy, Debug)]
-pub struct OpenQuestion {
-    pub id: &'static str,
-    pub question: &'static str,
-    pub candidates: &'static str,
-    pub today_bytes: &'static [u8],
-}
-
-/// A vector where the specification permits a policy, and freminal's is pinned.
-#[derive(Clone, Copy, Debug)]
-pub struct AcceptedDivergence {
-    pub id: &'static str,
-    pub policy: &'static str,
-    pub today_bytes: &'static [u8],
-}
-
-/// A vector the GUI cannot express at all, asserted to lower to nothing it can send.
-#[derive(Clone, Copy, Debug)]
-pub struct UnrepresentableKey {
-    pub id: &'static str,
-    pub tag: &'static str,
-}
-
-const fn known(id: &'static str, tag: &'static str, today_bytes: &'static [u8]) -> KnownDeviation {
-    KnownDeviation {
-        id,
-        tag,
-        today_bytes,
-    }
-}
-
-const fn open(
-    id: &'static str,
-    question: &'static str,
-    candidates: &'static str,
-    today_bytes: &'static [u8],
-) -> OpenQuestion {
-    OpenQuestion {
-        id,
-        question,
-        candidates,
-        today_bytes,
-    }
-}
-
-const fn accepted(
-    id: &'static str,
-    policy: &'static str,
-    today_bytes: &'static [u8],
-) -> AcceptedDivergence {
-    AcceptedDivergence {
-        id,
-        policy,
-        today_bytes,
-    }
-}
-
-const fn unrepresentable(id: &'static str, tag: &'static str) -> UnrepresentableKey {
-    UnrepresentableKey { id, tag }
-}
-
-/// The open questions an `OPEN` entry may name, each with what is undecided. The
-/// label is the one `OPEN` entries carry; one question was resolved and has no entry.
-pub const OPEN_QUESTIONS: [(&str, &str); 16] = [
-    (
-        "Q1",
-        "legacy Ctrl+`-` and other unlisted punctuation: the key itself (spec, kitty) or 0x1F (xterm)",
-    ),
-    (
-        "Q2",
-        "legacy Ctrl+Shift+digit or punctuation: a C0 byte (spec's table, kitty) or `CSI u` with modifier 6 (spec's legacy rule)",
-    ),
-    ("Q3", "a text key's release under flag 2 without flag 8"),
-    ("Q4", "application keypad (DECKPAM) with NumLock on"),
-    (
-        "Q6",
-        "flag 2 alone on functional keys: legacy (today) or non-legacy, as kitty treats it",
-    ),
-    ("Q7", "a pure-text event under flag 8 without flag 16"),
-    (
-        "Q8",
-        "omitting the base-layout key when it equals the key (kitty omits it)",
-    ),
-    ("Q9", "Ctrl+Backspace with DECBKM set"),
-    (
-        "Q10",
-        "modified F3: `CSI 13;m ~` (spec, kitty) or `CSI 1;m R` (xterm)",
-    ),
-    ("Q11", "Shift+Tab under flag 1 (kitty sends `CSI 9;2 u`)"),
-    ("Q12", "a lock key's own event carrying its lock bit"),
-    (
-        "Q13",
-        "legacy F13 to F35, media, print and pause keys: a policy (kitty sends `CSI u`, the spec allows ignoring them)",
-    ),
-    ("Q14", "modified Enter, Tab and Backspace under flag 1"),
-    (
-        "Q15",
-        "a lone Ctrl+V: the paste shortcut consumes it, or the key reaches the application under the active encoding",
-    ),
-    (
-        "Q16",
-        "the exact bytes xterm sends for a modified application-keypad key, which were not recorded",
-    ),
-    (
-        "Q17",
-        "the code xterm reports for Ctrl+Shift+a under modifyOtherKeys level 2: 65 or 97, unverified",
-    ),
-];
-
-/// Whether `question` is one an `OPEN` entry may name.
-pub fn is_open_question(question: &str) -> bool {
-    OPEN_QUESTIONS.iter().any(|(label, _)| *label == question)
-}
-
-/// The tags a list entry may carry, each with what it stands for: the encoder
-/// audit findings (`B`), the findings added while building this table (`N`) and
-/// the labels for work routed from elsewhere.
-pub const ALLOWED_TAGS: [(&str, &str); 27] = [
-    (
-        "B1",
-        "Alt and Super never apply to text keys, because text arrives as a text event",
-    ),
-    ("B2", "modified Enter is dropped entirely"),
-    (
-        "B3",
-        "Enter, Tab, Backspace and Escape carry no modifiers; Shift+Tab sends HT instead of `CSI Z`",
-    ),
-    (
-        "B4",
-        "key identity comes from typed text: wrong codes for non-ASCII and shifted symbols, Caps Lock read as Shift, repeat reported as press",
-    ),
-    (
-        "B5",
-        "the flag-4 shifted key is always emitted, and the base-layout key is faked",
-    ),
-    ("B6", "Ctrl+key hard-codes modifier 5"),
-    (
-        "B7",
-        "Ctrl+digit and Ctrl+punctuation emit raw C0 bytes under flag 1, or are dropped",
-    ),
-    (
-        "B8",
-        "unmodified F1 to F4 and DECCKM arrows keep SS3 under flags 1 and 8",
-    ),
-    (
-        "B9",
-        "Enter, Tab and Backspace emit release and repeat without flag 8",
-    ),
-    ("B10", "flag 2 alone is inert"),
-    (
-        "B11",
-        "keypad regressions from the raw-key intercept: NumLock-off navigation and text-producing keypad keys",
-    ),
-    ("B12", "F13 to F35 are unreachable from the GUI"),
-    ("B13", "legacy modified F3 is sent as `CSI 1;m R`"),
-    (
-        "B14",
-        "modifier-key events likely carry stale modifier bits on Wayland",
-    ),
-    (
-        "B15",
-        "double alternate-screen entry loses the main screen's keyboard stack",
-    ),
-    ("B16", "the release path reconstructs inputs lossily"),
-    (
-        "N1",
-        "Ctrl+J maps to the line-feed input, which bypasses the kitty path and sends `\n` under every flag",
-    ),
-    (
-        "N2",
-        "the encoder returns press bytes for a release or repeat without flag 2",
-    ),
-    (
-        "N3",
-        "lock and modifier codepoints are encoded under flag 1; they report only under flag 8",
-    ),
-    (
-        "N4",
-        "Menu has the legacy encoding `CSI 29 ~` but freminal sends nothing without a kitty flag",
-    ),
-    (
-        "N5",
-        "the GUI drops Ctrl+Escape, Ctrl+Enter, Ctrl+Shift+X and other Ctrl keys with no control mapping",
-    ),
-    (
-        "N6",
-        "associated text holds the whole text event; the spec forbids control codes in it and treats a multi-character commit as one text event",
-    ),
-    (
-        "KEYPAD-MODIFIER",
-        "the application keypad sends `SS3 <final>` with no modifier parameter, as xterm adds, and VT52 keypad keys need `ESC ? <final>`",
-    ),
-    (
-        "MOK-ALT",
-        "under modifyOtherKeys xterm sends some Alt+letter combinations as `CSI 27;mod;code ~`; freminal always uses the ESC prefix",
-    ),
-    (
-        "TEXT-MULTICHAR",
-        "a multi-character text commit is sent as one `CSI u` per character, repeating the whole text on each",
-    ),
-    (
-        "LOCK-STATE",
-        "Caps Lock and Num Lock bits are not reported, because winit exposes no lock state",
-    ),
-    (
-        "MISSING-KEYS",
-        "keys the GUI cannot send: hyper, meta, ISO level 3 and 5 shifts and six media keys",
-    ),
-];
-
-/// Whether `tag` is one a list entry may carry.
-pub fn is_allowed_tag(tag: &str) -> bool {
-    ALLOWED_TAGS.iter().any(|(label, _)| *label == tag)
-}
+use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
+    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, accepted, known, open,
+    unrepresentable,
+};
 
 pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("A11/f4|8", "B5", b"\x1b[97:65:97;2u"),
@@ -465,18 +249,29 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("O03/f0", "MOK-ALT", b"\t"),
     known("O04/f0", "B3", b"\t"),
     known("O06/f0", "MOK-ALT", b"\x1ba"),
-    known("A19/enc/f8", "N2", b"\x1b[97u"),
-    known("A19/enc/f1", "N2", b"\x1b[97u"),
-    known("E04/enc/f1", "B9", b"\x1b[13u"),
-    known("E04/enc/f8", "B9", b"\x1b[13u"),
-    known("E07.Tab.E04/enc/f1", "B9", b"\x1b[9u"),
-    known("E07.Tab.E04/enc/f8", "B9", b"\x1b[9u"),
-    known("E07.Backspace.E04/enc/f1", "B9", b"\x1b[127u"),
-    known("E07.Backspace.E04/enc/f8", "B9", b"\x1b[127u"),
-    known("L02/enc.CapsLock/f1", "N3", b"\x1b[57358u"),
-    known("L02/enc.ScrollLock/f1", "N3", b"\x1b[57359u"),
-    known("L02/enc.NumLock/f1", "N3", b"\x1b[57360u"),
-    known("L02/enc.LeftShift/f1", "N3", b"\x1b[57441u"),
+    // winit and egui report no Hyper or Meta modifier, so the key is sent as if the
+    // modifier were not held.
+    known("A42/H/f1", "MISSING-KEYS", b"a"),
+    known("A42/M/f1", "MISSING-KEYS", b"a"),
+    // egui has no key for Hyper or Meta: the windowing layer records the event but
+    // egui-winit emits nothing, so the GUI never sees a key event.
+    known("M09.LHyper/f8", "MISSING-KEYS", b""),
+    known("M09.LMeta/f8", "MISSING-KEYS", b""),
+    known("M09.RHyper/f8", "MISSING-KEYS", b""),
+    known("M09.RMeta/f8", "MISSING-KEYS", b""),
+    // AltGraph arrives as egui `Key::AltRight`, so the right-Alt code is sent.
+    known("M10.Level3/f8", "MISSING-KEYS", b"\x1b[57449u"),
+    // No egui key and no blocked-key physical code: nothing is sent.
+    known("Y03.Play/f1", "MISSING-KEYS", b""),
+    known("Y03.Play/f8", "MISSING-KEYS", b""),
+    known("Y03.Pause/f1", "MISSING-KEYS", b""),
+    known("Y03.Pause/f8", "MISSING-KEYS", b""),
+    known("Y03.FastForward/f1", "MISSING-KEYS", b""),
+    known("Y03.FastForward/f8", "MISSING-KEYS", b""),
+    known("Y03.Rewind/f1", "MISSING-KEYS", b""),
+    known("Y03.Rewind/f8", "MISSING-KEYS", b""),
+    known("Y03.Record/f1", "MISSING-KEYS", b""),
+    known("Y03.Record/f8", "MISSING-KEYS", b""),
 ];
 
 pub const OPEN: &[OpenQuestion] = &[
@@ -784,24 +579,7 @@ pub const ACCEPTED_DIVERGENCES: &[AcceptedDivergence] = &[
 ];
 
 pub const UNREPRESENTABLE: &[UnrepresentableKey] = &[
-    unrepresentable("A42/H/f1", "MISSING-KEYS"),
-    unrepresentable("A42/M/f1", "MISSING-KEYS"),
-    unrepresentable("M09.LHyper/f8", "MISSING-KEYS"),
-    unrepresentable("M09.LMeta/f8", "MISSING-KEYS"),
-    unrepresentable("M09.RHyper/f8", "MISSING-KEYS"),
-    unrepresentable("M09.RMeta/f8", "MISSING-KEYS"),
-    unrepresentable("M10.Level3/f8", "MISSING-KEYS"),
     unrepresentable("M10.Level5/f8", "MISSING-KEYS"),
-    unrepresentable("Y03.Play/f1", "MISSING-KEYS"),
-    unrepresentable("Y03.Play/f8", "MISSING-KEYS"),
-    unrepresentable("Y03.Pause/f1", "MISSING-KEYS"),
-    unrepresentable("Y03.Pause/f8", "MISSING-KEYS"),
     unrepresentable("Y03.Reverse/f1", "MISSING-KEYS"),
     unrepresentable("Y03.Reverse/f8", "MISSING-KEYS"),
-    unrepresentable("Y03.FastForward/f1", "MISSING-KEYS"),
-    unrepresentable("Y03.FastForward/f8", "MISSING-KEYS"),
-    unrepresentable("Y03.Rewind/f1", "MISSING-KEYS"),
-    unrepresentable("Y03.Rewind/f8", "MISSING-KEYS"),
-    unrepresentable("Y03.Record/f1", "MISSING-KEYS"),
-    unrepresentable("Y03.Record/f8", "MISSING-KEYS"),
 ];

@@ -11,11 +11,11 @@
 //! freminal key type, so it can say things the GUI cannot yet express: a text key
 //! with Super held, a modifier-less pure-text commit, a Hyper key.
 
+use crate::input::{KeyEventMeta, TerminalInput};
 use freminal_common::buffer_states::modes::{
     application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm,
     keypad::KeypadMode, lnm::Lnm, meta_sends_escape::MetaSendsEscape, s8c1t::S8c1t,
 };
-use freminal_terminal_emulator::input::{KeyEventMeta, TerminalInput};
 
 /// A set of held modifiers, using the kitty bit layout (the protocol's modifier
 /// parameter is `1 +` these bits).
@@ -417,7 +417,7 @@ impl Source {
 /// What a vector exercises.
 #[derive(Clone, Debug)]
 pub enum Subject {
-    /// A key event, lowered the way the GUI lowers it today.
+    /// A key event, delivered the way the platform delivers it to the GUI.
     Key(KeyEvent),
     /// An encoder call made directly, for findings the GUI's guards hide.
     Encoder(TerminalInput, KeyEventMeta),
@@ -472,24 +472,11 @@ impl Vector {
     }
 }
 
-/// What the GUI does with a key event today.
-#[derive(Debug)]
-pub enum Lowered {
-    /// The inputs the GUI hands to `to_payload`, with the metadata they carry.
-    Inputs(Vec<TerminalInput>, KeyEventMeta),
-    /// Bytes the GUI writes without going through `to_payload`.
-    Bytes(Vec<u8>),
-    /// The GUI sends nothing, on purpose or because no code path matches.
-    Dropped(&'static str),
-    /// The event cannot reach the GUI's key path at all.
-    Unrepresentable(&'static str),
-}
-
-/// What a vector produces today.
+/// What a vector produces.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Outcome {
     Bytes(Vec<u8>),
-    /// The GUI sends nothing; the reason says why.
+    /// Nothing is sent; the reason says why.
     Dropped(&'static str),
     /// The event cannot reach the GUI's key path.
     Unrepresentable(&'static str),

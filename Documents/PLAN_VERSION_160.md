@@ -44,7 +44,8 @@ width for composing text; testing strategy (requires CJK testers — plan manual
 Also absorbs Task 137's K13 (IME key encoding; maintainer ruling 2026-12-06). The terminal
 widget never enables IME today, so no `Event::Ime` reaches it. Task 137 ships the encoder's
 pure-text path (`CSI 0;;<cps>u` under kitty flags 8 and 16, raw UTF-8 under flag 8 alone or
-legacy); this task routes IME commits to it and adds the vectors U11–U15 on the real IME path.
+legacy); this task routes IME commits to it and adds the vectors U11–U15 on the real IME path
+(`Event::Ime`; Task 137 cleanup entry 137.C7).
 
 ---
 

@@ -5716,6 +5716,35 @@ The other findings:
   consumes `KeyIdentity`. Placed in 137.5 (narrowed seam; see the Phase 2 findings).
 - **Done** in 137.5.
 
+#### 137.C6 — AltGr sends the right-Alt code; Hyper, Meta and extra media keys send nothing
+
+- **Surface:** 137.8, the first run of the golden vectors through the real GUI path.
+- **What:** 17 vectors that the hand-written model called unrepresentable reach the GUI:
+  - Hyper or Meta held on a text key (A42/H, A42/M): winit and egui carry no Hyper or Meta
+    modifier, so `a` is sent instead of `CSI 97;17u` / `CSI 97;33u`.
+  - The Hyper and Meta keys alone (M09 ×4): no egui key, so nothing is sent.
+  - AltGr / ISO Level 3 (M10.Level3): winit names it `AltGraph` on physical `AltRight`; egui
+    falls back to `Key::AltRight`, so `CSI 57449u` (right Alt) is sent instead of `CSI 57453u`.
+  - Media Play, Pause, FastForward, Rewind and Record (Y03 ×10): no egui key and no blocked-key
+    physical code, so nothing is sent.
+- **Impact:** applications using kitty flags see a wrong or missing event for these keys.
+- **Fix:** 137.19 (Hyper and Meta tracked in `SideModifiers`; records with no egui emission and
+  `AltGraph` encoded from the record).
+- **Verification:** the 17 GUI-level `KNOWN_DEVIATIONS` entries (tag `MISSING-KEYS`) flip.
+- **Scheduling:** 137.19.
+
+#### 137.C7 — The GUI-level pure-text vectors do not drive the real IME path
+
+- **Surface:** 137.8.
+- **What:** the GUI driver models a pure-text event (IME or emoji commit) as a record-less
+  `Event::Text`. A real commit arrives as `Event::Ime`, which the terminal widget neither
+  enables nor handles.
+- **Impact:** none in v0.13.1 (no IME on the terminal widget); the U11–U15 GUI-level vectors
+  test the record-less text path, not IME.
+- **Fix and verification:** Task 88 routes IME commits to the encoder's pure-text path and adds
+  the vectors on the real `Event::Ime` path (recorded in its stub, `PLAN_VERSION_160.md`).
+- **Scheduling:** Task 88 (v0.16.0), per P2-D11.
+
 ### Phase 2: activation (2026-12-06)
 
 Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
@@ -6241,6 +6270,30 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
   - The emission model stays test-only.
   - `test-utils` adds no production dependency, which `cargo machete` checks.
 
+**Done** (2026-12-06).
+
+- `freminal_terminal_emulator::test_support::kitty_key_vectors` (`model`, `vectors`, `ratchet`)
+  behind `test-utils`; the emulator's integration tests reach it through a self
+  dev-dependency with the feature. `lowering.rs` is deleted.
+- The GUI driver (`freminal/src/gui/terminal/key_vector_tests/`: `driver.rs`, `emission.rs`,
+  `deviations.rs`) builds each vector's `KeyRecord` and egui-winit 0.37 events, sets the modes
+  by feeding a headless emulator the real escape sequences, and runs the real
+  `write_input_to_terminal` or `drain_pending_raw_keys`. `run_pane` is re-implemented there
+  (the `input.rs` helpers are private and out of scope).
+- **Comparison with `lower_today`:** 685 of 702 key vectors identical; 17 differed, all in
+  `UNREPRESENTABLE`. Each was classified (report to the orchestrator, 2026-12-06): the real
+  path's bytes are wrong per the spec and the expected bytes are unchanged; they move to
+  GUI-level `KNOWN_DEVIATIONS` (tag `MISSING-KEYS`, today's real bytes pinned) and are fixed
+  by 137.19 (137.C6). No user-visible byte changed and no P2-D ruling was touched.
+  `UNREPRESENTABLE` keeps M10.Level5 and Y03.Reverse ×2.
+- **Lists.** GUI level: 243 known (incl. the 17), 43 open, 8 accepted, 3 unrepresentable.
+  Encoder level: 231 known, 43 open, 8 accepted (`ENCODER_ACCEPTED`, a copy so each level moves
+  its own entries), 0 unrepresentable, and 12 `DIRECT_DEVIATIONS` for the encoder-direct
+  vectors (B9 ×6, N2 ×2, N3 ×4).
+- Modelling assumptions documented in the driver: AltGr on physical `AltRight`, extra media
+  keys with an unidentified physical code, pure text as a record-less `Event::Text`
+  (137.C7).
+
 ##### 137.9 — Baseline capture
 
 - **Scope:** no code.
@@ -6481,8 +6534,9 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
     - CapsLock, NumLock and ScrollLock (P2-D6).
   - **Remaining gaps,** each moving from `UNREPRESENTABLE` to an `ACCEPTED_DIVERGENCES` entry
     with its reason: `IsoLevel5Shift` (no winit key) and `MediaReverse` (no winit key).
-- **Ratchet.** At GUI level: 18 of the 20 MISSING-KEYS entries (A42, M09, M10/level3, Y03 except
-  Reverse), and the event half of K14.
+- **Ratchet.** At GUI level: the 17 `MISSING-KEYS` entries moved from `UNREPRESENTABLE` to
+  `KNOWN_DEVIATIONS` by 137.8 (A42/H, A42/M, M09 ×4, M10.Level3, Y03 Play, Pause, FastForward,
+  Rewind and Record ×2), and the event half of K14. Closes 137.C6.
 - **Verification** includes `cargo xtask check-windows`.
 
 ##### 137.20 — Q15 audit: the paste shortcut path (READ-ONLY)

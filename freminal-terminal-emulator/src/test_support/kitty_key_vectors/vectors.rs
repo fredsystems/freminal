@@ -11,9 +11,9 @@
 //! `ctlseqs` for the legacy encodings, and from kitty's behaviour, recorded as data
 //! only, where the specification is silent.
 
-use freminal_terminal_emulator::input::{KeyEventMeta, KeyEventType, KeyModifiers, TerminalInput};
+use crate::input::{KeyEventMeta, KeyEventType, KeyModifiers, TerminalInput};
 
-use crate::model::{
+use super::model::{
     Expect, Key, KeyEvent, Keypad, Media, Modes, ModifierKey, Mods, Named, Side, Source, TextKey,
     Vector,
 };

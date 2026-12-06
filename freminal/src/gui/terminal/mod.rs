@@ -20,6 +20,8 @@ pub(crate) mod pty_mouse_report;
 pub(crate) mod search_damage;
 pub(crate) mod widget;
 
+#[cfg(test)]
+mod key_vector_tests;
 #[cfg(all(test, feature = "gl-recording"))]
 mod render_state_retire_tests;
 

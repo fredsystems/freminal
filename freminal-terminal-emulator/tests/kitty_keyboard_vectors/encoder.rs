@@ -5,15 +5,15 @@
 
 //! The key-event encoder, driven by the golden vectors.
 //!
-//! [`lowering`](crate::lowering) reproduces what the GUI sends today. This module
-//! instead hands every key vector straight to
+//! This module hands every key vector straight to
 //! [`KeyEvent::encode`](freminal_terminal_emulator::input::KeyEvent::encode): the
 //! mapping from the model to a `KeyEvent` is pure data, with none of the GUI's
-//! call-site rules. The encoder has its own lists, governed by the same ratchet, so
-//! that moving a vector from a wrong answer to the right one is a visible change to
-//! them.
+//! call-site rules. The GUI crate runs the same vectors through its real key path.
+//! The encoder has its own lists, governed by the same ratchet, so that moving a
+//! vector from a wrong answer to the right one is a visible change to them.
 //!
-//! Vectors that call `to_payload` directly are not key events and are not run here.
+//! Vectors that call `to_payload` directly are not key events; they run through
+//! [`run_direct`] against [`DIRECT_DEVIATIONS`].
 
 use freminal_common::buffer_states::modes::decanm::Decanm;
 use freminal_terminal_emulator::input::{
@@ -22,33 +22,13 @@ use freminal_terminal_emulator::input::{
     TerminalInputPayload, TextKey as EncoderTextKey,
 };
 
-use crate::deviations::{KnownDeviation, OpenQuestion, UnrepresentableKey};
-use crate::model::{
+use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
     EventKind, Key, KeyEvent, Keypad, Media, Modes, ModifierKey, Mods, Named, Outcome, Side,
     Subject, Vector, Vt52Mode,
 };
-
-const fn known(id: &'static str, tag: &'static str, today_bytes: &'static [u8]) -> KnownDeviation {
-    KnownDeviation {
-        id,
-        tag,
-        today_bytes,
-    }
-}
-
-const fn open(
-    id: &'static str,
-    question: &'static str,
-    candidates: &'static str,
-    today_bytes: &'static [u8],
-) -> OpenQuestion {
-    OpenQuestion {
-        id,
-        question,
-        candidates,
-        today_bytes,
-    }
-}
+use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
+    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, accepted, known, open,
+};
 
 /// Key vectors the encoder gets wrong, each pinned to the bytes it produces.
 pub const ENCODER_DEVIATIONS: &[KnownDeviation] = &[
@@ -551,8 +531,78 @@ pub const ENCODER_OPEN: &[OpenQuestion] = &[
     ),
 ];
 
+/// The policies the specification permits, pinned to the bytes the encoder
+/// produces for them.
+pub const ENCODER_ACCEPTED: &[AcceptedDivergence] = &[
+    accepted(
+        "F19.F13/f0",
+        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
+        b"",
+    ),
+    accepted(
+        "Y02.PlayPause/f0",
+        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
+        b"",
+    ),
+    accepted(
+        "Y02.Stop/f0",
+        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
+        b"",
+    ),
+    accepted(
+        "Y02.TrackNext/f0",
+        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
+        b"",
+    ),
+    accepted(
+        "Y02.TrackPrevious/f0",
+        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
+        b"",
+    ),
+    accepted(
+        "Y02.VolumeUp/f0",
+        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
+        b"",
+    ),
+    accepted(
+        "Y02.VolumeDown/f0",
+        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
+        b"",
+    ),
+    accepted(
+        "Y02.Mute/f0",
+        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
+        b"",
+    ),
+];
+
 /// Key vectors the encoder cannot be given at all.
 pub const ENCODER_UNREPRESENTABLE: &[UnrepresentableKey] = &[];
+
+/// Direct-call vectors the encoder gets wrong, each pinned to the bytes it
+/// produces.
+pub const DIRECT_DEVIATIONS: &[KnownDeviation] = &[
+    known("A19/enc/f8", "N2", b"\x1b[97u"),
+    known("A19/enc/f1", "N2", b"\x1b[97u"),
+    known("E04/enc/f1", "B9", b"\x1b[13u"),
+    known("E04/enc/f8", "B9", b"\x1b[13u"),
+    known("E07.Tab.E04/enc/f1", "B9", b"\x1b[9u"),
+    known("E07.Tab.E04/enc/f8", "B9", b"\x1b[9u"),
+    known("E07.Backspace.E04/enc/f1", "B9", b"\x1b[127u"),
+    known("E07.Backspace.E04/enc/f8", "B9", b"\x1b[127u"),
+    known("L02/enc.CapsLock/f1", "N3", b"\x1b[57358u"),
+    known("L02/enc.ScrollLock/f1", "N3", b"\x1b[57359u"),
+    known("L02/enc.NumLock/f1", "N3", b"\x1b[57360u"),
+    known("L02/enc.LeftShift/f1", "N3", b"\x1b[57441u"),
+];
+
+/// The vectors that call the encoder directly: the ones [`run_direct`] runs.
+pub fn direct_vectors(vectors: Vec<Vector>) -> Vec<Vector> {
+    vectors
+        .into_iter()
+        .filter(|vector| matches!(vector.subject, Subject::Encoder(..)))
+        .collect()
+}
 
 /// The vectors that are key events: the ones the encoder runs.
 pub fn key_vectors(vectors: Vec<Vector>) -> Vec<Vector> {
@@ -747,10 +797,38 @@ pub fn run(vector: &Vector) -> Outcome {
     }
 }
 
+/// What a vector that calls the encoder directly produces.
+///
+/// A key event has no direct call and is reported as unrepresentable.
+pub fn run_direct(vector: &Vector) -> Outcome {
+    let Subject::Encoder(input, meta) = &vector.subject else {
+        return Outcome::Unrepresentable("the vector is a key event, not a direct encoder call");
+    };
+    let modes = &vector.modes;
+    Outcome::Bytes(
+        match input.to_payload(
+            modes.decckm,
+            modes.modify_other_keys,
+            modes.application_escape_key,
+            modes.decbkm,
+            modes.lnm,
+            modes.kitty_flags,
+            modes.s8c1t,
+            meta,
+        ) {
+            TerminalInputPayload::Single(byte) => vec![byte],
+            TerminalInputPayload::Many(bytes) => bytes.to_vec(),
+            TerminalInputPayload::Owned(bytes) => bytes,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Expect, Source, TextKey};
+    use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
+        Expect, Source, TextKey,
+    };
 
     const A_KEY: TextKey = TextKey {
         unshifted: 'a',
@@ -892,6 +970,21 @@ mod tests {
             Source::Spec,
         );
         assert!(matches!(run(&direct), Outcome::Unrepresentable(_)));
-        assert!(key_vectors(vec![direct]).is_empty());
+        assert!(key_vectors(vec![direct.clone()]).is_empty());
+        assert_eq!(direct_vectors(vec![direct.clone()]).len(), 1);
+        assert_eq!(run_direct(&direct), Outcome::Bytes(b"a".to_vec()));
+    }
+
+    #[test]
+    fn a_key_event_has_no_direct_call() {
+        let key = Vector::key(
+            "T1",
+            KeyEvent::press(Key::PureText, Mods::NONE).text("a"),
+            Modes::DEFAULT,
+            Expect::Undecided,
+            Source::Spec,
+        );
+        assert!(matches!(run_direct(&key), Outcome::Unrepresentable(_)));
+        assert!(direct_vectors(vec![key]).is_empty());
     }
 }
