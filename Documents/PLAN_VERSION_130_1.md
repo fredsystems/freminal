@@ -5756,6 +5756,25 @@ The other findings:
   the GUI sends it from 137.17 (`EncodeModes::from_snapshot` reads `vt52_mode`).
 - **Scheduling:** 137.13 (encoder) and 137.17 (GUI).
 
+#### 137.C9 — A trace span on every parsed CSI byte
+
+- **Surface:** 137.13b profile of the failed 137.13 `bench_build_snapshot` gate.
+- **What:** `AnsiCsiParser::push` and `ansiparser_inner_csi` (`ansi_components/csi.rs`), both
+  called once per CSI byte, carried `#[tracing::instrument(level = "trace", skip_all)]`. When
+  137.13 added code to the crate, codegen-unit partitioning changed: `push` stopped being
+  inlined (0.14% → 5.71% of cycles on `command_blocks/text_change/0`) and the span machinery
+  (`Span::record_all`, `Span::log`, the span drop; symbols the base binary does not even
+  contain) ran on the hot path, about 10.5% of cycles in total. Struct sizes were unchanged
+  (`TerminalSnapshot` 320 bytes, `SnapshotModeFields` 40 at both commits).
+- **Fix (maintainer ruling, option 1):** remove both attributes. Byte output and every emitted
+  event are unchanged; only the per-byte span context goes from trace-level logs.
+- **Verification:** the existing tests unchanged, the fuzz replay, and a re-run of the 137.13
+  gate (two interleaved pairs, base `fd237d8c` against the fix).
+- **Scheduling:** done now, before 137.14 (scope widened to `csi.rs` for this).
+- **Done** (2026-12-06): both attributes removed, no other change; `csi.rs` had no other
+  `#[tracing::instrument]`. Tests (11,724), clippy and the fuzz replay (11 targets) pass. The
+  gate re-run is recorded in "137 benchmark record".
+
 ### Phase 2: activation (2026-12-06)
 
 Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
