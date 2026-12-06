@@ -5910,6 +5910,28 @@ What: a `gl-pixel` test glides the cursor across rows whose content does not cha
 other rows do, and asserts no stale cursor pixels remain. Benchmarks per
 `freminal-bench-table` for the damage decision, under the 5% gate.
 
+#### 153.C1 — The trail's final snap step is never drawn
+
+- Surface point: task-lead review of 153.1 (`e6b92f61`), reading
+  `ViewState::update_cursor_animation` against `evaluate_frame_dirty_state`.
+- Impact: when the glide converges (`dx`, `dy` < 0.01 cell) the visual position snaps to the
+  target and the call returns `false`. The real position did not change that frame, so
+  `cursor_state_changed` is false, no arm redraws the cursor, and the quad stays up to 0.01
+  cell (about 0.2 px at a 20 px cell) short of its target until the next cursor change. Edge
+  coverage can be one pixel off. Damage stays correct, since the recorded quad is the one
+  actually drawn.
+- Scope of fix: `freminal/src/gui/terminal/frame_dirty.rs` (`evaluate_frame_dirty_state`) and
+  its tests.
+- Approach: read the visual position before the animation update and treat any change of
+  it as a cursor-state change, so the snap frame takes the cursor-only path and draws the
+  final quad.
+- Verification: a unit test where the converging frame (real position unchanged, residual
+  below the threshold) reports `cursor_state_changed`, and fails without the fix; the usual
+  suite.
+- Scheduling: this task, after 153.4 and before the final review.
+- Done: a change of the visual position across the animation update counts as a cursor-state
+  change, so the converging frame takes the cursor-only path.
+
 **Out of scope.** Presenting several rects instead of one bounding box
 (`PresentRegion::Region` is a single `DamageRect`). That is measured in Task 156.
 

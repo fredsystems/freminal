@@ -956,6 +956,16 @@ pub(super) fn evaluate_frame_dirty_state(
         .unwrap_or(snap.cursor_pos.y)
         .approx_as::<f32>()
         .unwrap_or(0.0);
+    // The visual position before this frame's update is the one the last
+    // drawn frame put on screen: it only changes inside this function, and a
+    // skipped frame runs no dirty evaluation. The glide's final step snaps the
+    // visual position onto the target and reports "not animating", while the
+    // real position did not move that frame, so the real-position comparison
+    // below cannot see that the quad drawn last frame was up to a snap
+    // threshold short. Exact comparison is intended: any movement of the
+    // visual position, however small, needs the quad redrawn.
+    let previous_visual_col = view_state.cursor_visual_col;
+    let previous_visual_row = view_state.cursor_visual_row;
     // Only a focused cursor glides. An inactive pane or unfocused window draws
     // a steady cursor, so a trail toward it would just keep waking the repaint
     // scheduler for an animation nobody is watching.
@@ -1073,7 +1083,9 @@ pub(super) fn evaluate_frame_dirty_state(
         || snap.cursor_pos != cache.previous_cursor_pos
         || cursor_appearance != cache.previous_cursor_appearance
         || snap.cursor_color_override != cache.previous_cursor_color_override
-        || cursor_animating;
+        || cursor_animating
+        || view_state.cursor_visual_col.to_bits() != previous_visual_col.to_bits()
+        || view_state.cursor_visual_row.to_bits() != previous_visual_row.to_bits();
 
     // A text-blink visibility change requires rebuilding the foreground
     // vertex buffer (glyphs are included or excluded per run).  This is
@@ -4145,7 +4157,10 @@ mod evaluate_frame_dirty_state_tests {
 
         cache.record_cursor_frame(drawn_frame(&moved, solid(), CursorFocus::Focused));
 
+        // The drawn frame also left the visual position on the moved cursor.
         let mut view_state = ViewState::new();
+        view_state.cursor_visual_col = 3.0;
+        view_state.cursor_visual_row = 2.0;
         let render_state = render_state_with_deco_verts(true);
         let outcome = call(
             &moved,
@@ -4422,6 +4437,78 @@ mod evaluate_frame_dirty_state_tests {
         assert!(!animating);
         assert!((view_state.cursor_visual_col - 3.0).abs() < f32::EPSILON);
         assert!((view_state.cursor_visual_row - 2.0).abs() < f32::EPSILON);
+    }
+
+    /// A view state mid-trail whose visual position is `visual_col` columns
+    /// from a target equal to the settled cache's cursor (the origin), with
+    /// the glide clock running.
+    fn trailing_view_state(visual_col: f32) -> ViewState {
+        let mut view_state = ViewState::new();
+        view_state.cursor_visual_col = visual_col;
+        view_state.cursor_visual_row = 0.0;
+        view_state.cursor_target_col = 0.0;
+        view_state.cursor_target_row = 0.0;
+        view_state.cursor_last_frame = Some(std::time::Instant::now());
+        view_state
+    }
+
+    /// The glide's final frame snaps the visual position onto the target
+    /// (it was within 0.01 cell) while the real cursor did not move. The
+    /// quad drawn last frame was up to 0.01 cell short, so this frame must
+    /// take the cursor-only path and draw the final quad; otherwise the quad
+    /// stays short of its target until the cursor next changes.
+    #[test]
+    fn trail_converging_frame_takes_the_cursor_only_path() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let mut view_state = trailing_view_state(0.005);
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_with_trail(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+            TrailProbe {
+                focus: CursorFocus::Focused,
+                trail_enabled: true,
+            },
+        );
+
+        assert!(!outcome.cursor_animating, "the glide ends on this frame");
+        assert_eq!(view_state.cursor_visual_col.to_bits(), 0.0_f32.to_bits());
+        assert!(outcome.cursor_state_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::CursorOnly);
+    }
+
+    /// Once the visual position already equals the target nothing moves, so
+    /// the frame reports no cursor change: the converging-frame redraw must
+    /// not turn into an endless repaint.
+    #[test]
+    fn trail_settled_frame_is_not_a_cursor_change() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let mut view_state = trailing_view_state(0.0);
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call_with_trail(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+            TrailProbe {
+                focus: CursorFocus::Focused,
+                trail_enabled: true,
+            },
+        );
+
+        assert!(!outcome.cursor_animating);
+        assert!(!outcome.cursor_state_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
     }
 
     /// A finished block whose output rows are `output_start..=end` (logical
