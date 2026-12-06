@@ -1841,9 +1841,14 @@ impl freminal_windowing::App for FreminalGui {
                         // and its paint callback is what compiles it, so each one
                         // is woken. This window's own hand-off is covered by its
                         // follow-up frame request.
-                        for (other_id, other_win) in &self.windows {
-                            if let Ok(mut wpr) = other_win.window_post.lock() {
-                                wpr.pending_shader = Some(Some(src.clone()));
+                        for (other_id, other_win) in &mut self.windows {
+                            if hand_shader_to_window(
+                                &other_win.window_post,
+                                &mut other_win.shader_last_mtime,
+                                &src,
+                                new_mtime,
+                            ) == ShaderHandOff::Delivered
+                            {
                                 handle.request_repaint(*other_id);
                             }
                         }
@@ -2036,7 +2041,7 @@ impl freminal_windowing::App for FreminalGui {
         // is drawn, so the chrome-damage snapshot uses this sample rather than
         // a post-drain read, and a post-drain difference requests a follow-up
         // frame (see `chrome_damage::TabBarSample`).
-        let drawn_tab_bar = chrome_damage::TabBarSample::sample(
+        let mut drawn_tab_bar = chrome_damage::TabBarSample::sample(
             &win.tabs,
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
@@ -2208,12 +2213,11 @@ impl freminal_windowing::App for FreminalGui {
 
             // The drain writes OSC 0/2 titles and background-tab bells after
             // the tab bar drew them; the next frame draws the new labels.
-            if chrome_damage::TabBarSample::sample(
+            if !drawn_tab_bar.still_shows(
                 &win.tabs,
                 self.config.tab_title.policy,
                 &self.config.tab_title.separator,
-            ) != drawn_tab_bar
-            {
+            ) {
                 win.follow_up.request();
             }
 
@@ -3484,7 +3488,7 @@ impl freminal_windowing::App for FreminalGui {
             // `win.pending_chrome_damage` near the end of `update()`.
             let (chrome_tab_snapshot, chrome_signals) = stage_chrome_signals(
                 &win,
-                drawn_tab_bar.clone(),
+                std::mem::take(&mut drawn_tab_bar),
                 chrome_damage::ChromeLayoutSample::of(
                     win.published.chrome_head_rects(),
                     available_rect,
@@ -5221,6 +5225,38 @@ impl WindowShaderState {
     }
 }
 
+/// Whether [`hand_shader_to_window`] reached the window's renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShaderHandOff {
+    /// The shader is queued on the window's renderer; the window needs a wake
+    /// to compile it.
+    Delivered,
+    /// The renderer's lock was poisoned, so nothing was queued.
+    Skipped,
+}
+
+/// Queue `src` on another window's post-processing renderer and record the
+/// file's modification time as that window's last-seen one.
+///
+/// Recording the time is what stops the receiving window from treating the
+/// same change as new on its own next poll, which would re-read the file,
+/// compile it a second time and hand it back to the window that found it.
+/// The time is only recorded when the shader was actually queued, so a window
+/// that could not take it still notices the change itself.
+fn hand_shader_to_window(
+    window_post: &Mutex<WindowPostRenderer>,
+    last_mtime: &mut Option<std::time::SystemTime>,
+    src: &str,
+    mtime: Option<std::time::SystemTime>,
+) -> ShaderHandOff {
+    let Ok(mut post) = window_post.lock() else {
+        return ShaderHandOff::Skipped;
+    };
+    post.pending_shader = Some(Some(src.to_owned()));
+    *last_mtime = mtime;
+    ShaderHandOff::Delivered
+}
+
 /// The delay after which a window must run a frame to re-check a hot-reload
 /// shader file, or `None` when no poll is needed.
 ///
@@ -5243,13 +5279,15 @@ mod tests {
         cursor_blink_wants_repaint, cursor_wants_blink_wake, os_prefers_dark,
         pointer_forces_full_present, settings_owner_close_decision, shader_hot_reload_poll_delay,
     };
+    use super::{ShaderHandOff, hand_shader_to_window};
     use crate::gui::frame_damage::{self, PaneDamageInput};
-    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage, WindowPostRenderer};
     use crate::gui::terminal::cursor_appearance::{
         CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     };
     use freminal_common::config::UnfocusedCursorStyle;
     use freminal_common::cursor::CursorVisualStyle;
+    use std::sync::{Arc, Mutex};
 
     /// Run one egui pass with `system_theme` reported by the OS and
     /// `palette_dark_mode` written into the active visuals the way the
@@ -5348,6 +5386,50 @@ mod tests {
             ),
             None,
             "hot reload off: the file is never re-read"
+        );
+    }
+
+    #[test]
+    fn handing_a_shader_to_a_window_records_the_mtime_so_it_is_not_seen_as_new() {
+        let mtime = Some(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5));
+        let post = Mutex::new(WindowPostRenderer::new());
+        let mut last_mtime = None;
+
+        let outcome = hand_shader_to_window(&post, &mut last_mtime, "void main() {}", mtime);
+
+        assert_eq!(outcome, ShaderHandOff::Delivered);
+        assert_eq!(
+            last_mtime, mtime,
+            "the receiving window must already know this file version"
+        );
+        assert_eq!(
+            post.lock().unwrap().pending_shader,
+            Some(Some("void main() {}".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_window_whose_renderer_lock_is_poisoned_keeps_its_old_mtime() {
+        let post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        let poisoner = Arc::clone(&post);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock().unwrap();
+            panic!("poison the renderer lock");
+        })
+        .join();
+        let mut last_mtime = None;
+
+        let outcome = hand_shader_to_window(
+            &post,
+            &mut last_mtime,
+            "void main() {}",
+            Some(std::time::SystemTime::UNIX_EPOCH),
+        );
+
+        assert_eq!(outcome, ShaderHandOff::Skipped);
+        assert_eq!(
+            last_mtime, None,
+            "nothing was queued, so nothing is recorded"
         );
     }
 

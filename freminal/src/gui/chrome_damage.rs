@@ -389,18 +389,58 @@ impl TabBarSample {
             tab_bell_dots: tabs
                 .iter()
                 .enumerate()
-                .map(|(index, tab)| {
-                    TabBellDot::of(
-                        tab,
-                        if index == active_index {
-                            TabActivity::Active
-                        } else {
-                            TabActivity::Background
-                        },
-                    )
-                })
+                .map(|(index, tab)| Self::bell_dot_at(tab, index, active_index))
                 .collect(),
         }
+    }
+
+    /// Whether `tabs` still shows exactly what this sample recorded, decided
+    /// without building a second sample.
+    ///
+    /// Equivalent to `*self == Self::sample(tabs, title_policy,
+    /// title_separator)`, but it compares each tab against the recorded values
+    /// as it goes, so the common frame (nothing changed) allocates nothing. A
+    /// title is only composed into a new string when a tab has both a custom
+    /// name and a shell title under a combining policy.
+    #[must_use]
+    pub fn still_shows(
+        &self,
+        tabs: &TabManager,
+        title_policy: freminal_common::config::TabTitlePolicy,
+        title_separator: &str,
+    ) -> bool {
+        let count = tabs.tab_count();
+        if self.active_tab_id != Some(tabs.active_tab().id)
+            || self.tab_ids.len() != count
+            || self.tab_titles.len() != count
+            || self.tab_bell_dots.len() != count
+        {
+            return false;
+        }
+        let active_index = tabs.active_index();
+        tabs.iter()
+            .zip(&self.tab_ids)
+            .zip(&self.tab_titles)
+            .zip(&self.tab_bell_dots)
+            .enumerate()
+            .all(|(index, (((tab, id), title), dot))| {
+                tab.id == *id
+                    && tab.display_name(title_policy, title_separator).as_ref() == title.as_str()
+                    && Self::bell_dot_at(tab, index, active_index) == *dot
+            })
+    }
+
+    /// The bell dot the bar draws for the tab at `index`, given which index is
+    /// the active tab.
+    fn bell_dot_at(tab: &Tab, index: usize, active_index: usize) -> TabBellDot {
+        TabBellDot::of(
+            tab,
+            if index == active_index {
+                TabActivity::Active
+            } else {
+                TabActivity::Background
+            },
+        )
     }
 }
 
@@ -1233,6 +1273,81 @@ mod tests {
             [TabBellDot::Hidden, TabBellDot::Shown],
             "only the background tab shows its bell"
         );
+    }
+
+    #[test]
+    fn still_shows_agrees_with_resampling_for_every_kind_of_change() {
+        use crate::gui::tabs::{Tab, TabManager};
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut tabs, _receivers) = window_of(&mut ids, 3);
+        tabs.switch_to(0).expect("tab 0 exists");
+        for (index, tab) in tabs.iter_mut().enumerate() {
+            if let Some(pane) = Tab::active_pane_mut(tab) {
+                pane.title = format!("title-{index}");
+            }
+        }
+        let policy = TabTitlePolicy::Prefix;
+        let sample = TabBarSample::sample(&tabs, policy, ": ");
+
+        // Whatever `still_shows` says must be what comparing a fresh sample
+        // says; it only avoids building that sample.
+        let agrees = |tabs: &TabManager, expected: bool, what: &str| {
+            let resampled = TabBarSample::sample(tabs, policy, ": ") == sample;
+            assert_eq!(resampled, expected, "{what}: sample equality");
+            assert_eq!(
+                sample.still_shows(tabs, policy, ": "),
+                expected,
+                "{what}: still_shows"
+            );
+        };
+
+        agrees(&tabs, true, "nothing changed");
+
+        // A custom name composed with the shell title is a different string.
+        if let Some(tab) = tabs.iter_mut().nth(1) {
+            tab.custom_name = Some("pinned".to_owned());
+        }
+        agrees(&tabs, false, "a custom name was added");
+        if let Some(tab) = tabs.iter_mut().nth(1) {
+            tab.custom_name = None;
+        }
+        agrees(&tabs, true, "the custom name was removed again");
+
+        if let Some(pane) = tabs.iter_mut().nth(2).and_then(Tab::active_pane_mut) {
+            pane.title = "renamed by the shell".to_owned();
+        }
+        agrees(&tabs, false, "a shell title changed");
+        if let Some(pane) = tabs.iter_mut().nth(2).and_then(Tab::active_pane_mut) {
+            pane.title = "title-2".to_owned();
+        }
+
+        if let Some(pane) = tabs.iter_mut().nth(1).and_then(Tab::active_pane_mut) {
+            pane.bell_active = true;
+        }
+        agrees(&tabs, false, "a background tab rang the bell");
+        if let Some(pane) = tabs.iter_mut().nth(1).and_then(Tab::active_pane_mut) {
+            pane.bell_active = false;
+        }
+
+        // The active tab never shows a bell dot, so its bell changes nothing.
+        if let Some(pane) = tabs.iter_mut().next().and_then(Tab::active_pane_mut) {
+            pane.bell_active = true;
+        }
+        agrees(&tabs, true, "the active tab's bell is not drawn");
+
+        tabs.switch_to(2).expect("tab 2 exists");
+        agrees(&tabs, false, "the active tab changed");
+        tabs.switch_to(0).expect("tab 0 exists");
+        agrees(&tabs, true, "back on the sampled active tab");
+
+        let (extra, _extra_receiver) =
+            crate::gui::test_support::tab_with_input_rx(TabId::offset(3), ids.next_id());
+        tabs.add_tab(extra);
+        tabs.switch_to(0).expect("tab 0 exists");
+        agrees(&tabs, false, "a tab was added");
     }
 
     #[test]

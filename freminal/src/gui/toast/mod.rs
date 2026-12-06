@@ -681,6 +681,16 @@ impl ToastPlacement {
 /// stack records that a producer changed what it shows so the end of
 /// `update()` can wake the windows that display it. Expiry, fades and clicks
 /// are not recorded: each window's own `show` delay already schedules those.
+///
+/// A change wakes every displaying window whatever the toast's placement,
+/// because every placement is drawn by every window. A top-right stack and a
+/// window-centered toast are window-agnostic. A pane-centered toast is
+/// centered in its origin pane in the origin window, but any other window lays
+/// it out window-centered instead of leaving it out (see
+/// `layout::resolve_anchor`), so a toast anchored to one window's pane still
+/// appears in all of them. No placement is displayed by a single window, so
+/// there is no narrower set to wake without hiding a toast somewhere it is
+/// drawn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum ToastChange {
     /// No producer has changed the stack since it was last taken.
@@ -2886,6 +2896,22 @@ mod tests {
             ToastChange::Unchanged.windows_to_wake(windows),
             Vec::<WindowId>::new()
         );
+    }
+
+    #[test]
+    fn a_pane_anchored_toast_still_wakes_every_displaying_window() {
+        // A pane-centered toast is laid out window-centered by every window
+        // other than its origin, so each of them draws it and needs the frame.
+        let windows = [WindowId::for_test(1), WindowId::for_test(2)];
+        let mut s = ToastStack::default();
+        s.push_positioned(
+            ToastKind::Info,
+            "Copied",
+            None,
+            ToastPlacement::pane_centered(windows[0], PaneId::first()),
+        );
+
+        assert_eq!(s.take_change().windows_to_wake(windows), windows.to_vec());
     }
 
     #[test]

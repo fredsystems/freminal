@@ -41,6 +41,10 @@ nix = { workspace = true, features = ["fs", "hostname", "mman", "term", "user"] 
 [target.'cfg(windows)'.dependencies]
 winapi = { workspace = true, features = ["fileapi", "handleapi", "memoryapi", "minwinbase", "winbase", "winnt"] }
 
+# The PTY tests signal the child they spawn so no process outlives its test.
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true, features = ["signal"] }
+
 # dev dependencies
 [dev-dependencies]
 anyhow.workspace = true

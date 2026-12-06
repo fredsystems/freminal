@@ -787,14 +787,14 @@ impl FreminalGui {
     /// The window being updated is in `self.windows` by then (it is reinserted
     /// before the frame ends), so one pass over the map covers it. The
     /// Settings window is not in the map and never draws toasts.
-    pub(super) fn wake_toast_displays(&self, handle: &freminal_windowing::WindowHandle<'_>) {
+    pub(super) fn wake_toast_displays(&self, sink: &impl follow_up_frame::RepaintSink) {
         let change = match self.toasts.try_borrow_mut() {
             Ok(mut stack) => stack.take_change(),
             // Contended: leave the record for the next call rather than lose it.
             Err(_) => return,
         };
         for window_id in change.windows_to_wake(self.windows.keys().copied()) {
-            handle.request_repaint(window_id);
+            sink.request_repaint(window_id);
         }
     }
 
@@ -1020,5 +1020,56 @@ mod initial_size_tests {
             (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
         );
         assert_eq!((size.pixel_width, size.pixel_height), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod toast_wake_tests {
+    use super::test_support::{RecordingSink, gui_with_windows};
+    use freminal_common::config::Config;
+    use freminal_windowing::WindowId;
+
+    #[test]
+    fn a_toast_change_requests_one_repaint_per_displaying_window() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1, 1]);
+        let sink = RecordingSink::default();
+
+        gui.push_info_toast("hello", None);
+        gui.wake_toast_displays(&sink);
+
+        let requests = sink.requests();
+        let woken: std::collections::HashSet<WindowId> = requests.iter().copied().collect();
+        let expected: std::collections::HashSet<WindowId> =
+            (1..=3).map(WindowId::for_test).collect();
+        assert_eq!(requests.len(), 3, "one request per window, none repeated");
+        assert_eq!(woken, expected, "every terminal window is woken");
+    }
+
+    #[test]
+    fn a_toast_change_is_delivered_once() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let sink = RecordingSink::default();
+
+        gui.push_error_toast("boom", None);
+        gui.wake_toast_displays(&sink);
+        let after_first = sink.requests().len();
+        gui.wake_toast_displays(&sink);
+
+        assert_eq!(after_first, 2);
+        assert_eq!(
+            sink.requests().len(),
+            after_first,
+            "the record was consumed by the first call"
+        );
+    }
+
+    #[test]
+    fn an_idle_frame_requests_no_toast_repaint() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let sink = RecordingSink::default();
+
+        gui.wake_toast_displays(&sink);
+
+        assert_eq!(sink.requests(), []);
     }
 }

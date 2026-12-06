@@ -20,6 +20,14 @@
 /// immediate repaint whenever its event queue is non-empty, and only a window
 /// whose queue holds nothing but suppressed pointer motion may override that
 /// request (see `effective_repaint_delay` in the event loop).
+///
+/// A real event that schedules no frame itself (a window move, a modifier
+/// change) still leaves [`Self::RealInput`] recorded until the next frame
+/// runs, so the first frame of continuous suppressed pointer motion after it
+/// is not substituted and costs one extra frame. That is acceptable: it is a
+/// single frame at the frame floor, and recording only events that schedule a
+/// frame would make this classification depend on every event's scheduling
+/// decision rather than on the input kind alone.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum InputSinceFrame {
     /// No input has arrived since the last frame.

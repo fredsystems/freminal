@@ -25,7 +25,27 @@
 //! so an idle frame, one that dispatched no action and drained nothing, never
 //! requests one and the idle frame count does not rise.
 
+use freminal_windowing::{WindowHandle, WindowId};
+
 use super::renderer::WindowPostRenderer;
+
+/// Where a repaint request for a window ends up.
+///
+/// The final delivery step of every "this window needs another frame" decision
+/// goes through this trait, so a test can record the requests a frame makes
+/// instead of needing a running event loop. Production uses the
+/// [`WindowHandle`] of the frame being run.
+pub(super) trait RepaintSink {
+    /// Ask for an immediate repaint of `window_id`.
+    fn request_repaint(&self, window_id: WindowId);
+}
+
+impl RepaintSink for WindowHandle<'_> {
+    fn request_repaint(&self, window_id: WindowId) {
+        // Inherent method of the same name: this delegates, it does not recurse.
+        Self::request_repaint(self, window_id);
+    }
+}
 
 /// Whether this window's current frame changed state after drawing it, so the
 /// next frame must run.
@@ -72,16 +92,12 @@ impl super::FreminalGui {
     /// event loop, if one is owed. Called once at the end of `update()`, after
     /// every step that can raise it (including the layout application that
     /// runs after the window's state is reinserted).
-    pub(super) fn flush_follow_up_frame(
-        &mut self,
-        window_id: freminal_windowing::WindowId,
-        handle: &freminal_windowing::WindowHandle<'_>,
-    ) {
+    pub(super) fn flush_follow_up_frame(&mut self, window_id: WindowId, sink: &impl RepaintSink) {
         let Some(win) = self.windows.get_mut(&window_id) else {
             return;
         };
         if win.follow_up.take() == FollowUpFrame::Needed {
-            handle.request_repaint(window_id);
+            sink.request_repaint(window_id);
         }
     }
 }
@@ -89,6 +105,8 @@ impl super::FreminalGui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::test_support::{RecordingSink, gui_with_windows};
+    use freminal_common::config::Config;
 
     #[test]
     fn a_new_request_owes_no_frame() {
@@ -151,5 +169,50 @@ mod tests {
         follow_up.request_for_shader_hand_off(&post);
 
         assert_eq!(follow_up, FollowUpFrame::NotNeeded);
+    }
+
+    #[test]
+    fn a_raised_follow_up_produces_exactly_one_request_for_its_window() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let (first, second) = (WindowId::for_test(1), WindowId::for_test(2));
+        let sink = RecordingSink::default();
+
+        // The step that changed state after drawing raises it more than once.
+        if let Some(win) = gui.windows.get_mut(&first) {
+            win.follow_up.request();
+            win.follow_up.request();
+        }
+        gui.flush_follow_up_frame(first, &sink);
+
+        assert_eq!(
+            sink.requests(),
+            [first],
+            "one request, for the window that owes the frame and no other"
+        );
+
+        // The request was consumed: flushing again delivers nothing.
+        gui.flush_follow_up_frame(first, &sink);
+        gui.flush_follow_up_frame(second, &sink);
+        assert_eq!(sink.requests(), [first]);
+    }
+
+    #[test]
+    fn an_idle_frame_requests_no_follow_up() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let sink = RecordingSink::default();
+
+        gui.flush_follow_up_frame(WindowId::for_test(1), &sink);
+
+        assert_eq!(sink.requests(), []);
+    }
+
+    #[test]
+    fn flushing_a_window_that_is_gone_requests_nothing() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let sink = RecordingSink::default();
+
+        gui.flush_follow_up_frame(WindowId::for_test(9), &sink);
+
+        assert_eq!(sink.requests(), []);
     }
 }

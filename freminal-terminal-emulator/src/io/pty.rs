@@ -2050,9 +2050,12 @@ mod shell_integration_injection_tests {
 /// and that resize still reaches the child after the re-architecture.
 #[cfg(all(test, unix))]
 mod echo_off_event_driven_tests {
-    use super::{PtySpawnConfig, PtyWrite, ReplyQueue, run_terminal};
+    use super::{PtySpawnConfig, PtyWrite, ReplyQueue, RunTerminalResult, run_terminal};
     use crate::io::{PtyRead, SudoTerminfo, TermProgramEnv};
     use freminal_common::{pty_write::FreminalTerminalSize, term_name::TermName};
+    use nix::errno::Errno;
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
@@ -2064,6 +2067,70 @@ mod echo_off_event_driven_tests {
             height: 24,
             pixel_width: 0,
             pixel_height: 0,
+        }
+    }
+
+    // The PTY child a test spawned, killed and reaped before the test returns.
+    //
+    // Dropping a `run_terminal` result does not stop the child, so a test that
+    // leaves it running leaves a process behind until the whole test run
+    // exits. `kill_and_reap` ends the child and then proves it is gone; the
+    // `Drop` impl covers a test that panics first, so a failed assertion does
+    // not leak the child either.
+    //
+    // The child must be the process `run_terminal` spawned, not a grandchild
+    // of it: the commands the tests use end in `exec sleep`, so the shell is
+    // replaced by the sleeper and the pid this signals is the sleeper's.
+    struct SpawnedChild {
+        pid: Pid,
+        exit_rx: crossbeam_channel::Receiver<()>,
+        reaped: bool,
+    }
+
+    impl SpawnedChild {
+        fn of(result: &RunTerminalResult) -> Self {
+            let Some(raw) = result.child_pid else {
+                panic!("run_terminal must report the child pid");
+            };
+            let Ok(raw) = i32::try_from(raw) else {
+                panic!("pid {raw} does not fit an i32");
+            };
+            Self {
+                pid: Pid::from_raw(raw),
+                exit_rx: result.child_exit_rx.clone(),
+                reaped: false,
+            }
+        }
+
+        // SIGKILL the child, wait for the watcher thread's `child.wait()` to
+        // reap it (it signals `child_exit_rx` once `wait` returns), then check
+        // the pid no longer names a process: signal 0 to a reaped pid fails
+        // with `ESRCH`. The wait is an upper bound, not a pause.
+        fn kill_and_reap(mut self) {
+            self.reaped = true;
+            match kill(self.pid, Signal::SIGKILL) {
+                Ok(()) | Err(Errno::ESRCH) => {}
+                Err(e) => panic!("failed to signal the child: {e}"),
+            }
+            assert!(
+                self.exit_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+                "the child must be reaped after SIGKILL"
+            );
+            assert_eq!(
+                kill(self.pid, None),
+                Err(Errno::ESRCH),
+                "no process may remain at the child's pid"
+            );
+        }
+    }
+
+    impl Drop for SpawnedChild {
+        fn drop(&mut self) {
+            if !self.reaped {
+                // Best effort on the panic path: ending the child is what
+                // matters, and the watcher thread reaps it.
+                let _ = kill(self.pid, Signal::SIGKILL);
+            }
         }
     }
 
@@ -2160,14 +2227,11 @@ mod echo_off_event_driven_tests {
                 String::from("/bin/sh"),
                 vec![
                     String::from("-c"),
-                    // The child outlives this call (dropping the
-                    // `run_terminal` result does not kill it) and the test
-                    // runs this 30 times, so it exits on its own after a few
-                    // seconds instead of leaving 30 sleepers behind for the
-                    // rest of the test run. The marker is printed at once and
-                    // the test returns as soon as it is read, far inside this
-                    // window.
-                    String::from("stty -echo icanon 2>/dev/null; printf x; sleep 5"),
+                    // `exec` makes the sleeper the spawned process itself, so
+                    // killing the pid ends it (see `SpawnedChild`). The marker
+                    // is printed at once; the test kills the child as soon as
+                    // it has been read, and the sleep is only a backstop.
+                    String::from("stty -echo icanon 2>/dev/null; printf x; exec sleep 30"),
                 ],
             )),
             shell: None,
@@ -2194,11 +2258,12 @@ mod echo_off_event_driven_tests {
             panic!("run_terminal failed to spawn the child");
         };
 
+        let child = SpawnedChild::of(&result);
         let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        let echo_off = loop {
             match send_rx.try_recv() {
                 Ok(read) if read.buf.contains(&b'x') => {
-                    return result.echo_off.load(Ordering::Relaxed);
+                    break result.echo_off.load(Ordering::Relaxed);
                 }
                 Ok(_) | Err(crossbeam_channel::TryRecvError::Empty) => {
                     assert!(
@@ -2211,7 +2276,9 @@ mod echo_off_event_driven_tests {
                     panic!("the read channel closed before the marker burst arrived");
                 }
             }
-        }
+        };
+        child.kill_and_reap();
+        echo_off
     }
 
     // The flag must already reflect the termios read for a burst by the time
@@ -2244,7 +2311,9 @@ mod echo_off_event_driven_tests {
                 String::from("/bin/sh"),
                 vec![
                     String::from("-c"),
-                    String::from("printf 'hello\\n'; sleep 30"),
+                    // `exec` so the sleeper is the spawned process itself and
+                    // killing the pid ends it (see `SpawnedChild`).
+                    String::from("printf 'hello\\n'; exec sleep 30"),
                 ],
             )),
             shell: None,
@@ -2270,9 +2339,12 @@ mod echo_off_event_driven_tests {
         )
         .expect("run_terminal");
 
+        let child = SpawnedChild::of(&result);
+
         // Give the reader thread ample time / bursts to (not) set the flag.
         let deadline = Instant::now() + Duration::from_secs(2);
         let observed = wait_for_echo_off(&send_rx, &result.echo_off, true, deadline);
+        child.kill_and_reap();
         assert!(
             !observed,
             "echo_off must stay false in normal cooked mode (ECHO + ICANON set)"

@@ -49,6 +49,19 @@ const MAX_AT_OR_AFTER_DEADLINES: usize = 8;
 /// or beyond this is treated as "park the window" rather than scheduled.
 const PARK_THRESHOLD: Duration = Duration::from_hours(1);
 
+/// One or more at-or-after requests that fall within [`MIN_REPAINT_INTERVAL`]
+/// of the group's `earliest` member and are therefore served by a single frame.
+///
+/// `latest` is the instant the group is scheduled for: a frame there satisfies
+/// every member. `earliest` only anchors membership, so a group spans less than
+/// the floor (apart from the cap merge, see
+/// [`RepaintSchedule::request_at_or_after`]).
+#[derive(Debug, Clone, Copy)]
+struct AtOrAfterGroup {
+    earliest: Instant,
+    latest: Instant,
+}
+
 /// What the frame that just ran left for the *next* frame to consume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameFollowUp {
@@ -75,12 +88,14 @@ pub enum FrameFollowUp {
 /// for a frame 200ms from now must still get one even though a 16ms follow-up
 /// frame runs first. They are kept sorted, deduplicated (deadlines closer
 /// together than [`MIN_REPAINT_INTERVAL`] collapse into the later one, which a
-/// frame at the later instant satisfies for both) and bounded by
+/// frame at the later instant satisfies for both, measured from the group's
+/// first member so a stream of requests cannot chain into one far deadline)
+/// and bounded by
 /// [`MAX_AT_OR_AFTER_DEADLINES`].
 #[derive(Debug, Default)]
 pub struct RepaintSchedule {
     next_frame: Option<Instant>,
-    at_or_after: Vec<Instant>,
+    at_or_after: Vec<AtOrAfterGroup>,
 }
 
 impl RepaintSchedule {
@@ -94,31 +109,62 @@ impl RepaintSchedule {
 
     /// Ask for a frame at or after `deadline`. A frame that runs earlier
     /// leaves the request in place.
+    ///
+    /// Requests closer together than [`MIN_REPAINT_INTERVAL`] share one
+    /// [`AtOrAfterGroup`]. Membership is measured against the group's
+    /// *earliest* member, so a steady stream of requests ten milliseconds
+    /// apart forms a run of groups each spanning less than the floor instead
+    /// of chaining into one distant deadline that delays the first request
+    /// without bound. The schedule is edited in place: a call never allocates
+    /// once the (at most `MAX_AT_OR_AFTER_DEADLINES + 1`) entries have been
+    /// reserved.
     pub fn request_at_or_after(&mut self, deadline: Instant) {
-        self.at_or_after.push(deadline);
-        self.at_or_after.sort_unstable();
+        // `index` is the first group that starts after `deadline`; the group
+        // before it (if any) starts at or before it.
+        let index = self
+            .at_or_after
+            .partition_point(|group| group.earliest <= deadline);
 
-        // Collapse deadlines closer together than the frame floor into the
-        // later of the two.
-        let mut collapsed: Vec<Instant> = Vec::with_capacity(self.at_or_after.len());
-        for deadline in self.at_or_after.drain(..) {
-            match collapsed.last_mut() {
-                Some(last) if deadline.duration_since(*last) < MIN_REPAINT_INTERVAL => {
-                    *last = deadline;
-                }
-                _ => collapsed.push(deadline),
-            }
+        let joins_previous = index
+            .checked_sub(1)
+            .and_then(|previous| self.at_or_after.get_mut(previous))
+            .filter(|group| deadline.duration_since(group.earliest) < MIN_REPAINT_INTERVAL);
+        if let Some(group) = joins_previous {
+            group.latest = group.latest.max(deadline);
+            return;
         }
 
-        // Past the cap, merge the closest pair into the later deadline.
-        while collapsed.len() > MAX_AT_OR_AFTER_DEADLINES {
-            let closest = (1..collapsed.len())
-                .min_by_key(|&i| collapsed[i].duration_since(collapsed[i - 1]))
+        if let Some(group) = self
+            .at_or_after
+            .get_mut(index)
+            .filter(|group| group.latest.duration_since(deadline) < MIN_REPAINT_INTERVAL)
+        {
+            group.earliest = deadline;
+            return;
+        }
+
+        self.at_or_after.insert(
+            index,
+            AtOrAfterGroup {
+                earliest: deadline,
+                latest: deadline,
+            },
+        );
+
+        // Past the cap, merge the closest pair into the later deadline. This is
+        // the one place a group may span more than the floor: an unbounded
+        // burst has to give something up.
+        while self.at_or_after.len() > MAX_AT_OR_AFTER_DEADLINES {
+            let closest = (1..self.at_or_after.len())
+                .min_by_key(|&i| {
+                    self.at_or_after[i]
+                        .latest
+                        .duration_since(self.at_or_after[i - 1].latest)
+                })
                 .unwrap_or(1);
-            collapsed.remove(closest - 1);
+            let merged = self.at_or_after.remove(closest);
+            self.at_or_after[closest - 1].latest = merged.latest;
         }
-
-        self.at_or_after = collapsed;
     }
 
     /// Record that a frame ran at `now`, then schedule what follows it.
@@ -143,7 +189,7 @@ impl RepaintSchedule {
         follow_up: FrameFollowUp,
     ) {
         self.next_frame = None;
-        self.at_or_after.retain(|deadline| *deadline > now);
+        self.at_or_after.retain(|group| group.latest > now);
 
         if effective_delay < PARK_THRESHOLD {
             self.next_frame = Some(now + clamp_repaint_delay(effective_delay));
@@ -167,13 +213,14 @@ impl RepaintSchedule {
             self.next_frame = None;
         }
         let before = self.at_or_after.len();
-        self.at_or_after.retain(|deadline| *deadline > now);
+        self.at_or_after.retain(|group| group.latest > now);
         next_frame_due || self.at_or_after.len() != before
     }
 
     /// The soonest instant the event loop must wake for this window.
     pub fn earliest(&self) -> Option<Instant> {
-        match (self.next_frame, self.at_or_after.first().copied()) {
+        let explicit = self.at_or_after.first().map(|group| group.latest);
+        match (self.next_frame, explicit) {
             (Some(next), Some(explicit)) => Some(next.min(explicit)),
             (next, explicit) => next.or(explicit),
         }
@@ -416,6 +463,40 @@ mod tests {
         assert_eq!(schedule.earliest(), Some(t0 + ms(210)));
         schedule.finish_frame(t0 + ms(210), Duration::MAX, FrameFollowUp::None);
         assert_eq!(schedule.earliest(), None);
+    }
+
+    #[test]
+    fn a_chain_of_close_requests_does_not_delay_the_first_without_bound() {
+        let t0 = Instant::now();
+        let mut schedule = RepaintSchedule::default();
+        // Requests ten milliseconds apart: each is within the floor of its
+        // neighbour, but the run as a whole is far longer than the floor.
+        let requests: Vec<u64> = (0..=10).map(|i| 200 + i * 10).collect();
+        for &at in &requests {
+            schedule.request_at_or_after(t0 + ms(at));
+        }
+
+        // Frame at each scheduled wake until nothing is left, recording where
+        // each fired.
+        let mut fired = Vec::new();
+        while let Some(next) = schedule.earliest() {
+            fired.push(next);
+            schedule.finish_frame(next, Duration::MAX, FrameFollowUp::None);
+        }
+
+        for &at in &requests {
+            let requested = t0 + ms(at);
+            let served = fired
+                .iter()
+                .copied()
+                .find(|&fired_at| fired_at >= requested)
+                .expect("every request is served by a frame at or after it");
+            assert!(
+                served.duration_since(requested) < MIN_REPAINT_INTERVAL,
+                "request at {at}ms was served {:?} late",
+                served.duration_since(requested)
+            );
+        }
     }
 
     #[test]
