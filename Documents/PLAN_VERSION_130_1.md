@@ -6032,6 +6032,25 @@ per frame:
   (`[current, previous]` with a slice of the present cells) would remove it.
 - Captures 1 and 2 under-measured this, because their mirror added the previous cell on every
   frame.
+- Ruling: apply the stack-array trim (`7e62b3d8`, no behaviour change), then re-capture. The
+  user decides on any remainder.
+
+**Capture 4 (2026-12-06): base `5c8c491b` with the corrected mirror vs branch `7e62b3d8`.**
+Same procedure. The quiet test passed before every side (PSI some avg10 0.00, idle 96%). Log:
+`/home/fred/GitHub/freminal-153/target/153-bench-4.log`. Criterion means, ns per frame:
+
+| Id                            | base r7 | branch r7 | base r8 | branch r8 | Change r7 / r8  |
+| ----------------------------- | ------- | --------- | ------- | --------- | --------------- |
+| `cursor_only_steady_glide`    | 18.71   | 13.80     | 18.20   | 13.85     | -26.3% / -23.9% |
+| `bounded_row_and_cursor_move` | 43.47   | 42.29     | 41.50   | 42.47     | -2.7% / +2.3%   |
+| `bounded_scattered_rows`      | 254.06  | 195.85    | 257.95  | 199.58    | -22.9% / -22.6% |
+| `unchanged_frame`             | 16.00   | 15.55     | 15.77   | 15.37     | -2.8% / -2.5%   |
+| `aggregate_mixed_panes`       | 58.01   | 60.41     | 65.30   | 57.79     | +4.1% / -11.5%  |
+
+- Gate passed: no id is over 5% on either run. `cursor_only_steady_glide` is now faster than
+  the base, even though it unions two cells against the base's one, because the old arm also
+  allocated a `Vec`. `aggregate_mixed_panes` has identical literal inputs and unchanged code on
+  both sides, so its spread is noise.
 
 #### 153.C1 — The trail's final snap step is never drawn
 
