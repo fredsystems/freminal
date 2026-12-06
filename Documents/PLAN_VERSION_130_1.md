@@ -1378,10 +1378,28 @@ released" issue. Skill `freminal-unicode-tables` and its `agents.md` row added.
   iterations)"). Every capture of this row since 134.2 has compared 200 single ~100 µs bursts,
   each on a freshly built heap, which is the heap-state sensitivity seen above. Stopped for the
   maintainer's ruling.
+- **Bench fix and third re-capture (2026-12-05, maintainer ruling: fix the sampling).**
+  `bench_sustained_output_at_capacity` (its only row, `seq_200_burst`) now builds one
+  at-capacity emulator outside the timed loop and times bursts with `b.iter`, so each burst
+  evicts 200 rows from a full scrollback on a warmed heap; the group's 3 s override is removed,
+  so the command line's measurement time applies; capacity is asserted before and after
+  (`bb52df24`). The identical edit is applied, uncommitted, in the base worktree (the function
+  is byte-identical in both trees; the rest of the file differs only by HEAD's corpus-helper
+  API changes). Criterion now collects 200 samples of 643k–704k iterations in about 20 s (about
+  3,500 bursts per sample). Interleaved, twice per side, `MALLOC_TRIM_THRESHOLD_=2147483648`,
+  200 samples, 20 s: 29.286 -> 30.546 us (+4.3%), 29.093 -> 30.617 us (+5.2%). Load average 14.5
+  at the start of the first base run, falling to 5 by the last (the bench binaries were rebuilt
+  after the edit inside the first runs; nothing else was running). **Gate passed:** not over 5%
+  on both runs. 134.C12 is closed. Earlier comparisons of this row (134.2 through this entry's
+  previous captures) were single-burst samples on a freshly built heap.
 
 ### 134 benchmark record
 
 Filled in by 134.2, 134.3 and 134.13.
+
+Note: every `bench_sustained_output_at_capacity/seq_200_burst` figure below until 134.C12's
+bench fix (`bb52df24`) is a sample of one burst on a freshly built emulator (the group set
+`BatchSize::PerIteration` and a 3 s measurement time), not a steady-state average.
 
 Baseline `before_134` captured at `0a934c1d` (134.2) with `cargo bench -- --save-baseline`:
 `buffer_row_bench` (all groups; `reflow_full_depth_100k` is opt-in and excluded), `buffer_benches`
