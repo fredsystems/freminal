@@ -6820,6 +6820,39 @@ variants, whose own confidence intervals are about ±15% wide.
 | `bench_build_snapshot_command_blocks/clean/10000`       | 800.31 ns       |
 | `bench_build_snapshot_command_blocks/text_change/10000` | 3.0439 µs       |
 
+**137.13 gate run** (2026-12-06, quiet slot granted by the orchestrator: Task 136 paused, Task
+154 writing contracts only). Two interleaved pairs from the worktree root: base binary
+`fd237d8c` saved `gate13_1`, after binary `98684fbc` compared against it, then the same with
+`gate13_2`. Before each run: 1-minute load 8.5 → 4.9 → 7.0 and falling from earlier work,
+CPU PSI `some avg10` 0.00–0.29, `vmstat` 95–96% idle (heavy unrelated disk writes as before).
+Change of the after binary against the base, criterion's interval `[low mean high]`:
+
+| ID                                 | Pair 1                        | Pair 2                         |
+| ---------------------------------- | ----------------------------- | ------------------------------ |
+| `80x24_dirty`                      | [−13.3% −4.7% +3.2%] n.s.     | [−11.9% −4.0% +3.6%] n.s.      |
+| `80x24_clean`                      | [+0.2% +0.8% +1.3%]           | [+0.6% +0.8% +1.0%]            |
+| `80x24_partial_dirty`              | [−9.5% +5.2% +21.9%] n.s.     | [−12.2% +2.2% +19.9%] n.s.     |
+| `80x24_dirty_cjk`                  | [−15.7% −1.2% +17.0%] n.s.    | [−16.7% −1.8% +15.9%] n.s.     |
+| `80x24_dirty_combining`            | [−8.8% +7.7% +29.4%] n.s.     | [−23.9% −6.3% +10.0%] n.s.     |
+| `80x24_dirty_emoji_zwj_flags`      | [−12.3% +4.6% +24.1%] n.s.    | [−14.3% +2.5% +23.0%] n.s.     |
+| `80x24_dirty_mixed`                | [−11.6% +3.3% +20.3%] n.s.    | [−9.2% +3.5% +17.9%] n.s.      |
+| `snapshot_10k_scrollback_dirty`    | **[+7.5% +10.1% +13.5%]**     | **[+3.9% +8.0% +12.0%]**       |
+| `snapshot_10k_scrollback_clean`    | [−0.2% +0.2% +0.6%] n.s.      | [−1.2% −0.8% −0.4%]            |
+| `command_blocks/clean/0`           | [−3.1% −2.8% −2.5%]           | [−0.7% −0.2% +0.2%] n.s.       |
+| `command_blocks/text_change/0`     | **[+14.8% +15.1% +15.4%]**    | **[+14.0% +14.3% +14.5%]**     |
+| `command_blocks/clean/500`         | [−4.3% −3.7% −3.0%]           | [−0.9% −0.1% +0.8%] n.s.       |
+| `command_blocks/text_change/500`   | **[+4.9% +5.6% +6.2%]**       | **[+6.4% +8.2% +11.2%]**       |
+| `command_blocks/clean/10000`       | [−1.4% −0.9% −0.2%]           | [+1.3% +1.7% +2.2%]            |
+| `command_blocks/text_change/10000` | [+1.1% +2.3% +3.2%]           | [+4.4% +4.9% +5.2%]            |
+
+**Result: the 5% gate fails.** Three IDs are over 5% in both pairs with tight intervals:
+`command_blocks/text_change/0` (+15.1%, +14.3%; 650 → 750 ns), `snapshot_10k_scrollback_dirty`
+(+10.1%, +8.0%) and `command_blocks/text_change/500` (+5.6%, +8.2%). No 10-sample `dirty`
+80x24 ID is over 5% in both pairs. Stopped and reported to the orchestrator; 137.14 has not
+started. The cause is not yet profiled: the only snapshot change is one `Copy` field read
+through a `const fn` accessor in `collect_mode_fields`, so struct layout or code placement is
+the first suspect.
+
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
 **Goal.** On macOS, Option can act as Alt for terminal input, so Option+b sends `ESC b`
