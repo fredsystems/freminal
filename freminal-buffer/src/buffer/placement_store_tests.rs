@@ -1,0 +1,877 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Tests: the buffer's per-screen placement store is kept alongside the image
+//! cells.
+//!
+//! Recording follows the cells (a placement is recorded exactly when at least
+//! one cell was stamped, under the instance stamped on the cells). Removal
+//! follows the protocol's meaning, not the cell mechanics: text writes and the
+//! erase commands change cells but do not delete a kitty placement, while the
+//! delete helpers, ED 2, eviction, RIS and the `?1049` clear do.
+
+use std::sync::Arc;
+
+use freminal_common::buffer_states::{
+    kitty_graphics::ImageUsageHint, row_number::RowNumber, tchar::TChar,
+};
+
+use crate::{
+    buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
+    image_store::{
+        AnimationControl, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage,
+        next_image_id,
+    },
+    placement_store::{Placement, PlacementAnchor, PlacementInstance, PlacementKey},
+};
+
+fn image(id: u64, cols: usize, rows: usize) -> InlineImage {
+    InlineImage {
+        id,
+        pixels: Arc::new(vec![0u8; cols * rows * 4]),
+        pixel_format: ImagePixelFormat::Rgba8,
+        width_px: u32::try_from(cols * 8).unwrap(),
+        height_px: u32::try_from(rows * 16).unwrap(),
+        display_cols: cols,
+        display_rows: rows,
+        size_mode: ImageSizeMode::ExplicitCells,
+        frames: Vec::new(),
+        root_gap_ms: 0,
+        animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
+    }
+}
+
+/// One put of an image: everything a test varies.
+struct Put {
+    protocol: ImageProtocol,
+    id: u64,
+    instance: u64,
+    placement_id: Option<u32>,
+    image_number: Option<u32>,
+    z_index: i32,
+    cols: usize,
+    rows: usize,
+}
+
+impl Put {
+    fn kitty(id: u64, instance: u64, cols: usize, rows: usize) -> Self {
+        Self {
+            protocol: ImageProtocol::Kitty,
+            id,
+            instance,
+            placement_id: None,
+            image_number: None,
+            z_index: 0,
+            cols,
+            rows,
+        }
+    }
+
+    fn sixel(id: u64, instance: u64, cols: usize, rows: usize) -> Self {
+        Self {
+            protocol: ImageProtocol::Sixel,
+            ..Self::kitty(id, instance, cols, rows)
+        }
+    }
+
+    fn request(&self, mode: ImagePlacementMode) -> PlaceImageRequest {
+        PlaceImageRequest {
+            protocol: self.protocol,
+            image_number: self.image_number,
+            placement_id: self.placement_id,
+            z_index: self.z_index,
+            source_crop: None,
+            placement_instance: self.instance,
+            subcell_offset: None,
+            mode,
+        }
+    }
+}
+
+fn alt_buf(width: usize, height: usize) -> Buffer {
+    let mut buf = Buffer::new(width, height);
+    buf.enter_fresh_alternate();
+    buf
+}
+
+/// Place `put` inline with its top-left at screen `(col, row)`.
+fn place(buf: &mut Buffer, put: &Put, (col, row): (usize, usize)) {
+    buf.set_cursor_pos(Some(col), Some(row));
+    let _ = buf.place_image(
+        image(put.id, put.cols, put.rows),
+        0,
+        put.request(ImagePlacementMode::Inline),
+    );
+}
+
+/// Put image `id` in the image store, as a placement made elsewhere would
+/// have, so `place_image_at` can record against it.
+fn store_image(buf: &mut Buffer, id: u64, cols: usize, rows: usize) {
+    buf.image_store_mut()
+        .insert_protocol_retained(image(id, cols, rows));
+}
+
+/// The stored placement instances, oldest first.
+fn instances(buf: &Buffer) -> Vec<u64> {
+    buf.placements()
+        .iter()
+        .map(|p| p.instance.get())
+        .collect::<Vec<_>>()
+}
+
+fn only_placement(buf: &Buffer) -> &Placement {
+    assert_eq!(buf.placements().len(), 1, "exactly one placement");
+    buf.placements().iter().next().unwrap()
+}
+
+fn origin_of(placement: &Placement) -> (RowNumber, u32) {
+    match placement.anchor {
+        PlacementAnchor::Absolute {
+            origin_row,
+            origin_col,
+        } => (origin_row, origin_col),
+        other => panic!("expected an absolute anchor, got {other:?}"),
+    }
+}
+
+fn text(s: &str) -> Vec<TChar> {
+    s.chars().map(|c| TChar::Ascii(c as u8)).collect()
+}
+
+/// Write `s` on the cursor row and move to the start of the next row.
+fn line(buf: &mut Buffer, s: &str) {
+    buf.insert_text(&text(s));
+    buf.handle_lf();
+    buf.handle_cr();
+}
+
+// ----- recording -------------------------------------------------------
+
+#[test]
+fn a_kitty_put_records_a_placement_anchored_at_the_origin() {
+    let mut buf = alt_buf(20, 10);
+    let mut put = Put::kitty(next_image_id(), 41, 3, 2);
+    put.placement_id = Some(7);
+    put.image_number = Some(9);
+    put.z_index = -4;
+
+    place(&mut buf, &put, (5, 3));
+
+    let stored = only_placement(&buf);
+    assert_eq!(
+        stored.key,
+        PlacementKey {
+            image_id: put.id,
+            placement_id: 7
+        }
+    );
+    assert_eq!(stored.instance, PlacementInstance::from_raw(41));
+    assert_eq!(stored.protocol, ImageProtocol::Kitty);
+    assert_eq!(stored.image_number, Some(9));
+    assert_eq!(stored.z_index, -4);
+    assert_eq!(
+        stored.anchor,
+        PlacementAnchor::Absolute {
+            origin_row: buf.rows.number_of(3),
+            origin_col: 5
+        }
+    );
+    assert_eq!(
+        (stored.size.cols, stored.size.rows, stored.size.mode),
+        (3, 2, ImageSizeMode::ExplicitCells)
+    );
+}
+
+#[test]
+fn two_unnamed_puts_of_one_image_are_two_placements() {
+    let mut buf = alt_buf(20, 10);
+    let id = next_image_id();
+    place(&mut buf, &Put::kitty(id, 1, 2, 2), (0, 0));
+    place(&mut buf, &Put::kitty(id, 2, 2, 2), (0, 5));
+
+    assert_eq!(instances(&buf), vec![1, 2]);
+    assert!(buf.placements().iter().all(|p| !p.key.is_named()));
+}
+
+#[test]
+fn a_named_re_put_keeps_one_placement_with_the_new_cell_instance() {
+    let mut buf = alt_buf(20, 10);
+    let id = next_image_id();
+    let mut first = Put::kitty(id, 10, 2, 2);
+    first.placement_id = Some(5);
+    place(&mut buf, &first, (0, 0));
+    let mut second = Put::kitty(id, 11, 2, 2);
+    second.placement_id = Some(5);
+
+    place(&mut buf, &second, (4, 6));
+
+    let stored = only_placement(&buf);
+    assert_eq!(stored.instance, PlacementInstance::from_raw(11));
+    assert_eq!(
+        origin_of(stored),
+        (buf.rows.number_of(6), 4),
+        "the new put's origin"
+    );
+    let key = PlacementKey {
+        image_id: id,
+        placement_id: 5,
+    };
+    assert_eq!(
+        buf.placements().instance_for_key(key),
+        Some(PlacementInstance::from_raw(11))
+    );
+    // The instance in the store is the one the new cells carry.
+    let stamped = buf.rows[6].cells_for_image_scan()[4]
+        .image_placement()
+        .unwrap()
+        .placement_instance;
+    assert_eq!(stamped, 11);
+}
+
+#[test]
+fn a_non_kitty_put_that_stamps_nothing_records_nothing() {
+    let mut buf = alt_buf(20, 10);
+    let put = Put::sixel(next_image_id(), 3, 0, 2);
+
+    place(&mut buf, &put, (0, 0));
+
+    assert!(buf.placements().is_empty());
+    assert!(!buf.image_store().contains(put.id), "the image is dropped");
+}
+
+#[test]
+fn a_fixed_origin_put_records_at_the_screen_origin_with_the_images_size() {
+    let mut buf = Buffer::new(20, 5);
+    let put = Put::sixel(next_image_id(), 8, 25, 7);
+
+    let _ = buf.place_image(
+        image(put.id, put.cols, put.rows),
+        0,
+        put.request(ImagePlacementMode::FixedOrigin),
+    );
+
+    let stored = only_placement(&buf);
+    assert_eq!(stored.instance, PlacementInstance::from_raw(8));
+    assert_eq!(
+        origin_of(stored),
+        (buf.rows.number_of(buf.visible_window_start(0)), 0)
+    );
+    assert_eq!(
+        (stored.size.cols, stored.size.rows),
+        (25, 7),
+        "the image's own size, not the clipped rectangle that was stamped"
+    );
+    assert_eq!(
+        buf.image_cell_count,
+        20 * 5,
+        "cells are clipped to the screen"
+    );
+}
+
+#[test]
+fn place_image_at_records_when_a_cell_is_stamped() {
+    let mut buf = alt_buf(20, 10);
+    let id = next_image_id();
+    store_image(&mut buf, id, 2, 3);
+
+    buf.place_image_at(
+        id,
+        2,
+        3,
+        2,
+        3,
+        ImageProtocol::Kitty,
+        Some(4),
+        Some(6),
+        -2,
+        None,
+        77,
+        None,
+    );
+
+    let stored = only_placement(&buf);
+    assert_eq!(
+        stored.key,
+        PlacementKey {
+            image_id: id,
+            placement_id: 6
+        }
+    );
+    assert_eq!(stored.instance, PlacementInstance::from_raw(77));
+    assert_eq!(stored.image_number, Some(4));
+    assert_eq!(stored.z_index, -2);
+    assert_eq!(origin_of(stored), (buf.rows.number_of(2), 3));
+    assert_eq!((stored.size.cols, stored.size.rows), (2, 3));
+}
+
+#[test]
+fn place_image_at_past_the_buffer_end_records_nothing() {
+    let mut buf = alt_buf(20, 10);
+    let id = next_image_id();
+    store_image(&mut buf, id, 2, 2);
+
+    buf.place_image_at(
+        id,
+        10,
+        0,
+        2,
+        2,
+        ImageProtocol::Kitty,
+        None,
+        None,
+        0,
+        None,
+        5,
+        None,
+    );
+
+    assert!(buf.placements().is_empty());
+    assert_eq!(buf.image_cell_count, 0);
+}
+
+// ----- the delete helpers ----------------------------------------------
+
+/// Three placements on an alternate screen:
+/// image `a` at (0,0) 2x2 instance 1 (named 1, number 3, z 0),
+/// image `a` at (6,4) 2x1 instance 2 (named 2, number 3, z 5),
+/// image `b` at (10,8) 2x1 instance 3 (unnamed, z 0).
+fn three_placements() -> (Buffer, u64, u64) {
+    let mut buf = alt_buf(20, 10);
+    let a = next_image_id();
+    let b = next_image_id();
+    let mut first = Put::kitty(a, 1, 2, 2);
+    first.placement_id = Some(1);
+    first.image_number = Some(3);
+    let mut second = Put::kitty(a, 2, 2, 1);
+    second.placement_id = Some(2);
+    second.image_number = Some(3);
+    second.z_index = 5;
+    place(&mut buf, &first, (0, 0));
+    place(&mut buf, &second, (6, 4));
+    place(&mut buf, &Put::kitty(b, 3, 2, 1), (10, 8));
+    assert_eq!(instances(&buf), vec![1, 2, 3]);
+    (buf, a, b)
+}
+
+#[test]
+fn clear_all_removes_every_placement() {
+    let (mut buf, _, _) = three_placements();
+    buf.clear_all_image_placements();
+    assert!(buf.placements().is_empty());
+}
+
+#[test]
+fn clear_by_id_removes_every_placement_of_the_image() {
+    let (mut buf, a, _) = three_placements();
+    buf.clear_image_placements_by_id(a);
+    assert_eq!(instances(&buf), vec![3]);
+}
+
+#[test]
+fn clear_by_placement_removes_only_the_named_placement() {
+    let (mut buf, a, _) = three_placements();
+    buf.clear_image_placements_by_placement(a, 2);
+    assert_eq!(instances(&buf), vec![1, 3]);
+
+    // An unnamed key names no placement.
+    buf.clear_image_placements_by_placement(a, 0);
+    assert_eq!(instances(&buf), vec![1, 3]);
+}
+
+#[test]
+fn clear_by_number_removes_the_placements_with_that_image_number() {
+    let (mut buf, _, _) = three_placements();
+    buf.clear_image_placements_by_number(3);
+    assert_eq!(instances(&buf), vec![3]);
+}
+
+#[test]
+fn clear_by_z_index_removes_the_placements_with_that_z() {
+    let (mut buf, _, _) = three_placements();
+    buf.clear_image_placements_by_z_index(5);
+    assert_eq!(instances(&buf), vec![1, 3]);
+}
+
+#[test]
+fn clear_at_cell_removes_only_the_placement_under_the_cell() {
+    let (mut buf, _, _) = three_placements();
+    buf.clear_image_placements_at_cell(1, 1);
+    assert_eq!(instances(&buf), vec![2, 3]);
+
+    buf.clear_image_placements_at_cell(7, 7);
+    assert_eq!(instances(&buf), vec![2, 3], "an empty cell removes nothing");
+}
+
+#[test]
+fn clear_at_cell_with_z_requires_the_z_to_match() {
+    let (mut buf, _, _) = three_placements();
+    assert_eq!(buf.clear_image_placements_at_cell_with_z(4, 6, 1), None);
+    assert_eq!(instances(&buf), vec![1, 2, 3]);
+
+    assert!(buf.clear_image_placements_at_cell_with_z(4, 6, 5).is_some());
+    assert_eq!(instances(&buf), vec![1, 3]);
+}
+
+#[test]
+fn clear_in_column_removes_the_placements_with_a_cell_in_the_column() {
+    let (mut buf, _, _) = three_placements();
+    buf.clear_image_placements_in_column(7);
+    assert_eq!(instances(&buf), vec![1, 3]);
+}
+
+#[test]
+fn clear_in_row_removes_the_placements_with_a_cell_on_the_row() {
+    let (mut buf, _, _) = three_placements();
+    buf.clear_image_placements_in_row(1);
+    assert_eq!(instances(&buf), vec![2, 3]);
+}
+
+#[test]
+fn clear_at_cursor_and_after_removes_the_placements_on_and_below_the_cursor_row() {
+    let (mut buf, _, _) = three_placements();
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.clear_image_placements_at_cursor_and_after();
+    assert_eq!(instances(&buf), vec![1]);
+}
+
+#[test]
+fn clear_at_cell_and_after_removes_every_placement_of_the_images_found() {
+    let (mut buf, _, _) = three_placements();
+    // Row 5 onward holds only image `b`: all of `b` goes, `a` stays.
+    buf.clear_image_placements_at_cell_and_after(5, 0);
+    assert_eq!(instances(&buf), vec![1, 2]);
+}
+
+#[test]
+fn clear_visible_removes_the_placements_of_the_cleared_cells() {
+    let mut buf = Buffer::new(20, 4);
+    let id = next_image_id();
+    for n in 0..6 {
+        line(&mut buf, &format!("line{n}"));
+    }
+    store_image(&mut buf, id, 2, 1);
+    let start = buf.visible_window_start(0);
+    // One wholly in the scrollback, one in the visible window.
+    for (instance, row) in [(1, start - 2), (2, start + 1)] {
+        buf.place_image_at(
+            id,
+            row,
+            0,
+            2,
+            1,
+            ImageProtocol::Kitty,
+            None,
+            None,
+            0,
+            None,
+            instance,
+            None,
+        );
+    }
+    assert_eq!(instances(&buf), vec![1, 2]);
+
+    let _ = buf.clear_image_placements_visible(0);
+
+    assert_eq!(instances(&buf), vec![1], "scrollback is untouched");
+}
+
+#[test]
+fn a_sixel_overwritten_by_text_loses_its_placements_but_a_kitty_image_keeps_them() {
+    let mut buf = alt_buf(20, 10);
+    let sixel = next_image_id();
+    let kitty = next_image_id();
+    place(&mut buf, &Put::sixel(sixel, 1, 2, 2), (0, 0));
+    place(&mut buf, &Put::kitty(kitty, 2, 2, 2), (0, 5));
+    assert_eq!(instances(&buf), vec![1, 2]);
+
+    buf.set_cursor_pos(Some(1), Some(0));
+    buf.insert_text(&text("x"));
+    assert_eq!(instances(&buf), vec![2], "the whole sixel image is gone");
+    assert!(!buf.image_store().contains(sixel));
+
+    buf.set_cursor_pos(Some(0), Some(5));
+    buf.insert_text(&text("y"));
+    assert_eq!(
+        instances(&buf),
+        vec![2],
+        "text does not delete kitty images"
+    );
+    buf.debug_assert_invariants();
+}
+
+#[test]
+fn a_sixel_replaced_by_a_sixel_loses_its_placement() {
+    let mut buf = alt_buf(20, 10);
+    let old = next_image_id();
+    let new = next_image_id();
+    place(&mut buf, &Put::sixel(old, 1, 2, 2), (0, 0));
+
+    place(&mut buf, &Put::sixel(new, 2, 2, 2), (0, 0));
+
+    assert!(!buf.image_store().contains(old));
+    assert_eq!(instances(&buf), vec![2]);
+}
+
+// ----- text and erase leave the store alone ------------------------------
+
+/// A 4x2 kitty placement at the top-left of an alternate screen.
+fn one_kitty_placement() -> Buffer {
+    let mut buf = alt_buf(20, 10);
+    place(&mut buf, &Put::kitty(next_image_id(), 9, 4, 2), (0, 0));
+    assert_eq!(buf.image_cell_count, 8);
+    buf
+}
+
+fn assert_store_unchanged(buf: &Buffer) {
+    assert_eq!(instances(buf), vec![9]);
+    buf.debug_assert_invariants();
+}
+
+#[test]
+fn text_over_a_kitty_image_leaves_the_store_unchanged() {
+    let mut buf = one_kitty_placement();
+    buf.set_cursor_pos(Some(1), Some(0));
+    buf.insert_text(&text("hello"));
+    assert_store_unchanged(&buf);
+}
+
+#[test]
+fn ed0_leaves_the_store_unchanged_while_clearing_cells() {
+    let mut buf = one_kitty_placement();
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.erase_to_end_of_display();
+    assert_eq!(buf.image_cell_count, 0, "the cells went");
+    assert_store_unchanged(&buf);
+}
+
+#[test]
+fn ed1_leaves_the_store_unchanged_while_clearing_cells() {
+    let mut buf = one_kitty_placement();
+    buf.set_cursor_pos(Some(3), Some(1));
+    buf.erase_to_beginning_of_display();
+    assert_eq!(buf.image_cell_count, 0, "the cells went");
+    assert_store_unchanged(&buf);
+}
+
+#[test]
+fn el_leaves_the_store_unchanged_while_clearing_cells() {
+    let mut buf = one_kitty_placement();
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.erase_line_to_end();
+    assert_eq!(buf.image_cell_count, 4, "row 0's cells went");
+    assert_store_unchanged(&buf);
+
+    buf.set_cursor_pos(Some(3), Some(1));
+    buf.erase_line_to_beginning();
+    assert_eq!(buf.image_cell_count, 0);
+    assert_store_unchanged(&buf);
+
+    let mut buf = one_kitty_placement();
+    buf.set_cursor_pos(Some(0), Some(1));
+    buf.erase_line();
+    assert_eq!(buf.image_cell_count, 4);
+    assert_store_unchanged(&buf);
+}
+
+#[test]
+fn ech_leaves_the_store_unchanged_while_clearing_cells() {
+    let mut buf = one_kitty_placement();
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.erase_chars(2);
+    assert_eq!(buf.image_cell_count, 6, "two cells went");
+    assert_store_unchanged(&buf);
+}
+
+#[test]
+fn ich_and_dch_leave_the_store_unchanged() {
+    let mut buf = one_kitty_placement();
+    buf.set_cursor_pos(Some(1), Some(0));
+    buf.insert_spaces(3);
+    assert_store_unchanged(&buf);
+
+    buf.delete_chars(2);
+    assert_store_unchanged(&buf);
+}
+
+// ----- ED 2 ---------------------------------------------------------------
+
+#[test]
+fn ed2_removes_visible_and_below_placements_and_keeps_scrollback_ones() {
+    let mut buf = Buffer::new(20, 4);
+    let id = next_image_id();
+    for n in 0..10 {
+        line(&mut buf, &format!("line{n}"));
+    }
+    store_image(&mut buf, id, 2, 2);
+    let start = buf.visible_window_start(0);
+    assert!(start >= 3);
+    // (instance, first row, rows): wholly scrolled back; straddling the top of
+    // the window; wholly visible.
+    for (instance, row, rows) in [(1, start - 3, 2), (2, start - 1, 2), (3, start + 1, 2)] {
+        buf.place_image_at(
+            id,
+            row,
+            0,
+            2,
+            rows,
+            ImageProtocol::Kitty,
+            None,
+            None,
+            0,
+            None,
+            instance,
+            None,
+        );
+    }
+    assert_eq!(instances(&buf), vec![1, 2, 3]);
+
+    buf.erase_display();
+
+    assert_eq!(instances(&buf), vec![1]);
+}
+
+// ----- eviction --------------------------------------------------------------
+
+#[test]
+fn eviction_drops_a_placement_whose_last_row_is_below_the_base_and_keeps_a_straddler() {
+    let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
+    let id = next_image_id();
+    for _ in 0..8 {
+        buf.handle_lf();
+    }
+    store_image(&mut buf, id, 2, 3);
+    // Rows 0..=2 (last row 2) and rows 2..=4 (last row 4).
+    for (instance, row) in [(1, 0), (2, 2)] {
+        buf.place_image_at(
+            id,
+            row,
+            0,
+            2,
+            3,
+            ImageProtocol::Kitty,
+            None,
+            None,
+            0,
+            None,
+            instance,
+            None,
+        );
+    }
+    assert_eq!(instances(&buf), vec![1, 2]);
+
+    // The base moves to row 3: the first is entirely gone, the second keeps
+    // rows 3 and 4.
+    assert_eq!(buf.evict_front_rows(3), 3);
+
+    assert_eq!(instances(&buf), vec![2]);
+    assert_eq!(buf.row_base(), RowNumber::new(3));
+}
+
+#[test]
+fn a_placement_leaves_the_store_when_the_scrollback_limit_evicts_it() {
+    let mut buf = Buffer::new(10, 3).with_scrollback_limit(20);
+    let id = next_image_id();
+    store_image(&mut buf, id, 2, 1);
+    buf.place_image_at(
+        id,
+        0,
+        0,
+        2,
+        1,
+        ImageProtocol::Kitty,
+        None,
+        None,
+        0,
+        None,
+        1,
+        None,
+    );
+    assert_eq!(instances(&buf), vec![1]);
+
+    for n in 0..60 {
+        line(&mut buf, &format!("line{n}"));
+    }
+
+    assert!(
+        buf.placements().is_empty(),
+        "scrolled out of the scrollback"
+    );
+    assert!(buf.image_store().contains(id), "kitty data outlives it");
+}
+
+#[test]
+fn erase_scrollback_drops_the_placements_in_the_scrollback() {
+    let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
+    let id = next_image_id();
+    for n in 0..8 {
+        line(&mut buf, &format!("line{n}"));
+    }
+    store_image(&mut buf, id, 2, 1);
+    let start = buf.visible_window_start(0);
+    for (instance, row) in [(1, 1), (2, start + 1)] {
+        buf.place_image_at(
+            id,
+            row,
+            0,
+            2,
+            1,
+            ImageProtocol::Kitty,
+            None,
+            None,
+            0,
+            None,
+            instance,
+            None,
+        );
+    }
+
+    buf.erase_scrollback();
+
+    assert_eq!(instances(&buf), vec![2]);
+}
+
+// ----- RIS, parking, ?1049 ---------------------------------------------------
+
+#[test]
+fn ris_empties_the_active_and_the_parked_store() {
+    // On the alternate screen: the primary store is parked.
+    let mut buf = Buffer::new(20, 5);
+    place(&mut buf, &Put::kitty(next_image_id(), 1, 2, 2), (0, 0));
+    buf.switch_to_alternate();
+    place(&mut buf, &Put::kitty(next_image_id(), 2, 2, 2), (0, 0));
+    assert_eq!(instances(&buf), vec![2]);
+
+    buf.full_reset();
+
+    assert!(buf.placements().is_empty());
+    buf.switch_to_alternate();
+    assert!(buf.placements().is_empty(), "the alternate is blank");
+    buf.switch_to_primary();
+    assert!(buf.placements().is_empty());
+
+    // On the primary screen: the alternate store is parked.
+    let mut buf = Buffer::new(20, 5);
+    buf.switch_to_alternate();
+    place(&mut buf, &Put::kitty(next_image_id(), 3, 2, 2), (0, 0));
+    buf.switch_to_primary();
+    place(&mut buf, &Put::kitty(next_image_id(), 4, 2, 2), (0, 0));
+
+    buf.full_reset();
+
+    assert!(buf.placements().is_empty());
+    buf.switch_to_alternate();
+    assert!(buf.placements().is_empty(), "the parked alternate is gone");
+}
+
+#[test]
+fn parking_moves_each_screens_store_with_the_screen() {
+    let mut buf = Buffer::new(20, 5);
+    place(&mut buf, &Put::kitty(next_image_id(), 1, 2, 2), (0, 0));
+
+    buf.switch_to_alternate();
+    assert!(buf.placements().is_empty(), "a fresh alternate screen");
+    place(&mut buf, &Put::kitty(next_image_id(), 2, 2, 2), (3, 1));
+    assert_eq!(instances(&buf), vec![2]);
+
+    buf.switch_to_primary();
+    assert_eq!(instances(&buf), vec![1], "the primary store came back");
+
+    buf.switch_to_alternate();
+    assert_eq!(instances(&buf), vec![2], "the alternate store persisted");
+}
+
+#[test]
+fn the_alternate_clear_empties_the_alternate_store() {
+    let mut buf = Buffer::new(20, 5);
+    place(&mut buf, &Put::kitty(next_image_id(), 1, 2, 2), (0, 0));
+    buf.switch_to_alternate();
+    place(&mut buf, &Put::kitty(next_image_id(), 2, 2, 2), (0, 0));
+
+    // Active alternate screen cleared in place.
+    buf.clear_alternate_screen();
+    assert!(buf.placements().is_empty());
+
+    // Parked alternate screen cleared on entry.
+    place(&mut buf, &Put::kitty(next_image_id(), 3, 2, 2), (0, 0));
+    buf.switch_to_primary();
+    assert_eq!(instances(&buf), vec![1], "the primary is untouched");
+    buf.switch_to_alternate_cleared();
+    assert!(buf.placements().is_empty());
+    buf.switch_to_primary();
+    assert_eq!(instances(&buf), vec![1]);
+}
+
+// ----- reflow ------------------------------------------------------------------
+
+/// A primary screen with one 16-column text row, then a kitty placement on the
+/// next row.
+fn text_then_placement() -> (Buffer, RowNumber) {
+    let mut buf = Buffer::new(20, 6);
+    line(&mut buf, "AAAAAAAAAAAAAAAA");
+    place(&mut buf, &Put::kitty(next_image_id(), 6, 2, 1), (0, 1));
+    let origin = origin_of(only_placement(&buf)).0;
+    (buf, origin)
+}
+
+/// Whether the placement's origin names the image's top-left cell.
+fn origin_names_the_top_left_cell(buf: &Buffer) -> bool {
+    let (row, col) = origin_of(only_placement(buf));
+    let Some(index) = buf.row_index_of(row) else {
+        return false;
+    };
+    let col = usize::try_from(col).unwrap();
+    buf.rows[index]
+        .cells_for_image_scan()
+        .get(col)
+        .and_then(|c| c.image_placement())
+        .is_some_and(|p| p.col_in_image == 0 && p.row_in_image == 0)
+}
+
+#[test]
+fn a_narrowing_and_a_widening_reflow_keep_the_origin_on_its_text_row() {
+    let (mut buf, old_origin) = text_then_placement();
+    assert!(origin_names_the_top_left_cell(&buf));
+
+    // Narrowing: the 16-column text row wraps into 4 rows, pushing the image
+    // line down.
+    let _ = buf.set_size(5, 6, 0);
+    let remap = buf.take_reflow_remap().expect("the width changed");
+    let narrowed = origin_of(only_placement(&buf)).0;
+    assert_eq!(Some(narrowed), remap.map_start(old_origin));
+    assert_ne!(narrowed, old_origin);
+    assert_eq!(
+        buf.row_index_of(narrowed),
+        Some(4),
+        "after the wrapped text"
+    );
+    assert!(origin_names_the_top_left_cell(&buf));
+
+    // Widening: the text joins back up and the image line rises with it.
+    let _ = buf.set_size(20, 6, 0);
+    let remap = buf.take_reflow_remap().expect("the width changed");
+    let widened = origin_of(only_placement(&buf)).0;
+    assert_eq!(Some(widened), remap.map_start(narrowed));
+    assert_eq!(buf.row_index_of(widened), Some(1));
+    assert!(origin_names_the_top_left_cell(&buf));
+}
+
+#[test]
+fn a_reflow_while_the_alternate_screen_is_up_remaps_the_parked_primary_store() {
+    let (mut buf, _) = text_then_placement();
+    buf.switch_to_alternate();
+    place(&mut buf, &Put::kitty(next_image_id(), 7, 2, 1), (0, 0));
+    let alternate_origin = origin_of(only_placement(&buf));
+
+    let _ = buf.set_size(5, 6, 0);
+
+    // The alternate store never reflows: its origin row is unchanged.
+    assert_eq!(origin_of(only_placement(&buf)), alternate_origin);
+
+    buf.switch_to_primary();
+    assert_eq!(instances(&buf), vec![6]);
+    assert_eq!(buf.row_index_of(origin_of(only_placement(&buf)).0), Some(4));
+    assert!(origin_names_the_top_left_cell(&buf));
+}

@@ -26,6 +26,7 @@ use super::cursor::SavedCursorPin;
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
 use super::{Buffer, ParkedScreen, RowStore};
 use crate::image_store::ImageStore;
+use crate::placement_store::PlacementStore;
 
 /// What entering the alternate screen does to its contents.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -403,6 +404,7 @@ impl Buffer {
             tab_stops: Self::default_tab_stops(old_width),
             decom_enabled: Decom::NormalCursor,
             image_store: parked.image_store,
+            placements: parked.placements,
             image_cell_count: parked.image_cell_count,
             prompt_rows: Vec::new(),
             command_blocks: CommandBlockLog::new(),
@@ -428,6 +430,7 @@ impl Buffer {
             reflow_anchor: tmp.cursor,
             saved_cursor: tmp.saved_cursor,
             image_store: tmp.image_store,
+            placements: tmp.placements,
             image_cell_count: tmp.image_cell_count,
             blocks: tmp.blocks,
             next_block_id: tmp.next_block_id,
@@ -893,7 +896,7 @@ impl Buffer {
     }
 
     /// Apply a reflow's [`ReflowRemap`] to every row number the buffer holds
-    /// (prompt marks, command blocks) and remember it for
+    /// (prompt marks, command blocks, placement origins) and remember it for
     /// [`Self::take_reflow_remap`].
     ///
     /// Marks that no longer map onto a real row (already evicted, or past the
@@ -928,6 +931,8 @@ impl Buffer {
             b.end_row = b.end_row.and_then(|r| remap.map_end(r));
             true
         });
+
+        self.remap_placements(&remap);
 
         match self.pending_reflow_remap.as_mut() {
             Some(pending) => pending.chain(remap),
@@ -1425,6 +1430,7 @@ impl Buffer {
                 reflow_anchor: CursorState::default(),
                 saved_cursor: None,
                 image_store: ImageStore::new(),
+                placements: PlacementStore::new(),
                 image_cell_count: 0,
                 blocks: std::collections::HashMap::new(),
                 next_block_id: self.next_block_id,
@@ -1526,6 +1532,7 @@ impl Buffer {
             &blank_tag,
         );
         self.image_store.clear();
+        self.placements.clear();
         self.image_cell_count = 0;
         self.drop_alternate_marks();
         self.merge_cache = None;
@@ -1565,6 +1572,7 @@ impl Buffer {
             reflow_anchor: self.cursor.clone(),
             saved_cursor: std::mem::replace(&mut self.saved_cursor, incoming.saved_cursor),
             image_store: std::mem::replace(&mut self.image_store, incoming.image_store),
+            placements: std::mem::replace(&mut self.placements, incoming.placements),
             image_cell_count: std::mem::replace(
                 &mut self.image_cell_count,
                 incoming.image_cell_count,

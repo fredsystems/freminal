@@ -21,6 +21,7 @@ use freminal_common::buffer_states::{
 
 use crate::{
     image_store::ImageStore,
+    placement_store::PlacementStore,
     row::{Row, RowJoin, RowOrigin},
 };
 
@@ -77,6 +78,7 @@ impl Buffer {
             tab_stops: Self::default_tab_stops(width),
             decom_enabled: Decom::NormalCursor,
             image_store: ImageStore::new(),
+            placements: PlacementStore::new(),
             image_cell_count: 0,
             prompt_rows: Vec::new(),
             command_blocks: CommandBlockLog::new(),
@@ -171,6 +173,9 @@ impl Buffer {
         self.tab_stops = Self::default_tab_stops(self.width);
         self.decom_enabled = Decom::NormalCursor;
         self.image_store.clear();
+        // Both screens' placements go with their image stores: the active
+        // store is cleared here and the parked one was dropped above.
+        self.placements.clear();
         self.image_cell_count = 0;
         self.prompt_rows.clear();
         self.command_blocks.clear();

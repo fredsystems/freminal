@@ -15,6 +15,7 @@
 //!   last row is evicted),
 //! - the images whose every row is now gone (via the per-image stamp horizon,
 //!   see [`crate::image_store::ImageStore::stamp_row`]),
+//! - the image placements whose every covered row is now gone,
 //! - the prompt marks and command blocks that point at evicted rows.
 //!
 //! Each of those is proportional to the rows (or images, or marks) evicted,
@@ -58,6 +59,8 @@ impl Buffer {
 
         // Images whose stamp horizon is now below the base have no cell left.
         self.image_store.evict_below(self.rows.base());
+        // A placement whose every covered row is gone has nothing to show.
+        self.drop_placements_below(self.rows.base());
         self.prune_evicted_marks();
         evicted
     }

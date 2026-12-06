@@ -23,6 +23,7 @@ use freminal_common::buffer_states::{
 use crate::{
     cell::natural_cluster,
     image_store::ImageStore,
+    placement_store::PlacementStore,
     response::InsertResponse,
     row::{Row, RowJoin, RowOrigin},
 };
@@ -74,6 +75,8 @@ mod image_fixed_origin_tests;
 mod images;
 mod lifecycle;
 mod lines;
+#[cfg(test)]
+mod placement_store_tests;
 #[cfg(test)]
 mod primary_wrap_below_margin_tests;
 mod reflow_remap;
@@ -433,6 +436,14 @@ pub struct Buffer {
     /// data lives here behind `Arc`s so snapshots can share it cheaply.
     pub(in crate::buffer) image_store: ImageStore,
 
+    /// The active screen's image placements: where each image is displayed,
+    /// independent of the cells that currently carry it.
+    ///
+    /// Maintained alongside the image cells: every placement stamped into
+    /// cells is also recorded here under the same instance id. Parked and
+    /// swapped with the screen exactly as [`Self::image_store`] is.
+    pub(in crate::buffer) placements: PlacementStore,
+
     /// Total number of cells across all rows that carry an image placement.
     ///
     /// Maintained incrementally so `has_visible_images` / `has_any_image_cell`
@@ -540,6 +551,8 @@ pub struct ParkedScreen {
     pub(in crate::buffer) saved_cursor: Option<cursor::SavedCursor>,
     /// The screen's image store.
     pub(in crate::buffer) image_store: ImageStore,
+    /// The screen's image placements.
+    pub(in crate::buffer) placements: PlacementStore,
     /// The screen's image cell count.
     pub(in crate::buffer) image_cell_count: usize,
     /// The screen's compressed scrollback blocks. Always empty for

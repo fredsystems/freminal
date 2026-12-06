@@ -263,6 +263,10 @@ impl Buffer {
         }
 
         self.image_cell_count -= remaining_images;
+        // ED 2 also clears the images: every placement that touches the
+        // visible window or lies below it goes. One wholly in the scrollback
+        // is untouched.
+        self.drop_placements_from(self.rows.number_of(visible_start));
         // Drop OSC 133 command blocks anchored on the rows we just blanked
         // so the duration overlay and gutters don't point at empty rows
         // after `clear`.

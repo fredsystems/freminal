@@ -5140,6 +5140,17 @@ the `?1049` clear empty the store; parking moves it with the screen. Cells are s
 
 Tests: store contents after place, clear, eviction at capacity, RIS, park and switch, `?1049`.
 
+**Done.** `Buffer::placements` (and `ParkedScreen::placements`) travel with the image store; the
+three place functions record under the cells' instance (a named re-put removes the old placement
+first, so the instances stay equal); the kitty delete helpers remove the placements whose cells
+they clear (by id, key, number or z where that is the meaning); text and ED 0/1, EL, ECH, ICH,
+DCH leave the store alone; ED 2 removes placements not wholly in the scrollback; eviction,
+RIS, `?1049` and reflow (`map_start`) maintain it. Also: freeing an unreferenced sixel/iTerm2
+image removes its placements. No stamped-instance invariant: the cap can evict a placement whose
+cells remain in this phase. Note for 136.13: the cell-driven delete helpers (`d=a`, positional
+targets) find placements through their cells, so a kitty placement whose cells text has
+overwritten is not found by them until 136.13 makes every target geometric on the store.
+
 #### 136.5 — Handler maps onto the store
 
 Scope: `GK`, `MOD` (fields, accessors, `RealPlacement`), `T/terminal_handler/reset.rs`,

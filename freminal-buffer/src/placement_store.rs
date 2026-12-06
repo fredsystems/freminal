@@ -119,6 +119,18 @@ impl PlacementInstance {
         Self(next_placement_instance_id())
     }
 
+    /// Adopt an instance id that was minted elsewhere in the crate.
+    ///
+    /// The cells of a placement are stamped with the raw id the caller minted
+    /// for the put ([`next_placement_instance_id`]); the store must hold the
+    /// same id so that a cell and its placement can be matched. `raw` must
+    /// have come from that counter (or from [`PlacementInstance::get`]), or
+    /// it may collide with a live instance.
+    #[must_use]
+    pub(crate) const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
     /// The raw instance number, for logs and for renderer bucketing.
     #[must_use]
     pub const fn get(self) -> u64 {
