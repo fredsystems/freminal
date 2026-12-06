@@ -22,6 +22,7 @@ use freminal_common::buffer_states::modes::{
     keypad::KeypadMode, lnm::Lnm, mouse::MouseTrack, s8c1t::S8c1t,
 };
 use freminal_common::buffer_states::row_number::RowNumber;
+use freminal_common::config::MacosOptionAsAlt;
 use freminal_common::keybindings::{BindingKey, BindingMap, BindingModifiers, KeyAction, KeyCombo};
 use freminal_common::send_or_log;
 use freminal_terminal_emulator::{
@@ -1944,6 +1945,8 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     text,
                     text_modifiers,
                     HostPlatform::CURRENT,
+                    MacosOptionAsAlt::None,
+                    key_identities.sides_at(event_index).alt,
                     snap.meta_sends_escape,
                 )
             }
