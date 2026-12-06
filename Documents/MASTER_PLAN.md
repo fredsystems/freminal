@@ -259,10 +259,10 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 149 | zbus 6 Migration & Notification Backends    | `PLAN_VERSION_130_0_b.md` (Task 149)          | Complete    | Task 138                      |
 | 150 | Desktop Notification Backend Extraction     | `PLAN_VERSION_130_0_b.md` (Task 150)          | Complete    | Task 149                      |
 | 151 | Own TERM & Terminfo Distribution            | `PLAN_VERSION_130_0_b.md` (Task 151)          | Complete    | Task 140                      |
-| 152 | macOS Option as Alt & Per-Side Alt          | `PLAN_VERSION_130_1.md` (Task 152)            | Planned     | Task 147; Tasks 137.3–137.4   |
-| 153 | Cursor-Trail Damage (#592)                  | `PLAN_VERSION_130_1.md` (Task 153)            | Planned     | Task 134 (merge order)        |
+| 152 | macOS Option as Alt & Per-Side Alt          | `PLAN_VERSION_130_1.md` (Task 152)            | In progress | Task 147; Tasks 137.3–137.4   |
+| 153 | Cursor-Trail Damage (#592)                  | `PLAN_VERSION_130_1.md` (Task 153)            | In progress | Task 134 (merge order)        |
 | 154 | xdg-terminal-exec: --app-id, --hold (#593)  | `PLAN_VERSION_130_1.md` (Task 154)            | Planned     | `main` merged (#594, #595)    |
-| 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | Planned     | None                          |
+| 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | In progress | None                          |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | `PLAN_VERSION_130_1.md` (Task 156)            | Planned     | None                          |
 | 157 | Replies While a Window Is Hidden            | `PLAN_VERSION_130_1.md` (Task 157)            | Planned     | Task 155                      |
 
@@ -876,6 +876,9 @@ Update this section as tasks complete:
 | 134  | 2026-11-21 | 2026-12-06 | All subtasks + C1-C37; merged into v0.13.1-conformance (not yet on main)           |
 | 135  | 2026-11-21 |            | Part A merged into v0.13.1-conformance 2026-11-23; part B ships with Task 136      |
 | 137  | 2026-11-23 |            | Phase 1 (137.1-137.4) merged into v0.13.1-conformance 2026-12-05; K2-K14 remain    |
+| 155  | 2026-12-06 |            | On task-155/repaint-audit (integration branch v0.13.1-conformance)                 |
+| 153  | 2026-12-06 |            | On task-153/cursor-trail-damage (integration branch v0.13.1-conformance)           |
+| 152  | 2026-12-06 |            | On task-152/macos-option-as-alt (integration branch v0.13.1-conformance)           |
 
 ---
 

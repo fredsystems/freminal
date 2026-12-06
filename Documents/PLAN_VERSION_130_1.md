@@ -24,10 +24,10 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 135 | Graphics Protocol Conformance            | v0.13.1   | L     | In progress | 126.2, 129, 130, 131           |
 | 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Planned     | 134, 135 part A                |
 | 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | In progress | 128, 131; option (b) (decided) |
-| 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Planned     | 147; 137.3–137.4 (the seam)    |
-| 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Planned     | 134 (merge order only)         |
+| 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | In progress | 147; 137.3–137.4 (the seam)    |
+| 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | In progress | 134 (merge order only)         |
 | 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Planned     | `main` merged (#594, #595)     |
-| 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Planned     | None                           |
+| 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | In progress | None                           |
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Planned     | 155 (windowing scheduler)      |
 
