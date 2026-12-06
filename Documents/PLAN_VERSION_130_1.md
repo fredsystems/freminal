@@ -1147,6 +1147,65 @@ weekly (titles carry both versions). The workflow was not run locally; a dry run
 live pages reports kitty 17 and UCD 18.0.0, so its first run opens the "Unicode 18.0.0 is
 released" issue. Skill `freminal-unicode-tables` and its `agents.md` row added.
 
+#### 134.17 — Render a cell's whole cluster
+
+Added by the maintainer after the final review (2026-12-05, from 134.C27). Contract sent to the
+maintainer before implementation.
+
+Problem: `shaping.rs` `tchar_to_char` hands the shaper only the first code point of each cell.
+Before this branch a combining mark arriving in a later read got its own cell and was drawn;
+now it attaches (correctly) and is not drawn. Attached Devanagari / Thai vowel signs, NFD
+accents, Hebrew points, ZWJ emoji tails and Prepend + letter clusters lose everything after the
+first code point on screen.
+
+Scope: `freminal/src/gui/shaping.rs` (`segment_line`, `tchar_to_char` and its callers,
+`build_shaped_glyphs`, the line hash if it needs to change), the glyph-to-vertex consumer of
+`ShapedGlyph` in `freminal/src/gui/renderer/` only if per-glyph offsets need carrying, their
+tests, and `freminal/benches/render_loop_bench.rs` (mechanical only). Reads the existing
+`TerminalSnapshot::clusters` view and `visible_widths`; no snapshot, buffer or emulator change.
+A need for anything beyond the GUI shaping input and glyph placement is a stop.
+
+What:
+
+- `segment_line` appends every code point of a cell (inline bytes or the cluster table, via
+  `as_bytes_with`) to the run text. `char_widths` gets the cell's stored width for the cell's
+  first code point and 0 for the rest, so column arithmetic (`cum_cols`) is unchanged and every
+  glyph of a cell maps to that cell's columns.
+- Face resolution stays per cell (the first code point picks the face, as today); the whole
+  cluster is shaped in that face, so a mark stays with its base. No per-mark face switch inside
+  a cell.
+- Glyph placement: the first glyph of a cell sits at the cell's column as today; later glyphs of
+  the same cell are placed at the cell origin plus the shaper's accumulated advances and its
+  `x_offset` / `y_offset`, so marks land where the font positions them over their base.
+  `source_char` / box-drawing routing applies only to single-code-point cells (unchanged).
+- Ligatures across cells keep working (the shaper still sees the run as one string).
+- Nothing changes for single-code-point cells: their run text, widths and glyphs are
+  byte-identical to today (tested).
+
+Deliverable tests (shaping level): `e` U+0301, `क` U+093F, Thai `ก` U+0E34, Hebrew `ש` U+05BC,
+a ZWJ family emoji and `U+0600 a` each reach the shaper as all their code points (run text equal
+to the cell text), map to the correct column span, and the mark glyph's position is the cell
+origin plus the shaper's offset; a single-code-point line produces exactly today's runs and
+glyphs; the line cache key distinguishes two cells that share a first code point.
+
+Benchmarks (render path, `freminal-bench-table`): before/after on `shaping_ligatures`,
+`shaping_crossframe`, `shape_placeholder_line`, `instanced_fg`, `instanced_fg_partial_dirty`,
+`instanced_fg_atlas_rasterization`, `render_terminal_text_snapshot`, quiet machine, interleaved,
+twice per side; the 5% hot-path gate confirmed on re-run.
+
+Amendments (maintainer, 2026-12-05):
+
+- A new render/shaping bench row whose lines contain clusters (marks, Indic and Thai vowel
+  signs, ZWJ sequences, mixed with ASCII), added to `render_loop_bench.rs` and, uncommitted and
+  identical, to the base worktree so the same workload runs on both sides. Its delta is
+  reported as data (the base shapes first code points only, so it does less work); if over 5% it
+  is reported with a profile, not a stop. The gate applies to the existing rows.
+- A test confirms that selection copy (and search text, where it builds strings from cells)
+  emits the full cluster, not the first code point. If it does not, the fix belongs to 134.17
+  when it stays in the GUI text-extraction path; otherwise it becomes a scheduled cleanup entry.
+
+Verification: the standard suite, `cargo xtask check-windows`, the captures above.
+
 ### Cleanup entries (Task 134)
 
 #### 134.C1 — Does the 18 -> 16-byte `TChar` change affect freminal's own heap trimming?
@@ -1399,6 +1458,23 @@ released" issue. Skill `freminal-unicode-tables` and its `agents.md` row added.
   Clean runs: f 29.093 -> 30.617 us (+5.2%), g 29.377 -> 30.975 us (+5.4%), h 29.147 ->
   31.181 us (+7.0%); mean +5.9%. **The gate fails:** all three clean runs are over 5%.
   Stopped; no fix applied. 134.C12 stays open.
+- **Steady-state diagnosis (2026-12-05; profiling only, no code change).** Whole-process
+  `perf stat` differenced over two criterion runs (setup cancels), 4 interleaved pairs, pinned:
+  per burst cycles 157.8k -> 167.9k (+6.4%), instructions 667.2k -> 681.9k (+2.2%),
+  L1-dcache-load misses 12.2k -> 15.5k (+27%), cache references +19%, branch and dTLB misses
+  unchanged, allocations equal (602 / 603 malloc). More instructions plus the same work slower on
+  memory. 200 `handle_data` chunks per burst: the per-chunk decode / previous-cell lookup /
+  `Segmenter` path is about +72 cycles per chunk, offset by about -75 in the new insert path.
+  Memory: `RowCacheEntry` grew 152 -> 176 bytes (`wide_heads: Vec<usize>` as a seventh `Vec`),
+  so every eviction and push copies 16% more (`evict_front` and the `Drain` memmove x1.158;
+  `RowStore::push` now an out-of-line `memcpy`, 206 calls per burst). A padded-base control
+  (same 152 -> 176 growth) reproduces the L1 increase (+21%) but only +0.3–1.1% cycles; about 3%
+  stays unattributed (HEAD shows occasional LLC-miss runs). Fix candidates, all within the
+  ruled design: shrink `RowCacheEntry` back to 152 bytes or less (URL mirror fields behind
+  `Option<Box<..>>`); box the cache entry; skip the previous-cell lookup and `assemble` for
+  ASCII-on-ASCII chunks; keep `RowStore::push` from copying the entry out of line. Estimated a
+  few percent combined; not shown to close the gap. `tcache_count=0`: no stable delta (counter
+  sets disagree in sign). Decision is with the maintainer and user.
 
 #### Final review findings (reviewer pass, 2026-12-05) and proposed dispositions
 
@@ -1408,9 +1484,11 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
 - **134.C13 (R1) — VS15 tests the cell's first code point; the spec says the last.**
   `unicode_cells::width_effect`. They differ when marks sit between the base and the VS15
   (`😀` U+0301 VS15: spec keeps two columns, freminal narrows). The 134.4b contract said "base",
-  134.1 recorded kitty as checking the base. Proposed: decide spec text vs kitty; then either
-  switch to the last code point with a test, or list it as a fifth difference from kitty.
-  Schedule: Task 134, after the ruling.
+  134.1 recorded kitty as checking the base. **Ruling (2026-12-05): spec text wins** ("the last code point in the previous cell" for both
+  U+FE0E and U+FE0F). Both selectors test the last code point before the selector (VS16 already
+  does; checked again in the fix); tests: base + mark + VS15 stays two columns, and the VS16
+  equivalent. If kitty's code tests the base, that is recorded as a difference from kitty
+  (spec-first). Schedule: Task 134.
 - **134.C14 (R2) — REP after a dropped attach repeats text that was never drawn.**
   `handle_data` sets `last_graphic_char` from the attach even when `apply_attach` leaves an
   image cell untouched. Proposed fix: `apply_attach` returns an outcome enum; update
@@ -1427,9 +1505,11 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   Proposed: document both in `KITTY_PROTOCOL_REFERENCE.md`; add a named entry-count cap with
   a boundary test. Schedule: Task 134.
 - **134.C17 (R5) — copy-on-write copies the whole entries vector once per snapshot cycle while
-  the table grows** (O(n^2) over a table's life, bounded by the cap). Proposed: record as an
-  accepted bound, or page the entries (`Arc<[..]>` chunks) so views share full pages — a design
-  change. Schedule: maintainer ruling.
+  the table grows** (O(n^2) over a table's life, bounded by the cap). **Ruling: bound accepted for Task 134.** The
+  copy-per-growing-snapshot cost and its cap-derived bound are documented with 134.C16 in
+  `KITTY_PROTOCOL_REFERENCE.md`, and `FUTURE_PLANS.md` gets an entry for paged / chunked
+  cluster storage, triggered when a profile shows cluster-table copy cost in a real workload or
+  in a fuzz or trust-boundary finding. Schedule: Task 134 (docs), `FUTURE_PLANS.md` (paging).
 - **134.C18 (R6) — DECLRMM difference incomplete in the docs.** A cursor at the left margin of a
   hard-broken row has no previous cell although x-1 holds text. Proposed: add to the kitty
   reference's difference 4 and to 134.C10's note. Schedule: Task 134.
@@ -1448,7 +1528,7 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   Proposed: copy without zeroing (`MaybeUninit`-free: a `String` with capacity or splitting the
   borrows). Schedule: Task 134.
 - **134.C24 (R12) — stale bookkeeping:** the Task 134 heading says "(stub, v0.13.1)" and the
-  Tasks table says `Planned`. The table is the orchestrator's; proposed: the task-lead fixes the
+  Tasks table says `Planned`. The orchestrator updates the table at merge; the task-lead fixes the
   heading. Schedule: Task 134 (heading), orchestrator (table).
 - **134.C25 (R13) — checkout pin comment `# v7`; `ci-workflow-setup` wants the exact tag.**
   Proposed: `# v7.0.1` (verify the SHA's tag). Schedule: Task 134.
@@ -1458,8 +1538,8 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
 - **134.C27 (R15) — only a cell's first code point is drawn** (`shaping.rs` `tchar_to_char`); a
   mark that now attaches across reads is no longer drawn (it was drawn badly as its own cell),
   and Prepend + letter draws only the Prepend. Not a regression in cluster rendering itself.
-  Proposed: schedule cluster rendering to Task 104 (text sizing renders multi-code-point cells)
-  or a new rendering task. Schedule: maintainer ruling.
+  **Ruling: a regression of this branch that must not merge** (attached Devanagari / Thai
+  vowel signs, NFD accents and Hebrew points would become invisible). New subtask 134.17.
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 
