@@ -1206,7 +1206,7 @@ Amendments (maintainer, 2026-12-05):
 
 Verification: the standard suite, `cargo xtask check-windows`, the captures above.
 
-**Done (134.17, capture pending).** `segment_line` appends every code point of a cell (width on
+**Done (134.17; capture under 134.17b, gate passed).** `segment_line` appends every code point of a cell (width on
 the first, 0 on the rest); a glyph belongs to the cell its cluster's char starts (handles merged
 and unmerged harfrust clusters and right-to-left mark-before-base output); later glyphs of a
 cell get width 0 and sit at the cell origin plus earlier advances and their own offsets (stored
@@ -1217,6 +1217,15 @@ alternating with ASCII), identical workload uncommitted in the base worktree (AP
 differences). Selection copy (`Buffer::extract_text`) and search (`extract_row_string`) already
 emit whole clusters (tests added). Known limits: tall stacked marks can be clipped at the cell
 top; a ZWJ sequence the face does not ligate draws its parts side by side.
+
+#### 134.17b — Shaping cost of whole-cluster rendering
+
+Added after the final capture (`c8a3442b`) failed the gate on shaping rows. Contract and record
+in "134 benchmark record": the diagnosis, the user rulings for candidates A–D and E, the
+`iter_batched_ref` methodology change, and the capture.
+
+**Done.** A–D `abb1005a`, bench methodology `43823738`, E `e279ceae`; capture `50e190b9`
+(gate passed), cluster-row profile `b8ddcbd3`.
 
 ### Cleanup entries (Task 134)
 
@@ -1518,6 +1527,8 @@ top; a ZWJ sequence the face does not ligate draws its parts side by side.
   Per-burst counters (data, load ~4–5): cycles 154.6k base / 165.5k before / 134.3k fix;
   instructions 667.8k / 681.5k / 593.9k; L1 misses 10.8k / 15.5k / 11.1k; copy calls 884 / 1099
   / 671.
+- **Closed (2026-12-05).** The final capture (`c8a3442b`) has the C12 rows faster than base
+  (-11% to -22%); see "134 benchmark record".
 
 #### Final review findings (reviewer pass, 2026-12-05) and proposed dispositions
 
@@ -1533,7 +1544,8 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   equivalent. If kitty's code tests the base, that is recorded as a difference from kitty
   (spec-first). Schedule: Task 134.
   **Done.** VS15 tests the last code point like VS16; tests pin base + mark + VS15 (stays two
-  columns) and the VS16 equivalent; the kitty reference corrected.
+  columns) and the VS16 equivalent; the kitty reference corrected, with difference 5 (kitty
+  tests the base, 134.1 finding 3(c)).
 - **134.C14 (R2) — REP after a dropped attach repeats text that was never drawn.**
   `handle_data` sets `last_graphic_char` from the attach even when `apply_attach` leaves an
   image cell untouched. Proposed fix: `apply_attach` returns an outcome enum; update
@@ -1607,8 +1619,8 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   and the `unicode-17` data path). Proposed: derive the path from the constant. Schedule:
   Task 134.
   **Done.** The xtask derives `freminal-common/data/unicode-<major>/` from `UNICODE_VERSION`;
-  the conformance test path uses the crate's `UNICODE_VERSION` too, and the docs no longer
-  name the directory literally.
+  the conformance test path uses the crate's `UNICODE_VERSION` too, and the source docs and
+  the kitty reference name it as `unicode-<major>` (`ATTRIBUTIONS.md` keeps the real path).
 - **134.C27 (R15) — only a cell's first code point is drawn** (`shaping.rs` `tchar_to_char`); a
   mark that now attaches across reads is no longer drawn (it was drawn badly as its own cell),
   and Prepend + letter draws only the Prepend. Not a regression in cluster rendering itself.
@@ -1692,6 +1704,19 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   Approach: check that the pair can be placed before clearing. Test via the attach unit
   module. Schedule: Task 134, with the nits batch.
   **Done.** Both widen paths check the pair fits before clearing images (two unit tests).
+- **134.C35 (second final review, 2026-12-06; findings F1–F15).** No blocking findings.
+  Docs and bookkeeping fixed in the same commit as this entry: F1 (both cluster-table caps in
+  the kitty reference), F2 (VS15 difference 5), F8 (134.17 status), F9 (134.17b heading),
+  F10 (134.C12 closed), F11 (C26 note). Code, in a follow-up batch in Task 134: F3 (line-level
+  test mixing fast-path and general runs against a forced-general reference), F6 (wrap-path
+  widen checks the fit before blanking or clearing, `Ignored` otherwise), F7
+  (`AttachOutcome::Ignored` doc), F12 (no exact `Vec` capacity assertion), F13 (no caching of
+  `None` units-per-em), F14 (placement code and its tests move to `shaping/placement.rs`), F15
+  (`last().copied()` in the fast path). F4: a quiet capture of `handle_incoming_data`,
+  `bench_sustained_output_at_capacity`, `shaping_*` and `shape_placeholder_line` against
+  `f171cf67` after that batch, plus the C31 cluster-row counters. F5 (cross-references in the
+  Task 136 stub for 134.C9 and in `PLAN_VERSION_130_3.md` Task 104 for 134.C28) is outside the
+  Task 134 section: passed to the orchestrator.
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 
