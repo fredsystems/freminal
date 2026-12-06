@@ -9,7 +9,7 @@ use freminal_common::keybindings::KeyAction;
 use tracing::debug;
 
 use super::TabBarAction;
-use super::chrome_damage::{TabActivity, TabBellDot};
+use super::chrome_damage::{RecordingDot, TabActivity, TabBellDot};
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::tabs::Tab;
@@ -35,6 +35,17 @@ impl super::FreminalGui {
             btn
         }
     }
+    /// The recording dot the menu bar draws right now. The single definition:
+    /// the bar draws the dot from it and the chrome-damage sample diffs it, so
+    /// the two cannot disagree about what was drawn.
+    pub(super) fn recording_dot(&self) -> RecordingDot {
+        if self.is_recording() {
+            RecordingDot::Shown
+        } else {
+            RecordingDot::Hidden
+        }
+    }
+
     /// Show the top menu bar.
     ///
     /// Contains a "Freminal" menu with Settings and Quit entries, a "Tab"
@@ -148,7 +159,7 @@ impl super::FreminalGui {
                 .active_tab()
                 .active_pane()
                 .is_some_and(|p| p.echo_off.load(std::sync::atomic::Ordering::Relaxed));
-        let show_rec = self.is_recording();
+        let show_rec = self.recording_dot() == RecordingDot::Shown;
 
         if show_lock || show_rec {
             // Semantic indicator colors come from the centralized themed

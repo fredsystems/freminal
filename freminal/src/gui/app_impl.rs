@@ -212,6 +212,10 @@ struct FrameDamageObservations {
     /// could not be resolved this frame), reused by the frame-attribution
     /// diagnostic stats that follow in `central_body`.
     active_pane_damage: Option<crate::gui::renderer::PaneFrameDamage>,
+    /// The per-pane popups (context menu, command-history palette) open after
+    /// the panes were drawn, in layout order. Reused as
+    /// `ChromeSignalInputs::pane_popups`.
+    pane_popups: Vec<chrome_damage::OpenPopup>,
 }
 
 /// Decide this frame's partial-present [`freminal_windowing::FrameDamage`], extracted
@@ -355,6 +359,7 @@ fn stage_frame_damage(
     let mut active_pane_damage: Option<crate::gui::renderer::PaneFrameDamage> = None;
     let mut per_pane_damage: Vec<frame_damage::PaneDamageInput> =
         Vec::with_capacity(pane_layout.len());
+    let mut pane_popups: Vec<chrome_damage::OpenPopup> = Vec::new();
     for (pane_id, _) in pane_layout {
         let Some(pane) = active_tab.pane_tree.find(*pane_id) else {
             // A pane in the layout we cannot resolve -> be safe. This also
@@ -375,14 +380,25 @@ fn stage_frame_damage(
         // `chrome_damage::pane_forces_foreground_overlay_open` (a pure,
         // named-input decision) so this OR-scan is unit-testable without a
         // full pane tree.
+        let context_menu_open = pane.view_state.context_menu_pos.is_some();
+        let command_history_open = pane.view_state.command_history.is_open;
         foreground_overlay_open |= chrome_damage::pane_forces_foreground_overlay_open(
             chrome_damage::PaneForegroundOverlayInputs {
-                context_menu_open: pane.view_state.context_menu_pos.is_some(),
-                command_history_open: pane.view_state.command_history.is_open,
+                context_menu_open,
+                command_history_open,
                 hover_tooltip_active: pane.render_cache.hover_tooltip_active(),
                 search_overlay_safety: pane.render_cache.search_overlay_safety(),
             },
         );
+        // Read after the pane was drawn, so a popup that closed during its own
+        // draw pass is already absent; the chrome-damage snapshot diffs this
+        // set against the previous frame's.
+        if context_menu_open {
+            pane_popups.push(chrome_damage::OpenPopup::ContextMenu(*pane_id));
+        }
+        if command_history_open {
+            pane_popups.push(chrome_damage::OpenPopup::CommandHistory(*pane_id));
+        }
         if *pane_id == active_pane_id {
             active_pane_damage = Some(pane.render_cache.last_frame_cursor_damage.clone());
         }
@@ -406,6 +422,7 @@ fn stage_frame_damage(
             foreground_overlay_open,
             per_pane_damage,
             active_pane_damage,
+            pane_popups,
         },
     )
 }
@@ -449,6 +466,17 @@ struct ChromeSignalInputs {
     chrome_warming_up: bool,
     /// Forwarded to `ChromeSignals::foreground_overlay_open`.
     foreground_overlay_open: bool,
+    /// Whether the menu bar drew an expanded dropdown this frame; part of the
+    /// popup set behind `ChromeSignals::popup_presence_changed`.
+    menu_dropdown: chrome_damage::MenuDropdown,
+    /// The per-pane popups open this frame (see
+    /// `FrameDamageObservations::pane_popups`); part of the popup set behind
+    /// `ChromeSignals::popup_presence_changed`.
+    pane_popups: Vec<chrome_damage::OpenPopup>,
+    /// Whether the menu bar drew its recording dot this frame, as sampled right
+    /// after the bar was drawn; diffed into
+    /// `ChromeSignals::recording_dot_changed`.
+    recording_dot: chrome_damage::RecordingDot,
 }
 
 /// Stage this frame's [`chrome_damage::ChromeTabSnapshot`] and the
@@ -495,6 +523,17 @@ fn stage_chrome_signals(
         zoomed_pane,
         layout: drawn_layout,
         broadcast_input: win.tabs.active_tab().broadcast_input,
+        popups: chrome_damage::PopupPresence::sample(
+            inputs.menu_dropdown,
+            win.renaming_tab,
+            &inputs.pane_popups,
+        ),
+        bell_flash: if per_pane_damage.iter().any(|p| p.bell_active) {
+            chrome_damage::BellFlash::Active
+        } else {
+            chrome_damage::BellFlash::Idle
+        },
+        recording_dot: inputs.recording_dot,
     };
     let chrome_tab_diff =
         chrome_damage::diff_tab_snapshots(&win.prev_chrome_tab_snapshot, &chrome_tab_snapshot);
@@ -515,6 +554,9 @@ fn stage_chrome_signals(
         focus_changed: inputs.chrome_focus_changed,
         warming_up: inputs.chrome_warming_up,
         foreground_overlay_open: inputs.foreground_overlay_open,
+        popup_presence_changed: chrome_tab_diff.popup_presence_changed,
+        bell_flash_cleared: chrome_tab_diff.bell_flash_cleared,
+        recording_dot_changed: chrome_tab_diff.recording_dot_changed,
     };
 
     (chrome_tab_snapshot, chrome_signals)
@@ -1975,6 +2017,19 @@ impl freminal_windowing::App for FreminalGui {
             self.dispatch_tab_bar_action(menu_action, &mut win);
             menu_open
         };
+        // What the menu bar drew, sampled right after it: the dropdown (its
+        // content is gone the frame it closes) and the recording dot, which the
+        // bar reads last and which a menu click can toggle during the same draw.
+        let drawn_menu_dropdown = if any_menu_open {
+            chrome_damage::MenuDropdown::Open
+        } else {
+            chrome_damage::MenuDropdown::Closed
+        };
+        let drawn_recording_dot = if self.config.ui.hide_menu_bar {
+            chrome_damage::RecordingDot::Hidden
+        } else {
+            self.recording_dot()
+        };
 
         // What the tab bar is about to show. The window-command drain in
         // `central_body` below rewrites tab titles and bell dots after the bar
@@ -3325,6 +3380,7 @@ impl freminal_windowing::App for FreminalGui {
             let foreground_overlay_open = damage_obs.foreground_overlay_open;
             let per_pane_damage = damage_obs.per_pane_damage;
             let active_pane_damage = damage_obs.active_pane_damage;
+            let pane_popups = damage_obs.pane_popups;
 
             // Frame-profiling harness (feature-gated).
             //
@@ -3429,6 +3485,7 @@ impl freminal_windowing::App for FreminalGui {
                 chrome_damage::ChromeLayoutSample::of(
                     win.published.chrome_head_rects(),
                     available_rect,
+                    &pane_layout,
                 ),
                 &pane_layout,
                 zoomed_pane,
@@ -3444,6 +3501,9 @@ impl freminal_windowing::App for FreminalGui {
                     chrome_focus_changed,
                     chrome_warming_up,
                     foreground_overlay_open,
+                    menu_dropdown: drawn_menu_dropdown,
+                    pane_popups,
+                    recording_dot: drawn_recording_dot,
                 },
             );
             win.prev_chrome_tab_snapshot = chrome_tab_snapshot;
@@ -4241,13 +4301,13 @@ impl freminal_windowing::App for FreminalGui {
                     // Which individual `ChromeSignals` field(s) fired,
                     // cumulative since window creation, name=count joined --
                     // only the non-zero entries (see
-                    // `format_nonzero_counts`'s doc for why: 15
+                    // `format_nonzero_counts`'s doc for why: 18
                     // separate structured fields would be unreadable on the
                     // common case where only 1-2 signals ever fire, e.g. an
                     // idle blinking cursor should show "none" here every
                     // flush once past warm-up).
                     chrome_signals_fired = %super::window::FrameStats::format_nonzero_counts(
-                        &std::array::from_fn::<_, 15, _>(|i| {
+                        &std::array::from_fn::<_, 18, _>(|i| {
                             (
                                 chrome_damage::ChromeSignals::default().named_fields()[i].0,
                                 stats.chrome_signal_fired_counts[i],
@@ -5896,6 +5956,9 @@ mod tab_label_damage_tests {
             chrome_focus_changed: false,
             chrome_warming_up: false,
             foreground_overlay_open: false,
+            menu_dropdown: chrome_damage::MenuDropdown::Closed,
+            pane_popups: Vec::new(),
+            recording_dot: chrome_damage::RecordingDot::Hidden,
         }
     }
 
@@ -6028,6 +6091,7 @@ mod tab_label_damage_tests {
         ChromeLayoutSample::of(
             Some(&[bar(0.0), bar(tab_bar_y)]),
             egui::Rect::from_min_max(egui::pos2(0.0, 28.0), egui::pos2(800.0, 572.0)),
+            &[],
         )
     }
 
@@ -6080,29 +6144,30 @@ mod tab_label_damage_tests {
 
 #[cfg(test)]
 mod popup_and_geometry_damage_tests {
-    //! Decision-level characterisation of frames whose only visible change is
-    //! something *disappearing* or *moving*, run through the real
-    //! `stage_frame_damage` / `stage_chrome_signals` / `decide_chrome_damage` /
-    //! `compose_with_chrome_damage` chain.
+    //! Decision-level tests of frames whose only visible change is something
+    //! *disappearing*, *moving* or *appearing in the menu bar*, run through the
+    //! real `stage_frame_damage` / `stage_chrome_signals` /
+    //! `decide_chrome_damage` / `compose_with_chrome_damage` chain.
     //!
     //! The pixel harnesses cannot reach these cases: the GL harness in
     //! `renderer/pixel_harness.rs` never builds an egui context, and the egui
     //! harness in `freminal-windowing` paints hand-written UI closures, whereas
-    //! the popups and dividers here are produced inside
+    //! the popups, dividers and menu bar here are produced inside
     //! `FreminalTerminalWidget::show`, the menu bar and `update()`, which need
     //! a live window, panes and PTY channels. A harness test with a made-up
     //! popup would only restate that `FrameDamage::None` paints nothing; the
-    //! open question is what freminal *decides* on these frames, which these
-    //! tests answer from the real decision code.
+    //! question is what freminal *decides* on these frames, which these tests
+    //! answer from the real decision code.
     //!
-    //! Each `*_reports_no_damage` test records the **current** decision for a
-    //! frame on which pixels the previous frame put on screen must change. It
-    //! is a characterisation of a gap: the day the gap is closed the test is
-    //! inverted (the frame must present), not deleted.
+    //! Each test checks both halves: the frame on which the pixels the previous
+    //! frame put on screen must change presents, and the next idle frame
+    //! returns to presenting nothing, so no idle repaint is added.
 
     use super::{ChromeSignalInputs, FrameDamageInputs, stage_chrome_signals, stage_frame_damage};
     use crate::gui::FreminalGui;
-    use crate::gui::chrome_damage::{self, ChromeLayoutSample, TabBarSample};
+    use crate::gui::chrome_damage::{
+        self, ChromeLayoutSample, MenuDropdown, RecordingDot, TabBarSample,
+    };
     use crate::gui::frame_damage::compose_with_chrome_damage;
     use crate::gui::panes::PaneId;
     use crate::gui::test_support::gui_with_windows;
@@ -6114,6 +6179,8 @@ mod popup_and_geometry_damage_tests {
     /// Everything one frame decides, from the state `win` is in.
     struct Frame {
         overlay_open: bool,
+        menu_dropdown: MenuDropdown,
+        recording_dot: RecordingDot,
         layout: Vec<(PaneId, egui::Rect)>,
     }
 
@@ -6161,7 +6228,7 @@ mod popup_and_geometry_damage_tests {
         let (snapshot, signals) = stage_chrome_signals(
             win,
             TabBarSample::sample(&win.tabs, TabTitlePolicy::Prefix, ": "),
-            ChromeLayoutSample::default(),
+            ChromeLayoutSample::of(None, rect((0.0, 0.0), (800.0, 600.0)), &frame.layout),
             &frame.layout,
             None,
             &observed.per_pane_damage,
@@ -6176,6 +6243,9 @@ mod popup_and_geometry_damage_tests {
                 chrome_focus_changed: false,
                 chrome_warming_up: false,
                 foreground_overlay_open: observed.foreground_overlay_open,
+                menu_dropdown: frame.menu_dropdown,
+                pane_popups: observed.pane_popups,
+                recording_dot: frame.recording_dot,
             },
         );
         win.prev_chrome_tab_snapshot = snapshot;
@@ -6185,14 +6255,17 @@ mod popup_and_geometry_damage_tests {
         )
     }
 
-    fn quiet_frame(win: &PerWindowState) -> Frame {
+    fn quiet_frame_for(pane: PaneId) -> Frame {
         Frame {
             overlay_open: false,
-            layout: vec![(
-                win.tabs.active_tab().active_pane,
-                rect((0.0, 0.0), (800.0, 600.0)),
-            )],
+            menu_dropdown: MenuDropdown::Closed,
+            recording_dot: RecordingDot::Hidden,
+            layout: vec![(pane, rect((0.0, 0.0), (800.0, 600.0)))],
         }
+    }
+
+    fn quiet_frame(win: &PerWindowState) -> Frame {
+        quiet_frame_for(win.tabs.active_tab().active_pane)
     }
 
     /// A window that has drawn one frame and is now idle: the next frame with
@@ -6226,7 +6299,7 @@ mod popup_and_geometry_damage_tests {
     // ── a popup closing ──────────────────────────────────────────────────
 
     #[test]
-    fn the_frame_that_closes_the_context_menu_reports_no_damage() {
+    fn the_frame_that_closes_the_context_menu_presents() {
         let (gui, mut win) = settled();
 
         view_state(&mut win).context_menu_pos = Some(egui::pos2(100.0, 100.0));
@@ -6237,14 +6310,18 @@ mod popup_and_geometry_damage_tests {
         // clears the position in the same pass; the level read afterwards is
         // already false.
         view_state(&mut win).context_menu_pos = None;
-        assert_nothing_presented(
+        assert_presents(
             &composed(&gui, &mut win, &frame),
             "the frame that closes the context menu",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &frame),
+            "the idle frame after the context menu closed",
         );
     }
 
     #[test]
-    fn the_frame_that_closes_the_command_history_reports_no_damage() {
+    fn the_frame_that_closes_the_command_history_presents() {
         let (gui, mut win) = settled();
 
         view_state(&mut win).command_history.is_open = true;
@@ -6252,56 +6329,89 @@ mod popup_and_geometry_damage_tests {
         assert_presents(&composed(&gui, &mut win, &frame), "palette open");
 
         view_state(&mut win).command_history.close();
-        assert_nothing_presented(
+        assert_presents(
             &composed(&gui, &mut win, &frame),
             "the frame that closes the command history palette",
         );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &frame),
+            "the idle frame after the palette closed",
+        );
     }
 
-    /// Menu-bar dropdowns and the tab rename editor reach the decision only as
-    /// the level `ui_overlay_open`, which is read after they have closed.
+    /// A menu-bar dropdown reaches the decision as the level `ui_overlay_open`,
+    /// which is false by the time the frame that closes it is staged.
     #[test]
-    fn the_frame_that_closes_a_menu_or_the_rename_editor_reports_no_damage() {
+    fn the_frame_that_closes_a_menu_dropdown_presents() {
         let (gui, mut win) = settled();
 
         let mut open = quiet_frame(&win);
         open.overlay_open = true;
+        open.menu_dropdown = MenuDropdown::Open;
         assert_presents(&composed(&gui, &mut win, &open), "dropdown open");
 
         let closed = quiet_frame(&win);
+        assert_presents(
+            &composed(&gui, &mut win, &closed),
+            "the frame that closes a menu dropdown",
+        );
         assert_nothing_presented(
             &composed(&gui, &mut win, &closed),
-            "the frame that closes a menu dropdown or the rename editor",
+            "the idle frame after the dropdown closed",
         );
     }
 
-    // ── something moving or clearing ─────────────────────────────────────
+    #[test]
+    fn the_frame_that_closes_the_tab_rename_editor_presents() {
+        let (gui, mut win) = settled();
+
+        win.renaming_tab = Some(win.tabs.active_tab().id);
+        let mut open = quiet_frame(&win);
+        open.overlay_open = true;
+        assert_presents(&composed(&gui, &mut win, &open), "rename editor open");
+
+        win.renaming_tab = None;
+        let closed = quiet_frame(&win);
+        assert_presents(
+            &composed(&gui, &mut win, &closed),
+            "the frame that closes the tab rename editor",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &closed),
+            "the idle frame after the rename editor closed",
+        );
+    }
+
+    // ── something moving, clearing or appearing ──────────────────────────
 
     /// A keyboard pane resize moves the divider with no pointer motion, no
     /// drag, and no change of pane ids, zoom, window size or chrome layout.
-    /// `stage_chrome_signals` reads only the pane *ids* out of the layout.
     #[test]
-    fn a_pane_divider_that_moved_reports_no_damage() {
+    fn a_pane_divider_that_moved_presents() {
         let (gui, mut win) = settled();
         let active = win.tabs.active_tab().active_pane;
         let at = |split: f32| Frame {
-            overlay_open: false,
             layout: vec![(active, rect((0.0, 0.0), (split, 600.0)))],
+            ..quiet_frame_for(active)
         };
 
-        assert_nothing_presented(
+        assert_presents(
             &composed(&gui, &mut win, &at(300.0)),
             "divider moved from 800 to 300",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &at(300.0)),
+            "the idle frame after the divider moved",
         );
     }
 
     /// The last frame of a focused bell flash is the one on which
     /// `paint_bell_flash` finds the fade elapsed and clears `bell_since`
     /// without painting; the damage input is read from `bell_since` after
-    /// that, so the frame reports no bell. The frame before it painted a
-    /// faint tint that nothing then repaints.
+    /// that, so the level reports no bell. The frame before it painted a
+    /// faint tint that nothing else repaints.
     #[test]
-    fn the_frame_that_clears_the_bell_flash_reports_no_damage() {
+    fn the_frame_that_clears_the_bell_flash_presents() {
         let (gui, mut win) = settled();
 
         view_state(&mut win).bell_since = Some(std::time::Instant::now());
@@ -6309,9 +6419,41 @@ mod popup_and_geometry_damage_tests {
         assert_presents(&composed(&gui, &mut win, &frame), "bell fading");
 
         view_state(&mut win).bell_since = None;
-        assert_nothing_presented(
+        assert_presents(
             &composed(&gui, &mut win, &frame),
             "the frame that clears the bell flash",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &frame),
+            "the idle frame after the bell flash cleared",
+        );
+    }
+
+    /// Recording toggled by the keyboard with the recording toast disabled
+    /// leaves the menu bar as the only thing that changes.
+    #[test]
+    fn a_recording_toggle_presents_the_menu_bar_dot() {
+        let (gui, mut win) = settled();
+
+        let mut recording = quiet_frame(&win);
+        recording.recording_dot = RecordingDot::Shown;
+        assert_presents(
+            &composed(&gui, &mut win, &recording),
+            "the frame that first draws the recording dot",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &recording),
+            "the idle frame while recording",
+        );
+
+        let stopped = quiet_frame(&win);
+        assert_presents(
+            &composed(&gui, &mut win, &stopped),
+            "the frame that stops drawing the recording dot",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &stopped),
+            "the idle frame after recording stopped",
         );
     }
 }

@@ -796,13 +796,13 @@ pub(super) struct FrameStats {
     #[cfg(feature = "frame-profiling")]
     pub(super) phase_app_update_max: std::time::Duration,
     /// Frame-profiling diagnostic: cumulative per-frame fired count for
-    /// each of the 15 `chrome_damage::ChromeSignals` fields, indexed
+    /// each of the 18 `chrome_damage::ChromeSignals` fields, indexed
     /// the SAME as `ChromeSignals::named_fields()`'s array order (see that
     /// method's doc for the exhaustiveness guarantee this indexing relies
     /// on). Incremented in `app_impl.rs` right after
     /// `win.published`'s chrome signals are published for the frame.
     #[cfg(feature = "frame-profiling")]
-    pub(super) chrome_signal_fired_counts: [u64; 15],
+    pub(super) chrome_signal_fired_counts: [u64; 18],
 
     // ── Pointer-motion repaint-gate condition counters (diagnostic;
     // feature-gated) ────────────────────────────────────────────────────

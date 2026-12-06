@@ -6311,6 +6311,14 @@ Scope: the GUI files those entries name, tests. What: the fixes they describe; t
 `popup_and_geometry_damage_tests` characterisation tests are inverted to "the frame
 presents", not deleted.
 
+Done: `ChromeSignals` gains `popup_presence_changed` (C10, GLOBAL: the open-popup set as drawn,
+diffed frame to frame), `bell_flash_cleared` (C12, BOUNDABLE-WITH-WORK presenting in full: the
+in-flash frames are already full and the pane geometry lives only in `show()`) and
+`recording_dot_changed` (C13, sampled as the menu bar drew it via the one `recording_dot()`);
+`ChromeLayoutSample` records pane rects (C11, BOUNDABLE-WITH-WORK presenting in full: chrome
+damage has no bounded form). The characterisation tests are inverted (the frame presents; the
+next idle frame is `None`). Frame-profiling counters widened to eighteen.
+
 **Benchmark gate (orchestrator ruling).** No bench covers the damage decision; Task 153 adds
 one shared damage-decision group to `freminal/benches/render_loop_bench.rs` (no second bench
 here). Before this branch merges, report "ready for capture" with that group (and any bench
@@ -6384,14 +6392,14 @@ at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
   decision level, not by pixels (the pixel harnesses cannot drive egui chrome from `update()`).
   Fix: a closed-popup transition (the overlays' presence sampled before and after, like
   `DismissiblePresence`), GLOBAL as chrome overlays are today. Verify: invert the
-  characterisation tests to "the closing frame presents". Scheduled (orchestrator ruling): 155.2m.
+  characterisation tests to "the closing frame presents". Scheduled (orchestrator ruling): 155.2m. Fixed in 155.2m.
 - **155.C11** — A pane divider moved by keyboard resize is not damaged when the PTY grid does
   not change (same pane ids, zoom and bars). Decision-level confirmed. Fix: pane rects in
-  `ChromeLayoutSample`. Verify: inverted characterisation test. Scheduled (orchestrator ruling): 155.2m.
+  `ChromeLayoutSample`. Verify: inverted characterisation test. Scheduled (orchestrator ruling): 155.2m. Fixed in 155.2m.
 - **155.C12** — The bell flash's clear frame is not forced to present: `bell_since` is cleared
   before `stage_frame_damage` reads it, so a tint of at most about 6/255 can remain.
   Decision-level confirmed. Fix: a "bell cleared this frame" damage edge. Verify: inverted
-  characterisation test. Scheduled (orchestrator ruling): 155.2m.
+  characterisation test. Scheduled (orchestrator ruling): 155.2m. Fixed in 155.2m.
 - **155.C13** — The menu-bar REC dot has no chrome signal, so a keyboard toggle with the
   recording toast disabled can leave it stale. Code-read only (no test: recording state is not
   a chrome-signal input and a recording handle cannot be built in a unit test). Fix: recording
