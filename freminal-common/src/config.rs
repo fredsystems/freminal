@@ -43,6 +43,7 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     pub chrome: ChromeConfig,
     pub progress: ProgressConfig,
+    pub keyboard: KeyboardConfig,
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
 
@@ -90,6 +91,7 @@ impl Default for Config {
             notifications: NotificationsConfig::default(),
             chrome: ChromeConfig::default(),
             progress: ProgressConfig::default(),
+            keyboard: KeyboardConfig::default(),
             keybindings: KeybindingsConfig::default(),
             managed_by: None,
             startup: StartupConfig::default(),
@@ -1689,6 +1691,58 @@ pub fn shell_integration_dir() -> Option<ShellIntegrationDir> {
 }
 
 // ------------------------------------------------------------------------------------------------
+//  Keyboard
+// ------------------------------------------------------------------------------------------------
+
+/// Which macOS Option keys act as Alt for terminal input.
+///
+/// By default macOS Option composes characters (Option+B types `∫`).  Making
+/// an Option key act as Alt instead makes it send an ESC-prefixed sequence
+/// (Option+B sends ESC `b`), which is what shells and editors expect for
+/// word-wise movement and Meta bindings.  An Option key acting as Alt no
+/// longer composes characters, so any character or dead key only reachable
+/// through that key is unavailable.
+///
+/// Only meaningful on macOS; every other platform ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MacosOptionAsAlt {
+    /// Both Option keys compose characters (the macOS default).
+    #[default]
+    None,
+    /// The left Option key acts as Alt; the right one keeps composing
+    /// characters.
+    Left,
+    /// The right Option key acts as Alt; the left one keeps composing
+    /// characters.
+    Right,
+    /// Both Option keys act as Alt.
+    Both,
+}
+
+/// Configuration for keyboard input handling.
+///
+/// ```toml
+/// [keyboard]
+/// macos_option_as_alt = "none"
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyboardConfig {
+    /// Which macOS Option keys act as Alt: `"none"` (default), `"left"`,
+    /// `"right"` or `"both"`.  Ignored on other platforms.
+    pub macos_option_as_alt: MacosOptionAsAlt,
+}
+
+impl Default for KeyboardConfig {
+    fn default() -> Self {
+        Self {
+            macos_option_as_alt: MacosOptionAsAlt::None,
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
 //  Keybindings
 // ------------------------------------------------------------------------------------------------
 
@@ -1754,6 +1808,7 @@ struct ConfigPartial {
     pub notifications: Option<NotificationsConfig>,
     pub chrome: Option<ChromeConfig>,
     pub progress: Option<ProgressConfig>,
+    pub keyboard: Option<KeyboardConfig>,
     pub keybindings: Option<KeybindingsConfig>,
     pub managed_by: Option<String>,
     pub startup: Option<StartupConfig>,
@@ -1842,6 +1897,9 @@ impl Config {
         }
         if let Some(progress) = partial.progress {
             self.progress = progress;
+        }
+        if let Some(keyboard) = partial.keyboard {
+            self.keyboard = keyboard;
         }
         if let Some(keybindings) = partial.keybindings {
             // Merge override maps: later layers add to / overwrite earlier ones.
@@ -3771,6 +3829,7 @@ mode = "none"
         original.notifications.osc99_filters = vec!["title:^build".to_owned()];
         original.chrome.profile = crate::gui_theme::StyleProfile::Retro;
         original.progress.enabled = !Config::default().progress.enabled;
+        original.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
         original
             .keybindings
             .overrides
@@ -3888,6 +3947,11 @@ mode = "none"
             "progress section dropped"
         );
         assert_eq!(
+            loaded.keyboard.macos_option_as_alt,
+            MacosOptionAsAlt::Both,
+            "keyboard section dropped"
+        );
+        assert_eq!(
             loaded.keybindings.overrides.get("copy").map(String::as_str),
             Some("Ctrl+Shift+C"),
             "keybindings section dropped"
@@ -3930,6 +3994,7 @@ mode = "none"
             notifications: _,
             chrome: _,
             progress: _,
+            keyboard: _,
             keybindings: _,
             managed_by: _,
             startup: _,
@@ -4169,6 +4234,90 @@ mode = "both"
         let deserialized: Config =
             toml::from_str(&toml_str).expect("serialized TOML should round-trip");
         assert_eq!(deserialized.bell.mode, BellMode::Both);
+    }
+
+    // ── Keyboard config tests ────────────────────────────────────────
+
+    #[test]
+    fn keyboard_config_defaults_to_none() {
+        assert_eq!(
+            KeyboardConfig::default().macos_option_as_alt,
+            MacosOptionAsAlt::None
+        );
+        assert_eq!(
+            Config::default().keyboard.macos_option_as_alt,
+            MacosOptionAsAlt::None
+        );
+    }
+
+    #[test]
+    fn keyboard_section_absent_gives_none() {
+        let cfg = Config::from_toml_str("[font]\nsize = 14.0\n").expect("valid config");
+        assert_eq!(cfg.keyboard.macos_option_as_alt, MacosOptionAsAlt::None);
+    }
+
+    #[test]
+    fn keyboard_section_present_but_empty_gives_none() {
+        let cfg = Config::from_toml_str("[keyboard]\n").expect("valid config");
+        assert_eq!(cfg.keyboard.macos_option_as_alt, MacosOptionAsAlt::None);
+    }
+
+    #[test]
+    fn keyboard_macos_option_as_alt_parses_each_value_through_the_load_path() {
+        for (text, expected) in [
+            ("none", MacosOptionAsAlt::None),
+            ("left", MacosOptionAsAlt::Left),
+            ("right", MacosOptionAsAlt::Right),
+            ("both", MacosOptionAsAlt::Both),
+        ] {
+            let toml_str = format!("[keyboard]\nmacos_option_as_alt = \"{text}\"\n");
+            let cfg = Config::from_toml_str(&toml_str).expect("valid config");
+            assert_eq!(
+                cfg.keyboard.macos_option_as_alt, expected,
+                "value {text:?} parsed to the wrong variant"
+            );
+        }
+    }
+
+    #[test]
+    fn keyboard_macos_option_as_alt_serializes_as_snake_case() {
+        for (value, text) in [
+            (MacosOptionAsAlt::None, "none"),
+            (MacosOptionAsAlt::Left, "left"),
+            (MacosOptionAsAlt::Right, "right"),
+            (MacosOptionAsAlt::Both, "both"),
+        ] {
+            let mut cfg = Config::default();
+            cfg.keyboard.macos_option_as_alt = value;
+            let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+            assert!(
+                toml_str.contains(&format!("macos_option_as_alt = \"{text}\"")),
+                "expected macos_option_as_alt = {text:?} in:\n{toml_str}"
+            );
+        }
+    }
+
+    #[test]
+    fn keyboard_config_roundtrip() {
+        let mut cfg = Config::default();
+        cfg.keyboard.macos_option_as_alt = MacosOptionAsAlt::Left;
+
+        let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+        let deserialized: Config =
+            toml::from_str(&toml_str).expect("serialized TOML should round-trip");
+        assert_eq!(
+            deserialized.keyboard.macos_option_as_alt,
+            MacosOptionAsAlt::Left
+        );
+    }
+
+    #[test]
+    fn keyboard_macos_option_as_alt_rejects_unknown_value() {
+        let result = Config::from_toml_str("[keyboard]\nmacos_option_as_alt = \"middle\"\n");
+        assert!(
+            matches!(result, Err(ConfigError::ParseStr { .. })),
+            "an unknown macos_option_as_alt value must be rejected, got {result:?}"
+        );
     }
 
     // ── Security config tests ────────────────────────────────────────

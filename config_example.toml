@@ -634,6 +634,29 @@ limit = 10000
 # first_run_complete = false
 
 ## ##############################################################################
+# KEYBOARD
+## ##############################################################################
+[keyboard]
+# macOS only; ignored on every other platform.
+#
+# By default macOS Option composes characters (Option+B types "∫"). This makes
+# the chosen Option key(s) act as Alt instead, so Option+B sends ESC b, which
+# shells and editors use for word-wise movement and Meta bindings.
+#
+# An Option key acting as Alt no longer composes characters, so any special
+# character or dead key that is only reachable through that key becomes
+# unavailable. Choosing "left" or "right" keeps the other Option key
+# composing characters.
+#
+# Values:
+#   "none"  - neither Option key acts as Alt (both compose characters)
+#   "left"  - the left Option key acts as Alt
+#   "right" - the right Option key acts as Alt
+#   "both"  - both Option keys act as Alt
+# Default: "none".
+# macos_option_as_alt = "none"
+
+## ##############################################################################
 # KEY BINDINGS
 ## ##############################################################################
 # Override the default key bindings. Each key is an action name, and the value

@@ -2505,6 +2505,11 @@ impl SettingsModal {
         // can display what each action is currently bound to.
         let effective_map = self.draft.build_binding_map().unwrap_or_default();
 
+        self.show_keyboard_options(ui);
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+
         ui.colored_label(
             ui.visuals().weak_text_color(),
             "Click a binding to change it.  Press the new key combination \
@@ -2526,6 +2531,36 @@ impl SettingsModal {
                     ui.end_row();
                 }
             });
+    }
+
+    /// Keyboard input options shown above the key-binding table.
+    fn show_keyboard_options(&mut self, ui: &mut Ui) {
+        ui.label("macOS Option as Alt:");
+        ComboBox::from_id_salt("keyboard_macos_option_as_alt")
+            .selected_text(macos_option_as_alt_label(
+                self.draft.keyboard.macos_option_as_alt,
+            ))
+            .show_ui(ui, |ui| {
+                for value in MACOS_OPTION_AS_ALT_CHOICES {
+                    ui.selectable_value(
+                        &mut self.draft.keyboard.macos_option_as_alt,
+                        value,
+                        macos_option_as_alt_label(value),
+                    )
+                    .clickable();
+                }
+            })
+            .response
+            .clickable();
+
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Applies on macOS only; ignored on other platforms.  An Option \
+             key acting as Alt sends ESC-prefixed sequences and no longer \
+             composes characters (Option+B sends ESC b instead of typing a \
+             special character).",
+        );
     }
 
     /// Handle the key-recording state machine.
@@ -3245,6 +3280,23 @@ const fn bell_mode_label(mode: config::BellMode) -> &'static str {
     }
 }
 
+/// Every `MacosOptionAsAlt` value, in the order the combo box lists them.
+const MACOS_OPTION_AS_ALT_CHOICES: [config::MacosOptionAsAlt; 4] = [
+    config::MacosOptionAsAlt::None,
+    config::MacosOptionAsAlt::Left,
+    config::MacosOptionAsAlt::Right,
+    config::MacosOptionAsAlt::Both,
+];
+
+const fn macos_option_as_alt_label(value: config::MacosOptionAsAlt) -> &'static str {
+    match value {
+        config::MacosOptionAsAlt::None => "None (compose characters)",
+        config::MacosOptionAsAlt::Left => "Left Option key",
+        config::MacosOptionAsAlt::Right => "Right Option key",
+        config::MacosOptionAsAlt::Both => "Both Option keys",
+    }
+}
+
 const fn notification_routing_label(routing: config::NotificationRouting) -> &'static str {
     match routing {
         config::NotificationRouting::Toast => "Toast",
@@ -3653,6 +3705,47 @@ mod tests {
         assert!(applied.notifications.enabled);
         assert_eq!(applied.notifications.command_finished_template, "{command}");
         assert!(applied.bell.on_command_finished);
+    }
+
+    #[test]
+    fn macos_option_as_alt_labels_are_distinct_and_cover_every_choice() {
+        let labels: Vec<&str> = MACOS_OPTION_AS_ALT_CHOICES
+            .iter()
+            .map(|v| macos_option_as_alt_label(*v))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "None (compose characters)",
+                "Left Option key",
+                "Right Option key",
+                "Both Option keys"
+            ]
+        );
+        assert_eq!(
+            MACOS_OPTION_AS_ALT_CHOICES[0],
+            config::MacosOptionAsAlt::default(),
+            "the first choice is the default"
+        );
+    }
+
+    #[test]
+    fn macos_option_as_alt_persists_through_draft() {
+        let mut modal = SettingsModal::new(None);
+        let mut cfg = Config::default();
+        cfg.keyboard.macos_option_as_alt = config::MacosOptionAsAlt::Right;
+        modal.open(&cfg, Vec::new(), false);
+        assert_eq!(
+            modal.draft.keyboard.macos_option_as_alt,
+            config::MacosOptionAsAlt::Right,
+            "the draft starts from the committed config"
+        );
+        modal.draft.keyboard.macos_option_as_alt = config::MacosOptionAsAlt::Both;
+        let applied = modal.draft.clone();
+        assert_eq!(
+            applied.keyboard.macos_option_as_alt,
+            config::MacosOptionAsAlt::Both
+        );
     }
 
     #[test]

@@ -190,6 +190,10 @@ let
         inherit (s.progress) enabled;
       };
 
+      keyboardSection = lib.filterAttrs (_: v: v != null) {
+        inherit (s.keyboard) macos_option_as_alt;
+      };
+
       keybindingsSection = s.keybindings;
 
       shaderSection = lib.filterAttrs (_: v: v != null) {
@@ -231,6 +235,7 @@ let
       // lib.optionalAttrs (progressSection != { }) { progress = progressSection; }
       // lib.optionalAttrs (startupSection != { }) { startup = startupSection; }
       // lib.optionalAttrs (onboardingSection != { }) { onboarding = onboardingSection; }
+      // lib.optionalAttrs (keyboardSection != { }) { keyboard = keyboardSection; }
       // lib.optionalAttrs (keybindingsSection != { }) { keybindings = keybindingsSection; };
     in
     result;
@@ -1262,6 +1267,29 @@ in
             skips or completes the overlay. Users can re-trigger the overlay
             at any time via Help -> Show Welcome.
             Null uses the default (false).
+          '';
+        };
+      };
+
+      keyboard = {
+        macos_option_as_alt = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "none"
+              "left"
+              "right"
+              "both"
+            ]
+          );
+          default = null;
+          description = ''
+            Which macOS Option keys act as Alt for terminal input, instead of
+            composing characters (Option+B then sends ESC b rather than typing
+            a special character). "none" leaves both Option keys composing;
+            "left" or "right" makes only that Option key act as Alt; "both"
+            makes both act as Alt. An Option key acting as Alt can no longer
+            type characters that need it. Ignored on other platforms.
+            Null uses the default ("none").
           '';
         };
       };
