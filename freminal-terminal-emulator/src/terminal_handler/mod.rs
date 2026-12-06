@@ -986,13 +986,15 @@ impl TerminalHandler {
     fn insert_text(&mut self, decoded: &str, prev_ref: Option<PrevCellRef>) {
         let (segmented, prev_cell) = self.segment_against_previous_cell(decoded, prev_ref);
         if let (Some(prev), Some(attach)) = (prev_cell, segmented.attach)
-            && self.buffer.apply_attach(prev, attach) == AttachOutcome::Applied
+            && let AttachOutcome::Applied(width) = self.buffer.apply_attach(prev, attach)
         {
-            // REP repeats what the cell now is, marks included. A dropped
-            // attach (an image cell) drew nothing, so REP keeps what it had.
+            // REP repeats what the cell now is, marks included, at the width
+            // it has now (a widen that could only store the text leaves it
+            // narrow). A dropped attach (an image cell) drew nothing, so REP
+            // keeps what it had.
             self.last_graphic_char = Some(Cluster {
                 text: attach.text,
-                width: attach.width,
+                width,
             });
         }
         if segmented.clusters.is_empty() {

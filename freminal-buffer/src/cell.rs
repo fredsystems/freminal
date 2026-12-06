@@ -27,21 +27,6 @@ pub enum CellRole {
     WideContinuation,
 }
 
-/// The cell a piece of text gets when nothing but the text itself decides its
-/// width.
-///
-/// The width is the text's [`TChar::natural_width`]: the width of its first
-/// code point under the terminal's width tables, with the variation-selector
-/// and spacing-mark effects of the code points after it. A cell never spans
-/// more than two columns, so there is no wider width to round down.
-#[must_use]
-pub fn natural_cluster(text: TChar) -> Cluster {
-    Cluster {
-        text,
-        width: text.natural_width(),
-    }
-}
-
 impl CellRole {
     /// The number of columns a cell with this role contributes to a row.
     ///
@@ -54,6 +39,21 @@ impl CellRole {
             Self::WideHead => 2,
             Self::WideContinuation => 0,
         }
+    }
+}
+
+/// The cell a piece of text gets when nothing but the text itself decides its
+/// width.
+///
+/// The width is the text's [`TChar::natural_width`]: the width of its first
+/// code point under the terminal's width tables, with the variation-selector
+/// and spacing-mark effects of the code points after it. A cell never spans
+/// more than two columns, so there is no wider width to round down.
+#[must_use]
+pub fn natural_cluster(text: TChar) -> Cluster {
+    Cluster {
+        text,
+        width: text.natural_width(),
     }
 }
 

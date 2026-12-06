@@ -220,8 +220,8 @@ enum Command {
 
     /// Regenerate the committed Unicode width tables from the vendored data
     ///
-    /// Reads the Unicode 17.0.0 files in `freminal-common/data/unicode-17/`
-    /// and writes
+    /// Reads the vendored Unicode files in `freminal-common/data/unicode-<major>/`
+    /// (the major version of the generator's `UNICODE_VERSION`) and writes
     /// `freminal-common/src/buffer_states/unicode_cells/tables.rs`, rewriting
     /// it only when its bytes change. Run it after changing the vendored data
     /// or the generator; a unit test fails when the committed tables drift.

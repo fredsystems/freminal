@@ -1916,8 +1916,7 @@ mod tests {
     #[test]
     fn shape_visible_run_columns_follow_stored_widths_on_later_lines() {
         let mut fm = test_font_manager();
-        #[allow(clippy::cast_precision_loss)]
-        let cell_w = fm.cell_width() as f32;
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
         let mut cache = ShapingCache::new();
         let chars = vec![
             TChar::Ascii(b'z'),
@@ -1946,8 +1945,7 @@ mod tests {
     #[test]
     fn changed_width_with_same_text_is_a_cache_miss() {
         let mut fm = test_font_manager();
-        #[allow(clippy::cast_precision_loss)]
-        let cell_w = fm.cell_width() as f32;
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
         let mut cache = ShapingCache::new();
         let chars = vec![TChar::Ascii(b'a'), TChar::Ascii(b'b')];
         let tags = vec![make_tag(0, 2)];
@@ -1971,8 +1969,7 @@ mod tests {
     #[test]
     fn placeholder_line_widths_wide_is_two_and_mark_is_one() {
         let mut fm = test_font_manager();
-        #[allow(clippy::cast_precision_loss)]
-        let cell_w = fm.cell_width() as f32;
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
         let fg = freminal_common::colors::TerminalColor::Default;
 
         // The text may split across faces, so sum over every run's glyphs.

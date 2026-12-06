@@ -54,11 +54,12 @@ fn parse_line(line_number: usize, line: &str) -> Option<Vector> {
 }
 
 fn vectors() -> Vec<Vector> {
-    let path = concat!(
+    let path = format!(
+        "{}/data/unicode-{}/GraphemeBreakTest.txt",
         env!("CARGO_MANIFEST_DIR"),
-        "/data/unicode-17/GraphemeBreakTest.txt"
+        freminal_common::buffer_states::unicode_cells::UNICODE_VERSION.0
     );
-    let data = std::fs::read_to_string(path)
+    let data = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("GraphemeBreakTest.txt is vendored at {path}: {e}"));
     data.lines()
         .enumerate()

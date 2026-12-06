@@ -335,7 +335,9 @@ fn bench_parse_plain_text(c: &mut Criterion) {
     // Non-ASCII workloads: the same ~4 KB parser pass over each corpus.
     for kind in NonAsciiCorpus::ALL {
         let non_ascii = non_ascii_payload(kind, 4096);
-        group.throughput(Throughput::Bytes(non_ascii.len() as u64));
+        group.throughput(Throughput::Bytes(
+            conv2::ConvUtil::value_as::<u64>(non_ascii.len()).unwrap(),
+        ));
 
         group.bench_function(
             BenchmarkId::new(format!("parser_push_{}", kind.label()), non_ascii.len()),
@@ -686,7 +688,9 @@ fn bench_handle_incoming_data(c: &mut Criterion) {
     for kind in NonAsciiCorpus::ALL {
         let non_ascii = non_ascii_payload(kind, 4096);
         assert_payload_inserts_text(&non_ascii);
-        group.throughput(Throughput::Bytes(non_ascii.len() as u64));
+        group.throughput(Throughput::Bytes(
+            conv2::ConvUtil::value_as::<u64>(non_ascii.len()).unwrap(),
+        ));
 
         group.bench_function(
             BenchmarkId::new(

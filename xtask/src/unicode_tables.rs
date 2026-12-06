@@ -5,7 +5,7 @@
 
 //! `cargo xtask unicode-tables`: regenerate the committed Unicode width and
 //! variation tables (`freminal-common/src/buffer_states/unicode_cells/tables.rs`)
-//! from the vendored Unicode data in `freminal-common/data/unicode-17/`.
+//! from the vendored Unicode data under `freminal-common/data/`.
 //!
 //! The generator is a pure function from the text of three data files to the
 //! text of the generated module ([`generate`]); the file IO lives in
@@ -41,8 +41,14 @@ const MAX_CODE_POINT: u32 = 0x0010_FFFF;
 /// The Unicode version the vendored data files carry.
 pub const UNICODE_VERSION: (u8, u8, u8) = (17, 0, 0);
 
-/// Directory (relative to the workspace root) holding the vendored data files.
-const DATA_DIR: &str = "freminal-common/data/unicode-17";
+/// Directory (relative to the workspace root) holding the vendored data files
+/// of Unicode major version `major`.
+///
+/// Derived from [`UNICODE_VERSION`], so an upgrade changes the version in one
+/// place.
+fn data_dir(major: u8) -> String {
+    format!("freminal-common/data/unicode-{major}")
+}
 
 /// The generated module (relative to the workspace root).
 const OUTPUT_PATH: &str = "freminal-common/src/buffer_states/unicode_cells/tables.rs";
@@ -452,7 +458,8 @@ pub fn generate(inputs: &UnicodeInputs) -> Result<String> {
     )?;
     writeln!(
         out,
-        "// freminal-common/data/unicode-17/ (EastAsianWidth.txt, DerivedGeneralCategory.txt,"
+        "// {}/ (EastAsianWidth.txt, DerivedGeneralCategory.txt,",
+        data_dir(major)
     )?;
     writeln!(out, "// emoji-sequences.txt). Do not edit by hand.")?;
     writeln!(
@@ -510,7 +517,7 @@ fn workspace_root() -> Result<&'static Path> {
 
 /// Read the vendored data files under `root`.
 fn read_inputs(root: &Path) -> Result<UnicodeInputs> {
-    let data = root.join(DATA_DIR);
+    let data = root.join(data_dir(UNICODE_VERSION.0));
     let read = |name: &str| {
         let path = data.join(name);
         fs::read_to_string(&path).wrap_err_with(|| format!("reading {}", path.display()))
@@ -853,6 +860,19 @@ D800..DFFF     ; Cs # [2048] <surrogate-D800>..<surrogate-DFFF>
         let text = generate(&custom).expect("generates");
         assert!(text.contains("= (18, 1, 2);"));
         assert!(text.contains("Unicode 18.1.2 data"));
+        assert!(
+            text.contains("// freminal-common/data/unicode-18/ ("),
+            "the header names the directory of the version's major number"
+        );
+    }
+
+    #[test]
+    fn the_data_directory_follows_the_unicode_major_version() {
+        assert_eq!(
+            data_dir(UNICODE_VERSION.0),
+            "freminal-common/data/unicode-17"
+        );
+        assert_eq!(data_dir(18), "freminal-common/data/unicode-18");
     }
 
     /// The committed `tables.rs` is exactly what the generator produces from

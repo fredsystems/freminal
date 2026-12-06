@@ -1553,9 +1553,9 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   after exhaustion every new long cluster in that pane is U+FFFD until the pane closes.
   Proposed: document both in `KITTY_PROTOCOL_REFERENCE.md`; add a named entry-count cap with
   a boundary test. Schedule: Task 134.
-  **Docs done.** Exhaustion and the text-byte cap (with its 5–7 MiB worst case) documented in
-  the kitty reference. The named entry-count cap with its boundary test follows in the code
-  batch with 134.C33.
+  **Done.** Exhaustion and the text-byte cap (with its 5–7 MiB worst case) documented in the
+  kitty reference; `MAX_CLUSTER_TABLE_ENTRIES` (65,536, just under the text cap's ~69,900
+  15-byte entries) with a boundary test.
 - **134.C17 (R5) — copy-on-write copies the whole entries vector once per snapshot cycle while
   the table grows** (O(n^2) over a table's life, bounded by the cap). **Ruling: bound accepted for Task 134.** The
   copy-per-growing-snapshot cost and its cap-derived bound are documented with 134.C16 in
@@ -1579,10 +1579,18 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   `from_str_lossy`, `new_from_many_chars`, the `insert_text` wrappers segment by pure UAX #29).
   Proposed: route them through `Segmenter` or gate them to tests / `test-utils`; benches move
   to the production path. Schedule: Task 134 (bench numbers then shift; record it).
+  **Done.** `TChar::from_vec`, `from_str_lossy`, `new_from_many_chars` gated behind
+  `cfg(any(test, feature = "test-utils"))` (routing through the segmenter would drop the
+  control characters their fixtures rely on). The `insert_text` wrappers are kept: they take
+  already-segmented characters and width them with `natural_cluster`, the terminal rule, and
+  `Row::insert_text` has a production caller (DECALN).
 - **134.C21 (R9) — new `#[allow(clippy::cast_precision_loss)]` and raw `as` casts in tests and
   benches.** Proposed: replace with `conv2` helpers. Schedule: Task 134.
+  **Done.** The branch's new `cast_precision_loss` allows and `as` casts replaced with conv2;
+  bench workloads and ids unchanged, setup-line edits mirrored in the base worktree.
 - **134.C22 (R10) — `natural_cluster` placed between `CellRole` and its impl.** Proposed: move
   it after the impl. Schedule: Task 134.
+  **Done.**
 - **134.C23 (R11) — zeroed 256-byte scratch per chunk when the previous cell is a `Cluster`.**
   Proposed: copy without zeroing (`MaybeUninit`-free: a `String` with capacity or splitting the
   borrows). Schedule: Task 134.
@@ -1598,6 +1606,9 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
 - **134.C26 (R14) — the Unicode version is written twice in the generator** (`UNICODE_VERSION`
   and the `unicode-17` data path). Proposed: derive the path from the constant. Schedule:
   Task 134.
+  **Done.** The xtask derives `freminal-common/data/unicode-<major>/` from `UNICODE_VERSION`;
+  the conformance test path uses the crate's `UNICODE_VERSION` too, and the docs no longer
+  name the directory literally.
 - **134.C27 (R15) — only a cell's first code point is drawn** (`shaping.rs` `tchar_to_char`); a
   mark that now attaches across reads is no longer drawn (it was drawn badly as its own cell),
   and Prepend + letter draws only the Prepend. Not a regression in cluster rendering itself.
@@ -1673,11 +1684,14 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   wide cell. Approach: `apply_attach` reports the resulting width with `Applied` (extend the
   outcome enum), and the handler records that width. Test: text-only widen then `CSI b`.
   Schedule: Task 134, with the nits batch.
+  **Done.** `AttachOutcome::Applied(CellWidth)` carries the cell's resulting width; REP
+  records it (test: text-only widen then `CSI b` writes a narrow cell).
 - **134.C34 (from 134.C32) — image cleared before a widen that then fails.** The in-place widen
   clears images at `col + 1` before `place_wide_pair` can fail, so a failed widen could remove
   an image and still return `Ignored` (only reachable with a row narrower than the buffer).
   Approach: check that the pair can be placed before clearing. Test via the attach unit
   module. Schedule: Task 134, with the nits batch.
+  **Done.** Both widen paths check the pair fits before clearing images (two unit tests).
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 

@@ -55,7 +55,9 @@ pub struct PrevCellRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachOutcome {
     /// The cell was rewritten (and widened or narrowed if its width changed).
-    Applied,
+    /// The width is the one the cell has now, which differs from the width the
+    /// attach asked for when a widen could only store the text.
+    Applied(CellWidth),
     /// The cell was left exactly as it was: it holds an image, is a wide
     /// character's continuation, or no longer exists.
     Ignored,
@@ -192,8 +194,9 @@ impl Buffer {
     /// that leaves the cell exactly as it was: an image cell, a continuation,
     /// a missing row or cell, and a widen, narrow or text rewrite the row
     /// could not carry out. It is [`AttachOutcome::Applied`] whenever the
-    /// cell's text changed, even when its width could not: a widening attach
-    /// on a cell outside the margins or on a line too narrow for a wide cell
+    /// cell's text changed, carrying the width the cell has afterwards, which
+    /// is not the attach's when a widen could not happen: a widening attach on
+    /// a cell outside the margins or on a line too narrow for a wide cell
     /// still stores the text and keeps the narrow width.
     pub fn apply_attach(&mut self, prev: PrevCellRef, attach: Attach) -> AttachOutcome {
         if prev.row >= self.rows.len() {
@@ -216,7 +219,7 @@ impl Buffer {
             (CellWidth::Double, CellWidth::Single) => self.narrow_attached_cell(prev, attach.text),
             _ => {
                 if self.rows[prev.row].replace_cell_text(prev.col, attach.text) {
-                    AttachOutcome::Applied
+                    AttachOutcome::Applied(current)
                 } else {
                     AttachOutcome::Ignored
                 }
@@ -233,7 +236,7 @@ impl Buffer {
         if self.cursor.pos.y == prev.row && self.cursor.pos.x >= prev.col + 2 {
             self.cursor.pos.x -= 1;
         }
-        AttachOutcome::Applied
+        AttachOutcome::Applied(CellWidth::Single)
     }
 
     /// Widen the narrow cell `prev` names to two columns (a VS16 or SARA AM
@@ -255,6 +258,11 @@ impl Buffer {
         let continuation_tag = self.current_tag.clone();
 
         if col + 2 <= limit {
+            // Checked before the image at `col + 1` is destroyed: a pair that
+            // cannot be written must leave everything as it was.
+            if col + 2 > self.rows[row_idx].width() {
+                return AttachOutcome::Ignored;
+            }
             self.clear_images_for_attach(row_idx, col + 1, 1);
             if !self.rows[row_idx].place_wide_pair(col, text, head_tag, source, &continuation_tag) {
                 return AttachOutcome::Ignored;
@@ -262,7 +270,7 @@ impl Buffer {
             if self.cursor.pos.y == row_idx && self.cursor.pos.x == col + 1 {
                 self.cursor.pos.x += 1;
             }
-            return AttachOutcome::Applied;
+            return AttachOutcome::Applied(CellWidth::Double);
         }
 
         // The cell sits in the last column, so the widened cell cannot stay
@@ -307,8 +315,12 @@ impl Buffer {
             }
             let _ = self.enforce_scrollback_limit(0);
             // The old cell is blank by now, so the cell changed even if the
-            // widened one could not be written.
-            return AttachOutcome::Applied;
+            // widened one could not be written; it is then a narrow blank.
+            return AttachOutcome::Applied(if placed {
+                CellWidth::Double
+            } else {
+                CellWidth::Single
+            });
         }
 
         // No wrap: the widened cell is drawn over the last two columns and
@@ -317,6 +329,9 @@ impl Buffer {
             return self.store_text_without_widening(row_idx, col, text);
         }
         let start = limit - 2;
+        if start + 2 > self.rows[row_idx].width() {
+            return AttachOutcome::Ignored;
+        }
         self.clear_images_for_attach(row_idx, start, 2);
         if !self.rows[row_idx].place_wide_pair(start, text, head_tag, source, &continuation_tag) {
             return AttachOutcome::Ignored;
@@ -324,13 +339,13 @@ impl Buffer {
         if self.cursor.pos.y == row_idx {
             self.cursor.pos.x = limit;
         }
-        AttachOutcome::Applied
+        AttachOutcome::Applied(CellWidth::Double)
     }
 
     /// Give the narrow cell at `col` the text of a widening attach that
     /// cannot widen it (it sits outside the margins, or the line is too narrow
-    /// for a wide cell). The text is drawn, so the attach is `Applied`, while
-    /// the cell keeps its width.
+    /// for a wide cell). The text is drawn, so the attach is `Applied`, with
+    /// the narrow width the cell keeps.
     fn store_text_without_widening(
         &mut self,
         row_idx: usize,
@@ -338,7 +353,7 @@ impl Buffer {
         text: TChar,
     ) -> AttachOutcome {
         if self.rows[row_idx].replace_cell_text(col, text) {
-            AttachOutcome::Applied
+            AttachOutcome::Applied(CellWidth::Single)
         } else {
             AttachOutcome::Ignored
         }
@@ -379,10 +394,27 @@ mod tests {
     //! metadata after it was written.
 
     use freminal_common::buffer_states::{
-        cell_width::CellWidth, modes::decawm::Decawm, tchar::TChar, unicode_cells::Cluster,
+        cell_width::CellWidth, format_tag::FormatTag, modes::decawm::Decawm, tchar::TChar,
+        unicode_cells::Cluster,
     };
 
     use super::{Attach, AttachOutcome, Buffer};
+    use crate::image_store::{ImagePlacement, ImageProtocol};
+
+    const fn placement() -> ImagePlacement {
+        ImagePlacement {
+            image_id: 5,
+            col_in_image: 0,
+            row_in_image: 0,
+            protocol: ImageProtocol::Kitty,
+            image_number: None,
+            placement_id: Some(1),
+            z_index: 0,
+            source_crop: None,
+            placement_instance: 9,
+            subcell_offset: None,
+        }
+    }
 
     fn write(buf: &mut Buffer, text: &str) {
         let clusters: Vec<Cluster> = text
@@ -441,5 +473,40 @@ mod tests {
 
         assert_eq!(row_text(&buf), before, "the cell is untouched");
         assert_eq!(buf.cursor().pos, cursor);
+    }
+
+    #[test]
+    fn a_widen_that_cannot_place_the_pair_leaves_the_image_beside_the_cell() {
+        let mut buf = Buffer::new(10, 3);
+        write(&mut buf, "ae");
+        buf.set_image_cell_at(0, 2, placement(), FormatTag::default());
+        buf.rows[0].set_max_width(2);
+        assert_eq!(buf.image_cell_count, 1);
+
+        assert_eq!(widen(&mut buf), AttachOutcome::Ignored);
+
+        assert!(
+            buf.rows()[0].cells()[2].image_placement().is_some(),
+            "the image at the next column survives"
+        );
+        assert_eq!(buf.image_cell_count, 1);
+    }
+
+    #[test]
+    fn a_last_two_columns_widen_that_cannot_place_the_pair_leaves_the_images() {
+        let mut buf = Buffer::new(5, 3);
+        buf.set_wrap(Decawm::NoAutoWrap);
+        write(&mut buf, "abcde");
+        buf.set_image_cell_at(0, 3, placement(), FormatTag::default());
+        buf.rows[0].set_max_width(4);
+        assert_eq!(buf.image_cell_count, 1);
+
+        assert_eq!(widen(&mut buf), AttachOutcome::Ignored);
+
+        assert!(
+            buf.rows()[0].cells()[3].image_placement().is_some(),
+            "the image in the columns the pair would cover survives"
+        );
+        assert_eq!(buf.image_cell_count, 1);
     }
 }

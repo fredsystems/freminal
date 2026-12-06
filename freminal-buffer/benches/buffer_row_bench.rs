@@ -223,7 +223,9 @@ fn bench_insert_chunks(c: &mut Criterion) {
         let non_ascii = non_ascii_tchars(kind, NON_ASCII_CORPUS_BYTES);
         let non_ascii_chunks: Vec<Vec<TChar>> =
             non_ascii.chunks(1000).map(<[TChar]>::to_vec).collect();
-        group.throughput(Throughput::Elements(non_ascii.len() as u64));
+        group.throughput(Throughput::Elements(
+            conv2::ConvUtil::value_as::<u64>(non_ascii.len()).unwrap(),
+        ));
 
         group.bench_function(
             BenchmarkId::new(

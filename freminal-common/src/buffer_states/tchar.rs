@@ -248,9 +248,14 @@ impl TChar {
     /// [`MAX_CLUSTER_BYTES`](crate::buffer_states::cluster_table::MAX_CLUSTER_BYTES),
     /// or the table is full) becomes U+FFFD rather than an error.
     ///
+    /// Test support, available with the `test-utils` feature: the terminal
+    /// builds its characters with the segmenter in `unicode_cells`, and nothing
+    /// in production calls this.
+    ///
     /// # Errors
     /// Returns an error if the slice is empty, or is longer than
     /// [`TCHAR_MAX_UTF8_LEN`] bytes and not valid UTF-8.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn new_from_many_chars(v: &[u8], table: &mut ClusterTable) -> Result<Self, TCharError> {
         if v.len() > TCHAR_MAX_UTF8_LEN {
             return Ok(Self::from_cluster(std::str::from_utf8(v)?, table));
@@ -262,8 +267,7 @@ impl TChar {
     /// no table.
     ///
     /// This is the constructor for a serialised inline character: it never
-    /// produces a `Cluster`, and, like the inline path of
-    /// [`Self::new_from_many_chars`], does not validate UTF-8.
+    /// produces a `Cluster`, and does not validate UTF-8.
     ///
     /// # Errors
     /// Returns an error if the slice is empty or longer than
@@ -318,6 +322,7 @@ impl TChar {
     ///
     /// Infallible: a cluster the table cannot hold is stored as U+FFFD by
     /// [`Self::from_cluster`].
+    #[cfg(any(test, feature = "test-utils"))]
     fn push_grapheme(out: &mut Vec<Self>, g: &str, table: &mut ClusterTable) {
         let bytes = g.as_bytes();
         if let [b] = bytes {
@@ -344,6 +349,11 @@ impl TChar {
     /// grapheme cluster boundaries. Clusters longer than
     /// [`TCHAR_MAX_UTF8_LEN`] are interned in `table`.
     ///
+    /// Test support, available with the `test-utils` feature: this segments by
+    /// pure UAX #29, without the terminal rules (discarded code points,
+    /// zero-width attachment, the cell byte cap). The terminal segments with
+    /// `unicode_cells::Segmenter`, and nothing in production calls this.
+    ///
     /// A cluster longer than
     /// [`MAX_CLUSTER_BYTES`](crate::buffer_states::cluster_table::MAX_CLUSTER_BYTES),
     /// or one the full table refuses, is stored as U+FFFD.
@@ -352,6 +362,7 @@ impl TChar {
     /// Returns an error if the slice is not valid UTF-8. That check is the
     /// only way this can fail; use [`Self::from_str_lossy`] when the text is
     /// already a `str`.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn from_vec(v: &[u8], table: &mut ClusterTable) -> Result<Vec<Self>, TCharError> {
         Ok(Self::from_str_lossy(std::str::from_utf8(v)?, table))
     }
@@ -359,11 +370,17 @@ impl TChar {
     /// Convert a string to a vector of `TChar` by splitting on grapheme
     /// cluster boundaries, without ever failing.
     ///
+    /// Test support, available with the `test-utils` feature: this segments by
+    /// pure UAX #29, without the terminal rules (discarded code points,
+    /// zero-width attachment, the cell byte cap). The terminal segments with
+    /// `unicode_cells::Segmenter`, and nothing in production calls this.
+    ///
     /// A grapheme longer than
     /// [`MAX_CLUSTER_BYTES`](crate::buffer_states::cluster_table::MAX_CLUSTER_BYTES),
     /// or one a full table refuses, is stored as U+FFFD (the one cell) and the
     /// rest of the string is converted normally.
     #[must_use]
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn from_str_lossy(s: &str, table: &mut ClusterTable) -> Vec<Self> {
         // Fast path: if the string is pure ASCII, each byte is one grapheme.
         if s.is_ascii() {

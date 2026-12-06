@@ -271,7 +271,10 @@ fn a_non_widening_attach_rewrites_the_text_and_leaves_the_cursor() {
 
     let prev = target(&buf);
     let attach = attach(&mut buf, "b\u{301}", CellWidth::Single);
-    assert_eq!(buf.apply_attach(prev, attach), AttachOutcome::Applied);
+    assert_eq!(
+        buf.apply_attach(prev, attach),
+        AttachOutcome::Applied(CellWidth::Single)
+    );
 
     assert_eq!(text_at(&buf, 0, 1), "b\u{301}");
     assert_eq!(role_at(&buf, 0, 1), CellRole::Narrow);
@@ -604,7 +607,10 @@ fn widening_in_the_last_column_of_the_last_row_of_a_full_primary_screen_pushes_a
     assert_eq!(buf.rows().len(), 3);
     assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (5, 2));
 
-    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
 
     assert_eq!(buf.rows().len(), 4, "a row was pushed for the wrap");
     assert_eq!(text_at(&buf, 2, 3), "d");
@@ -635,7 +641,10 @@ fn widening_at_the_bottom_of_a_partial_scroll_region_scrolls_the_region_up() {
     assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (5, 2));
     let rows_before = buf.rows().len();
 
-    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
 
     assert_eq!(buf.rows().len(), rows_before, "the region scrolls in place");
     assert_eq!(text_at(&buf, 0, 0), "t", "the row above the region is kept");
@@ -663,7 +672,10 @@ fn widening_at_the_right_margin_wraps_to_the_left_margin() {
     assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (8, 0), "pending");
     assert_eq!(buf.rows()[0].cells().len(), 8, "columns 8 and 9 are unused");
 
-    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
 
     assert_eq!(text_at(&buf, 0, 6), "e");
     assert_eq!(buf.rows()[0].cells()[7].tchar(), &TChar::Space, "blanked");
@@ -686,7 +698,10 @@ fn widening_on_a_double_width_row_uses_the_halved_limit() {
     assert_eq!(buf.rows()[0].line_width, LineWidth::DoubleWidth);
     assert_eq!(buf.cursor().pos.x, 5, "pending wrap at the halved width");
 
-    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
 
     // On a normal ten-column row the cell would widen in place; here column
     // 4 is the last one, so it moves to the next row.
@@ -716,7 +731,10 @@ fn a_cell_outside_the_margins_takes_the_text_and_keeps_its_width() {
     let before_len = buf.rows()[0].cells().len();
     let rows_before = buf.rows().len();
 
-    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Single)
+    );
 
     assert_eq!(text_at(&buf, 0, 8), "e\u{FE0F}", "the text is stored");
     assert_eq!(role_at(&buf, 0, 8), CellRole::Narrow, "the width is not");
@@ -732,7 +750,10 @@ fn a_line_too_narrow_for_a_wide_cell_takes_the_text_and_keeps_its_width() {
     assert_eq!(buf.cursor().pos.x, 1, "pending wrap");
     let rows_before = buf.rows().len();
 
-    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Single)
+    );
 
     assert_eq!(text_at(&buf, 0, 0), "e\u{FE0F}");
     assert_eq!(role_at(&buf, 0, 0), CellRole::Narrow);
@@ -754,7 +775,10 @@ fn widening_at_full_scrollback_keeps_the_scrollback_at_its_limit() {
     let last = buf.rows().len() - 1;
     assert_eq!(buf.cursor().pos.y, last);
 
-    assert_eq!(widen_last_cell(&mut buf), AttachOutcome::Applied);
+    assert_eq!(
+        widen_last_cell(&mut buf),
+        AttachOutcome::Applied(CellWidth::Double)
+    );
 
     assert_eq!(buf.rows().len(), max_rows, "the oldest row was evicted");
     let last = buf.rows().len() - 1;

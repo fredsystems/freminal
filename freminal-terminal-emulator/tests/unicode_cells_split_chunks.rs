@@ -580,6 +580,30 @@ fn a_mark_dropped_by_an_image_cell_does_not_change_what_rep_repeats() {
     );
 }
 
+#[test]
+fn rep_after_a_text_only_widen_repeats_a_narrow_cell() {
+    // The heart sits right of the right margin, so VS16 can only store its
+    // text; the cell stays one column and REP must repeat it as one column.
+    let (mut state, _rx) = make_state(10);
+    state.handle_incoming_data(b"\x1b[1;9H\xe2\x9d\xa4\x1b[?69h\x1b[3;8s\x1b[1;10H");
+    state.handle_incoming_data("\u{FE0F}".as_bytes());
+    assert_eq!(
+        row_cells(&state, 0)[8],
+        ("\u{2764}\u{FE0F}".to_string(), Narrow),
+        "the text is stored, the width is not"
+    );
+    state.handle_incoming_data(b"\x1b[1b");
+
+    // The cursor is right of the margin, so REP wraps to the left margin of
+    // the next row.
+    assert_eq!(
+        row_cells(&state, 1),
+        cells(&[(" ", Narrow), (" ", Narrow), ("\u{2764}\u{FE0F}", Narrow)]),
+        "REP wrote one narrow cell"
+    );
+    assert_eq!(cursor(&state), (3, 1));
+}
+
 // ── narrow width of U+17D8 ───────────────────────────────────────────────
 
 #[test]

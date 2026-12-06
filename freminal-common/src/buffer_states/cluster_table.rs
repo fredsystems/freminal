@@ -39,6 +39,18 @@ pub const MAX_CLUSTER_BYTES: usize = 256;
 /// further entries (1 MiB).
 pub const MAX_CLUSTER_TABLE_BYTES: usize = 1 << 20;
 
+/// Most entries one [`ClusterTable`] holds before it refuses further ones
+/// (65,536).
+///
+/// The text cap alone allows 1 MiB / 15 bytes, about 69,900, entries, because
+/// the shortest cluster that reaches the table is 15 bytes (anything shorter is
+/// stored inline in the cell). Every entry also costs an `Arc<str>`, a slot in
+/// the entries vector and a map slot, so this bounds that per-entry overhead
+/// independently of the text size. A power of two just under the text cap's
+/// worst case, it binds only for clusters of 15 or 16 bytes; longer clusters
+/// reach the text cap first.
+pub const MAX_CLUSTER_TABLE_ENTRIES: usize = 1 << 16;
+
 /// Resolves a [`ClusterId`] to its text.
 ///
 /// Implemented by the writable [`ClusterTable`] (buffer side) and the read-only
@@ -86,7 +98,7 @@ impl ClusterTable {
         if let Some(id) = self.ids.get(text) {
             return Some(*id);
         }
-        if text.len() > MAX_CLUSTER_BYTES {
+        if text.len() > MAX_CLUSTER_BYTES || self.entries.len() >= MAX_CLUSTER_TABLE_ENTRIES {
             return None;
         }
         if self.bytes.checked_add(text.len())? > MAX_CLUSTER_TABLE_BYTES {
@@ -273,6 +285,42 @@ mod tests {
         assert!(t.intern(&distinct(900_001, room + 1)).is_none());
         assert!(t.intern(&distinct(900_002, room)).is_some());
         assert_eq!(t.byte_len(), MAX_CLUSTER_TABLE_BYTES);
+    }
+
+    #[test]
+    fn entry_count_cap_boundary() {
+        // 15-byte clusters: the shortest that reach the table, and few enough
+        // bytes that the entry count is what runs out first.
+        const SHORTEST: usize = 15;
+        let mut t = ClusterTable::new();
+        for n in 0..MAX_CLUSTER_TABLE_ENTRIES {
+            assert!(
+                t.intern(&distinct(n, SHORTEST)).is_some(),
+                "entry {n} must fit"
+            );
+        }
+        assert_eq!(t.len(), MAX_CLUSTER_TABLE_ENTRIES);
+        assert!(
+            t.byte_len() < MAX_CLUSTER_TABLE_BYTES,
+            "the byte cap is not what stopped it"
+        );
+
+        let before = (t.len(), t.byte_len());
+        assert!(
+            t.intern(&distinct(MAX_CLUSTER_TABLE_ENTRIES, SHORTEST))
+                .is_none(),
+            "the entry after the last is refused"
+        );
+        assert_eq!((t.len(), t.byte_len()), before, "a refusal changes nothing");
+
+        let first = t.intern(&distinct(0, SHORTEST));
+        let last = t.intern(&distinct(MAX_CLUSTER_TABLE_ENTRIES - 1, SHORTEST));
+        assert_eq!(first.map(ClusterId::index), Some(0));
+        assert_eq!(
+            last.map(ClusterId::index),
+            Some(MAX_CLUSTER_TABLE_ENTRIES - 1),
+            "existing entries are still found when the table is full"
+        );
     }
 
     #[test]
