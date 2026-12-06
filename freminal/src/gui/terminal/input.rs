@@ -1525,6 +1525,9 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     /// pass, parallel to `input.raw.events`. Shared read-only by every pane:
     /// it is built once per window pass, never consumed per pane.
     pub(super) key_identities: &'a KeyIdentityTable,
+    /// Which macOS Option keys act as the Alt prefix key for typed text
+    /// (config `[keyboard] macos_option_as_alt`). Ignored on other hosts.
+    pub(super) macos_option_as_alt: MacosOptionAsAlt,
     pub(super) carry: InputCarryState,
 }
 
@@ -1695,6 +1698,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         placeholder_rects,
         key_broadcast_targets,
         key_identities,
+        macos_option_as_alt,
         carry:
             InputCarryState {
                 last_reported_mouse_pos,
@@ -1945,7 +1949,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     text,
                     text_modifiers,
                     HostPlatform::CURRENT,
-                    MacosOptionAsAlt::None,
+                    macos_option_as_alt,
                     key_identities.sides_at(event_index).alt,
                     snap.meta_sends_escape,
                 )
@@ -4345,6 +4349,7 @@ mod pointer_moved_frame_path_tests {
             placeholder_rects: &[],
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -4413,6 +4418,7 @@ mod pointer_moved_frame_path_tests {
             placeholder_rects: &[],
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -4472,6 +4478,7 @@ mod pointer_moved_frame_path_tests {
             placeholder_rects: &[],
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -4510,6 +4517,7 @@ mod pointer_moved_frame_path_tests {
             placeholder_rects: &[],
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
             carry: result.carry,
         });
 
@@ -4527,6 +4535,7 @@ mod pointer_moved_frame_path_tests {
 mod alt_text_tests {
     use super::*;
     use freminal_terminal_emulator::interface::TerminalEmulator;
+    use freminal_windowing::ModifierSide;
 
     const ALT: Modifiers = Modifiers {
         alt: true,
@@ -4587,6 +4596,28 @@ mod alt_text_tests {
         final_mods: Modifiers,
         events: Vec<Event>,
     ) -> Vec<Vec<u8>> {
+        drive_configured(
+            binding_map,
+            snap,
+            MacosOptionAsAlt::None,
+            &KeyIdentityTable::default(),
+            carried,
+            final_mods,
+            events,
+        )
+    }
+
+    /// [`drive_carrying`] with the Option-as-Alt `policy` and the window's
+    /// key identities (which carry the held Alt side) chosen by the caller.
+    fn drive_configured(
+        binding_map: &BindingMap,
+        snap: &TerminalSnapshot,
+        policy: MacosOptionAsAlt,
+        key_identities: &KeyIdentityTable,
+        carried: Modifiers,
+        final_mods: Modifiers,
+        events: Vec<Event>,
+    ) -> Vec<Vec<u8>> {
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let mut view_state = ViewState::new();
         let mut input_state = InputState::default();
@@ -4607,7 +4638,8 @@ mod alt_text_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
-            key_identities: &KeyIdentityTable::default(),
+            key_identities,
+            macos_option_as_alt: policy,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -4656,6 +4688,58 @@ mod alt_text_tests {
             drive(&snapshot_after(b"\x1b[?1036l"), ALT, vec![text("b")]),
             vec![b"b".to_vec()]
         );
+    }
+
+    /// The held-Alt side `alt_side`, as the window's key identities report it
+    /// for every event of the pass.
+    fn alt_held_on(alt_side: ModifierSide) -> KeyIdentityTable {
+        KeyIdentityTable::build(
+            &[text("b")],
+            SideModifiers {
+                alt: alt_side,
+                ..SideModifiers::default()
+            },
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn the_configured_policy_and_held_alt_side_reach_the_text_decision() {
+        // (policy, held side, bytes Alt+b gives on macOS). Every other host
+        // ignores both and always sends the ESC prefix, so for it the whole
+        // table collapses to ESC b: a policy that changed bytes there would
+        // be a bug.
+        let cases = [
+            (MacosOptionAsAlt::None, ModifierSide::Left, &b"b"[..]),
+            (MacosOptionAsAlt::None, ModifierSide::Right, &b"b"[..]),
+            (MacosOptionAsAlt::Both, ModifierSide::Left, &b"\x1bb"[..]),
+            (MacosOptionAsAlt::Both, ModifierSide::Right, &b"\x1bb"[..]),
+            (MacosOptionAsAlt::Left, ModifierSide::Left, &b"\x1bb"[..]),
+            (MacosOptionAsAlt::Left, ModifierSide::Right, &b"b"[..]),
+            (MacosOptionAsAlt::Right, ModifierSide::Left, &b"b"[..]),
+            (MacosOptionAsAlt::Right, ModifierSide::Right, &b"\x1bb"[..]),
+        ];
+        let snap = snapshot_after(b"");
+        for (policy, side, on_macos) in cases {
+            let sent = drive_configured(
+                &BindingMap::default(),
+                &snap,
+                policy,
+                &alt_held_on(side),
+                ALT,
+                ALT,
+                vec![text("b")],
+            );
+            let expected = match HostPlatform::CURRENT {
+                HostPlatform::MacOs => on_macos,
+                HostPlatform::Other => b"\x1bb",
+            };
+            assert_eq!(
+                sent,
+                vec![expected.to_vec()],
+                "policy {policy:?}, held Alt side {side:?}"
+            );
+        }
     }
 
     #[test]
@@ -4873,6 +4957,7 @@ mod alt_text_tests {
             placeholder_rects: &[],
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -4900,6 +4985,7 @@ mod alt_text_tests {
             placeholder_rects: &[],
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
             carry: result.carry,
         });
         assert_eq!(result.carry.text_modifiers, Modifiers::NONE);
@@ -4956,6 +5042,7 @@ mod mouse_report_raw_path_tests {
             placeholder_rects: &[],
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
             carry,
         });
         input_rx
@@ -5126,6 +5213,7 @@ mod logical_row_seam_tests {
             placeholder_rects: &[],
             key_broadcast_targets: &[],
             key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -5584,6 +5672,7 @@ mod super_hold_state_tests {
             placeholder_rects: &[],
             key_broadcast_targets: &[],
             key_identities: table,
+            macos_option_as_alt: MacosOptionAsAlt::None,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,

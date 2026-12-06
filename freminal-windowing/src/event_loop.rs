@@ -443,6 +443,64 @@ impl WindowState {
     }
 }
 
+/// Translate a [`WindowConfig`] into the winit attributes the window is
+/// created with.
+fn window_attributes(config: &WindowConfig) -> WindowAttributes {
+    let mut attrs = WindowAttributes::default().with_title(&config.title);
+
+    if let Some((w, h)) = config.inner_size {
+        attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));
+    }
+
+    if let Some((x, y)) = config.position {
+        attrs = attrs.with_position(winit::dpi::LogicalPosition::new(x, y));
+    }
+
+    if config.transparent {
+        attrs = attrs.with_transparent(true);
+    }
+
+    if let Some(ref icon_data) = config.icon {
+        if let Ok(icon) = winit::window::Icon::from_rgba(
+            icon_data.rgba.clone(),
+            icon_data.width,
+            icon_data.height,
+        ) {
+            attrs = attrs.with_window_icon(Some(icon));
+        } else {
+            error!("Failed to create window icon from RGBA data");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::wayland::WindowAttributesExtWayland;
+        if let Some(ref app_id) = config.app_id {
+            attrs = attrs.with_name(app_id, "");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::WindowAttributesExtMacOS;
+        attrs = attrs.with_option_as_alt(config.option_as_alt.to_winit());
+    }
+
+    attrs
+}
+
+/// Apply an Option-as-Alt setting to an existing window.
+#[cfg(target_os = "macos")]
+fn apply_option_as_alt(window: &winit::window::Window, value: crate::OptionAsAlt) {
+    use winit::platform::macos::WindowExtMacOS;
+    window.set_option_as_alt(value.to_winit());
+}
+
+/// Option composition is a macOS behaviour; other platforms have nothing to
+/// change.
+#[cfg(not(target_os = "macos"))]
+const fn apply_option_as_alt(_window: &winit::window::Window, _value: crate::OptionAsAlt) {}
+
 /// Main application handler that owns the `App` and all window state.
 struct Handler<A: App> {
     app: A,
@@ -460,39 +518,7 @@ struct Handler<A: App> {
 
 impl<A: App> Handler<A> {
     fn create_window_from_config(&mut self, event_loop: &ActiveEventLoop, config: &WindowConfig) {
-        let mut attrs = WindowAttributes::default().with_title(&config.title);
-
-        if let Some((w, h)) = config.inner_size {
-            attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(w, h));
-        }
-
-        if let Some((x, y)) = config.position {
-            attrs = attrs.with_position(winit::dpi::LogicalPosition::new(x, y));
-        }
-
-        if config.transparent {
-            attrs = attrs.with_transparent(true);
-        }
-
-        if let Some(ref icon_data) = config.icon {
-            if let Ok(icon) = winit::window::Icon::from_rgba(
-                icon_data.rgba.clone(),
-                icon_data.width,
-                icon_data.height,
-            ) {
-                attrs = attrs.with_window_icon(Some(icon));
-            } else {
-                error!("Failed to create window icon from RGBA data");
-            }
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            use winit::platform::wayland::WindowAttributesExtWayland;
-            if let Some(ref app_id) = config.app_id {
-                attrs = attrs.with_name(app_id, "");
-            }
-        }
+        let attrs = window_attributes(config);
 
         let window = match event_loop.create_window(attrs) {
             Ok(w) => w,
@@ -648,6 +674,11 @@ impl<A: App> Handler<A> {
                 WindowOp::SetTitle(id, title) => {
                     if let Some(state) = self.windows.get(&id.0) {
                         state.window.set_title(&title);
+                    }
+                }
+                WindowOp::SetOptionAsAlt(id, value) => {
+                    if let Some(state) = self.windows.get(&id.0) {
+                        apply_option_as_alt(&state.window, value);
                     }
                 }
                 WindowOp::SetVisible(id, visible) => {

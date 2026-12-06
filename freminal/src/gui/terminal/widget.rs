@@ -22,7 +22,7 @@ use freminal_common::{
         progress::ProgressState, row_number::RowNumber, tchar::TChar, url::Url,
     },
     colors::ResolvedColors,
-    config::{Config, UnfocusedCursorStyle},
+    config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
     send_or_log,
     themes::ThemePalette,
 };
@@ -2722,6 +2722,10 @@ pub struct FreminalTerminalWidget {
     /// `[cursor] unfocused_style`). Cached like `cursor_trail_duration` so
     /// `show()` reads it each frame without touching the config.
     unfocused_cursor_style: UnfocusedCursorStyle,
+    /// Which macOS Option keys act as the Alt prefix key for typed text
+    /// (config `[keyboard] macos_option_as_alt`). Cached like
+    /// `unfocused_cursor_style` and handed to the input path each frame.
+    macos_option_as_alt: MacosOptionAsAlt,
     /// The base egui `FontDefinitions` (without any preview font registered).
     /// Captured at construction and updated on `apply_config_changes`. Used by
     /// the settings modal to register a temporary preview font without losing
@@ -2822,6 +2826,7 @@ impl FreminalTerminalWidget {
                 config.cursor.trail_duration_ms,
             )),
             unfocused_cursor_style: config.cursor.unfocused_style,
+            macos_option_as_alt: config.keyboard.macos_option_as_alt,
             base_font_defs,
             egui_fonts_dirty: false,
             key_identities: KeyIdentityTable::default(),
@@ -3318,6 +3323,7 @@ impl FreminalTerminalWidget {
                     placeholder_rects: &cache.placeholder_hit_rects,
                     key_broadcast_targets,
                     key_identities: &self.key_identities,
+                    macos_option_as_alt: self.macos_option_as_alt,
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         previous_key: cache.previous_key,
@@ -5140,6 +5146,7 @@ impl FreminalTerminalWidget {
         self.cursor_trail_duration =
             Duration::from_millis(u64::from(new_config.cursor.trail_duration_ms));
         self.unfocused_cursor_style = new_config.cursor.unfocused_style;
+        self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
 
         // Keep egui font infrastructure updated for chrome (menu bar, settings
         // modal).  This is retained from the old pipeline; it can be cleaned
@@ -5187,6 +5194,7 @@ impl FreminalTerminalWidget {
         self.cursor_trail_duration =
             Duration::from_millis(u64::from(new_config.cursor.trail_duration_ms));
         self.unfocused_cursor_style = new_config.cursor.unfocused_style;
+        self.macos_option_as_alt = new_config.keyboard.macos_option_as_alt;
 
         // Mark egui chrome fonts as needing update — will be applied on the
         // next frame when this window's update() runs with a real ctx.
@@ -9016,7 +9024,7 @@ mod pane_cursor_focus_geometry_tests {
     };
     use crate::gui::terminal::cursor_appearance::{CursorFocus, CursorVisibility, EchoState};
     use crate::gui::terminal::input::PaneFocus;
-    use freminal_common::config::{Config, UnfocusedCursorStyle};
+    use freminal_common::config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle};
     use freminal_common::cursor::CursorVisualStyle;
     use freminal_common::themes::CATPPUCCIN_MOCHA;
 
@@ -9149,5 +9157,29 @@ mod pane_cursor_focus_geometry_tests {
         widget.apply_config_changes_no_ctx(&old_config, &new_config);
 
         assert_eq!(widget.unfocused_cursor_style, UnfocusedCursorStyle::Hidden);
+    }
+
+    #[test]
+    fn macos_option_as_alt_is_cached_at_construction_and_on_every_config_apply() {
+        let ctx = egui::Context::default();
+        let mut configured = Config::default();
+        configured.keyboard.macos_option_as_alt = MacosOptionAsAlt::Left;
+        let mut widget = FreminalTerminalWidget::new(&ctx, &configured)
+            .expect("widget construction must succeed with the bundled default font");
+        assert_eq!(
+            widget.macos_option_as_alt,
+            MacosOptionAsAlt::Left,
+            "construction must cache the configured policy"
+        );
+
+        let mut right = configured.clone();
+        right.keyboard.macos_option_as_alt = MacosOptionAsAlt::Right;
+        widget.apply_config_changes_no_ctx(&configured, &right);
+        assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Right);
+
+        let mut both = right.clone();
+        both.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
+        widget.apply_config_changes(&ctx, &right, &both);
+        assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Both);
     }
 }
