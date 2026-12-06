@@ -2588,6 +2588,14 @@ failed. Counters (data, per iteration, cycles base / before / fix): `persistent_
 mallocs now at or below base; instructions still +5.5% / +8.8% above base on the two
 crossframe rows (the larger `TemplateGlyph`, not authorised to change).
 
+**Candidate E (user ruling, 2026-12-06).** `TemplateGlyph` shrank from 64 to 48 bytes: the
+`ShapedGlyph` plus `placement: Option<Box<CellPlacement>>` (em offsets and confinement), `None`
+for every glyph alone in its cell; a test pins the size. Output identical (all equivalence and
+bit-identity tests pass unchanged). Counters with the current bench files (data; cycles base /
+before / fix): `persistent_fm_cache` 2.147M / 2.198M / 2.157M, `scroll_by_one_line` 1.106M /
+1.174M / 1.147M, `ligatures_off` 1.117M / 1.144M / 1.102M, `ligatures_on` 3.197M / 3.228M /
+3.230M, `partial_dirty` 149.3k / 152.7k / 152.7k; placeholder rows flat (instructions +1%).
+
 | Benchmark (group/id)                                                    | base j     | HEAD j     | change j    | base k     | HEAD k     | change k     |
 | ----------------------------------------------------------------------- | ---------- | ---------- | ----------- | ---------- | ---------- | ------------ |
 | bench_lf_eviction_at_capacity/compressed                                | 154.415 us | 120.742 us | -21.8%      | 148.007 us | 129.548 us | -12.5%       |

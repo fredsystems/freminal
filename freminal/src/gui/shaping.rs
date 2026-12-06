@@ -212,17 +212,31 @@ struct RunCacheKey {
 /// [`shape_run_canonical`]) and converts it into the `Arc` that gets stored.
 type GlyphTemplate = Arc<[TemplateGlyph]>;
 
-/// One glyph of a [`GlyphTemplate`]: the canonical [`ShapedGlyph`] plus the
-/// font-given placement of a glyph that shares its cell with another.
+/// One glyph of a [`GlyphTemplate`]: the canonical [`ShapedGlyph`] plus, for a
+/// glyph that shares its cell with another, the font-given placement.
 ///
-/// The offsets are fractions of an em, not pixels, so the template stays
-/// independent of the font size just as `x_px` stays independent of the cell
-/// width: rebasing multiplies them by the pixels-per-em it is given. Both
-/// are zero for a glyph that is alone in its cell.
+/// Nearly every glyph is alone in its cell (every glyph of a line of
+/// single-code-point cells), so the placement lives behind a pointer that is
+/// `None` for them: the template then costs the glyph's own size plus one
+/// pointer per glyph, instead of carrying the offsets and the cell width in
+/// every glyph. Rebasing reads the whole template, so its size is a cost on
+/// every run-cache hit.
 #[derive(Debug, Clone)]
 struct TemplateGlyph {
     /// The glyph at canonical position and cell width.
     glyph: ShapedGlyph,
+    /// Set for a glyph of a cell of several glyphs; `None` for a glyph alone
+    /// in its cell, which sits on the grid with no offset.
+    placement: Option<Box<CellPlacement>>,
+}
+
+/// The font-given placement of a glyph in a cell of several glyphs.
+///
+/// The offsets are fractions of an em, not pixels, so the template stays
+/// independent of the font size just as `x_px` stays independent of the cell
+/// width: rebasing multiplies them by the pixels-per-em it is given.
+#[derive(Debug, Clone, Copy)]
+struct CellPlacement {
     /// Horizontal shift from `glyph.x_px`, in ems.
     x_offset_em: f32,
     /// Upward shift, in ems.
@@ -233,6 +247,70 @@ struct TemplateGlyph {
     /// cell's pixel width is unknown until then. `None` for a cell's first
     /// glyph, which is never dropped.
     confined_to_columns: Option<usize>,
+}
+
+impl TemplateGlyph {
+    /// A glyph alone in its cell: on the grid, no offset, never dropped.
+    const fn alone(glyph: ShapedGlyph) -> Self {
+        Self {
+            glyph,
+            placement: None,
+        }
+    }
+
+    /// A glyph of a cell of several glyphs, with its offsets and (for a
+    /// further glyph) the cell's width in columns.
+    ///
+    /// All-zero offsets with no confinement are the same as being alone, and
+    /// are stored that way.
+    fn placed(
+        glyph: ShapedGlyph,
+        x_offset_em: f32,
+        y_offset_em: f32,
+        confined_to_columns: Option<usize>,
+    ) -> Self {
+        let is_default = x_offset_em.to_bits() == 0
+            && y_offset_em.to_bits() == 0
+            && confined_to_columns.is_none();
+        Self {
+            glyph,
+            placement: (!is_default).then(|| {
+                Box::new(CellPlacement {
+                    x_offset_em,
+                    y_offset_em,
+                    confined_to_columns,
+                })
+            }),
+        }
+    }
+
+    /// Horizontal shift from the grid position, in ems; `0.0` when alone.
+    fn x_offset_em(&self) -> f32 {
+        self.placement.as_ref().map_or(0.0, |p| p.x_offset_em)
+    }
+
+    /// Upward shift, in ems; `0.0` when alone.
+    fn y_offset_em(&self) -> f32 {
+        self.placement.as_ref().map_or(0.0, |p| p.y_offset_em)
+    }
+
+    /// The width in columns of the cell this further glyph is confined to;
+    /// `None` for a glyph that is never dropped.
+    fn confined_to_columns(&self) -> Option<usize> {
+        self.placement.as_ref().and_then(|p| p.confined_to_columns)
+    }
+
+    /// Give a cell's first glyph the offsets the font put on it, once a
+    /// second glyph shows the cell holds several.
+    fn set_offsets(&mut self, x_offset_em: f32, y_offset_em: f32) {
+        let confined_to_columns = self.confined_to_columns();
+        *self = Self::placed(
+            self.glyph.clone(),
+            x_offset_em,
+            y_offset_em,
+            confined_to_columns,
+        );
+    }
 }
 
 /// Two-generation, content-addressed cache of [`GlyphTemplate`]s, owned by
@@ -1181,16 +1259,17 @@ fn build_shaped_run_from_template(
     for g in template {
         // Dropped unless the pen position is strictly inside the span; an
         // unordered comparison (a NaN offset) drops the glyph too.
-        let confined_out = g.confined_to_columns.is_some_and(|columns| {
+        let confined_out = g.confined_to_columns().is_some_and(|columns| {
             let span_px = columns.approx_as::<f32>().unwrap_or(0.0) * cell_width;
-            (g.x_offset_em * pixels_per_em).partial_cmp(&span_px) != Some(std::cmp::Ordering::Less)
+            (g.x_offset_em() * pixels_per_em).partial_cmp(&span_px)
+                != Some(std::cmp::Ordering::Less)
         });
         if confined_out {
             continue;
         }
         glyphs.push(ShapedGlyph {
             x_px: rebased_x(g, col_start_f, cell_width, pixels_per_em),
-            y_offset: g.y_offset_em * pixels_per_em,
+            y_offset: g.y_offset_em() * pixels_per_em,
             ..g.glyph.clone()
         });
     }
@@ -1216,10 +1295,11 @@ fn build_shaped_run_from_template(
 /// The results are the same bits either way (see the tests).
 fn rebased_x(g: &TemplateGlyph, col_start: f32, cell_width: f32, pixels_per_em: f32) -> f32 {
     let on_grid = (g.glyph.x_px + col_start) * cell_width;
-    if g.x_offset_em == 0.0 {
+    let x_offset_em = g.x_offset_em();
+    if x_offset_em == 0.0 {
         on_grid
     } else {
-        g.x_offset_em.mul_add(pixels_per_em, on_grid)
+        x_offset_em.mul_add(pixels_per_em, on_grid)
     }
 }
 
@@ -1523,20 +1603,15 @@ fn place_single_code_point_cells(
             '\0'
         };
 
-        glyphs.push(TemplateGlyph {
-            glyph: ShapedGlyph {
-                glyph_id: u16::value_from(info.glyph_id).unwrap_or(0),
-                x_px,
-                y_offset: 0.0,
-                face_id,
-                is_color,
-                cell_width: cw,
-                source_char,
-            },
-            x_offset_em: 0.0,
-            y_offset_em: 0.0,
-            confined_to_columns: None,
-        });
+        glyphs.push(TemplateGlyph::alone(ShapedGlyph {
+            glyph_id: u16::value_from(info.glyph_id).unwrap_or(0),
+            x_px,
+            y_offset: 0.0,
+            face_id,
+            is_color,
+            cell_width: cw,
+            source_char,
+        }));
     }
 
     Some(glyphs)
@@ -1591,11 +1666,10 @@ fn place_glyphs_by_cell(
             if cell.glyph_count == 2
                 && let Some(first) = glyphs.get_mut(cell.first_glyph)
             {
-                first.x_offset_em = to_em(cell.first_offset.0);
-                first.y_offset_em = to_em(cell.first_offset.1);
+                first.set_offsets(to_em(cell.first_offset.0), to_em(cell.first_offset.1));
             }
-            glyphs.push(TemplateGlyph {
-                glyph: ShapedGlyph {
+            glyphs.push(TemplateGlyph::placed(
+                ShapedGlyph {
                     glyph_id: gid,
                     x_px,
                     y_offset: 0.0,
@@ -1604,10 +1678,10 @@ fn place_glyphs_by_cell(
                     cell_width: 0,
                     source_char: '\0',
                 },
-                x_offset_em: to_em(pen_before.saturating_add(position.x_offset)),
-                y_offset_em: to_em(position.y_offset),
-                confined_to_columns: Some(cell.columns),
-            });
+                to_em(pen_before.saturating_add(position.x_offset)),
+                to_em(position.y_offset),
+                Some(cell.columns),
+            ));
             continue;
         }
 
@@ -1647,20 +1721,15 @@ fn place_glyphs_by_cell(
             '\0'
         };
 
-        glyphs.push(TemplateGlyph {
-            glyph: ShapedGlyph {
-                glyph_id: gid,
-                x_px,
-                y_offset: 0.0, // Set from the font only when the cell has several glyphs.
-                face_id,
-                is_color,
-                cell_width: cw,
-                source_char,
-            },
-            x_offset_em: 0.0,
-            y_offset_em: 0.0,
-            confined_to_columns: None,
-        });
+        glyphs.push(TemplateGlyph::alone(ShapedGlyph {
+            glyph_id: gid,
+            x_px,
+            y_offset: 0.0, // Set from the font only when the cell has several glyphs.
+            face_id,
+            is_color,
+            cell_width: cw,
+            source_char,
+        }));
     }
 
     glyphs
@@ -1680,20 +1749,15 @@ fn build_tofu_glyphs(
     for &cw in char_widths.iter().filter(|&&cw| cw != 0) {
         let x_px = col.approx_as::<f32>().unwrap_or(0.0) * cell_width;
 
-        glyphs.push(TemplateGlyph {
-            glyph: ShapedGlyph {
-                glyph_id: 0,
-                x_px,
-                y_offset: 0.0,
-                face_id,
-                is_color: false,
-                cell_width: cw,
-                source_char: '\0',
-            },
-            x_offset_em: 0.0,
-            y_offset_em: 0.0,
-            confined_to_columns: None,
-        });
+        glyphs.push(TemplateGlyph::alone(ShapedGlyph {
+            glyph_id: 0,
+            x_px,
+            y_offset: 0.0,
+            face_id,
+            is_color: false,
+            cell_width: cw,
+            source_char: '\0',
+        }));
 
         col += cw;
     }
@@ -4583,8 +4647,8 @@ mod cell_cluster_shaping {
     fn a_glyph_alone_in_its_cell_ignores_the_shapers_offsets() {
         let glyphs = place(&[info(65, 0)], &[position(600, 123, 456)], "A", &[1], 10.0);
         assert_eq!(glyphs.len(), 1);
-        assert!(glyphs[0].x_offset_em.abs() < f32::EPSILON);
-        assert!(glyphs[0].y_offset_em.abs() < f32::EPSILON);
+        assert!(glyphs[0].x_offset_em().abs() < f32::EPSILON);
+        assert!(glyphs[0].y_offset_em().abs() < f32::EPSILON);
         assert_eq!(glyphs[0].glyph.source_char, 'A');
     }
 
@@ -4614,17 +4678,17 @@ mod cell_cluster_shaping {
         assert_eq!(glyphs[1].glyph.cell_width, 0, "a mark advances no columns");
         assert!(glyphs[1].glyph.x_px.abs() < f32::EPSILON, "cell origin");
         assert!(
-            (glyphs[1].x_offset_em - 0.3).abs() < 1e-6,
+            (glyphs[1].x_offset_em() - 0.3).abs() < 1e-6,
             "(600 - 300)/1000"
         );
-        assert!((glyphs[1].y_offset_em - 0.2).abs() < 1e-6);
+        assert!((glyphs[1].y_offset_em() - 0.2).abs() < 1e-6);
         assert_eq!(glyphs[2].glyph.cell_width, 1);
         assert_eq!(glyphs[2].glyph.source_char, 'a');
         assert!(
             (glyphs[2].glyph.x_px - 10.0).abs() < f32::EPSILON,
             "column 1"
         );
-        assert!(glyphs[2].x_offset_em.abs() < f32::EPSILON);
+        assert!(glyphs[2].x_offset_em().abs() < f32::EPSILON);
     }
 
     /// The same cell shaped with one cluster per code point places the same.
@@ -4643,8 +4707,8 @@ mod cell_cluster_shaping {
         );
         assert_eq!(glyphs.len(), 3);
         assert_eq!(glyphs[1].glyph.cell_width, 0);
-        assert!((glyphs[1].x_offset_em - 0.3).abs() < 1e-6);
-        assert!((glyphs[1].y_offset_em - 0.2).abs() < 1e-6);
+        assert!((glyphs[1].x_offset_em() - 0.3).abs() < 1e-6);
+        assert!((glyphs[1].y_offset_em() - 0.2).abs() < 1e-6);
         assert!((glyphs[2].glyph.x_px - 10.0).abs() < f32::EPSILON);
     }
 
@@ -4662,14 +4726,14 @@ mod cell_cluster_shaping {
         );
         assert_eq!(glyphs.len(), 2);
         assert_eq!(glyphs[0].glyph.cell_width, 1, "first glyph owns the cell");
-        assert!((glyphs[0].x_offset_em - 0.05).abs() < 1e-6);
-        assert!((glyphs[0].y_offset_em - 0.12).abs() < 1e-6);
+        assert!((glyphs[0].x_offset_em() - 0.05).abs() < 1e-6);
+        assert!((glyphs[0].y_offset_em() - 0.12).abs() < 1e-6);
         assert_eq!(glyphs[1].glyph.cell_width, 0);
         assert!(
-            glyphs[1].x_offset_em.abs() < 1e-6,
+            glyphs[1].x_offset_em().abs() < 1e-6,
             "pen after the mark's zero advance is 0"
         );
-        assert!(glyphs[1].y_offset_em.abs() < 1e-6);
+        assert!(glyphs[1].y_offset_em().abs() < 1e-6);
     }
 
     /// A wide cell with a mark spans two columns once; the mark adds none, and
@@ -4717,18 +4781,8 @@ mod cell_cluster_shaping {
             ..make_one_cell_run()
         };
         let template = [
-            TemplateGlyph {
-                glyph: glyph(1, 1, 0.0),
-                x_offset_em: 0.0,
-                y_offset_em: 0.0,
-                confined_to_columns: None,
-            },
-            TemplateGlyph {
-                glyph: glyph(2, 0, 0.0),
-                x_offset_em: 0.25,
-                y_offset_em: 0.5,
-                confined_to_columns: Some(1),
-            },
+            TemplateGlyph::placed(glyph(1, 1, 0.0), 0.0, 0.0, None),
+            TemplateGlyph::placed(glyph(2, 0, 0.0), 0.25, 0.5, Some(1)),
         ];
         let shaped = build_shaped_run_from_template(&run, &template, 10.0, 20.0);
         assert!((shaped.glyphs[0].x_px - 30.0).abs() < f32::EPSILON);
@@ -5084,17 +5138,18 @@ mod placement_paths_tests {
             assert_eq!(a.glyph.cell_width, e.glyph.cell_width, "{ctx}: cell width");
             assert_eq!(a.glyph.source_char, e.glyph.source_char, "{ctx}: source");
             assert_eq!(
-                a.x_offset_em.to_bits(),
-                e.x_offset_em.to_bits(),
+                a.x_offset_em().to_bits(),
+                e.x_offset_em().to_bits(),
                 "{ctx}: x em"
             );
             assert_eq!(
-                a.y_offset_em.to_bits(),
-                e.y_offset_em.to_bits(),
+                a.y_offset_em().to_bits(),
+                e.y_offset_em().to_bits(),
                 "{ctx}: y em"
             );
             assert_eq!(
-                a.confined_to_columns, e.confined_to_columns,
+                a.confined_to_columns(),
+                e.confined_to_columns(),
                 "{ctx}: confinement"
             );
         }
@@ -5246,7 +5301,7 @@ mod placement_paths_tests {
             let (dispatched, by_cell, _) = placed_three_ways(&fm, &run, ligatures);
             assert_same_template(&dispatched, &by_cell, "mixed");
             assert!(
-                dispatched.iter().any(|g| g.confined_to_columns.is_some())
+                dispatched.iter().any(|g| g.confined_to_columns().is_some())
                     || dispatched.len() < text.chars().count(),
                 "a mark cell must be placed as one cell"
             );
@@ -5290,7 +5345,7 @@ mod placement_paths_tests {
             "at the base's origin"
         );
         assert_eq!(dispatched[1].glyph.cell_width, 0, "no columns of its own");
-        assert_eq!(dispatched[1].confined_to_columns, Some(1));
+        assert_eq!(dispatched[1].confined_to_columns(), Some(1));
     }
 
     /// One code point that the shaper turned into two glyphs is not a
@@ -5393,6 +5448,47 @@ mod placement_paths_tests {
         }
     }
 
+    /// A template glyph is the glyph and one pointer: the offsets and the
+    /// confinement of a glyph that shares its cell are behind it, so a glyph
+    /// alone in its cell (nearly all of them) does not carry them. Rebasing
+    /// reads the whole template on every run-cache hit.
+    #[test]
+    fn template_glyph_is_the_glyph_plus_one_pointer() {
+        assert_eq!(
+            core::mem::size_of::<TemplateGlyph>(),
+            core::mem::size_of::<ShapedGlyph>() + core::mem::size_of::<usize>(),
+            "the glyph and a thin optional pointer"
+        );
+        assert!(
+            core::mem::size_of::<TemplateGlyph>() <= 48,
+            "TemplateGlyph is {} bytes",
+            core::mem::size_of::<TemplateGlyph>()
+        );
+        // The empty slot costs nothing, and a glyph alone in its cell has none.
+        assert_eq!(
+            core::mem::size_of::<Option<Box<CellPlacement>>>(),
+            core::mem::size_of::<usize>()
+        );
+        let alone = TemplateGlyph::placed(
+            ShapedGlyph {
+                glyph_id: 1,
+                x_px: 0.0,
+                y_offset: 0.0,
+                face_id: FaceId::PrimaryRegular,
+                is_color: false,
+                cell_width: 1,
+                source_char: 'a',
+            },
+            0.0,
+            0.0,
+            None,
+        );
+        assert!(
+            alone.placement.is_none(),
+            "all-default placement is not stored"
+        );
+    }
+
     // -- rebasing --
 
     /// The reference rebase: the filtered-iterator form the vector-sized one
@@ -5407,24 +5503,24 @@ mod placement_paths_tests {
         template
             .iter()
             .filter(|g| {
-                g.confined_to_columns.is_none_or(|columns| {
+                g.confined_to_columns().is_none_or(|columns| {
                     let span_px = columns.approx_as::<f32>().unwrap_or(0.0) * cell_width;
-                    g.x_offset_em * pixels_per_em < span_px
+                    g.x_offset_em() * pixels_per_em < span_px
                 })
             })
             .map(|g| ShapedGlyph {
                 x_px: g
-                    .x_offset_em
+                    .x_offset_em()
                     .mul_add(pixels_per_em, (g.glyph.x_px + col_start_f) * cell_width),
-                y_offset: g.y_offset_em * pixels_per_em,
+                y_offset: g.y_offset_em() * pixels_per_em,
                 ..g.glyph.clone()
             })
             .collect()
     }
 
     fn template_glyph(x_px: f32, x_em: f32, y_em: f32, confined: Option<usize>) -> TemplateGlyph {
-        TemplateGlyph {
-            glyph: ShapedGlyph {
+        TemplateGlyph::placed(
+            ShapedGlyph {
                 glyph_id: 5,
                 x_px,
                 y_offset: 0.0,
@@ -5433,10 +5529,10 @@ mod placement_paths_tests {
                 cell_width: usize::from(confined.is_none()),
                 source_char: '\0',
             },
-            x_offset_em: x_em,
-            y_offset_em: y_em,
-            confined_to_columns: confined,
-        }
+            x_em,
+            y_em,
+            confined,
+        )
     }
 
     /// Skipping the fused multiply-add for a zero offset gives the same
