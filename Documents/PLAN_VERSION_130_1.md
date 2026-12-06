@@ -6220,6 +6220,15 @@ Scope: a read-only accessor in `freminal-terminal-emulator/src/interface.rs`,
 until the ?2026 timeout as it does for progress, and a snapshot published for a `NoRepaint`
 input whose build changed time-based state (sync resume, progress expiry) wakes the GUI.
 
+Done: read-only `TerminalEmulator::time_until_sync_updates_timeout`; the PTY loop arms its
+deadline for the earliest of the compaction cadence (only with a backlog), the progress
+deadline and the sync deadline (`idle_wake_delay`), re-armed after each snapshot so the ?2026
+clock is armed as it starts; `publish_snapshot` upgrades a `NoRepaint` publish to a wake when
+the sync mode or progress report changed in the build. No integration test of the real
+resume-on-`NoRepaint` path (the emulator's clock is private and the accessor is read-only);
+the decision is covered by pure-helper tests. `build_snapshot` and the per-read path are
+unchanged; the PTY thread adds two small reads per publish, so no capture.
+
 #### 155.2g — Damage gaps (D1–D4)
 
 Scope: `freminal/src/gui/terminal/{widget.rs,frame_dirty.rs}`, `chrome_damage.rs`,
