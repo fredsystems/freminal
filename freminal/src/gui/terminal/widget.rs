@@ -2703,21 +2703,29 @@ fn build_bounded_damage(
     // does not resolve to a rect is the unresolvable-cursor-bound case: it
     // must escalate rather than be dropped, or stale cursor pixels would
     // survive.
-    let mut cursor_rects = Vec::new();
-    for quad in [spans.previous_cursor_quad, spans.current_cursor_quad]
-        .into_iter()
-        .flatten()
-    {
-        let Some(rect) = crate::gui::renderer::PaneDamageRect::from_cursor_cells(
-            geometry.vp_left_px,
-            geometry.vp_top_px,
-            geometry.fb_height_px,
-            &[quad.as_damage_cell()],
-        ) else {
-            return crate::gui::renderer::PaneFrameDamage::Full;
-        };
-        cursor_rects.push(rect);
-    }
+    //
+    // The rects are written straight into the result below (no intermediate
+    // collection), so the outer `Option` of `resolve` carries "did not
+    // resolve" and the inner one "no quad was drawn".
+    let resolve = |quad: Option<CursorQuadRect>| {
+        quad.map_or(Some(None), |quad| {
+            crate::gui::renderer::PaneDamageRect::from_cursor_cells(
+                geometry.vp_left_px,
+                geometry.vp_top_px,
+                geometry.fb_height_px,
+                &[quad.as_damage_cell()],
+            )
+            .map(Some)
+        })
+    };
+    let Some(previous_rect) = resolve(spans.previous_cursor_quad) else {
+        return crate::gui::renderer::PaneFrameDamage::Full;
+    };
+    let Some(current_rect) = resolve(spans.current_cursor_quad) else {
+        return crate::gui::renderer::PaneFrameDamage::Full;
+    };
+    let cursor_rect_count =
+        usize::from(previous_rect.is_some()) + usize::from(current_rect.is_some());
 
     // Merge all seven row sources into one sorted, deduplicated set BEFORE
     // run-merging, so a row contributed by more than one source (e.g. a
@@ -2731,17 +2739,21 @@ fn build_bounded_damage(
         // No row source named a row: the cursor quads, if any, are the whole
         // bound. With none either, nothing row-shaped changed and the
         // caller's fallback decides.
-        return if cursor_rects.is_empty() {
+        return if cursor_rect_count == 0 {
             match empty_fallback {
                 EmptyBoundedDamage::Full => crate::gui::renderer::PaneFrameDamage::Full,
                 EmptyBoundedDamage::Unchanged => crate::gui::renderer::PaneFrameDamage::Unchanged,
             }
         } else {
-            crate::gui::renderer::PaneFrameDamage::Region(cursor_rects)
+            let mut rects = Vec::with_capacity(cursor_rect_count);
+            rects.extend(previous_rect);
+            rects.extend(current_rect);
+            crate::gui::renderer::PaneFrameDamage::Region(rects)
         };
     };
 
-    let mut rects = Vec::new();
+    // Worst case every surviving row is its own run, plus the cursor rects.
+    let mut rects = Vec::with_capacity(screen_rows.len() + cursor_rect_count);
     let mut run_start = first;
     let mut run_end = first;
     for &row in &screen_rows[1..] {
@@ -2766,7 +2778,8 @@ fn build_bounded_damage(
         // when `empty_fallback` is `Unchanged`.
         crate::gui::renderer::PaneFrameDamage::Full
     } else {
-        rects.extend(cursor_rects);
+        rects.extend(previous_rect);
+        rects.extend(current_rect);
         crate::gui::renderer::PaneFrameDamage::Region(rects)
     }
 }
@@ -7584,6 +7597,52 @@ mod build_bounded_damage_tests {
 
             assert_eq!(damage, PaneFrameDamage::Full);
         }
+    }
+
+    /// A changed row plus both cursor quads, on a larger pane than the shared
+    /// [`geometry`] (20px rows, 800px-wide viewport, 1000px framebuffer),
+    /// yields the row's run followed by the previous then the current cursor
+    /// rect, in that order. Every expected rect is worked out from literal
+    /// pixel extents through `PaneDamageRect::from_cursor_cells`, not through
+    /// [`build_bounded_damage`].
+    #[test]
+    fn a_changed_row_with_both_cursor_quads_yields_the_run_then_previous_then_current() {
+        let layout = identity_layout(50);
+        let large_geometry = RowDamageGeometry {
+            row_h_f: 20.0,
+            viewport_width_px: 800.0,
+            vp_left_px: 0.0,
+            vp_top_px: 0.0,
+            fb_height_px: 1000,
+        };
+        let previous = (35.6, 44.4, 10.0, 20.0);
+        let current = (32.2, 56.8, 10.0, 20.0);
+        let expected_rect = |cell: (f32, f32, f32, f32)| {
+            PaneDamageRect::from_cursor_cells(0.0, 0.0, 1000, &[cell])
+                .expect("the literal extent lies inside the framebuffer")
+        };
+
+        let damage = build_bounded_damage(
+            &ChangedRows::Rows(vec![30]),
+            BoundedDamageSpans {
+                previous_cursor_quad: Some(quad(previous)),
+                current_cursor_quad: Some(quad(current)),
+                ..no_spans()
+            },
+            &layout.row_map,
+            &layout,
+            large_geometry,
+            EmptyBoundedDamage::Full,
+        );
+
+        assert_eq!(
+            damage,
+            PaneFrameDamage::Region(vec![
+                expected_rect((0.0, 600.0, 800.0, 20.0)),
+                expected_rect(previous),
+                expected_rect(current),
+            ])
+        );
     }
 }
 

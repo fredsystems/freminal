@@ -5932,6 +5932,35 @@ Done: seam `freminal::gui::terminal::damage_bench` (`bounded_frame`, `cursor_onl
 `bounded_row_and_cursor_move`, `bounded_scattered_rows`, `unchanged_frame`,
 `aggregate_mixed_panes`.
 
+**Capture 1 (2026-12-06), base `5c8c491b` vs branch `a6659dea`.** Interleaved base, branch,
+base, branch. The quiet test passed before every side (CPU PSI some avg10 0.00, vmstat idle
+96%). Log: `/home/fred/GitHub/freminal-153/target/153-bench.log` (uptime, PSI and vmstat
+before and after each side). Criterion means, ns per frame:
+
+| Id                            | base r1 | branch r1 | base r2 | branch r2 | Change r1 / r2  |
+| ----------------------------- | ------- | --------- | ------- | --------- | --------------- |
+| `cursor_only_steady_glide`    | 39.10   | 35.30     | 39.51   | 36.55     | -9.7% / -7.5%   |
+| `bounded_row_and_cursor_move` | 41.38   | 56.47     | 42.02   | 56.09     | +36.5% / +33.5% |
+| `bounded_scattered_rows`      | 255.82  | 265.89    | 274.62  | 263.29    | +3.9% / -4.1%   |
+| `unchanged_frame`             | 15.97   | 15.40     | 16.04   | 15.45     | -3.6% / -3.7%   |
+| `aggregate_mixed_panes`       | 61.71   | 65.53     | 64.59   | 65.18     | +6.2% / +0.9%   |
+
+- Gate: `bounded_row_and_cursor_move` is over 5% on both runs (about +15 ns per frame), a
+  confirmed regression; work stopped for a ruling. `aggregate_mixed_panes` crossed 5% in one
+  run only.
+- Likely cause (from the code, not profiled): the old code merged the real cursor rows into
+  the row set, giving two rects; the new code gives the row run plus one rect per quad, so
+  three `from_cursor_cells` calls and a second `Vec`. The extra rect is inherent to the fix,
+  since a cursor rect may not be widened to a full-width row.
+- Base seam: the baseline tree's `damage_bench.rs` is a mirrored wrapper, not the shipped code
+  path. It reproduces what `5c8c491b`'s `show()` computed: the real cursor rows
+  (`floor(quad.y / cell_h)`) as `BoundedDamageSpans::{current,previous}_cursor_row`, and the
+  inline cursor-only arm (current cell plus the previous real cell scaled by its row's line
+  width). It lives uncommitted in `/home/fred/GitHub/freminal-153-base`.
+- Ruling (user, 2026-12-06): option A only. Write the cursor rects straight into the result
+  `Vec` with capacity reserved and no intermediate `Vec`; no behaviour change; re-capture.
+  Whether to accept what remains is the user's decision.
+
 #### 153.C1 — The trail's final snap step is never drawn
 
 - Surface point: task-lead review of 153.1 (`e6b92f61`), reading
