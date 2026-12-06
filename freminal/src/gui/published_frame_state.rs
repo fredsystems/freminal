@@ -207,22 +207,49 @@ pub(super) struct PublishedFrameState {
     /// Active resize-overlay HUD state, or `None` when no resize is in
     /// progress / the overlay has timed out.
     resize_overlay: Option<ResizeOverlayState>,
-    /// Each live pane's [`PanePointerReportInputs`] as of the most recent
-    /// frame — the geometry and suppressor snapshot the out-of-frame
-    /// immediate PTY mouse-report path reads, and also the
-    /// sole source of [`Self::pane_terminal_origin`]'s answer (see that
-    /// method's doc). Same rebuilt-every-frame, clear-before-republish
-    /// discipline as `chrome_border_rects`: cleared once before the
-    /// per-pane render loop begins, then exactly one entry republished per
-    /// still-live pane, so a pane closed since the last frame never leaves
-    /// a stale entry behind.
-    pane_pointer_report_inputs: std::collections::HashMap<PaneId, PanePointerReportInputs>,
-    /// Each live pane's [`PaneHoverTargets`] as of the most recent frame —
-    /// the description of the hover-sensitive targets the pane's
-    /// cursor-icon resolution used, which the out-of-frame pointer-motion
-    /// gate consults. Same rebuilt-every-frame, clear-before-republish
-    /// discipline as `pane_pointer_report_inputs`.
-    pane_hover_targets: std::collections::HashMap<PaneId, PaneHoverTargets>,
+    /// Each live pane's pointer publication as of the most recent frame: its
+    /// [`PanePointerReportInputs`] (the geometry and suppressor snapshot the
+    /// out-of-frame immediate PTY mouse-report path reads, and the sole source
+    /// of [`Self::pane_terminal_origin`]'s answer) and its [`PaneHoverTargets`]
+    /// (the description of the hover-sensitive targets the pane's cursor-icon
+    /// resolution used, which the out-of-frame pointer-motion gate consults).
+    ///
+    /// One entry per pane holds both, so the pointer-motion check reads a pane's
+    /// geometry and hover targets with a single lookup, and the two can never
+    /// be published for different sets of panes. Same rebuilt-every-frame,
+    /// clear-before-republish discipline as `chrome_border_rects`: cleared once
+    /// before the per-pane render loop begins, then republished for each
+    /// still-live pane, so a pane closed since the last frame never leaves a
+    /// stale entry behind.
+    pane_pointer: std::collections::HashMap<PaneId, PanePointerPublication>,
+}
+
+/// What one pane published for the out-of-frame pointer paths on the most
+/// recent frame that rendered it. Either half may be absent: each is published
+/// and cleared independently.
+#[derive(Debug, Clone, Default)]
+pub(super) struct PanePointerPublication {
+    /// The geometry and suppressor snapshot, or `None` if none is published.
+    report_inputs: Option<PanePointerReportInputs>,
+    /// The hover-target description, or `None` if none is published.
+    hover_targets: Option<PaneHoverTargets>,
+}
+
+impl PanePointerPublication {
+    /// The published [`PanePointerReportInputs`], if any.
+    pub(super) const fn report_inputs(&self) -> Option<PanePointerReportInputs> {
+        self.report_inputs
+    }
+
+    /// The published [`PaneHoverTargets`], if any.
+    pub(super) const fn hover_targets(&self) -> Option<&PaneHoverTargets> {
+        self.hover_targets.as_ref()
+    }
+
+    /// Whether neither half is published.
+    const fn is_empty(&self) -> bool {
+        self.report_inputs.is_none() && self.hover_targets.is_none()
+    }
 }
 
 impl PublishedFrameState {
@@ -342,8 +369,7 @@ impl PublishedFrameState {
         &self,
         pane_id: PaneId,
     ) -> Option<freminal_common::geometry::Point> {
-        self.pane_pointer_report_inputs
-            .get(&pane_id)
+        self.pane_pointer_report_inputs(pane_id)
             .map(|inputs| super::geometry_interop::point_from_egui(inputs.terminal_rect.min))
     }
 
@@ -355,7 +381,19 @@ impl PublishedFrameState {
         &self,
         pane_id: PaneId,
     ) -> Option<PanePointerReportInputs> {
-        self.pane_pointer_report_inputs.get(&pane_id).copied()
+        self.pane_pointer
+            .get(&pane_id)
+            .and_then(PanePointerPublication::report_inputs)
+    }
+
+    /// Everything `pane_id` published for the pointer paths, from one lookup:
+    /// its [`PanePointerReportInputs`] and its [`PaneHoverTargets`]. `None`
+    /// if the pane has published neither.
+    pub(super) fn pane_pointer_publication(
+        &self,
+        pane_id: PaneId,
+    ) -> Option<&PanePointerPublication> {
+        self.pane_pointer.get(&pane_id)
     }
 
     /// Whether ANY live pane's most-recently-published `scrollbar_drag`
@@ -370,8 +408,9 @@ impl PublishedFrameState {
     /// pane's flag, rather than one resolved pane's, is what makes the
     /// force unconditional the way an in-progress drag needs.
     pub(super) fn any_pane_scrollbar_dragging(&self) -> bool {
-        self.pane_pointer_report_inputs
+        self.pane_pointer
             .values()
+            .filter_map(PanePointerPublication::report_inputs)
             .any(|inputs| inputs.scrollbar_drag)
     }
 
@@ -383,14 +422,22 @@ impl PublishedFrameState {
         pane_id: PaneId,
         inputs: PanePointerReportInputs,
     ) {
-        self.pane_pointer_report_inputs.insert(pane_id, inputs);
+        self.pane_pointer.entry(pane_id).or_default().report_inputs = Some(inputs);
     }
 
     /// The [`PaneHoverTargets`] published for `pane_id` on the most recent
     /// frame that rendered it, or `None` if that pane has never published
     /// any (not yet rendered, or closed).
+    ///
+    /// Test-only: the pointer-motion check reads the targets together with the
+    /// pane's geometry through [`Self::pane_pointer_publication`], so this
+    /// getter has no production caller. It stays, compiled for tests only,
+    /// because the publish/clear tests below pin the targets alone.
+    #[cfg(test)]
     pub(super) fn pane_hover_targets(&self, pane_id: PaneId) -> Option<&PaneHoverTargets> {
-        self.pane_hover_targets.get(&pane_id)
+        self.pane_pointer
+            .get(&pane_id)
+            .and_then(PanePointerPublication::hover_targets)
     }
 
     /// Publish `pane_id`'s [`PaneHoverTargets`] for this frame, as filled in
@@ -401,7 +448,7 @@ impl PublishedFrameState {
         pane_id: PaneId,
         targets: &PaneHoverTargets,
     ) {
-        self.pane_hover_targets.insert(pane_id, targets.clone());
+        self.pane_pointer.entry(pane_id).or_default().hover_targets = Some(targets.clone());
     }
 
     /// Clear every published [`PaneHoverTargets`]. Called once, before the
@@ -409,14 +456,22 @@ impl PublishedFrameState {
     /// [`Self::clear_pane_pointer_report_inputs`], so a pane closed since the
     /// last frame does not leave a stale entry behind.
     pub(super) fn clear_pane_hover_targets(&mut self) {
-        self.pane_hover_targets.clear();
+        for publication in self.pane_pointer.values_mut() {
+            publication.hover_targets = None;
+        }
+        self.pane_pointer
+            .retain(|_, publication| !publication.is_empty());
     }
 
     /// Clear every published `PanePointerReportInputs`. Called once, before
     /// the per-pane render loop begins, so a pane closed since the last
     /// frame does not leave a stale entry behind.
     pub(super) fn clear_pane_pointer_report_inputs(&mut self) {
-        self.pane_pointer_report_inputs.clear();
+        for publication in self.pane_pointer.values_mut() {
+            publication.report_inputs = None;
+        }
+        self.pane_pointer
+            .retain(|_, publication| !publication.is_empty());
     }
 }
 
@@ -907,6 +962,73 @@ mod tests {
             None,
             "a closed pane's stale hover targets must not survive the clear"
         );
+    }
+
+    // ── `pane_pointer_publication`: one lookup for both halves ───────────
+
+    /// The combined lookup returns exactly what the two separate getters
+    /// return, for a pane with both halves, one half, and neither.
+    #[test]
+    fn the_combined_lookup_agrees_with_the_separate_getters() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let (both, geometry_only, targets_only, neither) = (
+            id_gen.next_id(),
+            id_gen.next_id(),
+            id_gen.next_id(),
+            id_gen.next_id(),
+        );
+        let mut state = PublishedFrameState::new();
+        let targets = hover_targets_with_strip();
+        state.publish_pane_pointer_report_inputs(both, report_inputs_clean());
+        state.publish_pane_hover_targets(both, &targets);
+        state.publish_pane_pointer_report_inputs(geometry_only, report_inputs_clean());
+        state.publish_pane_hover_targets(targets_only, &targets);
+
+        for pane in [both, geometry_only, targets_only, neither] {
+            let combined = state.pane_pointer_publication(pane);
+            assert_eq!(
+                combined.and_then(super::PanePointerPublication::report_inputs),
+                state.pane_pointer_report_inputs(pane)
+            );
+            assert_eq!(
+                combined.and_then(super::PanePointerPublication::hover_targets),
+                state.pane_hover_targets(pane)
+            );
+        }
+        assert!(state.pane_pointer_publication(neither).is_none());
+        assert_eq!(
+            state
+                .pane_pointer_publication(both)
+                .and_then(super::PanePointerPublication::hover_targets),
+            Some(&targets)
+        );
+    }
+
+    /// Clearing one half leaves the other, and a pane with neither half left
+    /// has no entry, so a closed pane cannot linger.
+    #[test]
+    fn clearing_one_half_keeps_the_other_and_clearing_both_drops_the_pane() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let pane = id_gen.next_id();
+        let mut state = PublishedFrameState::new();
+        let targets = hover_targets_with_strip();
+        state.publish_pane_pointer_report_inputs(pane, report_inputs_clean());
+        state.publish_pane_hover_targets(pane, &targets);
+
+        state.clear_pane_hover_targets();
+        let publication = state.pane_pointer_publication(pane).expect("geometry kept");
+        assert_eq!(publication.report_inputs(), Some(report_inputs_clean()));
+        assert_eq!(publication.hover_targets(), None);
+
+        state.publish_pane_hover_targets(pane, &targets);
+        state.clear_pane_pointer_report_inputs();
+        let publication = state.pane_pointer_publication(pane).expect("targets kept");
+        assert_eq!(publication.report_inputs(), None);
+        assert_eq!(publication.hover_targets(), Some(&targets));
+        assert!(!state.any_pane_scrollbar_dragging());
+
+        state.clear_pane_hover_targets();
+        assert!(state.pane_pointer_publication(pane).is_none());
     }
 
     // ── `any_pane_scrollbar_dragging` ───────────────────────

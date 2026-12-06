@@ -514,23 +514,33 @@ impl BackgroundImageStyle {
     }
 }
 
-/// Whether a pane has a background image that its renderer may draw.
+/// Whether a pane has a background image that its renderer may draw, or has
+/// an image operation queued that it has yet to apply.
 ///
 /// The opacity and fit mode only reach the screen through an image, so a pane
-/// with none has nothing for a style change to repaint. Written by exactly one
-/// place, [`RenderState::set_pending_bg_image`], which every config apply, new
-/// window and new tab goes through: a load sets
-/// [`Self::Configured`], a clear sets [`Self::Absent`]. It is set when the op is
-/// *queued*, before the paint callback has loaded or cleared the texture, so it
-/// is never `Absent` while a texture exists; a load that later fails leaves it
-/// `Configured` with no texture, which only costs the style comparison.
+/// with none has nothing for a style change to repaint. `Absent` is the one
+/// state that means *no texture exists and no image operation is queued*, which
+/// is what lets the dirty decision skip all image bookkeeping for it.
+///
+/// Written by exactly two places. [`RenderState::set_pending_bg_image`], which
+/// every config apply, new window and new tab goes through, sets
+/// [`Self::Configured`] for a load and [`Self::Clearing`] for a clear, at the
+/// moment the operation is *queued*. [`RenderState::take_pending_bg_image`],
+/// which the paint callback uses to consume the queued operation, settles a
+/// consumed clear to [`Self::Absent`]. A clear therefore never reads as
+/// `Absent` while it is still queued: the pane's texture may still be on screen
+/// and the queued clear must still force the rebuild that repaints without it.
+/// A load that later fails leaves the pane `Configured` with no texture, which
+/// only costs the style comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum BackgroundImagePresence {
-    /// No image was ever queued for this pane, or the last op cleared it.
+    /// No image was ever queued for this pane, or the last clear was applied.
     #[default]
     Absent,
     /// An image load was queued for this pane and no clear has followed.
     Configured,
+    /// A clear was queued and the paint callback has not applied it yet.
+    Clearing,
 }
 
 /// What the command-block gutter strip and the duration labels are drawn
@@ -815,36 +825,40 @@ pub(super) fn evaluate_frame_dirty_state(
     // that recomposites every pane is its own global trigger and already
     // forces `Full`.
     //
-    // The pending-load read shares the one lock that answers "never built"
-    // below. A queued op is consumed by the next paint callback, so it reads
-    // true for exactly one drawn frame and adds no idle repaint.
+    // Everything about the image is gated on the pane's presence, read under
+    // the one lock that answers "never built" below. `Absent` means no texture
+    // exists and no image operation is queued (see
+    // [`BackgroundImagePresence`]), so the pending-op flag and the style
+    // comparison are skipped. A queued clear leaves `Absent` for `Clearing`
+    // until the paint callback applies it, so it is still read here, and still
+    // rebuilds the pane that must repaint without the image. A queued op is
+    // consumed by the next paint callback, so the flag reads true for exactly
+    // one drawn frame and adds no idle repaint.
     //
-    // The style comparison runs only for a pane that has an image: the style
-    // is drawn through the image and nothing else, so for a pane with none a
-    // differing style repaints nothing. Skipping it cannot hide a transition:
-    // configuring or clearing an image queues a pending op, which is read
-    // here regardless of presence and rebuilds the pane, and that rebuild
-    // records the style the renderer then holds.
-    let (never_built, bg_image_load_pending, bg_image_presence) = {
+    // A missing style baseline reports a change whatever the presence: it means
+    // no rebuild has recorded a style yet.
+    let (never_built, bg_image_presence, bg_image_load_pending) = {
         let rs = render_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (
-            rs.cursor_vert_range.is_none(),
-            rs.pending_bg_image.is_some(),
-            rs.bg_image_presence,
-        )
+        let presence = rs.bg_image_presence;
+        let pending = match presence {
+            BackgroundImagePresence::Absent => false,
+            BackgroundImagePresence::Configured | BackgroundImagePresence::Clearing => {
+                rs.pending_bg_image.is_some()
+            }
+        };
+        (rs.cursor_vert_range.is_none(), presence, pending)
     };
-    //
-    // A missing baseline still reports a change whatever the presence: it
-    // means no rebuild has recorded a style yet.
-    let bg_image_changed = bg_image_load_pending
-        || cache
-            .previous_bg_image
-            .is_none_or(|previous| match bg_image_presence {
-                BackgroundImagePresence::Absent => false,
-                BackgroundImagePresence::Configured => !previous.same_as(bg_image),
-            });
+    let bg_image_changed = match bg_image_presence {
+        BackgroundImagePresence::Absent => cache.previous_bg_image.is_none(),
+        BackgroundImagePresence::Configured | BackgroundImagePresence::Clearing => {
+            bg_image_load_pending
+                || cache
+                    .previous_bg_image
+                    .is_none_or(|previous| !previous.same_as(bg_image))
+        }
+    };
     // Detect terminal grid resize (cols or rows changed).  The cell
     // background and foreground instance VBOs hold per-cell vertices
     // that encode column indices and pixel positions based on the
@@ -3613,7 +3627,7 @@ mod evaluate_frame_dirty_state_tests {
         let style_now = settled_bg_image_style();
         let consume_and_record = |cache: &mut PaneRenderCache| {
             // What the paint callback and the full rebuild do afterwards.
-            render_state.lock().unwrap().pending_bg_image = None;
+            render_state.lock().unwrap().take_pending_bg_image();
             cache.previous_bg_image = Some(style_now);
         };
 
@@ -3648,13 +3662,109 @@ mod evaluate_frame_dirty_state_tests {
         render_state.lock().unwrap().set_pending_bg_image(None);
         assert_eq!(
             render_state.lock().unwrap().bg_image_presence,
-            BackgroundImagePresence::Absent
+            BackgroundImagePresence::Clearing,
+            "a queued clear is not Absent while it is still queued"
         );
         assert!(dirty_verdict(&snap, &cache, &render_state).0);
         consume_and_record(&mut cache);
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Absent,
+            "applying the clear settles the pane"
+        );
         assert!(!dirty_verdict(&snap, &cache, &render_state).0);
         cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
         assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+    }
+
+    /// A clear that is queued but not yet applied still rebuilds the pane, even
+    /// when the frame before it showed no image difference at all: the texture
+    /// the clear removes is still on screen until the pane repaints.
+    #[test]
+    fn a_queued_clear_rebuilds_a_pane_that_still_shows_the_image() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let render_state = render_state_with_deco_verts(true);
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+
+        render_state.lock().unwrap().set_pending_bg_image(None);
+
+        let (changed, rebuild) = dirty_verdict(&snap, &cache, &render_state);
+        assert!(changed);
+        assert_eq!(rebuild, VertexRebuild::ReevaluateFullRebuild);
+        // The same clear queued on a pane that has no image: nothing is on
+        // screen to remove, and the rebuild is the same one-frame cost.
+        let fresh = render_state_without_image();
+        fresh.lock().unwrap().set_pending_bg_image(None);
+        assert!(dirty_verdict(&snap, &cache, &fresh).0);
+    }
+
+    /// A load applied by a frame that evaluated nothing (a skipped draw) and
+    /// then replaced by a clear before any evaluation: the texture exists, the
+    /// recorded state never saw it, and the clear must still be detected.
+    #[test]
+    fn a_clear_queued_after_an_unobserved_load_is_still_detected() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let render_state = render_state_without_image();
+        {
+            let mut rs = render_state.lock().unwrap();
+            rs.set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/a.png")));
+            assert!(rs.take_pending_bg_image().is_some());
+            rs.set_pending_bg_image(None);
+        }
+
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+    }
+
+    /// Taking the queued operation settles only a pending clear, and only a
+    /// pane that is still clearing.
+    #[test]
+    fn taking_the_pending_operation_settles_only_a_clear() {
+        let mut rs = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
+        let rs = Arc::get_mut(&mut rs).unwrap().get_mut().unwrap();
+        assert!(rs.take_pending_bg_image().is_none());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Absent);
+
+        rs.set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/a.png")));
+        assert!(rs.take_pending_bg_image().is_some());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Configured);
+
+        rs.set_pending_bg_image(None);
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Clearing);
+        assert!(rs.take_pending_bg_image().is_some());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Absent);
+
+        // A clear replaced by a load before it was taken leaves the load's state.
+        rs.set_pending_bg_image(None);
+        rs.set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/b.png")));
+        assert!(rs.take_pending_bg_image().is_some());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Configured);
+    }
+
+    /// The trimmed path (no image) and the full path (an image) agree on every
+    /// frame that has no image difference, and the full path still reports
+    /// the differences the trim does not apply to.
+    #[test]
+    fn the_trimmed_and_full_paths_agree_where_the_trim_applies() {
+        let snap = base_snapshot();
+        for baseline in [
+            settled_bg_image_style(),
+            recorded_bg_image_style_differing_in_opacity(),
+        ] {
+            let mut cache = settled_cache(&snap, true, solid());
+            cache.previous_bg_image = Some(baseline);
+            let trimmed = dirty_verdict(&snap, &cache, &render_state_without_image());
+            let full = dirty_verdict(&snap, &cache, &render_state_with_deco_verts(true));
+            if baseline.same_as(settled_bg_image_style()) {
+                assert_eq!(trimmed, full);
+            } else {
+                // Only the style comparison differs, and only for a pane
+                // with no image to draw.
+                assert_eq!(trimmed, (false, VertexRebuild::ReevaluateFullRebuild));
+                assert_eq!(full, (true, VertexRebuild::ReevaluateFullRebuild));
+            }
+        }
     }
 
     /// Runs the real chain for an idle pane whose image opacity changed:

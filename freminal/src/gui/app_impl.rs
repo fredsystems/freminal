@@ -32,6 +32,7 @@ use super::pointer_motion::{
     animation_in_flight_composed, pointer_motion_needs_repaint_decision,
     resolve_pane_under_pointer,
 };
+use super::published_frame_state::PanePointerPublication;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
 use super::settings_dispatch::option_as_alt_for;
@@ -803,9 +804,10 @@ fn resolve_pointer_observation_for(
         |pane_id| {
             active_tab.pane_tree.find(pane_id).map(|pane| {
                 let snap = pane.arc_swap.load();
-                let geometry = win
-                    .published
-                    .pane_pointer_report_inputs(pane_id)
+                // One lookup serves both the geometry and the hover targets.
+                let published = win.published.pane_pointer_publication(pane_id);
+                let geometry = published
+                    .and_then(PanePointerPublication::report_inputs)
                     .map(|inputs| pointer_motion::PanePositionGeometry {
                         terminal_rect: geometry_interop::rect_from_egui(inputs.terminal_rect),
                         cell_width: inputs.cell_size.x,
@@ -822,7 +824,7 @@ fn resolve_pointer_observation_for(
                         && !snap.is_alternate_screen
                         && !snap.command_blocks.is_empty(),
                     geometry,
-                    hover_targets: win.published.pane_hover_targets(pane_id),
+                    hover_targets: published.and_then(PanePointerPublication::hover_targets),
                 }
             })
         },

@@ -1353,10 +1353,10 @@ pub struct RenderState {
     /// `None` → no pending change this frame.
     pub(super) pending_bg_image: Option<PendingGpuOp<std::path::PathBuf>>,
     /// Whether this pane has a background image to draw, which is what makes
-    /// its opacity and fit mode matter. Written only by
-    /// [`Self::set_pending_bg_image`]; read by the dirty decision, which
-    /// compares the image style only for a [`BackgroundImagePresence::Configured`]
-    /// pane.
+    /// its opacity and fit mode matter, or has an image operation queued.
+    /// Written only by [`Self::set_pending_bg_image`] and
+    /// [`Self::take_pending_bg_image`]; read by the dirty decision, which skips
+    /// all image bookkeeping for a [`BackgroundImagePresence::Absent`] pane.
     pub(super) bg_image_presence: BackgroundImagePresence,
     /// Live, feature-gated render-work profile for this pane (`show()` and this pane's
     /// `PaintCallback` both feed it). Both need to reach the SAME instance --
@@ -1405,15 +1405,34 @@ impl RenderState {
     /// `path = Some(p)` → load the image at `p`.
     /// `path = None` → clear the current image.
     ///
-    /// Also records whether the pane now has an image (the render state's
-    /// `bg_image_presence`); this is the only place that does.
+    /// Also records the pane's image presence (`bg_image_presence`): a load is
+    /// `Configured`, a clear is `Clearing` until `take_pending_bg_image`
+    /// applies it. A queued clear is never `Absent`, because the texture it
+    /// removes may still be on screen.
     pub fn set_pending_bg_image(&mut self, path: Option<std::path::PathBuf>) {
         self.bg_image_presence = if path.is_some() {
             BackgroundImagePresence::Configured
         } else {
-            BackgroundImagePresence::Absent
+            BackgroundImagePresence::Clearing
         };
         self.pending_bg_image = Some(path.map_or(PendingGpuOp::Clear, PendingGpuOp::Load));
+    }
+
+    /// Consume the queued background image operation, as the paint callback
+    /// does just before it applies it to the renderer.
+    ///
+    /// Taking a clear settles the pane to [`BackgroundImagePresence::Absent`]:
+    /// from here no texture exists and nothing is queued. A pane that is not
+    /// `Clearing` is left as it is (a load, or a clear that a later load already
+    /// replaced).
+    pub(super) fn take_pending_bg_image(&mut self) -> Option<PendingGpuOp<std::path::PathBuf>> {
+        let pending = self.pending_bg_image.take();
+        if matches!(pending, Some(PendingGpuOp::Clear))
+            && self.bg_image_presence == BackgroundImagePresence::Clearing
+        {
+            self.bg_image_presence = BackgroundImagePresence::Absent;
+        }
+        pending
     }
 }
 
@@ -4431,7 +4450,7 @@ impl FreminalTerminalWidget {
 
                 // Apply any pending background image changes that arrived from
                 // the config-apply path (these need a GL context).
-                if let Some(pending) = rs.pending_bg_image.take() {
+                if let Some(pending) = rs.take_pending_bg_image() {
                     match pending {
                         PendingGpuOp::Load(ref path)
                             if let Err(e) = rs.renderer.update_background_image(gl, path) =>
