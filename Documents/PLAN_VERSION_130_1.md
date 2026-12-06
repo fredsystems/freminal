@@ -6340,6 +6340,18 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
 - **Benchmark:** no measurement here; benchmarks run only in orchestrator-granted quiet slots
   (137.24 captures). `cargo bench --no-run` must build.
 
+**Done** (2026-12-06). Native encoder in `input/key_event/functional.rs`; unmodified 7-bit
+fixed-form presses return a static slice and every other sequence is one allocation (review
+fix: the first version built 3–4 `String`s per key on the benchmarked path).
+
+- Encoder level: B8 ×26 and N4 ×2 flipped; Q10 (`F07`) and Q6 ×6 (`F13/P`, `F13/L`, `N05` ×4)
+  resolved to `Expect::Bytes`; `F19.F13` and `Y02` ×7 (P2-D7) now expect `CSI u`, so
+  `ENCODER_ACCEPTED` is empty. The table has no functional N2 rows; release and repeat are
+  pinned by the new `functional.rs` tests.
+- GUI level (the GUI still sends through `to_payload`): those resolved vectors move to
+  `KNOWN_DEVIATIONS` with today's bytes: `F07` → B13, the Q6 ones → B10, and `F19.F13` plus
+  `Y02` ×7 → the new tag `LEGACY-CSI-U`. GUI-level `ACCEPTED_DIVERGENCES` is empty.
+
 ##### 137.11 — K4: Enter, Tab, Backspace and Escape
 
 - **Scope:** `key_event.rs`, the emulator tests, `terminfo_truth_tests.rs`, and

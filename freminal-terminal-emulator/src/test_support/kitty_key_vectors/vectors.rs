@@ -978,11 +978,15 @@ fn function_keys(out: &mut Vec<Vector>) {
             Source::SpecAndXterm,
         );
     }
-    add_open(
+    // The spec's modified-letter set has no `R`, so a modified F3 is `CSI 13;m ~`
+    // in the legacy encoding too (xterm sends `CSI 1;m R`).
+    each_flags(
         out,
-        "F07/f0".to_owned(),
+        "F07",
+        &[0],
         function(3, S),
         BASE,
+        &csi_tilde_mod(13, 2),
         Source::SpecVsXterm,
     );
     each_flags(
@@ -1067,20 +1071,25 @@ fn function_key_events(out: &mut Vec<Vector>) {
         &bytes(b"\x1b[15;1:3~"),
         Source::Spec,
     );
-    // Flag 2 alone on a functional key is an open question (kitty treats it as
-    // non-legacy).
-    add_open(
+    // Flag 2 alone is not a legacy encoding for a functional key: it takes the
+    // non-legacy form, and reports the release (kitty's behaviour, which the spec
+    // leaves open).
+    each_flags(
         out,
-        "F13/P/f2".to_owned(),
+        "F13/P",
+        &[2],
         f1,
-        BASE.flags(2),
+        BASE,
+        &bytes(b"\x1b[P"),
         Source::KittyTieBreak,
     );
-    add_open(
+    each_flags(
         out,
-        "F13/L/f2".to_owned(),
+        "F13/L",
+        &[2],
         f1.release(),
-        BASE.flags(2),
+        BASE,
+        &csi_final_event(1, 'P', 3),
         Source::KittyTieBreak,
     );
     each_flags(
@@ -1092,6 +1101,11 @@ fn function_key_events(out: &mut Vec<Vector>) {
         &bytes(b"\x1bOP"),
         Source::KittyTieBreak,
     );
+    extended_function_keys(out);
+}
+
+/// `F13` and above, which have only the `CSI u` form.
+fn extended_function_keys(out: &mut Vec<Vector>) {
     for (n, code) in [(13_u8, 57376_u32), (20, 57383), (35, 57398)] {
         each_flags(
             out,
@@ -1121,14 +1135,15 @@ fn function_key_events(out: &mut Vec<Vector>) {
         &csi_u_event(57376, 1, 3),
         Source::Spec,
     );
-    // Whether F13 and above are sent without a kitty flag is a policy, not a defect.
+    // Without a kitty flag, F13 and above have no legacy form, and the spec's
+    // legacy rule sends such a key as `CSI u`.
     each_flags(
         out,
         "F19.F13",
         &[0],
         function(13, NONE),
         BASE,
-        &Expect::Undecided,
+        &csi_u(57376),
         Source::SpecVsKitty,
     );
 }
@@ -1200,11 +1215,14 @@ fn arrows_and_home_end(out: &mut Vec<Vector>) {
             &csi,
             Source::SpecAndKitty,
         );
-        add_open(
+        // Flag 2 alone is not a legacy encoding: SS3 is not used under DECCKM.
+        each_flags(
             out,
-            format!("N05.{name}/f2"),
+            &format!("N05.{name}"),
+            &[2],
             event,
-            BASE.decckm_set().flags(2),
+            BASE.decckm_set(),
+            &csi,
             Source::KittyTieBreak,
         );
         each_flags(
@@ -1769,13 +1787,15 @@ fn media_and_system_keys(out: &mut Vec<Vector>) {
             &csi_u(code),
             Source::Spec,
         );
+        // Without a kitty flag, a media key has no legacy form, and the spec's
+        // legacy rule sends such a key as `CSI u`.
         each_flags(
             out,
             &format!("Y02.{name}"),
             &[0],
             event,
             BASE,
-            &Expect::Undecided,
+            &csi_u(code),
             Source::SpecVsKitty,
         );
     }

@@ -14,10 +14,15 @@
 //! definitions of the kitty keyboard protocol:
 //! <https://sw.kovidgoyal.net/kitty/keyboard-protocol/#functional-key-definitions>.
 //!
-//! [`KeyEvent::encode`] is currently an adapter: it lowers the event to the
-//! [`TerminalInput`] variant that expresses it most closely and calls
+//! [`KeyEvent::encode`] encodes the navigation, function and system keys itself
+//! (see the `functional` module): the arrows, Home, End, Insert, Delete,
+//! Page Up, Page Down, `F1` to `F35`, Print Screen, Pause, Menu and the media
+//! keys. Every other event is an adapter: it is lowered to the [`TerminalInput`]
+//! variant that expresses it most closely and encoded by
 //! [`TerminalInput::to_payload`], so its output equals that encoder's wherever
 //! the encoder can express the event.
+
+mod functional;
 
 use freminal_common::buffer_states::modes::{
     application_escape_key::ApplicationEscapeKey, decanm::Decanm, decbkm::Decbkm, decckm::Decckm,
@@ -485,13 +490,21 @@ fn ctrl_input(c: char) -> Option<TerminalInput> {
 impl KeyEvent {
     /// The bytes to write to the PTY for this event under `modes`.
     ///
-    /// Adapter: the event is lowered to the nearest [`TerminalInput`] values and
-    /// encoded by [`TerminalInput::to_payload`] with the event type and text as
-    /// its [`KeyEventMeta`]. Several inputs (a multi-character text event) are
-    /// concatenated into one [`TerminalInputPayload::Owned`]; none gives an
-    /// empty payload.
+    /// The navigation, function and system keys are encoded natively, from the
+    /// kitty keyboard protocol's legacy and non-legacy forms.
+    ///
+    /// Every other event is an adapter: it is lowered to the nearest
+    /// [`TerminalInput`] values and encoded by [`TerminalInput::to_payload`]
+    /// with the event type and text as its [`KeyEventMeta`]. Several inputs (a
+    /// multi-character text event) are concatenated into one
+    /// [`TerminalInputPayload::Owned`]; none gives an empty payload.
     #[must_use]
     pub fn encode(&self, modes: &EncodeModes) -> TerminalInputPayload {
+        if let KeyId::Functional(key) = self.key
+            && let Some(payload) = functional::encode(self, key, modes)
+        {
+            return payload;
+        }
         let inputs = self.lower();
         let meta = KeyEventMeta {
             event_type: self.event,
@@ -899,12 +912,23 @@ mod tests {
         keyed
     }
 
+    /// Text keys, Ctrl, Enter and Backspace are still encoded by `to_payload`,
+    /// so they match it at every flag. The functional keys the native encoder
+    /// owns match it only without a kitty flag; under flag 1 the native encoder
+    /// deliberately differs (no `SS3`). The bytes are compared, not the payload
+    /// variant: the native encoder always builds an owned payload.
     #[test]
     fn the_adapter_is_byte_identical_to_to_payload_on_the_benchmark_mix() {
         for flags in [0_u32, 1] {
             for (input, key_event, decckm) in bench_mix() {
                 let mut encode_modes = modes(flags);
                 encode_modes.cursor_key_app_mode = decckm;
+                if flags != 0
+                    && let KeyId::Functional(key) = key_event.key
+                    && functional::encode(&key_event, key, &encode_modes).is_some()
+                {
+                    continue;
+                }
                 let expected = input.to_payload(
                     decckm,
                     0,
@@ -919,11 +943,20 @@ mod tests {
                     },
                 );
                 assert_eq!(
-                    key_event.encode(&encode_modes),
-                    expected,
+                    payload_bytes(key_event.encode(&encode_modes)),
+                    payload_bytes(expected),
                     "{key_event:?} at flags {flags}"
                 );
             }
+        }
+    }
+
+    /// The bytes of a payload, whichever variant carries them.
+    fn payload_bytes(payload: TerminalInputPayload) -> Vec<u8> {
+        match payload {
+            TerminalInputPayload::Single(byte) => vec![byte],
+            TerminalInputPayload::Many(bytes) => bytes.to_vec(),
+            TerminalInputPayload::Owned(bytes) => bytes,
         }
     }
 

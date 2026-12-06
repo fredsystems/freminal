@@ -14,7 +14,7 @@
 //! crate's tests.
 
 use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
-    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, accepted, known, open,
+    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, known, open,
     unrepresentable,
 };
 
@@ -245,6 +245,21 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("X02/f1|2|4|8|16", "B4", b"\x1b[97;1;97u"),
     known("X04/f1|2|4|8|16", "B4", b"\x1b[33;1;33u"),
     known("X07/f1|2|4|8|16", "B8", b"\x1bOP"),
+    known("F07/f0", "B13", b"\x1b[1;2R"),
+    known("F13/P/f2", "B10", b"\x1bOP"),
+    known("F13/L/f2", "B10", b""),
+    known("N05.Up/f2", "B10", b"\x1bOA"),
+    known("N05.Down/f2", "B10", b"\x1bOB"),
+    known("N05.Right/f2", "B10", b"\x1bOC"),
+    known("N05.Left/f2", "B10", b"\x1bOD"),
+    known("F19.F13/f0", "LEGACY-CSI-U", b""),
+    known("Y02.PlayPause/f0", "LEGACY-CSI-U", b""),
+    known("Y02.Stop/f0", "LEGACY-CSI-U", b""),
+    known("Y02.TrackNext/f0", "LEGACY-CSI-U", b""),
+    known("Y02.TrackPrevious/f0", "LEGACY-CSI-U", b""),
+    known("Y02.VolumeUp/f0", "LEGACY-CSI-U", b""),
+    known("Y02.VolumeDown/f0", "LEGACY-CSI-U", b""),
+    known("Y02.Mute/f0", "LEGACY-CSI-U", b""),
     known("X08/f1|2|4|8|16", "B1", b"\x1b[97;1;97u"),
     known("O03/f0", "MOK-ALT", b"\t"),
     known("O04/f0", "B3", b"\t"),
@@ -438,48 +453,6 @@ pub const OPEN: &[OpenQuestion] = &[
         b"\x08",
     ),
     open(
-        "F07/f0",
-        "Q10",
-        "`CSI 13;2 ~` (spec, kitty) or `CSI 1;2 R` (xterm)",
-        b"\x1b[1;2R",
-    ),
-    open(
-        "F13/P/f2",
-        "Q6",
-        "flag 2 alone treated as legacy (SS3 press, nothing on release) or as non-legacy (`CSI P`, `CSI 1;1:3 P`), as kitty does",
-        b"\x1bOP",
-    ),
-    open(
-        "F13/L/f2",
-        "Q6",
-        "flag 2 alone treated as legacy (SS3 press, nothing on release) or as non-legacy (`CSI P`, `CSI 1;1:3 P`), as kitty does",
-        b"",
-    ),
-    open(
-        "N05.Up/f2",
-        "Q6",
-        "SS3 under DECCKM, as legacy (today) or `CSI <final>`, as kitty does for flag 2 alone",
-        b"\x1bOA",
-    ),
-    open(
-        "N05.Down/f2",
-        "Q6",
-        "SS3 under DECCKM, as legacy (today) or `CSI <final>`, as kitty does for flag 2 alone",
-        b"\x1bOB",
-    ),
-    open(
-        "N05.Right/f2",
-        "Q6",
-        "SS3 under DECCKM, as legacy (today) or `CSI <final>`, as kitty does for flag 2 alone",
-        b"\x1bOC",
-    ),
-    open(
-        "N05.Left/f2",
-        "Q6",
-        "SS3 under DECCKM, as legacy (today) or `CSI <final>`, as kitty does for flag 2 alone",
-        b"\x1bOD",
-    ),
-    open(
         "P02/f0/kp",
         "Q4",
         "`SS3 u` (application keypad) or `5` (NumLock overrides the application keypad, xterm)",
@@ -535,48 +508,7 @@ pub const OPEN: &[OpenQuestion] = &[
     ),
 ];
 
-pub const ACCEPTED_DIVERGENCES: &[AcceptedDivergence] = &[
-    accepted(
-        "F19.F13/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.PlayPause/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.Stop/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.TrackNext/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.TrackPrevious/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.VolumeUp/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.VolumeDown/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.Mute/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-];
+pub const ACCEPTED_DIVERGENCES: &[AcceptedDivergence] = &[];
 
 pub const UNREPRESENTABLE: &[UnrepresentableKey] = &[
     unrepresentable("M10.Level5/f8", "MISSING-KEYS"),

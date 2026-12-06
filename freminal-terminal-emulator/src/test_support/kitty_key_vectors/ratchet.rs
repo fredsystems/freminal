@@ -161,7 +161,7 @@ pub fn is_open_question(question: &str) -> bool {
 /// The tags a list entry may carry, each with what it stands for: the encoder
 /// audit findings (`B`), the findings added while building this table (`N`) and
 /// the labels for work routed from elsewhere.
-pub const ALLOWED_TAGS: [(&str, &str); 27] = [
+pub const ALLOWED_TAGS: [(&str, &str); 28] = [
     (
         "B1",
         "Alt and Super never apply to text keys, because text arrives as a text event",
@@ -251,6 +251,10 @@ pub const ALLOWED_TAGS: [(&str, &str); 27] = [
     (
         "MISSING-KEYS",
         "keys the GUI cannot send: hyper, meta, ISO level 3 and 5 shifts and six media keys",
+    ),
+    (
+        "LEGACY-CSI-U",
+        "a functional key with no legacy encoding (F13 to F35, media, Print Screen, Pause) is sent as `CSI u` at flags 0, following the spec's legacy rule that keys not described in its legacy section use the `CSI u` encoding; the GUI sends nothing",
     ),
 ];
 

@@ -27,7 +27,7 @@ use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
     Subject, Vector, Vt52Mode,
 };
 use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
-    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, accepted, known, open,
+    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, known, open,
 };
 
 /// Key vectors the encoder gets wrong, each pinned to the bytes it produces.
@@ -190,31 +190,6 @@ pub const ENCODER_DEVIATIONS: &[KnownDeviation] = &[
     known("E07.Backspace.E04/gui/f1", "B9", b"\x1b[127u"),
     known("E07.Backspace.E04/gui/f8", "B9", b"\x1b[127u"),
     known("E09/f2|8", "B16", b"\x1b[13;1:3u"),
-    known("F03.F1/f1", "B8", b"\x1bOP"),
-    known("F03.F1/f8", "B8", b"\x1bOP"),
-    known("F03.F1/f1|2", "B8", b"\x1bOP"),
-    known("F03.F2/f1", "B8", b"\x1bOQ"),
-    known("F03.F2/f8", "B8", b"\x1bOQ"),
-    known("F03.F2/f1|2", "B8", b"\x1bOQ"),
-    known("F03.F4/f1", "B8", b"\x1bOS"),
-    known("F03.F4/f8", "B8", b"\x1bOS"),
-    known("F03.F4/f1|2", "B8", b"\x1bOS"),
-    known("N04.Up/f1", "B8", b"\x1bOA"),
-    known("N04.Up/f8", "B8", b"\x1bOA"),
-    known("N04.Up/f1|2", "B8", b"\x1bOA"),
-    known("N04.Down/f1", "B8", b"\x1bOB"),
-    known("N04.Down/f8", "B8", b"\x1bOB"),
-    known("N04.Down/f1|2", "B8", b"\x1bOB"),
-    known("N04.Right/f1", "B8", b"\x1bOC"),
-    known("N04.Right/f8", "B8", b"\x1bOC"),
-    known("N04.Right/f1|2", "B8", b"\x1bOC"),
-    known("N04.Left/f1", "B8", b"\x1bOD"),
-    known("N04.Left/f8", "B8", b"\x1bOD"),
-    known("N04.Left/f1|2", "B8", b"\x1bOD"),
-    known("N08.Home/f1", "B8", b"\x1bOH"),
-    known("N08.Home/f8", "B8", b"\x1bOH"),
-    known("N08.End/f1", "B8", b"\x1bOF"),
-    known("N08.End/f8", "B8", b"\x1bOF"),
     known("P01/f0", "B11", b""),
     known("P03/f1", "B11", b"\x1b[57404;129u"),
     known("P08/numeric/f0", "B11", b""),
@@ -241,8 +216,6 @@ pub const ENCODER_DEVIATIONS: &[KnownDeviation] = &[
     known("L02/gui.CapsLock/f1", "N3", b"\x1b[57358u"),
     known("L02/gui.NumLock/f1", "N3", b"\x1b[57360u"),
     known("L02/gui.ScrollLock/f1", "N3", b"\x1b[57359u"),
-    known("Y06.Menu/f0", "N4", b""),
-    known("Y06.S+Menu/f0", "N4", b""),
     known("U05/f4|8", "B4", b"\x1b[233;2u"),
     known("U06/f4|8", "B5", b"\x1b[233u"),
     known("U07/f1|4", "B4", b"\x1b[99;5u"),
@@ -262,7 +235,6 @@ pub const ENCODER_DEVIATIONS: &[KnownDeviation] = &[
     known("R05.S+a/f2|8", "B16", b"\x1b[97;1:3u"),
     known("X01/f1|2|4|8|16", "B5", b"\x1b[97:65:97;2;65u"),
     known("X04/f1|2|4|8|16", "B4", b"\x1b[33;1;33u"),
-    known("X07/f1|2|4|8|16", "B8", b"\x1bOP"),
     known("X08/f1|2|4|8|16", "B1", b"\x1b[97;1;97u"),
     known("O03/f0", "MOK-ALT", b"\t"),
     known("O04/f0", "B3", b"\t"),
@@ -452,48 +424,6 @@ pub const ENCODER_OPEN: &[OpenQuestion] = &[
         b"\x08",
     ),
     open(
-        "F07/f0",
-        "Q10",
-        "`CSI 13;2 ~` (spec, kitty) or `CSI 1;2 R` (xterm)",
-        b"\x1b[1;2R",
-    ),
-    open(
-        "F13/P/f2",
-        "Q6",
-        "flag 2 alone treated as legacy (SS3 press, nothing on release) or as non-legacy (`CSI P`, `CSI 1;1:3 P`), as kitty does",
-        b"\x1bOP",
-    ),
-    open(
-        "F13/L/f2",
-        "Q6",
-        "flag 2 alone treated as legacy (SS3 press, nothing on release) or as non-legacy (`CSI P`, `CSI 1;1:3 P`), as kitty does",
-        b"\x1bOP",
-    ),
-    open(
-        "N05.Up/f2",
-        "Q6",
-        "SS3 under DECCKM, as legacy (today) or `CSI <final>`, as kitty does for flag 2 alone",
-        b"\x1bOA",
-    ),
-    open(
-        "N05.Down/f2",
-        "Q6",
-        "SS3 under DECCKM, as legacy (today) or `CSI <final>`, as kitty does for flag 2 alone",
-        b"\x1bOB",
-    ),
-    open(
-        "N05.Right/f2",
-        "Q6",
-        "SS3 under DECCKM, as legacy (today) or `CSI <final>`, as kitty does for flag 2 alone",
-        b"\x1bOC",
-    ),
-    open(
-        "N05.Left/f2",
-        "Q6",
-        "SS3 under DECCKM, as legacy (today) or `CSI <final>`, as kitty does for flag 2 alone",
-        b"\x1bOD",
-    ),
-    open(
         "P02/f0/kp",
         "Q4",
         "`SS3 u` (application keypad) or `5` (NumLock overrides the application keypad, xterm)",
@@ -533,48 +463,7 @@ pub const ENCODER_OPEN: &[OpenQuestion] = &[
 
 /// The policies the specification permits, pinned to the bytes the encoder
 /// produces for them.
-pub const ENCODER_ACCEPTED: &[AcceptedDivergence] = &[
-    accepted(
-        "F19.F13/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.PlayPause/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.Stop/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.TrackNext/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.TrackPrevious/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.VolumeUp/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.VolumeDown/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-    accepted(
-        "Y02.Mute/f0",
-        "sending F13 and above, or a media key, without a kitty flag is a policy: the spec allows ignoring it, kitty sends `CSI u`",
-        b"",
-    ),
-];
+pub const ENCODER_ACCEPTED: &[AcceptedDivergence] = &[];
 
 /// Key vectors the encoder cannot be given at all.
 pub const ENCODER_UNREPRESENTABLE: &[UnrepresentableKey] = &[];
