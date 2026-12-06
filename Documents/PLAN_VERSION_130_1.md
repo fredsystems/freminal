@@ -6332,18 +6332,18 @@ at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
   (`settings.rs:625-635`), that frame's draft change is never previewed (`preview_before` is
   recomputed next frame). Fix: compute and return the preview diff on every path. Verify: a
   test where an edit and one of those clicks land in the same frame previews the edit.
-  Scheduled: 155.2h.
+  Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`).
 - **155.C2** — OS theme detection reads `visuals.dark_mode` (AI:1704), which freminal itself
   overwrites from the palette (`chrome_style.rs:276`). Fix: read the OS theme from egui's
   system-theme input, not from visuals freminal wrote. Verify: a unit test that a palette-set
-  `dark_mode` does not register as an OS change. Scheduled: 155.2h.
+  `dark_mode` does not register as an OS change. Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`).
 - **155.C3** — User-bound `SelectAll`, `ToggleMenuBar` and `LoadLayout` keys fall into the
   "unexpected deferred" no-op arm (`actions.rs:714-727`). Fix: dispatch them as their menu
-  entries do. Verify: each bound key changes state. Scheduled: 155.2h.
+  entries do. Verify: each bound key changes state. Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`) for `SelectAll` and `ToggleMenuBar`; `LoadLayout` is 155.C14.
 - **155.C4** — Toast settled poll (250 ms, `toast/mod.rs:1237`) is slower than the 400 ms exit
   fade and 200 ms hover hold, so a fade can start in a step. Fix: wake at the next fade or
   hold boundary instead of a fixed poll. Verify: a test of the returned delay at a fade
-  boundary; idle frame count unchanged. Scheduled: 155.2h.
+  boundary; idle frame count unchanged. Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`).
 - **155.C5** — `echo_off` atomic stored by the PTY reader after `send_tx.send`
   (`freminal-terminal-emulator/src/io/pty.rs:1064`, `1103`). Sized in 155.2i: (a) the store
   comes after the send, so a frame can see new bytes with the old echo state; fix by reading
@@ -6353,7 +6353,7 @@ at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
   timed poll in the reader while echo is off (M, `io/pty.rs`, vendored `portable-pty`,
   `gui/pty.rs`, Unix only). Scheduled (orchestrator ruling): (a) 155.2k; (b)
   `FUTURE_PLANS.md` B.18, triggered by a user report of a wrong echo state that persists
-  until the next output.
+  until the next output. (a) fixed in 155.2k (`15e41cea`).
 - **155.C6** — GUI-frame-only drains stall when the platform withholds `RedrawRequested`.
   Sized in 155.2i: confirmed on Wayland only (winit 0.30 withholds `RedrawRequested` while a
   frame callback is outstanding, and compositors send none to hidden surfaces; X11 and macOS
@@ -6369,7 +6369,7 @@ at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
   flight, completed on a later frame by `try_recv`, stale replies drained before a request,
   timeout toast, `ExtractSelection` waking the GUI, non-blocking PTY-side send). Contained in
   the GUI crate (W, `panes/mod.rs`, `actions.rs`, `terminal/input.rs`, `gui/pty.rs`).
-  Scheduled: 155.2j.
+  Scheduled: 155.2j. Fixed in 155.2j (`aad920a2`).
 - **155.C8** — PTY output in a background tab wakes the GUI and runs a frame that presents
   nothing (`FrameDamage::None`). Scheduled: Task 156 (input to 156.3 / 156.4).
 - **155.C9** — No test drives the real sync-resume wake path. Surface: 155.2f (`0a460a2c`).
@@ -6403,8 +6403,8 @@ at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
 - **155.C13** — The menu-bar REC dot has no chrome signal, so a keyboard toggle with the
   recording toast disabled can leave it stale. Code-read only (no test: recording state is not
   a chrome-signal input and a recording handle cannot be built in a unit test). Fix: recording
-  state as a chrome-signal input. Verify: a chrome-signal test with the new input. Proposed
-  schedule: 155.2m.
+  state as a chrome-signal input. Verify: a chrome-signal test with the new input. Scheduled
+  (orchestrator ruling): 155.2m. Fixed in 155.2m.
 - **155.C14** — A user-bound `load_layout` key does nothing. Surface: 155.2h. `KeyAction::LoadLayout`
   is documented as opening a Load Layout dialog that does not exist; the Layouts menu loads a
   named layout from `discovered_layouts`, so a bare key has no defined meaning. Scheduled
@@ -6412,7 +6412,35 @@ at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
   `PLAN_VERSION_140.md`). In this task `config_example.toml` and the action's doc comment say
   the key currently has no effect. `ToggleMenuBar` is session-only (not written to
   `config.toml`; maintainer decision 2026-12-06), as its doc comment and `config_example.toml`
-  say.
+  say; the final review (R2) found Settings Apply could still save it, fixed with a session
+  override outside `Config` (`menu_bar_visibility.rs`).
+- **155.C15** — Settings Apply lost when a Delete Layout / Test Notification / Test Paste click
+  lands in the same frame. Pre-existing at `46a0c1b7` (`show` / `show_standalone` drained the
+  clicks before the Apply handling, so the frame returned the click and the running app never
+  adopted the saved config). Surface: final review, run 3. Fixed in the review fixes:
+  `Applied` wins; the click is delivered next frame when the session stays open and dropped
+  explicitly when OK closes it.
+
+**Final review (adversarial, whole branch `5c8c491b..4427ed40`) and dispositions.**
+
+| ID  | Severity   | Finding                                                                                   | Disposition                                                                                                                                   |
+| --- | ---------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1  | blocking   | `cargo xtask check-docs` failed: private intra-doc links on `show`                        | Fixed (`9655bb01`)                                                                                                                            |
+| R2  | should-fix | Settings Apply saved the session-only `ToggleMenuBar` value to `config.toml`              | Fixed: session override outside `Config` (run 3)                                                                                              |
+| R3  | should-fix | `RepaintSchedule` merged chains of close deadlines, delaying the first without bound      | Fixed: groups anchored on their first member (`bd774f1c`)                                                                                     |
+| R4  | should-fix | Shader hot-reload hand-off made every other window compile twice                          | Fixed: the receiving window's mtime is recorded (`bd774f1c`)                                                                                  |
+| R5  | should-fix | Repaint delivery (`flush_follow_up_frame`, `wake_toast_displays`) untested                | Fixed: `RepaintSink` with a recorder; the `update()` call sites themselves need a frame harness (not built)                                   |
+| R6  | nit        | Two copy outcomes in one frame raised only "Copy failed"                                  | Fixed: per-pane outcomes, one toast each (`9655bb01`)                                                                                         |
+| R7  | nit        | Edit-menu Copy compared against the selection read when the pane was next shown           | Fixed: selection recorded at send time (`9655bb01`)                                                                                           |
+| R8  | nit        | Copies polled only when their pane was drawn                                              | Fixed: every pane polled each frame; a fully hidden window is Task 157's boundary (`9655bb01`)                                                |
+| R9  | nit        | Every toast change wakes every window                                                     | Not a defect: every window draws every toast (a pane-anchored one falls back to window-centred); documented and pinned by a test (`bd774f1c`) |
+| R10 | nit        | New per-frame `String`/`Vec` allocations in the chrome samples                            | Fixed: in-place comparison and recycled snapshot buffers (`bd774f1c`, `24109279`)                                                             |
+| R11 | nit        | No cap on Ctrl + wheel zoom steps                                                         | Fixed: 10 steps per event (`9655bb01`)                                                                                                        |
+| R12 | nit        | A held-back Settings click could be lost silently on close                                | Fixed: dropped explicitly on close (run 3)                                                                                                    |
+| R13 | nit        | `request_at_or_after` allocated per call; `InputSinceFrame` extra-frame case undocumented | Fixed: in-place merge; doc sentence (`bd774f1c`)                                                                                              |
+| R14 | nit        | Plan bookkeeping (Fixed-in notes, C13 schedule text, benchmark gate)                      | Fixed here; benchmark gate open until the capture                                                                                             |
+| R15 | nit        | `config_example.toml` omitted where Ctrl + wheel does nothing                             | Fixed (`9655bb01`)                                                                                                                            |
+| R16 | nit        | `echo_off` tests left `sleep` children running                                            | Fixed: every child-spawning test kills, reaps and checks the pid is gone (`bd774f1c`, `24109279`)                                             |
 
 ## Task 156 — Steady-load CPU: diagnose, then fix
 
