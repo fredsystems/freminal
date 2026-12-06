@@ -163,6 +163,171 @@ fn command_with_flags_uses_double_dash() {
     assert_eq!(args.command, vec!["htop", "-d", "10"]);
 }
 
+/// Helper: parse and fold `-e` into `command`, as `Args::parse_args` does.
+fn parse_folded<I: IntoIterator<Item = S>, S: Into<std::ffi::OsString> + Clone>(
+    args: I,
+) -> Result<Args, clap::Error> {
+    parse_from(args).map(Args::with_execute_folded)
+}
+
+#[test]
+fn execute_flag_sets_command() {
+    let args = parse_folded(["freminal", "-e", "btop"]).unwrap();
+    assert_eq!(args.command, vec!["btop"]);
+    assert_eq!(args.execute, Vec::<String>::new());
+}
+
+#[test]
+fn execute_flag_takes_hyphenated_arguments() {
+    // The exact shape Noctalia uses to open `Terminal=true` desktop entries.
+    let args = parse_folded(["freminal", "-e", "sh", "-lc", "yazi %f"]).unwrap();
+    assert_eq!(args.command, vec!["sh", "-lc", "yazi %f"]);
+}
+
+#[test]
+fn execute_flag_swallows_freminal_flag_names() {
+    let args = parse_folded(["freminal", "-e", "nvim", "--shell", "-u", "NONE"]).unwrap();
+    assert!(args.shell.is_none());
+    assert_eq!(args.command, vec!["nvim", "--shell", "-u", "NONE"]);
+}
+
+#[test]
+fn execute_flag_after_other_flags() {
+    let args = parse_folded(["freminal", "--hide-menu-bar", "-e", "htop", "-d", "10"]).unwrap();
+    assert!(args.hide_menu_bar);
+    assert_eq!(args.command, vec!["htop", "-d", "10"]);
+}
+
+#[test]
+fn execute_flag_without_command_is_error() {
+    assert!(parse_from(["freminal", "-e"]).is_err());
+}
+
+#[test]
+fn positional_command_is_unchanged_by_folding() {
+    let args = parse_folded(["freminal", "nvim", "file.txt"]).unwrap();
+    assert_eq!(args.command, vec!["nvim", "file.txt"]);
+    assert_eq!(args.execute, Vec::<String>::new());
+}
+
+#[test]
+fn dash_e_after_positional_command_belongs_to_the_command() {
+    let args = parse_folded(["freminal", "grep", "-e", "pattern"]).unwrap();
+    assert_eq!(args.command, vec!["grep", "-e", "pattern"]);
+    assert_eq!(args.execute, Vec::<String>::new());
+}
+
+#[test]
+fn parses_working_directory() {
+    let args = parse_from(["freminal", "--working-directory", "/tmp/project"]).unwrap();
+    assert_eq!(
+        args.working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp/project"))
+    );
+}
+
+#[test]
+fn parses_working_directory_with_equals() {
+    // The `X-TerminalArgDir=--working-directory=` form some launchers use.
+    let args = parse_from(["freminal", "--working-directory=/tmp/project"]).unwrap();
+    assert_eq!(
+        args.working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp/project"))
+    );
+}
+
+#[test]
+fn working_directory_before_execute() {
+    // The order xdg-terminal-exec and vicinae build: dir flag, then -e.
+    let args = parse_folded([
+        "freminal",
+        "--working-directory",
+        "/tmp/p",
+        "-e",
+        "nvim",
+        "notes.md",
+    ])
+    .unwrap();
+    assert_eq!(
+        args.working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp/p"))
+    );
+    assert_eq!(args.command, vec!["nvim", "notes.md"]);
+}
+
+#[test]
+fn missing_working_directory_value_is_error() {
+    assert!(parse_from(["freminal", "--working-directory"]).is_err());
+}
+
+const fn always_usable(_: &std::path::Path) -> bool {
+    true
+}
+
+const fn never_usable(_: &std::path::Path) -> bool {
+    false
+}
+
+#[test]
+fn initial_cwd_prefers_usable_working_directory() {
+    let args = parse_folded(["freminal", "--working-directory", "/a", "-e", "nvim"]).unwrap();
+    assert_eq!(
+        args.resolve_initial_cwd(Some("/launch".into()), always_usable),
+        Some(std::path::PathBuf::from("/a"))
+    );
+}
+
+#[test]
+fn initial_cwd_command_inherits_launch_dir() {
+    let args = parse_folded(["freminal", "-e", "nvim", "notes.md"]).unwrap();
+    assert_eq!(
+        args.resolve_initial_cwd(Some("/launch".into()), always_usable),
+        Some(std::path::PathBuf::from("/launch"))
+    );
+}
+
+#[test]
+fn initial_cwd_plain_shell_uses_default() {
+    let args = parse_folded(["freminal"]).unwrap();
+    assert_eq!(
+        args.resolve_initial_cwd(Some("/launch".into()), always_usable),
+        None
+    );
+}
+
+#[test]
+fn initial_cwd_command_without_launch_dir_uses_default() {
+    let args = parse_folded(["freminal", "btop"]).unwrap();
+    assert_eq!(args.resolve_initial_cwd(None, always_usable), None);
+}
+
+#[test]
+fn initial_cwd_rejected_override_keeps_command_launch_dir() {
+    let args = parse_folded([
+        "freminal",
+        "--working-directory",
+        "/missing",
+        "nvim",
+        "notes.md",
+    ])
+    .unwrap();
+    assert_eq!(
+        args.resolve_initial_cwd(Some("/project".into()), never_usable),
+        Some(std::path::PathBuf::from("/project"))
+    );
+    // The flag stays recorded, so session restore is still skipped.
+    assert!(args.working_directory.is_some());
+}
+
+#[test]
+fn initial_cwd_rejected_override_shell_uses_default() {
+    let args = parse_folded(["freminal", "--working-directory", "/missing"]).unwrap();
+    assert_eq!(
+        args.resolve_initial_cwd(Some("/project".into()), never_usable),
+        None
+    );
+}
+
 // ------------------------
 // Property-based tests
 // ------------------------

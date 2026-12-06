@@ -86,6 +86,11 @@ jobs:
   coverage:
     name: Coverage Report
     runs-on: ubuntu-latest
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: nightly
     needs: skip-if-clean
     if: ${{ needs.skip-if-clean.outputs.skip != 'true' }}
     steps:
@@ -136,6 +141,11 @@ jobs:
         # on without breaking the MSRV.
         toolchain: ["stable", "1.96.0"]
     runs-on: ${{ matrix.os }}
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -182,6 +192,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest, ubuntu-26.04-arm]
     runs-on: ${{ matrix.os }}
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -200,6 +215,11 @@ jobs:
   deny:
     name: Dependency audit (cargo-deny)
     runs-on: ubuntu-latest
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
     needs: skip-if-clean
     if: ${{ needs.skip-if-clean.outputs.skip != 'true' }}
     steps:

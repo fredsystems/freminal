@@ -218,6 +218,8 @@ freminal [OPTIONS] [COMMAND]...
 | Flag / Argument               | Description                                                            |
 | ----------------------------- | ---------------------------------------------------------------------- |
 | `[COMMAND]...`                | Program to run instead of the default shell (exits when program exits) |
+| `-e <COMMAND>...`             | Same as `[COMMAND]...`; everything after `-e` is the command           |
+| `--working-directory <DIR>`   | Directory the first tab starts in                                      |
 | `--shell <PATH>`              | Shell to run (overrides config file and default shell)                 |
 | `--config <PATH>`             | Path to a TOML config file (overrides default config search)           |
 | `--recording-path <PATH>`     | Path to write a session recording                                      |
@@ -232,9 +234,21 @@ Examples:
 freminal                              # launch default shell
 freminal yazi                         # launch yazi; exit when it exits
 freminal -- nvim -u NONE file.txt     # launch nvim with arguments
+freminal -e nvim -u NONE file.txt     # same, in the form launchers use
 freminal --shell /bin/zsh             # override shell
 freminal --recording-path ~/rec.frec  # record this session to disk
 ```
+
+`-e` is the form application launchers, `$TERMINAL` and `x-terminal-emulator`
+callers use to open `Terminal=true` desktop entries (btop, yazi, nvim, ...). The
+desktop entry also declares `X-TerminalArgExec=-e` and
+`X-TerminalArgDir=--working-directory`, so launchers that follow the
+[xdg-terminal-exec](https://github.com/Vladimir-csp/xdg-terminal-exec) spec
+know how to pass a command and a start directory to Freminal.
+
+Without `--working-directory`, a command starts in the directory Freminal was
+launched from (`cd ~/proj && freminal nvim notes.md` opens `~/proj/notes.md`),
+and a plain shell starts in your home directory.
 
 ---
 

@@ -1,9 +1,10 @@
 name: Benchmark Regression Check
 
 on:
-  schedule:
-    - cron: "0 6 * * 1" # Monday 6am UTC
-  workflow_dispatch: {} # Manual trigger
+  # Dispatched weekly, Monday 06:00 UTC, by github-ci-exporter's scheduler
+  # (freminal-bench in fredsystems/nixos
+  # modules/monitoring/master/github-ci-exporter.nix).
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -16,6 +17,11 @@ jobs:
   benchmark:
     name: Run Benchmarks
     runs-on: ubuntu-latest
+    # The root rust-toolchain.toml (the Nix toolchain) overrides `rustup
+    # default`, which is all dtolnay/rust-toolchain sets. RUSTUP_TOOLCHAIN
+    # outranks it.
+    env:
+      RUSTUP_TOOLCHAIN: stable
 
     steps:
       - name: Checkout

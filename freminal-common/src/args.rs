@@ -42,6 +42,18 @@ pub struct Args {
     #[arg(long = "hide-menu-bar")]
     pub hide_menu_bar: bool,
 
+    /// Directory the first tab starts in.
+    ///
+    /// Without this flag the first tab starts in the directory freminal was
+    /// launched from when a command is given (so `freminal nvim notes.md`
+    /// opens `notes.md` relative to where you ran it), and in your home
+    /// directory otherwise. Skips restoring the last session, like a
+    /// command does. A startup layout (`--layout` or `startup.layout`) still
+    /// applies, and every layout pane without its own `directory` starts
+    /// here.
+    #[arg(long = "working-directory", value_name = "DIR")]
+    pub working_directory: Option<PathBuf>,
+
     /// Path to write a FREC v2 recording file.
     ///
     /// When specified, all PTY I/O, keyboard/mouse input, and topology events
@@ -93,9 +105,70 @@ pub struct Args {
     ///   freminal htop
     #[arg(trailing_var_arg = true)]
     pub command: Vec<String>,
+
+    /// Program to run, given with `-e` (same effect as a positional command).
+    ///
+    /// `-e` takes everything after it as the command and its arguments, which
+    /// is the convention application launchers, `$TERMINAL` users and
+    /// `x-terminal-emulator` callers rely on when opening `Terminal=true`
+    /// desktop entries.
+    ///
+    /// Example:
+    ///   freminal -e nvim -u NONE file.txt
+    #[arg(
+        short = 'e',
+        value_name = "COMMAND",
+        num_args = 1..,
+        allow_hyphen_values = true,
+        conflicts_with = "command"
+    )]
+    pub execute: Vec<String>,
 }
 
 impl Args {
+    /// Parse the process arguments, folding `-e COMMAND...` into
+    /// [`Args::command`] so the rest of the program only reads one field.
+    #[must_use]
+    pub fn parse_args() -> Self {
+        Self::parse().with_execute_folded()
+    }
+
+    /// Fold `-e COMMAND...` into [`Args::command`], leaving
+    /// [`Args::execute`] empty.
+    #[must_use]
+    pub fn with_execute_folded(mut self) -> Self {
+        if !self.execute.is_empty() {
+            self.command = std::mem::take(&mut self.execute);
+        }
+        self
+    }
+
+    /// The directory the first tab should start in, or `None` for the
+    /// default (the home directory).
+    ///
+    /// A `--working-directory` that `usable` accepts wins. Otherwise a
+    /// command inherits `launch_dir`, the directory freminal was started
+    /// from, as every launcher that `cd`s before running
+    /// `<terminal> -e <command>` expects (xdg-terminal-exec, desktop entries
+    /// with `Path=`), and a plain shell gets the default, because launchers
+    /// and app bundles commonly start freminal from `/`. A rejected
+    /// `--working-directory` falls through to the same choice rather than to
+    /// the home directory, so a command still starts where it was launched.
+    #[must_use]
+    pub fn resolve_initial_cwd(
+        &self,
+        launch_dir: Option<PathBuf>,
+        usable: impl Fn(&std::path::Path) -> bool,
+    ) -> Option<PathBuf> {
+        if let Some(dir) = self.working_directory.as_deref().filter(|d| usable(d)) {
+            return Some(dir.to_path_buf());
+        }
+        if self.command.is_empty() {
+            return None;
+        }
+        launch_dir
+    }
+
     /// Parse the `--var NAME=VALUE` overrides into a `HashMap`.
     ///
     /// Values that do not contain `=` are silently ignored.

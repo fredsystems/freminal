@@ -24,10 +24,10 @@
 name: GL Pixel Harness
 
 on:
-  schedule:
-    # Weekly, Monday 07:00 UTC — an hour after `bench.yml`, so two
-    # noise-sensitive jobs do not contend for the same runners.
-    - cron: "0 7 * * 1"
+  # Dispatched weekly, Monday 07:00 UTC, by github-ci-exporter's scheduler
+  # (freminal-gl-pixel in fredsystems/nixos
+  # modules/monitoring/master/github-ci-exporter.nix) -- an hour after
+  # `bench.yml`, so two noise-sensitive jobs do not contend for runners.
   workflow_dispatch: {}
 
 permissions:
