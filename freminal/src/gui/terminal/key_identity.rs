@@ -1,0 +1,586 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Pairing of a frame's egui events with the windowing layer's key records.
+//!
+//! egui-winit turns a winit `KeyboardInput` into `Event::Key` / `Event::Text`
+//! (or a clipboard event) and drops what identifies the winit event. The
+//! windowing layer reports that identity as a [`KeyRecord`] and says which
+//! indices of the frame's `RawInput::events` the event produced. This module
+//! resolves those indices into a [`KeyIdentityTable`] parallel to the
+//! frame's events, and works out the per-side modifier state each event was
+//! delivered under.
+//!
+//! # Lifetime of a table
+//!
+//! The table is built once per `App::update` pass, before any early return,
+//! from the records queued on the window. egui hands the events only to the
+//! first pass of a frame, so a later pass finds no records and no events and
+//! builds an empty table. A record that matched no event is dropped when the
+//! table is built; its modifier state still reaches the window.
+//!
+//! # Per-event modifier state
+//!
+//! The state an event is read under is its own record's state (taken after
+//! the record's own transition, so a Super press sees Super held). An event
+//! without a record sees the state after the latest record that matched an
+//! event at a lower index, or the window's carried state at the start of the
+//! frame. A record that matched no event (a synthetic focus-in press, an
+//! IME-processed key) has no position in the event list; it takes effect from
+//! the end of the preceding record's events. A `WindowFocused` event applies
+//! [`held_keys_after_focus_change`]: focus loss clears the held modifiers.
+
+use freminal_windowing::{ClipboardEvent, KeyRecord, SideModifiers};
+use tracing::debug;
+
+use super::input::held_keys_after_focus_change;
+
+/// The identity of the winit key event behind one egui event.
+///
+/// A newtype over the windowing layer's [`KeyRecord`]: the record already is
+/// the identity (physical key, location, logical key, key without modifiers,
+/// text, text with all modifiers, press or release, repeat, origin and the
+/// per-side modifier state). The type exists so that consumers name "the
+/// identity of an event" rather than "a record that happened to match".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyIdentity(KeyRecord);
+
+impl KeyIdentity {
+    /// The winit-derived record this identity was resolved from.
+    #[must_use]
+    pub const fn record(&self) -> &KeyRecord {
+        &self.0
+    }
+}
+
+/// The kind of egui event a record says it produced, for logging only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmittedKind {
+    Key,
+    Text,
+    Cut,
+    Copy,
+    Paste,
+    PasteImage,
+}
+
+impl EmittedKind {
+    const fn from_clipboard(event: ClipboardEvent) -> Self {
+        match event {
+            ClipboardEvent::Cut => Self::Cut,
+            ClipboardEvent::Copy => Self::Copy,
+            ClipboardEvent::Paste => Self::Paste,
+            ClipboardEvent::PasteImage => Self::PasteImage,
+        }
+    }
+
+    /// Whether `event` is the kind of egui event this record claims.
+    const fn matches(self, event: &egui::Event) -> bool {
+        matches!(
+            (self, event),
+            (Self::Key, egui::Event::Key { .. })
+                | (Self::Text, egui::Event::Text(_))
+                | (Self::Cut, egui::Event::Cut)
+                | (Self::Copy, egui::Event::Copy)
+                | (Self::Paste, egui::Event::Paste(_))
+                | (Self::PasteImage, egui::Event::PasteImage(_))
+        )
+    }
+}
+
+/// Why a recorded index did not resolve to an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mismatch {
+    OutOfRange,
+    WrongEventType,
+}
+
+/// Check that `events[index]` is the kind of event a record claims, logging
+/// the event kind (never its payload) when it is not.
+fn resolve_index(events: &[egui::Event], kind: EmittedKind, index: usize) -> Option<usize> {
+    let mismatch = match events.get(index) {
+        None => Mismatch::OutOfRange,
+        Some(event) if kind.matches(event) => return Some(index),
+        Some(_) => Mismatch::WrongEventType,
+    };
+    debug!(
+        ?kind,
+        ?mismatch,
+        "key record index does not resolve to an event of that kind"
+    );
+    None
+}
+
+/// The per-event identities and modifier state of one `update` pass.
+///
+/// Both vectors are parallel to the pass's `RawInput::events`. An empty
+/// (default) table answers "no identity, no modifiers held" for every index.
+#[derive(Debug, Default)]
+pub struct KeyIdentityTable {
+    identities: Vec<Option<KeyIdentity>>,
+    sides: Vec<SideModifiers>,
+    final_sides: SideModifiers,
+}
+
+impl KeyIdentityTable {
+    /// Resolve `records` against the pass's `events`.
+    ///
+    /// `carried` is the window's modifier state at the start of the frame.
+    /// Records are consumed in order; those that match no event are dropped
+    /// here, after contributing their modifier state.
+    #[must_use]
+    pub fn build(events: &[egui::Event], carried: SideModifiers, records: Vec<KeyRecord>) -> Self {
+        let event_count = events.len();
+        let mut identities: Vec<Option<KeyIdentity>> = vec![None; event_count];
+        // The state a record reports for the events it produced.
+        let mut own: Vec<Option<SideModifiers>> = vec![None; event_count];
+        // The state a record with no events applies from event `i` onwards;
+        // the extra slot is the end of the frame.
+        let mut applied_before: Vec<Option<SideModifiers>> = vec![None; event_count + 1];
+        // First event index after the events of the records seen so far.
+        let mut cursor = 0_usize;
+
+        for record in records {
+            let emitted = record.emitted;
+            let claims = [
+                emitted.key.map(|i| (EmittedKind::Key, i.get())),
+                emitted.text.map(|i| (EmittedKind::Text, i.get())),
+                emitted
+                    .clipboard
+                    .map(|(kind, i)| (EmittedKind::from_clipboard(kind), i.get())),
+            ];
+            let mut matched_anything = false;
+            for (kind, claimed_index) in claims.into_iter().flatten() {
+                if let Some(index) = resolve_index(events, kind, claimed_index) {
+                    matched_anything = true;
+                    cursor = cursor.max(index.saturating_add(1));
+                    identities[index] = Some(KeyIdentity(record.clone()));
+                    own[index] = Some(record.sides);
+                }
+            }
+            // A record that matched no event has no position in the list;
+            // its state applies from the end of the previous record's events.
+            if !matched_anything {
+                applied_before[cursor.min(event_count)] = Some(record.sides);
+            }
+        }
+
+        let mut running = carried;
+        let mut sides = Vec::with_capacity(event_count);
+        for (index, event) in events.iter().enumerate() {
+            if let Some(state) = applied_before[index] {
+                running = state;
+            }
+            if let Some(state) = own[index] {
+                running = state;
+            } else if let egui::Event::WindowFocused(focused) = event {
+                running = held_keys_after_focus_change(*focused, running);
+            }
+            sides.push(running);
+        }
+        if let Some(state) = applied_before[event_count] {
+            running = state;
+        }
+
+        Self {
+            identities,
+            sides,
+            final_sides: running,
+        }
+    }
+
+    /// Take the window's queued `pending` records and resolve them against
+    /// this pass's `events`, advancing `window_sides` to the state after the
+    /// pass.
+    ///
+    /// Called once per `update` pass at its top, before any early return, so
+    /// the queue is emptied even for a frame in which no pane runs its input
+    /// path (a modal is open, an inactive pane, a search overlay): a Super
+    /// press or release in such a frame is not lost. A later pass of the same
+    /// frame finds the queue empty and no events.
+    pub fn resolve_pass(
+        events: &[egui::Event],
+        pending: &mut Vec<KeyRecord>,
+        window_sides: &mut SideModifiers,
+    ) -> Self {
+        let table = Self::build(events, *window_sides, std::mem::take(pending));
+        *window_sides = table.final_sides();
+        table
+    }
+
+    /// The identity of the winit event behind `events[index]`, if a record
+    /// matched it.
+    #[must_use]
+    pub fn identity_at(&self, index: usize) -> Option<&KeyIdentity> {
+        self.identities.get(index).and_then(Option::as_ref)
+    }
+
+    /// The per-side modifier state `events[index]` is read under.
+    #[must_use]
+    pub fn sides_at(&self, index: usize) -> SideModifiers {
+        self.sides.get(index).copied().unwrap_or(self.final_sides)
+    }
+
+    /// The window's modifier state after the whole pass.
+    #[must_use]
+    pub const fn final_sides(&self) -> SideModifiers {
+        self.final_sides
+    }
+
+    /// Number of events the table covers.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.identities.len()
+    }
+
+    /// Whether the table covers no events (a pass after the first, or a frame
+    /// with no input).
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.identities.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freminal_windowing::{
+        EmittedEvents, EventIndex, KeyOrigin, KeyRepeat, KeyTransition, ModifierSide,
+    };
+    use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey, SmolStr};
+
+    fn super_held() -> SideModifiers {
+        SideModifiers {
+            super_key: ModifierSide::Left,
+            ..SideModifiers::default()
+        }
+    }
+
+    fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn record(
+        logical: Key,
+        code: KeyCode,
+        sides: SideModifiers,
+        emitted: EmittedEvents,
+    ) -> KeyRecord {
+        KeyRecord {
+            physical_key: PhysicalKey::Code(code),
+            location: KeyLocation::Standard,
+            key_without_modifiers: logical.clone(),
+            logical_key: logical,
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides,
+            emitted,
+        }
+    }
+
+    fn letter(sides: SideModifiers, emitted: EmittedEvents) -> KeyRecord {
+        record(
+            Key::Character(SmolStr::new("a")),
+            KeyCode::KeyA,
+            sides,
+            emitted,
+        )
+    }
+
+    fn key_at(i: usize) -> EmittedEvents {
+        EmittedEvents {
+            key: Some(EventIndex::new(i)),
+            ..EmittedEvents::default()
+        }
+    }
+
+    fn idx(i: usize) -> EventIndex {
+        EventIndex::new(i)
+    }
+
+    #[test]
+    fn key_and_text_resolve_to_the_same_record() {
+        let events = [key_event(egui::Key::A, true), egui::Event::Text("a".into())];
+        let emitted = EmittedEvents {
+            key: Some(idx(0)),
+            text: Some(idx(1)),
+            clipboard: None,
+        };
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![letter(SideModifiers::default(), emitted)],
+        );
+        assert_eq!(table.len(), 2);
+        let key = table.identity_at(0).expect("key identity");
+        let text = table.identity_at(1).expect("text identity");
+        assert_eq!(key, text);
+        assert_eq!(key.record().physical_key, PhysicalKey::Code(KeyCode::KeyA));
+    }
+
+    #[test]
+    fn clipboard_events_resolve_by_kind() {
+        let events = [
+            egui::Event::Copy,
+            egui::Event::Cut,
+            egui::Event::Paste("x".to_owned()),
+        ];
+        let records = [
+            (ClipboardEvent::Copy, 0),
+            (ClipboardEvent::Cut, 1),
+            (ClipboardEvent::Paste, 2),
+        ]
+        .into_iter()
+        .map(|(kind, i)| {
+            letter(
+                SideModifiers::default(),
+                EmittedEvents {
+                    clipboard: Some((kind, idx(i))),
+                    ..EmittedEvents::default()
+                },
+            )
+        })
+        .collect();
+        let table = KeyIdentityTable::build(&events, SideModifiers::default(), records);
+        assert!(table.identity_at(0).is_some(), "Copy matched");
+        assert!(table.identity_at(1).is_some(), "Cut matched");
+        assert!(table.identity_at(2).is_some(), "Paste matched");
+    }
+
+    #[test]
+    fn out_of_range_index_yields_no_identity() {
+        let events = [key_event(egui::Key::A, true)];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![letter(SideModifiers::default(), key_at(7))],
+        );
+        assert_eq!(table.len(), 1);
+        assert!(table.identity_at(0).is_none());
+        assert!(table.identity_at(7).is_none());
+    }
+
+    #[test]
+    fn index_pointing_at_a_different_event_type_yields_no_identity() {
+        // The record says Key at 0, but the event there is Text.
+        let events = [egui::Event::Text("a".into()), egui::Event::Cut];
+        let wrong_clipboard = EmittedEvents {
+            clipboard: Some((ClipboardEvent::Copy, idx(1))),
+            ..EmittedEvents::default()
+        };
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![
+                letter(SideModifiers::default(), key_at(0)),
+                letter(SideModifiers::default(), wrong_clipboard),
+            ],
+        );
+        assert!(table.identity_at(0).is_none());
+        assert!(table.identity_at(1).is_none());
+    }
+
+    #[test]
+    fn a_pass_with_no_events_builds_an_empty_table() {
+        // egui gives only the first pass of a frame its events, so a later
+        // pass finds none; and the queue was already taken.
+        let table = KeyIdentityTable::build(&[], super_held(), Vec::new());
+        assert!(table.is_empty());
+        assert_eq!(table.final_sides(), super_held());
+        assert_eq!(table.sides_at(0), super_held());
+        assert!(table.identity_at(0).is_none());
+    }
+
+    #[test]
+    fn resolve_pass_takes_the_queue_once_and_advances_the_window_state() {
+        let events = [key_event(egui::Key::SuperLeft, true)];
+        let mut pending = vec![record(
+            Key::Named(NamedKey::Super),
+            KeyCode::SuperLeft,
+            super_held(),
+            key_at(0),
+        )];
+        let mut window = SideModifiers::default();
+
+        let first = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window);
+        assert!(first.identity_at(0).is_some());
+        assert!(pending.is_empty(), "the queue is taken, not copied");
+        assert_eq!(window, super_held());
+
+        // The second pass of the frame: no records, no events.
+        let second = KeyIdentityTable::resolve_pass(&[], &mut pending, &mut window);
+        assert!(second.is_empty());
+        assert_eq!(window, super_held(), "an empty pass changes nothing");
+    }
+
+    #[test]
+    fn record_with_an_unresolvable_index_still_reaches_the_window_state() {
+        let events = [key_event(egui::Key::A, true)];
+        let mut pending = vec![letter(super_held(), key_at(9))];
+        let mut window = SideModifiers::default();
+        let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window);
+        assert!(table.identity_at(0).is_none());
+        assert_eq!(window, super_held());
+    }
+
+    #[test]
+    fn default_table_reports_nothing_held() {
+        let table = KeyIdentityTable::default();
+        assert!(!table.sides_at(3).super_key.is_held());
+        assert!(table.identity_at(3).is_none());
+    }
+
+    #[test]
+    fn an_event_sees_its_own_records_sides() {
+        let events = [key_event(egui::Key::SuperLeft, true)];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![record(
+                Key::Named(NamedKey::Super),
+                KeyCode::SuperLeft,
+                super_held(),
+                key_at(0),
+            )],
+        );
+        assert!(
+            table.sides_at(0).super_key.is_held(),
+            "a Super press sees its own bit"
+        );
+    }
+
+    #[test]
+    fn super_press_then_key_in_one_frame_sees_super_held() {
+        let events = [
+            key_event(egui::Key::SuperLeft, true),
+            key_event(egui::Key::A, true),
+        ];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![
+                record(
+                    Key::Named(NamedKey::Super),
+                    KeyCode::SuperLeft,
+                    super_held(),
+                    key_at(0),
+                ),
+                letter(super_held(), key_at(1)),
+            ],
+        );
+        assert_eq!(table.sides_at(0), super_held());
+        assert!(table.sides_at(1).super_key.is_held());
+        assert_eq!(table.final_sides(), super_held());
+    }
+
+    #[test]
+    fn super_release_then_key_in_one_frame_sees_super_released() {
+        let events = [
+            key_event(egui::Key::SuperLeft, false),
+            key_event(egui::Key::A, true),
+        ];
+        let table = KeyIdentityTable::build(
+            &events,
+            super_held(),
+            vec![
+                record(
+                    Key::Named(NamedKey::Super),
+                    KeyCode::SuperLeft,
+                    SideModifiers::default(),
+                    key_at(0),
+                ),
+                letter(SideModifiers::default(), key_at(1)),
+            ],
+        );
+        assert!(!table.sides_at(0).super_key.is_held());
+        assert!(!table.sides_at(1).super_key.is_held());
+        assert!(!table.final_sides().super_key.is_held());
+    }
+
+    #[test]
+    fn event_without_a_record_sees_the_preceding_records_state() {
+        let events = [
+            key_event(egui::Key::SuperLeft, true),
+            egui::Event::PointerGone,
+        ];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![record(
+                Key::Named(NamedKey::Super),
+                KeyCode::SuperLeft,
+                super_held(),
+                key_at(0),
+            )],
+        );
+        assert!(table.sides_at(1).super_key.is_held());
+    }
+
+    #[test]
+    fn event_before_any_record_sees_the_carried_state() {
+        let events = [egui::Event::PointerGone, key_event(egui::Key::A, true)];
+        let table =
+            KeyIdentityTable::build(&events, super_held(), vec![letter(super_held(), key_at(1))]);
+        assert!(table.sides_at(0).super_key.is_held());
+    }
+
+    #[test]
+    fn focus_loss_clears_the_running_state_and_focus_gain_keeps_it() {
+        let lost = [egui::Event::WindowFocused(false), egui::Event::PointerGone];
+        let table = KeyIdentityTable::build(&lost, super_held(), Vec::new());
+        assert!(!table.sides_at(0).super_key.is_held());
+        assert!(!table.sides_at(1).super_key.is_held());
+        assert!(!table.final_sides().super_key.is_held());
+
+        let gained = [egui::Event::WindowFocused(true)];
+        let table = KeyIdentityTable::build(&gained, super_held(), Vec::new());
+        assert!(table.sides_at(0).super_key.is_held());
+        assert!(table.final_sides().super_key.is_held());
+    }
+
+    #[test]
+    fn record_that_emitted_nothing_still_reaches_the_final_state() {
+        // A synthetic press at focus-in produces no egui event (egui-winit
+        // ignores it), but the window must still see Super held.
+        let events = [egui::Event::WindowFocused(true)];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![record(
+                Key::Named(NamedKey::Super),
+                KeyCode::SuperLeft,
+                super_held(),
+                EmittedEvents::default(),
+            )],
+        );
+        assert!(table.identity_at(0).is_none());
+        assert_eq!(table.final_sides(), super_held());
+    }
+
+    #[test]
+    fn unknown_side_counts_as_held() {
+        let unknown = SideModifiers {
+            super_key: ModifierSide::Unknown,
+            ..SideModifiers::default()
+        };
+        let events = [key_event(egui::Key::A, true)];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![letter(unknown, key_at(0))],
+        );
+        assert!(table.sides_at(0).super_key.is_held());
+        assert!(table.final_sides().super_key.is_held());
+    }
+}

@@ -37,6 +37,7 @@ use super::terminal::cursor_appearance::{
     cursor_focus, resolve_cursor_appearance,
 };
 use super::terminal::input::PaneFocus;
+use super::terminal::key_identity::KeyIdentityTable;
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
 use super::view_state;
 use super::visual_preview::ShaderErrorRoute;
@@ -1557,6 +1558,20 @@ impl freminal_windowing::App for FreminalGui {
             return;
         };
 
+        // Resolve this pass's key records against its egui events. Done here,
+        // before any early return below and whether or not any pane runs its
+        // input path, so a modifier press or release in a frame where input
+        // is suppressed is never lost; every pane reads the same table. A
+        // later pass of the frame finds an empty queue and empty events.
+        let key_identities = ctx.input(|input| {
+            KeyIdentityTable::resolve_pass(
+                &input.raw.events,
+                &mut win.pending_key_records,
+                &mut win.key_side_modifiers,
+            )
+        });
+        win.terminal_widget.set_key_identities(key_identities);
+
         // Keep the OSC 99 notification service's wake-up pointed at a window
         // that exists: this one is rendering right now.
         self.notify_wake
@@ -2967,9 +2982,9 @@ impl freminal_windowing::App for FreminalGui {
                 // this frame (keypad operators/directional, media,
                 // print/pause/menu keys) for the active pane. Must run
                 // here, after `show()` returned above, so
-                // `pane.render_cache.super_pressed()` reflects the current
-                // frame — draining earlier (or inside `on_raw_key_event`
-                // itself) risks encoding against a stale Super state.
+                // `win.key_side_modifiers` reflects the current frame —
+                // draining earlier (or inside `on_raw_key_event` itself)
+                // risks encoding against a stale Super state.
                 if is_active && !win.pending_raw_keys.is_empty() {
                     // Per-pane overlays (search, command-history palette,
                     // right-click context menu) also own keyboard input and
@@ -2996,7 +3011,7 @@ impl freminal_windowing::App for FreminalGui {
                         // cannot bypass the overlay or leak during a resize.
                         win.pending_raw_keys.clear();
                     } else {
-                        let super_pressed = pane.render_cache.super_pressed();
+                        let super_pressed = win.key_side_modifiers.super_key.is_held();
                         crate::gui::terminal::input::drain_pending_raw_keys(
                             &mut win.pending_raw_keys,
                             &pane.input_tx,
@@ -4299,8 +4314,8 @@ impl freminal_windowing::App for FreminalGui {
     ) {
         // Queue only -- do NOT encode here. This callback fires
         // at winit-event time, outside the render/`update()` path where the
-        // active pane, its snapshot, and the true per-pane `super_pressed`
-        // are in scope. The queue is drained and encoded on the render path
+        // active pane, its snapshot, and the window's current per-side
+        // modifier state are in scope. The queue is drained and encoded on the render path
         // in `update()` (see `terminal::input::drain_pending_raw_keys`).
         //
         // No explicit repaint request is needed here: `event_loop.rs`'s
@@ -4312,6 +4327,18 @@ impl freminal_windowing::App for FreminalGui {
             return;
         };
         win.pending_raw_keys.push((event, mods));
+    }
+
+    fn on_key_record(&mut self, window_id: WindowId, record: freminal_windowing::KeyRecord) {
+        // Queue only: the record is resolved against the frame's egui events
+        // at the top of `update()` (see `KeyIdentityTable::resolve_pass`). A
+        // window with no `PerWindowState` (the settings window, or one being
+        // torn down) has no terminal input to describe.
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            trace!(?window_id, "key record for unknown window; dropping");
+            return;
+        };
+        win.pending_key_records.push(record);
     }
 
     /// Synchronous, out-of-frame pointer-motion observation.
@@ -4745,6 +4772,8 @@ impl FreminalGui {
             close_dialog: super::close_guard::CloseGuardDialog::default(),
             pending_force_close: false,
             pending_raw_keys: Vec::new(),
+            pending_key_records: Vec::new(),
+            key_side_modifiers: freminal_windowing::SideModifiers::default(),
             pending_frame_damage: freminal_windowing::FrameDamage::Full,
             pending_terminal_band_range: 0..0,
             present_region: std::sync::Arc::new(std::sync::Mutex::new(
@@ -5515,6 +5544,66 @@ mod tests {
             !small_hovered,
             "expected the dedicated-layer scheme to reproduce the cross-layer \
              hidden-widget blocker (this pins down WHY that approach was reverted)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod key_record_hook_tests {
+    //! `App::on_key_record` queues a window's key records for the next
+    //! `update` pass and ignores windows without terminal state.
+
+    use crate::gui::test_support::gui_with_windows;
+    use freminal_common::config::Config;
+    use freminal_windowing::{
+        App as _, EmittedEvents, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition, SideModifiers,
+        WindowId,
+    };
+    use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey};
+
+    fn record() -> KeyRecord {
+        KeyRecord {
+            physical_key: PhysicalKey::Code(KeyCode::SuperLeft),
+            location: KeyLocation::Left,
+            logical_key: Key::Named(NamedKey::Super),
+            key_without_modifiers: Key::Named(NamedKey::Super),
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides: SideModifiers::default(),
+            emitted: EmittedEvents::default(),
+        }
+    }
+
+    #[test]
+    fn records_are_queued_per_window_in_order() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let first = WindowId::for_test(1);
+        let second = WindowId::for_test(2);
+
+        gui.on_key_record(first, record());
+        gui.on_key_record(first, record());
+        gui.on_key_record(second, record());
+
+        assert_eq!(gui.windows[&first].pending_key_records.len(), 2);
+        assert_eq!(gui.windows[&second].pending_key_records.len(), 1);
+    }
+
+    #[test]
+    fn record_for_a_window_without_terminal_state_is_ignored() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        // The settings window, and any window being torn down, has no
+        // `PerWindowState`.
+        gui.on_key_record(WindowId::for_test(99), record());
+
+        assert_eq!(gui.windows.len(), 1);
+        assert_eq!(
+            gui.windows[&WindowId::for_test(1)]
+                .pending_key_records
+                .len(),
+            0
         );
     }
 }

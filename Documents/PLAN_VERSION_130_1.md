@@ -3039,6 +3039,85 @@ Parameters from 137.1 (D1, D3, and the approved scope widenings):
 - **Clipboard events.** `Event::Copy`, `Event::Cut` and `Event::Paste` get identities. No
   consumer changes in 137.4.
 
+**Orchestrator decision 2026-11-23 (137.4, refines D3).** `SuperKeyState { left, right }`
+cannot represent `ModifierSide::Unknown`. Once the source is `SideModifiers` it would be test-only
+dead code, so it is deleted:
+
+- **Delete `SuperKeyState`.** The window-level `SideModifiers` is the source. Super is held
+  when its side is `Left`, `Right`, `Both` or `Unknown`.
+- **`held_keys_after_focus_change`** takes and returns `SideModifiers`: focus loss clears,
+  focus gain keeps.
+- **Ported tests, same event sequences and assertions:**
+  - `super_key_state_tracks_sides_independently`
+  - `focus_loss_clears_held_super`
+  - `focus_gain_preserves_held_super`
+
+  The review diffs each against its original and records the equivalence in the done note.
+
+- **Unchanged.** Every other Super test: the `egui_key_to_terminal_input(Key::SuperLeft, …)`
+  tests and the fixtures. A fixture changes only in how it constructs default state.
+- **New tests.** Separate tests for the three D3 changes and for `Unknown` counting as held.
+
+**Done** (2026-12-05).
+
+- **`KeyIdentityTable`** (`gui/terminal/key_identity.rs`).
+  - `resolve_pass` takes the window's `pending_key_records` at the top of `update`, after the
+    terminal window is found and before any later early return. It builds `identities` and
+    per-event `sides`, parallel to `raw.events`, and advances `PerWindowState::key_side_modifiers`
+    to the pass's final state.
+  - A record that matched no event, such as a synthetic focus-in press, still reaches the
+    final state. It takes effect after the previous record's events.
+  - `WindowFocused` applies `held_keys_after_focus_change`.
+  - The table is installed on the window's `FreminalTerminalWidget` and read by every pane
+    through `WriteInputParams::key_identities`. It is a field, not a 26th parameter on `show`.
+  - The raw-key drain reads `win.key_side_modifiers`.
+- **`SuperKeyState` is deleted.** So are `InputCarryState::super_state`,
+  `PaneRenderCache::super_state` and `super_pressed()`, and the egui-derived Super tracking.
+  The layout window literal in `layout_ops.rs` gained the two initialisers (approved).
+- **Ported tests: sequence and assertion equivalence, checked line by line against the
+  originals.**
+  - `focus_loss_clears_held_super`:
+    - Original: `!f(false, true)` and `!f(false, false)`.
+    - Ported: `!f(false, held_super()).super_key.is_held()` and
+      `!f(false, default).super_key.is_held()`.
+    - Same two inputs (held → Left, not held → default) and the same expected values.
+  - `focus_gain_preserves_held_super`:
+    - Original: `f(true, true)` and `!f(true, false)`.
+    - Ported: the same with `held_super()` and the default.
+    - Same two cases and the same expected values.
+  - `super_key_state_tracks_sides_independently`:
+    - Original sequence: default, not held; left and right set, held; left cleared, still
+      held ("right Super still held"); right cleared, not held.
+    - Ported sequence: `None`, not held; `Both`, held; `Right`, held (same message); `None`,
+      not held.
+    - The same four states and four assertions.
+  - Other existing Super tests are unchanged.
+  - Fixture changes: seven `super_state: SuperKeyState::default()` lines deleted, and nine
+    `key_identities: &KeyIdentityTable::default()` lines added. Only construction changed.
+- **New tests.**
+  - 16 table tests, covering:
+    - Key, Text, Copy, Cut and Paste matching;
+    - an out-of-range or wrong-type index;
+    - an empty second pass;
+    - same-frame press-then-key and release-then-key;
+    - an event with no record;
+    - focus;
+    - a no-emission record;
+    - `Unknown`.
+  - 9 `super_hold_state_tests` through the real `write_input_to_terminal`, covering D3 (a),
+    (b) and (c), `Unknown`, and focus loss.
+  - 2 `on_key_record` hook tests: per-window queueing, and ignoring a window with no state.
+- **Behaviour differences beyond D3 (a)–(c) and `Unknown`.**
+  - Focus-loss clearing is window-level, not dependent on the active pane.
+  - A Super released outside the window clears at the next record, through the tracker's
+    `ModifiersChanged` rule.
+  - A `Key::SuperLeft`/`Right` egui event with no record no longer sets Super. In production
+    every such event has a record.
+- **Visibility.** `key_identity` is `pub mod`, because the identity accessors have no
+  production consumer until Phase 2.
+- **Benchmarks.** The encoder (`bench_to_payload`'s subject) is unchanged. The per-frame input
+  loop gained one table build and one lookup per event; capture awaits the orchestrator.
+
 ### Cleanup entries (Task 137)
 
 #### 137.C1 — Task 135 notes sit in the Task 137 subtasks section

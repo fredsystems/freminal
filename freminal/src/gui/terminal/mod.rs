@@ -15,6 +15,7 @@ pub mod cursor_appearance;
 pub(crate) mod cursor_blink;
 pub(crate) mod frame_dirty;
 pub(crate) mod input;
+pub mod key_identity;
 pub(crate) mod pty_mouse_report;
 pub(crate) mod search_damage;
 pub(crate) mod widget;
