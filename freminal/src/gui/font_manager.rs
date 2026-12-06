@@ -1295,6 +1295,29 @@ impl FontManager {
         }
     }
 
+    /// Register `data` as a face of its own and make `codepoints` resolve to
+    /// it for `style`, so a test can shape a script no installed font is
+    /// guaranteed to cover.
+    ///
+    /// The face is appended to the system fallback faces, so it is named by
+    /// `FaceId::System`. Returns `None` when `data` is not a parsable font.
+    #[cfg(test)]
+    pub(crate) fn register_test_face(
+        &mut self,
+        data: &'static [u8],
+        codepoints: &[char],
+        style: GlyphStyle,
+    ) -> Option<FaceId> {
+        let loaded = LoadedFace::from_static(data)?;
+        let face_id = FaceId::System(self.system_faces.len());
+        for &codepoint in codepoints {
+            self.glyph_cache
+                .insert((codepoint, style), (face_id, loaded.map_char(codepoint)));
+        }
+        self.system_faces.push(loaded);
+        Some(face_id)
+    }
+
     /// Look up a `LoadedFace` by its `FaceId`.
     fn loaded_face(&self, face_id: FaceId) -> Option<&LoadedFace> {
         match face_id {

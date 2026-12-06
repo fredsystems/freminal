@@ -16,3 +16,8 @@ res/terminfo.tar binary
 # Vendored Unicode data files are byte-exact copies of the upstream files:
 # no line-ending normalisation. Kept as text so diffs stay readable.
 freminal-common/data/** -text
+
+# Test-only font fixtures and their licence texts are byte-exact copies:
+# no line-ending normalisation, and the fonts are never diffed as text.
+freminal/tests/data/fonts/** -text
+freminal/tests/data/fonts/**/*.ttf binary

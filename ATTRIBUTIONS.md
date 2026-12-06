@@ -49,6 +49,74 @@ full upstream license texts are bundled under [`res/fonts/`](res/fonts/).
   fonts are intentionally not consulted, because a system font's aggregate coverage
   is not a stable guarantee that it maps any particular codepoint (issue #431).
 
+## Test-only font fixtures
+
+These fonts are **not shipped**: they are not embedded in the freminal binary
+and are not part of any release artefact. They are test data under
+[`freminal/tests/data/fonts/`](freminal/tests/data/fonts/), read only by
+`#[cfg(test)]` code, so the shaping tests can cover Thai, Devanagari and Hebrew
+clusters on every host whatever fonts it has installed. Each is a subset of the
+upstream font holding only the code points its test uses (two each) and keeping
+the glyph substitution, positioning and definition tables (GSUB, GPOS, GDEF).
+
+All three are by The Noto Project Authors, under the SIL Open Font License 1.1.
+Each directory holds the upstream `OFL.txt` byte-exact; none declares a
+Reserved Font Name.
+
+### Noto Sans Thai
+
+- **Upstream:** <https://github.com/notofonts/thai>, release
+  [`NotoSansThai-v2.002`](https://github.com/notofonts/thai/releases/tag/NotoSansThai-v2.002)
+- **Source TTF** (`NotoSansThai/unhinted/ttf/NotoSansThai-Regular.ttf`) sha256:
+  `d4303fe9c63ebb72759ca8b6d2040c8ae81689f7d08d7b91c656154382b49313`
+- **Subset:** `freminal/tests/data/fonts/NotoSansThai/NotoSansThai-Subset.ttf`
+  (U+0E01, U+0E34)
+
+### Noto Sans Devanagari
+
+- **Upstream:** <https://github.com/notofonts/devanagari>, release
+  [`NotoSansDevanagari-v2.007`](https://github.com/notofonts/devanagari/releases/tag/NotoSansDevanagari-v2.007)
+- **Source TTF** (`NotoSansDevanagari/unhinted/ttf/NotoSansDevanagari-Regular.ttf`)
+  sha256: `9c7d935139ea6a1e6ad9dbac4f6d27ece1e04bca8123c8888d00a0f9df4724cd`
+- **Subset:**
+  `freminal/tests/data/fonts/NotoSansDevanagari/NotoSansDevanagari-Subset.ttf`
+  (U+0915, U+093F)
+
+### Noto Sans Hebrew
+
+- **Upstream:** <https://github.com/notofonts/hebrew>, release
+  [`NotoSansHebrew-v3.001`](https://github.com/notofonts/hebrew/releases/tag/NotoSansHebrew-v3.001)
+- **Source TTF** (`NotoSansHebrew/unhinted/ttf/NotoSansHebrew-Regular.ttf`)
+  sha256: `04272f5600d0ec816d31d0df73b23aa8d3501ea359ebe820da31c11ffcf00853`
+- **Subset:** `freminal/tests/data/fonts/NotoSansHebrew/NotoSansHebrew-Subset.ttf`
+  (U+05E9, U+05BC)
+
+### Fixture provenance and regeneration
+
+- **Retrieved:** 2026-12-06, from the release archives
+  `https://github.com/notofonts/<script>/releases/download/<tag>/<tag>.zip`
+  (archive sha256: Thai
+  `af889cc673fc714060ce5e4e088fbad32aa4c0571a19958efeaff128a22da485`,
+  Devanagari
+  `820c7da45b1e63562cb41c0a8cac5d9a4202312043a3a040ed1325857ef469b1`,
+  Hebrew
+  `df0a71814b4e63644cf40fcc4529111b61266b7a2dafbe95068b29a7520cc3cb`).
+- **Licence:** SIL Open Font License 1.1; the licence text is committed beside
+  each font as `freminal/tests/data/fonts/NotoSans<Script>/OFL.txt`.
+- **Regeneration:** unpack the three release archives, then for each script
+  (`Thai` with `U+0E01,U+0E34`, `Devanagari` with `U+0915,U+093F`, `Hebrew`
+  with `U+05E9,U+05BC`) run, with `$REPO` the freminal checkout and `$SRC` the
+  unpacked archive of that script:
+
+  ```sh
+  nix develop "$REPO" --command pyftsubset \
+    "$SRC/NotoSans<Script>/unhinted/ttf/NotoSans<Script>-Regular.ttf" \
+    --unicodes=<code points> --layout-features='*' --no-hinting --name-IDs='*' \
+    --output-file="$REPO/freminal/tests/data/fonts/NotoSans<Script>/NotoSans<Script>-Subset.ttf"
+  ```
+
+  `pyftsubset` is fontTools 4.63.0 from the dev shell.
+
 ## Bundled images
 
 All bundled image assets are first-party to the freminal project and are

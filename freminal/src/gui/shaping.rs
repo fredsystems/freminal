@@ -5024,6 +5024,104 @@ mod cell_cluster_shaping {
         assert!(glyphs[1..].iter().all(|g| g.cell_width == 0));
     }
 
+    /// Subset Noto Sans fonts (test data only, never part of the shipped
+    /// binary): each holds just the code points of one cluster below, with
+    /// its layout tables, so these clusters shape the same on every host.
+    const NOTO_SANS_THAI: &[u8] =
+        include_bytes!("../../tests/data/fonts/NotoSansThai/NotoSansThai-Subset.ttf");
+    const NOTO_SANS_DEVANAGARI: &[u8] =
+        include_bytes!("../../tests/data/fonts/NotoSansDevanagari/NotoSansDevanagari-Subset.ttf");
+    const NOTO_SANS_HEBREW: &[u8] =
+        include_bytes!("../../tests/data/fonts/NotoSansHebrew/NotoSansHebrew-Subset.ttf");
+
+    /// Thai, Devanagari and Hebrew clusters through their own fonts, on every
+    /// host: the cell shapes to the expected number of glyphs, each glyph sits
+    /// where the shaper puts it (cell origin plus the advances before it plus
+    /// its offset), and every glyph stays inside the cell's columns.
+    #[test]
+    fn script_fonts_place_each_cluster_where_the_shaper_puts_it() {
+        // (name, font, cell text, glyphs the font shapes the cell to)
+        let cases: [(&str, &'static [u8], &str, usize); 3] = [
+            ("thai vowel sign", NOTO_SANS_THAI, "\u{0E01}\u{0E34}", 2),
+            (
+                "devanagari vowel sign",
+                NOTO_SANS_DEVANAGARI,
+                "\u{0915}\u{093F}",
+                2,
+            ),
+            ("hebrew point", NOTO_SANS_HEBREW, "\u{05E9}\u{05BC}", 2),
+        ];
+        let style = GlyphStyle::from_format(&FontWeight::Normal, FontDecorationFlags::empty());
+        for (name, font, cell, expected_glyphs) in cases {
+            let mut fm = test_font_manager();
+            let ppem = fm.rasterization_ppem();
+            let cell_w = cell_px(&fm);
+            let codepoints: Vec<char> = cell.chars().collect();
+            let face_id = fm
+                .register_test_face(font, &codepoints, style)
+                .unwrap_or_else(|| panic!("{name}: the fixture font parses"));
+
+            let mut table = ClusterTable::new();
+            let chars = vec![TChar::from_cluster(cell, &mut table)];
+            let widths = natural_widths(&chars);
+            let columns = usize::from(widths[0]);
+            let line = shape_line(&mut fm, &chars, &widths, &table);
+            let glyphs: Vec<&ShapedGlyph> =
+                line.runs.iter().flat_map(|r| r.glyphs.iter()).collect();
+
+            assert!(
+                glyphs.iter().all(|g| g.face_id == face_id),
+                "{name}: shaped in the fixture face, not a host font"
+            );
+            assert_eq!(glyphs.len(), expected_glyphs, "{name}: glyph count");
+            assert_eq!(
+                glyphs.iter().map(|g| g.cell_width).sum::<usize>(),
+                columns,
+                "{name}: the glyphs take exactly the cell's columns"
+            );
+            assert_eq!(
+                glyphs[0].cell_width, columns,
+                "{name}: first glyph owns the cell"
+            );
+
+            let output = fm
+                .shape_cached(face_id, LigatureShaping::Disabled, cell)
+                .unwrap_or_else(|| panic!("{name}: the fixture face shapes"));
+            let positions = output.glyph_positions();
+            assert_eq!(
+                positions.len(),
+                expected_glyphs,
+                "{name}: shaper glyph count"
+            );
+            let upem = f32::from(
+                fm.units_per_em(face_id)
+                    .unwrap_or_else(|| panic!("{name}: units per em")),
+            );
+            let span_px = columns.approx_as::<f32>().unwrap() * cell_w;
+            let mut pen = 0_i32;
+            for (k, (g, p)) in glyphs.iter().zip(positions).enumerate() {
+                let expected_x = (pen + p.x_offset).approx_as::<f32>().unwrap() / upem * ppem;
+                let expected_y = p.y_offset.approx_as::<f32>().unwrap() / upem * ppem;
+                assert!(
+                    (g.x_px - expected_x).abs() < 1e-3,
+                    "{name}: glyph {k} x {} expected {expected_x}",
+                    g.x_px
+                );
+                assert!(
+                    (g.y_offset - expected_y).abs() < 1e-3,
+                    "{name}: glyph {k} y {} expected {expected_y}",
+                    g.y_offset
+                );
+                assert!(
+                    g.x_px < span_px,
+                    "{name}: glyph {k} starts at {} inside the {span_px}px cell",
+                    g.x_px
+                );
+                pen += p.x_advance;
+            }
+        }
+    }
+
     // -- cache keys --
 
     /// Two cells that share their first code point hash differently, whether

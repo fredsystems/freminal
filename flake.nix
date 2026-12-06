@@ -293,6 +293,10 @@
               # whitespace and the upstream header formatting included); text
               # fixers must never rewrite them.
               "^freminal-common/data/"
+              # Test-only font fixtures and the upstream licence texts beside
+              # them are byte-exact copies (the licence text has trailing
+              # whitespace); text fixers must never rewrite them.
+              "^freminal/tests/data/fonts/"
             ];
 
             # The shared base + rust modules, exactly as mkCheck would build
@@ -508,6 +512,8 @@
                 pkgs.librsvg
                 pkgs.libicns
                 pkgs.cargo-msrv
+                # `pyftsubset`, to regenerate the test-only font fixtures.
+                pkgs.python313Packages.fonttools
               ]
               ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                 pkgs.amdgpu_top

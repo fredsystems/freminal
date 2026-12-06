@@ -1631,6 +1631,16 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   text committed beside them, an `ATTRIBUTIONS.md` entry, the exact subset command and source
   font versions recorded so they can be regenerated, and proof that nothing outside
   `cfg(test)` / `tests/` reaches them (no `include_bytes!` in shipped code).
+  **Done.** `freminal/tests/data/fonts/{NotoSansThai,NotoSansDevanagari,NotoSansHebrew}/`
+  hold 2.3–2.4 KB subsets (U+0E01 U+0E34; U+0915 U+093F; U+05E9 U+05BC; layout tables kept)
+  and each family's `OFL.txt`, from the `notofonts` releases `NotoSansThai-v2.002`,
+  `NotoSansDevanagari-v2.007`, `NotoSansHebrew-v3.001`; sources, sha256s and the
+  `nix develop ... --command pyftsubset` command are in `ATTRIBUTIONS.md`. `fonttools` is in the
+  dev-only tools of `flake.nix` (maintainer's edit); the fixtures are excluded from the text
+  fixers (`extraExcludes`) and binary in `.gitattributes`. They load only through
+  `#[cfg(test)]` code (`FontManager::register_test_face`, `include_bytes!` in the test module);
+  the test asserts each cluster's glyphs come from the fixture face and sit where the shaper
+  puts them (Thai mark offset, Devanagari pre-base vowel, Hebrew right-to-left).
 - **134.C31 (134.17b cluster-row profile) — units-per-em re-read per run-cache miss.**
   `run_units_per_em` asks swash for the face's metrics on every run-cache miss in a run with a
   zero-width entry (about 2.3% of the cluster row's cycles). Approach: cache units-per-em per
