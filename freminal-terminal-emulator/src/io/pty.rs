@@ -1059,30 +1059,15 @@ pub fn run_terminal(
                     info!("PTY closed (read returned 0 bytes); reader thread exiting");
                     return;
                 }
-                let data = buf[..amount_read].to_vec();
-
-                if let Err(e) = send_tx.send(PtyRead {
-                    buf: data,
-                    read_amount: amount_read,
-                }) {
-                    let signalled =
-                        reader_shutdown_thread.load(std::sync::atomic::Ordering::Acquire);
-                    match classify_reader_send_failure(signalled) {
-                        ReaderSendFailure::ExpectedShutdown => {
-                            debug!(
-                                "PTY read channel closed during shutdown; reader thread exiting"
-                            );
-                        }
-                        ReaderSendFailure::Anomalous => {
-                            error!("Failed to send data to terminal: {e}");
-                        }
-                    }
-                    return;
-                }
 
                 // Event-driven echo-off (password-prompt) detection.
                 //
-                // Runs once per read burst, on the reader thread that already
+                // Runs once per read burst, *before* the burst is announced on
+                // the channel below. The consumer, and the GUI frame it wakes,
+                // therefore never observes new bytes alongside the previous
+                // echo state: the channel send/recv is a happens-before edge
+                // for this store, so a `Relaxed` store and load are sufficient.
+                // It runs on the reader thread that already
                 // owns the termios-capable reader clone. Password prompts
                 // (sudo, ssh, getpass) disable `ECHO` but keep `ICANON`
                 // (canonical/line-buffered mode). Shell line editors (zsh ZLE,
@@ -1104,6 +1089,27 @@ pub fn run_terminal(
                     if old != is_off {
                         debug!("echo_off changed: {old} -> {is_off}");
                     }
+                }
+
+                let data = buf[..amount_read].to_vec();
+
+                if let Err(e) = send_tx.send(PtyRead {
+                    buf: data,
+                    read_amount: amount_read,
+                }) {
+                    let signalled =
+                        reader_shutdown_thread.load(std::sync::atomic::Ordering::Acquire);
+                    match classify_reader_send_failure(signalled) {
+                        ReaderSendFailure::ExpectedShutdown => {
+                            debug!(
+                                "PTY read channel closed during shutdown; reader thread exiting"
+                            );
+                        }
+                        ReaderSendFailure::Anomalous => {
+                            error!("Failed to send data to terminal: {e}");
+                        }
+                    }
+                    return;
                 }
             }
         })
@@ -2133,6 +2139,89 @@ mod echo_off_event_driven_tests {
             "echo_off should flip to true after the child disables ECHO and \
              produces output (event-driven reader-thread check)"
         );
+    }
+
+    // One spawn of a child that sets the password-prompt shape *before*
+    // printing a marker byte, so every burst carrying the marker is produced
+    // under `!ECHO && ICANON`. Samples the flag the instant that burst reaches
+    // the consumer and returns it.
+    //
+    // The receiver spins on `try_recv` rather than parking in `recv`: a parked
+    // receiver wakes microseconds after the send, long enough for a reader
+    // that stores *after* announcing to win the race and hide the defect. The
+    // deadline is a generous upper bound only.
+    fn echo_off_when_marker_burst_arrives() -> bool {
+        let (_write_tx, write_rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        let (_reply_tx, reply_rx) = crossbeam_channel::bounded::<PtyWrite>(1);
+        let (send_tx, send_rx) = crossbeam_channel::unbounded::<PtyRead>();
+
+        let spawn_cfg = PtySpawnConfig {
+            command: Some((
+                String::from("/bin/sh"),
+                vec![
+                    String::from("-c"),
+                    String::from("stty -echo icanon 2>/dev/null; printf x; sleep 30"),
+                ],
+            )),
+            shell: None,
+            cwd: None,
+            extra_env: None,
+            term: &TermName::default(),
+            term_program: TermProgramEnv::Omit,
+            sudo_terminfo: SudoTerminfo::Unchanged,
+        };
+
+        let Ok(result) = run_terminal(
+            write_rx,
+            ReplyQueue {
+                rx: reply_rx,
+                queued_bytes: Arc::new(AtomicUsize::new(0)),
+                pending_resize: Arc::new(arc_swap::ArcSwapOption::const_empty()),
+            },
+            send_tx,
+            spawn_cfg,
+            None,
+            &small_size(),
+            0,
+        ) else {
+            panic!("run_terminal failed to spawn the child");
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match send_rx.try_recv() {
+                Ok(read) if read.buf.contains(&b'x') => {
+                    return result.echo_off.load(Ordering::Relaxed);
+                }
+                Ok(_) | Err(crossbeam_channel::TryRecvError::Empty) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the marker burst must arrive before the deadline"
+                    );
+                    std::hint::spin_loop();
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    panic!("the read channel closed before the marker burst arrived");
+                }
+            }
+        }
+    }
+
+    // The flag must already reflect the termios read for a burst by the time
+    // that burst's `PtyRead` reaches the consumer. With the store ordered
+    // before the send this holds on every run; a reader that announced first
+    // loses the race only some of the time, so the scenario is repeated to
+    // make that regression show up reliably.
+    #[test]
+    fn echo_off_is_stored_before_the_read_is_announced() {
+        const ATTEMPTS: usize = 30;
+        for attempt in 0..ATTEMPTS {
+            assert!(
+                echo_off_when_marker_burst_arrives(),
+                "attempt {attempt}: echo_off must already be true when the \
+                 burst produced under !ECHO && ICANON is delivered"
+            );
+        }
     }
 
     #[test]

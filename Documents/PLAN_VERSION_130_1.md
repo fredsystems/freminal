@@ -6290,6 +6290,10 @@ stores `echo_off` before `send_tx.send`, so the consumer (and the GUI frame it w
 sees new bytes with the old echo state. Test: the flag is already updated when the `PtyRead`
 arrives.
 
+Done: termios read and `swap` moved ahead of the send (the channel gives the happens-before
+edge, `Relaxed` kept); `echo_off_is_stored_before_the_read_is_announced` repeats a real-PTY
+burst 30 times and failed 5/5 against the old order.
+
 #### 155.2l — Test seam for the sync-update clock (155.C9)
 
 Scope and fix as in 155.C9.
