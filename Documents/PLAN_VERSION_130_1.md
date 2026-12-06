@@ -5851,6 +5851,11 @@ decision is `AltPrefix` exactly when winit's `replace_event` rewrites the key:
 The text sent after the prefix is `Event::Text` unchanged. Every policy × side × modifiers
 (Shift, Ctrl, Cmd) × platform combination is unit-tested.
 
+**Done** (2026-12-06, `ed8af9d7`). `option_modifier` in `alt_text.rs`; the call site passes
+`None` and `sides_at(event_index).alt`. Two matrix tests (macOS and other platforms, against
+a literal truth table) and eleven named tests. `Both` matches on the egui `alt` flag alone,
+like winit's `alt_key()` check. The encoder is unchanged, so no benchmark capture.
+
 #### 152.3 — Windowing setter and wiring
 
 Scope: `freminal-windowing/src/lib.rs`, `freminal-windowing/src/event_loop.rs`, the
