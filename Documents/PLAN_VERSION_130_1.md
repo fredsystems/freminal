@@ -5102,9 +5102,12 @@ on every snapshot.
 | `instanced_fg_partial_dirty/build_fg_instances_one_row/200x50`                    | 3.3128 µs [3.3012 µs, 3.3276 µs] |
 | `instanced_fg_atlas_rasterization/build_fg_instances_cold_atlas/200x50`           | 962.29 µs [956.84 µs, 966.12 µs] |
 
-Verification adds `cargo bench --no-run --all`. Gate rules for 136.20: 15% (performance-benchmarks)
-on image paths; the version's 5% hot-path gate on the unscaled text path
-(`bench_parse_plain_text`, `bench_build_snapshot`, `render_terminal_text*`, `instanced_*`).
+Verification adds `cargo bench --no-run --all`. Gate rule for 136.20 (user's rule, restated by the
+orchestrator 2026-12-07): **5% on every hot path, confirmed on a re-run**. The image paths that
+run per frame or per snapshot (`bench_build_snapshot_images`, `build_image_verts`,
+`image_animation_tick`) are hot paths, as are the unscaled text path (`bench_parse_plain_text`,
+`bench_build_snapshot*`, `render_terminal_text*`, `instanced_*`). Noisy rows are reported with
+their confidence intervals.
 
 #### 136.3 — Placement types
 
@@ -5246,7 +5249,7 @@ from `InlineImage`, which today's per-cell renderer path needs (`vertex.rs` read
 `display_cols`/`display_rows` for UVs), so it runs after the GUI switch. Placeholders and
 virtual-parent relatives exist only as cells (or snapshot-time injection) until 136.12 and
 136.11, so the GUI switches to the list only once they are list entries. Order from here:
-136.8, 136.11, 136.12, 136.9, 136.7, 136.10, 136.13, 136.14, 136.15, 136.16 onward. The
+136.8, 136.11, 136.12 (a then b), 136.9, 136.7, 136.10, 136.13, 136.14, 136.15, 136.16 onward. The
 per-cell vector stays in the snapshot, unchanged, until 136.9. 136.C7 (the `frames` deep clone)
 moves to 136.18: fixing it changes the GUI's image-map type and the image store's ownership,
 which is its own change with its own measurement.
@@ -5365,20 +5368,62 @@ also keeps its instance now. `finish_output_batch` became empty and was deleted 
 
 #### 136.12 — Unicode placeholders as text
 
+**Split by the task lead (2026-12-07), before implementation**, into 136.12a (resolution from text,
+transport) and 136.12b (the handler stops stamping; text storage; glyph). Each leaves the suite
+green: after 136.12a, placeholder cells are still stamped, so the text resolver finds none and
+nothing changes; 136.12b switches the input side.
+
+**Design parameters (binding).** The contain fit and a missing virtual axis need the cell's pixel
+size, which only the handler and the GUI know. So the transport carries tiles, not pixel crops:
+`PlaceholderRun { image_id, virtual_instance, origin_row: RowNumber, origin_col: u32, len: u32,
+tile_row: u32, tile_col: u32, virtual_size: (u32, u32) }` (the virtual placement's columns and rows
+as the handler computed them at registration, which already covers a missing `c`/`r` from the
+image size and the cell size), in `TerminalSnapshot::image_placeholder_runs: Arc<[PlaceholderRun]>`;
+always `BelowText`. The GUI (136.9) computes the contain-fit slice per run. Until 136.9 the
+runs are rasterized into the per-cell vector exactly as stamping produced it (tile row and column
+per cell, the virtual placement's instance), so the GUI is unchanged. A run is a maximal sequence
+of resolved placeholder cells on one row with the same image, virtual placement and tile row and
+consecutive tile columns.
+
+Resolution per row (pure, in `freminal-common/src/buffer_states/unicode_placeholder.rs`): a cell
+whose cluster starts with U+10EEEE decodes its foreground colour (SGR 30–37 and 90–97 as ids 0–15,
+`38;5;N` as N, truecolour as 24 bits, default 0), its underline colour (placement id, same rules),
+and its diacritics positionally (row, column, high byte; a mark outside the table leaves only that
+slot unknown; marks after the third are ignored). Missing values inherit from the cell immediately
+to the left when it is a placeholder, under the spec's three rules; otherwise they start at 0. The
+image id is `low 24 bits | (high byte) << 24` (the table index is the value). The virtual placement
+is `PlacementStore::virtual_for(image_id, placement_id)`; none draws nothing.
+
+#### 136.12a — Placeholder resolution from text, and its transport
+
+Scope: `freminal-common/src/buffer_states/unicode_placeholder.rs` (the pure row resolver),
+`B/placement_store.rs` (`PlaceholderRun`), `B/buffer/flatten.rs` (resolved tiles cached per row in
+`RowCacheEntry`; runs and their marks per merge), `B/buffer/images.rs` (runs, virtual-parent origins
+from runs, rasterizing runs into the per-cell vector), `B/buffer/scroll.rs`, `T/interface.rs` (the
+list caches also invalidate on a merge that produced new row epochs; `snapshot.images` includes run
+images), `T/snapshot.rs`, `T/lib.rs` (re-export), and tests.
+
+What: the resolver, runs and marks as above; a row whose tiles change bumps its epoch through the
+text, and a virtual placement change bumps the rows of the runs naming it (run marks carry the
+virtual instance and size). Virtual-parent origins (136.11) come from the runs: the minimum row and
+minimum column over the runs naming the parent (136.C12, with its test).
+
+#### 136.12b — The handler stops stamping placeholders
+
 Scope: `MOD` (`handle_data_with_placeholders`, `handle_placeholder_char`,
-`resolve_placeholder_diacritics`, `prev_placeholder` deleted), `freminal-common/.../unicode_placeholder.rs`,
-`B/buffer/flatten.rs` (placeholder resolution per row), `B/placement_store.rs`,
+`resolve_placeholder_diacritics`, `prev_placeholder` deleted; placeholders take the ordinary text
+path), `T/terminal_handler/reset.rs`, `T/terminal_handler/scroll_ops.rs`, `GK` (tests),
 `freminal/src/gui/renderer/shaping.rs` or the glyph path (no glyph for U+10EEEE), and tests.
 
-What: per "Design". Inheritance from the cell to the left on the same row (the three spec
-rules); pid 0 per 136.1; named SGR colours per 136.1; aspect-fit and centring in the virtual
-placement's `c × r`; always the `BelowText` layer (`z = -1`, 136.1). A later diacritic attaches
-(134.C9); deleting or re-transmitting the image leaves the text, and a new virtual placement
-shows it again (135.C9); `d=z` never touches them (136.C8). 136.C3 closes (the state is gone).
+What: U+10EEEE clusters are stored as text with their SGR attributes (wrapping like any text);
+a later diacritic attaches (134.C9); deleting or re-transmitting the image leaves the text, and a
+new virtual placement shows it again (135.C9); `d=z` never touches them (136.C8); 136.C3 closes.
 
-Tests (rewritten): 134.10's pinning test, `kitty_placeholder_new_row_resets_col`; new: CR LF
-and CUP between placeholders do not inherit; split-chunk diacritic; the 135.C9 verification;
-pid 0 with a `p=N` virtual placement; SGR 31 id; aspect fit of a non-square image.
+Tests (rewritten): 134.10's pinning test, `kitty_placeholder_new_row_resets_col` and the handler's
+stamping tests (now asserting the snapshot's runs and per-cell vector); new: CR LF and CUP between
+placeholders do not inherit; split-chunk diacritic; the 135.C9 verification; pid 0 with a `p=N`
+virtual placement; SGR 31 id; an unknown mark in the row slot; a placeholder before its virtual
+placement exists shows once it is registered.
 
 #### 136.13 — The delete family on the store (Task 135 part B)
 
@@ -5466,8 +5511,9 @@ Verification: `nix develop .#fuzz --command cargo xtask fuzz-replay`.
 
 Scope: none edited except this plan section.
 
-What: every `before_136` group re-run on a quiet machine; table and verdicts per the 136.2
-gates. Over a gate is a stop.
+What: every `before_136` group re-run on a quiet machine (the task lead reports "ready for
+capture" and waits for the orchestrator's go); table with means and 95% CIs, verdicts per the
+136.2 gate (5%, confirmed on a re-run). Over the gate is a stop.
 
 #### 136.21 — Documentation
 
