@@ -318,6 +318,21 @@ impl SideKind {
     }
 }
 
+/// Whether the platform reports per-side modifier state at all.
+///
+/// A report with no side named for a held modifier means different things
+/// depending on the platform, so the two cases cannot share one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlatformSides {
+    /// The platform does not report sides (X11, Wayland, Windows): winit's
+    /// per-side state is always unknown and carries no information.
+    NotReported,
+    /// The platform reports sides on every event (macOS). A held modifier
+    /// with [`ModifierSide::None`] here genuinely has no side the platform
+    /// can name.
+    Reported(SideModifiers),
+}
+
 /// An input to the per-side tracker, as plain data.
 ///
 /// The winit-to-input conversion is the only part that touches winit event
@@ -335,12 +350,10 @@ pub enum SideTrackerEvent<'a> {
         repeat: KeyRepeat,
     },
     /// A `ModifiersChanged`: the aggregate state, plus the per-side state the
-    /// platform itself reports. `platform` holds [`ModifierSide::None`] for a
-    /// modifier the platform names no pressed side for, which is every
-    /// modifier on every platform except macOS.
+    /// platform itself reports, if it reports any.
     ModifiersChanged {
         aggregate: ModifiersState,
-        platform: SideModifiers,
+        platform: PlatformSides,
     },
     /// The window lost focus.
     FocusLost,
@@ -354,7 +367,9 @@ pub enum SideTrackerEvent<'a> {
 /// - `ModifiersChanged` clears a modifier whose aggregate is false (a release
 ///   that happened outside the window), never invents a side, marks a
 ///   modifier held with no known side as [`ModifierSide::Unknown`], and where
-///   the platform reports pressed sides (macOS) takes them.
+///   the platform reports pressed sides (macOS) takes them. A reporting
+///   platform is authoritative: a held modifier it names no side for becomes
+///   `Unknown` rather than keeping the side it carried.
 /// - Focus loss clears everything; focus gain is not an input at all.
 pub fn next_sides(current: SideModifiers, event: &SideTrackerEvent<'_>) -> SideModifiers {
     match *event {
@@ -385,11 +400,14 @@ pub fn next_sides(current: SideModifiers, event: &SideTrackerEvent<'_>) -> SideM
         } => SideKind::ALL.iter().fold(current, |sides, &kind| {
             let before = sides.get(kind);
             let after = if kind.held_in(aggregate) {
-                match platform.get(kind) {
-                    reported @ (ModifierSide::Left | ModifierSide::Right | ModifierSide::Both) => {
-                        reported
-                    }
-                    ModifierSide::None | ModifierSide::Unknown => match before {
+                match platform {
+                    PlatformSides::Reported(reported) => match reported.get(kind) {
+                        side @ (ModifierSide::Left | ModifierSide::Right | ModifierSide::Both) => {
+                            side
+                        }
+                        ModifierSide::None | ModifierSide::Unknown => ModifierSide::Unknown,
+                    },
+                    PlatformSides::NotReported => match before {
                         ModifierSide::None => ModifierSide::Unknown,
                         held => held,
                     },
@@ -436,16 +454,16 @@ pub fn side_event_from_window_event(event: &WindowEvent) -> Option<SideTrackerEv
 /// The per-side state winit itself reports. Only macOS populates it; on every
 /// other platform winit documents it as always unknown, so it is not read.
 /// The branch is `cfg!`, not `#[cfg]`, so it type-checks on every target.
-fn platform_sides(modifiers: Modifiers) -> SideModifiers {
+fn platform_sides(modifiers: Modifiers) -> PlatformSides {
     if cfg!(target_os = "macos") {
-        SideModifiers {
+        PlatformSides::Reported(SideModifiers {
             shift: pressed_pair(modifiers.lshift_state(), modifiers.rshift_state()),
             control: pressed_pair(modifiers.lcontrol_state(), modifiers.rcontrol_state()),
             alt: pressed_pair(modifiers.lalt_state(), modifiers.ralt_state()),
             super_key: pressed_pair(modifiers.lsuper_state(), modifiers.rsuper_state()),
-        }
+        })
     } else {
-        SideModifiers::default()
+        PlatformSides::NotReported
     }
 }
 
@@ -595,8 +613,8 @@ mod tests {
 #[cfg(test)]
 mod side_tests {
     use super::{
-        ModifierSide, SideModifierTracker, SideModifiers, SideTrackerEvent, next_sides,
-        pressed_pair, side_event_from_window_event,
+        ModifierSide, PlatformSides, SideModifierTracker, SideModifiers, SideTrackerEvent,
+        next_sides, pressed_pair, side_event_from_window_event,
     };
     use crate::key_record::{KeyRepeat, KeyTransition};
     use winit::event::{Modifiers, WindowEvent};
@@ -632,7 +650,14 @@ mod side_tests {
     fn changed(aggregate: ModifiersState) -> SideTrackerEvent<'static> {
         SideTrackerEvent::ModifiersChanged {
             aggregate,
-            platform: SideModifiers::default(),
+            platform: PlatformSides::NotReported,
+        }
+    }
+
+    fn reported(aggregate: ModifiersState, sides: SideModifiers) -> SideTrackerEvent<'static> {
+        SideTrackerEvent::ModifiersChanged {
+            aggregate,
+            platform: PlatformSides::Reported(sides),
         }
     }
 
@@ -907,26 +932,73 @@ mod side_tests {
         };
         let overwritten = next_sides(
             tracked,
-            &SideTrackerEvent::ModifiersChanged {
-                aggregate: ModifiersState::SHIFT,
-                platform: platform_says_left,
-            },
+            &reported(ModifiersState::SHIFT, platform_says_left),
         );
         assert_eq!(overwritten.shift, ModifierSide::Left);
 
-        // A platform that names no pressed side does not overwrite.
+        // A platform that reports nothing does not overwrite.
         let untouched = next_sides(tracked, &changed(ModifiersState::SHIFT));
         assert_eq!(untouched.shift, ModifierSide::Both);
 
         // The aggregate still wins when it says the modifier is up.
         let cleared = next_sides(
             tracked,
-            &SideTrackerEvent::ModifiersChanged {
-                aggregate: ModifiersState::empty(),
-                platform: platform_says_left,
-            },
+            &reported(ModifiersState::empty(), platform_says_left),
         );
         assert_eq!(cleared.shift, ModifierSide::None);
+    }
+
+    #[test]
+    fn a_reporting_platform_naming_no_side_for_a_held_modifier_yields_unknown() {
+        let alt = named(NamedKey::Alt);
+        let tracked = apply_all(&[press(&alt, KeyCode::AltLeft)]);
+        assert_eq!(tracked.alt, ModifierSide::Left);
+
+        let after = next_sides(
+            tracked,
+            &reported(ModifiersState::ALT, SideModifiers::default()),
+        );
+        assert_eq!(
+            after.alt,
+            ModifierSide::Unknown,
+            "an authoritative report with no side must not keep the tracked side"
+        );
+    }
+
+    #[test]
+    fn a_reporting_platform_still_clears_a_modifier_whose_aggregate_is_up() {
+        let alt = named(NamedKey::Alt);
+        let tracked = apply_all(&[press(&alt, KeyCode::AltLeft)]);
+
+        let after = next_sides(
+            tracked,
+            &reported(ModifiersState::empty(), SideModifiers::default()),
+        );
+        assert_eq!(after.alt, ModifierSide::None);
+    }
+
+    #[test]
+    fn a_platform_that_reports_nothing_keeps_the_carried_side_for_a_held_modifier() {
+        let alt = named(NamedKey::Alt);
+        let tracked = apply_all(&[press(&alt, KeyCode::AltLeft)]);
+
+        let kept = next_sides(tracked, &changed(ModifiersState::ALT));
+        assert_eq!(kept.alt, ModifierSide::Left);
+
+        let from_none = next_sides(SideModifiers::default(), &changed(ModifiersState::ALT));
+        assert_eq!(from_none.alt, ModifierSide::Unknown);
+    }
+
+    #[test]
+    fn a_focus_synthesized_control_press_is_cleared_by_the_next_empty_aggregate() {
+        // A synthetic ControlLeft press at focus-in while AltGr is held, with
+        // no aggregate Control; the next `ModifiersChanged` reports none.
+        let ctrl = named(NamedKey::Control);
+        let sides = apply_all(&[
+            press(&ctrl, KeyCode::ControlLeft),
+            changed(ModifiersState::empty()),
+        ]);
+        assert_eq!(sides.control, ModifierSide::None);
     }
 
     #[test]
@@ -937,10 +1009,7 @@ mod side_tests {
         };
         let sides = next_sides(
             SideModifiers::default(),
-            &SideTrackerEvent::ModifiersChanged {
-                aggregate: ModifiersState::CONTROL,
-                platform,
-            },
+            &reported(ModifiersState::CONTROL, platform),
         );
         assert_eq!(sides.control, ModifierSide::Right);
     }
@@ -999,8 +1068,12 @@ mod side_tests {
         };
         assert_eq!(aggregate, ModifiersState::CONTROL | ModifiersState::ALT);
         // A `Modifiers` built from an aggregate alone carries no per-side
-        // state on any platform.
-        assert_eq!(platform, SideModifiers::default());
+        // state: where the platform reports sides every one is `None`.
+        if cfg!(target_os = "macos") {
+            assert_eq!(platform, PlatformSides::Reported(SideModifiers::default()));
+        } else {
+            assert_eq!(platform, PlatformSides::NotReported);
+        }
     }
 
     #[test]

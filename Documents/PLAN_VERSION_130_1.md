@@ -5697,6 +5697,7 @@ The other findings:
 - **Verification:** the tracker test.
 - **Scheduling:** Phase 2, with B14. Placed in 137.6 (recon: winit drops the fake LCtrl
   except on `WM_SETFOCUS`; a pinning test only).
+- **Done** in 137.6.
 
 #### 137.C5 — No test drives `App::update`'s key-identity resolution
 
@@ -6123,6 +6124,12 @@ and 153.C2.
   - 137.C4: a synthetic `ControlLeft` press (origin `FocusSynthesized`, no aggregate Control),
     then `ModifiersChanged(empty)`, gives Control `None`.
 - **Verification** includes `cargo xtask check-windows`.
+
+**Done** (2026-12-06). `PlatformSides` replaces the bare `SideModifiers`; under `Reported` a
+held modifier with no named side is `Unknown`. `key_record.rs` needed no edit (it never builds
+the event). Four new tracker tests (the two contract cases, a reporting platform still
+clearing, and the `NotReported` carried-side rule pinned) plus three updated. Closes 152.C1
+and 137.C4.
 
 ##### 137.7 — K1/K2: the mode-free `KeyEvent` and `EncodeModes` (no behaviour change)
 
@@ -6795,6 +6802,7 @@ run; the maintainer runs it before merge.**
 - **Verification:** a tracker test with that `ModifiersChanged` input on macOS.
 - **Scheduling:** Task 137 Phase 2 (`task-137/keyboard-encoder`), with 137.C4 and B14, the
   other side-tracker rules. It is outside 152's file scope. Placed in 137.6.
+- **Done** in 137.6.
 
 #### 152.C2 — Docs describe the macOS behaviour before it is verified
 
