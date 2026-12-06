@@ -682,7 +682,8 @@ limit = 10000
 #     the Window menu.
 #
 #   UI:
-#     toggle_menu_bar = (unbound)
+#     toggle_menu_bar = (unbound)      (show/hide the menu bar for this session
+#                                       only; not saved to config.toml)
 #     open_settings   = "Ctrl+Shift+Comma"
 #
 #   Window management:
@@ -729,6 +730,11 @@ limit = 10000
 #
 #   Session:
 #     toggle_recording = "Ctrl+Shift+R"      (start/stop FREC v2 session recording)
+#
+#   Layouts:
+#     load_layout    = (no default)         (currently has no effect when bound:
+#                                            there is no layout picker yet; load
+#                                            a named layout from the Layouts menu)
 #
 #   Configuration:
 #     reload_config  = (no default)         (re-read config.toml from disk and

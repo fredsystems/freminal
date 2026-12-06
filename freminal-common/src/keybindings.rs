@@ -724,7 +724,10 @@ pub enum KeyAction {
     ZoomReset,
 
     // -- UI -----------------------------------------------------------------
-    /// Toggle the menu bar visibility.
+    /// Toggle the menu bar visibility for this session.
+    ///
+    /// The toggle is not written to `config.toml`; `ui.hide_menu_bar` there
+    /// still decides the menu bar's state at the next launch.
     ToggleMenuBar,
     /// Open the settings modal.
     OpenSettings,
@@ -864,7 +867,10 @@ pub enum KeyAction {
     ToggleBroadcastInput,
 
     // -- Layout actions ---------------------------------------------------
-    /// Open the Load Layout dialog.
+    /// Load a layout through a layout picker.
+    ///
+    /// No picker exists yet, so a key bound to this action currently has no
+    /// effect; named layouts are loaded from the Layouts menu.
     LoadLayout,
     /// Save the current session topology as a layout file.
     SaveLayout,

@@ -130,6 +130,9 @@ Absorbs `FUTURE_PLANS.md` item B.2. `Ctrl+Shift+P` (configurable) opens a fuzzy-
 palette listing all `KeyAction`s with their current bindings. Selecting an action executes
 it. The palette is a focusable overlay and MUST follow `freminal-modal-input-suppression`.
 
+Absorbs 155.C14: `KeyAction::LoadLayout` opens the layout picker built on the palette's
+filterable list (today a bound `load_layout` key has no effect).
+
 Open questions (decide at activation):
 
 - Fuzzy-match algorithm (skim, fzf-style, simple substring).
