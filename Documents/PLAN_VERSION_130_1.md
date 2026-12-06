@@ -1621,6 +1621,12 @@ cleanup entry; dispositions marked "proposed" await the maintainer's ruling toge
   text committed beside them, an `ATTRIBUTIONS.md` entry, the exact subset command and source
   font versions recorded so they can be regenerated, and proof that nothing outside
   `cfg(test)` / `tests/` reaches them (no `include_bytes!` in shipped code).
+- **134.C31 (134.17b cluster-row profile) — units-per-em re-read per run-cache miss.**
+  `run_units_per_em` asks swash for the face's metrics on every run-cache miss in a run with a
+  zero-width entry (about 2.3% of the cluster row's cycles). Approach: cache units-per-em per
+  `FaceId` in `FontManager`, cleared on rebuild like its other per-face caches; output
+  identical. Verification: a test that the cached value equals the face's; the cluster row's
+  counters. Schedule: Task 134, with the cleanups after 134.C30.
 - **Merge note (C8):** 134.12 removed `unicode-width` from `fuzz/Cargo.lock` on this branch;
   `047ef8c3` on the integration branch refreshed the same file, so the merge may conflict there.
 
@@ -2643,6 +2649,11 @@ passes:** no gated row over 5% on both runs. Tightest: `shape_visible_scroll_by_
 `shape_placeholder_line/wide_w200` -4.2% / +13.2%. The cluster row (data; the base shapes only
 first code points) is +23.2% / +26.1%. Regression checks: `instanced_fg*` -0.2% to -10.6%,
 `render_terminal_text_snapshot` -6% to -34%.
+Cluster-row profile (data): cycles 2.61M -> 3.19M (+22.5%), instructions +21.6%, mallocs -1.6%.
+About 93% of the delta is the shaping engine processing ~70% more code points (harfrust GSUB /
+GPOS for marks and vowel signs, +560k of +605k profile cycles); freminal's per-cell grouping and
+placement about +75k; the one avoidable item is re-reading units-per-em per run-cache miss
+(about +75k, 134.C31).
 
 | Benchmark (group/id)                                                    | base p     | HEAD p     | change p    | base q     | HEAD q     | change q    |
 | ----------------------------------------------------------------------- | ---------- | ---------- | ----------- | ---------- | ---------- | ----------- |
