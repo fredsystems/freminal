@@ -553,9 +553,11 @@ fn bench_lf_eviction_at_capacity(c: &mut Criterion) {
     let payload = eviction_payload();
     let mut group = c.benchmark_group("bench_lf_eviction_at_capacity");
     group.throughput(Throughput::Elements(EVICTION_LF_BURST as u64));
-    // Per-group override of the file-wide 2 s: a single `image` burst takes
-    // ~370 ms (every LF rescans all live cells), so 10 samples need ~4.6 s.
-    // Without this Criterion warns it cannot finish in the default time.
+    // Per-group override of the file-wide 2 s: the `image` scenario is the
+    // slowest because eviction also releases the images whose rows leave the
+    // buffer (`ImageStore::evict_below`, whose cost is proportional to the
+    // images released, not to the live cells). A longer window keeps Criterion
+    // from warning that it cannot finish 10 samples in the default time.
     group.measurement_time(Duration::from_secs(5));
 
     for (name, scenario) in [

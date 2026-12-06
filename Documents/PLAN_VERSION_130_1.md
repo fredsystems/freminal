@@ -5014,6 +5014,13 @@ What:
   `bench_lf_eviction_at_capacity`, `image_store_insert_at_quota`, `render_terminal_text*`,
   `instanced_*`. Record the table in this section.
 
+**Implemented (benches only; baseline capture pending a quiet slot).** The three groups feed
+kitty APC and CUP bytes through `handle_incoming_data` on an 80x24 emulator and assert, outside
+timing, the expected visible image cells. Their assertion helper reads
+`snapshot.visible_image_placements`, which 136.9 deletes: 136.9's scope includes switching that
+helper (`freminal-terminal-emulator/benches/buffer_benches.rs`, `assert_image_cells` and
+`visible_image_cells`) to the placement list.
+
 Verification adds `cargo bench --no-run --all`. Gate rules for 136.20: 15% (performance-benchmarks)
 on image paths; the version's 5% hot-path gate on the unscaled text path
 (`bench_parse_plain_text`, `bench_build_snapshot`, `render_terminal_text*`, `instanced_*`).
