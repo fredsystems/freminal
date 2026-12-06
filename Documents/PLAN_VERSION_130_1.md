@@ -6794,6 +6794,19 @@ base153, whose numbers did not move), so the three-state presence change costs a
 on every frame than the version it replaced. The task stopped again for the orchestrator's
 ruling.
 
+**Profile and hot-path restore (orchestrator ruling: option 1).** `perf stat` / `perf record`
+of `evaluate_dirty_steady_frame` at `33962c17` vs `107a92ac` (same toolchain): about 12% more
+retired instructions per iteration at similar IPC, with 25% of cycles in an out-of-line
+`HashMap<u64, usize>::from_iter` called from `build_image_pixel_ptrs` via `image_pixels_changed`.
+At `33962c17` that construction was inlined; the slightly larger function after the three-state
+match lost the inlining, and the per-frame map build (a `HashMap` and `RandomState` even for an
+empty image store, pre-existing code) became a real call. The tri-state logic itself is a few
+instructions. Fix: `image_pixels_changed` compares the live images against the recorded map in
+place (equal length, then every pointer equal), sharing one `selected_pixel_ptr` helper with
+`build_image_pixel_ptrs`; the three-state presence and the skipped-draw clear fix stay. Note for
+reading the next capture: this also removes a pre-existing per-frame allocation the bases still
+pay.
+
 **Cleanup entries (Task 155).**
 
 - **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,
