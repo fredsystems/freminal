@@ -35,8 +35,8 @@ mod model;
 mod vectors;
 
 use deviations::{
-    ACCEPTED_DIVERGENCES, ALLOWED_TAGS, AcceptedDivergence, KNOWN_DEVIATIONS, KnownDeviation, OPEN,
-    OPEN_QUESTIONS, OpenQuestion, UNREPRESENTABLE, UnrepresentableKey,
+    ACCEPTED_DIVERGENCES, AcceptedDivergence, KNOWN_DEVIATIONS, KnownDeviation, OPEN, OpenQuestion,
+    UNREPRESENTABLE, UnrepresentableKey, is_allowed_tag, is_open_question,
 };
 use model::{Expect, Outcome, Vector};
 
@@ -76,13 +76,22 @@ impl Listing<'_> {
     }
 }
 
-/// An empty modifier field (`;;`) means the same as `1`, so it is compared as `;1;`.
+/// An empty modifier field (`;;`) inside a CSI sequence means the same as `1`, so it
+/// is compared as `;1;`. A sequence runs from `ESC [` to its final byte (0x40 to
+/// 0x7E); `;;` anywhere else, such as in plain text, is left alone.
 fn normalise(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
+    let mut in_csi = false;
     for (index, &byte) in bytes.iter().enumerate() {
         out.push(byte);
-        if byte == b';' && bytes.get(index + 1) == Some(&b';') {
-            out.push(b'1');
+        if in_csi {
+            if (0x40..=0x7e).contains(&byte) {
+                in_csi = false;
+            } else if byte == b';' && bytes.get(index + 1) == Some(&b';') {
+                out.push(b'1');
+            }
+        } else if byte == b'[' && index > 0 && bytes.get(index - 1) == Some(&0x1b) {
+            in_csi = true;
         }
     }
     out
@@ -123,7 +132,7 @@ fn register<'a>(
         ));
     }
     if let Some(tag) = tag
-        && !ALLOWED_TAGS.contains(&tag)
+        && !is_allowed_tag(tag)
     {
         failures.push(format!(
             "{id}: the tag `{tag}` in {} is not a known finding label",
@@ -156,9 +165,9 @@ fn build_registry<'a>(
         );
     }
     for entry in lists.open {
-        if !OPEN_QUESTIONS.contains(&entry.question) {
+        if !is_open_question(entry.question) {
             failures.push(format!(
-                "{}: the question `{}` in OPEN is not one of Q1 to Q17 (Q5 was resolved)",
+                "{}: the question `{}` in OPEN is not an open question (Q5, the empty modifier field, was resolved)",
                 entry.id, entry.question
             ));
         }
@@ -288,6 +297,19 @@ fn check_pinned(
     }
 }
 
+/// A vector in `OPEN` or `ACCEPTED_DIVERGENCES` has no single right answer, so it
+/// must not carry expected bytes: a row with bytes would let the table claim an
+/// answer the list says does not exist.
+fn check_has_no_expected_bytes(vector: &Vector, list: &str, failures: &mut Vec<String>) {
+    if matches!(vector.expected, Expect::Bytes(_)) {
+        failures.push(format!(
+            "{}: in {list} but has expected bytes; make the row Expect::Undecided, or \
+             take it out of {list}",
+            vector.id
+        ));
+    }
+}
+
 /// Check a vector in `UNREPRESENTABLE`: the GUI still cannot send it.
 fn check_unrepresentable(vector: &Vector, outcome: &Outcome, failures: &mut Vec<String>) {
     if !matches!(outcome, Outcome::Unrepresentable(_)) {
@@ -309,22 +331,28 @@ fn check(vectors: &[Vector], lists: &Lists<'_>) -> Vec<String> {
         match registry.get(vector.id.as_str()) {
             None => check_unlisted(vector, &outcome, &mut failures),
             Some(Listing::Known(entry)) => check_known(vector, entry, &outcome, &mut failures),
-            Some(Listing::Open(entry)) => check_pinned(
-                vector,
-                "OPEN",
-                &format!("{}: {}", entry.question, entry.candidates),
-                entry.today_bytes,
-                &outcome,
-                &mut failures,
-            ),
-            Some(Listing::Accepted(entry)) => check_pinned(
-                vector,
-                "ACCEPTED_DIVERGENCES",
-                entry.policy,
-                entry.today_bytes,
-                &outcome,
-                &mut failures,
-            ),
+            Some(Listing::Open(entry)) => {
+                check_has_no_expected_bytes(vector, "OPEN", &mut failures);
+                check_pinned(
+                    vector,
+                    "OPEN",
+                    &format!("{}: {}", entry.question, entry.candidates),
+                    entry.today_bytes,
+                    &outcome,
+                    &mut failures,
+                );
+            }
+            Some(Listing::Accepted(entry)) => {
+                check_has_no_expected_bytes(vector, "ACCEPTED_DIVERGENCES", &mut failures);
+                check_pinned(
+                    vector,
+                    "ACCEPTED_DIVERGENCES",
+                    entry.policy,
+                    entry.today_bytes,
+                    &outcome,
+                    &mut failures,
+                );
+            }
             Some(Listing::Unrepresentable) => {
                 check_unrepresentable(vector, &outcome, &mut failures);
             }
@@ -392,6 +420,22 @@ fn the_table_has_no_unexpected_row() {
     assert!(extra.is_empty(), "rows not expected: {extra:?}");
 }
 
+#[test]
+fn every_tag_and_question_label_has_a_meaning_and_is_unique() {
+    let tags: Vec<(&str, &str)> = deviations::ALLOWED_TAGS.to_vec();
+    let questions: Vec<(&str, &str)> = deviations::OPEN_QUESTIONS.to_vec();
+    for (kind, table) in [("tag", tags), ("question", questions)] {
+        let mut seen = std::collections::HashSet::new();
+        for (label, meaning) in table {
+            assert!(
+                !meaning.trim().is_empty(),
+                "the {kind} `{label}` has no meaning"
+            );
+            assert!(seen.insert(label), "the {kind} `{label}` appears twice");
+        }
+    }
+}
+
 mod harness {
     //! The ratchet and the normaliser, tested on small fake tables so that a change to
     //! the shipped lists cannot hide a defect in the harness.
@@ -457,9 +501,21 @@ mod harness {
     }
 
     #[test]
-    fn consecutive_empty_fields_are_each_normalised() {
-        assert_eq!(normalise(b"1;;;2"), b"1;1;1;2");
+    fn consecutive_empty_fields_are_each_normalised_inside_a_sequence() {
+        assert_eq!(normalise(b"\x1b[1;;;2u"), b"\x1b[1;1;1;2u");
         assert_eq!(normalise(b""), b"");
+    }
+
+    #[test]
+    fn a_double_semicolon_outside_a_sequence_is_left_alone() {
+        assert_eq!(normalise(b"a;;b"), b"a;;b");
+        // After the sequence's final byte the text is plain again.
+        assert_eq!(
+            normalise(b"\x1b[97;;97u;;x\x1b[1;;2~"),
+            b"\x1b[97;1;97u;;x\x1b[1;1;2~"
+        );
+        // An `[` that does not follow ESC does not start a sequence.
+        assert_eq!(normalise(b"[1;;2"), b"[1;;2");
     }
 
     #[test]
@@ -525,6 +581,52 @@ mod harness {
         open_vector.expected = Expect::Undecided;
         let report = failures_with(&[open_vector], &lists);
         assert!(report.contains("its bytes changed"), "{report}");
+    }
+
+    #[test]
+    fn an_open_or_accepted_vector_with_expected_bytes_fails() {
+        let open = [OpenQuestion {
+            id: "T1",
+            question: "Qx",
+            candidates: "",
+            today_bytes: b"a",
+        }];
+        let accepted = [AcceptedDivergence {
+            id: "T2",
+            policy: "p",
+            today_bytes: b"a",
+        }];
+        let lists = Lists {
+            open: &open,
+            accepted: &accepted,
+            ..NO_LISTS
+        };
+        let report = failures_with(&[sends_a("T1", b"a"), sends_a("T2", b"a")], &lists);
+        assert!(
+            report.contains("T1: in OPEN but has expected bytes"),
+            "{report}"
+        );
+        assert!(
+            report.contains("T2: in ACCEPTED_DIVERGENCES but has expected bytes"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn an_open_or_accepted_vector_without_expected_bytes_passes() {
+        let open = [OpenQuestion {
+            id: "T1",
+            question: "Q1",
+            candidates: "",
+            today_bytes: b"a",
+        }];
+        let lists = Lists {
+            open: &open,
+            ..NO_LISTS
+        };
+        let mut vector = sends_a("T1", b"ignored");
+        vector.expected = Expect::Undecided;
+        assert_eq!(check(&[vector], &lists), no_failures());
     }
 
     #[test]
@@ -611,11 +713,14 @@ mod harness {
             open: &open,
             ..NO_LISTS
         };
-        let vectors = [
-            sends_a("T1", b"a"),
-            sends_a("T2", b"a"),
-            sends_a("T3", b"a"),
-        ];
+        let vectors: Vec<Vector> = ["T1", "T2", "T3"]
+            .into_iter()
+            .map(|id| {
+                let mut vector = sends_a(id, b"a");
+                vector.expected = Expect::Undecided;
+                vector
+            })
+            .collect();
         let report = failures_with(&vectors, &lists);
         assert_eq!(report.lines().count(), 2, "{report}");
         assert!(report.contains("T1: the question `Q5`"), "{report}");

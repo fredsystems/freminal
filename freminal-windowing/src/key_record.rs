@@ -148,11 +148,16 @@ pub struct KeyRecord {
     pub sides: SideModifiers,
     /// Which egui events this event produced.
     pub emitted: EmittedEvents,
+    /// The length of the frame's `RawInput::events` when this event was
+    /// forwarded: the position it occupies in the stream even when it
+    /// produced no event of its own (a synthetic press, an IME-processed
+    /// key). Events at or after this index arrived later than the record.
+    pub queued_at: EventIndex,
 }
 
 impl KeyRecord {
     /// Build the winit-derived part of a record from a `KeyboardInput`,
-    /// leaving [`Self::sides`] and [`Self::emitted`] empty for
+    /// leaving [`Self::sides`], [`Self::emitted`] and [`Self::queued_at`] empty for
     /// [`KeyRecorder::record_key`] to fill. `None` for any other event.
     ///
     /// This is the only code that reads a winit `KeyEvent`, which cannot be
@@ -190,6 +195,7 @@ impl KeyRecord {
             },
             sides: SideModifiers::default(),
             emitted: EmittedEvents::default(),
+            queued_at: EventIndex::new(0),
         })
     }
 }
@@ -201,7 +207,8 @@ impl KeyRecord {
 /// absolute index of its first element in the frame's `RawInput::events`, so
 /// the returned indices are absolute. Only `Key`, `Text` and the four
 /// clipboard events are classified; any other event kind in the tail is
-/// ignored, and a repeated kind keeps its first occurrence.
+/// ignored (with a debug log naming only its kind), and a repeated kind keeps
+/// its first occurrence.
 #[must_use]
 pub fn classify_emitted(tail: &[egui::Event], offset: usize) -> EmittedEvents {
     let mut emitted = EmittedEvents::default();
@@ -234,10 +241,40 @@ pub fn classify_emitted(tail: &[egui::Event], offset: usize) -> EmittedEvents {
                     .clipboard
                     .get_or_insert((ClipboardEvent::PasteImage, index));
             }
-            _ => {}
+            other => {
+                tracing::debug!(
+                    kind = event_kind_name(other),
+                    "unexpected egui event while forwarding a key event"
+                );
+            }
         }
     }
     emitted
+}
+
+/// The variant name of an egui event, without any of its payload, for logs.
+const fn event_kind_name(event: &egui::Event) -> &'static str {
+    match event {
+        egui::Event::Copy => "Copy",
+        egui::Event::Cut => "Cut",
+        egui::Event::Paste(_) => "Paste",
+        egui::Event::PasteImage(_) => "PasteImage",
+        egui::Event::MiddleClickPaste { .. } => "MiddleClickPaste",
+        egui::Event::Text(_) => "Text",
+        egui::Event::Key { .. } => "Key",
+        egui::Event::ModifiersChanged(_) => "ModifiersChanged",
+        egui::Event::PointerMoved(_) => "PointerMoved",
+        egui::Event::MouseMoved(_) => "MouseMoved",
+        egui::Event::PointerButton { .. } => "PointerButton",
+        egui::Event::PointerGone => "PointerGone",
+        egui::Event::Zoom(_) => "Zoom",
+        egui::Event::Rotate(_) => "Rotate",
+        egui::Event::Ime(_) => "Ime",
+        egui::Event::Touch { .. } => "Touch",
+        egui::Event::MouseWheel { .. } => "MouseWheel",
+        egui::Event::WindowFocused(_) => "WindowFocused",
+        egui::Event::AccessKitActionRequest(_) => "AccessKitActionRequest",
+    }
 }
 
 /// The records buffered for one window's frame, taken together with the
@@ -290,6 +327,7 @@ impl KeyRecorder {
             repeat: draft.repeat,
         });
         draft.emitted = classify_emitted(tail, offset);
+        draft.queued_at = EventIndex::new(offset);
         self.pending.push(draft);
     }
 
@@ -351,6 +389,7 @@ mod tests {
             origin: KeyOrigin::Physical,
             sides: SideModifiers::default(),
             emitted: EmittedEvents::default(),
+            queued_at: EventIndex::new(0),
         }
     }
 
@@ -456,6 +495,29 @@ mod tests {
         assert_eq!(seen[0].emitted.key, Some(index(3)));
         assert_eq!(seen[0].emitted.text, Some(index(4)));
         assert_eq!(seen[1].emitted, EmittedEvents::default());
+    }
+
+    #[test]
+    fn recorder_stamps_the_forward_offset_as_queued_at() {
+        let mut recorder = KeyRecorder::default();
+        // A record with an emission, one without, and one at offset zero.
+        recorder.record_key(
+            letter("a", KeyCode::KeyA),
+            &[key_event(egui::Key::A, true)],
+            3,
+        );
+        recorder.record_key(letter("b", KeyCode::KeyB), &[], 4);
+        recorder.record_key(letter("c", KeyCode::KeyC), &[], 0);
+
+        let mut seen = Vec::new();
+        recorder.take().deliver_once(|r| seen.push(r));
+        assert_eq!(seen[0].queued_at, index(3));
+        assert_eq!(
+            seen[1].queued_at,
+            index(4),
+            "a record with no emission still has a position"
+        );
+        assert_eq!(seen[2].queued_at, index(0));
     }
 
     #[test]

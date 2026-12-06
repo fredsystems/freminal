@@ -1262,6 +1262,7 @@ mod tests {
             origin: KeyOrigin::Physical,
             sides: SideModifiers::default(),
             emitted: EmittedEvents::default(),
+            queued_at: EventIndex::new(0),
         };
 
         // An app that does not opt in is unaffected by the hook existing.

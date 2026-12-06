@@ -30,7 +30,7 @@
 //! frame. A record that matched no event (a synthetic focus-in press, an
 //! IME-processed key) has no position in the event list; it takes effect from
 //! the end of the preceding record's events. A `WindowFocused` event applies
-//! [`held_keys_after_focus_change`]: focus loss clears the held modifiers.
+//! `held_keys_after_focus_change`: focus loss clears the held modifiers.
 
 use freminal_windowing::{ClipboardEvent, KeyRecord, SideModifiers};
 use tracing::debug;
@@ -139,8 +139,6 @@ impl KeyIdentityTable {
         // The state a record with no events applies from event `i` onwards;
         // the extra slot is the end of the frame.
         let mut applied_before: Vec<Option<SideModifiers>> = vec![None; event_count + 1];
-        // First event index after the events of the records seen so far.
-        let mut cursor = 0_usize;
 
         for record in records {
             let emitted = record.emitted;
@@ -155,15 +153,16 @@ impl KeyIdentityTable {
             for (kind, claimed_index) in claims.into_iter().flatten() {
                 if let Some(index) = resolve_index(events, kind, claimed_index) {
                     matched_anything = true;
-                    cursor = cursor.max(index.saturating_add(1));
                     identities[index] = Some(KeyIdentity(record.clone()));
                     own[index] = Some(record.sides);
                 }
             }
-            // A record that matched no event has no position in the list;
-            // its state applies from the end of the previous record's events.
+            // A record that matched no event has no event of its own; its
+            // state applies at the position it was queued at, so an event
+            // that arrived before it (a focus change) cannot wipe it and one
+            // that arrived after it sees it.
             if !matched_anything {
-                applied_before[cursor.min(event_count)] = Some(record.sides);
+                applied_before[record.queued_at.get().min(event_count)] = Some(record.sides);
             }
         }
 
@@ -286,7 +285,24 @@ mod tests {
             origin: KeyOrigin::Physical,
             sides,
             emitted,
+            queued_at: EventIndex::new(0),
         }
+    }
+
+    /// `record` as the windowing layer stamps it when `events_before` events
+    /// were already in the frame's list.
+    fn queued_after(mut record: KeyRecord, events_before: usize) -> KeyRecord {
+        record.queued_at = EventIndex::new(events_before);
+        record
+    }
+
+    fn synthetic_super_press() -> KeyRecord {
+        record(
+            Key::Named(NamedKey::Super),
+            KeyCode::SuperLeft,
+            super_held(),
+            EmittedEvents::default(),
+        )
     }
 
     fn letter(sides: SideModifiers, emitted: EmittedEvents) -> KeyRecord {
@@ -581,6 +597,63 @@ mod tests {
             vec![letter(unknown, key_at(0))],
         );
         assert!(table.sides_at(0).super_key.is_held());
+        assert!(table.final_sides().super_key.is_held());
+    }
+
+    #[test]
+    fn focus_out_and_in_in_one_frame_then_a_synthetic_press_leaves_super_held() {
+        // The window lost and regained focus within the frame; the synthetic
+        // press for the Super key still held at focus-in was forwarded after
+        // both, so the focus-out must not wipe it.
+        let events = [
+            egui::Event::WindowFocused(false),
+            egui::Event::WindowFocused(true),
+        ];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![queued_after(synthetic_super_press(), 2)],
+        );
+        assert!(table.identity_at(0).is_none());
+        assert!(table.final_sides().super_key.is_held());
+    }
+
+    #[test]
+    fn a_synthetic_press_between_focus_out_and_focus_in_stays_held() {
+        let events = [
+            egui::Event::WindowFocused(false),
+            egui::Event::WindowFocused(true),
+        ];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![queued_after(synthetic_super_press(), 1)],
+        );
+        assert!(!table.sides_at(0).super_key.is_held());
+        assert!(table.sides_at(1).super_key.is_held());
+        assert!(table.final_sides().super_key.is_held());
+    }
+
+    #[test]
+    fn a_record_queued_before_a_focus_out_is_cleared_by_it() {
+        let events = [egui::Event::WindowFocused(false)];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![queued_after(synthetic_super_press(), 0)],
+        );
+        assert!(!table.final_sides().super_key.is_held());
+    }
+
+    #[test]
+    fn a_queued_at_past_the_end_of_the_events_is_clamped_to_the_end() {
+        let events = [egui::Event::PointerGone];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![queued_after(synthetic_super_press(), 40)],
+        );
+        assert!(!table.sides_at(0).super_key.is_held());
         assert!(table.final_sides().super_key.is_held());
     }
 }

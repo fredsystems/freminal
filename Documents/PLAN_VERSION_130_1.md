@@ -3135,6 +3135,104 @@ dead code, so it is deleted:
 - **Scheduling:** the orchestrator moves them at merge time (decision 2026-11-23). The move
   edits the Task 135 section, which is outside this lane's edit scope.
 
+#### Final review dispositions (2026-12-05)
+
+Orchestrator decision: the `freminal-source-comments` rule overrides the 137.2 contract's tag
+names. In the harness:
+
+| Contract tag          | Renamed           |
+| --------------------- | ----------------- |
+| `LOCK-114.11`         | `LOCK-STATE`      |
+| `R-A12/B5-keypad-mod` | `KEYPAD-MODIFIER` |
+| `R-B10-mok-alt`       | `MOK-ALT`         |
+| `R-text-multichar`    | `TEXT-MULTICHAR`  |
+
+Each tag and question constant carries a one-line meaning in source, so the labels outlive
+this plan.
+
+The other findings:
+
+- **Fixed on the branch:** R1, R2, R3, R5, R6, R9 and R11.
+- **Scheduled to Phase 2:** R7 is 137.C2, R8 is 137.C3 and R10 is 137.C4.
+- **Conditional on R3:** if `App::update` cannot be driven in a test, the update-path test
+  becomes a numbered entry scheduled to Phase 2.
+
+**Done** (2026-12-05).
+
+- **R1.** `KeyRecord::queued_at`, which is the event-list length at forward time. A record
+  that matched no event is applied at that position, so a focus-out earlier in the frame no
+  longer wipes a later synthetic press. It has four table tests and one recorder test.
+- **R2.** An OPEN or ACCEPTED vector with expected bytes fails the ratchet. `C01.v` is
+  rebuilt as undecided rows (Q15).
+- **R3.** The two-pane D3(a) test was added. Driving `App::update` in a test is impossible
+  today: it needs a real `glow::Context` and an event-loop `WindowHandle` with private
+  fields. That part is 137.C5.
+- **R4.** The renames, with a `(label, meaning)` table for every tag and question and a test
+  that each label is unique and has a meaning.
+- **R5.** `classify_emitted` logs the kind of an unexpected event at debug level, through an
+  exhaustive kind-name match, so a new egui variant fails to compile. egui's
+  `Plugin::input_hook` also runs on `RawInput` before the pass. freminal registers no plugin,
+  so nothing reorders `events`.
+- **R6.** The drain comments are corrected.
+- **R9.** `;;` is normalised only inside CSI sequences.
+- **R11.** A comment on the two focus-loss clears.
+- **Also.** A rustdoc link from the public `key_identity` docs to the private
+  `held_keys_after_focus_change`, from 137.4, was reduced to plain code; it had failed
+  `cargo xtask check-docs`.
+
+#### 137.C2 — The key-identity table is a widget field
+
+- **Surface:** final review of `task-137/keyboard-seam` (R7), at `94511d6f`.
+- **What:** `FreminalTerminalWidget::key_identities` is installed per pass by
+  `set_key_identities` instead of travelling as a `show` parameter, because `show` already
+  has 25 parameters.
+- **Impact:** a `show` without a prior `set_key_identities` would read the previous pass's
+  table. Only tests do that today. The table keeps cloned records alive between passes.
+- **Fix:** when the Phase 2 encoder consumes identities, pass the table through a parameter
+  struct for `show`, or clear it at the end of each pass.
+- **Verification:** no stale table is readable after a pass, with a test.
+- **Scheduling:** Phase 2 (`task-137/keyboard-encoder`), the first K-item that consumes
+  `KeyIdentity`.
+
+#### 137.C3 — `key_identity` is `pub mod` only for unused accessors
+
+- **Surface:** final review (R8), at `94511d6f`.
+- **What:** `identity_at`, `KeyIdentity::record`, `len` and `is_empty` have no production
+  consumer, so the module is `pub` to avoid `dead_code`. Every matched event's record is
+  cloned into the table each frame.
+- **Fix:** restore `pub(crate)` visibility once Phase 2 consumes the accessors. Reconsider the
+  clone (an index into the record list instead).
+- **Verification:** clippy is clean at `pub(crate)`.
+- **Scheduling:** Phase 2, with 137.C2.
+
+#### 137.C4 — Windows AltGr's fake LCtrl in the side tracker
+
+- **Surface:** final review (R10), at `94511d6f`.
+- **What:** on Windows, AltGr arrives as a fake LCtrl press plus RAlt. If winit 0.30 forwards
+  the LCtrl as `Named::Control`, `next_sides` marks Control Left until the next
+  `ModifiersChanged`.
+- **Impact:** none yet; nothing consumes Control sides.
+- **Fix:** check winit 0.30's behaviour on Windows, and add a tracker test and any rule it
+  needs.
+- **Verification:** the tracker test.
+- **Scheduling:** Phase 2, with B14.
+
+#### 137.C5 — No test drives `App::update`'s key-identity resolution
+
+- **Surface:** final review (R3), at `94511d6f`.
+- **What:** the table must be built at the top of `FreminalGui::update`, before any early
+  return and whether or not a suppressor is open. No test drives `update`, which needs a real
+  `glow::Context` and an event-loop `WindowHandle` (private fields, no test constructor), so a
+  refactor moving the block below a suppressor check would stay green.
+- **Fix:** extract the pass prologue (the table build and the window-state advance) into a
+  method on `FreminalGui` that `update` calls first, and test that method with
+  `gui_with_windows`. Alternatively, add a test constructor for `WindowHandle` and an
+  offscreen-GL `update` test behind the `gl-offscreen` feature.
+- **Verification:** a test queues records through `on_key_record`, runs the prologue with an
+  overlay open, and asserts that `key_side_modifiers` advanced and the queue is empty.
+- **Scheduling:** Phase 2 (`task-137/keyboard-encoder`), before the first K-item that
+  consumes `KeyIdentity`.
+
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
 **Goal.** On macOS, Option can act as Alt for terminal input, so Option+b sends `ESC b`

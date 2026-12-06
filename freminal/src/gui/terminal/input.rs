@@ -390,8 +390,10 @@ pub const fn raw_mods_to_key_modifiers(
 /// immediately would risk reading a stale `super_pressed` for a
 /// Super+blocked-key chord. Instead, the raw events are queued on
 /// `PerWindowState::pending_raw_keys` and this function is called once per
-/// frame, after the active pane's `show()` has returned — so `super_pressed`
-/// and `snap` both reflect the current frame.
+/// frame. `super_pressed` is already final for the frame when `update` begins,
+/// so the call does not need to wait for `show()` on its account; it runs
+/// after the active pane's `show()` because it needs that pane's snapshot and
+/// the overlay and border-drag suppression state `show()` was handed.
 ///
 /// ## KKP gating and legacy fallback
 ///
@@ -5502,6 +5504,7 @@ mod super_hold_state_tests {
                 key: key_index.map(EventIndex::new),
                 ..EmittedEvents::default()
             },
+            queued_at: EventIndex::new(0),
         }
     }
 
@@ -5536,7 +5539,17 @@ mod super_hold_state_tests {
         let mut pending = records;
         let table = KeyIdentityTable::resolve_pass(&events, &mut pending, window_sides);
         assert!(pending.is_empty(), "the queue is taken once per pass");
+        run_pane(events, &table, pane_focus)
+    }
 
+    /// Give a frame's `events` to one pane under an already-built `table`,
+    /// as every pane of a window receives the same table. Returns the key
+    /// bytes the pane sent.
+    fn run_pane(
+        events: Vec<Event>,
+        table: &KeyIdentityTable,
+        pane_focus: PaneFocus,
+    ) -> Vec<Vec<u8>> {
         let snap = TerminalSnapshot::empty();
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let mut view_state = ViewState::new();
@@ -5558,7 +5571,7 @@ mod super_hold_state_tests {
             recording_ctx: None,
             placeholder_rects: &[],
             key_broadcast_targets: &[],
-            key_identities: &table,
+            key_identities: table,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 previous_key: None,
@@ -5663,6 +5676,33 @@ mod super_hold_state_tests {
         );
         assert_eq!(sent, vec![ARROW_UP_WITH_SUPER.to_vec()]);
         assert_eq!(window, held);
+    }
+
+    #[test]
+    fn super_pressed_while_another_pane_was_active_is_held_after_activation() {
+        let held = sides_with_super(ModifierSide::Left);
+        let mut window = SideModifiers::default();
+
+        // Frame 1: Super goes down while pane 1 is active. Both panes see
+        // the same table; the inactive pane's input path runs too and sends
+        // nothing.
+        let events = vec![key_event(Key::SuperLeft, true)];
+        let mut pending = vec![super_record(held, Some(0))];
+        let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window);
+        assert_eq!(window, held);
+        let _ = run_pane(events.clone(), &table, PaneFocus::Active);
+        let pane_two = run_pane(events.clone(), &table, PaneFocus::Inactive);
+        assert_eq!(pane_two, Vec::<Vec<u8>>::new());
+
+        // Frame 2: pane 2 became active and Up is pressed with Super still
+        // down. Its record carries the window's side state.
+        let events = arrow_up();
+        let mut pending = vec![arrow_record(held, 0)];
+        let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window);
+        let pane_one = run_pane(events.clone(), &table, PaneFocus::Inactive);
+        let pane_two = run_pane(events.clone(), &table, PaneFocus::Active);
+        assert_eq!(pane_one, Vec::<Vec<u8>>::new());
+        assert_eq!(pane_two, vec![ARROW_UP_WITH_SUPER.to_vec()]);
     }
 
     #[test]

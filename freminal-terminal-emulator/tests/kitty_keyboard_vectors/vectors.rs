@@ -475,9 +475,28 @@ fn ctrl_key_rows(out: &mut Vec<Vector>, row: &str, key: char, legacy: &[u8], sou
     );
 }
 
+/// A lone Ctrl+V under flags 0, 1 and 8. The paste shortcut may consume the key or
+/// let it through as Ctrl+V, so there is no single expected answer.
+fn ctrl_v_rows(out: &mut Vec<Vector>) {
+    let event = press(us('v'), C);
+    for flag in [0, 1, 8] {
+        add_open(
+            out,
+            format!("C01.v/{}", flag_label(flag)),
+            event,
+            BASE.flags(flag),
+            Source::SpecVsKitty,
+        );
+    }
+}
+
 fn ctrl_letters_and_punctuation(out: &mut Vec<Vector>) {
     for letter in 'a'..='z' {
         let code = u8::try_from(letter).unwrap_or(0) & 0x1f;
+        if letter == 'v' {
+            ctrl_v_rows(out);
+            continue;
+        }
         let row = if letter == 'j' { "C03" } else { "C01" };
         ctrl_key_rows(out, row, letter, &[code], Source::SpecAndXterm);
     }

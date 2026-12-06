@@ -80,42 +80,159 @@ const fn unrepresentable(id: &'static str, tag: &'static str) -> Unrepresentable
     UnrepresentableKey { id, tag }
 }
 
-/// The open questions an `OPEN` entry may name: Q1 to Q17 except Q5, which was resolved.
-pub const OPEN_QUESTIONS: [&str; 16] = [
-    "Q1", "Q2", "Q3", "Q4", "Q6", "Q7", "Q8", "Q9", "Q10", "Q11", "Q12", "Q13", "Q14", "Q15",
-    "Q16", "Q17",
+/// The open questions an `OPEN` entry may name, each with what is undecided. The
+/// label is the one `OPEN` entries carry; one question was resolved and has no entry.
+pub const OPEN_QUESTIONS: [(&str, &str); 16] = [
+    (
+        "Q1",
+        "legacy Ctrl+`-` and other unlisted punctuation: the key itself (spec, kitty) or 0x1F (xterm)",
+    ),
+    (
+        "Q2",
+        "legacy Ctrl+Shift+digit or punctuation: a C0 byte (spec's table, kitty) or `CSI u` with modifier 6 (spec's legacy rule)",
+    ),
+    ("Q3", "a text key's release under flag 2 without flag 8"),
+    ("Q4", "application keypad (DECKPAM) with NumLock on"),
+    (
+        "Q6",
+        "flag 2 alone on functional keys: legacy (today) or non-legacy, as kitty treats it",
+    ),
+    ("Q7", "a pure-text event under flag 8 without flag 16"),
+    (
+        "Q8",
+        "omitting the base-layout key when it equals the key (kitty omits it)",
+    ),
+    ("Q9", "Ctrl+Backspace with DECBKM set"),
+    (
+        "Q10",
+        "modified F3: `CSI 13;m ~` (spec, kitty) or `CSI 1;m R` (xterm)",
+    ),
+    ("Q11", "Shift+Tab under flag 1 (kitty sends `CSI 9;2 u`)"),
+    ("Q12", "a lock key's own event carrying its lock bit"),
+    (
+        "Q13",
+        "legacy F13 to F35, media, print and pause keys: a policy (kitty sends `CSI u`, the spec allows ignoring them)",
+    ),
+    ("Q14", "modified Enter, Tab and Backspace under flag 1"),
+    (
+        "Q15",
+        "a lone Ctrl+V: the paste shortcut consumes it, or the key reaches the application under the active encoding",
+    ),
+    (
+        "Q16",
+        "the exact bytes xterm sends for a modified application-keypad key, which were not recorded",
+    ),
+    (
+        "Q17",
+        "the code xterm reports for Ctrl+Shift+a under modifyOtherKeys level 2: 65 or 97, unverified",
+    ),
 ];
 
-/// The tags a list entry may carry: the finding labels and the routed labels.
-pub const ALLOWED_TAGS: [&str; 27] = [
-    "B1",
-    "B2",
-    "B3",
-    "B4",
-    "B5",
-    "B6",
-    "B7",
-    "B8",
-    "B9",
-    "B10",
-    "B11",
-    "B12",
-    "B13",
-    "B14",
-    "B15",
-    "B16",
-    "N1",
-    "N2",
-    "N3",
-    "N4",
-    "N5",
-    "N6",
-    "R-A12/B5-keypad-mod",
-    "R-B10-mok-alt",
-    "R-text-multichar",
-    "LOCK-114.11",
-    "MISSING-KEYS",
+/// Whether `question` is one an `OPEN` entry may name.
+pub fn is_open_question(question: &str) -> bool {
+    OPEN_QUESTIONS.iter().any(|(label, _)| *label == question)
+}
+
+/// The tags a list entry may carry, each with what it stands for: the encoder
+/// audit findings (`B`), the findings added while building this table (`N`) and
+/// the labels for work routed from elsewhere.
+pub const ALLOWED_TAGS: [(&str, &str); 27] = [
+    (
+        "B1",
+        "Alt and Super never apply to text keys, because text arrives as a text event",
+    ),
+    ("B2", "modified Enter is dropped entirely"),
+    (
+        "B3",
+        "Enter, Tab, Backspace and Escape carry no modifiers; Shift+Tab sends HT instead of `CSI Z`",
+    ),
+    (
+        "B4",
+        "key identity comes from typed text: wrong codes for non-ASCII and shifted symbols, Caps Lock read as Shift, repeat reported as press",
+    ),
+    (
+        "B5",
+        "the flag-4 shifted key is always emitted, and the base-layout key is faked",
+    ),
+    ("B6", "Ctrl+key hard-codes modifier 5"),
+    (
+        "B7",
+        "Ctrl+digit and Ctrl+punctuation emit raw C0 bytes under flag 1, or are dropped",
+    ),
+    (
+        "B8",
+        "unmodified F1 to F4 and DECCKM arrows keep SS3 under flags 1 and 8",
+    ),
+    (
+        "B9",
+        "Enter, Tab and Backspace emit release and repeat without flag 8",
+    ),
+    ("B10", "flag 2 alone is inert"),
+    (
+        "B11",
+        "keypad regressions from the raw-key intercept: NumLock-off navigation and text-producing keypad keys",
+    ),
+    ("B12", "F13 to F35 are unreachable from the GUI"),
+    ("B13", "legacy modified F3 is sent as `CSI 1;m R`"),
+    (
+        "B14",
+        "modifier-key events likely carry stale modifier bits on Wayland",
+    ),
+    (
+        "B15",
+        "double alternate-screen entry loses the main screen's keyboard stack",
+    ),
+    ("B16", "the release path reconstructs inputs lossily"),
+    (
+        "N1",
+        "Ctrl+J maps to the line-feed input, which bypasses the kitty path and sends `\n` under every flag",
+    ),
+    (
+        "N2",
+        "the encoder returns press bytes for a release or repeat without flag 2",
+    ),
+    (
+        "N3",
+        "lock and modifier codepoints are encoded under flag 1; they report only under flag 8",
+    ),
+    (
+        "N4",
+        "Menu has the legacy encoding `CSI 29 ~` but freminal sends nothing without a kitty flag",
+    ),
+    (
+        "N5",
+        "the GUI drops Ctrl+Escape, Ctrl+Enter, Ctrl+Shift+X and other Ctrl keys with no control mapping",
+    ),
+    (
+        "N6",
+        "associated text holds the whole text event; the spec forbids control codes in it and treats a multi-character commit as one text event",
+    ),
+    (
+        "KEYPAD-MODIFIER",
+        "the application keypad sends `SS3 <final>` with no modifier parameter, as xterm adds, and VT52 keypad keys need `ESC ? <final>`",
+    ),
+    (
+        "MOK-ALT",
+        "under modifyOtherKeys xterm sends some Alt+letter combinations as `CSI 27;mod;code ~`; freminal always uses the ESC prefix",
+    ),
+    (
+        "TEXT-MULTICHAR",
+        "a multi-character text commit is sent as one `CSI u` per character, repeating the whole text on each",
+    ),
+    (
+        "LOCK-STATE",
+        "Caps Lock and Num Lock bits are not reported, because winit exposes no lock state",
+    ),
+    (
+        "MISSING-KEYS",
+        "keys the GUI cannot send: hyper, meta, ISO level 3 and 5 shifts and six media keys",
+    ),
 ];
+
+/// Whether `tag` is one a list entry may carry.
+pub fn is_allowed_tag(tag: &str) -> bool {
+    ALLOWED_TAGS.iter().any(|(label, _)| *label == tag)
+}
 
 pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("A11/f4|8", "B5", b"\x1b[97:65:97;2u"),
@@ -143,7 +260,7 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("A46/f8", "B4", b"\x1b[97;2u"),
     known("A47/f8|16", "B4", b"\x1b[97;2;65u"),
     known("A48/f8", "B4", b"\x1b[97u"),
-    known("A49/f1", "LOCK-114.11", b"\x1b[97;5u"),
+    known("A49/f1", "LOCK-STATE", b"\x1b[97;5u"),
     known("A51/f8", "B4", b"\x1b[33u"),
     known("A52/f8|16", "B4", b"\x1b[33;1;33u"),
     known("A53/f4|8", "B4", b"\x1b[33u"),
@@ -308,8 +425,8 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("N08.End/f1", "B8", b"\x1bOF"),
     known("N08.End/f8", "B8", b"\x1bOF"),
     known("P03/f1", "B11", b"\x1b[57404u"),
-    known("P05/f8", "LOCK-114.11", b"\x1b[57404u"),
-    known("P18/f0", "R-A12/B5-keypad-mod", b"\x1bOu"),
+    known("P05/f8", "LOCK-STATE", b"\x1b[57404u"),
+    known("P18/f0", "KEYPAD-MODIFIER", b"\x1bOu"),
     known("P04/f0", "B11", b"5"),
     known("P10/ansi/f0", "B11", b"8"),
     known("P10/dk/f0", "B11", b"8"),
@@ -332,7 +449,7 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("U14/f8|16", "B4", b"\x1b[128512;1;128512u"),
     known(
         "U15/f8|16",
-        "R-text-multichar",
+        "TEXT-MULTICHAR",
         b"\x1b[97;1;97:98u\x1b[98;1;97:98u",
     ),
     known("U16/f1", "B1", b"\xc3\xa9"),
@@ -345,9 +462,9 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("X04/f1|2|4|8|16", "B4", b"\x1b[33;1;33u"),
     known("X07/f1|2|4|8|16", "B8", b"\x1bOP"),
     known("X08/f1|2|4|8|16", "B1", b"\x1b[97;1;97u"),
-    known("O03/f0", "R-B10-mok-alt", b"\t"),
+    known("O03/f0", "MOK-ALT", b"\t"),
     known("O04/f0", "B3", b"\t"),
-    known("O06/f0", "R-B10-mok-alt", b"\x1ba"),
+    known("O06/f0", "MOK-ALT", b"\x1ba"),
     known("A19/enc/f8", "N2", b"\x1b[97u"),
     known("A19/enc/f1", "N2", b"\x1b[97u"),
     known("E04/enc/f1", "B9", b"\x1b[13u"),

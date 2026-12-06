@@ -2980,11 +2980,13 @@ impl freminal_windowing::App for FreminalGui {
 
                 // Drain any egui-blocked raw key events queued
                 // this frame (keypad operators/directional, media,
-                // print/pause/menu keys) for the active pane. Must run
-                // here, after `show()` returned above, so
-                // `win.key_side_modifiers` reflects the current frame —
-                // draining earlier (or inside `on_raw_key_event` itself)
-                // risks encoding against a stale Super state.
+                // print/pause/menu keys) for the active pane. The Super state
+                // (`win.key_side_modifiers`) is already final for the frame
+                // from the top of `update`; the drain runs here only because it
+                // needs this pane's snapshot and the same overlay and
+                // border-drag gates `show()` used. Draining inside
+                // `on_raw_key_event` itself would encode before that state is
+                // refreshed.
                 if is_active && !win.pending_raw_keys.is_empty() {
                     // Per-pane overlays (search, command-history palette,
                     // right-click context menu) also own keyboard input and
@@ -5556,8 +5558,8 @@ mod key_record_hook_tests {
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::config::Config;
     use freminal_windowing::{
-        App as _, EmittedEvents, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition, SideModifiers,
-        WindowId,
+        App as _, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
+        SideModifiers, WindowId,
     };
     use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey};
 
@@ -5574,6 +5576,7 @@ mod key_record_hook_tests {
             origin: KeyOrigin::Physical,
             sides: SideModifiers::default(),
             emitted: EmittedEvents::default(),
+            queued_at: EventIndex::new(0),
         }
     }
 
