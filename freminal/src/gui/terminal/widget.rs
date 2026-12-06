@@ -2483,14 +2483,20 @@ pub(super) fn cursor_only_damage(
     vp_top_px: f32,
     fb_height_px: i32,
 ) -> crate::gui::renderer::PaneFrameDamage {
-    let mut cells = vec![current.as_damage_cell()];
-    cells.extend(previous.map(CursorQuadRect::as_damage_cell));
+    let current_cell = current.as_damage_cell();
+    // Stack storage: `current` first, then `previous` when one was drawn. With
+    // no previous quad the placeholder second slot is left out of the slice.
+    let pair = [
+        current_cell,
+        previous.map_or(current_cell, CursorQuadRect::as_damage_cell),
+    ];
+    let cells: &[(f32, f32, f32, f32)] = previous.map_or(&pair[..1], |_| &pair[..]);
     crate::gui::renderer::PaneFrameDamage::CursorOnly(
         crate::gui::renderer::PaneDamageRect::from_cursor_cells(
             vp_left_px,
             vp_top_px,
             fb_height_px,
-            &cells,
+            cells,
         ),
     )
 }
@@ -7736,6 +7742,45 @@ mod cursor_only_damage_tests {
             rect,
             expected(&[current]),
             "the previous quad must widen the rect beyond the current quad"
+        );
+    }
+
+    /// A steady glide on a tall framebuffer: the report is exactly the union of
+    /// the current cell then the previous cell, and with no previous quad it is
+    /// exactly the current cell alone. Both expectations are computed on the
+    /// literal tuples, not through `cursor_only_damage`.
+    #[test]
+    fn steady_glide_matches_literal_cell_union_on_tall_framebuffer() {
+        const TALL_FB_HEIGHT: i32 = 1000;
+        let previous = (35.6, 44.4, 10.0, 20.0);
+        let current = (32.2, 56.8, 10.0, 20.0);
+
+        let with_previous = cursor_only_damage(
+            quad(current),
+            Some(quad(previous)),
+            0.0,
+            0.0,
+            TALL_FB_HEIGHT,
+        );
+        assert_eq!(
+            with_previous,
+            PaneFrameDamage::CursorOnly(PaneDamageRect::from_cursor_cells(
+                0.0,
+                0.0,
+                TALL_FB_HEIGHT,
+                &[current, previous]
+            ))
+        );
+
+        let without_previous = cursor_only_damage(quad(current), None, 0.0, 0.0, TALL_FB_HEIGHT);
+        assert_eq!(
+            without_previous,
+            PaneFrameDamage::CursorOnly(PaneDamageRect::from_cursor_cells(
+                0.0,
+                0.0,
+                TALL_FB_HEIGHT,
+                &[current]
+            ))
         );
     }
 
