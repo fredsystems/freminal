@@ -44,9 +44,13 @@ use freminal_common::buffer_states::{
 };
 
 use crate::image_store::ImagePlacement;
+use crate::placement_store::{
+    PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement, RowClip,
+};
 use crate::row::{LineWidth, Row, RowJoin};
 use crate::url_detect;
 
+use super::images::resolved_touched_rows;
 use super::tags_same_format;
 use crate::buffer::Buffer;
 
@@ -204,6 +208,113 @@ impl Default for RowCacheEntry {
     }
 }
 
+/// One placement's contribution to the render basis of a window row: every
+/// field that changes where or how the placement draws on that row.
+///
+/// `revision` already moves whenever the placement is inserted or updated, so
+/// the rest of the fields can only differ when the placement was replaced or
+/// moved; they are carried anyway so the comparison does not depend on the
+/// store's revision discipline alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlacementMark {
+    instance: PlacementInstance,
+    revision: PlacementsGeneration,
+    origin_row: RowNumber,
+    origin_col: i64,
+    size: PlacementSize,
+    clip: RowClip,
+}
+
+impl PlacementMark {
+    const fn of(placement: &ResolvedPlacement) -> Self {
+        Self {
+            instance: placement.instance,
+            revision: placement.revision,
+            origin_row: placement.origin_row,
+            origin_col: placement.origin_col,
+            size: placement.size,
+            clip: placement.clip,
+        }
+    }
+}
+
+/// The placement marks of each row of a flatten window, one `Vec` per row.
+///
+/// Empty (no outer allocation at all) when no placement touches the window, so
+/// a terminal without images pays nothing for carrying it; an absent row and an
+/// empty one compare equal (see [`RowRenderBasis::marks`]).
+type RowPlacementMarks = Vec<Vec<PlacementMark>>;
+
+/// What a merge knows about the placements: the store generation the marks were
+/// built from, and the marks themselves.
+struct PlacementBasis {
+    generation: PlacementsGeneration,
+    marks: RowPlacementMarks,
+}
+
+impl PlacementBasis {
+    /// Whether `cached` (the previous merge, if any) was built from the same
+    /// placement store contents as this basis.
+    fn unchanged_since(&self, cached: Option<&MergeCache>) -> bool {
+        cached.is_some_and(|cached| cached.placements_generation == self.generation)
+    }
+}
+
+/// The window a merge covers and the placement state it was built against.
+///
+/// Bundles the window fingerprint with the placement basis so the merge entry
+/// points take one argument for "what this merge is for".
+struct MergeWindow {
+    fp: MergeWindowFp,
+    placements: PlacementBasis,
+}
+
+/// The marks of every row of the window `[window_start, window_start +
+/// window_rows)` that `placements` cover.
+///
+/// A placement marks every row of its extent ([`resolved_touched_rows`]: the rows
+/// it still shows after its clip, plus the spill row below for a non-zero
+/// sub-cell `y` offset), the same extent the snapshot's placement list uses.
+/// Placements are visited in creation order,
+/// so the marks of one row are in creation order too, which is what makes two
+/// computations of the same state compare equal.
+fn placement_marks(
+    placements: &[ResolvedPlacement],
+    window_start: RowNumber,
+    window_rows: usize,
+) -> RowPlacementMarks {
+    let mut marks: RowPlacementMarks = Vec::new();
+    if window_rows == 0 {
+        return marks;
+    }
+    for placement in placements {
+        let Some((first, last)) = resolved_touched_rows(placement) else {
+            continue;
+        };
+        if first.is_alternate() != window_start.is_alternate() {
+            continue;
+        }
+        // `None`: the placement ends above the window.
+        let Some(last_position) = last.rows_after(window_start) else {
+            continue;
+        };
+        // `None` for the first row: it is above the window, so start at its top.
+        let first_position = first.rows_after(window_start).unwrap_or(0);
+        if first_position >= window_rows {
+            continue;
+        }
+        if marks.is_empty() {
+            marks.resize_with(window_rows, Vec::new);
+        }
+        let mark = PlacementMark::of(placement);
+        let end = last_position.min(window_rows - 1);
+        for row_marks in marks.iter_mut().take(end + 1).skip(first_position) {
+            row_marks.push(mark);
+        }
+    }
+    marks
+}
+
 /// Identifies which flatten "window" a cached merge was built from.
 ///
 /// Two calls with an identical `MergeWindowFp` cover *the same logical rows
@@ -351,6 +462,20 @@ pub(in crate::buffer) struct MergeCache {
     /// nothing to compare the new one against. Plain `Vec`, not `Arc` —
     /// like `row_line_widths` it is never handed out.
     row_images: Vec<Vec<RowImageCell>>,
+    /// The placement marks each row in this merge was rendered with, one entry
+    /// per entry in `row_offsets` (or no entries at all when no placement
+    /// touched the window).
+    ///
+    /// The placement-store counterpart to `row_images`: the previous-frame half
+    /// of the epoch comparison, derived per merge from the resolved placement
+    /// list and deliberately not part of the per-row cache entries, because a
+    /// placement change dirties no row.
+    row_placements: RowPlacementMarks,
+    /// The [`PlacementStore`](crate::placement_store::PlacementStore) generation
+    /// `row_placements` was built from. A store whose generation differs has
+    /// changed since this merge, which makes the window dirty even when no
+    /// cell is.
+    placements_generation: PlacementsGeneration,
 }
 
 impl MergeCache {
@@ -468,21 +593,30 @@ impl<'a> MergedWindow<'a> {
 }
 
 /// The full comparison basis for one window row: its rendered characters,
-/// its rendered tags, its [`LineWidth`], and its image placements.
+/// its rendered tags, its [`LineWidth`], its image cells, and the placements
+/// that cover it.
 ///
-/// `line_width` and `images` are carried separately because they are the
-/// parts of "what this row renders as" that never appear in `chars`/`tags`
-/// — `Cell::image_cell` stamps an image cell's *value* as plain
-/// `TChar::Space`, so an image placement change is invisible to `chars`
-/// and `tags` alike.
+/// `line_width`, `images` and `placements` are carried separately because they
+/// are the parts of "what this row renders as" that never appear in
+/// `chars`/`tags` — `Cell::image_cell` stamps an image cell's *value* as plain
+/// `TChar::Space`, so an image placement change is invisible to `chars` and
+/// `tags` alike, and a placement held only by the placement store is invisible
+/// to the cells too.
 #[derive(Clone, Copy)]
 struct RowRenderBasis<'a> {
     window: MergedWindow<'a>,
     line_widths: &'a [LineWidth],
     images: &'a [Vec<RowImageCell>],
+    placements: &'a [Vec<PlacementMark>],
 }
 
 impl RowRenderBasis<'_> {
+    /// The placement marks of window row `row`; none for a row past the end of
+    /// `placements`, which is how a window no placement touches is stored.
+    fn marks(&self, row: usize) -> &[PlacementMark] {
+        self.placements.get(row).map_or(&[], Vec::as_slice)
+    }
+
     /// Does window row `row` render identically in `self` and `other`?
     ///
     /// Returning `false` when they are in fact identical is harmless (an
@@ -501,6 +635,10 @@ impl RowRenderBasis<'_> {
         }
 
         if self.images.get(row) != other.images.get(row) {
+            return false;
+        }
+
+        if self.marks(row) != other.marks(row) {
             return false;
         }
 
@@ -697,7 +835,10 @@ impl Buffer {
         // compressed (the common live-view case).
         self.ensure_decompressed(visible_start..visible_end);
         let auto_detect = self.auto_detect_urls;
-        let fp = self.merge_window_fp(visible_start, visible_end);
+        let window = MergeWindow {
+            fp: self.merge_window_fp(visible_start, visible_end),
+            placements: self.placement_basis(visible_start, visible_end),
+        };
 
         let (rows, cache, _) = self.rows.split_mut();
         let rows_slice = &mut rows[visible_start..visible_end];
@@ -710,10 +851,47 @@ impl Buffer {
             cache_slice,
             &self.clusters,
             auto_detect,
-            fp,
+            window,
             merge_cache,
             epoch_counter,
         )
+    }
+
+    /// The placement marks of the flatten window spanning retained row indices
+    /// `[start, end)`, with the store generation they come from.
+    ///
+    /// Resolves the store's placements afresh: a merge only runs when something
+    /// in the window changed, and a store with no placements (the common case)
+    /// is not resolved at all.
+    fn placement_basis(&self, start: usize, end: usize) -> PlacementBasis {
+        let generation = self.placements.generation();
+        if self.placements.is_empty() {
+            return PlacementBasis {
+                generation,
+                marks: Vec::new(),
+            };
+        }
+        let resolved = self.placements.resolve_all(|_| None);
+        PlacementBasis {
+            generation,
+            marks: placement_marks(
+                &resolved,
+                self.rows.number_of(start),
+                end.saturating_sub(start),
+            ),
+        }
+    }
+
+    /// Whether the placement store has changed since the cached merge was
+    /// built, which makes the visible window dirty even when no cell is: a
+    /// placement can change what a row renders without touching its cells.
+    ///
+    /// `false` when there is no cached merge: with none, the next flatten
+    /// re-stamps every row regardless.
+    pub(in crate::buffer) fn placements_changed_since_merge(&self) -> bool {
+        self.merge_cache
+            .as_ref()
+            .is_some_and(|cached| cached.placements_generation != self.placements.generation())
     }
 
     /// Flatten the **normal** visible window (`extra_rows ==
@@ -1034,10 +1212,11 @@ impl Buffer {
         cache: &mut [Option<RowCacheEntry>],
         clusters: &ClusterTable,
         auto_detect: bool,
-        fp: MergeWindowFp,
+        window: MergeWindow,
         merge_cache: &mut Option<MergeCache>,
         epoch_counter: &mut u64,
     ) -> ArcFlattenResult {
+        let fp = window.fp;
         // `reuse_available` is the promise, checked BEFORE Step 1 runs, that
         // IF a usable incremental boundary comes out of this call, its
         // reused prefix will come from a merge that is still valid for this
@@ -1064,14 +1243,20 @@ impl Buffer {
             (None, None) => None,
         };
 
-        // ── No-op fast path: `reuse_available` held, and nothing in the
-        // window needed rebuilding this call — the previous merge is still
+        // A change to the placements dirties no row, yet it changes the
+        // per-row render basis, so the previous merge is not reusable verbatim.
+        let placements_unchanged = window.placements.unchanged_since(merge_cache.as_ref());
+
+        // ── No-op fast path: `reuse_available` held, nothing in the
+        // window needed rebuilding this call, and the placements did not
+        // change — the previous merge is still
         // exactly correct, verbatim. (Every group's redetection was
         // legitimately skipped: with `boundary` absent, every group in the
         // window has zero rebuilt rows, so `reuse_available`'s promise that
         // skipped groups are "entirely before the boundary" holds trivially
         // — there IS no non-reused tail at all.)
         if reuse_available
+            && placements_unchanged
             && boundary.is_none()
             && let Some(cached) = merge_cache.as_ref()
         {
@@ -1150,7 +1335,7 @@ impl Buffer {
             return Self::store_merge(
                 merge_cache,
                 cache,
-                fp,
+                window,
                 (chars, tags, row_offsets, url_tag_indices, widths),
                 boundary,
                 epoch_counter,
@@ -1190,7 +1375,7 @@ impl Buffer {
         Self::store_merge(
             merge_cache,
             cache,
-            fp,
+            window,
             merged,
             0,
             epoch_counter,
@@ -1226,13 +1411,23 @@ impl Buffer {
     fn store_merge(
         merge_cache: &mut Option<MergeCache>,
         cache: &[Option<RowCacheEntry>],
-        fp: MergeWindowFp,
+        window: MergeWindow,
         merged: FlattenVectors,
         carried_prefix: usize,
         epoch_counter: &mut u64,
         context: &str,
     ) -> ArcFlattenResult {
         let (chars, tags, row_offsets, url_tag_indices, widths) = merged;
+        let MergeWindow { fp, placements } = window;
+
+        // The reused prefix is byte-identical in its merged output, but a
+        // placement change reaches rows the merge never re-read, so the
+        // prefix's epochs may only be carried by comparison in that case.
+        let carried_prefix = if placements.unchanged_since(merge_cache.as_ref()) {
+            carried_prefix
+        } else {
+            0
+        };
 
         let row_line_widths = Self::collect_row_line_widths(cache);
         let row_images = Self::collect_row_images(cache);
@@ -1245,6 +1440,7 @@ impl Buffer {
             },
             line_widths: &row_line_widths,
             images: &row_images,
+            placements: &placements.marks,
         };
         let previous_basis = merge_cache.as_ref().map(|cached| {
             (
@@ -1252,6 +1448,7 @@ impl Buffer {
                     window: MergedWindow::from_cache(cached),
                     line_widths: &cached.row_line_widths,
                     images: &cached.row_images,
+                    placements: &cached.row_placements,
                 },
                 &cached.row_epochs[..],
             )
@@ -1276,6 +1473,8 @@ impl Buffer {
             row_epochs: Arc::from(row_epochs),
             row_line_widths,
             row_images,
+            placements_generation: placements.generation,
+            row_placements: placements.marks,
         });
         (chars, tags, row_offsets, url_tag_indices, widths)
     }

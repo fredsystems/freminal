@@ -80,6 +80,8 @@ mod placement_scroll_tests;
 #[cfg(test)]
 mod placement_store_tests;
 #[cfg(test)]
+mod placement_window_tests;
+#[cfg(test)]
 mod primary_wrap_below_margin_tests;
 mod reflow_remap;
 mod resize_and_alt;
@@ -8916,14 +8918,14 @@ mod column_scroll_and_misc_tests {
     fn has_visible_images_no_images() {
         let mut buf = Buffer::new(10, 5);
         buf.insert_text(&t("hello"));
-        assert!(!buf.has_visible_images(0));
+        assert!(!buf.has_visible_images(0, 0));
     }
 
     #[test]
     fn has_visible_images_empty() {
         let mut buf = Buffer::new(10, 5);
         buf.rows.clear_all();
-        assert!(!buf.has_visible_images(0));
+        assert!(!buf.has_visible_images(0, 0));
     }
 
     // ── insert_spaces / delete_chars / erase_chars edge cases ──
@@ -9987,21 +9989,21 @@ mod coverage_gap_tests {
     #[test]
     fn has_visible_images_false_when_no_images() {
         let buf = alt_buf(10, 5);
-        assert!(!buf.has_visible_images(0));
+        assert!(!buf.has_visible_images(0, 0));
     }
 
     #[test]
     fn has_visible_images_true_when_image_in_visible_window() {
         let mut buf = alt_buf(10, 5);
         place_image(&mut buf, 2, 0, 1);
-        assert!(buf.has_visible_images(0));
+        assert!(buf.has_visible_images(0, 0));
     }
 
     #[test]
     fn has_visible_images_empty_buffer() {
         let buf = Buffer::new(10, 5); // primary, no rows filled
         // Buffer::new creates 0 rows (grows dynamically) → false
-        assert!(!buf.has_visible_images(0));
+        assert!(!buf.has_visible_images(0, 0));
     }
 
     // -----------------------------------------------------------------------

@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use conv2::ValueFrom;
 use freminal_common::buffer_states::{
@@ -23,7 +24,8 @@ use crate::{
     },
     placement_store::{
         Placement, PlacementAnchor, PlacementInstance, PlacementKey as StorePlacementKey,
-        PlacementSize, PlacementStore, PlacementsGeneration, RowClip, VirtualPlacement,
+        PlacementSize, PlacementStore, PlacementsGeneration, ResolvedPlacement, RowClip,
+        VirtualPlacement,
     },
     row::{Row, RowJoin, RowOrigin},
 };
@@ -145,6 +147,48 @@ fn last_covered_row(placement: &Placement) -> Option<RowNumber> {
     Some(origin_row.saturating_add(extra_rows))
 }
 
+/// The first and last rows a resolved placement still shows, after the rows a
+/// scroll clipped from its top and bottom, or `None` when nothing of it is
+/// left (a placement with no rows, or one the clip covers entirely).
+///
+/// Unlike [`first_covered_row`] / [`last_covered_row`] this works from a
+/// [`ResolvedPlacement`], so it also covers a relative placement once its
+/// origin is known.
+fn resolved_covered_rows(placement: &ResolvedPlacement) -> Option<(RowNumber, RowNumber)> {
+    if placement.clip.covers_all_of(placement.size.rows) {
+        return None;
+    }
+    let first = usize::value_from(placement.clip.top).unwrap_or(usize::MAX);
+    // `covers_all_of` is false, so `rows - 1 - bottom >= top >= 0`.
+    let last = placement
+        .size
+        .rows
+        .saturating_sub(1)
+        .saturating_sub(placement.clip.bottom);
+    let last = usize::value_from(last).unwrap_or(usize::MAX);
+    Some((
+        placement.origin_row.saturating_add(first),
+        placement.origin_row.saturating_add(last),
+    ))
+}
+
+/// The first and last rows a resolved placement can draw on: the rows it still
+/// shows ([`resolved_covered_rows`]) plus, when its sub-cell `y` offset is
+/// non-zero, the row below, because a placement shifted down by part of a cell
+/// spills its last row into the next one.
+///
+/// The one definition of a placement's extent for everything that has to agree
+/// about which rows it touches: the snapshot's placement list and the per-row
+/// damage marks both use it, so a pixel the damage model reports as changed is
+/// always one the list lets the consumer draw.
+pub(in crate::buffer) fn resolved_touched_rows(
+    placement: &ResolvedPlacement,
+) -> Option<(RowNumber, RowNumber)> {
+    let (first, last) = resolved_covered_rows(placement)?;
+    let spills = placement.subcell_offset.is_some_and(|offset| offset.y > 0);
+    Some((first, if spills { last.saturating_add(1) } else { last }))
+}
+
 /// Which way an index command moves the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IndexDirection {
@@ -250,6 +294,68 @@ impl Buffer {
     #[must_use]
     pub const fn placements(&self) -> &PlacementStore {
         &self.placements
+    }
+
+    /// Every placement of the active screen with its anchors followed, in
+    /// creation order.
+    ///
+    /// A placement relative to a virtual placement resolves to nothing for
+    /// now: no origin is supplied for the cell that names it. A placement that
+    /// cannot be resolved is left out (see [`PlacementStore::resolve_all`]).
+    ///
+    /// Builds a fresh list on every call. A caller that wants to reuse one
+    /// keys it on [`PlacementStore::generation`], which changes whenever the
+    /// answer can.
+    #[must_use]
+    pub fn resolved_placements(&self) -> Arc<[ResolvedPlacement]> {
+        self.placements.resolve_all(|_| None).into()
+    }
+
+    /// The window the snapshot flattens for `(scroll_offset, extra_rows)`, as
+    /// its first row's number and its length in rows.
+    ///
+    /// This is the window [`Self::placements_in_window`] intersects, so a cache
+    /// of that list can be keyed on it together with the placement
+    /// generation.
+    #[must_use]
+    pub fn placement_window(&self, scroll_offset: usize, extra_rows: usize) -> (RowNumber, usize) {
+        let (start, end) = self.visible_window_bounds(scroll_offset, extra_rows);
+        (self.rows.number_of(start), end.saturating_sub(start))
+    }
+
+    /// The resolved placements of the active screen whose covered rows
+    /// intersect the flatten window for `(scroll_offset, extra_rows)`, in
+    /// creation order.
+    ///
+    /// A placement counts by the rows it can draw on (`resolved_touched_rows`:
+    /// the rows it still shows after any scroll clip, plus the row below when a
+    /// sub-cell `y` offset spills it), so one that lies wholly in scrollback
+    /// outside the window is left out, and a window extended upward by
+    /// `extra_rows` takes in the placements in those rows. This is the same
+    /// extent the per-row damage marks use. The origins are [`RowNumber`]s; the
+    /// caller translates them.
+    #[must_use]
+    pub fn placements_in_window(
+        &self,
+        scroll_offset: usize,
+        extra_rows: usize,
+    ) -> Arc<[ResolvedPlacement]> {
+        let (window_start, window_rows) = self.placement_window(scroll_offset, extra_rows);
+        if window_rows == 0 || self.placements.is_empty() {
+            return Arc::from([]);
+        }
+        let window_last = window_start.saturating_add(window_rows - 1);
+        self.placements
+            .resolve_all(|_| None)
+            .into_iter()
+            .filter(|placement| {
+                resolved_touched_rows(placement).is_some_and(|(first, last)| {
+                    first.is_alternate() == window_start.is_alternate()
+                        && first <= window_last
+                        && last >= window_start
+                })
+            })
+            .collect()
     }
 
     /// Register a virtual (Unicode placeholder) placement of `key`'s image on

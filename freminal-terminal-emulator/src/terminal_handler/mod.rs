@@ -1797,10 +1797,11 @@ impl TerminalHandler {
         }
     }
 
-    /// Returns `true` if any cell in the visible window carries an image placement.
+    /// Returns `true` if any cell in the flatten window (the visible window
+    /// extended upward by `extra_rows`) carries an image placement.
     #[must_use]
-    pub fn has_visible_images(&self, scroll_offset: usize) -> bool {
-        self.buffer.has_visible_images(scroll_offset)
+    pub fn has_visible_images(&self, scroll_offset: usize, extra_rows: usize) -> bool {
+        self.buffer.has_visible_images(scroll_offset, extra_rows)
     }
 
     /// Process an array of `TerminalOutput` commands
@@ -5448,7 +5449,7 @@ mod tests {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_data(b"test");
         let _dirty = handler.any_visible_dirty(0);
-        let _images = handler.has_visible_images(0);
+        let _images = handler.has_visible_images(0, 0);
         let _placements = handler.visible_image_placements(0);
         // Just exercising these paths
     }

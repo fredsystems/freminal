@@ -43,6 +43,18 @@ type VisibleImages = (
     Arc<Vec<Option<ImagePlacement>>>,
 );
 
+/// The snapshot's resolved-placement list and the state it was built from.
+///
+/// The list is a function of the placement store (its generation) and of the
+/// window it is intersected with (first row number and row count), so while
+/// all three are unchanged the same `Arc` is handed out again.
+struct ImagePlacementsCache {
+    generation: PlacementsGeneration,
+    window_start: RowNumber,
+    window_rows: usize,
+    list: Arc<[ResolvedPlacement]>,
+}
+
 // Re-export input types from `input` so existing `interface::` import paths
 // continue to compile without modification.
 pub use crate::input::{KeyModifiers, TerminalInput, TerminalInputPayload, collect_text};
@@ -58,6 +70,7 @@ use crate::terminal_handler::PtyResizeSend;
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::CommandBlocksGeneration;
 use freminal_buffer::image_store::{ImagePlacement, InlineImage};
+use freminal_buffer::placement_store::{PlacementsGeneration, ResolvedPlacement};
 
 use freminal_common::buffer_states::command_block::CommandBlock;
 use freminal_common::buffer_states::format_tag::FormatTag;
@@ -239,6 +252,15 @@ pub struct TerminalEmulator {
     /// cap, while the blocks change only on OSC 133 events and pruning. While
     /// the generation is unchanged the same `Arc` is handed out again.
     command_blocks_cache: Option<(CommandBlocksGeneration, Arc<[CommandBlock]>)>,
+    /// The `Arc<[ResolvedPlacement]>` handed to the last snapshot as
+    /// `image_placements`, with the key it was built for. See
+    /// [`ImagePlacementsCache`].
+    ///
+    /// Resolving and filtering the placements allocates, while they change only
+    /// when an image is put, moved or deleted, so an idle terminal reuses the
+    /// list. One slot, as the active screen is the only one a snapshot shows;
+    /// a screen switch changes the generation and so rebuilds it.
+    image_placements_cache: Option<ImagePlacementsCache>,
     /// The flatten cache for the buffer that is **not** currently active.
     ///
     /// On a primary↔alternate switch we cannot reuse the active
@@ -332,6 +354,7 @@ impl TerminalEmulator {
             write_tx,
             previous_visible_snap: None,
             command_blocks_cache: None,
+            image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
             previous_was_alternate: false,
             requested_scroll_offset: 0,
@@ -369,6 +392,7 @@ impl TerminalEmulator {
             write_tx,
             previous_visible_snap: None,
             command_blocks_cache: None,
+            image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
             previous_was_alternate: false,
             requested_scroll_offset: 0,
@@ -490,6 +514,7 @@ impl TerminalEmulator {
             write_tx,
             previous_visible_snap: None,
             command_blocks_cache: None,
+            image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
             previous_was_alternate: false,
             requested_scroll_offset: 0,
@@ -959,8 +984,9 @@ impl TerminalEmulator {
         let resolved_colors = self.internal.handler.resolved_colors();
 
         // ── Inline image data ────────────────────────────────────────────────
+        let image_placements = self.snapshot_image_placements(scroll_offset, extra_rows);
         let (images, visible_image_placements) =
-            self.collect_visible_images(scroll_offset, extra_rows);
+            self.collect_visible_images(scroll_offset, extra_rows, &image_placements);
 
         // ── Per-row line-width attributes (DECDWL / DECDHL) ──────────────────
         let visible_line_widths = Arc::new(
@@ -1073,6 +1099,7 @@ impl TerminalEmulator {
             theme,
             resolved_colors,
             images,
+            image_placements,
             visible_image_placements,
             visible_line_widths,
             cursor_color_override: self.internal.handler.cursor_color_override(),
@@ -1100,6 +1127,34 @@ impl TerminalEmulator {
             .into();
         self.command_blocks_cache = Some((generation, Arc::clone(&blocks)));
         blocks
+    }
+
+    /// The resolved placements intersecting the snapshot window, reusing the
+    /// previous list when the placement generation and the window are both
+    /// unchanged. See [`Self::image_placements_cache`].
+    fn snapshot_image_placements(
+        &mut self,
+        scroll_offset: usize,
+        extra_rows: usize,
+    ) -> Arc<[ResolvedPlacement]> {
+        let buffer = self.internal.handler.buffer();
+        let generation = buffer.placements().generation();
+        let (window_start, window_rows) = buffer.placement_window(scroll_offset, extra_rows);
+        if let Some(cached) = &self.image_placements_cache
+            && cached.generation == generation
+            && cached.window_start == window_start
+            && cached.window_rows == window_rows
+        {
+            return Arc::clone(&cached.list);
+        }
+        let list = buffer.placements_in_window(scroll_offset, extra_rows);
+        self.image_placements_cache = Some(ImagePlacementsCache {
+            generation,
+            window_start,
+            window_rows,
+            list: Arc::clone(&list),
+        });
+        list
     }
 
     /// Flatten the visible rows into
@@ -1225,25 +1280,41 @@ impl TerminalEmulator {
     /// Build the image map and placement vector for the visible window.
     ///
     /// Returns `(images, placements)` — both wrapped in `Arc` for cheap
-    /// snapshot cloning.  The common case (no images) returns empty containers
-    /// with zero allocation.
-    fn collect_visible_images(&self, scroll_offset: usize, extra_rows: usize) -> VisibleImages {
-        if !self.internal.handler.has_visible_images(scroll_offset) {
+    /// snapshot cloning.  The image map holds every image a cell of the window
+    /// carries **or** an entry of `image_placements` names; the placement
+    /// vector is the per-cell one.  The common case (no images) returns empty
+    /// containers with zero allocation.
+    fn collect_visible_images(
+        &self,
+        scroll_offset: usize,
+        extra_rows: usize,
+        image_placements: &[ResolvedPlacement],
+    ) -> VisibleImages {
+        let has_cells = self
+            .internal
+            .handler
+            .has_visible_images(scroll_offset, extra_rows);
+        if !has_cells && image_placements.is_empty() {
             return (Arc::new(HashMap::new()), Arc::new(Vec::new()));
         }
 
-        let placements = self
-            .internal
-            .handler
-            .visible_image_placements_extended(scroll_offset, extra_rows);
+        let placements = if has_cells {
+            self.internal
+                .handler
+                .visible_image_placements_extended(scroll_offset, extra_rows)
+        } else {
+            Vec::new()
+        };
 
-        // Collect only the images actually referenced by a visible cell so the
-        // snapshot doesn't grow without bound.
+        // Collect only the images actually referenced by a visible cell or a
+        // listed placement so the snapshot doesn't grow without bound.
+        let image_store = self.internal.handler.buffer().image_store();
         let mut img_map: HashMap<u64, InlineImage> = HashMap::new();
-        for placement in placements.iter().flatten() {
-            let id = placement.image_id;
+        let cell_ids = placements.iter().flatten().map(|p| p.image_id);
+        let listed_ids = image_placements.iter().map(|p| p.image_id);
+        for id in cell_ids.chain(listed_ids) {
             if let std::collections::hash_map::Entry::Vacant(entry) = img_map.entry(id)
-                && let Some(img) = self.internal.handler.buffer().image_store().get(id)
+                && let Some(img) = image_store.get(id)
             {
                 entry.insert(img.clone());
             }

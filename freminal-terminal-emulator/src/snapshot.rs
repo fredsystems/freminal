@@ -13,7 +13,10 @@
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
-use freminal_buffer::image_store::{ImagePlacement, InlineImage};
+use freminal_buffer::{
+    image_store::{ImagePlacement, InlineImage},
+    placement_store::ResolvedPlacement,
+};
 use freminal_common::{
     buffer_states::{
         cluster_table::ClusterTableView,
@@ -428,11 +431,27 @@ pub struct TerminalSnapshot {
 
     /// All inline images referenced by the visible window.
     ///
-    /// The map contains only the images that appear in `visible_image_placements`
-    /// — images that have scrolled completely out of the visible window are not
-    /// included.  Wrapped in `Arc` so cloning a snapshot is a refcount bump, not
-    /// a deep copy of the pixel data.
+    /// The map contains the images that appear in `visible_image_placements`
+    /// and the images of every entry in `image_placements` — images that have
+    /// scrolled completely out of the visible window are not included.
+    /// Wrapped in `Arc` so cloning a snapshot is a refcount bump, not a deep
+    /// copy of the pixel data.
     pub images: Arc<HashMap<u64, InlineImage>>,
+
+    /// The active screen's image placements that show at least one row of the
+    /// snapshot window, oldest first.
+    ///
+    /// A sparse list: only placements whose still-visible rows (after any scroll
+    /// clip) intersect the window (`term_height + window_extra_rows` rows) are
+    /// present, so a terminal without images carries an empty list. Origins are
+    /// stable [`freminal_common::buffer_states::row_number::RowNumber`]s, not
+    /// window positions; the consumer translates them into window rows the way
+    /// it translates every other row reference in the snapshot.
+    ///
+    /// Shared across snapshots for as long as the placements and the window are
+    /// unchanged, so consecutive snapshots of an idle terminal hold the same
+    /// allocation.
+    pub image_placements: Arc<[ResolvedPlacement]>,
 
     /// Per-cell image placement data for the visible window.
     ///
@@ -540,6 +559,7 @@ impl TerminalSnapshot {
                 &DynamicColorOverrides::default(),
             )),
             images: Arc::new(HashMap::new()),
+            image_placements: Arc::from([]),
             visible_image_placements: Arc::new(Vec::new()),
             visible_line_widths: Arc::new(Vec::new()),
             cursor_color_override: None,

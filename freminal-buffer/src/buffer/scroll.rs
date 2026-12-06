@@ -195,6 +195,12 @@ impl Buffer {
         if self.rows.is_empty() || self.height == 0 {
             return false;
         }
+        // A placement change dirties no row, but it changes what the window
+        // renders (and the per-row damage basis), so it counts as dirty until
+        // a merge has accounted for it.
+        if self.placements_changed_since_merge() {
+            return true;
+        }
         let (vis_start, vis_end) = self.visible_window_bounds(scroll_offset, extra_rows);
         self.rows[vis_start..vis_end].iter().any(|r| r.dirty)
     }
@@ -240,14 +246,19 @@ impl Buffer {
         out
     }
 
-    /// Returns `true` if any cell in the visible window carries an image
-    /// placement.  Used by `build_snapshot` to cheaply decide whether to
-    /// include image data in the snapshot.
+    /// Returns `true` if any cell in the flatten window for
+    /// `(scroll_offset, extra_rows)` carries an image placement.  Used by
+    /// `build_snapshot` to cheaply decide whether to include image data in the
+    /// snapshot.
+    ///
+    /// The window is the same one `visible_image_placements_extended` and the
+    /// flatten use, so an image that sits only in the `extra_rows` above the
+    /// normal window still counts.
     ///
     /// Short-circuits in O(1) when the buffer has no image cells at all
     /// (the overwhelmingly common case).
     #[must_use]
-    pub fn has_visible_images(&self, scroll_offset: usize) -> bool {
+    pub fn has_visible_images(&self, scroll_offset: usize, extra_rows: usize) -> bool {
         // Fast path: no image cells anywhere in the buffer.
         if self.image_cell_count == 0 {
             return false;
@@ -256,8 +267,7 @@ impl Buffer {
         if self.rows.is_empty() || self.height == 0 {
             return false;
         }
-        let vis_start = self.visible_window_start(scroll_offset);
-        let vis_end = (vis_start + self.height).min(self.rows.len());
+        let (vis_start, vis_end) = self.visible_window_bounds(scroll_offset, extra_rows);
         self.rows[vis_start..vis_end]
             .iter()
             .any(|r| r.cells().iter().any(|c| c.image_placement().is_some()))

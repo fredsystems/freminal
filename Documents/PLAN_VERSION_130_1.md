@@ -5241,19 +5241,50 @@ placement.
 
 #### 136.8 — Snapshot placement list and row basis
 
-Scope: `B/buffer/flatten.rs` (`RowRenderBasis`, `RowCacheEntry`), `B/buffer/scroll.rs`,
-`T/interface.rs` (`collect_visible_images`), `T/snapshot.rs`, `B/image_store.rs` (images held
-as `Arc<InlineImage>`, 136.C7), `MOD` (`visible_image_placements*`), and tests.
+**Execution order revised by the task lead (2026-12-06), before 136.7.** 136.7 removes the size
+from `InlineImage`, which today's per-cell renderer path needs (`vertex.rs` reads
+`display_cols`/`display_rows` for UVs), so it runs after the GUI switch. Placeholders and
+virtual-parent relatives exist only as cells (or snapshot-time injection) until 136.12 and
+136.11, so the GUI switches to the list only once they are list entries. Order from here:
+136.8, 136.11, 136.12, 136.9, 136.7, 136.10, 136.13, 136.14, 136.15, 136.16 onward. The
+per-cell vector stays in the snapshot, unchanged, until 136.9. 136.C7 (the `frames` deep clone)
+moves to 136.18: fixing it changes the GUI's image-map type and the image store's ownership,
+which is its own change with its own measurement.
 
-What: `TerminalSnapshot::image_placements` per "Design", generation-cached, with
-`snapshot.images: Arc<HashMap<u64, Arc<InlineImage>>>`. The per-row placement basis joins
-`RowRenderBasis`. The dense vector stays one more subtask for the GUI. 136.C2 is closed here
-(the gate covers the extended window).
+Scope: `B/buffer/flatten.rs` (`RowRenderBasis`, the merge cache), `B/buffer/images.rs`
+(a generation-cached resolved list), `B/buffer/scroll.rs` (`has_visible_images`),
+`T/interface.rs` (`build_snapshot`, `collect_visible_images`), `T/snapshot.rs`, `MOD` (the
+handler pass-throughs), and tests.
 
-Tests: list contents with scrollback, folds-relevant extra rows, both screens; cache hit when
-nothing changed; epoch bump for a placement-only change (move, z, crop, delete) on every
-covered row, old and new; no bump for unrelated rows. Benchmark: `bench_build_snapshot_images`
-and `bench_build_snapshot` against `before_136` (report; the gate is 136.20).
+What:
+
+- `TerminalSnapshot::image_placements: Arc<[ResolvedPlacement]>`: the active store's resolved
+  placements whose covered rows intersect the extended window (`window_extra_rows` included),
+  creation order, cached behind `(PlacementsGeneration, window start RowNumber, window rows)`.
+  Relative-to-virtual anchors resolve to nothing for now (136.11 supplies their origins).
+- `snapshot.images` holds every image referenced by a visible cell **or** a list entry.
+- The row basis: `RowRenderBasis` gains the per-row placement marks `(instance, revision,
+  origin_row, origin_col, size, clip)` of every list entry covering the row (its covered rows,
+  plus one row below when a `Y` sub-cell offset is set), computed per merge from the cached list,
+  never stored in the per-row cache. A `PlacementsGeneration` change since the last merge makes
+  the visible window dirty, so a placement-only change re-runs the merge and bumps exactly the
+  rows whose marks changed. `debug_verify_epochs` covers the new component.
+- 136.C2: the image gate covers the extended window.
+
+Tests: list contents with scrollback, extra rows, both screens; a cache hit when nothing changed;
+an epoch bump on every covered row (old and new) for a placement-only change (move by a margin
+scroll, z, crop, clip, delete), with no bump for other rows; an image visible only in the extra
+rows reaches the snapshot. Benchmark: none here (the gate is 136.20).
+
+**Done.** `TerminalSnapshot::image_placements` (cached in the emulator behind generation, window
+start and window rows, like the command blocks; the resolved list is computed uncached by the
+buffer, only when the store is non-empty); `snapshot.images` includes listed images; the row
+basis compares per-row placement marks, held in the merge cache. A generation change makes the
+window dirty, disables the no-op fast path and forces `carried_prefix` to 0 so reused-prefix rows
+are compared. One helper (`resolved_touched_rows`: covered rows after the clip, plus the spill row
+for a `Y` offset) defines a placement's extent for both the list and the marks (review fix: they
+first disagreed on the spill row). 136.C2 closed (`has_visible_images` takes `extra_rows`). The
+tests fail with each mechanism disabled.
 
 #### 136.9 — GUI: placement list, three layers, keying
 
@@ -5395,7 +5426,7 @@ against the delivered behaviour (135.14 ruling) and record the table here.
 
 #### 136.18 — Cleanup entries
 
-Scope: per entry (136.C5).
+Scope: per entry (136.C5, 136.C7).
 
 #### 136.19 — Fuzz coverage
 
@@ -5438,7 +5469,7 @@ Verification: `cargo xtask lint-markdown`.
 - **Verification:** a test with a fold above an image and with `window_extra_rows > 0`.
 - **Scheduling:** 136.9.
 
-#### 136.C2 — `has_visible_images` ignores the extra rows
+#### 136.C2 — `has_visible_images` ignores the extra rows (closed in 136.8)
 
 - **Surfaced:** recon (`B/buffer/scroll.rs:250`, `T/interface.rs:1231`). An image only in the
   fold-extra rows is gated out of the snapshot.
@@ -5473,8 +5504,9 @@ Verification: `cargo xtask lint-markdown`.
 
 - **Surfaced:** recon (`T/interface.rs:1230-1253`; `widget.rs:4112` `snap_images.clone_from`
   on every full or bounded rebuild).
-- **Scheduling:** 136.8 (images as `Arc<InlineImage>`), measured by
-  `bench_build_snapshot_images`.
+- **Scheduling:** 136.18 (images as `Arc<InlineImage>` in the store, the snapshot and the GUI),
+  measured by `bench_build_snapshot_images` and `build_image_verts`; moved from 136.8 (see its
+  execution-order note).
 
 #### 136.C8 — `d=z,z=0` erases placeholder cells
 
