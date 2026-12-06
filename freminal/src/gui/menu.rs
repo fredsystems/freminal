@@ -9,6 +9,7 @@ use freminal_common::keybindings::KeyAction;
 use tracing::debug;
 
 use super::TabBarAction;
+use super::chrome_damage::{TabActivity, TabBellDot};
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::tabs::Tab;
@@ -881,7 +882,6 @@ impl super::FreminalGui {
         title_separator: &str,
     ) -> (TabBarAction, egui::Rect) {
         let mut action = TabBarAction::None;
-        let pane = tab.active_pane();
         // Resolve the tab label under the configured title policy, combining
         // the user-assigned custom name with the shell-asserted OSC title.
         // An empty result falls back to a "Shell" placeholder.
@@ -892,7 +892,14 @@ impl super::FreminalGui {
             resolved.as_ref()
         };
 
-        let has_bell = pane.is_some_and(|p| p.bell_active) && !is_active;
+        let has_bell = TabBellDot::of(
+            tab,
+            if is_active {
+                TabActivity::Active
+            } else {
+                TabActivity::Background
+            },
+        ) == TabBellDot::Shown;
 
         // The tab label text itself; status indicators (broadcast, lock, bell)
         // are drawn as separate bundled-icon glyphs ahead of it (see the icon

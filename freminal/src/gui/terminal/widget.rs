@@ -3267,10 +3267,14 @@ impl FreminalTerminalWidget {
                 cache.previous_scroll_amount = 0.0;
                 false
             };
-            // Must be outside the `ui.input` closure above, which holds a read
-            // lock on the egui context.
+            // Must be outside the `ui.input` closure above. Routed through the
+            // cache's in-frame repaint aggregate rather than a bare egui
+            // request: `update()` folds it into the frame's requested delay,
+            // which the windowing layer honours even while it substitutes its
+            // own delay for pointer motion. The 16ms is the frame budget
+            // every delayed repaint is floored to anyway.
             if request_scroll_repaint {
-                ui.ctx().request_repaint();
+                cache.request_repaint_after(std::time::Duration::from_millis(16));
             }
 
             cache.previous_key = None;

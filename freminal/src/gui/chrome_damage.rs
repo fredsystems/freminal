@@ -39,7 +39,7 @@
 //! no `egui` context, no window state — so it is directly unit-testable.
 
 use crate::gui::panes::PaneId;
-use crate::gui::tabs::TabId;
+use crate::gui::tabs::{Tab, TabId, TabManager};
 
 /// Number of frames after window creation during which chrome is always
 /// forced `Changed`. The font atlas, layout, and
@@ -84,8 +84,9 @@ pub struct ChromeSignals {
     pub active_pane_changed: bool,
     /// Tab count, tab-id-list, or active-tab id changed vs. last frame.
     pub tab_set_changed: bool,
-    /// Any tab's resolved display name changed vs. last frame (rename, OSC
-    /// title, or a `TabTitlePolicy` recombination of the two).
+    /// Any tab's label changed vs. last frame: its resolved display name
+    /// (rename, OSC title, or a `TabTitlePolicy` recombination of the two) or
+    /// its bell dot.
     pub tab_title_changed: bool,
     /// The active tab's rendered pane set (split/close) or zoom state
     /// changed vs. last frame — pane borders move/appear/disappear.
@@ -260,13 +261,55 @@ pub fn dismissible_presence_transitioned(
     prev != current
 }
 
-/// Per-tab/pane snapshot used to detect the "tab set changed" / "tab
-/// title changed" / "pane layout changed" / "broadcast state changed" rows
-/// between frames. Captured once per frame from data the app already has;
-/// comparing two snapshots (via [`diff_tab_snapshots`]) yields the four
-/// independent booleans those rows need.
+/// Whether a tab's bell dot is drawn in the tab bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabBellDot {
+    /// The tab is in the background and its active pane rang the bell.
+    Shown,
+    /// No dot is drawn for this tab.
+    Hidden,
+}
+
+impl TabBellDot {
+    /// The dot the tab bar draws for `tab`. The active tab never shows one
+    /// (the user is already looking at it). This is the single definition:
+    /// the tab bar draws from it and [`TabBarSample`] diffs it.
+    #[must_use]
+    pub fn of(tab: &Tab, activity: TabActivity) -> Self {
+        match activity {
+            TabActivity::Active => Self::Hidden,
+            TabActivity::Background => {
+                if tab.active_pane().is_some_and(|pane| pane.bell_active) {
+                    Self::Shown
+                } else {
+                    Self::Hidden
+                }
+            }
+        }
+    }
+}
+
+/// Whether a tab is the window's active tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabActivity {
+    /// The tab being shown.
+    Active,
+    /// Any other tab.
+    Background,
+}
+
+/// What the tab bar shows: the tab set, which tab is active, each tab's
+/// label and each tab's bell dot.
+///
+/// Sampled at the moment the tab bar is drawn, **before** anything that can
+/// change those values later in the same frame (the window-command drain that
+/// writes OSC 0/2 titles and bells runs after the bar is drawn). Diffing the
+/// sample against the previous frame's therefore reports what the bar
+/// actually displayed, so a change the frame could not show yet is reported
+/// by the first frame that draws it rather than by the frame that merely
+/// observed it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ChromeTabSnapshot {
+pub struct TabBarSample {
     /// Tab ids in display order — captures add/remove/reorder.
     pub tab_ids: Vec<TabId>,
     /// The active tab's id — captures a tab switch even when the id list
@@ -275,6 +318,57 @@ pub struct ChromeTabSnapshot {
     /// Each tab's resolved display name (under the active `TabTitlePolicy`),
     /// in the same order as `tab_ids` — captures rename / OSC-title changes.
     pub tab_titles: Vec<String>,
+    /// Each tab's bell dot, in the same order as `tab_ids`.
+    pub tab_bell_dots: Vec<TabBellDot>,
+}
+
+impl TabBarSample {
+    /// Sample what the tab bar shows for `tabs` under the given title policy.
+    #[must_use]
+    pub fn sample(
+        tabs: &TabManager,
+        title_policy: freminal_common::config::TabTitlePolicy,
+        title_separator: &str,
+    ) -> Self {
+        let active_index = tabs.active_index();
+        Self {
+            tab_ids: tabs.iter().map(|t| t.id).collect(),
+            active_tab_id: Some(tabs.active_tab().id),
+            tab_titles: tabs
+                .iter()
+                .map(|t| t.display_name(title_policy, title_separator).into_owned())
+                .collect(),
+            tab_bell_dots: tabs
+                .iter()
+                .enumerate()
+                .map(|(index, tab)| {
+                    TabBellDot::of(
+                        tab,
+                        if index == active_index {
+                            TabActivity::Active
+                        } else {
+                            TabActivity::Background
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Per-tab/pane snapshot used to detect the "tab set changed" / "tab
+/// title changed" / "pane layout changed" / "broadcast state changed" rows
+/// between frames. Captured once per frame from data the app already has;
+/// comparing two snapshots (via [`diff_tab_snapshots`]) yields the four
+/// independent booleans those rows need.
+///
+/// The tab bar's own state is the [`TabBarSample`] taken when the bar was
+/// drawn; the pane-layout fields are read when the signals are staged, after
+/// the terminal band was laid out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChromeTabSnapshot {
+    /// What the tab bar showed this frame.
+    pub tab_bar: TabBarSample,
     /// Leaf pane ids actually laid out this frame, in layout order — the
     /// same set/order `pane_layout` produces. Captures split/close.
     pub pane_ids: Vec<PaneId>,
@@ -304,9 +398,10 @@ pub fn diff_tab_snapshots(
     current: &ChromeTabSnapshot,
 ) -> ChromeTabSnapshotDiff {
     ChromeTabSnapshotDiff {
-        tab_set_changed: prev.tab_ids != current.tab_ids
-            || prev.active_tab_id != current.active_tab_id,
-        tab_title_changed: prev.tab_titles != current.tab_titles,
+        tab_set_changed: prev.tab_bar.tab_ids != current.tab_bar.tab_ids
+            || prev.tab_bar.active_tab_id != current.tab_bar.active_tab_id,
+        tab_title_changed: prev.tab_bar.tab_titles != current.tab_bar.tab_titles
+            || prev.tab_bar.tab_bell_dots != current.tab_bar.tab_bell_dots,
         pane_layout_changed: prev.pane_ids != current.pane_ids
             || prev.zoomed_pane != current.zoomed_pane,
         broadcast_state_changed: prev.broadcast_input != current.broadcast_input,
@@ -411,8 +506,9 @@ pub fn pane_forces_foreground_overlay_open(inputs: PaneForegroundOverlayInputs) 
 mod tests {
     use super::{
         ChromeSignals, ChromeTabSnapshot, DismissiblePresence, PaneForegroundOverlayInputs,
-        WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots, dismissible_presence_transitioned,
-        is_chrome_warming_up, pane_forces_foreground_overlay_open, point_in_chrome_rects,
+        TabBarSample, TabBellDot, WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots,
+        dismissible_presence_transitioned, is_chrome_warming_up,
+        pane_forces_foreground_overlay_open, point_in_chrome_rects,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::search::SearchOverlaySafety;
@@ -806,9 +902,12 @@ mod tests {
     #[test]
     fn tab_snapshot_diff_all_unchanged_is_all_false() {
         let snap = ChromeTabSnapshot {
-            tab_ids: vec![TabId::first()],
-            active_tab_id: Some(TabId::first()),
-            tab_titles: vec!["shell".to_owned()],
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first()],
+                active_tab_id: Some(TabId::first()),
+                tab_titles: vec!["shell".to_owned()],
+                tab_bell_dots: vec![TabBellDot::Hidden],
+            },
             pane_ids: vec![PaneId::first()],
             zoomed_pane: None,
             broadcast_input: false,
@@ -823,13 +922,19 @@ mod tests {
     #[test]
     fn tab_snapshot_diff_detects_tab_set_change() {
         let prev = ChromeTabSnapshot {
-            tab_ids: vec![TabId::first()],
-            active_tab_id: Some(TabId::first()),
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first()],
+                active_tab_id: Some(TabId::first()),
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let current = ChromeTabSnapshot {
-            tab_ids: vec![TabId::first(), TabId::offset(1)],
-            active_tab_id: Some(TabId::first()),
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                active_tab_id: Some(TabId::first()),
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let diff = diff_tab_snapshots(&prev, &current);
@@ -842,13 +947,19 @@ mod tests {
     #[test]
     fn tab_snapshot_diff_detects_active_tab_change_with_same_id_list() {
         let prev = ChromeTabSnapshot {
-            tab_ids: vec![TabId::first(), TabId::offset(1)],
-            active_tab_id: Some(TabId::first()),
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                active_tab_id: Some(TabId::first()),
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let current = ChromeTabSnapshot {
-            tab_ids: vec![TabId::first(), TabId::offset(1)],
-            active_tab_id: Some(TabId::offset(1)),
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                active_tab_id: Some(TabId::offset(1)),
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let diff = diff_tab_snapshots(&prev, &current);
@@ -858,15 +969,72 @@ mod tests {
     #[test]
     fn tab_snapshot_diff_detects_tab_title_change() {
         let prev = ChromeTabSnapshot {
-            tab_titles: vec!["old".to_owned()],
+            tab_bar: TabBarSample {
+                tab_titles: vec!["old".to_owned()],
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let current = ChromeTabSnapshot {
-            tab_titles: vec!["new".to_owned()],
+            tab_bar: TabBarSample {
+                tab_titles: vec!["new".to_owned()],
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let diff = diff_tab_snapshots(&prev, &current);
         assert!(diff.tab_title_changed);
+        assert!(!diff.tab_set_changed);
+    }
+
+    #[test]
+    fn tab_bar_sample_reads_titles_ids_and_background_bell_dots() {
+        use crate::gui::tabs::Tab;
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut tabs, _receivers) = window_of(&mut ids, 2);
+        tabs.switch_to(0).expect("tab 0 exists");
+        for (index, tab) in tabs.iter_mut().enumerate() {
+            if let Some(pane) = Tab::active_pane_mut(tab) {
+                pane.title = format!("title-{index}");
+                pane.bell_active = true;
+            }
+        }
+
+        let sample = TabBarSample::sample(&tabs, TabTitlePolicy::Prefix, ": ");
+
+        assert_eq!(sample.tab_ids.len(), 2);
+        assert_eq!(sample.active_tab_id, Some(tabs.active_tab().id));
+        assert_eq!(sample.tab_titles, ["title-0", "title-1"]);
+        assert_eq!(
+            sample.tab_bell_dots,
+            [TabBellDot::Hidden, TabBellDot::Shown],
+            "only the background tab shows its bell"
+        );
+    }
+
+    #[test]
+    fn tab_snapshot_diff_reports_a_bell_dot_as_a_label_change() {
+        let prev = ChromeTabSnapshot {
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                tab_bell_dots: vec![TabBellDot::Hidden, TabBellDot::Hidden],
+                ..TabBarSample::default()
+            },
+            ..ChromeTabSnapshot::default()
+        };
+        let current = ChromeTabSnapshot {
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                tab_bell_dots: vec![TabBellDot::Hidden, TabBellDot::Shown],
+                ..TabBarSample::default()
+            },
+            ..ChromeTabSnapshot::default()
+        };
+        let diff = diff_tab_snapshots(&prev, &current);
+        assert!(diff.tab_title_changed, "the background tab gained a dot");
         assert!(!diff.tab_set_changed);
     }
 

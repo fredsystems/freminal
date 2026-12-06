@@ -3662,7 +3662,10 @@ also makes the dead write at EL:1171 and the 50 ms follow-ups at SD:146-149 / SD
 real. Unit tests for both. Idle and blinking-cursor frame counts before and after.
 
 Done: `InputSinceFrame` and `RepaintSchedule` (next-frame requests vs at-or-after deadlines,
-collapsed within 16 ms, capped at 8). Frame counts, release build, Xvfb, focused window,
+collapsed within 16 ms, capped at 8). Accepted trade-off (orchestrator): each keystroke in
+a debounced Settings field (font, background image path, shader path) sets its own deadline,
+so typing can cost up to one extra Settings-window frame per keystroke, bounded by the cap;
+idle frames are unaffected. Frame counts, release build, Xvfb, focused window,
 120 s after warm-up: blinking cursor 239 before / 240 after (2.0 fps); steady cursor 2 / 2.
 
 #### 155.2b — One owner for post-draw follow-up frames (R1, R3, R4, R7, R10 error, R15)
@@ -3672,6 +3675,18 @@ request type if needed, tests. What: a named per-window follow-up request set by
 action dispatch and every post-draw step, turned into one `WindowHandle::request_repaint` at
 the end of `update()`; the bare `ctx.request_repaint()` sites route through it; the
 window-command drain moves ahead of the menu and tab bar draw (R7); the stale W:5215 comment.
+Amended (orchestrator ruling): the drain stays where it is, because the window-size reports it
+answers read the central panel's geometry, which does not exist before the menu and tab bar are
+laid out. Instead the chrome-damage tab snapshot records the tab bar as drawn, and a drain that
+changes tab-visible state requests a follow-up frame. The W:5215 comment moves to 155.2c, which
+makes Ctrl + wheel zoom real.
+
+Done: `FollowUpFrame` (`gui/follow_up_frame.rs`) on `PerWindowState`, raised by deferred-action
+dispatch (only when an action changed something), tab-bar/menu actions, paste, close pane,
+pane focus switches (one `focus_pane_in_active_tab`), forced close, GL retirement, the OSC 99
+wake, the shader hand-off and layout application; flushed once at the end of `update()`.
+`TabBarSample` records the tab bar as drawn. Covered only indirectly: the flush itself (no
+`WindowHandle` outside an event loop) and the inline `update()` call sites.
 Tests: zoom keys and the settings font size request a frame and the next frame presents it;
 each post-draw path requests a frame.
 
@@ -3722,6 +3737,21 @@ Scope: the files each entry names, tests.
 
 #### 155.2i — Size 155.C5–155.C7 (READ-ONLY), then fix or schedule
 
+Done: sizing recorded in the entries below.
+
+#### 155.2j — Asynchronous copy (155.C7)
+
+Scope and fix as in 155.C7. Tests: a slow reply completes on a later frame without blocking;
+a late reply is not applied to the next copy; the selection is cleared only if unchanged; a
+timeout shows a toast; `ExtractSelection` wakes the GUI.
+
+#### 155.2k — `echo_off` stored before the read is announced (155.C5a)
+
+Scope: `freminal-terminal-emulator/src/io/pty.rs`, tests. What: the reader reads termios and
+stores `echo_off` before `send_tx.send`, so the consumer (and the GUI frame it wakes) never
+sees new bytes with the old echo state. Test: the flag is already updated when the `PtyRead`
+arrives.
+
 **Cleanup entries (Task 155).**
 
 - **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,
@@ -3742,13 +3772,31 @@ Scope: the files each entry names, tests.
   hold boundary instead of a fixed poll. Verify: a test of the returned delay at a fade
   boundary; idle frame count unchanged. Scheduled: 155.2h.
 - **155.C5** — `echo_off` atomic stored by the PTY reader after `send_tx.send`
-  (`freminal-terminal-emulator/src/io/pty.rs:1064`, `1103`); a `tcsetattr` with no output is
-  not seen until the next read. Scheduled: sized in 155.2i.
-- **155.C6** — Replies needing a GUI frame (reports, OSC 52 read) stall while a window is
-  occluded or minimized and the platform withholds `RedrawRequested`. Scheduled: sized in
-  155.2i.
+  (`freminal-terminal-emulator/src/io/pty.rs:1064`, `1103`). Sized in 155.2i: (a) the store
+  comes after the send, so a frame can see new bytes with the old echo state; fix by reading
+  termios and storing before the send (S, `io/pty.rs` only, emulator crate); (b) a
+  `tcsetattr` with no following output (sudo/ssh restoring echo before a silent command) is
+  not seen until the next read, leaving the lock icon and hidden cursor; detecting it needs a
+  timed poll in the reader while echo is off (M, `io/pty.rs`, vendored `portable-pty`,
+  `gui/pty.rs`, Unix only). Scheduled (orchestrator ruling): (a) 155.2k; (b)
+  `FUTURE_PLANS.md` B.18, triggered by a user report of a wrong echo state that persists
+  until the next output.
+- **155.C6** — GUI-frame-only drains stall when the platform withholds `RedrawRequested`.
+  Sized in 155.2i: confirmed on Wayland only (winit 0.30 withholds `RedrawRequested` while a
+  frame callback is outstanding, and compositors send none to hidden surfaces; X11 and macOS
+  do not withhold; Windows unverified). Casualties: XTWINOPS/title/OSC 52/OSC 99 replies,
+  command-finished notifications and dead-pane closing in a minimized window. Fix: a
+  windowing watchdog calling a new `App` hook that runs the frame-independent part of the
+  drain outside a frame (L: `freminal-windowing` `event_loop.rs` and `App` trait,
+  `frame_drain.rs`, `rendering.rs`, `app_impl.rs`). Scheduled: Task 157 (v0.13.1).
 - **155.C7** — The GUI blocks up to 100 ms on `clipboard_rx.recv_timeout` (W:1176, 1222,
-  3349) and gives up if the PTY thread is mid-batch. Scheduled: sized in 155.2i.
+  3349). Sized in 155.2i: on timeout the copy fails silently and the late reply stays in the
+  channel, so the next copy pastes the previous selection's text; two requests without a
+  receive also block the PTY thread in `clipboard_tx.send`. Fix: asynchronous copy (one in
+  flight, completed on a later frame by `try_recv`, stale replies drained before a request,
+  timeout toast, `ExtractSelection` waking the GUI, non-blocking PTY-side send). Contained in
+  the GUI crate (W, `panes/mod.rs`, `actions.rs`, `terminal/input.rs`, `gui/pty.rs`).
+  Scheduled: 155.2j.
 - **155.C8** — PTY output in a background tab wakes the GUI and runs a frame that presents
   nothing (`FrameDamage::None`). Scheduled: Task 156 (input to 156.3 / 156.4).
 

@@ -632,6 +632,12 @@ pub(super) struct PerWindowState {
     /// the window does not busy-loop. Defaults to `None`.
     pub(super) pending_terminal_requested_delay: Option<std::time::Duration>,
 
+    /// Whether this frame changed state after the region showing it was
+    /// drawn, so the next frame must run. Set by every post-draw step of
+    /// `update()` and delivered as one repaint request at its end; see
+    /// [`super::follow_up_frame`].
+    pub(super) follow_up: super::follow_up_frame::FollowUpFrame,
+
     /// Per-frame render attribution counters (diagnostic), flushed to a
     /// `debug` log line every [`FrameStats::FLUSH_EVERY`] drawn frames. Lets
     /// a CPU investigation see, without a profiler, how many frames are

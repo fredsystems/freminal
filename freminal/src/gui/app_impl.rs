@@ -16,7 +16,9 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{GlContextState, WindowId};
 use tracing::{debug, error, trace, warn};
 
+use super::actions::PendingClosePane;
 use super::chrome_damage;
+use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
 use super::frame_drain::{
     DeadPaneOutcome, WindowFocus, WindowManipulationEvents, drain_command_finished_events,
@@ -453,17 +455,16 @@ struct ChromeSignalInputs {
 /// shape for the same reason: keeping both writes visible at the
 /// call site.
 ///
-/// `bell_active` and `active_tab_id` are computed here, inline, exactly as
-/// in the original block, rather than threaded in as extra parameters:
-/// `bell_active` folds `per_pane_damage` (already a parameter, so no
-/// re-evaluation risk) and `active_tab_id` reads `win.tabs.active_tab().id`
-/// directly. Hoisting either out to the caller would only add an
-/// opportunity for it to be evaluated at a different point relative to the
-/// snapshot build than it is today.
+/// `drawn_tab_bar` is what the tab bar showed when it was drawn this frame
+/// (see [`chrome_damage::TabBarSample`]), not a fresh read of the tabs: the
+/// window-command drain rewrites tab titles and bells after the bar is drawn,
+/// and diffing the post-drain state would report the change on the frame that
+/// still showed the old label while the frame that finally draws it reports
+/// nothing. `bell_active` folds `per_pane_damage` (already a parameter, so no
+/// re-evaluation risk).
 fn stage_chrome_signals(
     win: &PerWindowState,
-    tab_title_policy: freminal_common::config::TabTitlePolicy,
-    tab_title_separator: &str,
+    drawn_tab_bar: chrome_damage::TabBarSample,
     pane_layout: &[(panes::PaneId, egui::Rect)],
     zoomed_pane: Option<panes::PaneId>,
     per_pane_damage: &[frame_damage::PaneDamageInput],
@@ -473,16 +474,7 @@ fn stage_chrome_signals(
     chrome_damage::ChromeSignals,
 ) {
     let chrome_tab_snapshot = chrome_damage::ChromeTabSnapshot {
-        tab_ids: win.tabs.iter().map(|t| t.id).collect(),
-        active_tab_id: Some(win.tabs.active_tab().id),
-        tab_titles: win
-            .tabs
-            .iter()
-            .map(|t| {
-                t.display_name(tab_title_policy, tab_title_separator)
-                    .into_owned()
-            })
-            .collect(),
+        tab_bar: drawn_tab_bar,
         pane_ids: pane_layout.iter().map(|(id, _)| *id).collect(),
         zoomed_pane,
         broadcast_input: win.tabs.active_tab().broadcast_input,
@@ -1949,6 +1941,17 @@ impl freminal_windowing::App for FreminalGui {
             menu_open
         };
 
+        // What the tab bar is about to show. The window-command drain in
+        // `central_body` below rewrites tab titles and bell dots after the bar
+        // is drawn, so the chrome-damage snapshot uses this sample rather than
+        // a post-drain read, and a post-drain difference requests a follow-up
+        // frame (see `chrome_damage::TabBarSample`).
+        let drawn_tab_bar = chrome_damage::TabBarSample::sample(
+            &win.tabs,
+            self.config.tab_title.policy,
+            &self.config.tab_title.separator,
+        );
+
         // Tab bar: shown when multiple tabs are open, or when the
         // config option `tabs.show_single_tab` is enabled.
         let show_tab_bar = win.tabs.tab_count() > 1 || self.config.tabs.show_single_tab;
@@ -2111,7 +2114,18 @@ impl freminal_windowing::App for FreminalGui {
                 WindowFocus::from_bool(window_focused),
                 window_manipulation_events,
             );
-            self.wake_for_osc99_pending_work(ui.ctx());
+            self.wake_for_osc99_pending_work(&mut win.follow_up);
+
+            // The drain writes OSC 0/2 titles and background-tab bells after
+            // the tab bar drew them; the next frame draws the new labels.
+            if chrome_damage::TabBarSample::sample(
+                &win.tabs,
+                self.config.tab_title.policy,
+                &self.config.tab_title.separator,
+            ) != drawn_tab_bar
+            {
+                win.follow_up.request();
+            }
 
             // ── Multi-pane rendering loop ────────────────────────────
             //
@@ -2272,9 +2286,13 @@ impl freminal_windowing::App for FreminalGui {
                     super::close_guard::CloseDialogOutcome::ForceClose => match scope {
                         super::close_guard::CloseScope::Pane => {
                             Self::close_focused_pane(ui, &mut win);
+                            // The pane layout above was computed before the
+                            // pane closed; the next frame lays out the rest.
+                            win.follow_up.request();
                         }
                         super::close_guard::CloseScope::Tab(index) => {
                             win.close_tab(index);
+                            win.follow_up.request();
                         }
                         super::close_guard::CloseScope::Window => {
                             // Mark this window as user-confirmed so the
@@ -2473,27 +2491,7 @@ impl freminal_windowing::App for FreminalGui {
                                 geometry_interop::point_from_egui(pos),
                             )
                         {
-                            let tab = win.tabs.active_tab_mut();
-                            if tab.active_pane != under_id {
-                                let old_active = tab.active_pane;
-                                if let Some(old_pane) = tab.pane_tree.find(old_active)
-                                    && let Err(e) =
-                                        old_pane.input_tx.send(InputEvent::FocusChange(false))
-                                {
-                                    error!(
-                                        "Failed to send FocusChange(false) to pane {old_active}: {e}"
-                                    );
-                                }
-                                tab.active_pane = under_id;
-                                if let Some(new_pane) = tab.pane_tree.find(under_id)
-                                    && let Err(e) =
-                                        new_pane.input_tx.send(InputEvent::FocusChange(true))
-                                {
-                                    error!(
-                                        "Failed to send FocusChange(true) to pane {under_id}: {e}"
-                                    );
-                                }
-                            }
+                            win.focus_pane_in_active_tab(under_id);
                         }
                         win.border_drag = None;
                         // The divider has just moved to its final position,
@@ -2502,7 +2500,7 @@ impl freminal_windowing::App for FreminalGui {
                         // against the settled layout, otherwise the resize
                         // cursor drops to the default arrow on mouse-up even
                         // though the pointer is still over the divider.
-                        ctx.request_repaint();
+                        win.follow_up.request();
                     }
                 }
 
@@ -3095,22 +3093,9 @@ impl freminal_windowing::App for FreminalGui {
                         pointer_over_content,
                     );
                 if should_focus {
-                    let tab = win.tabs.active_tab_mut();
-                    let old_active = tab.active_pane;
-                    // Notify the previously-active pane that it lost focus.
-                    if let Some(old_pane) = tab.pane_tree.find(old_active)
-                        && let Err(e) = old_pane.input_tx.send(InputEvent::FocusChange(false))
-                    {
-                        error!("Failed to send FocusChange(false) to pane {old_active}: {e}");
-                    }
-                    // Switch focus.
-                    tab.active_pane = pane_id;
-                    // Notify the newly-active pane that it gained focus.
-                    if let Some(new_pane) = tab.pane_tree.find(pane_id)
-                        && let Err(e) = new_pane.input_tx.send(InputEvent::FocusChange(true))
-                    {
-                        error!("Failed to send FocusChange(true) to pane {pane_id}: {e}");
-                    }
+                    // Switches the active pane (with the focus event pair)
+                    // and requests the frame that draws the new border.
+                    win.focus_pane_in_active_tab(pane_id);
                 }
 
                 // Advance text blink cycle for this pane if it has blinking text.
@@ -3384,8 +3369,7 @@ impl freminal_windowing::App for FreminalGui {
             // `win.pending_chrome_damage` near the end of `update()`.
             let (chrome_tab_snapshot, chrome_signals) = stage_chrome_signals(
                 &win,
-                self.config.tab_title.policy,
-                &self.config.tab_title.separator,
+                drawn_tab_bar.clone(),
                 &pane_layout,
                 zoomed_pane,
                 &per_pane_damage,
@@ -3440,6 +3424,10 @@ impl freminal_windowing::App for FreminalGui {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let shader_active = wpr_check.is_active();
                 let pending = wpr_check.pending_shader.is_some();
+                // The paint callback below consumes `pending_shader` after
+                // `update()` returns and stores a compile or init failure for
+                // the next frame to drain; make sure that frame runs.
+                win.follow_up.request_for_shader_hand_off(&wpr_check);
                 drop(wpr_check);
                 if shader_active || pending {
                     let frame_dt = ui.input(|i| i.stable_dt);
@@ -3798,12 +3786,7 @@ impl freminal_windowing::App for FreminalGui {
             // `Event::Paste`. Use the already-read text; do not
             // re-read the clipboard here. `bypass_guard` (the PasteUnsafe
             // action, Ctrl+Shift+Alt+V) sends directly without analysis.
-            let pending_paste = win
-                .tabs
-                .active_tab_mut()
-                .active_pane_mut()
-                .and_then(|pane| pane.view_state.pending_paste.take());
-            if let Some(pending) = pending_paste {
+            if let Some(pending) = win.take_pending_paste() {
                 if pending.bypass_guard {
                     Self::send_paste_to_active_pane(&mut win, pending.text);
                 } else {
@@ -3814,13 +3797,12 @@ impl freminal_windowing::App for FreminalGui {
             // Handle deferred close-pane (needs `ui` for ViewportCommand::Close).
             // Routed through the close guard: a running foreground
             // command opens the confirmation dialog instead of closing.
-            if win.pending_close_pane {
-                win.pending_close_pane = false;
+            if win.take_pending_close_pane() == PendingClosePane::Pending {
                 self.guarded_close_pane(ui, &mut win);
             }
 
             // Handle deferred directional focus (needs layout rects).
-            if let Some(dir) = win.pending_focus_direction.take() {
+            if let Some(dir) = win.take_pending_focus_direction() {
                 Self::focus_pane_in_direction(dir, available_rect, &mut win);
             }
 
@@ -4012,7 +3994,7 @@ impl freminal_windowing::App for FreminalGui {
         self.route_osc99_toast_events();
         // An activation that asked for focus queued it; the drain at the top
         // of `update()` needs a frame to run in.
-        self.wake_for_osc99_pending_work(ctx);
+        self.wake_for_osc99_pending_work(&mut win.follow_up);
 
         // ── Retired GL objects need one more frame ──────────
         // A pane closed during this update retired its renderer after the
@@ -4023,7 +4005,7 @@ impl freminal_windowing::App for FreminalGui {
         // paint callback still held the pane's state) is covered by the
         // queue's own wake -- see `renderer::retire`, "Waking the window".
         if win.has_pending_gl_retirees() {
-            ctx.request_repaint();
+            win.follow_up.request();
         }
 
         // ── Chrome-damage: "after" sample + final decision ─────
@@ -4285,7 +4267,17 @@ impl freminal_windowing::App for FreminalGui {
         if let Some(resolved) = self.pending_load_layout.take() {
             let commands = self.apply_layout(&resolved, window_id, handle);
             self.inject_layout_commands(&commands);
+            // The layout replaced the tabs and panes after they were drawn.
+            if let Some(win) = self.windows.get_mut(&window_id) {
+                win.follow_up.request();
+            }
         }
+
+        // Every step that can raise the follow-up request has run: deliver it
+        // as one repaint request. The two early returns above this point
+        // (a closing window, a window with no active pane) run before any
+        // step that raises it, so they have nothing to deliver.
+        self.flush_follow_up_frame(window_id, handle);
     }
 
     fn raw_input_hook(&mut self, _window_id: WindowId, raw_input: &mut egui::RawInput) {
@@ -4789,6 +4781,7 @@ impl FreminalGui {
             prev_window_focused: false,
             chrome_frames_rendered: 0,
             pending_terminal_requested_delay: None,
+            follow_up: FollowUpFrame::default(),
             frame_stats: super::window::FrameStats::default(),
         }
     }
@@ -5607,6 +5600,165 @@ mod key_record_hook_tests {
                 .pending_key_records
                 .len(),
             0
+        );
+    }
+}
+
+#[cfg(test)]
+mod tab_label_damage_tests {
+    //! A tab label written after the tab bar was drawn (the window-command
+    //! drain applies OSC 0/2 titles and bells after the bar) must reach a
+    //! frame whose chrome damage covers the tab bar, and must owe the frame
+    //! that draws it. These tests run the same three steps `update()` runs
+    //! (sample the bar, drain, stage the signals) in the same order.
+
+    use super::{ChromeSignalInputs, stage_chrome_signals};
+    use crate::gui::chrome_damage::{self, TabBarSample, TabBellDot};
+    use crate::gui::frame_damage::compose_with_chrome_damage;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+    use freminal_common::config::{Config, TabTitlePolicy};
+    use freminal_windowing::{ChromeDamage, FrameDamage, WindowId};
+
+    const SEPARATOR: &str = ": ";
+
+    fn quiet_inputs() -> ChromeSignalInputs {
+        ChromeSignalInputs {
+            ui_overlay_open: false,
+            chrome_style_changed: false,
+            active_pane_changed: false,
+            shader_recomposites: false,
+            toast_active: false,
+            chrome_size_changed: false,
+            ppp_changed: false,
+            chrome_focus_changed: false,
+            chrome_warming_up: false,
+            foreground_overlay_open: false,
+        }
+    }
+
+    fn sample(win: &PerWindowState) -> TabBarSample {
+        TabBarSample::sample(&win.tabs, TabTitlePolicy::Prefix, SEPARATOR)
+    }
+
+    /// Stage this frame's signals from the tab bar as drawn, and make the
+    /// resulting snapshot next frame's baseline, exactly as `update()` does.
+    fn stage_frame(win: &mut PerWindowState, drawn: TabBarSample) -> chrome_damage::ChromeSignals {
+        let (snapshot, signals) = stage_chrome_signals(win, drawn, &[], None, &[], &quiet_inputs());
+        win.prev_chrome_tab_snapshot = snapshot;
+        signals
+    }
+
+    /// A frame whose bar draws exactly the current state.
+    fn stage_frame_as_drawn(win: &mut PerWindowState) -> chrome_damage::ChromeSignals {
+        let drawn = sample(win);
+        stage_frame(win, drawn)
+    }
+
+    fn set_title(win: &mut PerWindowState, tab: usize, title: &str) {
+        let pane = win
+            .tabs
+            .iter_mut()
+            .nth(tab)
+            .and_then(crate::gui::tabs::Tab::active_pane_mut)
+            .expect("the tab has an active pane");
+        title.clone_into(&mut pane.title);
+    }
+
+    fn window(tabs: u64) -> PerWindowState {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[tabs]);
+        gui.windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists")
+    }
+
+    #[test]
+    fn a_title_written_after_the_bar_drew_reaches_the_frame_that_draws_it() {
+        let mut win = window(1);
+        set_title(&mut win, 0, "T0");
+        // Settle the baseline: the frame that first drew "T0".
+        stage_frame_as_drawn(&mut win);
+
+        // Frame N: the bar draws "T0", then the drain applies OSC 0/2 "T1".
+        let drawn = sample(&win);
+        set_title(&mut win, 0, "T1");
+        assert_ne!(
+            sample(&win),
+            drawn,
+            "the drain changed what the bar shows, so a follow-up frame is owed"
+        );
+        let signals = stage_frame(&mut win, drawn);
+        assert!(
+            !signals.tab_title_changed,
+            "frame N still drew \"T0\": it has nothing new on screen to report"
+        );
+        assert_eq!(
+            win.prev_chrome_tab_snapshot.tab_bar.tab_titles,
+            ["T0".to_owned()],
+            "the baseline is what was drawn, not what the drain wrote afterwards"
+        );
+
+        // Frame N+1: the bar draws "T1"; no further drain change.
+        let drawn = sample(&win);
+        assert_eq!(sample(&win), drawn, "no follow-up is owed once it is drawn");
+        let signals = stage_frame(&mut win, drawn);
+        assert!(signals.tab_title_changed, "the first frame drawing \"T1\"");
+        let chrome = chrome_damage::decide_chrome_damage(&signals, false, false);
+        assert_eq!(chrome, ChromeDamage::Changed);
+        assert!(
+            matches!(
+                compose_with_chrome_damage(FrameDamage::None, chrome),
+                FrameDamage::Full
+            ),
+            "an otherwise-unchanged frame is presented in full, so the bar shows \"T1\""
+        );
+
+        // Frame N+2: nothing changed; the bar is not repainted for no reason.
+        let signals = stage_frame_as_drawn(&mut win);
+        assert!(!signals.tab_title_changed);
+        assert_eq!(
+            chrome_damage::decide_chrome_damage(&signals, false, false),
+            ChromeDamage::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_bell_written_after_the_bar_drew_reaches_the_frame_that_draws_it() {
+        let mut win = window(2);
+        // Tab 0 is active, so tab 1 is the background tab that gets the dot.
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        stage_frame_as_drawn(&mut win);
+
+        // Frame N: the bar draws no dot on background tab 1, then its bell
+        // rings in the drain.
+        let drawn = sample(&win);
+        if let Some(pane) = win
+            .tabs
+            .iter_mut()
+            .nth(1)
+            .and_then(crate::gui::tabs::Tab::active_pane_mut)
+        {
+            pane.bell_active = true;
+        }
+        let after_drain = sample(&win);
+        assert_ne!(after_drain, drawn, "a follow-up frame is owed");
+        assert_eq!(after_drain.tab_bell_dots[1], TabBellDot::Shown);
+        assert!(!stage_frame(&mut win, drawn).tab_title_changed);
+
+        // Frame N+1 draws the dot and reports it.
+        let signals = stage_frame_as_drawn(&mut win);
+        assert!(signals.tab_title_changed);
+    }
+
+    #[test]
+    fn the_active_tab_never_shows_a_bell_dot() {
+        let mut win = window(2);
+        if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
+            pane.bell_active = true;
+        }
+        assert_eq!(
+            sample(&win).tab_bell_dots,
+            [TabBellDot::Hidden, TabBellDot::Hidden]
         );
     }
 }
