@@ -4740,7 +4740,8 @@ New defects found by recon are cleanup entries 136.C1–136.C9 below.
   placements with the text; with margins, only placements entirely inside the page area
   scroll, clipped as they leave it. Virtual placements are touched only by `d=` `i I r R n N`.
   A placeholder's missing diacritics inherit from the placeholder cell to its left on the same
-  row. Placeholders aspect-fit and centre in the virtual placement's rectangle.
+  row. Placeholders aspect-fit and centre in the virtual placement's rectangle, in the
+  `BelowText` layer (136.1).
 - **Unicode placeholders are text** (134.C9, 135.C9). A U+10EEEE cell keeps its cluster
   (U+10EEEE plus diacritics) as ordinary text with its SGR colours, so a later diacritic
   attaches through the 134 path. The images are resolved when a row is flattened, from the
@@ -4875,6 +4876,106 @@ Deliverable, a report fixing every parameter 136.4–136.17 leave to it:
 Stop after reporting. The task lead writes the findings into 136.4–136.17; a finding that
 contradicts a decision or recommendation is reported to the orchestrator first.
 
+**Done (2026-12-06).** Two read-only passes against kitty 0.51.1 and master (behaviour only,
+read from code, kitty not run; prose, no code). The findings below are binding parameters for
+136.4–136.17. "(kitty)" marks a tie-breaker where the spec is silent; "(differs from kitty)"
+marks a freminal choice, to be listed in `KITTY_PROTOCOL_REFERENCE.md` by 136.21.
+
+_Cursor (D5, spec rule)._ kitty moves right by the effective columns and down by rows − 1
+(`handle_put_command`), wraps to column 0 of the next row when `x` reaches the last column,
+and when the cursor passes the bottom margin scrolls the region up by the overshoot
+(`scroll_past_image`, fixed for tall images in 0.51.1). `C=1`, `U=1` and relative placements
+never move it. Freminal (spec): `y = origin_row + rows`, `x = origin_col + cols`; if `x` is
+past the last column, `x = 0` on that same row (kitty's wrap convention; the spec calls it
+undefined); if `y` passes the bottom of the scroll region, the region scrolls up by the
+overshoot first (placements move per the scrolling rule below) and the cursor ends on the
+bottom margin row. Freminal clamps the cursor to the bottom margin, never below it (differs
+from kitty, which can leave it below the region).
+
+_Scrolling._ kitty moves placements on index-up (LF/IND at the bottom margin, SU, ED 22's
+scroll) and index-down (RI at the top margin, SD); **IL and DL do not move placements**
+(kitty; the spec names only index commands). Without margins every placement moves, including
+scrollback ones (freminal: automatic, rows carry `RowNumber`s). With margins only placements
+entirely inside the page area (first row ≥ top margin, last row ≤ bottom margin; D6 adds the
+DECLRMM columns) move; one moved wholly outside is deleted; one moved partly outside is
+**clipped permanently** (its source rectangle, rows and origin are rewritten; it never
+regrows); placements straddling or outside the page area are untouched. A placement scrolled
+wholly off the bottom is deleted (differs from kitty, which keeps it and may show it again on
+a later scroll up; the spec is silent). Image data freed by a scroll-out: only for images the
+client cannot name (no `i`, no `I`; kitty).
+
+_Erase and reset._ ED 0, ED 1, EL, ECH, ICH, DCH, DECALN and text writes do nothing to
+placements. ED 2 removes every non-virtual placement not wholly in the scrollback; ED 3 removes
+all non-virtual placements, scrollback included; both then free **every image left with no
+placement**, client-id images included (kitty, `grman_clear`; spec: ED 2 "should also clear all
+images"). RIS clears both screens (freminal already clears both stores; kitty 0.51.0 also
+clears the alternate). `?1049` entry clears the alternate's placements and data; leaving and
+`?47`/`?1047` clear nothing (already freminal's behaviour). DECSTR clears nothing.
+
+_Reflow (D2)._ kitty has **no clear rule**: a width change leaves placements at their numeric
+screen position (they do not follow the text, are not clipped or deleted), and a same-width
+shrink shifts all placements up by the content difference (`grman_resize`; medium confidence).
+Per the D2 ruling, freminal falls back to (a): the anchor follows its origin cell through
+`ReflowRemap::map_cell`; the image keeps its size and is clipped at the right edge when drawn
+(differs from kitty).
+
+_`c`/`r`._ Footprint (`update_dest_rect`): from the source rectangle after the crop; only `r`
+→ columns = ceil(r × cell height × crop width / crop height / cell width); only `c` mirrors it;
+neither → ceil(crop pixels / cell pixels). kitty adds the `X`/`Y` offset into the footprint;
+the spec says an offset "is not added to the number of rows/columns", so freminal adds it only
+when the axis was derived or natural, never to an explicit `c`/`r` (differs from kitty). Both
+given: stretch (kitty; maintainer decision at activation). Drawn quad: explicit axes fill their
+cells; a derived axis follows the aspect ratio; neither → native pixel size.
+
+_Placeholders._ Contain fit: the whole image scaled uniformly to fit the virtual placement's
+`c × r` cells, centred on the other axis; each run shows its slice. A virtual placement without
+`c` or `r` takes each missing axis from ceil(image pixels / cell pixels) independently (no
+aspect derivation), and its crop and `X`/`Y` are ignored (kitty). Underline id 0: kitty takes
+an arbitrary virtual placement; freminal takes the **most recently created** virtual placement
+of the image (deterministic; the spec allows any). A non-zero id with no match draws nothing
+(no fallback to `(id, 0)`; kitty). SGR 30–37 and 90–97 give ids 0–15, `38;5;N` gives N,
+truecolour the 24-bit value, default 0 (kitty). The third diacritic adds `(value − 1) << 24`.
+**Layer: always `z = -1` (`BelowText`)**, ignoring the virtual placement's `z` (kitty).
+A combining mark not in the diacritic table leaves only that slot unknown (the placeholder
+survives; positions still count; marks after the third are ignored). A missing image or virtual
+placement draws nothing; creating the virtual placement later shows it. U+10EEEE has no glyph.
+
+_Deletes._ `d=a`/`d=A`: every non-virtual placement not wholly in the scrollback (any that
+touches the screen or lies below it). Freminal judges a relative child by its **resolved**
+position (differs from kitty, which uses the child's stored creation position; the spec says
+"visible on screen"). Positional targets (`c p q x y z`) also use resolved positions (same
+difference) and never touch virtual placements. Parent deletion (any case, any cause: delete,
+eviction, re-transmit) deletes its relative children, and an image whose last placement goes
+with a cascade is freed (kitty; spec "If the image … has no more placements, the image is
+deleted as well"). A re-put of the same non-zero `(i, p)` keeps the placement's identity, so
+children follow; a parent deleted and re-created does not re-adopt them. `d=i`/`d=n` with `p`
+remove that placement, virtual or not; without `p` every placement of the image, virtual
+included. Lowercase frees image data only for images the client cannot name (no `i`, no `I`);
+uppercase frees an image when it has no placement left (of any kind, scrollback included).
+
+_Relative._ Order (kitty): `EINVAL` for `U=1` with `P`; `ENOENT` for a missing image; `ENOPARENT`
+(parent image missing, or without placements, or `Q` not found); **then** `EINVAL` for a
+self-parent; then `ECYCLE`, `ETOODEEP` (8). So a self-parent naming a placement that does not
+exist yet answers `ENOPARENT` (135.C30 revised accordingly). `Q` absent or 0: kitty arbitrary;
+freminal takes the parent image's **oldest** placement (lowest instance, virtual included;
+136.C4). A virtual parent's position is the minimum row and minimum column over its resolved
+placeholder cells; freminal resolves over the snapshot's extended window, so a child of a parent
+whose placeholders are all outside it is not drawn (differs from kitty, whose cell refs persist
+in the scrollback until evicted). A child of an evicted non-virtual parent is deleted.
+
+_B9 and draw order (D4 revisit trigger)._ kitty's `background_opacity` applies **only to cells
+whose background is the default background**; non-default backgrounds are opaque, except colours
+listed in `transparent_background_colors` (settable by OSC 21). Draw order: default-background
+cells, logo, images below `INT32_MIN/2`, non-default backgrounds, negative-`z` images, text
+(cursor and selection are in the cell pass), `z >= 0` images. Within a layer kitty sorts by z,
+then creation order; freminal keeps the spec's "lower id" (client id; differs from kitty). This
+shows kitty's opacity handling differs from D4 (b) as ruled (which keeps explicit backgrounds
+translucent once): **reported to the orchestrator for a revisit before 136.16**.
+
+_Screen key._ `BufferType { Primary, Alternate }` (`freminal-common/src/buffer_states/buffer_type.rs`)
+keys the texture cache and animation clocks (135.C1). The snapshot carries the active screen
+only as `is_alternate_screen: bool` (`snapshot.rs:149`), a transported bool: 136.C10.
+
 #### 136.2 — Benchmarks and baseline capture
 
 Scope: `freminal-terminal-emulator/benches/buffer_benches.rs`,
@@ -4908,7 +5009,8 @@ on image paths; the version's 5% hot-path gate on the unscaled text path
 Scope: new `B/placement_store.rs`, `B/lib.rs` (module), `T/lib.rs` (re-exports).
 
 What: the types in "Design" with their unit tests, and `PlacementStore` with: insert (replacing
-the same non-zero `PlacementKey`; unnamed placements coexist), remove by instance, by key, by
+the same non-zero `PlacementKey` in place, keeping its `PlacementInstance` so relative children
+follow; unnamed placements coexist), remove by instance, by key, by
 image id, by number set; virtual insert/remove; lookups; `resolve()` following relative
 anchors (depth bounded by the existing `MAX_RELATIVE_PLACEMENT_DEPTH`; a dangling parent
 resolves to nothing); the caps and over-cap policy from D3; generation stamping. No caller yet.
@@ -4998,7 +5100,9 @@ Scope: `freminal/src/gui/renderer/vertex.rs` (`build_image_verts`), `gpu.rs` (dr
 What: `build_image_verts(&[SnapshotPlacement], images, row_map, …)` emits one quad per entry
 into three draw-order ranges, sorted `(z, image_id, instance)`; quads translate through the
 same snapshot-to-screen row map as text (136.C1). The draw order in "Design" in both paths.
-Texture cache and animation clocks keyed by `(BufferType, image id)` (135.C1). The
+Texture cache and animation clocks keyed by `(BufferType, image id)` (135.C1), read from a
+new `TerminalSnapshot::active_screen: BufferType` that replaces `is_alternate_screen` and its
+readers (136.C10; scope extends to those reader files). The
 `build_image_verts` bench keeps its 8 × 4 × 4 workload in the new shape.
 
 Tests: draw order per layer (recording harness call order); equal-z tie by id; row
@@ -5029,8 +5133,8 @@ deleted), and tests.
 
 What: children are `RelativeToPlacement` / `RelativeToVirtual` anchors resolved at flatten
 time, so they follow a moved or re-put parent; re-putting a child replaces it (no stale
-cells); validation order `EINVAL` (virtual with parent; self-parent, 135.C30) before
-`ENOPARENT`, `ECYCLE`, `ETOODEEP`; `Q=0` resolves deterministically per 136.1 (136.C4); a
+cells); validation order per 136.1 (`EINVAL` for `U=1` with `P`, `ENOENT`, `ENOPARENT`,
+then `EINVAL` for a self-parent (135.C30), `ECYCLE`, `ETOODEEP`); `Q=0` resolves deterministically per 136.1 (136.C4); a
 virtual parent's position follows 136.1 item 8.
 
 Tests: parent moved, re-put, scrolled, reflowed; child re-put; self-parent `EINVAL`; chain of
@@ -5045,7 +5149,7 @@ Scope: `MOD` (`handle_data_with_placeholders`, `handle_placeholder_char`,
 
 What: per "Design". Inheritance from the cell to the left on the same row (the three spec
 rules); pid 0 per 136.1; named SGR colours per 136.1; aspect-fit and centring in the virtual
-placement's `c × r`; layer from the virtual placement's `z`. A later diacritic attaches
+placement's `c × r`; always the `BelowText` layer (`z = -1`, 136.1). A later diacritic attaches
 (134.C9); deleting or re-transmitting the image leaves the text, and a new virtual placement
 shows it again (135.C9); `d=z` never touches them (136.C8). 136.C3 closes (the state is gone).
 
@@ -5214,6 +5318,14 @@ Verification: `cargo xtask lint-markdown`.
   position is the minimum over the visible window only, the child overwrites other cells'
   placements, and the change never reaches the row epoch.
 - **Scheduling:** 136.11 (deleted; children resolve from anchors and join the row basis).
+
+#### 136.C10 — The snapshot's active screen is a transported `bool`
+
+- **Surfaced:** 136.1 (`T/snapshot.rs:149`, `is_alternate_screen: bool`), which
+  `freminal-state-representation` forbids across the snapshot boundary; `BufferType` exists.
+- **Approach:** replace it with `active_screen: BufferType` and update its readers.
+- **Verification:** standard suite; the 135.C1 keying (136.9) reads it.
+- **Scheduling:** 136.9.
 
 ### Size
 
