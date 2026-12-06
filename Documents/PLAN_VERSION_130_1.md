@@ -6293,6 +6293,10 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
 - Modelling assumptions documented in the driver: AltGr on physical `AltRight`, extra media
   keys with an unidentified physical code, pure text as a record-less `Event::Text`
   (137.C7).
+- **Accepted by the orchestrator (2026-12-06):** the emulator crate's self dev-dependency with
+  `test-utils` (so its integration tests see `test_support`), and the per-level copy of the 8
+  accepted divergences (`ENCODER_ACCEPTED` beside the GUI-level `ACCEPTED_DIVERGENCES`), so a
+  change at one level moves only that level's entries.
 
 ##### 137.9 — Baseline capture
 
@@ -6302,6 +6306,8 @@ shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix
   "137 benchmark record" below, using the `performance-benchmarks` format.
 - **The gate:** the 15% default from `performance-benchmarks`. Neither group is a text-render
   hot path.
+
+**Done** (2026-12-06). Recorded in "137 benchmark record" below.
 
 ##### 137.10 — K3: navigation, function and system keys
 
@@ -6634,6 +6640,26 @@ captures.
 ### 137 benchmark record
 
 Filled by 137.9 and 137.24.
+
+**137.9 baseline `before_137_phase2`** (2026-12-06, at `f6ac8199`, quiet slot granted by the
+orchestrator: Tasks 136 and 155 idle). Prebuilt `bench` binary
+(`cargo bench -p freminal-terminal-emulator --bench buffer_benches`, criterion's 10-sample
+config). Before each group: `uptime` load 2.0 and falling (1-minute), CPU PSI `some avg10=0.00`,
+`vmstat` 94–96% idle; heavy unrelated disk writes (about 0.7 GB/s `bo`) throughout, no CPU
+contention. A confirmation run against the baseline straight after stayed within ±3% on every
+ID.
+
+| Group              | ID             | Baseline (mean) | Confirmation run |
+| ------------------ | -------------- | --------------- | ---------------- |
+| `bench_encode_key` | `legacy_mix`   | 228.68 ns       | +2.6%            |
+| `bench_encode_key` | `kkp_mix`      | 276.75 ns       | +2.3%            |
+| `bench_encode_key` | `kkp_full_mix` | 1.2411 µs       | −1.8%            |
+| `bench_to_payload` | `legacy_mix`   | 121.07 ns       | −1.2%            |
+| `bench_to_payload` | `kkp_mix`      | 173.89 ns       | −0.2% (n.s.)     |
+
+`bench_encode_key` measures the 137.7 adapter (lowering to `TerminalInput` plus `to_payload`,
+with the event text cloned into the meta), so its `legacy_mix` and `kkp_mix` sit above
+`bench_to_payload`'s over the same keys. 137.24 gates `bench_encode_key` at 15%.
 
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
