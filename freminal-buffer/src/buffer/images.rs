@@ -878,35 +878,13 @@ impl Buffer {
         self.placements.virtual_len() > 0
     }
 
-    /// Remove every virtual placement of `image_id` from the active screen,
-    /// named or not, and the placements relative to them. Returns how many
-    /// virtual placements were removed. Image data is not touched, so an
-    /// image whose last placement was one of those relatives stays stored.
-    pub fn remove_virtual_placements_of_image(&mut self, image_id: u64) -> usize {
-        self.placements
-            .remove_virtual_where(|v| v.key.image_id == image_id)
-            .virtuals
-            .len()
-    }
-
     /// Remove every placement of `image_id` from the active screen's store,
     /// and the placements relative to them.
     ///
     /// For an image whose data has just been freed: nothing is left to show.
-    /// Virtual placements are removed by
-    /// [`Self::remove_virtual_placements_of_image`].
+    /// Virtual placements are not removed here.
     pub fn remove_placements_of_image(&mut self, image_id: u64) {
         self.drop_placements_of_images(&[image_id]);
-    }
-
-    /// Remove every virtual placement of the active screen, and the
-    /// placements relative to them. Returns how many virtual placements were
-    /// removed. Image data is not touched.
-    pub fn remove_all_virtual_placements(&mut self) -> usize {
-        self.placements
-            .remove_virtual_where(|_| true)
-            .virtuals
-            .len()
     }
 
     /// The placement instance a put of `(image_id, placement_id)` is recorded

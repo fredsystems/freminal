@@ -1196,12 +1196,14 @@ fn removing_the_virtual_placements_of_an_image_counts_and_spares_others() {
     let _ = buf.register_virtual_placement(key(9, 3), virtual_size(), 0);
     let _ = buf.register_virtual_placement(key(10, 0), virtual_size(), 0);
 
-    assert_eq!(buf.remove_virtual_placements_of_image(9), 2);
+    let removed = buf.placements.remove_virtual_where(|v| v.key.image_id == 9);
+    assert_eq!(removed.virtuals.len(), 2);
 
     assert!(buf.virtual_placement_for(9, 0).is_none());
     assert!(buf.virtual_placement_for(9, 3).is_none());
     assert!(buf.virtual_placement_for(10, 0).is_some());
-    assert_eq!(buf.remove_virtual_placements_of_image(9), 0);
+    let removed_again = buf.placements.remove_virtual_where(|v| v.key.image_id == 9);
+    assert_eq!(removed_again.virtuals.len(), 0);
 }
 
 #[test]
@@ -1212,7 +1214,10 @@ fn removing_all_virtual_placements_empties_only_the_active_screen() {
     let _ = buf.register_virtual_placement(key(2, 0), virtual_size(), 0);
     let _ = buf.register_virtual_placement(key(3, 0), virtual_size(), 0);
 
-    assert_eq!(buf.remove_all_virtual_placements(), 2);
+    assert_eq!(
+        buf.placements.remove_virtual_where(|_| true).virtuals.len(),
+        2
+    );
 
     assert!(!buf.has_virtual_placements());
     buf.switch_to_primary();

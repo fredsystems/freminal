@@ -302,7 +302,10 @@ fn removing_the_virtual_placement_bumps_the_rows_of_its_runs() {
     put_plain(&mut buf, (4, 0), b'z');
     let before = epochs(&mut buf);
 
-    assert_eq!(buf.remove_virtual_placements_of_image(42), 1);
+    let removed = buf
+        .placements
+        .remove_virtual_where(|v| v.key.image_id == 42);
+    assert_eq!(removed.virtuals.len(), 1);
     let after = epochs(&mut buf);
 
     assert_eq!(runs(&buf), Vec::new());
