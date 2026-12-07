@@ -5578,6 +5578,33 @@ Tests (rewritten): `kitty_delete_all_clears_virtual_placements`,
 `kitty_delete_by_id_cascades_to_relative_children`,
 `kitty_delete_by_number_prunes_virtual_placement`; conformance delete cases for every target.
 
+**Parameters (task lead, before implementation; 136.1 "Deletes" binding).**
+
+- Every target is decided on the store, by geometry, never through cells: an intersection test
+  uses a resolved placement's covered rows (after its `RowClip`) and its footprint columns, in
+  screen coordinates of the unscrolled window (`x=1,y=1` is the top-left cell). Relative children
+  are judged at their resolved position. Placeholder images are not placements: no target removes
+  them, and only removing their virtual placement stops them showing.
+- `a`/`A`: every non-virtual placement not wholly in the scrollback (last covered row at or after
+  the window's first row). `c`/`C`, `p`/`P`, `q`/`Q` (with `z`), `x`/`X`, `y`/`Y`: the non-virtual
+  placements intersecting the cursor cell, cell, cell with z, column, row. `z`/`Z`: the non-virtual
+  placements with that z. `i`/`I`: with a non-zero `p`, that placement (real or virtual); without,
+  every placement of the image, virtual included. `n`/`N`: the same, for the newest image that
+  still exists with number `I` (135.C34: the store keeps every image's number; "newest" is
+  resolved at lookup). `r`/`R`: every placement, virtual included, of every image with id in
+  `[x, y]`.
+- Removal cascades to relative children in every case (the store does this); the cells of every
+  removed placement are cleared while kitty cells are still stamped (136.14 removes them).
+- Image data afterwards, for every image that lost a placement (cascaded children's images
+  included): uppercase frees it when it has no placement left (real or virtual); lowercase frees it
+  only when it has no placement left **and** the client cannot name it (no `i`, no `I`: an id from
+  the terminal's own counter); an image whose last placement went through a cascade is freed in
+  either case (spec: "If the image that the relative placement is a placement of, has no more
+  placements, the image is deleted as well"). `i`/`I`/`n`/`N`/`r`/`R` without `p` on an image that
+  already has no placement: uppercase frees it.
+- The cell-driven `clear_image_placements_*` helpers that only kitty deletes used are deleted; the
+  ones the sixel/iTerm2 sweep still needs stay. Freeing on eviction and on ED 2 / ED 3 is 136.14's.
+
 #### 136.14 — Stop stamping kitty cells; text and erase leave graphics
 
 Scope: `B/buffer/images.rs`, `B/buffer/mod.rs` (insert paths), `B/buffer/erase.rs`,
