@@ -1601,6 +1601,7 @@ dependencies = [
  "flate2",
  "freminal-buffer",
  "freminal-common",
+ "freminal-terminal-emulator",
  "image",
  "nix",
  "portable-pty",

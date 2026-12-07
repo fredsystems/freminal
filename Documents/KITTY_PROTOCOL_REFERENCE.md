@@ -1,6 +1,12 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-11-23 — Task 134 — new "Splitting text into cells" section:
+Last updated: 2026-12-07 — Task 137 — the "Keyboard protocol compliance" section is
+rewritten to the shipped encoder (checked against kitty 0.51.1): the current state, the list
+of places where the spec is silent and freminal follows kitty, and the deliberate differences
+(flag 4 alone, legacy Ctrl+Shift, pure text under flags 8 and 16, `?1036`). No other section
+changed.
+
+Earlier: 2026-11-23 — Task 134 — new "Splitting text into cells" section:
 how freminal splits ordinary text into cells under the kitty text-sizing
 specification's algorithm (Unicode 17.0.0 generated tables, clusters that continue
 across reads, the VS15 / VS16 / SARA AM width effects, the 256-byte cell cap, lossy
@@ -1853,9 +1859,9 @@ one placement per cell.
 
 ## Keyboard protocol compliance
 
-Reference for Task 101. Task 35 shipped the protocol; this task closes the
-remaining compliance gaps against the current spec. freminal's known gaps: it
-encodes only 3 of 8 modifier bits and a subset of functional keys.
+The keyboard spec as freminal implements it (Task 137, v0.13.1; checked against kitty
+0.51.1). The current state, the tie-breakers and the deliberate differences are at the end
+of this section.
 
 ### CSI u encoding
 
@@ -1892,8 +1898,8 @@ The wire value is `1 + bitmask` (no modifiers ⇒ `1`; ctrl+shift ⇒ `1 + 5 = 6
 Modifier-key press events set their own bit. Lock modifiers are **not** reported
 for text-producing keys under flag 1 alone; they are under flag 8.
 
-**freminal gap:** only shift/alt/ctrl are modelled — super/hyper/meta/caps_lock/
-num_lock (bits 8–128) are missing.
+freminal reports shift, alt, ctrl, super, hyper and meta; the caps_lock and num_lock bits are
+never set, because winit exposes no lock state.
 
 ### Event types (flag 2)
 
@@ -1933,7 +1939,7 @@ in the text. Omitted when there is no text.
 ### Functional key codes
 
 Most functional keys use Private Use Area codepoints (57344–63743); a handful use
-sub-32/127 legacy numbers. Selected values freminal must confirm/emit:
+sub-32/127 legacy numbers. Selected values:
 
 | Key(s)                                  | Encoding                                                |
 | --------------------------------------- | ------------------------------------------------------- |
@@ -1960,110 +1966,83 @@ sub-32/127 legacy numbers. Selected values freminal must confirm/emit:
 
 F3 must be `13 ~` only (not `CSI R`, which collides with CPR). Modifier keys,
 keypad keys, and media keys are reported as their own `CSI u` codes primarily
-under flag 8. Under flag 8, freminal encodes non-ASCII text one character at a
-time (`é` is `CSI 233 u`, `É` is `CSI 233 ; 2 u`), not one `CSI u` per UTF-8 byte
-(Task 147 review, A5).
+under flag 8. A non-ASCII key is one key with its own code point (`é` is `CSI 233 u`, Shift+é
+is `CSI 233 ; 2 u`, and under flag 4 `CSI 233:201 ; 2 u` with the base-layout key appended when
+it differs).
 
 ### Legacy ctrl mapping (reference for flag behaviour)
 
 `ctrl+a`..`ctrl+z` → 1..26. `ctrl+space`/`ctrl+2`/`ctrl+@` → 0. `ctrl+3`/`ctrl+[`
 → 27. `ctrl+4`/`ctrl+\` → 28. `ctrl+5`/`ctrl+]` → 29. `ctrl+6`/`ctrl+^`/`ctrl+~`
-→ 30. `ctrl+7`/`ctrl+/`/`ctrl+_` → 31. `ctrl+8`/`ctrl+?` → 127. `ctrl+9`/`ctrl+i`
-→ 9. `ctrl+0` → 48, `ctrl+1` → 49 (no transform). Any other ASCII key is left
-untouched by ctrl.
+→ 30. `ctrl+7`/`ctrl+/`/`ctrl+_` → 31. `ctrl+8`/`ctrl+?` → 127. `ctrl+i` → 9.
+`ctrl+0` → 48, `ctrl+1` → 49, `ctrl+9` → 57 (no transform). Any other ASCII key is left
+untouched by ctrl (so `ctrl+-` is `-`).
 
-### freminal current-state deltas: keyboard (from 101.1 audit, 2026-07-01; updated 2026-07-05 after Task 101; lock-state reverted 2026-07-06)
+### Documented differences from kitty (keyboard)
 
-The 101.1 audit found the real blocker was **egui 0.35 (via egui-winit)**, not
-freminal's encoding layer. Work split into "encoding-only" (Task 101, **done**)
-and "egui-blocked" (Task 114 — a raw-winit intercept in `freminal-windowing`,
-since egui itself was never upgraded). Task 114 delivered the keypad/media/
-Print/Pause/Menu keys (kept, correct on every platform), but its **lock-state
-half was reverted** (see below): `caps_lock`/`num_lock` decoration and the
-CapsLock/NumLock/ScrollLock transition events cannot be produced uniformly
-across platforms. Remaining gaps: lock-state (reverted), ISO_Level3/5_Shift
-(no winit `KeyCode`), and `hyper`/`meta` (no platform source).
+freminal follows the keyboard spec first and uses kitty's observable behaviour only where the
+spec is silent. These are the places where the two disagree and freminal follows the spec, or
+where freminal has a mode kitty does not (checked against kitty 0.51.1; kitty's code read for
+behaviour only).
 
-- Modifiers: `KeyModifiers` models all 8 bits (110.0); `modifier_param()` returns
-  `Option<u16>` (max 256).
-  - **✅ Done (101.2):** `super` (bit 8) is sourced by tracking
-    `Key::SuperLeft`/`SuperRight` press/release in the GUI loop (macOS routes
-    `Modifiers::mac_cmd` to `super_key`, split out of `ctrl`).
-  - **⏳ Gap (REVERTED 2026-07-06 — not producible uniformly):** true
-    `caps_lock`/`num_lock` (bits 64/128) are **not** sourced. A Task 114 attempt
-    (`evdev` on Linux, `GetKeyState` on Windows, `CGEventSourceFlagsState` on
-    macOS) was reverted: on **Wayland** the compositor consumes the lock keys and
-    sends only `wl_keyboard.modifiers` (winit delivers no `KeyboardInput`), so the
-    state is not observable via events; on **Windows/macOS** the OS query is a
-    level (current on/off) sampled only at cold-start/focus-gain, so decoration is
-    stale mid-focus. A Linux-only `evdev` kernel LED watcher was rejected as
-    fragile and platform-divergent. Half-shipping would over-advertise capability.
-    The `KeyModifiers` fields stay `0`. Tracked upstream: egui#3653, egui#2041,
-    winit#1426 (alacritty#7937 is the same limitation elsewhere).
-  - **⏳ Gap (no platform source):** `hyper`/`meta` (16/32) remain unavailable on
-    any current platform path. The `KeyModifiers` fields exist but stay `0`.
-- Functional keys present: arrows, Home/End, Insert/Delete, PageUp/Down, F1–F35,
-  Enter/Tab/Backspace/Escape, modifier-keys-as-keys. The legacy (non-KKP) keypad
-  bytes are produced in the raw-key path, not as KKP codepoints: in application
-  keypad mode (DECKPAM) they are the VT220 SS3 forms (`SS3 p` to `SS3 y`, and so
-  on), and `TerminalInput::KeyPad` was removed (Task 147.5).
-  - **✅ Done (101.3):** F13–F35 (`CSI 57376 u`…`57398 u`, KKP path only) and
-    modifier-keys-as-keys ShiftLeft/Right, ControlLeft/Right, AltLeft/Right,
-    SuperLeft/Right (57441–57444 / 57447–57450, under flag 8; Hyper/Meta omitted —
-    egui has no such `Key` variants).
-  - **✅ Done (Task 114):** keypad operators/directional/KP_Enter/KP_Begin, media
-    keys, and PrintScreen/Pause/Menu-as-keys are delivered via a raw-winit
-    `KeyboardInput` intercept (`App::on_raw_key_event` in
-    `freminal-windowing/src/lib.rs`, wired through `event_loop.rs` before
-    egui-winit translation) and encoded to
-    `TerminalInput::KittyFunctional { codepoint, mods }` on the existing
-    `build_csi_u` path — the same encoding Task 101 uses, just fed from a
-    different delivery seam. Numpad digits/decimal remain unified with
-    main-row digits per egui#3653.
-  - **⏳ Gap (REVERTED 2026-07-06):** CapsLock/ScrollLock/NumLock **as keys**
-    (their `CSI 57358/57359/57360 u` transition events) are **not** delivered.
-    The transition is not observable off X11 (Wayland compositor consumes the
-    key; Windows/macOS expose a level, not an edge), so shipping it only on X11
-    would make one platform behave differently. Declined; tracked upstream
-    (egui#3653, winit#1426). The `KKP_*_CODEPOINT` constants stay defined in
-    `freminal-terminal-emulator` (spec table) — only the GUI delivery is absent.
-  - **⏳ Gap (no winit `KeyCode`, not egui):** ISO_Level3_Shift / ISO_Level5_Shift
-    (57453/57454) are still not delivered. The 114.5 recon confirmed the
-    blocker moved from egui to **winit itself**: winit 0.30.13's `KeyCode` enum
-    has no variant for these keys at all; the closest concept is the logical
-    `NamedKey::AltGraph`, which carries no physical-key identity to intercept.
-    Permanent, unscheduled gap pending upstream winit support.
-- **✅ Done (101.3):** F3 is normalized to `13 ~` under KKP (was `ESC O R` SS3,
-  which collides with CPR). The legacy (non-KKP) path keeps `ESC O R` for xterm
-  terminfo compatibility.
-- **✅ Done (Task 131.3, fixes B15): one stack per screen.** The primary and
-  alternate screens each keep their own mode stack (`ScreenScoped<KittyKeyboardStack>`),
-  and the active screen's stack is the one `CSI > u`, `CSI < u`, `CSI = u` and
-  `CSI ? u` act on. The alternate stack persists between alternate-screen
-  sessions, as kitty's `alt_key_encoding_flags` does, instead of being replaced by
-  a fresh one on entry. Before, a second `?1049h` moved the alternate stack over
-  the parked main stack and the main stack was lost. RIS **and DECSTR** clear both
-  stacks, as kitty's `do_screen_reset` does (DECSTR previously left them).
-- **Done (Task 147.4): S8C1T.** Every CSI or SS3 introducer the terminal generates,
-  kitty `CSI u` and `modifyOtherKeys` included, is `0x9B` / `0x8F` under S8C1T and
-  `ESC [` / `ESC O` otherwise. kitty has no S8C1T; freminal follows xterm's
-  per-introducer rule. Alt-prefixed text and VT52 mode stay 7-bit.
-- **Done (Task 147.24): legacy Alt+text.** While `?1036` is set (the default),
-  legacy Alt+text (Alt without Ctrl) sends `ESC` followed by the text. With any
-  kitty keyboard flag active the bytes are unchanged, and Alt on text keys is still
-  not encoded as `CSI u` (Task 137). macOS Option composes characters unless
-  `macos_option_as_alt` names the held Option side (Task 152); that side then
-  sends `ESC` plus the base character, with no Ctrl and no Cmd held (Alt elsewhere
-  needs no Ctrl).
-- **Done (Task 147.C1): mouse reports.** Mouse reports are sent as raw bytes, not
-  through the key encoder, so flag 8 (or flag 2) no longer re-encodes each byte of
-  a report as its own `CSI u`.
-- Conformant, do not touch: stack set/push/pop, `CSI ? u` query, XTGETTCAP `u`
-  (all tested). All 5 flag bits defined.
-- Base-layout sub-field always equals the key codepoint (no physical-layout map).
-- DA1 does not advertise kitty keyboard (correct — detection is via `CSI ? u`).
+- **Flag 4 (report alternate keys) alone.** The spec says the flag affects a key "only if a key
+  event was already going to be represented as an escape code due to one of the other
+  enhancements". The legacy `CSI u` fallback (for example Ctrl+Shift+a with only flag 4 set)
+  is not, so freminal sends `CSI 97;6u` without alternate keys; kitty adds them
+  (`CSI 97:65;6u`).
+- **Legacy Ctrl+Shift with a digit or punctuation key.** freminal sends
+  `CSI <unshifted key>;6u`, following the spec's legacy rule ("Any other combination of
+  modifiers with these keys is output as the appropriate CSI u escape code") and its example
+  table (Ctrl+Shift+3 is `CSI 51; 6 u`). kitty substitutes the shifted key and applies the
+  Ctrl table (Ctrl+Shift+2 is `0x00`, Ctrl+Shift+3 is `#`).
+- **Pure text (an input-method commit) under flags 8 and 16.** freminal sends
+  `CSI 0;;<code points>u`, the spec's form for text with no key ("the key number 0 must be
+  used to indicate a pure text event"). kitty writes the committed text raw. Under flag 8
+  alone, where the spec is silent, freminal follows kitty and sends the raw text.
+- **`?1036` (meta sends escape).** kitty has no such mode. With it reset, freminal ignores
+  Alt for legacy text keys, as xterm does.
+- **macOS Option with Ctrl or Cmd held.** winit applies the Option-as-Alt policy only when
+  neither Control nor Command is held, and then reports the key with Option ignored. freminal
+  drops Alt in that case in every encoding, so with `[keyboard] macos_option_as_alt` naming the
+  held Option side, Ctrl+Option+a is `CSI 97;5u` under a kitty flag rather than `CSI 97;7u`
+  (legacy: Ctrl+a, no `ESC` prefix).
 
----
+### Where the spec is silent and freminal follows kitty
+
+- Flag 2 alone selects the non-legacy forms (`CSI P`, `CSI A` under DECCKM), as with flag 1.
+- The base-layout key is omitted when it equals the key.
+- Modified Enter, Tab and Backspace under flag 1 are `CSI u`; unmodified they keep their legacy
+  bytes (the spec's exception exists so that `reset` can be typed).
+- A text key's release is reported under flag 2 without flag 8 (`CSI 97;1:3u`).
+- Associated text (flags 8 and 16) is omitted for a Ctrl, Alt, Super, Hyper or Meta chord.
+- Legacy Ctrl or Alt on a non-ASCII key: for exactly Ctrl, Alt or Ctrl+Alt, the base-layout key is
+  encoded when it is a legacy ASCII key (Ctrl+с on a Russian layout is `0x03`, Alt+с is `ESC c`);
+  every other case is `CSI <code point>;<m>u`.
+
+### freminal current-state: keyboard (Task 137, v0.13.1)
+
+- **Encoding.** Every key is described once, mode-free (`KeyEvent`: key identity, modifiers,
+  event type, text), and encoded per pane from the pane's modes (`KeyEvent::encode`). All five
+  progressive-enhancement flags are implemented; the legacy encoding follows the spec's tables,
+  including the Ctrl table (Ctrl+`-` is `-`), modified F3 as `CSI 13;m~`, Menu as `CSI 29~` and
+  `CSI u` for keys with no legacy form.
+- **Key identity.** The windowing layer records winit's identity for every key event (physical
+  key, location, logical key, key without modifiers, text, per-side modifiers) and the GUI builds
+  the event from it, so the unshifted key, the shifted key and the base-layout key are the
+  platform's, not guessed from the typed text. Composing modifiers (AltGr on Windows, macOS Option
+  not used as Alt) are removed.
+- **Modifiers.** Shift, Ctrl, Alt and Super come from the window's per-side tracker, including the
+  effect of a modifier key's own event; Hyper and Meta are tracked from their key events. The
+  `caps_lock` and `num_lock` bits are never set: winit exposes no lock state.
+- **Keys.** Modifier keys, lock keys (CapsLock, NumLock, ScrollLock, without the lock bits),
+  keypad keys (NumLock inferred from the key the layout reports; with NumLock on the keypad types
+  its characters, even in application keypad mode), media keys, F13–F35, Print Screen, Pause,
+  Menu, Hyper, Meta and AltGr (ISO_LEVEL3_SHIFT). Not deliverable: ISO_LEVEL5_SHIFT and
+  MEDIA_REVERSE (winit has no key for them).
+- **IME.** The terminal widget does not enable IME, so no commit reaches the encoder; the
+  pure-text path (`CSI 0;;<code points>u` under flags 8 and 16, raw UTF-8 otherwise) is ready for
+  Task 88.
+- **Broadcast input** encodes each key under each destination pane's own modes.
 
 ## Splitting text into cells
 

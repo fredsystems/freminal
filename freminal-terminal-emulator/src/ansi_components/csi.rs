@@ -224,7 +224,6 @@ impl AnsiCsiParser {
     ///
     /// # Errors
     /// Will return an error if the parser is in a finished state
-    #[tracing::instrument(level = "trace", skip_all)]
     pub fn push(&mut self, b: u8) -> ParserOutcome {
         match self.state {
             AnsiCsiParserState::Finished(_) | AnsiCsiParserState::InvalidFinished => {
@@ -340,7 +339,6 @@ impl AnsiCsiParser {
     ///
     /// # Errors
     /// Will return an error if the parser encounters an invalid state
-    #[tracing::instrument(level = "trace", skip_all)]
     pub fn ansiparser_inner_csi(
         &mut self,
         b: u8,

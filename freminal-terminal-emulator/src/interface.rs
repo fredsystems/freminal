@@ -45,7 +45,7 @@ type VisibleImages = (
 
 // Re-export input types from `input` so existing `interface::` import paths
 // continue to compile without modification.
-pub use crate::input::{KeyModifiers, TerminalInput, TerminalInputPayload, collect_text};
+pub use crate::input::{KeyModifiers, TerminalInputPayload};
 
 use conv2::ValueFrom;
 
@@ -64,7 +64,7 @@ use freminal_common::buffer_states::command_block::CommandBlock;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::{
     alternate_scroll::AlternateScroll, application_escape_key::ApplicationEscapeKey,
-    decarm::Decarm, decbkm::Decbkm, decckm::Decckm, keypad::KeypadMode, lnm::Lnm,
+    decanm::Decanm, decarm::Decarm, decbkm::Decbkm, decckm::Decckm, keypad::KeypadMode, lnm::Lnm,
     meta_sends_escape::MetaSendsEscape, mouse::MouseEncoding, mouse::MouseTrack,
     rl_bracket::RlBracket, s8c1t::S8c1t,
 };
@@ -82,6 +82,7 @@ struct SnapshotModeFields {
     repeat_keys: Decarm,
     cursor_key_app_mode: Decckm,
     keypad_app_mode: KeypadMode,
+    vt52_mode: Decanm,
     skip_draw: bool,
     modify_other_keys: u8,
     application_escape_key: ApplicationEscapeKey,
@@ -688,21 +689,10 @@ impl TerminalEmulator {
         self.extra_flatten_rows = 0;
     }
 
-    /// Write to the terminal
-    ///
-    /// # Errors
-    /// Will error if the terminal cannot be locked
-    pub fn write(&self, to_write: &TerminalInput) -> Result<(), InterfaceError> {
-        self.internal
-            .write(to_write)
-            .map_err(|e| InterfaceError::PtySendFailed(e.to_string()))
-    }
-
     /// Write raw bytes directly to the PTY write channel.
     ///
     /// Used by the PTY consumer thread to forward keyboard input bytes that
-    /// arrived via `InputEvent::Key(bytes)` without re-encoding them through
-    /// `TerminalInput`.
+    /// arrived via `InputEvent::Key(bytes)`, already encoded by the GUI.
     ///
     /// # Errors
     /// Returns an error if the send to the PTY write channel fails.
@@ -1049,6 +1039,7 @@ impl TerminalEmulator {
             repeat_keys: mode_fields.repeat_keys,
             cursor_key_app_mode: mode_fields.cursor_key_app_mode,
             keypad_app_mode: mode_fields.keypad_app_mode,
+            vt52_mode: mode_fields.vt52_mode,
             skip_draw: mode_fields.skip_draw,
             modify_other_keys: mode_fields.modify_other_keys,
             application_escape_key: mode_fields.application_escape_key,
@@ -1242,6 +1233,7 @@ impl TerminalEmulator {
             repeat_keys: self.internal.modes.repeat_keys,
             cursor_key_app_mode: self.internal.cursor_key_mode(),
             keypad_app_mode: self.internal.modes.keypad_mode,
+            vt52_mode: self.internal.handler.vt52_mode(),
             skip_draw: self.internal.skip_draw_always(),
             modify_other_keys: self.internal.handler.modify_other_keys_level(),
             application_escape_key: self.internal.handler.application_escape_key(),
@@ -1510,6 +1502,20 @@ mod tests {
 
         emu.handle_incoming_data(b"\x1bc");
         assert_eq!(emu.build_snapshot().s8c1t, S8c1t::SevenBit);
+    }
+
+    // ── build_snapshot: DECANM ────────────────────────────────────────────────
+
+    #[test]
+    fn build_snapshot_vt52_mode_follows_decanm() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
+
+        emu.handle_incoming_data(b"\x1b[?2l");
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Vt52);
+
+        emu.handle_incoming_data(b"\x1b<");
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
     }
 
     // ── time_until_sync_updates_timeout ───────────────────────────────────────
@@ -1905,36 +1911,57 @@ mod tests {
         }
     }
 
-    // ── write (TerminalInput) ────────────────────────────────────────────────
+    // ── key encoding under the modes the terminal publishes ─────────────────
 
-    #[test]
-    fn write_terminal_input_sends_bytes() {
-        let (emu, rx) = TerminalEmulator::new_headless(None);
-        while rx.try_recv().is_ok() {}
+    /// The bytes `key` encodes to under the modes `emu` publishes now.
+    fn encoded_under_published_modes(
+        emu: &mut TerminalEmulator,
+        key: &crate::input::KeyEvent,
+    ) -> Vec<u8> {
+        let modes = crate::input::EncodeModes::from_snapshot(&emu.build_snapshot());
+        match key.encode(&modes) {
+            TerminalInputPayload::Single(byte) => vec![byte],
+            TerminalInputPayload::Many(bytes) => bytes.to_vec(),
+            TerminalInputPayload::Owned(bytes) => bytes,
+        }
+    }
 
-        emu.write(&TerminalInput::Ascii(b'A')).unwrap();
-
-        match rx.try_recv() {
-            Ok(PtyWrite::Write(bytes)) => {
-                assert_eq!(bytes, b"A");
-            }
-            other => panic!("expected PtyWrite::Write with 'A', got: {other:?}"),
+    fn plain_press(key: crate::input::FunctionalKey) -> crate::input::KeyEvent {
+        crate::input::KeyEvent {
+            key: crate::input::KeyId::Functional(key),
+            mods: KeyModifiers::NONE,
+            event: crate::input::KeyEventType::Press,
+            text: None,
         }
     }
 
     #[test]
-    fn write_enter_sends_carriage_return() {
-        let (emu, rx) = TerminalEmulator::new_headless(None);
-        while rx.try_recv().is_ok() {}
+    fn cursor_key_encoding_follows_decckm_and_s8c1t_set_through_the_stream() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let up = plain_press(crate::input::FunctionalKey::Up);
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x1b[A");
 
-        emu.write(&TerminalInput::Enter).unwrap();
+        emu.handle_incoming_data(b"\x1b G");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x9bA");
 
-        match rx.try_recv() {
-            Ok(PtyWrite::Write(bytes)) => {
-                assert!(!bytes.is_empty(), "Enter should produce non-empty bytes");
-            }
-            other => panic!("expected PtyWrite::Write for Enter, got: {other:?}"),
-        }
+        emu.handle_incoming_data(b"\x1b[?1h");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x8fA");
+
+        emu.handle_incoming_data(b"\x1b F");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x1bOA");
+    }
+
+    #[test]
+    fn enter_encoding_follows_lnm_set_through_the_stream() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let enter = plain_press(crate::input::FunctionalKey::Enter);
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r");
+
+        emu.handle_incoming_data(b"\x1b[20h");
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r\n");
+
+        emu.handle_incoming_data(b"\x1b[20l");
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r");
     }
 
     // ── echo_off_atomic ────────────────────────────────────────────────────────

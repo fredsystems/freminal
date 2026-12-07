@@ -3,371 +3,46 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Golden vectors for key encoding, with a ratchet on the deviations.
+//! Golden vectors for key encoding, with a ratchet on the deviations, run at the
+//! encoder level.
 //!
-//! Each vector is a key event (or an encoder call), the terminal modes it is made
-//! under, and the bytes the kitty keyboard protocol specification, xterm's
-//! `ctlseqs` or kitty's recorded behaviour give for it. The harness feeds every
-//! vector through the same path the GUI takes today and compares the bytes.
+//! Each vector is a key event, the terminal modes it is made under, and the bytes the kitty keyboard protocol specification, xterm's
+//! `ctlseqs` or kitty's recorded behaviour give for it. The table, the ratchet and
+//! the vocabulary live in `freminal_terminal_emulator::test_support`, so the GUI
+//! crate can run the same vectors through its real key path against lists of its
+//! own. This harness hands every vector to `KeyEvent::encode`, against the
+//! encoder's lists.
 //!
 //! The ratchet is what makes the table useful while the encoder is still being
 //! fixed:
 //!
 //! - a vector that is not in a list must match its expected bytes;
-//! - a vector in `KNOWN_DEVIATIONS` must still mismatch and must still produce
+//! - a vector in a deviations list must still mismatch and must still produce
 //!   exactly the bytes pinned for it, so a fix has to delete its entry and a
 //!   change that is still wrong is noticed;
-//! - a vector in `OPEN` or `ACCEPTED_DIVERGENCES` has no single right answer, so
-//!   only the bytes it produces today are pinned;
-//! - a vector in `UNREPRESENTABLE` must still be something the GUI cannot send.
+//! - a vector in an open or accepted list has no single right answer, so only the
+//!   bytes it produces today are pinned;
+//! - a vector in an unrepresentable list must still be something that cannot be
+//!   given to the encoder.
 //!
 //! The failures of one run are collected and reported together.
 
-use std::collections::HashMap;
-
-#[path = "kitty_keyboard_vectors/deviations.rs"]
-mod deviations;
-#[path = "kitty_keyboard_vectors/lowering.rs"]
-mod lowering;
-#[path = "kitty_keyboard_vectors/model.rs"]
-mod model;
-#[path = "kitty_keyboard_vectors/vectors.rs"]
-mod vectors;
-
-use deviations::{
-    ACCEPTED_DIVERGENCES, AcceptedDivergence, KNOWN_DEVIATIONS, KnownDeviation, OPEN, OpenQuestion,
-    UNREPRESENTABLE, UnrepresentableKey, is_allowed_tag, is_open_question,
-};
-use model::{Expect, Outcome, Vector};
-
-/// The four lists the ratchet reads.
-struct Lists<'a> {
-    known: &'a [KnownDeviation],
-    open: &'a [OpenQuestion],
-    accepted: &'a [AcceptedDivergence],
-    unrepresentable: &'a [UnrepresentableKey],
-}
-
-/// The lists the repository ships.
-const SHIPPED: Lists<'static> = Lists {
-    known: KNOWN_DEVIATIONS,
-    open: OPEN,
-    accepted: ACCEPTED_DIVERGENCES,
-    unrepresentable: UNREPRESENTABLE,
+use freminal_terminal_emulator::test_support::kitty_key_vectors::{
+    ratchet::{Lists, OPEN_QUESTIONS, check_with, label_problems, report},
+    vectors,
 };
 
-/// A vector's entry in one of the lists.
-#[derive(Clone, Copy)]
-enum Listing<'a> {
-    Known(&'a KnownDeviation),
-    Open(&'a OpenQuestion),
-    Accepted(&'a AcceptedDivergence),
-    Unrepresentable,
-}
+#[path = "kitty_keyboard_vectors/encoder.rs"]
+mod encoder;
 
-impl Listing<'_> {
-    const fn list_name(&self) -> &'static str {
-        match self {
-            Self::Known(_) => "KNOWN_DEVIATIONS",
-            Self::Open(_) => "OPEN",
-            Self::Accepted(_) => "ACCEPTED_DIVERGENCES",
-            Self::Unrepresentable => "UNREPRESENTABLE",
-        }
-    }
-}
-
-/// An empty modifier field (`;;`) inside a CSI sequence means the same as `1`, so it
-/// is compared as `;1;`. A sequence runs from `ESC [` to its final byte (0x40 to
-/// 0x7E); `;;` anywhere else, such as in plain text, is left alone.
-fn normalise(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut in_csi = false;
-    for (index, &byte) in bytes.iter().enumerate() {
-        out.push(byte);
-        if in_csi {
-            if (0x40..=0x7e).contains(&byte) {
-                in_csi = false;
-            } else if byte == b';' && bytes.get(index + 1) == Some(&b';') {
-                out.push(b'1');
-            }
-        } else if byte == b'[' && index > 0 && bytes.get(index - 1) == Some(&0x1b) {
-            in_csi = true;
-        }
-    }
-    out
-}
-
-fn shown(bytes: &[u8]) -> String {
-    format!("`{}`", bytes.escape_ascii())
-}
-
-/// Index the vectors by id, recording every duplicate.
-fn index_vectors<'a>(
-    vectors: &'a [Vector],
-    failures: &mut Vec<String>,
-) -> HashMap<&'a str, &'a Vector> {
-    let mut index = HashMap::new();
-    for vector in vectors {
-        if index.insert(vector.id.as_str(), vector).is_some() {
-            failures.push(format!("{}: the id appears twice in the table", vector.id));
-        }
-    }
-    index
-}
-
-/// Add one list entry, checking that the vector exists, is listed only once and has
-/// a known tag.
-fn register<'a>(
-    listing: Listing<'a>,
-    id: &'static str,
-    tag: Option<&'static str>,
-    index: &HashMap<&str, &Vector>,
-    registry: &mut HashMap<&'a str, Listing<'a>>,
-    failures: &mut Vec<String>,
-) {
-    if !index.contains_key(id) {
-        failures.push(format!(
-            "{id}: listed in {} but not in the table",
-            listing.list_name()
-        ));
-    }
-    if let Some(tag) = tag
-        && !is_allowed_tag(tag)
-    {
-        failures.push(format!(
-            "{id}: the tag `{tag}` in {} is not a known finding label",
-            listing.list_name()
-        ));
-    }
-    if let Some(previous) = registry.insert(id, listing) {
-        failures.push(format!(
-            "{id}: listed in {} and in {}; a vector belongs to one list",
-            previous.list_name(),
-            listing.list_name()
-        ));
-    }
-}
-
-fn build_registry<'a>(
-    lists: &Lists<'a>,
-    index: &HashMap<&str, &Vector>,
-    failures: &mut Vec<String>,
-) -> HashMap<&'a str, Listing<'a>> {
-    let mut registry = HashMap::new();
-    for entry in lists.known {
-        register(
-            Listing::Known(entry),
-            entry.id,
-            Some(entry.tag),
-            index,
-            &mut registry,
-            failures,
-        );
-    }
-    for entry in lists.open {
-        if !is_open_question(entry.question) {
-            failures.push(format!(
-                "{}: the question `{}` in OPEN is not an open question (Q5, the empty modifier field, was resolved)",
-                entry.id, entry.question
-            ));
-        }
-        register(
-            Listing::Open(entry),
-            entry.id,
-            None,
-            index,
-            &mut registry,
-            failures,
-        );
-    }
-    for entry in lists.accepted {
-        register(
-            Listing::Accepted(entry),
-            entry.id,
-            None,
-            index,
-            &mut registry,
-            failures,
-        );
-    }
-    for entry in lists.unrepresentable {
-        register(
-            Listing::Unrepresentable,
-            entry.id,
-            Some(entry.tag),
-            index,
-            &mut registry,
-            failures,
-        );
-    }
-    registry
-}
-
-/// Check a vector that is in no list: it must match.
-fn check_unlisted(vector: &Vector, outcome: &Outcome, failures: &mut Vec<String>) {
-    let id = &vector.id;
-    let Some(actual) = outcome.bytes() else {
-        failures.push(format!(
-            "{id}: lowers to {} but is not in UNREPRESENTABLE",
-            outcome.describe()
-        ));
-        return;
-    };
-    match &vector.expected {
-        Expect::Undecided => failures.push(format!(
-            "{id}: has no single expected answer but is in neither OPEN nor ACCEPTED_DIVERGENCES"
-        )),
-        Expect::Bytes(expected) if normalise(actual) != normalise(expected) => {
-            failures.push(format!(
-                "{id}: expected {} ({}), got {} under [{}]; fix the encoder, or add it to \
-                 KNOWN_DEVIATIONS with its finding tag",
-                shown(expected),
-                vector.source.label(),
-                outcome.describe(),
-                vector.modes.describe()
-            ));
-        }
-        Expect::Bytes(_) => {}
-    }
-}
-
-/// Check a vector in `KNOWN_DEVIATIONS`: still wrong, and wrong in the pinned way.
-fn check_known(
-    vector: &Vector,
-    entry: &KnownDeviation,
-    outcome: &Outcome,
-    failures: &mut Vec<String>,
-) {
-    let id = &vector.id;
-    let Some(actual) = outcome.bytes() else {
-        failures.push(format!(
-            "{id}: in KNOWN_DEVIATIONS but lowers to {}; move it to UNREPRESENTABLE or remove it",
-            outcome.describe()
-        ));
-        return;
-    };
-    let Expect::Bytes(expected) = &vector.expected else {
-        failures.push(format!(
-            "{id}: in KNOWN_DEVIATIONS but has no expected bytes; it belongs in OPEN"
-        ));
-        return;
-    };
-    if normalise(actual) == normalise(expected) {
-        failures.push(format!(
-            "{id}: now matches its expected bytes {}; remove its KNOWN_DEVIATIONS entry ({})",
-            shown(expected),
-            entry.tag
-        ));
-    } else if normalise(actual) != normalise(entry.today_bytes) {
-        failures.push(format!(
-            "{id}: still deviates ({}) but the bytes changed: pinned {}, now {}; \
-             update today_bytes if the new output is also wrong",
-            entry.tag,
-            shown(entry.today_bytes),
-            outcome.describe()
-        ));
-    }
-}
-
-/// Check that a vector with no single right answer still produces `pinned`. `note`
-/// says why there is no single answer, for the failure message.
-fn check_pinned(
-    vector: &Vector,
-    list: &str,
-    note: &str,
-    pinned: &[u8],
-    outcome: &Outcome,
-    failures: &mut Vec<String>,
-) {
-    let id = &vector.id;
-    let Some(actual) = outcome.bytes() else {
-        failures.push(format!(
-            "{id}: in {list} but lowers to {}",
-            outcome.describe()
-        ));
-        return;
-    };
-    if normalise(actual) != normalise(pinned) {
-        failures.push(format!(
-            "{id}: in {list} ({note}) and its bytes changed: pinned {}, now {} under [{}]",
-            shown(pinned),
-            outcome.describe(),
-            vector.modes.describe()
-        ));
-    }
-}
-
-/// A vector in `OPEN` or `ACCEPTED_DIVERGENCES` has no single right answer, so it
-/// must not carry expected bytes: a row with bytes would let the table claim an
-/// answer the list says does not exist.
-fn check_has_no_expected_bytes(vector: &Vector, list: &str, failures: &mut Vec<String>) {
-    if matches!(vector.expected, Expect::Bytes(_)) {
-        failures.push(format!(
-            "{}: in {list} but has expected bytes; make the row Expect::Undecided, or \
-             take it out of {list}",
-            vector.id
-        ));
-    }
-}
-
-/// Check a vector in `UNREPRESENTABLE`: the GUI still cannot send it.
-fn check_unrepresentable(vector: &Vector, outcome: &Outcome, failures: &mut Vec<String>) {
-    if !matches!(outcome, Outcome::Unrepresentable(_)) {
-        failures.push(format!(
-            "{}: in UNREPRESENTABLE but now lowers to {}; remove its entry and check the bytes",
-            vector.id,
-            outcome.describe()
-        ));
-    }
-}
-
-/// Run every vector and compare it with the lists. Returns every failure.
-fn check(vectors: &[Vector], lists: &Lists<'_>) -> Vec<String> {
-    let mut failures = Vec::new();
-    let index = index_vectors(vectors, &mut failures);
-    let registry = build_registry(lists, &index, &mut failures);
-    for vector in vectors {
-        let outcome = lowering::run(vector);
-        match registry.get(vector.id.as_str()) {
-            None => check_unlisted(vector, &outcome, &mut failures),
-            Some(Listing::Known(entry)) => check_known(vector, entry, &outcome, &mut failures),
-            Some(Listing::Open(entry)) => {
-                check_has_no_expected_bytes(vector, "OPEN", &mut failures);
-                check_pinned(
-                    vector,
-                    "OPEN",
-                    &format!("{}: {}", entry.question, entry.candidates),
-                    entry.today_bytes,
-                    &outcome,
-                    &mut failures,
-                );
-            }
-            Some(Listing::Accepted(entry)) => {
-                check_has_no_expected_bytes(vector, "ACCEPTED_DIVERGENCES", &mut failures);
-                check_pinned(
-                    vector,
-                    "ACCEPTED_DIVERGENCES",
-                    entry.policy,
-                    entry.today_bytes,
-                    &outcome,
-                    &mut failures,
-                );
-            }
-            Some(Listing::Unrepresentable) => {
-                check_unrepresentable(vector, &outcome, &mut failures);
-            }
-        }
-    }
-    failures
-}
-
-fn report(failures: &[String]) -> String {
-    format!(
-        "{} golden-vector failure(s):\n  {}",
-        failures.len(),
-        failures.join("\n  ")
-    )
-}
+/// The lists for the key-event encoder.
+const ENCODER_SHIPPED: Lists<'static> = Lists {
+    known: encoder::ENCODER_DEVIATIONS,
+    open: encoder::ENCODER_OPEN,
+    accepted: encoder::ENCODER_ACCEPTED,
+    unrepresentable: encoder::ENCODER_UNREPRESENTABLE,
+    questions: &OPEN_QUESTIONS,
+};
 
 /// The rows the golden-vector table is made of. Every one must appear.
 const TABLE_ROWS: &[&str] = &[
@@ -384,7 +59,7 @@ const TABLE_ROWS: &[&str] = &[
     "L01", "L02", "Y01", "Y02", "Y03", "Y04", "Y06", "U01", "U02", "U03", "U04", "U05", "U06",
     "U07", "U08", "U10", "U11", "U12", "U13", "U14", "U15", "U16", "R01", "R02", "R03", "R04",
     "R05", "R07", "X01", "X02", "X03", "X04", "X05", "X06", "X07", "X08", "X09", "X11", "O01",
-    "O03", "O04", "O05", "O06",
+    "O03", "O04", "O05", "O06", "O07", "O08",
 ];
 
 /// The table row an id belongs to: the leading letters and digits.
@@ -393,8 +68,9 @@ fn row_of(id: &str) -> &str {
 }
 
 #[test]
-fn every_vector_matches_or_is_a_listed_deviation() {
-    let failures = check(&vectors::all_vectors(), &SHIPPED);
+fn every_key_vector_matches_or_is_a_listed_encoder_deviation() {
+    let key_vectors = vectors::all_vectors();
+    let failures = check_with(&key_vectors, &ENCODER_SHIPPED, encoder::run);
     assert!(failures.is_empty(), "{}", report(&failures));
 }
 
@@ -422,48 +98,45 @@ fn the_table_has_no_unexpected_row() {
 
 #[test]
 fn every_tag_and_question_label_has_a_meaning_and_is_unique() {
-    let tags: Vec<(&str, &str)> = deviations::ALLOWED_TAGS.to_vec();
-    let questions: Vec<(&str, &str)> = deviations::OPEN_QUESTIONS.to_vec();
-    for (kind, table) in [("tag", tags), ("question", questions)] {
-        let mut seen = std::collections::HashSet::new();
-        for (label, meaning) in table {
-            assert!(
-                !meaning.trim().is_empty(),
-                "the {kind} `{label}` has no meaning"
-            );
-            assert!(seen.insert(label), "the {kind} `{label}` appears twice");
-        }
-    }
+    let problems = label_problems();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 mod harness {
     //! The ratchet and the normaliser, tested on small fake tables so that a change to
     //! the shipped lists cannot hide a defect in the harness.
 
-    use super::{Lists, check, normalise};
-    use crate::lowering::run;
-    use crate::model::{Expect, Key, KeyEvent, Modes, Mods, Outcome, Source, Vector};
-    use freminal_terminal_emulator::input::{KeyEventMeta, TerminalInput};
+    use super::encoder::run;
+    use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
+        Expect, Key, KeyEvent, Modes, Mods, Source, Vector,
+    };
+    use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
+        AcceptedDivergence, KnownDeviation, Lists, OpenQuestion, UnrepresentableKey, check_with,
+        normalise,
+    };
 
-    use crate::deviations::{AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey};
+    /// Run `vectors` through the encoder.
+    fn check(vectors: &[Vector], lists: &Lists<'_>) -> Vec<String> {
+        check_with(vectors, lists, run)
+    }
 
     /// A vector that sends `a` as plain text: the encoder produces `a`.
     fn sends_a(id: &str, expected: &[u8]) -> Vector {
-        Vector::encoder(
+        Vector::key(
             id,
-            TerminalInput::Ascii(b'a'),
-            KeyEventMeta::PRESS,
+            KeyEvent::press(Key::PureText, Mods::NONE).text("a"),
             Modes::DEFAULT,
             Expect::Bytes(expected.to_vec()),
             Source::Spec,
         )
     }
 
-    /// A key event the GUI cannot send: Hyper has no source.
-    fn hyper_key(id: &str) -> Vector {
+    /// A key event the encoder cannot be given: `F36` is outside the protocol's
+    /// function keys.
+    fn unrepresentable_key(id: &str) -> Vector {
         Vector::key(
             id,
-            KeyEvent::press(Key::PureText, Mods::HYPER).text("a"),
+            KeyEvent::press(Key::Function(36), Mods::NONE),
             Modes::DEFAULT,
             Expect::Bytes(b"a".to_vec()),
             Source::Spec,
@@ -475,6 +148,7 @@ mod harness {
         open: &[],
         accepted: &[],
         unrepresentable: &[],
+        questions: &[("QT", "a question for the ratchet's own tests")],
     };
 
     const fn known(id: &'static str, tag: &'static str, today: &'static [u8]) -> KnownDeviation {
@@ -616,7 +290,7 @@ mod harness {
     fn an_open_or_accepted_vector_without_expected_bytes_passes() {
         let open = [OpenQuestion {
             id: "T1",
-            question: "Q1",
+            question: "QT",
             candidates: "",
             today_bytes: b"a",
         }];
@@ -704,7 +378,13 @@ mod harness {
             },
             OpenQuestion {
                 id: "T3",
-                question: "Q6",
+                question: "Q7",
+                candidates: "",
+                today_bytes: b"a",
+            },
+            OpenQuestion {
+                id: "T4",
+                question: "QT",
                 candidates: "",
                 today_bytes: b"a",
             },
@@ -713,7 +393,7 @@ mod harness {
             open: &open,
             ..NO_LISTS
         };
-        let vectors: Vec<Vector> = ["T1", "T2", "T3"]
+        let vectors: Vec<Vector> = ["T1", "T2", "T3", "T4"]
             .into_iter()
             .map(|id| {
                 let mut vector = sends_a(id, b"a");
@@ -722,9 +402,10 @@ mod harness {
             })
             .collect();
         let report = failures_with(&vectors, &lists);
-        assert_eq!(report.lines().count(), 2, "{report}");
+        assert_eq!(report.lines().count(), 3, "{report}");
         assert!(report.contains("T1: the question `Q5`"), "{report}");
         assert!(report.contains("T2: the question `Q18`"), "{report}");
+        assert!(report.contains("T3: the question `Q7`"), "{report}");
     }
 
     #[test]
@@ -747,7 +428,7 @@ mod harness {
 
     #[test]
     fn an_unrepresentable_vector_must_be_listed() {
-        let report = failures_with(&[hyper_key("T1")], &NO_LISTS);
+        let report = failures_with(&[unrepresentable_key("T1")], &NO_LISTS);
         assert!(report.contains("not in UNREPRESENTABLE"), "{report}");
     }
 
@@ -767,10 +448,10 @@ mod harness {
             unrepresentable: &listed,
             ..NO_LISTS
         };
-        let report = failures_with(&[hyper_key("T1"), sends_a("T2", b"a")], &lists);
+        let report = failures_with(&[unrepresentable_key("T1"), sends_a("T2", b"a")], &lists);
         assert!(!report.contains("T1"), "{report}");
         assert!(
-            report.contains("T2: in UNREPRESENTABLE but now lowers"),
+            report.contains("T2: in UNREPRESENTABLE but now produces"),
             "{report}"
         );
     }
@@ -786,61 +467,5 @@ mod harness {
             &NO_LISTS,
         );
         assert_eq!(report.lines().count(), 3, "{report}");
-    }
-
-    /// What the lowering produces for a US-layout key with `mods` held.
-    fn lowered_bytes(key: char, mods: Mods, text: &'static str, flags: u32) -> Outcome {
-        let key = Key::Text(crate::model::TextKey {
-            unshifted: key,
-            shifted: key.to_ascii_uppercase(),
-            physical: key,
-        });
-        let vector = Vector::key(
-            "probe",
-            KeyEvent::press(key, mods).text(text),
-            Modes::DEFAULT.flags(flags),
-            Expect::Undecided,
-            Source::Spec,
-        );
-        run(&vector)
-    }
-
-    #[test]
-    fn ctrl_j_is_a_line_feed_under_every_flag() {
-        for flags in [0, 1, 8] {
-            assert_eq!(
-                lowered_bytes('j', Mods::CTRL, "", flags),
-                Outcome::Bytes(b"\n".to_vec()),
-                "flags {flags}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_lone_ctrl_v_is_consumed_as_paste() {
-        assert!(matches!(
-            lowered_bytes('v', Mods::CTRL, "", 0),
-            Outcome::Dropped(_)
-        ));
-    }
-
-    #[test]
-    fn super_does_not_suppress_text_on_the_host() {
-        assert_eq!(
-            lowered_bytes('a', Mods::SUPER, "a", 0),
-            Outcome::Bytes(b"a".to_vec())
-        );
-    }
-
-    #[test]
-    fn alt_text_gets_the_escape_prefix_only_without_a_kitty_flag() {
-        assert_eq!(
-            lowered_bytes('a', Mods::ALT, "a", 0),
-            Outcome::Bytes(b"\x1ba".to_vec())
-        );
-        assert_eq!(
-            lowered_bytes('a', Mods::ALT, "a", 1),
-            Outcome::Bytes(b"a".to_vec())
-        );
     }
 }

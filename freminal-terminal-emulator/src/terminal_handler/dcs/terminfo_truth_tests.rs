@@ -6,19 +6,22 @@
 //! The table of truth: `res/freminal.ti` against what freminal actually does.
 //!
 //! The terminfo entry makes claims the code must back: XTGETTCAP answers
-//! (`lookup_termcap` in `dcs.rs`) and key sequences (the input encoder).  These
+//! (`lookup_termcap` in `dcs.rs`) and key sequences (`KeyEvent::encode`).  These
 //! tests parse the entry and fail when either side drifts.
 
 use std::collections::BTreeMap;
 
 use freminal_common::buffer_states::modes::{
-    application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm, lnm::Lnm,
-    s8c1t::S8c1t,
+    application_escape_key::ApplicationEscapeKey, decanm::Decanm, decbkm::Decbkm, decckm::Decckm,
+    keypad::KeypadMode, lnm::Lnm, meta_sends_escape::MetaSendsEscape, s8c1t::S8c1t,
 };
 use freminal_common::terminfo_source::{FREMINAL_TI, parse_terminfo_entry};
 
 use super::TerminalHandler;
-use crate::input::{KeyEventMeta, KeyModifiers, TerminalInput, TerminalInputPayload};
+use crate::input::{
+    EncodeModes, FocusReport, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventType, KeyId,
+    KeyModifiers, KeypadKey, TerminalInputPayload,
+};
 
 /// The `TERM` handed to `lookup_termcap` where the test is not about `TN`.
 const TEST_TERM: &str = "xterm-freminal";
@@ -241,52 +244,51 @@ fn terminfo_entry_omits_unimplemented_and_unverified_capabilities() {
     );
 }
 
-/// Key capabilities the entry declares that the input encoder cannot send, so
-/// the table-of-truth check leaves them unasserted. Each needs a reason; a
-/// name that stops being declared, or that becomes checkable, fails the test.
-const DECLARED_NOT_SENT: [(&str, &str); 2] = [
-    (
-        "kcbt",
-        "Shift+Tab: the encoder has no back-tab input (`TerminalInput::Tab` carries no modifiers)",
-    ),
-    (
-        "kmous",
-        "not a key: the mouse-report prefix, produced by the mouse encoder rather than the \
-         keyboard encoder",
-    ),
-];
-
-/// The GUI source file holding the tests named in [`CHECKED_IN_GUI`].
-const GUI_INPUT_SOURCE: &str = include_str!("../../../../freminal/src/gui/terminal/input.rs");
-
-/// Key capabilities that are sent, but by an encoder on the GUI side that this
-/// crate cannot reach (it must not depend on the `freminal` binary crate): the
-/// capability, why, and the GUI test that compares the encoder's bytes with the
-/// value parsed from `res/freminal.ti`. The test checks that the named test
-/// still exists.
-const CHECKED_IN_GUI: [(&str, &str, &str); 1] = [(
-    "kent",
-    "keypad Enter in application keypad mode (SS3 M) is encoded by the GUI's raw-key keypad \
-     path, not by `TerminalInput::to_payload`",
-    "keypad_enter_matches_terminfo_kent",
+/// Key capabilities the entry declares that the key encoder does not send, so
+/// the table-of-truth check leaves them unasserted. Each needs a reason; a name
+/// that stops being declared, or that becomes checkable, fails the test.
+const DECLARED_NOT_SENT: [(&str, &str); 1] = [(
+    "kmous",
+    "not a key: the mouse-report prefix, produced by the mouse encoder rather than the \
+     keyboard encoder",
 )];
 
-/// The bytes the input encoder sends for `input`.
-fn encoded(input: &TerminalInput, decckm: Decckm) -> Vec<u8> {
-    match input.to_payload(
-        decckm,
-        0,
-        ApplicationEscapeKey::Reset,
-        Decbkm::BackarrowSendsDel,
-        Lnm::LineFeed,
-        0,
-        S8c1t::SevenBit,
-        &KeyEventMeta::PRESS,
-    ) {
+/// The bytes of an encoder payload.
+fn payload_bytes(payload: TerminalInputPayload) -> Vec<u8> {
+    match payload {
         TerminalInputPayload::Single(b) => vec![b],
         TerminalInputPayload::Many(bs) => bs.to_vec(),
         TerminalInputPayload::Owned(bs) => bs,
     }
+}
+
+/// The modes a key is encoded under: the defaults, except the two the key
+/// capabilities depend on.
+const fn encode_modes(decckm: Decckm, keypad: KeypadMode) -> EncodeModes {
+    EncodeModes {
+        cursor_key_app_mode: decckm,
+        keypad_app_mode: keypad,
+        modify_other_keys: 0,
+        application_escape_key: ApplicationEscapeKey::Reset,
+        backarrow_sends_bs: Decbkm::BackarrowSendsDel,
+        line_feed_mode: Lnm::LineFeed,
+        s8c1t: S8c1t::SevenBit,
+        kitty_keyboard_flags: 0,
+        meta_sends_escape: MetaSendsEscape::Set,
+        vt52: Decanm::Ansi,
+    }
+}
+
+/// The bytes `KeyEvent::encode` gives for a press of `key` with `held`
+/// modifiers under the modes `under`.
+fn key_bytes(key: FunctionalKey, held: KeyModifiers, under: &EncodeModes) -> Vec<u8> {
+    let event = KeyEvent {
+        key: KeyId::Functional(key),
+        mods: held,
+        event: KeyEventType::Press,
+        text: None,
+    };
+    payload_bytes(event.encode(under))
 }
 
 /// Modifiers for the xterm parameter `n` (`n = 1 + shift + 2 * alt + 4 * ctrl`).
@@ -303,27 +305,31 @@ fn modifiers_for_param(n: u8) -> KeyModifiers {
 /// Capability name to the bytes the encoder sends for it.
 type KeyCapabilities = BTreeMap<String, Vec<u8>>;
 
-fn expect(expected: &mut KeyCapabilities, name: &str, input: &TerminalInput, decckm: Decckm) {
-    let previous = expected.insert(name.to_string(), encoded(input, decckm));
+fn expect(expected: &mut KeyCapabilities, name: &str, bytes: Vec<u8>) {
+    let previous = expected.insert(name.to_string(), bytes);
     assert!(previous.is_none(), "{name} is checked twice");
 }
+
+/// The modes for every key but the application-mode ones.
+const NORMAL: EncodeModes = encode_modes(Decckm::Ansi, KeypadMode::Numeric);
+/// The modes `smkx` selects: application cursor keys and application keypad.
+const APPLICATION: EncodeModes = encode_modes(Decckm::Application, KeypadMode::Application);
 
 /// The modified editing and cursor keys: the bare `kXXX` name is Shift (param 2)
 /// and `kXXX3` to `kXXX7` are params 3 to 7.  Shift+Down and Shift+Up are also
 /// the scroll-forward (`kind`) and scroll-reverse (`kri`) keys.
 fn add_modified_families(expected: &mut KeyCapabilities) {
-    type Key = fn(KeyModifiers) -> TerminalInput;
-    let families: [(&str, Key); 10] = [
-        ("kDC", TerminalInput::Delete),
-        ("kDN", TerminalInput::ArrowDown),
-        ("kEND", TerminalInput::End),
-        ("kHOM", TerminalInput::Home),
-        ("kIC", TerminalInput::Insert),
-        ("kLFT", TerminalInput::ArrowLeft),
-        ("kNXT", TerminalInput::PageDown),
-        ("kPRV", TerminalInput::PageUp),
-        ("kRIT", TerminalInput::ArrowRight),
-        ("kUP", TerminalInput::ArrowUp),
+    let families: [(&str, FunctionalKey); 10] = [
+        ("kDC", FunctionalKey::Delete),
+        ("kDN", FunctionalKey::Down),
+        ("kEND", FunctionalKey::End),
+        ("kHOM", FunctionalKey::Home),
+        ("kIC", FunctionalKey::Insert),
+        ("kLFT", FunctionalKey::Left),
+        ("kNXT", FunctionalKey::PageDown),
+        ("kPRV", FunctionalKey::PageUp),
+        ("kRIT", FunctionalKey::Right),
+        ("kUP", FunctionalKey::Up),
     ];
     for (prefix, key) in families {
         for n in 2_u8..=7 {
@@ -332,46 +338,61 @@ fn add_modified_families(expected: &mut KeyCapabilities) {
             } else {
                 format!("{prefix}{n}")
             };
-            let input = key(modifiers_for_param(n));
-            expect(expected, &name, &input, Decckm::Ansi);
+            expect(
+                expected,
+                &name,
+                key_bytes(key, modifiers_for_param(n), &NORMAL),
+            );
         }
     }
 
     let shift = modifiers_for_param(2);
-    for (name, input) in [
-        ("kind", TerminalInput::ArrowDown(shift)),
-        ("kri", TerminalInput::ArrowUp(shift)),
-    ] {
-        expect(expected, name, &input, Decckm::Ansi);
+    for (name, key) in [("kind", FunctionalKey::Down), ("kri", FunctionalKey::Up)] {
+        expect(expected, name, key_bytes(key, shift, &NORMAL));
     }
 }
 
-/// The unmodified editing keys, backspace, focus reports, and the cursor and
-/// home/end keys.  The latter are declared as the application-mode (`smkx`)
-/// sequences, so the encoder is asked in application cursor mode.
+/// The unmodified editing keys, Shift+Tab, backspace, focus reports, keypad
+/// Enter, and the cursor and home/end keys.  The latter, and keypad Enter, are
+/// declared as the application-mode (`smkx`) sequences, so the encoder is asked
+/// in application cursor and keypad mode.
 fn add_plain_keys(expected: &mut KeyCapabilities) {
     let none = KeyModifiers::NONE;
-    for (name, input) in [
-        ("kich1", TerminalInput::Insert(none)),
-        ("kdch1", TerminalInput::Delete(none)),
-        ("kpp", TerminalInput::PageUp(none)),
-        ("knp", TerminalInput::PageDown(none)),
-        ("kbs", TerminalInput::Backspace),
-        ("kxIN", TerminalInput::InFocus),
-        ("kxOUT", TerminalInput::LostFocus),
+    for (name, key, mods) in [
+        ("kich1", FunctionalKey::Insert, none),
+        ("kdch1", FunctionalKey::Delete, none),
+        ("kpp", FunctionalKey::PageUp, none),
+        ("knp", FunctionalKey::PageDown, none),
+        ("kbs", FunctionalKey::Backspace, none),
+        ("kcbt", FunctionalKey::Tab, modifiers_for_param(2)),
     ] {
-        expect(expected, name, &input, Decckm::Ansi);
+        expect(expected, name, key_bytes(key, mods, &NORMAL));
     }
-    for (name, input) in [
-        ("khome", TerminalInput::Home(none)),
-        ("kend", TerminalInput::End(none)),
-        ("kcuu1", TerminalInput::ArrowUp(none)),
-        ("kcud1", TerminalInput::ArrowDown(none)),
-        ("kcuf1", TerminalInput::ArrowRight(none)),
-        ("kcub1", TerminalInput::ArrowLeft(none)),
+    // A focus report is not a key event: it is the one `k*` capability that
+    // `FocusReport` encodes.
+    for (name, report) in [("kxIN", FocusReport::Gained), ("kxOUT", FocusReport::Lost)] {
+        expect(
+            expected,
+            name,
+            payload_bytes(report.encode(S8c1t::SevenBit)),
+        );
+    }
+    for (name, key) in [
+        ("khome", FunctionalKey::Home),
+        ("kend", FunctionalKey::End),
+        ("kcuu1", FunctionalKey::Up),
+        ("kcud1", FunctionalKey::Down),
+        ("kcuf1", FunctionalKey::Right),
+        ("kcub1", FunctionalKey::Left),
+        ("kent", FunctionalKey::Keypad(KeypadKey::Enter)),
     ] {
-        expect(expected, name, &input, Decckm::Application);
+        expect(expected, name, key_bytes(key, none, &APPLICATION));
     }
+}
+
+/// `F1` to `F35` as a function key.
+fn function(number: u8) -> FunctionalKey {
+    FunctionalKey::F(FunctionKeyNumber::new(number).expect("a function key number in 1..=35"))
 }
 
 /// `kf1` to `kf12` are the unmodified F1 to F12.  `kf13` to `kf63` follow the
@@ -382,8 +403,7 @@ fn add_function_keys(expected: &mut KeyCapabilities) {
         expect(
             expected,
             &format!("kf{number}"),
-            &TerminalInput::FunctionKey(number, KeyModifiers::NONE),
-            Decckm::Ansi,
+            key_bytes(function(number), KeyModifiers::NONE, &NORMAL),
         );
     }
 
@@ -394,8 +414,11 @@ fn add_function_keys(expected: &mut KeyCapabilities) {
         expect(
             expected,
             &format!("kf{number}"),
-            &TerminalInput::FunctionKey(function_key, modifiers_for_param(group_params[group])),
-            Decckm::Ansi,
+            key_bytes(
+                function(function_key),
+                modifiers_for_param(group_params[group]),
+                &NORMAL,
+            ),
         );
     }
 }
@@ -411,15 +434,15 @@ fn encoder_key_capabilities() -> KeyCapabilities {
 }
 
 #[test]
-fn every_key_capability_in_the_entry_is_checked_here_declared_not_sent_or_checked_in_gui() {
+fn every_key_capability_in_the_entry_is_checked_here_or_declared_not_sent() {
     let entry = freminal_entry();
     let expected = encoder_key_capabilities();
 
     assert!(
         entry
             .get("smkx")
-            .is_some_and(|smkx| smkx.contains("\x1b[?1h")),
-        "the application-mode key values assume smkx enters application cursor mode"
+            .is_some_and(|smkx| smkx.contains("\x1b[?1h") && smkx.contains("\x1b=")),
+        "the application-mode key values assume smkx enters application cursor and keypad mode"
     );
 
     for (name, bytes) in &expected {
@@ -441,41 +464,19 @@ fn every_key_capability_in_the_entry_is_checked_here_declared_not_sent_or_checke
         );
     }
 
-    for (name, reason, gui_test) in CHECKED_IN_GUI {
-        assert!(
-            entry.contains_key(name),
-            "{name} is listed as checked-in-GUI but the entry does not declare it ({reason})"
-        );
-        assert!(
-            !expected.contains_key(name),
-            "{name} is checked against the encoder here, so it is not checked-in-GUI ({reason})"
-        );
-        assert!(
-            !DECLARED_NOT_SENT
-                .iter()
-                .any(|(declared, _)| *declared == name),
-            "{name} is in both DECLARED_NOT_SENT and CHECKED_IN_GUI ({reason})"
-        );
-        assert!(
-            GUI_INPUT_SOURCE.contains(&format!("fn {gui_test}()")),
-            "{name} is checked in the GUI by `{gui_test}`, which no longer exists"
-        );
-    }
-
     for name in entry.keys().filter(|name| is_key_capability(name)) {
         let sets = [
             expected.contains_key(name.as_str()),
             DECLARED_NOT_SENT
                 .iter()
                 .any(|(declared, _)| declared == name),
-            CHECKED_IN_GUI.iter().any(|(checked, _, _)| checked == name),
         ];
         assert_eq!(
             sets.iter().filter(|member| **member).count(),
             1,
             "{name} is a key capability in res/freminal.ti that must be in exactly one of: \
-             checked against the encoder here, DECLARED_NOT_SENT, CHECKED_IN_GUI \
-             (checked here, declared-not-sent, checked in GUI = {sets:?})"
+             checked against the encoder here, DECLARED_NOT_SENT \
+             (checked here, declared-not-sent = {sets:?})"
         );
     }
 }
@@ -491,6 +492,10 @@ fn the_function_key_group_arithmetic_matches_the_documented_convention() {
     assert_eq!(sends("kf37"), Some(b"\x1b[1;6P".as_slice())); // Ctrl+Shift+F1
     assert_eq!(sends("kf49"), Some(b"\x1b[1;3P".as_slice())); // Alt+F1
     assert_eq!(sends("kf61"), Some(b"\x1b[1;4P".as_slice())); // Shift+Alt+F1
-    assert_eq!(sends("kf63"), Some(b"\x1b[1;4R".as_slice())); // Shift+Alt+F3
+    assert_eq!(sends("kf15"), Some(b"\x1b[13;2~".as_slice())); // Shift+F3
+    assert_eq!(sends("kf27"), Some(b"\x1b[13;5~".as_slice())); // Ctrl+F3
+    assert_eq!(sends("kf39"), Some(b"\x1b[13;6~".as_slice())); // Ctrl+Shift+F3
+    assert_eq!(sends("kf51"), Some(b"\x1b[13;3~".as_slice())); // Alt+F3
+    assert_eq!(sends("kf63"), Some(b"\x1b[13;4~".as_slice())); // Shift+Alt+F3
     assert_eq!(sends("kf64"), None);
 }

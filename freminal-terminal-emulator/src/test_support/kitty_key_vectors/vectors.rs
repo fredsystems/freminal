@@ -11,9 +11,7 @@
 //! `ctlseqs` for the legacy encodings, and from kitty's behaviour, recorded as data
 //! only, where the specification is silent.
 
-use freminal_terminal_emulator::input::{KeyEventMeta, KeyEventType, KeyModifiers, TerminalInput};
-
-use crate::model::{
+use super::model::{
     Expect, Key, KeyEvent, Keypad, Media, Modes, ModifierKey, Mods, Named, Side, Source, TextKey,
     Vector,
 };
@@ -50,7 +48,6 @@ pub fn all_vectors() -> Vec<Vector> {
     non_ascii_and_ime(&mut out);
     releases_and_flag_combinations(&mut out);
     modify_other_keys(&mut out);
-    encoder_direct(&mut out);
     out
 }
 
@@ -188,18 +185,6 @@ fn each_flags(
     }
 }
 
-/// A vector whose expected bytes are an open question.
-fn add_open(out: &mut Vec<Vector>, id: String, event: KeyEvent, modes: Modes, source: Source) {
-    add(out, id, event, modes, Expect::Undecided, source);
-}
-
-const fn release_meta() -> KeyEventMeta {
-    KeyEventMeta {
-        event_type: KeyEventType::Release,
-        associated_text: None,
-    }
-}
-
 /// One row of the table as data: the vectors it expands to are one per flag value.
 #[derive(Clone, Copy)]
 struct Row {
@@ -225,18 +210,6 @@ const fn row(
         modes: BASE,
         flags,
         expected: Some(expected),
-        source,
-    }
-}
-
-/// A row whose correct bytes are an open question or a policy.
-const fn open_row(id: &'static str, event: KeyEvent, flags: &'static [u32], source: Source) -> Row {
-    Row {
-        id,
-        event,
-        modes: BASE,
-        flags,
-        expected: None,
         source,
     }
 }
@@ -296,23 +269,26 @@ const TEXT_PLAIN: &[Row] = &[
     row("A16", A_TEXT.repeat(), &[1 | 2], b"a", SPEC_KITTY),
     // A text key's release is reported only under flag 2; without it nothing is sent.
     row("A19/gui", A_TEXT.release(), &[8, 1], b"", KITTY),
-    open_row("A17", A_TEXT.release(), &[1 | 2, 2], Source::SpecVsKitty),
+    // A text key's release is reported as an escape code under flag 2, as the spec's
+    // event-type flag says and kitty does.
+    row("A17", A_TEXT.release(), &[1 | 2, 2], b"\x1b[97;1:3u", KITTY),
 ];
 
 const TEXT_MODIFIED: &[Row] = &[
-    row("A21", CTRL_A, &[0, 2], b"\x01", SPEC_XTERM),
+    row("A21", CTRL_A, &[0], b"\x01", SPEC_XTERM),
+    // Flag 2 alone is the non-legacy family, as kitty treats it.
+    row("A21", CTRL_A, &[2], b"\x1b[97;5u", KITTY),
     row("A22", CTRL_A, &[1, 8, 1 | 4], b"\x1b[97;5u", SPEC),
     row("A25/R", CTRL_A.repeat(), &[1 | 2], b"\x1b[97;5:2u", SPEC),
     row("A25/L", CTRL_A.release(), &[1 | 2], b"\x1b[97;5:3u", SPEC),
     row("A26", CTRL_SHIFT_A, &[0], b"\x1b[97;6u", SPEC_KITTY),
     row("A27", CTRL_SHIFT_A, &[1, 8], b"\x1b[97;6u", SPEC),
-    row(
-        "A28",
-        CTRL_SHIFT_A,
-        &[1 | 4, 4],
-        b"\x1b[97:65;6u",
-        SPEC_KITTY,
-    ),
+    row("A28", CTRL_SHIFT_A, &[1 | 4], b"\x1b[97:65;6u", SPEC_KITTY),
+    // Flag 4 alone leaves Ctrl+Shift+a on the legacy `CSI u` fallback, which carries
+    // no alternate keys: "only if a key event was already going to be represented as
+    // an escape code due to one of the other enhancements will this enhancement
+    // affect it".
+    row("A28", CTRL_SHIFT_A, &[4], b"\x1b[97;6u", SPEC),
     row("A30", ALT_A_TEXT, &[0], b"\x1ba", SPEC_XTERM),
     row("A31", ALT_A_TEXT, &[1, 1 | 4], b"\x1b[97;3u", SPEC),
     row("A32", ALT_A_TEXT, &[8, 4 | 8], b"\x1b[97;3u", SPEC),
@@ -431,7 +407,15 @@ const TEXT_SHIFTED_SYMBOLS: &[Row] = &[
         b"\x1b[61:43;6u",
         SPEC,
     ),
-    row("A57", press(QWERTZ_PLUS, C), &[1 | 4], b"\x1b[43;5u", SPEC),
+    // The key at the US `]` position reports that base-layout key under flag 4
+    // (spec, "Key codes": the base layout key is the PC-101 key at the same position).
+    row(
+        "A57",
+        press(QWERTZ_PLUS, C),
+        &[1 | 4],
+        b"\x1b[43::93;5u",
+        SPEC,
+    ),
     row("A58", press(SPACE, NONE).text(" "), &[0, 1], b" ", SPEC),
     row("A59", press(SPACE, NONE).text(" "), &[8], b"\x1b[32u", SPEC),
     row("A60", press(SPACE, S).text(" "), &[8], b"\x1b[32;2u", SPEC),
@@ -475,28 +459,9 @@ fn ctrl_key_rows(out: &mut Vec<Vector>, row: &str, key: char, legacy: &[u8], sou
     );
 }
 
-/// A lone Ctrl+V under flags 0, 1 and 8. The paste shortcut may consume the key or
-/// let it through as Ctrl+V, so there is no single expected answer.
-fn ctrl_v_rows(out: &mut Vec<Vector>) {
-    let event = press(us('v'), C);
-    for flag in [0, 1, 8] {
-        add_open(
-            out,
-            format!("C01.v/{}", flag_label(flag)),
-            event,
-            BASE.flags(flag),
-            Source::SpecVsKitty,
-        );
-    }
-}
-
 fn ctrl_letters_and_punctuation(out: &mut Vec<Vector>) {
     for letter in 'a'..='z' {
         let code = u8::try_from(letter).unwrap_or(0) & 0x1f;
-        if letter == 'v' {
-            ctrl_v_rows(out);
-            continue;
-        }
         let row = if letter == 'j' { "C03" } else { "C01" };
         ctrl_key_rows(out, row, letter, &[code], Source::SpecAndXterm);
     }
@@ -533,10 +498,19 @@ fn ctrl_letters_and_punctuation(out: &mut Vec<Vector>) {
     }
 }
 
-/// Ctrl+minus: the legacy byte is an open question; the escape-code flags are not.
+/// Ctrl+minus: the spec's Ctrl table has no row for it, so the legacy byte is
+/// the key itself.
 fn ctrl_minus(out: &mut Vec<Vector>) {
     let event = press(us('-'), C);
-    add_open(out, "C19.-/f0".to_owned(), event, BASE, Source::SpecVsXterm);
+    each_flags(
+        out,
+        "C19.-",
+        &[0],
+        event,
+        BASE,
+        &bytes(b"-"),
+        Source::SpecAndKitty,
+    );
     each_flags(
         out,
         "C19.-",
@@ -549,16 +523,15 @@ fn ctrl_minus(out: &mut Vec<Vector>) {
 }
 
 fn ctrl_shifted_and_alt(out: &mut Vec<Vector>) {
-    // Ctrl+Shift with a digit or punctuation key: the legacy form is an open
-    // question; the escape-code flags report the unshifted key with modifier 6.
+    // Ctrl+Shift with a digit or punctuation key is no row of the spec's Ctrl
+    // table, so every flag reports the unshifted key with modifier 6.
     for key in ['/', '2', '6', '-', '`'] {
         let event = press(us(key), C.with(S));
         let label = format!("C21.{key}");
-        add_open(out, format!("{label}/f0"), event, BASE, Source::SpecVsKitty);
         each_flags(
             out,
             &label,
-            &[1, 8],
+            &[0, 1, 8],
             event,
             BASE,
             &csi_u_mod(code_of(key), 6),
@@ -715,27 +688,15 @@ fn enter_tab_backspace_escape(out: &mut Vec<Vector>) {
                 &expected,
                 Source::SpecAndKitty,
             );
-            // Modified Enter, Tab and Backspace under flag 1 alone are an open
-            // question; Escape is not.
-            if key == Named::Escape {
-                each_flags(
-                    out,
-                    &row,
-                    &[1],
-                    event,
-                    BASE,
-                    &expected,
-                    Source::SpecAndKitty,
-                );
+            // Modified Enter, Tab and Backspace under flag 1 alone are reported
+            // as escape codes, as kitty does: the spec's exception covers only
+            // the unmodified keys, which a terminal reset needs.
+            let source = if key == Named::Escape {
+                Source::SpecAndKitty
             } else {
-                add_open(
-                    out,
-                    format!("{row}/f1"),
-                    event,
-                    BASE.flags(1),
-                    Source::SpecVsKitty,
-                );
-            }
+                Source::KittyTieBreak
+            };
+            each_flags(out, &row, &[1], event, BASE, &expected, source);
         }
     }
 }
@@ -862,11 +823,14 @@ fn enter_misc(out: &mut Vec<Vector>, enter: KeyEvent, backspace: KeyEvent) {
         &csi_u(127),
         Source::SpecAndKitty,
     );
-    add_open(
+    // The spec: "Backspace and ctrl+Backspace are swapped in some terminals".
+    each_flags(
         out,
-        "E13/f0".to_owned(),
+        "E13",
+        &[0],
         press(named(Named::Backspace), C),
         bs_set,
+        &bytes(b"\x7f"),
         Source::Spec,
     );
     each_flags(
@@ -978,11 +942,15 @@ fn function_keys(out: &mut Vec<Vector>) {
             Source::SpecAndXterm,
         );
     }
-    add_open(
+    // The spec's modified-letter set has no `R`, so a modified F3 is `CSI 13;m ~`
+    // in the legacy encoding too (xterm sends `CSI 1;m R`).
+    each_flags(
         out,
-        "F07/f0".to_owned(),
+        "F07",
+        &[0],
         function(3, S),
         BASE,
+        &csi_tilde_mod(13, 2),
         Source::SpecVsXterm,
     );
     each_flags(
@@ -1067,20 +1035,25 @@ fn function_key_events(out: &mut Vec<Vector>) {
         &bytes(b"\x1b[15;1:3~"),
         Source::Spec,
     );
-    // Flag 2 alone on a functional key is an open question (kitty treats it as
-    // non-legacy).
-    add_open(
+    // Flag 2 alone is not a legacy encoding for a functional key: it takes the
+    // non-legacy form, and reports the release (kitty's behaviour, which the spec
+    // leaves open).
+    each_flags(
         out,
-        "F13/P/f2".to_owned(),
+        "F13/P",
+        &[2],
         f1,
-        BASE.flags(2),
+        BASE,
+        &bytes(b"\x1b[P"),
         Source::KittyTieBreak,
     );
-    add_open(
+    each_flags(
         out,
-        "F13/L/f2".to_owned(),
+        "F13/L",
+        &[2],
         f1.release(),
-        BASE.flags(2),
+        BASE,
+        &csi_final_event(1, 'P', 3),
         Source::KittyTieBreak,
     );
     each_flags(
@@ -1092,6 +1065,11 @@ fn function_key_events(out: &mut Vec<Vector>) {
         &bytes(b"\x1bOP"),
         Source::KittyTieBreak,
     );
+    extended_function_keys(out);
+}
+
+/// `F13` and above, which have only the `CSI u` form.
+fn extended_function_keys(out: &mut Vec<Vector>) {
     for (n, code) in [(13_u8, 57376_u32), (20, 57383), (35, 57398)] {
         each_flags(
             out,
@@ -1121,14 +1099,15 @@ fn function_key_events(out: &mut Vec<Vector>) {
         &csi_u_event(57376, 1, 3),
         Source::Spec,
     );
-    // Whether F13 and above are sent without a kitty flag is a policy, not a defect.
+    // Without a kitty flag, F13 and above have no legacy form, and the spec's
+    // legacy rule sends such a key as `CSI u`.
     each_flags(
         out,
         "F19.F13",
         &[0],
         function(13, NONE),
         BASE,
-        &Expect::Undecided,
+        &csi_u(57376),
         Source::SpecVsKitty,
     );
 }
@@ -1200,11 +1179,14 @@ fn arrows_and_home_end(out: &mut Vec<Vector>) {
             &csi,
             Source::SpecAndKitty,
         );
-        add_open(
+        // Flag 2 alone is not a legacy encoding: SS3 is not used under DECCKM.
+        each_flags(
             out,
-            format!("N05.{name}/f2"),
+            &format!("N05.{name}"),
+            &[2],
             event,
-            BASE.decckm_set().flags(2),
+            BASE.decckm_set(),
+            &csi,
             Source::KittyTieBreak,
         );
         each_flags(
@@ -1381,25 +1363,38 @@ const fn keypad(key: Keypad, mods: Mods) -> KeyEvent {
 
 fn keypad_keys(out: &mut Vec<Vector>) {
     keypad_digits(out);
+    keypad_vt52(out);
     keypad_navigation(out);
     keypad_operators(out);
 }
 
 fn keypad_digits(out: &mut Vec<Vector>) {
     let five = keypad(Keypad::Digit(5), NUM);
-    each_flags(out, "P01", &[0], five, BASE, &bytes(b"5"), Source::Spec);
-    add_open(
+    // A NumLock-on keypad digit carries its text, as winit reports it.
+    let five_text = five.text("5");
+    each_flags(
+        out,
+        "P01",
+        &[0],
+        five_text,
+        BASE,
+        &bytes(b"5"),
+        Source::Spec,
+    );
+    // NumLock overrides the application keypad: the digit types its character.
+    add(
         out,
         "P02/f0/kp".to_owned(),
         five,
         BASE.keypad_application(),
+        bytes(b"5"),
         Source::Xterm,
     );
     each_flags(
         out,
         "P03",
         &[1],
-        five,
+        five_text,
         BASE,
         &bytes(b"5"),
         Source::SpecAndKitty,
@@ -1450,29 +1445,48 @@ fn keypad_digits(out: &mut Vec<Vector>) {
         &csi_u(57414),
         Source::SpecAndXterm,
     );
-    // Modified keypad keys under DECKPAM: xterm adds a modifier parameter, but the exact
-    // form was not recorded, so the expected bytes are an open question.
-    add_open(
+    // A modified keypad key under DECKPAM. A digit is a NumLock-on key, so it is encoded as
+    // the main-row key, here Ctrl+5. Enter is not: xterm adds the modifier parameter
+    // after the `SS3` introducer, `SS3 2 M` for Shift.
+    add(
         out,
         "P17.C+KP5/f0/kp".to_owned(),
         keypad(Keypad::Digit(5), C.with(NUM)),
         BASE.keypad_application(),
+        bytes(b"\x1d"),
         Source::Xterm,
     );
-    add_open(
+    add(
         out,
         "P17.S+KPEnter/f0/kp".to_owned(),
         keypad(Keypad::Enter, S),
         BASE.keypad_application(),
+        bytes(b"\x1bO2M"),
         Source::Xterm,
     );
+}
+
+fn keypad_vt52(out: &mut Vec<Vector>) {
+    let five = keypad(Keypad::Digit(5), NUM);
+    // VT52 application keypad. A NumLock-on digit still types its character: xterm's
+    // `Input()` drops to the numeric keypad for a one-byte keypad string with NumLock set,
+    // before any VT52 branch. An operator, whose NumLock state the key does not reveal, is
+    // `ESC ? <final>` (xterm ctlseqs, "VT52-Style Function Keys").
     each_flags(
         out,
         "P18",
         &[0],
         five,
         BASE.keypad_application().vt52(),
-        &bytes(b"\x1b?u"),
+        &bytes(b"5"),
+        Source::Xterm,
+    );
+    add(
+        out,
+        "P18.Multiply/f0".to_owned(),
+        keypad(Keypad::Multiply, NONE),
+        BASE.keypad_application().vt52(),
+        bytes(b"\x1b?j"),
         Source::Xterm,
     );
 }
@@ -1542,13 +1556,13 @@ fn keypad_navigation(out: &mut Vec<Vector>) {
 
 fn keypad_operators(out: &mut Vec<Vector>) {
     let operators = [
-        (Keypad::Add, "Add", b'+', b'k', 57413_u32),
-        (Keypad::Subtract, "Subtract", b'-', b'm', 57412),
-        (Keypad::Multiply, "Multiply", b'*', b'j', 57411),
-        (Keypad::Divide, "Divide", b'/', b'o', 57410),
-        (Keypad::Decimal, "Decimal", b'.', b'n', 57409),
-        (Keypad::Equal, "Equal", b'=', b'X', 57415),
-        (Keypad::Separator, "Separator", b',', b'l', 57416),
+        (Keypad::Add, "Add", "+", b'k', 57413_u32),
+        (Keypad::Subtract, "Subtract", "-", b'm', 57412),
+        (Keypad::Multiply, "Multiply", "*", b'j', 57411),
+        (Keypad::Divide, "Divide", "/", b'o', 57410),
+        (Keypad::Decimal, "Decimal", ".", b'n', 57409),
+        (Keypad::Equal, "Equal", "=", b'X', 57415),
+        (Keypad::Separator, "Separator", ",", b'l', 57416),
     ];
     for (key, name, plain, application, code) in operators {
         let event = keypad(key, NONE);
@@ -1558,18 +1572,34 @@ fn keypad_operators(out: &mut Vec<Vector>) {
             &[0],
             event,
             BASE,
-            &bytes(&[plain]),
+            &bytes(plain.as_bytes()),
             Source::Spec,
         );
-        each_flags(
-            out,
-            &format!("P15.{name}"),
-            &[0],
-            event,
-            BASE.keypad_application(),
-            &bytes(&[0x1b, b'O', application]),
-            Source::Xterm,
-        );
+        if key == Keypad::Decimal {
+            // Keypad Decimal is a NumLock-on key (NumLock off reports KP_Delete); with
+            // NumLock on, xterm's Input() forces keypad_mode to 0 for a one-byte keypad
+            // string, so the character is sent even under DECKPAM.
+            each_flags(
+                out,
+                &format!("P15.{name}"),
+                &[0],
+                event,
+                BASE.keypad_application(),
+                &bytes(b"."),
+                Source::Xterm,
+            );
+        } else {
+            each_flags(
+                out,
+                &format!("P15.{name}"),
+                &[0],
+                event,
+                BASE.keypad_application(),
+                &bytes(&[0x1b, b'O', application]),
+                Source::Xterm,
+            );
+        }
+        // A keypad event with no text is a non-text keypad key: an escape code.
         each_flags(
             out,
             &format!("P16.{name}"),
@@ -1577,6 +1607,16 @@ fn keypad_operators(out: &mut Vec<Vector>) {
             event,
             BASE,
             &csi_u(code),
+            Source::Spec,
+        );
+        // The same key reported with the text it produces: the text is sent.
+        each_flags(
+            out,
+            &format!("P16.{name}.text"),
+            &[1],
+            event.text(plain),
+            BASE,
+            &bytes(plain.as_bytes()),
             Source::Spec,
         );
     }
@@ -1723,12 +1763,14 @@ fn modifier_keys(out: &mut Vec<Vector>) {
 }
 
 fn lock_keys(out: &mut Vec<Vector>) {
-    // A lock key's own event under flag 8: whether it carries its own lock bit is open.
-    add_open(
+    // A lock key's own event under flag 8 carries its own lock bit: the spec sets a
+    // modifier's bit to the state including the effect of the current event.
+    add(
         out,
         "L01/CapsLock/f8".to_owned(),
         press(named(Named::CapsLock), CAPS),
         BASE.flags(8),
+        bytes(b"\x1b[57358;65u"),
         Source::Spec,
     );
     for (name, key) in [
@@ -1746,6 +1788,16 @@ fn lock_keys(out: &mut Vec<Vector>) {
             Source::KittyTieBreak,
         );
     }
+    // A modifier key reports only under flag 8, so flag 1 sends nothing.
+    each_flags(
+        out,
+        "L02/LeftShift",
+        &[1],
+        modifier_key(ModifierKey::Shift, Side::Left, NONE),
+        BASE,
+        &bytes(b""),
+        Source::KittyTieBreak,
+    );
 }
 
 fn media_and_system_keys(out: &mut Vec<Vector>) {
@@ -1769,13 +1821,15 @@ fn media_and_system_keys(out: &mut Vec<Vector>) {
             &csi_u(code),
             Source::Spec,
         );
+        // Without a kitty flag, a media key has no legacy form, and the spec's
+        // legacy rule sends such a key as `CSI u`.
         each_flags(
             out,
             &format!("Y02.{name}"),
             &[0],
             event,
             BASE,
-            &Expect::Undecided,
+            &csi_u(code),
             Source::SpecVsKitty,
         );
     }
@@ -1886,7 +1940,8 @@ fn non_ascii_and_ime(out: &mut Vec<Vector>) {
         &[4 | 8],
         shifted,
         BASE,
-        &bytes(b"\x1b[233:201;2u"),
+        // Shifted key, then the base-layout key `e` (spec, "Key codes").
+        &bytes(b"\x1b[233:201:101;2u"),
         Source::Spec,
     );
     let azerty_e_acute = layout_key('é', '2', '2');
@@ -1969,12 +2024,16 @@ fn ime_commits(out: &mut Vec<Vector>) {
         &bytes(b"\x1b[0;;20320u"),
         Source::Spec,
     );
-    add_open(
+    // The spec is silent for flag 8 without flag 16, so kitty's behaviour decides: the
+    // text itself.
+    each_flags(
         out,
-        "U13/f8".to_owned(),
+        "U13",
+        &[8],
         commit,
-        BASE.flags(8),
-        Source::Spec,
+        BASE,
+        &bytes("你".as_bytes()),
+        Source::KittyTieBreak,
     );
     each_flags(
         out,
@@ -2146,13 +2205,15 @@ fn modify_other_keys(out: &mut Vec<Vector>) {
         &bytes(b"\x1b[27;5;91~"),
         Source::Xterm,
     );
+    // At level 1 Alt+Tab keeps the ESC prefix: xterm's code drops a bare Alt when
+    // Alt and Meta share a modifier, the common keymap.
     each_flags(
         out,
         "O03",
         &[0],
         press(named(Named::Tab), A),
         level1,
-        &bytes(b"\x1b[27;3;9~"),
+        &bytes(b"\x1b\t"),
         Source::Xterm,
     );
     each_flags(
@@ -2164,126 +2225,43 @@ fn modify_other_keys(out: &mut Vec<Vector>) {
         &bytes(b"\x1b[27;2;9~"),
         Source::Xterm,
     );
-    // The code xterm reports for Ctrl+Shift+letter, 65 or 97, was not verified.
-    add_open(
+    // The code is that of the shifted character.
+    each_flags(
         out,
-        "O05/f0".to_owned(),
+        "O05",
+        &[0],
         press(letter_a(), C.with(S)),
         level2,
+        &bytes(b"\x1b[27;6;65~"),
         Source::Xterm,
     );
+    // At level 1 Alt+a keeps the ESC prefix, as Alt+Tab does.
     each_flags(
         out,
         "O06",
         &[0],
         press(letter_a(), A).text("a"),
         level1,
+        &bytes(b"\x1ba"),
+        Source::Xterm,
+    );
+    // At level 2 Alt is a modifier of the sequence.
+    each_flags(
+        out,
+        "O07",
+        &[0],
+        press(letter_a(), A).text("a"),
+        level2,
         &bytes(b"\x1b[27;3;97~"),
         Source::Xterm,
     );
-}
-
-// ---------------------------------------------------------------------------
-// Encoder-direct
-// ---------------------------------------------------------------------------
-
-/// Findings only the encoder can show, because the GUI's call-site guards hide them.
-fn encoder_direct(out: &mut Vec<Vector>) {
-    // A release or repeat the encoder is asked for without flag 2 must not produce
-    // the press bytes: the application would see the key twice.
-    for flag in [8, 1] {
-        out.push(Vector::encoder(
-            format!("A19/enc/{}", flag_label(flag)),
-            TerminalInput::Ascii(b'a'),
-            release_meta(),
-            BASE.flags(flag),
-            bytes(b""),
-            Source::KittyTieBreak,
-        ));
-    }
-    for (name, input) in [
-        ("Enter", TerminalInput::Enter),
-        ("Tab", TerminalInput::Tab),
-        ("Backspace", TerminalInput::Backspace),
-    ] {
-        for flag in [1, 8] {
-            out.push(Vector::encoder(
-                format!(
-                    "{}/enc/{}",
-                    if name == "Enter" {
-                        "E04".to_owned()
-                    } else {
-                        format!("E07.{name}.E04")
-                    },
-                    flag_label(flag)
-                ),
-                input.clone(),
-                release_meta(),
-                BASE.flags(flag),
-                bytes(b""),
-                Source::KittyTieBreak,
-            ));
-        }
-    }
-    lock_and_modifier_codepoints(out);
-    function_key_codepoints(out);
-}
-
-/// Lock and modifier keys report only under flag 8, so flag 1 must send nothing.
-fn lock_and_modifier_codepoints(out: &mut Vec<Vector>) {
-    for (name, code) in [
-        ("CapsLock", 57358_u32),
-        ("ScrollLock", 57359),
-        ("NumLock", 57360),
-        ("LeftShift", 57441),
-    ] {
-        out.push(Vector::encoder(
-            format!("L02/enc.{name}/f1"),
-            TerminalInput::KittyFunctional {
-                codepoint: code,
-                mods: KeyModifiers::NONE,
-            },
-            KeyEventMeta::PRESS,
-            BASE.flags(1),
-            bytes(b""),
-            Source::KittyTieBreak,
-        ));
-    }
-}
-
-/// The function-key code points the encoder gets right, so a fix to the GUI path has
-/// a working encoder to land on.
-fn function_key_codepoints(out: &mut Vec<Vector>) {
-    for (n, code) in [(13_u8, 57376_u32), (20, 57383), (35, 57398)] {
-        for flag in [1, 8] {
-            out.push(Vector::encoder(
-                format!("F15/enc.F{n}/{}", flag_label(flag)),
-                TerminalInput::FunctionKey(n, KeyModifiers::NONE),
-                KeyEventMeta::PRESS,
-                BASE.flags(flag),
-                csi_u(code),
-                Source::Spec,
-            ));
-        }
-    }
-    let shift = KeyModifiers {
-        shift: true,
-        ..KeyModifiers::NONE
-    };
-    out.push(Vector::encoder(
-        "F17/enc.S+F13/f1",
-        TerminalInput::FunctionKey(13, shift),
-        KeyEventMeta::PRESS,
-        BASE.flags(1),
-        csi_u_mod(57376, 2),
-        Source::Spec,
-    ));
-    out.push(Vector::encoder(
-        "F17/enc.F13.L/f1|2",
-        TerminalInput::FunctionKey(13, KeyModifiers::NONE),
-        release_meta(),
-        BASE.flags(1 | 2),
-        csi_u_event(57376, 1, 3),
-        Source::Spec,
-    ));
+    each_flags(
+        out,
+        "O08",
+        &[0],
+        press(named(Named::Tab), A),
+        level2,
+        &bytes(b"\x1b[27;3;9~"),
+        Source::Xterm,
+    );
 }

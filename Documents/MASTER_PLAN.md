@@ -244,7 +244,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 134 | Unicode Width & Segmentation Conformance    | `PLAN_VERSION_130_1.md` (Task 134)            | Complete    | None                          |
 | 135 | Graphics Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 135)            | In progress | Tasks 126, 129–131            |
 | 136 | Graphics Placement Model & Z-Layers         | `PLAN_VERSION_130_1.md` (Task 136)            | In progress | Tasks 134, 135 (part A)       |
-| 137 | Keyboard Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 137)            | In progress | Tasks 128, 131; option (b)    |
+| 137 | Keyboard Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 137)            | Complete    | Tasks 128, 131; option (b)    |
 | 138 | Desktop Notifications (OSC 99) Conformance  | `PLAN_VERSION_130_0_b.md` (Task 138)          | Complete    | Tasks 129, 130                |
 | 139 | Pointer Shapes (OSC 22) Completion          | `PLAN_VERSION_130_0_b.md` (Task 139)          | Complete    | Tasks 129–131                 |
 | 140 | Underline & SGR Parity                      | `PLAN_VERSION_130_0_b.md` (Task 140)          | Complete    | None                          |
@@ -877,7 +877,7 @@ Update this section as tasks complete:
 | 147  | 2026-11-19 | 2026-11-20 | All subtasks + C1-C5, three review rounds; merged via PR #589 (`7cbaa865`)         |
 | 134  | 2026-11-21 | 2026-12-06 | All subtasks + C1-C37; merged into v0.13.1-conformance (not yet on main)           |
 | 135  | 2026-11-21 |            | Part A merged into v0.13.1-conformance 2026-11-23; part B ships with Task 136      |
-| 137  | 2026-11-23 |            | Phase 1 (137.1-137.4) merged into v0.13.1-conformance 2026-12-05; K2-K14 remain    |
+| 137  | 2026-11-23 | 2026-12-07 | 137.1-137.26, C1-C18 (C7/C16 to 88, C17 152.C2, C18 159); merged to v0.13.1        |
 | 155  | 2026-12-06 | 2026-12-06 | 155.1-155.2m, C1-C15, 16 review findings; merged into v0.13.1-conformance          |
 | 153  | 2026-12-06 | 2026-12-06 | 153.1-153.5, C1; merged into v0.13.1-conformance (C2 to Task 137 Phase 2)          |
 | 152  | 2026-12-06 | 2026-12-06 | 152.1-152.4, C1-C2; merged into v0.13.1-conformance; macOS run deferred (152.C2)   |

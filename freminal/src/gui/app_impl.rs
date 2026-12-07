@@ -45,10 +45,9 @@ use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     cursor_focus, resolve_cursor_appearance,
 };
-use super::terminal::input::PaneFocus;
-use super::terminal::key_identity::KeyIdentityTable;
+use super::terminal::input::{BroadcastTarget, PaneFocus};
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
-use super::view_state;
+use super::view_state::{self, PasteGuardMode};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
 use super::{FreminalGui, PaneBorderDrag};
@@ -1791,19 +1790,13 @@ impl freminal_windowing::App for FreminalGui {
             return;
         };
 
-        // Resolve this pass's key records against its egui events. Done here,
-        // before any early return below and whether or not any pane runs its
-        // input path, so a modifier press or release in a frame where input
-        // is suppressed is never lost; every pane reads the same table. A
-        // later pass of the frame finds an empty queue and empty events.
-        let key_identities = ctx.input(|input| {
-            KeyIdentityTable::resolve_pass(
-                &input.raw.events,
-                &mut win.pending_key_records,
-                &mut win.key_side_modifiers,
-            )
-        });
-        win.terminal_widget.set_key_identities(key_identities);
+        // Resolve this pass's key records against its egui events. First, so
+        // that it runs before any early return below and whether or not any
+        // pane runs its input path: a modifier press or release in a frame
+        // where input is suppressed is never lost, and every pane reads the
+        // same table. A later pass of the frame finds an empty queue and
+        // empty events.
+        win.resolve_key_pass(ctx);
 
         // Keep the OSC 99 notification service's wake-up pointed at a window
         // that exists: this one is rendering right now.
@@ -2430,11 +2423,13 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Broadcast input: when the active tab has broadcast
-            // enabled, collect the (pane id, input sender) of every leaf pane
-            // up front. Senders are cheap to clone. The active pane's render
-            // call mirrors its keyboard input to every *other* pane in this
-            // list. Empty when broadcast is off (the common case).
-            let broadcast_senders: Vec<(panes::PaneId, crossbeam_channel::Sender<InputEvent>)> =
+            // enabled, collect the (pane id, target) of every leaf pane up
+            // front; a target is a pane's input sender and its snapshot, both
+            // cheap to clone. The active pane's render call sends its
+            // keyboard input to every *other* pane in this list, encoded under
+            // that pane's own modes. Empty when broadcast is off (the common
+            // case).
+            let broadcast_senders: Vec<(panes::PaneId, BroadcastTarget)> =
                 if win.tabs.active_tab().broadcast_input {
                     win.tabs
                         .active_tab()
@@ -2443,7 +2438,15 @@ impl freminal_windowing::App for FreminalGui {
                         .map(|panes| {
                             panes
                                 .into_iter()
-                                .map(|p| (p.id, p.input_tx.clone()))
+                                .map(|p| {
+                                    (
+                                        p.id,
+                                        BroadcastTarget {
+                                            input_tx: p.input_tx.clone(),
+                                            snapshot: Arc::clone(&p.arc_swap),
+                                        },
+                                    )
+                                })
                                 .collect()
                         })
                         .unwrap_or_default()
@@ -3110,12 +3113,11 @@ impl freminal_windowing::App for FreminalGui {
                 // Broadcast input: only the active pane fans out its
                 // keyboard input, and only to the *other* panes. Non-active
                 // panes and the broadcast-off case pass an empty slice.
-                let key_broadcast_targets: Vec<crossbeam_channel::Sender<InputEvent>> = if is_active
-                {
+                let key_broadcast_targets: Vec<BroadcastTarget> = if is_active {
                     broadcast_senders
                         .iter()
                         .filter(|(id, _)| *id != pane_id)
-                        .map(|(_, tx)| tx.clone())
+                        .map(|(_, target)| target.clone())
                         .collect()
                 } else {
                     Vec::new()
@@ -3224,13 +3226,13 @@ impl freminal_windowing::App for FreminalGui {
 
                 // Drain any egui-blocked raw key events queued
                 // this frame (keypad operators/directional, media,
-                // print/pause/menu keys) for the active pane. The Super state
-                // (`win.key_side_modifiers`) is already final for the frame
-                // from the top of `update`; the drain runs here only because it
-                // needs this pane's snapshot and the same overlay and
-                // border-drag gates `show()` used. Draining inside
-                // `on_raw_key_event` itself would encode before that state is
-                // refreshed.
+                // print/pause/menu keys) for the active pane. Each carries its
+                // own key record, with the per-side modifier state of the
+                // event, so nothing here reads the window's state; the drain
+                // runs here because it needs this pane's snapshot and the
+                // same overlay and border-drag gates `show()` used. It runs
+                // after `show()`, so a raw key is sent after the pane's other
+                // input of the frame.
                 if is_active && !win.pending_raw_keys.is_empty() {
                     // Per-pane overlays (search, command-history palette,
                     // right-click context menu) also own keyboard input and
@@ -3257,13 +3259,12 @@ impl freminal_windowing::App for FreminalGui {
                         // cannot bypass the overlay or leak during a resize.
                         win.pending_raw_keys.clear();
                     } else {
-                        let super_pressed = win.key_side_modifiers.super_key.is_held();
                         crate::gui::terminal::input::drain_pending_raw_keys(
                             &mut win.pending_raw_keys,
                             &pane.input_tx,
                             &pane_snap,
-                            super_pressed,
                             &key_broadcast_targets,
+                            self.config.keyboard.macos_option_as_alt,
                             &mut pane.life,
                         );
                     }
@@ -4077,13 +4078,22 @@ impl freminal_windowing::App for FreminalGui {
 
             // Drain a pending paste injected by the windowing layer's
             // `Event::Paste`. Use the already-read text; do not
-            // re-read the clipboard here. `bypass_guard` (the PasteUnsafe
-            // action, Ctrl+Shift+Alt+V) sends directly without analysis.
+            // re-read the clipboard here. The window's outstanding paste
+            // request (a bound `Paste` / `PasteUnsafe`) applies to the paste
+            // that lands the frame after it was made, even an empty one, and
+            // expires with that frame, so a paste that never reaches the
+            // active pane cannot leave a stale request for a later one.
+            let paste_request;
+            (paste_request, win.paste_request) =
+                win.paste_request.advance(ctx.cumulative_frame_nr());
             if let Some(pending) = win.take_pending_paste() {
-                if pending.bypass_guard {
-                    Self::send_paste_to_active_pane(&mut win, pending.text);
-                } else {
-                    self.guarded_paste_text(&mut win, pending.text);
+                let mode = PasteGuardMode::resolve(paste_request, pending.origin_guard_mode);
+                match mode {
+                    PasteGuardMode::Enforced => self.guarded_paste_text(&mut win, pending.text),
+                    PasteGuardMode::Bypassed if !pending.text.is_empty() => {
+                        Self::send_paste_to_active_pane(&mut win, pending.text);
+                    }
+                    PasteGuardMode::Bypassed => {}
                 }
             }
 
@@ -4632,27 +4642,22 @@ impl freminal_windowing::App for FreminalGui {
         raw_input.predicted_dt = 0.0;
     }
 
-    fn on_raw_key_event(
-        &mut self,
-        window_id: WindowId,
-        event: freminal_windowing::RawKeyEvent,
-        mods: freminal_windowing::RawKeyMods,
-    ) {
+    fn on_raw_key_event(&mut self, window_id: WindowId, event: freminal_windowing::RawKeyEvent) {
         // Queue only -- do NOT encode here. This callback fires
         // at winit-event time, outside the render/`update()` path where the
-        // active pane, its snapshot, and the window's current per-side
-        // modifier state are in scope. The queue is drained and encoded on the render path
-        // in `update()` (see `terminal::input::drain_pending_raw_keys`).
+        // active pane and its snapshot are in scope. The queue is drained and
+        // encoded on the render path in `update()` (see
+        // `terminal::input::drain_pending_raw_keys`).
         //
         // No explicit repaint request is needed here: `event_loop.rs`'s
-        // `KeyboardInput` intercept already sets `state.repaint_at =
-        // Some(Instant::now())` immediately after calling this method, so a
-        // repaint (and therefore a drain) is already guaranteed this cycle.
+        // `KeyboardInput` intercept already requests the window's next frame
+        // immediately after calling this method, so a repaint (and therefore
+        // a drain) is already guaranteed this cycle.
         let Some(win) = self.windows.get_mut(&window_id) else {
             trace!(?window_id, "raw key event for unknown window; dropping");
             return;
         };
-        win.pending_raw_keys.push((event, mods));
+        win.pending_raw_keys.push(event);
     }
 
     fn on_key_record(&mut self, window_id: WindowId, record: freminal_windowing::KeyRecord) {
@@ -5149,6 +5154,7 @@ impl FreminalGui {
             last_tab_rects: Vec::new(),
             pending_menu_actions: Vec::new(),
             paste_dialog: super::paste_guard::PasteDialog::default(),
+            paste_request: super::view_state::PasteRequest::Idle,
             broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog::default(),
             close_dialog: super::close_guard::CloseGuardDialog::default(),
             pending_force_close: false,

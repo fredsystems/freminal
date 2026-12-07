@@ -13,7 +13,7 @@ segmentation, graphics, the graphics placement model, keyboard, and macOS Option
 **Tiering inside this milestone.** The Phase 1 work (Task 134, Task 135 part A, and the
 keyboard seam: 137.1–137.4 and Task 152) is fully decomposed below, against the code at
 `d44588e0`. Task 136, Task 135 part B and the Task 137 encoder work (K2–K14) are decomposed
-when Phase 2 starts, because Phase 1 rewrites the code they touch (`Buffer::insert_text`,
+when Phase 2 starts (Task 137 Phase 2: decomposed 2026-12-06, awaiting decisions), because Phase 1 rewrites the code they touch (`Buffer::insert_text`,
 the `Cell` struct, the key-identity path). Their stubs keep every decision made so far.
 
 ## Tasks
@@ -23,7 +23,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 134 | Unicode Width & Segmentation Conformance | v0.13.1   | XL    | Complete    | None                           |
 | 135 | Graphics Protocol Conformance            | v0.13.1   | L     | In progress | 126.2, 129, 130, 131           |
 | 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | In progress | 134, 135 part A                |
-| 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | In progress | 128, 131; option (b) (decided) |
+| 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | Complete    | 128, 131; option (b) (decided) |
 | 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Complete    | 147; 137.3–137.4 (the seam)    |
 | 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Complete    | 134 (merge order only)         |
 | 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Complete    | `main` merged (#594, #595)     |
@@ -4640,8 +4640,10 @@ recorded in Task 135's section and scheduled here (added with orchestrator autho
 
 ## Task 137 — Keyboard Protocol Conformance (stub, v0.13.1)
 
-**Goal.** The bytes emitted for every key event match kitty's `key_encoding.c` for every flag
-combination, in legacy mode as well.
+**Goal.** The bytes emitted for every key event match the kitty keyboard protocol spec for every
+flag combination, in legacy mode as well, with kitty's behaviour (`key_encoding.c`) as the
+tie-breaker only where the spec is silent. (Reworded 2026-12-06 from "match kitty's
+`key_encoding.c`", which contradicted the spec-first rule the 137.1 vectors follow.)
 
 **Audit findings (B1–B18).**
 
@@ -5674,7 +5676,7 @@ The other findings:
   struct for `show`, or clear it at the end of each pass.
 - **Verification:** no stale table is readable after a pass, with a test.
 - **Scheduling:** Phase 2 (`task-137/keyboard-encoder`), the first K-item that consumes
-  `KeyIdentity`.
+  `KeyIdentity`. Placed in 137.17.
 
 #### 137.C3 — `key_identity` is `pub mod` only for unused accessors
 
@@ -5685,7 +5687,7 @@ The other findings:
 - **Fix:** restore `pub(crate)` visibility once Phase 2 consumes the accessors. Reconsider the
   clone (an index into the record list instead).
 - **Verification:** clippy is clean at `pub(crate)`.
-- **Scheduling:** Phase 2, with 137.C2.
+- **Scheduling:** Phase 2, with 137.C2. Placed in 137.17.
 
 #### 137.C4 — Windows AltGr's fake LCtrl in the side tracker
 
@@ -5697,7 +5699,9 @@ The other findings:
 - **Fix:** check winit 0.30's behaviour on Windows, and add a tracker test and any rule it
   needs.
 - **Verification:** the tracker test.
-- **Scheduling:** Phase 2, with B14.
+- **Scheduling:** Phase 2, with B14. Placed in 137.6 (recon: winit drops the fake LCtrl
+  except on `WM_SETFOCUS`; a pinning test only).
+- **Done** in 137.6.
 
 #### 137.C5 — No test drives `App::update`'s key-identity resolution
 
@@ -5713,7 +5717,1824 @@ The other findings:
 - **Verification:** a test queues records through `on_key_record`, runs the prologue with an
   overlay open, and asserts that `key_side_modifiers` advanced and the queue is empty.
 - **Scheduling:** Phase 2 (`task-137/keyboard-encoder`), before the first K-item that
-  consumes `KeyIdentity`.
+  consumes `KeyIdentity`. Placed in 137.5 (narrowed seam; see the Phase 2 findings).
+- **Done** in 137.5.
+
+#### 137.C6 — AltGr sends the right-Alt code; Hyper, Meta and extra media keys send nothing
+
+- **Surface:** 137.8, the first run of the golden vectors through the real GUI path.
+- **What:** 17 vectors that the hand-written model called unrepresentable reach the GUI:
+  - Hyper or Meta held on a text key (A42/H, A42/M): winit and egui carry no Hyper or Meta
+    modifier, so `a` is sent instead of `CSI 97;17u` / `CSI 97;33u`.
+  - The Hyper and Meta keys alone (M09 ×4): no egui key, so nothing is sent.
+  - AltGr / ISO Level 3 (M10.Level3): winit names it `AltGraph` on physical `AltRight`; egui
+    falls back to `Key::AltRight`, so `CSI 57449u` (right Alt) is sent instead of `CSI 57453u`.
+  - Media Play, Pause, FastForward, Rewind and Record (Y03 ×10): no egui key and no blocked-key
+    physical code, so nothing is sent.
+- **Impact:** applications using kitty flags see a wrong or missing event for these keys.
+- **Fix:** 137.19 (Hyper and Meta tracked in `SideModifiers`; records with no egui emission and
+  `AltGraph` encoded from the record).
+- **Verification:** the 17 GUI-level `KNOWN_DEVIATIONS` entries (tag `MISSING-KEYS`) flip.
+- **Scheduling:** 137.19.
+- **Done** in 137.19.
+
+#### 137.C7 — The GUI-level pure-text vectors do not drive the real IME path
+
+- **Surface:** 137.8.
+- **What:** the GUI driver models a pure-text event (IME or emoji commit) as a record-less
+  `Event::Text`. A real commit arrives as `Event::Ime`, which the terminal widget neither
+  enables nor handles.
+- **Impact:** none in v0.13.1 (no IME on the terminal widget); the U11–U15 GUI-level vectors
+  test the record-less text path, not IME.
+- **Fix and verification:** Task 88 routes IME commits to the encoder's pure-text path and adds
+  the vectors on the real `Event::Ime` path (recorded in its stub, `PLAN_VERSION_160.md`).
+- **Scheduling:** Task 88 (v0.16.0), per P2-D11.
+
+#### 137.C8 — VT52 mode sends ANSI cursor and PF keys
+
+- **Surface:** 137.13 launch, reading every encoder path for the VT52 mode.
+- **What:** neither `to_payload` nor the GUI reads DECANM (it is not even in the snapshot),
+  so in VT52 mode the arrows send `CSI A` and F1–F4 send `SS3 P` instead of `ESC A` and
+  `ESC P` (xterm ctlseqs, "VT52-Style Function Keys").
+- **Impact:** applications in VT52 mode (vttest's VT52 tests) see ANSI key sequences.
+- **Fix and verification:** 137.13 encodes the VT52 key table in `KeyEvent::encode`, with tests;
+  the GUI sends it from 137.17 (`EncodeModes::from_snapshot` reads `vt52_mode`).
+- **Scheduling:** 137.13 (encoder) and 137.17 (GUI).
+
+#### 137.C9 — A trace span on every parsed CSI byte
+
+- **Surface:** 137.13b profile of the failed 137.13 `bench_build_snapshot` gate.
+- **What:** `AnsiCsiParser::push` and `ansiparser_inner_csi` (`ansi_components/csi.rs`), both
+  called once per CSI byte, carried `#[tracing::instrument(level = "trace", skip_all)]`. When
+  137.13 added code to the crate, codegen-unit partitioning changed: `push` stopped being
+  inlined (0.14% → 5.71% of cycles on `command_blocks/text_change/0`) and the span machinery
+  (`Span::record_all`, `Span::log`, the span drop; symbols the base binary does not even
+  contain) ran on the hot path, about 10.5% of cycles in total. Struct sizes were unchanged
+  (`TerminalSnapshot` 320 bytes, `SnapshotModeFields` 40 at both commits).
+- **Fix (maintainer ruling, option 1):** remove both attributes. Byte output and every emitted
+  event are unchanged; only the per-byte span context goes from trace-level logs.
+- **Verification:** the existing tests unchanged, the fuzz replay, and a re-run of the 137.13
+  gate (two interleaved pairs, base `fd237d8c` against the fix).
+- **Scheduling:** done now, before 137.14 (scope widened to `csi.rs` for this).
+- **Done** (2026-12-06): both attributes removed, no other change; `csi.rs` had no other
+  `#[tracing::instrument]`. Tests (11,724), clippy and the fuzz replay (11 targets) pass. The
+  gate re-run is recorded in "137 benchmark record".
+
+#### 137.C10 — VT52 text keys whose legacy form is `CSI u` still use `to_payload`
+
+- **Surface:** 137.15 review.
+- **What:** in VT52 mode a text key whose legacy encoding is a `CSI` form (Ctrl+Shift,
+  Super/Hyper/Meta chords, `modifyOtherKeys` level 2) is lowered to `TerminalInput` and
+  encoded by `to_payload` (`KeyEvent::encode_vt52_text_key`, `lower_text_key`, `ctrl_input`),
+  because the contract named no native VT52 rule for it. VT52 does not parse `CSI`, and xterm
+  sends no modifier parameter in VT52 mode (`allowModifierParm`).
+- **Impact:** none today (same bytes as before); it blocks deleting `to_payload` in 137.23.
+- **Fix:** a native VT52 rule in `text.rs`: in VT52 mode, the modifiers that only a `CSI`
+  form can carry are dropped before the legacy table (Super, Hyper and Meta; Shift under Ctrl,
+  so Ctrl+Shift+a sends `0x01`), and `modifyOtherKeys` is ignored. Then delete the adapter.
+- **Verification:** tests pinning VT52 Ctrl+Shift+a, Super+a and `modifyOtherKeys` 2 Ctrl+a;
+  no caller of `to_payload` left in `key_event`.
+- **Scheduling:** 137.23, before `to_payload`'s key arms are removed.
+- **Done** in 137.23.
+
+#### 137.C11 — A bound key's release is forwarded when the binding switched panes
+
+- **Surface:** 137.17 stage A review.
+- **What:** the keys whose press a binding consumed are remembered per pane
+  (`InputCarryState::bound_keys`). If the binding moves focus to another pane (pane navigation,
+  a new split), the release arrives at the new active pane, which does not know the press was
+  bound, so under kitty flag 2 it forwards a release with no press.
+- **Impact:** an application with flag 2 sees an unmatched release after a pane switch.
+- **Fix:** hold the bound-key list per window (beside `key_side_modifiers`), read by every pane's
+  key path; clear it on focus loss.
+- **Verification:** a test where a pane-switch binding's release is not forwarded to the new
+  pane under flag 2.
+- **Scheduling:** 137.18 (it reworks the window-level raw-key state in the same files).
+
+#### 137.C12 — Encoder-era helpers left unused by the switch
+
+- **Surface:** 137.17 stage A review.
+- **What:** `collect_text` and `collect_alt_text` (emulator crate, public) and the off-macOS branch
+  of `alt_text::text_modifier` have no production caller after the switch; a record-less
+  `Event::Copy` / `Event::Cut` sends nothing (production events always have records).
+- **Fix:** delete `collect_text` / `collect_alt_text` and their tests with the `TerminalInput`
+  key variants; reduce `text_modifier` to the macOS rule (or fold it into the builder) and move
+  its off-macOS tests; leave record-less Copy/Cut as is and pin it with a test.
+- **Verification:** clippy and machete clean; the pinned test.
+- **Scheduling:** 137.23.
+- **Done** in 137.23.
+
+#### 137.C14 — Two windowing paste paths have no direct test
+
+- **Surface:** 137.21 review.
+- **What:** `WindowHandle::request_paste` (that `WindowOp::RequestPaste` injects into the
+  window it names) and `EguiState::forward_paste_shortcut` (that the record claims both the
+  forwarded `Event::Key` and the appended `Event::Paste`, and that the clipboard-shortcut
+  setting is restored after the one event) are covered only through the key-vector model,
+  because a `WindowHandle` needs a live `EventLoopProxy` and the forward needs a winit `Window`.
+- **Impact:** a regression in either (wrong window, the setting left off, the paste not claimed)
+  would not fail a test.
+- **Fix:** extract what can be pure and test it directly — the op routing (`WindowOp` to target
+  window) as a function over the window map, and the forward's event-tail claim and setting
+  restore over a recorder and a fake event list — leaving only the egui-winit call itself
+  untested; if the `gl-pixel` offscreen harness can host a winit window and an egui-winit
+  `State`, drive the real forward there instead.
+- **Verification:** tests that fail if the op injects into another window, if the setting is not
+  restored, or if the record does not claim the paste.
+- **Scheduling:** 137.26 (a new subtask after 137.25, before the final review).
+- **Done** in 137.26.
+
+#### 137.C15 — Broadcast sends mouse reports and not pastes, against its design
+
+- **Surface:** 137.22 review, against `DESIGN_DECISIONS.md`, "Paste, Broadcast and Close
+  Guards" ("Broadcast is per tab and keyboard-only. Mouse, … mouse-tracking reports, … are
+  pane-local. A key or paste is broadcast …").
+- **What:** `write_input_to_terminal` broadcasts the active pane's mouse-tracking reports to
+  every target (its bytes, in its encoding, whether or not the target tracks the mouse), and no
+  paste path broadcasts at all.
+- **Impact:** with broadcast on, a click or wheel in an application that tracks the mouse injects
+  mouse reports into the other panes; a paste reaches only the active pane.
+- **Fix (maintainer ruling, 2026-12-07):** mouse reports are not broadcast; they stay in their own
+  pane. With broadcast on, a paste goes to every broadcast target (the other leaf panes of the
+  same tab, the same set as typed keys, never a pane outside it), each wrapped for bracketed
+  paste from its own snapshot; the paste guard runs once on the active pane's paste and its
+  decision applies to every target. With broadcast off, a paste stays in the active pane.
+- **Verification:** tests for whichever rule is ruled.
+- **Scheduling:** 137.22b (directly after 137.22), once ruled.
+- **Done** in 137.22b (2026-12-07): the mouse-report broadcast and `broadcast_mouse_report` are
+  deleted; `send_paste_to_active_pane` and `send_paste_to_target` (now `&PerWindowState`) send
+  to `paste_destinations(tab, source)`: the source pane, then the tab's other leaf panes when
+  that tab has broadcast on at send time, each wrapped from its own snapshot. Ten tests (mouse
+  stays local; Safe, bypassed and confirmed pastes fan out per pane; broadcast off; never into
+  another tab; one dialog; a closed target), shown to fail with the fan-out or the old mouse
+  broadcast restored.
+
+#### 137.C16 — Windows Ctrl+Alt+Shift+symbol is taken for AltGr
+
+- **Surface:** final review fix R1 (2026-12-07).
+- **Impact:** on Windows only, a real Ctrl+Alt+Shift chord on a key whose shifted character is not
+  a case change (Ctrl+Alt+Shift+`1`, text `!`) is read as the AltGr aggregate, so Ctrl and Alt are
+  dropped and `!` is sent instead of the chord. Linux, the BSDs and macOS are unaffected, and so are
+  Ctrl+Alt+letter, Ctrl+Alt+Space and Ctrl+Alt+digit without Shift on Windows.
+- **Scope of fix:** `freminal/src/gui/terminal/key_event_builder.rs` (`modifiers`,
+  `text_is_the_key`). The text alone cannot tell this chord from AltGr+Shift+`1`; the decision
+  needs what winit's Windows layout cache reports for a key with no AltGr level under Ctrl+Alt
+  (absent text, or the Shift-level character), which can only be confirmed on a Windows machine.
+- **Approach:** on Windows, check the record's `logical_key` / `text` for an unmapped Ctrl+Alt key
+  against `key_without_modifiers` and the layout's Shift level, then decide AltGr only when the
+  text is neither the key nor its Shift level.
+- **Verification:** the Windows run of the 137.25 manual checklist, plus a builder test with a
+  Windows-shaped record of the confirmed shape.
+- **Scheduling:** Task 88 (IME / CJK input, v0.16.0), which owns Windows text-input composition
+  and needs the same Windows verification. Not this task: no Windows machine is available to the
+  task, the chord is rare, and guessing winit's behaviour would trade one wrong case for another.
+
+#### 137.C17 — macOS Ctrl/Cmd+Option drops Alt under the kitty flags
+
+- **Surface:** re-review of the final review fixes (N1, 2026-12-07).
+- **Impact:** with `[keyboard] macos_option_as_alt` naming the held Option side, Ctrl+Option+a and
+  Cmd+Option+b lose the Alt bit in every encoding (`CSI 97;5u` under a kitty flag, not
+  `CSI 97;7u`). The legacy half is the Task 152 rule (no `ESC` prefix with Ctrl or Cmd held); it is
+  applied to the one modifier set every family reads. winit itself applies the policy only with
+  neither Control nor Command held, and reports the key with Option ignored.
+- **Scope of fix:** `freminal/src/gui/terminal/key_event_builder.rs` (`modifiers`, macOS arm) and
+  `alt_text.rs`; documented today as a difference in `KITTY_PROTOCOL_REFERENCE.md`.
+- **Approach:** a maintainer decision: keep the shipped behaviour (documented), or keep Alt for the
+  kitty family when the policy names that Option side (legacy unchanged). Changing it changes
+  user-visible bytes, so it is not done without a ruling.
+- **Verification:** builder tests for the ruled shape; the macOS checklist run.
+- **Scheduling:** decided with the 152.C2 macOS checklist run (maintainer), which is where the
+  behaviour can be observed; a change, if ruled, ships in the same post-v0.13.1 follow-up PR as
+  any 152.C2 fix.
+
+#### 137.C18 — Broadcast input reaches a held pane's ended program
+
+- **Surface:** merge of `v0.13.1-conformance` (Task 154's `--hold`) into the Task 137 branch,
+  2026-12-07; raised by the orchestrator.
+- **Impact:** with broadcast on, a key typed or a paste made in a running pane is also sent to
+  every other leaf pane of the tab. A held destination (its program has exited and `--hold`
+  keeps it open with the exit status) is not gated: the bytes go to a PTY whose child is gone, so
+  they are discarded, and the held pane stays open. Typing into the held pane directly closes it.
+  The merge keeps this behaviour unchanged: it is what the integration side did (its
+  `broadcast_key_bytes` wrote to every target sender without a gate), and the Task 137 per-pane
+  encoding and paste fan-out preserve it.
+- **Scope of fix:** `freminal/src/gui/terminal/key_input.rs` (`KeySender`, the broadcast
+  targets), `freminal/src/gui/actions.rs` (`paste_destinations`, `send_paste_from`), and the
+  broadcast target list built in `widget.rs` / `app_impl.rs`, with the close follow-up frame.
+- **Options (a maintainer ruling is needed):**
+  1. Close the held destination, as typing into it would: a broadcast key or paste that would
+     send bytes to a held pane marks it `CloseRequested` and requests the close frame. Consistent
+     with the direct-input rule; one broadcast keystroke can close several held panes at once.
+  2. Skip held destinations: they are left out of the broadcast target list, receive nothing and
+     stay open showing their exit status. Nothing is discarded silently into a dead PTY, and a
+     held pane closes only by input aimed at it.
+- **Verification:** tests that a broadcast key and a broadcast paste with a held destination
+  follow the ruled option, with the running destinations unaffected, and that a held source
+  still closes and sends nothing.
+- **Scheduling:** Task 159 (v0.13.1), after the ruling; the orchestrator is obtaining it.
+
+### Phase 2: activation (2026-12-06)
+
+Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
+Tasks 152, 153 and 134, and `main`. Four READ-ONLY recon passes fed it: the encoder, the GUI
+key path, windowing with the frame-path harness, and xterm and kitty behaviour. kitty was read
+for behaviour only, and nothing was copied.
+
+**Status: decided.** The maintainer ruled every P2-D1 to P2-D12 as recommended on 2026-12-06
+(see "Maintainer rulings" below the table). Implementation starts at 137.5. Where a subtask
+says "if P2-Dn is (b) …", the condition is moot: every decision is (a), or (b) for P2-D8.
+
+#### Phase 2 findings
+
+**The encoder (`freminal-terminal-emulator/src/input.rs`, 4,169 lines).**
+
+- `TerminalInput::to_payload` takes eight positional mode arguments, under a
+  `too_many_arguments` allow.
+- The kitty path runs only when flag 1 or 8 is set (`:608`). Flags 2, 4 and 16 alone take the
+  legacy branch, which ignores `KeyEventMeta`. That is B10.
+- `TerminalInput` cannot express:
+  - modifiers on a text key (`Ascii`, `NonAscii`; `Ctrl(u8)` hard-codes modifier 5);
+  - modifiers on Enter, Tab, Backspace or Escape (unit variants);
+  - unshifted, shifted or base-layout identity (`us_qwerty_shifted`, and `base = codepoint`
+    at `:856`);
+  - a pure-text event (key number 0).
+- `InputModes` lives in the GUI (`gui/terminal/input.rs:1136`, `pub(super)`). The VT52 mode is
+  not in `TerminalSnapshot` at all, so P18 needs a snapshot field.
+- Locations, for the contracts below:
+  - B5: `build_csi_u` at `:842-863`.
+  - B6: `:644` and `:1054-1062`.
+  - B8: `:1136-1183` and `:1217-1225`.
+  - B9: `:1067`, `:1086` and `:1102`.
+  - B13: `:755`.
+  - N1: `:668` and `:1082`, with the GUI at `input.rs:~1995`.
+  - N2: the legacy branch, and `functional_event_code`.
+  - N3: the `KittyFunctional` arm at `:1378`.
+  - N4: no Menu encoding exists.
+  - N6: `:866-877`.
+  - `modifyOtherKeys`: only `Ctrl(c)` at `:641-647`.
+
+**The GUI path (`freminal/src/gui/terminal/input.rs`).**
+
+- `write_input_to_terminal` (`:1687-2979`, about 1,290 lines, `too_many_lines` allow) is one
+  loop over `raw.events`.
+- The only production reads of the identity table are `sides_at` at `:1780` (Super) and
+  `:1959` (macOS Option).
+- Where each finding lives:
+  - B2: modified Enter `continue`s at `:1970`.
+  - B3: the bare variants at `:2000`, `:2105` and `:2346`.
+  - B4: there is no text-key `Event::Key` arm, so identity comes only from `Event::Text`, and
+    every `Event::Text` is a Press.
+  - B7 and N5: `control_key` at `:998` drops Ctrl+0, Ctrl+1, Ctrl+9 and most punctuation.
+  - B12: only F1–F12 are matched. egui 0.37 has F13–F35.
+  - B16: `egui_key_to_terminal_input` at `:1064` rebuilds releases. It runs before the binding
+    check, so the release of a bound key is still forwarded.
+  - N6: the whole `Event::Text` is the associated text, at `:1926`.
+- The Task 114 raw path (keypad, media, print, pause, menu) gets no `KeyRecord`. It has no text,
+  location or sides, and it is drained after the pane's other input. B11 needs its identity.
+- **Broadcast (R33).** `broadcast_key_bytes` replays bytes encoded once with the active pane's
+  modes. Its doc comment ("each pane applies its own … mode") is wrong. Every pane's `arc_swap`
+  is readable on the GUI thread, so encoding per target needs no new channel.
+- **Paste (Q15).** The windowing paste intercept (`event_loop.rs:906-952`) consumes
+  `command` + `v` before egui-winit sees it, and builds no record.
+  - On Linux and Windows `command` is Ctrl, so a lone Ctrl+V always pastes, even though the
+    binding map's Paste is Ctrl+Shift+V.
+  - That is a hard-coded shortcut outside `BindingMap`, and it takes Ctrl+V from vim's
+    visual-block mode and readline's quoted-insert.
+- **IME.** The terminal widget never sets `PlatformOutput.ime`, so egui-winit never enables
+  IME and `Event::Ime` never reaches the terminal. K13 therefore has no production trigger in
+  v0.13.1.
+
+**Windowing.**
+
+- The tracker already gives a record the state after its own event. B14 is a GUI defect: the
+  modifier-key arms (`input.rs:2245-2324`) read egui's aggregate, which on X11, Wayland and macOS
+  is stale until the following `ModifiersChanged`.
+- **152.C1.** `ModifiersChanged.platform` cannot distinguish "not macOS" from "macOS named no
+  side". Both are `None`, so the tracker keeps the side it carried. The fix needs a typed
+  `PlatformSides { NotReported, Reported(SideModifiers) }` input.
+- **137.C4.** winit 0.30.13 drops AltGr's fake LCtrl (`windows/keyboard.rs:711-722`, on both the
+  down and up paths). The exception is `WM_SETFOCUS`, which synthesises a `ControlLeft` press
+  with AltGr held (`:94-98`, `:379-397`). The next `ModifiersChanged` (Control false while AltGr
+  is held) clears it. `next_sides` is already correct, and only a pinning test is needed.
+- **winit 0.30 has:**
+  - logical `Hyper`, `Meta`, `AltGraph` (xkb maps ISO_Level3 to it), `CapsLock`, `NumLock`,
+    `ScrollLock` and F13–F35;
+  - media Play, Pause, Record, FastForward, Rewind, TrackNext, TrackPrevious, Stop and
+    PlayPause.
+- **winit 0.30 does not have:**
+  - ISO_Level5 (unidentified);
+  - MediaReverse;
+  - lock state;
+  - aggregate hyper or meta.
+- egui 0.37 has no Hyper, Meta, AltGraph or the extra media keys. Those arrive as records that
+  emitted no egui event.
+
+**The frame-path harness (137.C5, 153.C2).**
+
+- **`update` cannot be driven in a test.**
+  - `WindowHandle` holds an `EventLoopProxy`, which needs a live winit event loop and a display.
+    `update` uses it eagerly (`notify_wake.retarget`).
+  - `drain_retired_gl` uses the `glow::Context` eagerly.
+  - The `gl-offscreen` alternative in 137.C5 therefore means changing the `WindowHandle` API as
+    well, not only adding a test constructor. It is rejected.
+- **`FreminalTerminalWidget::show` runs headless.** Its only GL use is inside the deferred
+  `PaintCallback` closure (`widget.rs:4336`). Every input is constructible today (see
+  `test_support.rs`), and no test calls it yet.
+- **The pass prologue** (`app_impl.rs:1565-1577`) needs only the window's own state, so it
+  extracts to a `PerWindowState` method.
+- **What stays untested:** that `update` calls the prologue before its two later early returns
+  (`:1839` and `:1862`), anything in the `PaintCallback`, and `update`'s damage aggregation.
+
+**Golden-vector harness.** 722 vectors.
+
+| List                   | Entries |
+| ---------------------- | ------- |
+| `KNOWN_DEVIATIONS`     | 238     |
+| `OPEN`                 | 43      |
+| `ACCEPTED_DIVERGENCES` | 8       |
+| `UNREPRESENTABLE`      | 20      |
+
+`KNOWN_DEVIATIONS` by tag:
+
+| Tag | Entries | Tag             | Entries |
+| --- | ------- | --------------- | ------- |
+| B7  | 57      | B12             | 8       |
+| B3  | 31      | B5              | 5       |
+| B8  | 26      | B16             | 5       |
+| B6  | 16      | N3              | 4       |
+| B4  | 16      | N1, N2, N4      | 2 each  |
+| B11 | 13      | MOK-ALT         | 2       |
+| B9  | 12      | LOCK-STATE      | 2       |
+| B2  | 12      | TEXT-MULTICHAR  | 1       |
+| B1  | 12      | KEYPAD-MODIFIER | 1       |
+| N5  | 9       |                 |         |
+
+`OPEN` by question:
+
+| Question                      | Entries |
+| ----------------------------- | ------- |
+| Q14                           | 18      |
+| Q6                            | 6       |
+| Q2                            | 5       |
+| Q15                           | 3       |
+| Q3, Q16                       | 2 each  |
+| Q1, Q4, Q7, Q9, Q10, Q12, Q17 | 1 each  |
+
+`lower_today` (`tests/kitty_keyboard_vectors/lowering.rs`) is a hand-written model of the GUI,
+because the emulator crate cannot depend on the GUI. A GUI fix therefore does not move the
+ratchet, which is why 137.8 moves the GUI half of the ratchet onto the real GUI code.
+
+**Benchmarks.** `bench_to_payload` (`legacy_mix`, `kkp_mix`; flags 0 and 1 only) does not
+cover flags 2, 4, 8 or 16, text with modifiers, the keypad, or event types. 137.7 adds coverage
+before any encoder change. The GUI's per-event loop has no benchmark. This follows the ruling
+at the 137.4 merge: its cost grows only with the pass's events, so it gets no capture.
+
+#### Corrections to the plan found by Phase 2 recon
+
+1. **The goal line contradicts the source rule.** "The bytes … match kitty's
+   `key_encoding.c` for every flag combination" contradicts `freminal-kitty-protocol-work`
+   (spec first, kitty only as tie-breaker). The 137.1 vectors already follow the spec.
+   Proposed wording: "match the kitty keyboard spec, with kitty's behaviour as the tie-breaker
+   where the spec is silent."
+2. **Q1's "0x1F per X" is likely wrong.** xterm has no special case for Ctrl+`-` and passes
+   Xlib's bytes, which leave `-` unchanged. Only Ctrl+Shift+`-` (`_`) gives 0x1F. Confidence is
+   medium, because the Xlib rule is not in `input.c`. The test `ctrl_minus_ascii_is_0x1f` pins
+   freminal's own behaviour, not xterm's.
+3. **O03 and O06 are suspect.** These are Alt+Tab and Alt+a at `modifyOtherKeys` 1, expecting
+   `CSI 27;3;…~`. That follows ctlseqs, but xterm's code (`filterAltMeta`) drops a bare Alt
+   when Alt and Meta share Mod1, which is the common keymap, so it sends the ESC prefix. The
+   documentation and the code disagree; see P2-D9.
+4. **The keypad note is half the story.** "The application keypad sends SS3 with no modifier;
+   xterm adds one" (A12/B5) holds only with NumLock off. With NumLock on and xterm's default
+   `numLock` resource, the keypad sends the plain character in DECKPAM (Q4).
+5. **K2–K11 were never enumerated.** The scope sketch named them only as a range. They are
+   defined by the subtasks below; see the mapping table.
+6. **K13 has no production trigger** (see IME above). The `U11`–`U15` vectors exercise the
+   encoder's pure-text path only.
+7. **The 137.C5 alternative is not small.** The offscreen-GL option is far larger than the
+   cleanup entry states, so the narrowed seam in 137.5 replaces it.
+8. **P18 needs a snapshot field.** VT52 mode is not in `TerminalSnapshot`. Adding the field is
+   in scope, and it is not a transport change.
+
+#### Answers to Q1–Q17
+
+These come from the spec text, from kitty as tie-breaker where the spec is silent, and from
+xterm for flag-0 keypad and `modifyOtherKeys` behaviour that the kitty spec does not cover.
+
+| Q   | Answer                                                                                          | Basis                                                                                                                                                                                           |
+| --- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q1  | Legacy Ctrl+`-` sends `-`                                                                       | Spec, "Legacy ctrl mapping of ASCII keys": "Any ASCII keys not in the table must be left untouched by ctrl." kitty agrees, and so does xterm (correction 2).                                    |
+| Q6  | Flag 2 alone is non-legacy: `\e[P`, and `\e[A` under DECCKM                                     | The spec is silent on the press form under flag 2. kitty as tie-breaker (`encode_function_key`; keys.py).                                                                                       |
+| Q8  | The base-layout key is omitted when it equals the key                                           | The spec allows both fields as optional. kitty as tie-breaker (it sets the alternate key only when it differs).                                                                                 |
+| Q9  | With DECBKM set, Ctrl+Backspace sends `0x7f`; reset, `0x08`                                     | This is flag-0 legacy. Spec: "Backspace and ctrl+Backspace are swapped in some terminals." xterm: `IsBackarrowToggle`, `Input()`.                                                               |
+| Q10 | Modified F3 sends `CSI 13;m~` in legacy mode as well                                            | Spec, "Legacy functional keys": the modified form's letter set `{ABCDEFHPQS}` has no `R`, and the note says "CSI R conflicts with the Cursor Position Report, so it was removed". kitty agrees. |
+| Q12 | A lock key's own event carries its bit, including the effect of the event                       | Spec, "Modifiers": "the corresponding modifier's bit must be set to the modifier state including the effect for the current event." Blocked by the missing lock state (P2-D6).                  |
+| Q16 | DECKPAM with NumLock off sends `SS3 <1+mods> <final>` (`\eO2j`); NumLock on sends the character | xterm `Input()` (the `IsKeypadKey` branch, `MODIFIER_PARM`). The kitty spec does not cover DECKPAM.                                                                                             |
+| Q16 | VT52 keypad sends `ESC ? <final>` with no modifier                                              | xterm (`allowModifierParm` skips at VT52).                                                                                                                                                      |
+| Q17 | `modifyOtherKeys` 2, Ctrl+Shift+a sends `CSI 27;6;65~`                                          | xterm `ModifyOtherKeys`, case 2 (`input_char` is the shifted keysym).                                                                                                                           |
+
+The Q16 and Q17 rows apply only once P2-D4 and P2-D9 are settled.
+
+Questions that are maintainer decisions:
+
+- Q2, Q3, Q4, Q7, Q11/Q14, Q13 and Q15, plus Q17's Alt case.
+- Q11 and Q14 are listed because the spec sentence can be read either way.
+
+They are P2-D1 to P2-D12 below.
+
+#### Maintainer decisions needed (P2-D1 to P2-D12)
+
+| #      | Question                                                                               | Options                                                                                                                                                                                                                                                                                                                                                                 | Recommendation                                                                                                                                                                                                                                            |
+| ------ | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P2-D1  | Q2: legacy Ctrl+Shift+digit or punctuation                                             | (a) `CSI <unshifted>;6u`, per the spec's example table (Ctrl+Shift+3 is `CSI 51; 6 u`) and its rule "Any other combination of modifiers … CSI u". (b) kitty: substitute the shifted key, then the Ctrl table (Ctrl+Shift+2 is `0x00`, Ctrl+Shift+3 is `#`).                                                                                                             | (a). It follows the spec text, which is explicit, and (b) loses Ctrl on Ctrl+Shift+3. Differs from kitty.                                                                                                                                                 |
+| P2-D2  | Q3: a text key's release under flag 2 without flag 8                                   | (a) kitty: `\e[97;1:3u`. (b) Nothing, per the spec note "Key events that result in text are reported as plain UTF-8 text, so events are not supported for them".                                                                                                                                                                                                        | (a). A release produces no text, and "Report event types" says releases are reported. kitty agrees. This keeps `A16` (a repeat sends `a`).                                                                                                                |
+| P2-D3  | Q11/Q14: modified Enter, Tab and Backspace under flag 1                                | (a) kitty: `CSI 9;2u`, `CSI 13;5u`, `CSI 127;3u`. (b) The legacy bytes, reading "The only exceptions are the Enter, Tab and Backspace keys which still generate the same bytes as in legacy mode" as covering modified keys too.                                                                                                                                        | (a). The exception exists so that "reset" can be typed, which needs only the unmodified keys. This resolves 18 OPEN vectors.                                                                                                                              |
+| P2-D4  | Q4: DECKPAM with NumLock on                                                            | (a) xterm's default: NumLock on sends the character. NumLock is inferred per key from the keypad key's logical key, and DECRQM `?1035` answers 3 (permanently set). (b) Keep SS3 (today).                                                                                                                                                                               | (a). `smkx` (`\E[?1h\E=`) turns DECKPAM on for every curses application, and (b) then breaks numpad digit entry. This changes the 147.5 behaviour and the escape-sequence documents.                                                                      |
+| P2-D5  | Q7: a pure-text event under flag 8, and under flags 8 and 16                           | (a) Spec for 8\|16, `CSI 0;;<cps>u`; raw UTF-8 for 8 alone. (b) kitty: always raw UTF-8 (its IME commit bypasses the encoder). (c) The spec form for both.                                                                                                                                                                                                              | (a). The spec names key 0 for this case under flag 16. The spec is silent for 8 alone, so the tie-breaker gives raw. The 8\|16 form differs from kitty. Moot until IME exists (P2-D11).                                                                   |
+| P2-D6  | K14: lock-key events under flag 8 without lock state                                   | (a) Ship CapsLock, NumLock and ScrollLock press and release under flag 8 without the lock bits, as the documented `LOCK-STATE` deviation. (b) Emit none until winit exposes lock state.                                                                                                                                                                                 | (a). The spec requires the events. The missing bit is the same deviation every flag-8 key already carries.                                                                                                                                                |
+| P2-D7  | Q13: legacy F13–F35, media, print and pause                                            | (a) `CSI u` at flag 0 (kitty, and the spec's "Any key events not described in this section are sent using the standard CSI u encoding"). (b) Ignore (today; the spec allows it). (c) A config option.                                                                                                                                                                   | (a). It follows the task goal and the spec's default sentence, and it resolves 8 `ACCEPTED_DIVERGENCES`.                                                                                                                                                  |
+| P2-D8  | Q15: a lone Ctrl+V on Linux and Windows                                                | (a) It keeps pasting, recorded as an accepted divergence. (b) It reaches the application (`0x16`, or `CSI 118;5u`), and paste happens only through `BindingMap` (Ctrl+Shift+V), the Paste key, and Cmd+V on macOS. That needs egui-winit's clipboard shortcuts turned off for terminal windows, and the windowing intercept narrowed to the Paste key plus macOS Cmd+V. | (b). Today's intercept is a hard-coded shortcut outside `BindingMap` (an architecture-skill violation), and it breaks vim's visual-block mode. A short audit (137.20) runs first. It is a user-visible change: Ctrl+V stops pasting on Linux and Windows. |
+| P2-D9  | Q17: Alt+a and Alt+Tab at `modifyOtherKeys` 1 (O03, O06)                               | (a) The ESC prefix, matching xterm's code with the common keymap, and `CSI 27;3;<c>~` only at `modifyOtherKeys` 2. (b) `CSI 27;3;<c>~` at level 1, matching ctlseqs.                                                                                                                                                                                                    | (a). It matches what xterm actually sends. O03 and O06 are corrected, and level-2 vectors are added.                                                                                                                                                      |
+| P2-D10 | Composed text (macOS Option not used as Alt, AltGr) under flags 8 and 16: the key code | (a) The physical key's unshifted code, with the composing modifiers removed (`CSI 97;;229u`). (b) Key 0, as in the spec's example `CSI 0;;229u`.                                                                                                                                                                                                                        | (a). The spec uses 0 only "if the terminal emulator receives no key information", and freminal has it. It also keeps press and release codes equal.                                                                                                       |
+| P2-D11 | K13 (IME)                                                                              | (a) Defer to Task 88 (v0.16.0); Phase 2 ships only the encoder's pure-text path. (b) Enable IME on the terminal widget now.                                                                                                                                                                                                                                             | (a). Enabling IME is Task 88's scope (candidate window, preedit rendering).                                                                                                                                                                               |
+| P2-D12 | Structure: the encoder API and the harness split                                       | (a) As decomposed below: a new mode-free `KeyEvent` plus `EncodeModes` in the emulator crate; the shared vector table behind a `test-utils` feature; a GUI-level vector driver on the real GUI path. (b) Extend `TerminalInput` variants in place.                                                                                                                      | (a). (b) cannot carry key identity without becoming (a) with worse names. Per-destination broadcast (R33) needs a mode-free event.                                                                                                                        |
+
+#### Maintainer rulings (2026-12-06)
+
+Every decision is ruled as recommended. Details the rulings add:
+
+- **P2-D1.** Legacy Ctrl+Shift+digit or punctuation sends `CSI <unshifted>;6u`. Differs from
+  kitty.
+- **P2-D2.** A text key's release under flag 2 without flag 8 is reported (`\e[97;1:3u`).
+- **P2-D3.** Modified Enter, Tab and Backspace under flag 1 use `CSI u`; unmodified keys keep
+  their legacy bytes. Recorded interpretation: the spec sentence "The only exceptions are the
+  Enter, Tab and Backspace keys which still generate the same bytes as in legacy mode" exists so
+  that `reset` can be typed after a crashed program, which needs only the unmodified keys.
+- **P2-D4.** xterm's default: with NumLock on the keypad sends its character even under
+  DECKPAM; NumLock is inferred per key from the keypad key's logical key; DECRQM `?1035` answers
+  3 (permanently set). **This changes Task 147.5's behaviour** (DECKPAM sent SS3 for every
+  keypad key). The 147.5 tests and the coverage documents are updated with it (137.18 and
+  137.25).
+- **P2-D5.** Pure text: `CSI 0;;<cps>u` under flags 8 and 16, raw UTF-8 under flag 8 alone.
+- **P2-D6.** Lock-key events ship under flag 8 without lock bits, as the documented
+  `LOCK-STATE` deviation.
+- **P2-D7.** Legacy F13–F35, media, print and pause send `CSI u`.
+- **P2-D8.** A lone Ctrl+V reaches the application. The hard-coded windowing paste on
+  `command` + `v` is removed; paste stays on the `BindingMap`'s Ctrl+Shift+V (and the Paste
+  key, and Cmd+V on macOS). The user-visible change is documented in `config_example.toml` and
+  in "v0.13.1 release notes material" below (137.21).
+- **P2-D9.** ESC prefix at `modifyOtherKeys` 1, `CSI 27;3;<c>~` at 2.
+- **P2-D10.** Composed text uses the physical key's unshifted code.
+- **P2-D11.** IME is deferred to Task 88; the absorption line is in `PLAN_VERSION_160.md`.
+- **P2-D12.** The new `KeyEvent` encoder and the two-level ratchet, as decomposed.
+
+The corrections listed above are applied: the goal line is reworded to spec-first; Q1 is
+answered `-`; O03 and O06 are corrected in 137.14; the 137.C5 alternative is replaced by
+137.5's seam; P18's snapshot field is in 137.13.
+
+#### Maintainer ruling at 137.14 (2026-12-06): legacy Ctrl/Alt on non-ASCII keys
+
+The spec is silent on legacy Ctrl or Alt with a non-ASCII key, so kitty is the tie-breaker
+(user ruling). kitty's behaviour, read clean-room from `encode_key()` in `key_encoding.c`
+(no code copied; `keys.py` has no test of this path, so it is from the code alone): in legacy
+mode, when the modifiers are exactly Ctrl, Alt or Ctrl+Alt, the key is not a legacy ASCII key
+and its base-layout key (the key at the same position on the US layout) is one, the base-layout
+key is encoded instead; every other case is `CSI <code point>;<m>u`. freminal follows it fully:
+
+| Key (Russian layout, physical `c`) | Bytes         |
+| ---------------------------------- | ------------- |
+| Ctrl+с                             | `0x03`        |
+| Ctrl+Alt+с                         | `ESC 0x03`    |
+| Alt+с                              | `ESC c`       |
+| Ctrl+Shift+с                       | `CSI 1089;6u` |
+| Super+с                            | `CSI 1089;9u` |
+| Ctrl+ä, no ASCII base-layout key   | `CSI 228;5u`  |
+| Alt+ä, no ASCII base-layout key    | `CSI 228;3u`  |
+| Alt+Shift+non-ASCII                | `CSI <cp>;4u` |
+
+This partly reverses Task 147.24's legacy Alt + non-ASCII rule (`ESC` + the typed text). With
+`?1036` reset, Alt is still ignored (freminal's own; kitty has no `?1036`). macOS Option used
+as a composer is unaffected: the GUI drops the composing modifier first (P2-D10).
+
+#### Maintainer rulings at 137.20 (2026-12-07): the paste path
+
+All as recommended:
+
+- **P2-D13.** egui-winit's clipboard shortcuts are disabled for the one lone-Ctrl+V event only
+  (off macOS); they stay on otherwise, so egui text fields keep Ctrl+C/X/V.
+- **P2-D14.** The windowing layer reads the clipboard for a lone Ctrl+V on the first press
+  only, not on auto-repeat.
+- **P2-D15.** Ctrl+Shift+V does not paste inside an egui text field (bindings are suppressed
+  while an overlay is open); Ctrl+V still does.
+- **P2-D16.** The bound paste is one frame asynchronous; two requests in a frame keep the last
+  guard mode.
+- **P2-D17.** macOS Cmd+V chords paste as today; the Cmd intercept carries the guard bypass
+  (Cmd+Alt+V) as `PasteGuardMode`.
+- **P2-D18.** On a layout whose V-position key has a non-Latin logical key, the physical V key
+  counts as Ctrl+V (the 137.14 base-layout rule).
+- Accepted: `App::on_key_record`'s documentation is extended (a Ctrl+V record claims a
+  windowing-injected paste event); an image-only clipboard no longer yields `PasteImage` on
+  Ctrl+V (the terminal never handled it).
+- Architecture: the windowing layer gains mechanism only (`WindowHandle::request_paste`, the
+  one-event shortcut toggle, the cross-window read); the guard policy stays in the GUI.
+
+#### v0.13.1 release notes material (Task 137)
+
+User-visible keyboard changes, collected for the v0.13.1 release notes as each lands:
+
+- (137.21) On Linux and Windows, Ctrl+V no longer pastes; it reaches the application (vim's
+  visual-block mode, readline's quoted-insert). Paste with Ctrl+Shift+V (configurable as
+  `paste` under `[keybindings]`).
+- (137.21) Ctrl+Shift+V no longer pastes into freminal's own text fields (settings, rename,
+  search); Ctrl+V does there. In the terminal, Ctrl+Shift+V pastes as before.
+- (137.21) Alt with the keyboard's Paste key, off macOS, now goes through the paste guard; it
+  previously bypassed it. The unguarded paste is `paste_unsafe` (Ctrl+Shift+Alt+V), and Cmd+Alt+V
+  on macOS.
+- (137.18) With NumLock on, the numeric keypad types digits even when an application enables
+  the application keypad (`smkx`), matching xterm's default. The keypad `.` (NumLock on) types
+  `.` there too, instead of `ESC O n`.
+- (137.18) Under kitty keyboard flag 1 (disambiguate) without flag 8, the keypad operators
+  (`+ - * / = ,` and `.`) type their character, as the spec requires for text-producing keypad
+  keys, instead of `CSI 57413u` and similar. With Ctrl or Alt held they are still `CSI u`, and
+  flag 8 is unchanged.
+
+- (137.13, sent from 137.17) In VT52 mode the cursor keys send `ESC A`–`ESC D`, F1–F4 send
+  `ESC P`–`ESC S`, and the application keypad sends `ESC ? <final>`, per xterm's VT52-style
+  function-key table; freminal sent ANSI sequences there before.
+
+- (137.14, sent from 137.17) Legacy Alt with a non-ASCII key whose physical position is an
+  ASCII key sends `ESC` and the Latin base letter (Alt+с on a Russian layout is `ESC c`, which
+  readline and emacs bind as Alt+c), instead of `ESC` and the typed character.
+- (137.14, sent from 137.17) Legacy Alt or Alt+Shift with a non-ASCII key that has no ASCII
+  base-layout key sends `CSI <code point>;3u` / `;4u` instead of `ESC` and the typed character.
+- (137.14, sent from 137.17) Legacy Ctrl+Shift with a non-ASCII key sends
+  `CSI <code point>;6u`.
+
+- (137.22) With broadcast input on, each pane receives a typed key encoded for its own modes
+  (cursor-key mode, kitty flags, 8-bit controls, auto-repeat), instead of the active pane's
+  bytes.
+- (137.22b) With broadcast input on, mouse clicks and wheel reports in an application that
+  tracks the mouse no longer reach the other panes.
+- (137.22b) With broadcast input on, a paste now reaches every pane in the tab, bracketed for
+  each pane's own mode; the paste guard asks once.
+
+#### Phase 2 subtasks
+
+**Common contract.** These apply to every subtask unless it says otherwise.
+
+- **Verification:** `cargo xtask test` and
+  `cargo clippy --all-targets --all-features -- -D warnings`. Run `cargo xtask check-windows`
+  for any change under `freminal-windowing/` or any `cfg(windows)` or `cfg(target_os)` code.
+- **Ratchet:** each encoder or GUI subtask names the vectors it must flip. Their
+  `KNOWN_DEVIATIONS` or `OPEN` entries are deleted, and the rows become `Expect::Bytes` where
+  an OPEN question is answered. Every other entry must keep its pinned bytes, and a change to
+  pinned bytes is a stop.
+- **Prohibitions:**
+  - no file outside the stated scope;
+  - no change to a decision recorded here;
+  - no copied kitty code (behaviour only);
+  - no `as` casts (`conv2`);
+  - no new bool fields or parameters (`freminal-state-representation`);
+  - no plan or task numbers in source (`freminal-source-comments`);
+  - no change to a test's asserted bytes except those the subtask names;
+  - do not proceed to the next subtask.
+- **Stop:** report the files changed, the vectors flipped and the verification results, then
+  await review. Also stop and report if a pinned vector's bytes change unexpectedly, if the spec
+  and the recorded answer disagree, or if a function would grow past its allow for lack of a home
+  (`freminal-extend-or-extract`).
+
+**Order and K mapping.**
+
+| Subtask | K item                                 | Tags and questions closed                                |
+| ------- | -------------------------------------- | -------------------------------------------------------- |
+| 137.5   | (137.C5, 153.C2)                       | none                                                     |
+| 137.6   | B14 (windowing half)                   | 152.C1, 137.C4                                           |
+| 137.7   | K1/K2: the encoder model               | none (no behaviour change)                               |
+| 137.8   | K2: the GUI-level ratchet              | none (moves the GUI half of the ratchet)                 |
+| 137.9   | Baseline capture                       | none                                                     |
+| 137.10  | K3: navigation, F-keys and system keys | B8, B10/Q6, B13/Q10, N2, N4, Q13                         |
+| 137.11  | K4: Enter, Tab, Backspace and Escape   | B3 and B9 (encoder halves), Q9, Q11/Q14; `kcbt`          |
+| 137.12  | K5: modifier, lock and keypad keys     | N3, B11 (encoder), Q4, Q16, KEYPAD-MODIFIER, K14 encoder |
+| 137.13  | K5b: VT52 keypad                       | P18                                                      |
+| 137.14  | K6: text keys and Ctrl mapping         | B1, B6, B7, N1 (encoder halves), Q1, Q2, Q17, MOK-ALT    |
+| 137.15  | K7: alternate keys and associated text | B5, Q8, N6, Q7, TEXT-MULTICHAR                           |
+| 137.16  | K8: the GUI `KeyEvent` builder         | B14 (GUI half); P2-D10                                   |
+| 137.17  | K9: the GUI switches to `KeyEvent`     | B2, B3, B4, B7/N5, B12, B16 (GUI); 137.C2, 137.C3        |
+| 137.18  | K10: raw-key identity                  | B11 (GUI)                                                |
+| 137.19  | K11: missing keys and lock-key events  | MISSING-KEYS, K14 (GUI)                                  |
+| 137.20  | Q15 audit (READ-ONLY)                  | none                                                     |
+| 137.21  | Q15: Ctrl+V                            | Q15 (if P2-D8 is (b))                                    |
+| 137.22  | R33: per-destination broadcast         | R33                                                      |
+| 137.23  | Delete the old key encoding            | none                                                     |
+| 137.24  | After-capture and gate                 | none                                                     |
+| 137.25  | K12: documentation                     | none                                                     |
+| K13     | IME                                    | deferred to Task 88 (P2-D11)                             |
+
+Sequencing:
+
+- The subtasks run strictly in order on one branch: no two implementers at once, and no
+  parallel lanes.
+- 137.5 is first because 137.16 is the first consumer of `KeyIdentity` beyond the 137.4 Super
+  and Option reads.
+- 137.10–137.15 change only the encoder. Each is checked at both ratchet levels.
+  - The encoder lists are checked against `KeyEvent` vectors.
+  - The GUI lists cannot move until 137.17, because the GUI still sends `TerminalInput`.
+- 137.17 flips the GUI-level entries whose encoder halves are already fixed.
+
+##### 137.5 — Frame-path harness: the pass prologue and `show()` (137.C5, 153.C2)
+
+- **Scope.**
+  - `freminal/src/gui/window.rs`;
+  - `freminal/src/gui/app_impl.rs`, the prologue call site only;
+  - `freminal/src/gui/terminal/widget.rs`, its test module and one `#[cfg(test)]` accessor for
+    `key_identities`;
+  - `freminal/src/gui/terminal/test_support.rs`.
+- **What.**
+  - Move the block at `app_impl.rs:1565-1577` into
+    `PerWindowState::resolve_key_pass(&mut self, ctx: &egui::Context)`. It reads `raw.events`,
+    runs `KeyIdentityTable::resolve_pass` and installs the table. `update` calls it as the first
+    statement after `windows.remove(&window_id)`, with a comment stating why it is first. There
+    is no behaviour change.
+  - Add `ShowHarness` to `test_support.rs`. It holds:
+    - a headless `egui::Context`, used for the widget and every pass;
+    - a `FreminalTerminalWidget::new(&ctx, &Config::default())`;
+    - a `new_render_state(...)`, a `PaneRenderCache::new()` and a `ViewState::new()`;
+    - the channels, a `PresentRegion` and a `BindingMap`.
+
+    It runs `show()` in `ctx.run_ui` with an explicit `screen_rect`, calls
+    `drop_without_applying_deltas()`, and never executes the paint callback. Snapshots come from
+    `TerminalEmulator::new_headless` with a steady cursor (`\x1b[2 q`) and the trail off.
+- **Tests.**
+  - 137.C5: queue records through `on_key_record`, then run `resolve_key_pass`. Assert that the
+    queue is empty, `key_side_modifiers` advanced, and the widget's table is populated. A second
+    pass with no events yields an empty table.
+  - 153.C2: through `show()` itself, over two frames, one test per arm.
+    - The reuse arm keeps `previous_cursor_quad`, and the damage is `Unchanged`.
+    - The cursor-only arm (`CUP` only) records `CursorQuadRect::drawn` of the new position. The
+      test confirms first that `row_epochs` are unchanged; if they are not, stop and report.
+    - The full-rebuild arm records the fresh quad.
+    - The `cursor_state_changed`-gated `BoundedDamageSpans` fields: content plus cursor versus
+      content only.
+
+    Each test must fail if its arm records the wrong quad. Check this by temporarily breaking
+    the arm, and say so in the report.
+  - One key test through `show()`: an `Event::Key` with a record reaches `input_rx`. This
+    proves `show` passes the table to the input path.
+- **Untested, recorded in the done note:**
+  - that `update` calls the prologue before the `:1839` and `:1862` early returns;
+  - the `PaintCallback`;
+  - `update`'s damage aggregation.
+- **Prohibitions.**
+  - No change to `show`'s parameters.
+  - No helper extracted only for a test, apart from the prologue, which 137.C5 names and which
+    is one cohesive unit: the window's key state, resolved once per pass.
+
+**Done** (2026-12-06). `PerWindowState::resolve_key_pass` is called first after
+`windows.remove`. `ShowHarness` lives in `freminal/src/gui/test_support.rs` (the contract's
+`terminal/test_support.rs` path does not exist). Seven tests: one prologue test (`window.rs`)
+and six `show_frame_tests` (`widget.rs`), each shown to fail when its arm, the gate, or the
+table hand-off is broken. The cursor-only premise holds once the first frame touches the
+bottom row: a buffer grows rows only down to the cursor, so a `CUP` to a new lower row
+changes `row_epochs` by itself. Untested, as listed: the prologue's position before the two
+later early returns, the `PaintCallback`, and `update`'s damage aggregation. Closes 137.C5
+and 153.C2.
+
+##### 137.6 — Side tracker: macOS no-side, AltGr focus-in (152.C1, 137.C4)
+
+- **Scope:** `freminal-windowing/src/modifier_tracker.rs` and `freminal-windowing/src/key_record.rs`
+  (the adapter call), with their tests.
+- **What.**
+  - Replace `ModifiersChanged.platform: SideModifiers` with
+    `platform: PlatformSides { NotReported, Reported(SideModifiers) }`.
+    `side_event_from_window_event` builds `Reported` on macOS and `NotReported` elsewhere.
+  - Under `Reported`, a held modifier whose reported side is `None` becomes `Unknown`. It does
+    not keep the side it carried.
+  - Under `NotReported`, the current rules are unchanged.
+  - Update `platform_reported_sides_overwrite_the_tracked_state_where_pressed` for the new type.
+- **Tests.**
+  - 152.C1: a macOS `ModifiersChanged` with Alt held and no side yields `Unknown` after a
+    tracked `Left`.
+  - 137.C4: a synthetic `ControlLeft` press (origin `FocusSynthesized`, no aggregate Control),
+    then `ModifiersChanged(empty)`, gives Control `None`.
+- **Verification** includes `cargo xtask check-windows`.
+
+**Done** (2026-12-06). `PlatformSides` replaces the bare `SideModifiers`; under `Reported` a
+held modifier with no named side is `Unknown`. `key_record.rs` needed no edit (it never builds
+the event). Four new tracker tests (the two contract cases, a reporting platform still
+clearing, and the `NotReported` carried-side rule pinned) plus three updated. Closes 152.C1
+and 137.C4.
+
+##### 137.7 — K1/K2: the mode-free `KeyEvent` and `EncodeModes` (no behaviour change)
+
+- **Scope.**
+  - new `freminal-terminal-emulator/src/input/key_event.rs`, declared from `input.rs`;
+  - `freminal-terminal-emulator/src/input.rs`, exports only;
+  - `freminal-terminal-emulator/tests/kitty_keyboard_vectors.rs` and a new
+    `tests/kitty_keyboard_vectors/encoder.rs` beside its siblings;
+  - `freminal-terminal-emulator/benches/buffer_benches.rs`.
+- **Types.** All are plain data, `Clone`, `Debug` and `PartialEq`.
+  - `KeyEvent { key: KeyId, mods: KeyModifiers, event: KeyEventType, text: Option<Box<str>> }`.
+  - `KeyId { Text(TextKey), Functional(FunctionalKey), PureText }`.
+  - `TextKey { unshifted: char, shifted: Option<char>, base_layout: Option<char> }`.
+  - `FunctionalKey`. Its variants are:
+    - `Escape`, `Enter`, `Tab`, `Backspace`, `Insert`, `Delete`;
+    - `Left`, `Right`, `Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End`;
+    - `CapsLock`, `ScrollLock`, `NumLock`, `PrintScreen`, `Pause`, `Menu`;
+    - `F(FunctionKeyNumber)`, where `FunctionKeyNumber` is a newtype that accepts 1–35 only;
+    - `Keypad(KeypadKey)`, `Media(MediaKey)` and `Modifier(ModifierKey)`.
+  - `KeypadKey`. Its variants are:
+    - `Digit0` to `Digit9`;
+    - `Decimal`, `Divide`, `Multiply`, `Subtract`, `Add`, `Enter`, `Equal`, `Separator`;
+    - `Left`, `Right`, `Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End`, `Insert`, `Delete`,
+      `Begin`.
+  - `MediaKey`. Its variants are `Play`, `Pause`, `PlayPause`, `Reverse`, `Stop`,
+    `FastForward`, `Rewind`, `TrackNext`, `TrackPrevious`, `Record`, `LowerVolume`,
+    `RaiseVolume` and `MuteVolume`.
+  - `ModifierKey`. Its variants are `Shift`, `Control`, `Alt`, `Super`, `Hyper` and `Meta`, each
+    with a `KeySide { Left, Right }`, plus `IsoLevel3Shift` and `IsoLevel5Shift`.
+  - `EncodeModes`. It holds today's eight `InputModes` fields with their existing types, plus
+    `meta_sends_escape: MetaSendsEscape` and `vt52: Decanm`.
+    - The VT52 mode type already exists: `Decanm` (`buffer_states/modes/decanm.rs`, held by the
+      parser and the handler). No new enum is added (task-lead correction at 137.7 launch).
+    - `EncodeModes::from_snapshot` is not in this subtask. The emulator constructs it and the
+      GUI keeps `InputModes` until 137.17.
+  - Each functional key's spec code point is a `const fn` on its type. The existing `KKP_*`
+    constants are reused, not duplicated.
+- **Behaviour.** `KeyEvent::encode(&self, &EncodeModes) -> TerminalInputPayload` is in this
+  subtask an adapter. It lowers to today's `TerminalInput` plus `KeyEventMeta` and calls
+  `to_payload`, choosing the closest variant, so output is byte-identical to today wherever
+  today can express the event. Later subtasks replace the adapter arm by arm with native
+  encoding.
+- **Harness.**
+  - `encoder.rs` maps every key `Vector` to a `KeyEvent` directly, which is pure data mapping
+    from the model.
+  - It runs `encode` with a second set of lists, `ENCODER_DEVIATIONS`, `ENCODER_OPEN` and
+    `ENCODER_UNREPRESENTABLE`, populated with today's adapter bytes and governed by the same
+    ratchet rules.
+  - The existing `lower_today` lists are untouched.
+- **Benchmark.** Add the group `bench_encode_key` with the IDs:
+  - `legacy_mix`: flags 0;
+  - `kkp_mix`: flags 1;
+  - `kkp_full_mix`: flags 31, with text keys with modifiers, events of every type, keypad keys,
+    and associated text.
+
+  The IDs are fixed here and must not change later. Each feeds a fixed event list through
+  `KeyEvent::encode`.
+- **Tests.**
+  - `FunctionKeyNumber` accepts 1 and 35, and rejects 0 and 36.
+  - Code-point tables against the spec's functional key table, as literal rows.
+  - The adapter is byte-identical to `to_payload` on `bench_to_payload`'s mix.
+
+**Done** (2026-12-06). `input/key_event.rs` with the types and the adapter; the encoder-level
+ratchet (`tests/kitty_keyboard_vectors/encoder.rs`) runs every key vector through
+`KeyEvent::encode`: 231 `ENCODER_DEVIATIONS`, 43 `ENCODER_OPEN`, 0 unrepresentable, and the
+shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix`, `kkp_mix`,
+`kkp_full_mix`) is added. Review deviations accepted:
+
+- `FunctionKeyNumber::codepoint` and `FunctionalKey::codepoint` are plain `fn`, not `const fn`:
+  `u32::from` is not usable in `const` and a raw `as` is forbidden.
+- The Ctrl lowering falls back to `base_layout` when the typed key has no control code, as the
+  GUI does today through the physical key (Ctrl+Cyrillic с).
+- 32 encoder deviations whose GUI call-site guard hid them carry the nearest existing tag
+  (B4, N2, B1, B9, B11, N3, B16). They are transient: each is resolved by the encoder
+  subtasks 137.10–137.15.
+
+##### 137.8 — K2: the GUI-level ratchet on the real GUI path
+
+- **Scope.**
+  - `freminal-terminal-emulator/Cargo.toml`: a `test-utils` feature;
+  - new `freminal-terminal-emulator/src/test_support/kitty_key_vectors/` (`mod.rs`, `model.rs`,
+    `vectors.rs`), behind `test-utils`;
+  - `freminal-terminal-emulator/tests/kitty_keyboard_vectors*`;
+  - `freminal/Cargo.toml`: the dev-dependency feature;
+  - new `freminal/src/gui/terminal/key_vector_tests.rs`, a `#[cfg(test)]` module declared from
+    `terminal/mod.rs`.
+- **What.**
+  - Move `model.rs` and `vectors.rs` (the table and its types) under `test-utils`. Both harnesses
+    import from there.
+  - The GUI driver, per vector:
+    - builds the `KeyRecord` that winit would deliver: physical code, location, logical key,
+      key without modifiers, text, text with all modifiers, transition, repeat and sides;
+    - builds the egui events egui-winit 0.37 would emit for it, by porting the emission model
+      from `lowering.rs` (137.1 item 2);
+    - resolves a `KeyIdentityTable`;
+    - runs the real `write_input_to_terminal`, the raw-key drain for Task 114 keys, through the
+      `super_hold_state_tests` helpers (`run_pane`, `record`);
+    - reads the bytes from `input_rx`.
+  - Move the `KNOWN_DEVIATIONS`, `OPEN`, `ACCEPTED_DIVERGENCES` and `UNREPRESENTABLE` lists to
+    the GUI module unchanged. They must pass as-is against the real GUI.
+    - A vector whose real-GUI bytes differ from `lower_today` is a finding. Stop and report it,
+      with the list of differences.
+  - Delete `lowering.rs`. The emulator harness keeps the encoder-direct vectors (N2, N3) and the
+    137.7 encoder lists.
+- **Rule from here on.** A GUI behaviour change flips GUI-level entries, and an encoder change
+  flips encoder-level entries. A subtask flips both where both apply.
+- **Prohibitions.**
+  - No change to `write_input_to_terminal` or the encoder.
+  - The emission model stays test-only.
+  - `test-utils` adds no production dependency, which `cargo machete` checks.
+
+**Done** (2026-12-06).
+
+- `freminal_terminal_emulator::test_support::kitty_key_vectors` (`model`, `vectors`, `ratchet`)
+  behind `test-utils`; the emulator's integration tests reach it through a self
+  dev-dependency with the feature. `lowering.rs` is deleted.
+- The GUI driver (`freminal/src/gui/terminal/key_vector_tests/`: `driver.rs`, `emission.rs`,
+  `deviations.rs`) builds each vector's `KeyRecord` and egui-winit 0.37 events, sets the modes
+  by feeding a headless emulator the real escape sequences, and runs the real
+  `write_input_to_terminal` or `drain_pending_raw_keys`. `run_pane` is re-implemented there
+  (the `input.rs` helpers are private and out of scope).
+- **Comparison with `lower_today`:** 685 of 702 key vectors identical; 17 differed, all in
+  `UNREPRESENTABLE`. Each was classified (report to the orchestrator, 2026-12-06): the real
+  path's bytes are wrong per the spec and the expected bytes are unchanged; they move to
+  GUI-level `KNOWN_DEVIATIONS` (tag `MISSING-KEYS`, today's real bytes pinned) and are fixed
+  by 137.19 (137.C6). No user-visible byte changed and no P2-D ruling was touched.
+  `UNREPRESENTABLE` keeps M10.Level5 and Y03.Reverse ×2.
+- **Lists.** GUI level: 243 known (incl. the 17), 43 open, 8 accepted, 3 unrepresentable.
+  Encoder level: 231 known, 43 open, 8 accepted (`ENCODER_ACCEPTED`, a copy so each level moves
+  its own entries), 0 unrepresentable, and 12 `DIRECT_DEVIATIONS` for the encoder-direct
+  vectors (B9 ×6, N2 ×2, N3 ×4).
+- Modelling assumptions documented in the driver: AltGr on physical `AltRight`, extra media
+  keys with an unidentified physical code, pure text as a record-less `Event::Text`
+  (137.C7).
+- **Accepted by the orchestrator (2026-12-06):** the emulator crate's self dev-dependency with
+  `test-utils` (so its integration tests see `test_support`), and the per-level copy of the 8
+  accepted divergences (`ENCODER_ACCEPTED` beside the GUI-level `ACCEPTED_DIVERGENCES`), so a
+  change at one level moves only that level's entries.
+
+##### 137.9 — Baseline capture
+
+- **Scope:** no code.
+- **What.** On a quiet machine, with the orchestrator pausing other lanes, capture
+  `bench_encode_key` and `bench_to_payload` as `before_137_phase2`. Record the numbers in the
+  "137 benchmark record" below, using the `performance-benchmarks` format.
+- **The gate:** 5%, confirmed on a re-run (maintainer correction, 2026-12-06: the hot-path gate
+  is 5%, not the 15% default; key encoding is on the input hot path).
+
+**Done** (2026-12-06). Recorded in "137 benchmark record" below.
+
+##### 137.10 — K3: navigation, function and system keys
+
+- **Scope:** `key_event.rs` and the emulator tests (the encoder-level harness lists).
+- **Sequencing correction (task lead, at 137.10 launch).** `to_payload` stays as it is until
+  137.23, because the GUI sends through it until 137.17. Therefore:
+  - the terminfo changes (`kf15` … `kf63` here, `kcbt` in 137.11) move to 137.17, where the GUI
+    starts sending those bytes; declaring them earlier would make the entry claim bytes the
+    shipped GUI does not send (`freminal-terminfo`: implement first, declare second);
+  - the 137.1-named `to_payload` pin tests are not edited; they are deleted with `to_payload`'s
+    key arms in 137.23, and the spec bytes are pinned now by new `key_event.rs` tests.
+- **What.** Native `encode` for the arrows, Home, End, Insert, Delete, PageUp, PageDown, F1–F35,
+  PrintScreen, Pause, Menu and the media keys.
+  - **Legacy (flags 0).** Use the spec's "Legacy functional encoding" table.
+    - SS3 for DECCKM only when unmodified.
+    - Modified F3 is `CSI 13;m~` (Q10).
+    - Menu is `CSI 29~` (N4).
+    - F13–F35 and media are `CSI u` per P2-D7. If P2-D7 is (b) or (c), the contract changes
+      before work starts.
+    - Lock bits are never encoded.
+  - **Flag 1, 2 or 8.** Non-legacy forms: `CSI [ABCDEFHPQS]` or `CSI n ~`, no SS3 (B8, Q6).
+    Event types under flag 2.
+  - **Release or repeat without flag 2.** A release sends nothing; a repeat is encoded as a
+    press (N2, spec "Report event types").
+- **Ratchet.** At encoder level: B8 ×26, N4 ×2, and the N2 functional rows. Resolve OPEN Q6 ×6
+  and Q10 ×1. Resolve ACCEPTED F19 and Y02 if P2-D7 is (a).
+- **Tests.** New `key_event.rs` tests pin the spec bytes for every case above (legacy and
+  each flag, DECCKM, S8C1T introducers, modified F3, Menu, F13–F35, media, release and repeat
+  with and without flag 2). The 137.1 B8 and B13 pins on `to_payload` stay until 137.23.
+- **Benchmark:** no measurement here; benchmarks run only in orchestrator-granted quiet slots
+  (137.24 captures). `cargo bench --no-run` must build.
+
+**Done** (2026-12-06). Native encoder in `input/key_event/functional.rs`; unmodified 7-bit
+fixed-form presses return a static slice and every other sequence is one allocation (review
+fix: the first version built 3–4 `String`s per key on the benchmarked path).
+
+- Encoder level: B8 ×26 and N4 ×2 flipped; Q10 (`F07`) and Q6 ×6 (`F13/P`, `F13/L`, `N05` ×4)
+  resolved to `Expect::Bytes`; `F19.F13` and `Y02` ×7 (P2-D7) now expect `CSI u`, so
+  `ENCODER_ACCEPTED` is empty. The table has no functional N2 rows; release and repeat are
+  pinned by the new `functional.rs` tests.
+- GUI level (the GUI still sends through `to_payload`): those resolved vectors move to
+  `KNOWN_DEVIATIONS` with today's bytes: `F07` → B13, the Q6 ones → B10, and `F19.F13` plus
+  `Y02` ×7 → the new tag `LEGACY-CSI-U`. GUI-level `ACCEPTED_DIVERGENCES` is empty.
+
+##### 137.11 — K4: Enter, Tab, Backspace and Escape
+
+- **Scope:** `key_event.rs`, the emulator tests, `terminfo_truth_tests.rs`, and
+  `freminal-terminal-emulator/tests/terminal_input_payload.rs` (pinned tests only).
+- **What.** Native `encode`.
+  - **Legacy.** Use the spec's C0 controls table: Alt gives the ESC prefix, Shift+Tab gives
+    `CSI Z`, Ctrl+Backspace gives `0x08`. DECBKM swaps Backspace and Ctrl+Backspace (Q9). LNM
+    and `?7727` keep today's behaviour.
+  - **Flag 1.** Unmodified keys use legacy bytes, and modified keys and Escape use `CSI u`
+    (Q11/Q14 per P2-D3; if P2-D3 is (b), the contract changes first).
+  - **Release and repeat.** Under flags 1|2 without 8, a release sends nothing and a repeat
+    sends the legacy bytes (B9).
+  - **Flag 8.** Always `CSI u`, with event types under flag 2.
+  - **modifyOtherKeys 2.** Modified Tab, Enter and Backspace become `CSI 27;m;<code>~` (O04).
+- **Ratchet.** At encoder level: B3, B9, and O04. Resolve OPEN Q14 ×18 and Q9 ×1.
+
+**Done** (2026-12-06). Native encoder in `input/key_event/functional/control.rs` (a child of
+`functional.rs`, so it shares that module's private helpers without widening visibility).
+Scope correction at launch: `kcbt` and the `to_payload` pins are not touched here (137.17 and
+137.23). Legacy rows follow the C0 controls table, other combinations are `CSI <code>;<m>u`,
+DECBKM swaps the plain/Ctrl columns, `modifyOtherKeys` ≥ 2 gives `CSI 27;m;code~` and level 1
+keeps the table; the kitty family keeps legacy bytes only for unmodified Enter, Tab and
+Backspace (P2-D3).
+
+- Encoder level: 60 entries flipped (every `E00`, `E02`/`E03`, the GUI-guard `E04`/`E07`
+  rows, `E09`, `O04`); Q14 ×18 and Q9 (`E13` expects `0x7f`) resolved.
+- O03 (Alt+Tab at `modifyOtherKeys` 1) corrected to the ESC prefix per P2-D9 (`\x1b\t`,
+  source xterm) and flipped here rather than in 137.14, because Tab is this subtask's key.
+- GUI level: the 19 resolved rows and O03 are `KNOWN_DEVIATIONS` with today's bytes, tag B3.
+- `?7727` applies only in the legacy family: with flag 2 alone an unmodified Escape is now
+  `CSI 27u` (Q6), pinned by a test.
+- `OPEN_QUESTIONS` drops the questions no list uses any more (Q6, Q8–Q11, Q13, Q14).
+
+##### 137.12 — K5: modifier, lock and keypad keys
+
+- **Scope:** `key_event.rs` and the emulator tests.
+- **What.** Native `encode`.
+  - **Modifier and lock keys** report only under flag 8 (N3). Lock keys report without lock
+    bits, per P2-D6.
+  - **Keypad, legacy (flags 0):**
+    - Text-producing keys (NumLock on) send their text.
+    - NumLock-off navigation keys send their non-keypad equivalents: KP Up gives `CSI A` or SS3
+      under DECCKM, and KP Delete gives `CSI 3~`.
+    - KP Begin is `CSI E`.
+    - DECKPAM: with NumLock on, the character (P2-D4 (a)); with NumLock off,
+      `SS3 [1+mods] <final>` (Q16). The NumLock state is carried by which `KeypadKey` variant
+      the event is (a `Digit` or `Decimal` versus a navigation key), so `EncodeModes` needs no
+      lock field.
+    - **Correction from xterm source (task lead, at 137.12 launch; `input.c` `Input()`, the
+      `KP_Home..KP_Begin` keysym translation and the `IsCursorKey` / edit-key branches).**
+      NumLock-off navigation keys are never keypad forms: xterm folds them into the cursor and
+      editing keys before the keypad branch, so DECKPAM does not affect them. Unmodified:
+      KP Up/Down/Right/Left/Home/End/Begin are `CSI A B C D H F E` (`SS3` under DECCKM);
+      KP PageUp/PageDown/Insert/Delete are `CSI 5~ 6~ 2~ 3~`. Modified: `CSI 1;m <final>`
+      (even under DECCKM) and `CSI <code>;m~`. The `SS3 [1+mods] <final>` form (Q16) applies in
+      DECKPAM to the keypad keys whose NumLock state the key itself does not reveal: the
+      operators (`+ - * / = ,`) and KP Enter, which are encoded as NumLock off (today's
+      behaviour, `SS3 k`, `SS3 M`; terminfo `kent=\EOM`). The digits and Decimal are the
+      NumLock-on keys and send their character even under DECKPAM (P2-D4).
+  - **Flag 1.** Text-producing keypad keys send their text (P03), and non-text keypad keys send
+    `CSI <57399+>u` (P11, P12).
+  - **Maintainer rulings at 137.12 review (2026-12-06).**
+    - Text presence decides: a keypad event that carries text, with no non-lock modifier, is a
+      text keypad key and sends its text under flags 1/2 without 8; an event with no text is a
+      non-text keypad key and sends `CSI u` (spec, "Disambiguate escape codes": "all non text
+      keypad keys will be reported as separate keys with CSI u encoding"; consistent with
+      P03). The P16 vectors (no text) keep `CSI u`; seven with-text vectors expect the
+      character. User-visible at 137.18: real operators carry text, so KP `+` under flag 1
+      becomes `+`.
+    - P15.Decimal (DECKPAM) expects `.`: keypad Decimal is a NumLock-on key (NumLock off reports
+      KP_Delete), and xterm's `Input()` forces `keypad_mode` to 0 for a one-byte keypad string
+      with NumLock set, so the character is sent (P2-D4 applied to Decimal). User-visible at
+      137.18: `ESC O n` becomes `.`.
+  - **Flag 8.** Always the keypad code point.
+- **Ratchet.** At encoder level: N3 ×4, KEYPAD-MODIFIER ×1, and the encoder half of B11. Resolve
+  OPEN Q4 ×1 and Q16 ×2.
+
+**Done** (2026-12-06). `functional/modifier.rs` and `functional/keypad.rs`. Modifier and lock
+keys report only under flag 8. Keypad text keys are decided by text presence (ruling above);
+digits follow the same rule, and the P01/P03 vectors gained the text `5` that the 137.1 audit
+rows specify (the table had built them without it). The legacy keypad delegates to the main-row
+text, Enter and navigation encoders; DECKPAM gives `SS3 [1+mods] <final>` for the operators and
+KP Enter only.
+
+- Encoder level: 21 B11 entries and 3 N3 entries flipped (the fourth N3, `L02/enc.LeftShift`,
+  is a direct `to_payload` call, deleted with it in 137.23); Q4 (`P02` → `5`) and Q16
+  (`P17.C+KP5` → `\x1d`, `P17.S+KPEnter` → `\x1bO2M`) resolved; `P15.Decimal` corrected to
+  `.`; seven with-text P16 vectors added. KEYPAD-MODIFIER (`P18`, VT52) moves to 137.13.
+- GUI level: the resolved and new rows are `KNOWN_DEVIATIONS` with today's bytes (B11 and
+  KEYPAD-MODIFIER); they flip at 137.18.
+- `OPEN_QUESTIONS` drops Q4 and Q16.
+
+##### 137.13 — K5b: VT52 keypad (P18)
+
+- **Scope:**
+  - `freminal-terminal-emulator/src/snapshot.rs` and the `build_snapshot` field copy;
+  - `key_event.rs` and the emulator tests.
+- **What.** `TerminalSnapshot::vt52_mode: Decanm`, copied from the handler's existing VT52
+  state. With VT52 set, the keypad in DECKPAM sends `ESC ? <final>` without modifiers, and the
+  arrows send `ESC A`–`ESC D` as today.
+- **Correction (task lead, at 137.13 launch).** "As today" is wrong: no encoder path reads the
+  VT52 mode, so in VT52 mode freminal sends ANSI cursor keys (`CSI A`) today. 137.C8 records
+  it; this subtask fixes it. The VT52 key table is xterm ctlseqs, "VT52-Style Function Keys":
+  - cursor keys `ESC A` `ESC B` `ESC C` `ESC D` in both cursor-key modes;
+  - PF1–PF4 (F1–F4) `ESC P` `ESC Q` `ESC R` `ESC S`;
+  - keypad numeric: the character (Enter `CR`); keypad application: `ESC ? <final>` (`p`–`y`
+    for 0–9, `j k l m n o X` for `* + , - . / =`, `M` for Enter). The NumLock-on digits and
+    Decimal still send their character (P2-D4), as in ANSI mode;
+  - no modifier parameter anywhere in VT52 mode (xterm `allowModifierParm` returns false at
+    the VT52 level); the kitty flags do not apply (CSI is not parsed in VT52 mode, so an
+    application cannot set them there);
+  - every other key keeps its ANSI encoding (the table has no entry for it).
+- **Ratchet:** the P18 vectors.
+- **P18 correction (task lead, at review).** P18 is a NumLock-on digit in the VT52 application
+  keypad, and expected `ESC ? u`. xterm's `Input()` drops to the numeric keypad for a one-byte
+  keypad string with NumLock set before any VT52 branch, so the digit types `5` (P2-D4, as for
+  P15.Decimal); `ESC ? p`–`y` and `ESC ? n` are unreachable from the NumLock-on keys. P18 now
+  expects `5`, and `P18.Multiply` (`ESC ? j`) covers the `ESC ? <final>` path. GUI level: both
+  are `KNOWN_DEVIATIONS` (`\x1bOu` B11, `\x1bOj` KEYPAD-MODIFIER) until 137.17.
+- **Benchmark:** `bench_build_snapshot`, before and after. One `Copy` field is expected to be
+  noise. The gate is 5% (hot path), confirmed on two clean runs; see the gate procedure in
+  "137 benchmark record".
+
+**Done** (2026-12-06). Gate passed after 137.C9 and the bench methodology change (see
+"137 benchmark record"). `functional/vt52.rs`
+encodes the VT52 key table (137.C8); `TerminalSnapshot::vt52_mode` is copied from a new
+`TerminalHandler::vt52_mode()` accessor (the handler's field is private) in
+`collect_mode_fields`; `TerminalSnapshot::empty()` is `Decanm::Ansi`. No keypad key falls
+through to the adapter in VT52 mode any more. P18 corrected as above.
+
+##### 137.14 — K6: text keys and the Ctrl mapping
+
+- **Scope:** `key_event.rs` and the emulator tests (encoder-level lists and the vector table
+  edit below).
+- **What.** Native `encode` for `KeyId::Text`.
+  - **Legacy.** Apply the spec's "Legacy text keys" algorithm to the listed ASCII keys with
+    Shift, Alt, Ctrl, Shift+Alt and Ctrl+Alt.
+    - Alt gives ESC.
+    - Ctrl uses the spec's Ctrl table literally, so `-` is unchanged (Q1).
+    - Otherwise the shifted text, otherwise the key.
+    - Ctrl+Space is `0x00`.
+    - Every other combination, including Ctrl+Shift (P2-D1) and Super, gives `CSI u` with the
+      unshifted code.
+    - Non-listed keys and non-ASCII keys send their text, with Alt giving ESC per
+      `meta_sends_escape`, which keeps the 147.24 rules.
+  - **Flag 1.** Alt, Ctrl, Ctrl+Alt and Shift+Alt give `CSI u` with the full modifiers (B1, B6).
+    Ctrl+J is `CSI 106;5u` (N1). Text keys with no modifier, or with Shift only, send text.
+  - **Flag 8.** Always `CSI u`.
+  - **modifyOtherKeys.** Ctrl+Shift+a is `CSI 27;6;65~` (Q17). Alt at level 1 is the ESC prefix
+    and at level 2 is `CSI 27;3;<c>~` (P2-D9). Correct O06 (O03 was corrected in 137.11) and add
+    the level-2 vectors.
+    This is a vector-table change, and it is the only table edit allowed in this subtask.
+- **Ratchet.** At encoder level: B1, B6, B7 and N1, plus MOK-ALT. Resolve OPEN Q1 ×1, Q2 ×5 and
+  Q17 ×1.
+- **Tests.** New `key_event.rs` tests pin `-` for legacy Ctrl+`-` and the rest of the legacy
+  table; `ctrl_minus_ascii_is_0x1f` (a `to_payload` pin) goes in 137.23 (see the 137.10
+  sequencing correction).
+
+**Done** (2026-12-06). `input/key_event/text.rs` encodes text keys natively; the shared
+sequence helpers moved from `functional.rs` to `input/key_event/sequence.rs` (private to
+`key_event`). Events that would carry a flag-4 or flag-16 field still use the adapter, marked
+`TODO(137.15)`.
+
+- **Rules added at review:** the kitty rule for legacy Ctrl/Alt on non-ASCII keys (the
+  maintainer ruling above); `?1036` reset strips Alt before every legacy rule (Alt+ä gives
+  `ä`, Ctrl+Alt+с gives `0x03`); `modifyOtherKeys` level 2 reports the typed key's own code
+  (Ctrl+с gives `CSI 27;5;1089~`, xterm reports the typed key at level 2; today's GUI sends
+  `27;5;99`).
+- **Vectors:** Q1 (`C19.-` → `-`), Q2 ×5 (`C21` → `CSI <key>;6u`), Q17 (`O05` →
+  `CSI 27;6;65~`) resolved; O06 corrected to `ESC a`; O07 (`CSI 27;3;97~`) and O08
+  (`CSI 27;3;9~`) added. A21 split: flag 2 alone is the non-legacy family (the Q6 ruling,
+  kitty tie-breaker), so `A21/f2` expects `CSI 97;5u`. A17 (Q3, P2-D2) expects
+  `CSI 97;1:3u`. `OPEN_QUESTIONS` drops Q1, Q2, Q3 and Q17.
+- **Encoder level:** 96 entries flipped (B1 ×12, B6 ×14, B7 ×54, MOK-ALT `O06`, B4 ×6, B16 ×5,
+  N2 ×2, LOCK-STATE `A49`). Six stay for 137.15 (`A28` ×2, `A36`, `A56`, `A57`, `X08`: they
+  carry a flag-4/16 field).
+- **GUI level:** the resolved and new rows are `KNOWN_DEVIATIONS` with today's bytes (B7, B6,
+  MOK-ALT, B3 for `O08`, B10 for `A21/f2` and `A17/f2`); `O06` and `A17/f1|2` already match.
+- **Existing tests whose asserted bytes changed here** (encoder only):
+  `key_event.rs::alt_text_gets_the_escape_prefix_only_without_a_kitty_flag` (flag 1: `a` →
+  `CSI 97;3u`) and `a_ctrl_key_with_no_control_code_encodes_to_nothing`, renamed
+  `a_ctrl_key_the_spec_table_does_not_list_is_sent_unchanged` (Ctrl+`;`: nothing → `;`). The GUI
+  tests that change at the switch are listed in 137.17.
+
+##### 137.15 — K7: alternate keys, associated text and pure text
+
+- **Scope:** `key_event.rs` and the emulator tests.
+- **What.**
+  - **Flag 4** uses `TextKey`. The shifted key is present only when Shift is held and it
+    differs from the key. The base layout is present only when it differs, with `::` when there
+    is no shifted key (B5, Q8).
+  - **Flag 16** text drops code points below U+0020 and in the C0 and C1 blocks. Multiple code
+    points are colon-joined in a single event (N6).
+  - **`KeyId::PureText`** follows P2-D5.
+  - **Composed text** follows P2-D10. The GUI drops the composing modifiers, and the encoder
+    needs nothing special.
+- **Ratchet.** At encoder level: B5 ×5 and TEXT-MULTICHAR ×1. Resolve OPEN Q7 ×1.
+- **Tests.** New `key_event.rs` tests pin the spec bytes for flag 4 (shifted, base layout,
+  `::`), flag 16 (filtering, multi-code-point) and pure text. The four B5 pins on `to_payload`
+  (`kkp_flag_4_uppercase_a`, `kkp_flags_8_4_16_uppercase_a_with_text`,
+  `build_csi_u_reports_the_shifted_key_only_when_shift_is_held`,
+  `alt_text_with_all_kitty_flags_reports_alternates_for_ascii_only`) go in 137.23.
+  `us_qwerty_shifted` stays until then too (still used by `to_payload`).
+
+**Done** (2026-12-06). `text.rs` carries the flag-4 alternate keys (kitty-family `CSI u` only;
+the legacy fallback carries none) and the flags-8+16 associated text (filtered, colon-joined,
+`;;` when it stands alone, omitted for a release and for a Ctrl, Alt, Super, Hyper or Meta
+chord, the kitty tie-breaker that X08 already expected); pure text follows P2-D5; the adapter
+is gone except for the VT52 path in 137.C10. Maintainer rulings confirmed at review: flag 4
+alone sends no alternates (spec over kitty; `A28/f4` expects `CSI 97;6u`, recorded in
+`KITTY_PROTOCOL_REFERENCE.md`'s keyboard differences); associated text is omitted for chords.
+
+- Vectors corrected to the spec's "Key codes" rule (the base-layout key is present when it
+  differs; the 137.1 rows had omitted it): `A57` (Ctrl+`+` on QWERTZ, at the US `]`
+  position) expects `CSI 43::93;5u`; `U05` (Shift+É at the US `e` position) expects
+  `CSI 233:201:101;2u`. Q7 resolved (`U13/f8` sends the raw text).
+- Encoder level: 20 entries flipped (B5 ×5, TEXT-MULTICHAR, A28 ×2, B4 and others ×10, A57,
+  U05). GUI level: `U13/f8` is `KNOWN_DEVIATIONS` (B4) with today's bytes; A57 and U05 keep
+  their GUI entries (the GUI still sends the old bytes).
+- Removed adapter-only tests (rewritten against the native encoder):
+  `a_csi_u_that_would_carry_the_shifted_key_is_the_adapters`,
+  `a_csi_u_that_would_carry_the_base_layout_key_is_the_adapters`,
+  `a_csi_u_that_would_carry_associated_text_is_the_adapters`,
+  `flags_four_and_sixteen_leave_forms_with_no_extra_field_native`.
+
+##### 137.16 — K8: the GUI `KeyEvent` builder
+
+- **Scope:** new `freminal/src/gui/terminal/key_event_builder.rs`, `terminal/mod.rs`, and
+  `alt_text.rs` (its API, only if the builder needs the decision returned rather than
+  `TerminalInput`).
+- **What.** Two pure functions, with no egui context and no channel.
+  - `build_key_event(record: &KeyRecord, sides: SideModifiers, platform: HostPlatform, option_policy: MacosOptionAsAlt) -> Option<KeyEvent>`:
+    - **`key`.** `KeyId::Text` from `key_without_modifiers`, if it is a single character.
+      `shifted` is the logical key's character when Shift is held and it differs.
+      `base_layout` comes from the physical `KeyCode` through a literal PC-101 US table in the
+      module, when it differs. Otherwise `KeyId::Functional` from the logical key, with the
+      physical code and location for the keypad and for sides.
+    - **`mods`.** From `sides`, with `Unknown` counting as held. That fixes B14 for modifier-key
+      events and B4's Caps-Lock-as-Shift. Hyper, Meta and the lock bits stay false until
+      137.19.
+    - **`event`.** From `transition` and `repeat`.
+    - **`text`.** The record's `text`.
+    - **The `alt_text` decision.** When the modifiers composed the text (AltGr, or macOS Option
+      not used as Alt), the composing modifiers are removed (P2-D10).
+  - `build_key_event_from_egui(event: &egui::Event, sides: SideModifiers) -> Option<KeyEvent>`:
+    the lossy fallback for record-less events. In production, only tests and fixtures produce
+    them.
+- **Tests.** Literal rows, synthetic `KeyRecord` to the expected `KeyEvent`, covering:
+  - US, AZERTY and Cyrillic;
+  - Shift, Caps Lock and AltGr on Windows (Ctrl+Alt aggregate);
+  - macOS Option per policy;
+  - the keypad with NumLock on and off;
+  - F13, the modifier keys with stale egui modifiers (B14), and repeat versus release.
+- **Prohibitions.** No consumer yet; `write_input_to_terminal` is unchanged.
+
+**Done** (2026-12-06). `gui/terminal/key_event_builder.rs`: `build_key_event` and
+`build_key_event_from_egui`, with a literal PC-101 US base-layout table and one function-key
+table shared by the winit and egui paths; 52 row tests. `alt_text.rs`'s `TextModifier` and
+`text_modifier` are `pub(super)` (unchanged behaviour). The module carries one temporary
+`expect(dead_code)` with `TODO(137.17)`. Composition is recognised only when the record's text
+is printable, so a real Ctrl+Alt chord (control text) and macOS Option+Arrow keep their
+modifiers.
+
+##### 137.17 — K9: the GUI sends `KeyEvent` (the switch)
+
+- **Scope:**
+  - `freminal/src/gui/terminal/input.rs`;
+  - `key_identity.rs`;
+  - `widget.rs` (the table's plumbing only);
+  - `app_impl.rs` (`resolve_key_pass` and the table's lifetime only);
+  - `alt_text.rs` (call-site changes only);
+  - `key_vector_tests.rs`, and the existing GUI tests whose asserted bytes are named below.
+- **What.**
+  - **The keyboard arms** of `write_input_to_terminal` are replaced: `Event::Key`, `Event::Text`,
+    `Event::Copy`, `Event::Cut` and the release path.
+    - The binding check runs first, as today, and it also suppresses the record's other events,
+      including its `Text` for any modifier, not only Alt.
+    - Otherwise the event's record yields one `KeyEvent`, built at the record's first matched
+      event. Its other matched events are consumed.
+    - The event is encoded with `EncodeModes`. `InputModes` is renamed into the emulator's
+      `EncodeModes` and gains `from_snapshot`.
+    - A record-less event uses `build_key_event_from_egui`.
+    - `control_key`, `egui_key_to_terminal_input` and the Enter, Backspace, Tab and Escape arms
+      are deleted.
+    - DECARM repeat suppression is kept: a repeat is dropped when DECARM is off.
+    - Releases come from the release record. A release whose press was bound is not forwarded
+      (B16).
+  - **The keyboard arms are moved** into a new `freminal/src/gui/terminal/key_input.rs`, called
+    from the loop, so that `write_input_to_terminal` shrinks instead of growing.
+  - **137.C2.** `KeyIdentityTable` is cleared at the end of `show`'s input pass (`take()` into a
+    local) so no later pass reads it. A test proves that a second `show` without
+    `resolve_key_pass` sees an empty table.
+  - **137.C3.** `key_identity` becomes `pub(crate)`. The table stores record indices, not cloned
+    records (`Vec<KeyRecord>` owned once per pass, `identities: Vec<Option<usize>>`). Clippy must
+    be clean.
+- **Terminfo (moved here from 137.10 and 137.11).** `kf15`, `kf27`, `kf39`, `kf51` and `kf63`
+  become `\E[13;2~`, `\E[13;5~`, `\E[13;6~`, `\E[13;3~` and `\E[13;4~`; `kcbt` moves from
+  `DECLARED_NOT_SENT` to the checked set. The table-of-truth test checks the entry against
+  `KeyEvent::encode` (scope adds `res/freminal.ti`, `res/terminfo/`, `res/terminfo.tar`,
+  `terminal_handler/dcs/terminfo_truth_tests.rs` and any matching `lookup_termcap` arm in
+  `terminal_handler/dcs.rs`). Run `cargo xtask terminfo` (`freminal-terminfo`).
+- **Ratchet.** At GUI level: flip B2, B3, B4, B7, N5, B12, B16, and every entry whose encoder
+  half was fixed in 137.10–137.15. Report the list.
+- **GUI tests whose asserted bytes change at the switch (listed at 137.14 review; each is
+  updated to the new rule in this subtask and named in its commit message, no silent
+  re-baselining):**
+  - `key_vector_tests.rs`: `ctrl_j_is_a_line_feed_under_every_flag` (flags 1 and 8 become
+    `CSI 106;5u`), `super_does_not_suppress_text_on_the_host` (Super+a becomes `CSI 97;9u`),
+    `alt_text_gets_the_escape_prefix_only_without_a_kitty_flag` (flag 1 becomes `CSI 97;3u`).
+  - `input.rs` `alt_text_tests::kitty_flags_leave_alt_text_as_it_was` (Alt+b under flags 1,
+    2, 8, 11 becomes `CSI 98;3u`).
+  - `alt_text.rs::any_kitty_flag_leaves_alt_text_unchanged` (Alt+b under flags with 1, 2 or 8
+    becomes `CSI 98;3u`; Alt+é becomes `CSI 233;3u`).
+  - The `é` tests (`alt_text.rs::multi_byte_alt_text_gets_one_prefix`,
+    `input.rs::multi_byte_alt_text_gets_a_single_prefix`): `ESC é` becomes `CSI 233;3u` when
+    `é` has no ASCII base-layout key, or `ESC` + the base letter when it has one (the 137.14
+    ruling).
+  - Event-model dependent, checked in this subtask: the AltGr tests
+    (`altgr_text_is_never_prefixed`, `altgr_as_ctrl_alt_is_never_prefixed`) and the macOS
+    composed-text tests (`option_text_on_macos_is_plain_*`,
+    `right_option_under_left_policy_sends_the_composed_text`,
+    `left_option_under_right_policy_sends_the_composed_text`) keep their bytes because the
+    builder drops the composing modifiers (P2-D10); if one does not, stop and report.
+- **Benchmarks.** None are mandated (the 137.4 ruling). The encoder is unchanged by this
+  subtask.
+- **Stop:** if the builder's identity disagrees with a vector in a way the spec does not settle.
+
+**Stage A done** (2026-12-06). `gui/terminal/key_input.rs` (`KeyInput`, `KeyOutcome`) handles
+every keyboard event: one `KeyEvent` per record, read at the record's first matched event and
+its other events consumed; the binding check runs first over all the record's events, and a
+bound press is remembered (`InputCarryState::bound_keys`, cleared on focus loss) so its release
+is not forwarded; a record with no protocol key but printable text is sent as pure text;
+record-less events use the egui fallback. `EncodeModes::from_snapshot` replaces `InputModes`.
+`control_key`, `egui_key_to_terminal_input`, `alt_text::text_inputs` and the carried-modifier
+fields are deleted. DECARM reset now drops every repeat (DEC semantics), not only text; key
+events are recorded to FREC as before, empty encodings included, releases excluded.
+
+- 137.C2: only the active pane takes the key-identity table at the end of its input pass;
+  inactive panes read an empty one (tested through `ShowHarness::show_frame_as`). 137.C3:
+  `key_identity` is `pub(crate)` and the table stores record indices, not clones.
+- GUI ratchet: 244 entries flipped (B1 12, B2 12, B3 52, B4 14, B5 5, B6 17, B7 63, B8 26, B9 6,
+  B10 8, B12 8, B13 1, B16 5, N1 2, N5 9, LEGACY-CSI-U 1, MISSING-KEYS 1, MOK-ALT 1,
+  TEXT-MULTICHAR 1). `A46`, `A47` and `A48` are re-pinned as `LOCK-STATE` (the Caps-as-Shift
+  bug is fixed; the caps-lock bit is the documented deviation).
+- Tests whose asserted bytes changed: `ctrl_j_is_a_line_feed_under_every_flag` (renamed
+  `…_only_in_the_legacy_encoding`; flags 1 and 8 → `CSI 106;5u`),
+  `super_does_not_suppress_text_on_the_host` (renamed
+  `super_with_a_text_key_is_reported_as_a_modified_key`; → `CSI 97;9u`),
+  `alt_text_gets_the_escape_prefix_only_without_a_kitty_flag` (flag 1 → `CSI 97;3u`),
+  `kitty_flags_leave_alt_text_as_it_was` (renamed `kitty_flags_report_alt_text_as_a_modified_key`;
+  → `CSI 98;3u`), `multi_byte_alt_text_gets_a_single_prefix` (replaced: `CSI 233;3u` with no
+  ASCII base key, `ESC 2` with a Digit2 base), `macos_command_or_control_in_the_record_blocks_the_prefix`
+  (renamed `…keeps_that_modifier_and_drops_the_option`; Command → `CSI 98;9u`, Control →
+  `0x02`), and the macOS half of `altgr_text_is_never_prefixed` (now
+  `macos_control_and_option_with_printable_text_is_the_control_encoding_of_the_key`, `0x11`).
+  Unchanged: `altgr_as_ctrl_alt_is_never_prefixed` and the macOS composed-text tests. Deleted
+  with the functions they tested: the `text_inputs` tests in `alt_text.rs`,
+  `modifier_keys_as_keys_tests`, `key_encoding_characterisation_tests`, four
+  `key_modifiers_tests` cases, and five carried-modifier tests.
+- Recorded as cleanup entries: 137.C11 (bound keys per pane) and 137.C12 (unused helpers).
+
+**Stage B done** (2026-12-06). `res/freminal.ti`: `kf15`, `kf27`, `kf39`, `kf51` and `kf63` are
+`\E[13;2~`, `\E[13;5~`, `\E[13;6~`, `\E[13;3~` and `\E[13;4~`; `res/terminfo/` and
+`res/terminfo.tar` regenerated with `cargo xtask terminfo` (a second run is a no-op). The table
+of truth now encodes every key capability with `KeyEvent::encode`; `kcbt` (Shift+Tab, `CSI Z`)
+and `kent` (keypad Enter under `smkx`, `SS3 M`) are checked there, so `DECLARED_NOT_SENT` holds
+only `kmous` and `CHECKED_IN_GUI` is gone; `kxIN` / `kxOUT` (focus reports) still use
+`to_payload`. `lookup_termcap` has no arm for these names, so it is unchanged. The GUI test
+`keypad_enter_matches_terminfo_kent` stays (it covers the raw keypad path until 137.18); its
+doc comment no longer names `CHECKED_IN_GUI`.
+
+##### 137.18 — K10: raw-key identity for the Task 114 keys
+
+- **Scope:** `freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/key_record.rs`,
+  `freminal-windowing/src/lib.rs`, and the raw-key functions in `freminal/src/gui/app_impl.rs`
+  and `input.rs`.
+- **What.**
+  - The blocked-key intercept builds a `KeyRecord` for the event with the same recorder, with
+    `emitted` empty, and the tracker is applied. It is delivered as
+    `RawKeyEvent { record: KeyRecord }`, which replaces `key_code`, `pressed`, `repeat` and
+    `RawKeyMods`.
+  - `drain_pending_raw_keys` builds a `KeyEvent` with `build_key_event` and encodes it with
+    `EncodeModes`.
+  - `kitty_keycode_to_codepoint`, `legacy_keypad_byte(s)` and `raw_mods_to_key_modifiers` are
+    deleted.
+  - Ordering stays as today (drained after the pane's other input), and the done note records
+    it.
+- **P2-D4 goes live here.** The GUI infers NumLock per keypad key from the record's logical key.
+  DECRQM `?1035` answers 3 (permanently set): scope adds the `?1035` arm in
+  `freminal-terminal-emulator/src/terminal_handler/mod.rs` and its DECRQM test. The 147.5 GUI
+  tests that pinned SS3 for a NumLock-on keypad digit in DECKPAM change to the digit; NumLock-off
+  keys keep SS3. Add the release-notes line above.
+- **Ratchet.** At GUI level: B11 ×13 and P03.
+- Includes 137.C11 (window-level bound-key list).
+- **Verification** includes `cargo xtask check-windows`.
+
+**Done** (2026-12-06). The blocked-key intercept delivers `RawKeyEvent { record }` built by the
+window's own recorder (`EguiState::record_intercepted_key`, emitted empty); `RawKeyMods` and
+the `mods` argument of `App::on_raw_key_event` are gone. `drain_pending_raw_keys` builds a
+`KeyEvent` and sends it through `KeySender`, shared with the egui path (encoding, DECARM,
+broadcast); raw keys are still not recorded to FREC, still skip the binding map, and are still
+drained after the active pane's other input. A press synthesized at focus-in is skipped (as
+egui-winit does); a synthetic release is forwarded. `kitty_keycode_to_codepoint`,
+`legacy_keypad_byte(s)`, `application_keypad_final` and `raw_mods_to_key_modifiers` are
+deleted. P2-D4 is live: DECRQM `?1035` answers `CSI ? 1035 ; 3 $ y` (7- and 8-bit tested;
+`freminal-terminal-emulator/tests/decrpm_integration.rs`), DECSET/DECRST `?1035` change nothing.
+137.C11: the bound-key list is a window-level field on `FreminalTerminalWidget`, tested with a
+pane-switching binding. Out-of-scope edits accepted: `egui_integration.rs` (the accessor) and
+`decrpm_integration.rs`.
+
+- GUI ratchet: 35 entries flipped (B11 ×29, KEYPAD-MODIFIER ×3, LEGACY-CSI-U ×7, N4 ×2).
+- Tests whose asserted bytes changed (`gui/terminal/input.rs`):
+  `application_mode_sends_ss3_for_every_keypad_key` (split into
+  `numlock_on_keys_send_their_character_in_application_mode` and
+  `operators_and_enter_send_ss3_in_application_mode`; digits and Decimal → their character),
+  `application_mode_uses_the_eight_bit_ss3_after_s8c1t` (digits and Decimal → their character),
+  `deckpam_then_deckpnm_switches_the_encoding` (renamed `…_of_the_operators`, uses `+`),
+  `kitty_mode_is_unchanged_in_application_mode` (now flag 8; flag 1 KP1 is `1`),
+  `unmapped_key_sends_nothing_in_application_mode` (replaced: Menu is `CSI 29~`),
+  `drain_produces_no_bytes_when_kkp_is_off` (replaced: a media key at flag 0 is `CSI 57430u`),
+  `drain_reports_a_distinguishable_release_when_event_types_are_on` (flags 3 → 10),
+  `drain_ignores_unmapped_key` (replaced by `a_keypad_key_with_no_identity_is_skipped`),
+  `kitty_csi_u_follows_s8c1t_through_the_raw_key_path` (flag 1 → 8). Deleted with the removed
+  helpers: the four `kitty_keycode_to_codepoint` table tests and
+  `legacy_keypad_byte_maps_operators_and_enter`.
+- Behaviour change: raw-key repeats are dropped while DECARM is reset, as every other key's.
+
+##### 137.19 — K11: missing keys and lock-key events
+
+- **Scope:** `freminal-windowing/src/modifier_tracker.rs` (Hyper and Meta),
+  `key_event_builder.rs`, `key_input.rs`, and their tests.
+- **What.**
+  - **`SideModifiers` gains `hyper` and `meta`.** They are tracked from `Named::Hyper` and
+    `Named::Meta` key events only, because the aggregate never reports them. They clear on
+    release and on focus loss; `ModifiersChanged` never clears them. The builder sets the hyper
+    and meta bits from them.
+  - **Records with no emission are encoded from the record:**
+    - Hyper and Meta keys;
+    - AltGraph as `IsoLevel3Shift`;
+    - Play, Pause, Record, FastForward and Rewind;
+    - CapsLock, NumLock and ScrollLock (P2-D6).
+  - **Remaining gaps,** each moving from `UNREPRESENTABLE` to an `ACCEPTED_DIVERGENCES` entry
+    with its reason: `IsoLevel5Shift` (no winit key) and `MediaReverse` (no winit key).
+- **Ratchet.** At GUI level: the 17 `MISSING-KEYS` entries moved from `UNREPRESENTABLE` to
+  `KNOWN_DEVIATIONS` by 137.8 (A42/H, A42/M, M09 ×4, M10.Level3, Y03 Play, Pause, FastForward,
+  Rewind and Record ×2), and the event half of K14. Closes 137.C6.
+- **Verification** includes `cargo xtask check-windows`.
+
+**Done** (2026-12-06). `SideModifiers` gains `hyper` and `meta`, tracked from their key events
+only (`ModifiersChanged` never touches them; focus loss clears them); the builder sets the two
+bits. `KeyIdentityTable` keeps the records that produced no egui event at their position, and
+`write_input_to_terminal` hands them to `KeyInput::handle_unemitted` before the event at that
+position (or after the last event): builder, DECARM, recording, send, broadcast, no binding
+lookup; a press synthesized at focus-in is skipped. Correction applied: `M10.Level5` and
+`Y03.Reverse` stay `UNREPRESENTABLE` (`MISSING-KEYS`, winit 0.30 names neither key), because
+`ACCEPTED_DIVERGENCES` holds only vectors with no expected bytes.
+
+- GUI ratchet: 16 `MISSING-KEYS` entries flipped (A42/H, A42/M, M09 ×4, Y03 Play, Pause,
+  FastForward, Rewind, Record ×2); `M10.Level3` already matched (AltGraph sits on physical
+  AltRight, so egui emits a key event). Closes 137.C6.
+- L01 (CapsLock press, flag 8) expects the spec bytes `CSI 57358;65u` (Q12 answered by the
+  spec's "Modifiers" section); GUI level pins it as `LOCK-STATE` (`CSI 57358u`, no lock state
+  from winit, P2-D6). `OPEN_QUESTIONS` now holds only Q15. The lock keys always had an egui
+  event (egui names them), so their behaviour is unchanged.
+- Behaviour change noted for 137.20/137.21: a Ctrl+V with an empty clipboard falls through the
+  windowing paste intercept and egui-winit emits nothing, so its record now reaches the
+  application as Ctrl+V; before, it was dropped.
+- No existing test's asserted bytes changed; two ratchet self-tests swapped the label `Q12`
+  for `Q15` (accepted out-of-scope edits, with the `encoder.rs` L01 entry removal).
+
+##### 137.20 — Q15 audit: the paste shortcut path (READ-ONLY)
+
+- **Scope:** read-only.
+  - `freminal-windowing/src/event_loop.rs` (the paste intercept);
+  - egui-winit 0.37 `clipboard_shortcuts`;
+  - `KeyAction::Paste` dispatch (`dispatch_deferred_action`) and its clipboard read on Wayland
+    child windows.
+- **Deliverable.** The exact change that makes P2-D8 (b) work without regressing the Wayland
+  child-window paste fix, as a file list and a step list for 137.21.
+
+**Done** (2026-12-06; READ-ONLY, findings below; decisions P2-D13 to P2-D18 ruled 2026-12-07,
+see "Maintainer rulings at 137.20").
+
+- **egui-winit's own paste shortcut is narrow.** `is_paste_command` matches only a lone
+  `command` + V (no Shift, no Alt) or the Paste key (and Shift+Insert on Windows), and swallows
+  the key. Ctrl+Shift+V already arrives as `Event::Key`.
+- **freminal's windowing intercept is wider.** It matches `command` + V with any extra
+  modifiers, so today it also takes Ctrl+Shift+V and Ctrl+Shift+Alt+V before the binding map,
+  and the GUI guesses `PasteUnsafe` from Alt.
+- **The bound Paste action does not read the clipboard reliably.** `guarded_paste` and
+  `unguarded_paste` (`gui/actions.rs`) use `arboard`, which the code itself calls unreliable on
+  Wayland; only the intercept's cross-window read protects Wayland child windows today. Narrowing
+  the intercept without replacing that read would regress Ctrl+Shift+V there (and the Edit-menu
+  Paste already has the weakness).
+- **`set_clipboard_shortcuts(false)`** exists in egui-winit 0.37 but is global: it also removes
+  Ctrl+C/X/V from egui text fields (settings, rename, save-layout, search).
+- **Copy and Cut need no change**; macOS Cmd+V cannot be a binding (`BindingModifiers` has no
+  Command), so it must stay an intercept; a record can already claim both a `Key` and a `Paste`
+  event.
+
+Recommended mechanism (for 137.21): keep clipboard shortcuts on; for a lone Ctrl+V off macOS,
+forward the event to egui-winit with the shortcuts off for that one call (it emits
+`Event::Key` and a record), then append `Event::Paste` read through the cross-window clipboard,
+claimed by the same record. The terminal treats a `Paste` whose record also has a key as a
+by-product and sends Ctrl+V; text fields still paste. The Paste key and macOS Cmd+V stay
+record-less `Event::Paste`. The bound `Paste` / `PasteUnsafe` actions request the paste from the
+windowing layer (`WindowHandle::request_paste`, the same cross-window read) with a typed
+`PasteGuardMode { Enforced, Bypassed }` intent; `arboard` paste helpers are deleted. Q15 is
+then resolved (`C01.v` expects `0x16` / `CSI 118;5u`).
+
+##### 137.21 — Q15: a lone Ctrl+V reaches the application
+
+- **Scope:** fixed by 137.20, plus `config_example.toml` (the `[keybindings]` paste comment
+  states that Ctrl+V is sent to the application) and this plan's release-notes material.
+- **What:** per 137.20. The windowing `command` + `v` intercept is removed; paste stays on the
+  `BindingMap`.
+- **Ratchet:** resolve OPEN Q15 ×3.
+- **Tests.**
+  - Ctrl+Shift+V pastes through `BindingMap`.
+  - Ctrl+V sends `0x16` (legacy) and `CSI 118;5u` (flag 1).
+  - macOS Cmd+V still pastes.
+
+**Done** (2026-12-07). Windowing (mechanism only): `paste_shortcut` classifies a press as
+`PasteOnly` (the Paste key, macOS Cmd+V chords), `CtrlV` (a lone Ctrl+V; physical V when the
+logical key is not ASCII) or `None`; one shared cross-window clipboard read
+(`read_shared_clipboard`, `\r\n` normalised); `EguiState::forward_paste_shortcut` forwards the
+Ctrl+V with egui-winit's clipboard shortcuts off for that event only and appends the
+`Event::Paste` the same record claims (the clipboard is read on the first press only);
+`WindowOp::RequestPaste` / `WindowHandle::request_paste` always inject one paste. GUI: a paste
+whose record has a key is part of the keystroke, so the terminal sends Ctrl+V; bound
+`Paste` / `PasteUnsafe` request the paste with `PerWindowState::paste_request:
+Option<PasteGuardMode>`; `PendingPaste.bypass_guard` became `origin_guard_mode`
+(`PasteGuardMode::for_unrecorded_paste`: only macOS Cmd+Alt+V bypasses); `guarded_paste` /
+`unguarded_paste` (`arboard`) are deleted. Q15 resolved (`C01.v` expects `0x16` /
+`CSI 118;5u`); `OPEN_QUESTIONS` is empty and the ratchet's `Lists` names its question table.
+`config_example.toml` documents the change.
+
+- Accepted deviations: `layout_ops.rs` gained the `paste_request: None` initialiser;
+  `PasteGuardMode` lives in `view_state.rs`; a focus-synthesized Ctrl+V press is not treated as
+  the shortcut; Alt with the Paste key off macOS is now guarded (the old Alt heuristic is gone).
+- Untested by unit test (need a live event loop or window): `WindowHandle::request_paste`'s
+  window id and `forward_paste_shortcut`; both are exercised by the model and vector tests.
+- Changed tests: `a_lone_ctrl_v_is_consumed_as_paste` → `a_lone_ctrl_v_reaches_the_application_as_ctrl_v`
+  (`Dropped` → `0x16` / `CSI 118;5u`);
+  `ctrl_v_is_a_paste_the_windowing_layer_injects_with_no_record` →
+  `a_lone_ctrl_v_is_a_key_with_the_clipboard_text_appended_and_one_record`.
+
+##### 137.22 — R33: broadcast encodes per destination
+
+- **Scope:** `freminal/src/gui/app_impl.rs` (the broadcast target list), `input.rs` and
+  `key_input.rs` (`broadcast_key_bytes`), and `widget.rs` (the target list's type only).
+- **What.**
+  - Broadcast targets become `BroadcastTarget { input_tx, snapshot: Arc<ArcSwap<TerminalSnapshot>> }`.
+    `show`'s parameter type changes and its count does not.
+  - Each key is encoded once per target, with that target's `EncodeModes::from_snapshot`. This
+    covers the main path, the release path and the raw-key drain.
+  - The wrong doc comments at `:1245` and `:2926` are corrected.
+- **Tests.**
+  - Two panes, one with DECCKM set and one in kitty flags 1. Up sends `\eOA` to one and `\e[A`
+    to the other.
+  - S8C1T on one target.
+
+**Done** (2026-12-07). `BroadcastTarget { input_tx, snapshot }` (`key_input.rs`, re-exported
+from `input.rs`); `KeySender` encodes each key once per target with
+`EncodeModes::from_snapshot` of that target's snapshot (loaded once per key) and the target's
+own DECARM, on the main path, releases and the raw-key drain; only non-empty payloads are sent.
+`broadcast_key_bytes` is gone; mouse reports use `broadcast_mouse_report` (unchanged
+behaviour, see 137.C15). Tests: DECCKM vs flag-1 targets, the active pane's modes not deciding,
+S8C1T targets, releases only to flag-2 targets, per-target DECARM, snapshot re-read per key, a
+closed target, and the raw drain.
+
+##### 137.23 — Delete the old key encoding
+
+- **Scope:**
+  - `freminal-terminal-emulator/src/input.rs`;
+  - `freminal-terminal-emulator/src/state/internal.rs`;
+  - `terminfo_truth_tests.rs`;
+  - `buffer_benches.rs`;
+  - the emulator tests and their encoder-direct vectors;
+  - `freminal/src/gui/terminal/alt_text.rs`, which loses its `TerminalInput` output.
+- **What.**
+  - Remove the `TerminalInput` key variants and their `to_payload` arms once no production
+    caller remains. Focus reporting keeps its variants, or moves to a `FocusReport` input, and
+    the done note records which.
+  - The terminfo table of truth encodes through `KeyEvent`.
+  - The encoder-direct vectors (N2, N3) become `KeyEvent` vectors.
+  - The `bench_to_payload` IDs that measured removed variants are retired, and the
+    `bench_encode_key` IDs stay. The benchmark record notes the retirement.
+  - The `too_many_arguments` allow on `to_payload` goes.
+  - The 137.1 pin tests on `to_payload` key arms (B5, B8, B13, Q1) go with those arms; their
+    spec-correct replacements already exist in `key_event.rs`.
+- **Stop:** if a production caller of a removed variant remains outside scope.
+- Includes 137.C10 (native VT52 rule for `CSI`-only text-key rows) before the deletion, and
+  137.C12.
+
+**Done** (2026-12-07). `TerminalInput`, `to_payload`, `KeyEventMeta`, `collect_text`,
+`collect_alt_text` and `us_qwerty_shifted` are deleted; focus reports use
+`FocusReport { Gained, Lost }::encode` (`CSI I` / `CSI O`, S8C1T-aware), sent by a private
+`TerminalState::write_focus_report`; the generic `write` and `TerminalEmulator::write` are gone.
+The GUI's alternate-screen wheel arrows are `KeyEvent`s. 137.C10: in VT52 mode text keys drop the
+modifiers only a `CSI` form can carry (Super, Hyper, Meta; Shift under Ctrl; Ctrl on a key with no
+listed base-layout key) and ignore `modifyOtherKeys`, so no path to the old encoder remains.
+137.C12: the helpers are deleted, `alt_text::text_modifier` holds only the macOS rule, and a
+record-less Copy/Cut is pinned to send nothing. The harness `Vector` holds its `KeyEvent`
+directly (the encoder-direct vectors were each covered by a key-event vector of the same event,
+except `L02/LeftShift/f1`, added). `bench_to_payload` is retired (see the benchmark record);
+`bench_encode_key` is unchanged. `tests/terminal_input_payload.rs` and the other `to_payload`
+pin tests are deleted; each category maps to a `KeyEvent`-level test (functional, control and
+text suites), and the tests with no equivalent were ported (focus reports, the S8C1T and
+Alt-bracket key tests, DECCKM and LNM through the stream, the vttest LNM test). The suite goes
+from 11,976 to 11,620 tests.
+
+##### 137.24 — After-capture and gate
+
+- **Scope:** no code.
+- **What.** On a quiet machine, re-run the `before_137_phase2` groups. `bench_encode_key`'s three
+  IDs are gated at 5% (hot path, maintainer correction 2026-12-06), confirmed on a re-run. Any ID
+  past the gate is a stop: profile, and record a cleanup entry or
+  a fix subtask.
+
+**Done** (2026-12-07). Gate passed; see "137 benchmark record".
+
+##### 137.25 — K12: documentation
+
+- **Scope:**
+  - `Documents/KITTY_PROTOCOL_REFERENCE.md`, the keyboard section and its differences: P2-D1,
+    P2-D5, Q3 if it differs, `LOCK-STATE`, `IsoLevel5Shift`, `MediaReverse`, and K13 deferred;
+  - `Documents/ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md`: `?1035` per P2-D4, the
+    keypad and VT52 keypad rows, and the `modifyOtherKeys` rows;
+  - `config_example.toml`, only if P2-D8 changes the documented paste behaviour.
+- **What.** Each document matches the shipped behaviour (`freminal-escape-sequence-docs`,
+  `freminal-kitty-protocol-work`), with "Last updated" set.
+- **Manual checklist for the maintainer.** `kitten show-key -m kitty` inside freminal, compared
+  with kitty, on X11, Wayland, macOS and Windows. Cover:
+  - text keys with Shift, Alt, Ctrl and Super;
+  - Shift+Tab and Ctrl+Enter;
+  - the keypad with NumLock on and off;
+  - modifier-key press and release;
+  - AltGr.
+
+  The results are recorded here when they are run.
+
+  Status: not yet run (maintainer).
+
+**Done** (2026-12-07; written by the task lead after the documentation implementer was blocked
+twice by a provider filter). `KITTY_PROTOCOL_REFERENCE.md`: the keyboard section's opening,
+the modifier and functional-key notes, the Ctrl table (`ctrl+9` is 57), a "Where the spec is
+silent and freminal follows kitty" list, and a current-state subsection replacing the 101.1
+audit deltas; the differences list (137.15) stands. `ESCAPE_SEQUENCE_COVERAGE.md`: header,
+DECPAM, `?1035` (done, permanently set), XTMODKEYS, the four kitty keyboard rows (done),
+DECANM's VT52 key table, the remaining-gaps list. `ESCAPE_SEQUENCE_GAPS.md`: header, summary,
+"Keyboard Gaps" (closed rows removed; ISO_Level5, MEDIA_REVERSE and IME rows), `?1035` removed
+from the DEC private mode gaps and the not-planned lists. `DESIGN_DECISIONS.md`: the Broadcast
+paragraph (keys per destination, pastes to every target, guard once, mouse pane-local).
+
+##### 137.26 — Direct tests for the windowing paste paths (137.C14)
+
+- **Scope:** `freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/egui_integration.rs`,
+  `freminal-windowing/src/lib.rs` (extraction and tests only; no behaviour change), and the
+  `gl-pixel` harness files if the offscreen route is taken.
+- **What:** per 137.C14.
+- **Verification:** `cargo xtask test`, clippy, `cargo xtask check-windows`; each new test shown to
+  fail when its path is broken.
+
+**Done** (2026-12-07). `event_loop.rs`: `trait PasteWindow` and `serve_paste_request` (the
+`WindowOp::RequestPaste` arm calls it; `read_shared_clipboard` is generic over it), six tests.
+`egui_integration.rs`: `trait ClipboardShortcutSwitch` with `with_clipboard_shortcuts_off`, and
+`append_paste_and_record_key` (both called by the forward), six tests. Each test was shown to
+fail when its path was broken (wrong window, no repaint, empty text skipped, setting not
+restored, paste inserted instead of appended, paste outside the claimed tail). Untested, as
+documented at the call sites: `egui_winit::State::on_window_event`, the `EventLoopProxy`
+wake-up, and the `egui_winit::State` impl of the switch (building one needs a display handle).
+Closes 137.C14.
+
+**Estimated size.** The work is XL: 21 implementation subtasks, a READ-ONLY audit and two
+captures.
+
+- Six of the subtasks are large: 137.5, 137.8, 137.14, 137.16, 137.17 and 137.18.
+- The work is about the size of Task 134's main line.
+- It is strictly sequential on one branch, because nearly every subtask touches `key_event.rs`
+  or the GUI key path.
+
+### 137 final review (2026-12-07)
+
+An adversarial reviewer read the whole branch diff (`2eb2e1da..0a75fe85`) against this section.
+Every finding and its disposition:
+
+| #   | Severity | Finding                                                                     | Disposition                                                                                                |
+| --- | -------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| R1  | blocking | Linux Ctrl+Alt+key dropped both modifiers (winit's Linux text is Ctrl-free) | Fixed: Ctrl+Alt is the AltGr aggregate only on Windows, and only when the text is not the key; model fixed |
+| R2  | should   | Modified Enter/Tab/Backspace reported a release under flag 2 without 8      | Fixed per the spec's "Report event types" note; one test flipped (below)                                   |
+| R3  | should   | A stale bypass paste request could apply to a later paste                   | Fixed: `PasteRequest` lives for the one frame that carries the injected paste                              |
+| R4  | should   | Kitty flags left over from ANSI mode changed functional keys in VT52 mode   | Fixed: VT52 encodes every key in the legacy family, 7-bit, ignoring flags, `modifyOtherKeys` and `?7727`   |
+| R5  | should   | Two stale `ESCAPE_SEQUENCE_COVERAGE.md` rows (kitty summary, `?1036`)       | Fixed                                                                                                      |
+| R6  | should   | Docs and skills still named the deleted encoder (B.16, three skills)        | Fixed: B.16 removed as resolved; terminfo, bench-table, architecture skills and DESIGN_DECISIONS updated   |
+| R7  | should   | `write_input_to_terminal` doc said pastes are not mirrored                  | Fixed                                                                                                      |
+| R8  | should   | No test that `modifyOtherKeys` leaves cursor and function keys alone        | Fixed: test at levels 1 and 2                                                                              |
+| R9  | nit      | Plan question numbers in a ratchet assertion string                         | Fixed                                                                                                      |
+| R10 | nit      | Duplicate private `nothing()` in `control.rs`                               | Fixed                                                                                                      |
+| R11 | nit      | Misleading "unreachable" comment on the functional fallback                 | Fixed                                                                                                      |
+| R12 | nit      | Copy/Cut recorded to FREC as Ctrl regardless of held modifiers              | Fixed: the recorded bits come from the built key event                                                     |
+| R13 | nit      | `vt52.rs` "S8C1T does not apply" was true only for its own table            | Fixed with R4: true for every key                                                                          |
+| R14 | nit      | The VT52 summary row did not mention the key table                          | Fixed                                                                                                      |
+
+Found while fixing: the Windows Ctrl+Alt+Shift+symbol case (137.C16, scheduled to Task 88).
+
+A second pass by the same reviewer over the fix commit (`58fd1887`) found nothing blocking, and
+confirmed that a lost paste request fails safe (it resolves to the paste's own origin). Its
+findings:
+
+| #   | Severity | Finding                                                                       | Disposition                                                                                          |
+| --- | -------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| F1  | should   | VT52 still sent modifier parameters and `CSI u` for keys with no VT52 entry   | Fixed: such keys are encoded unmodified; `CSI u`-only keys send nothing; control keys keep the table |
+| N1  | nit      | macOS Ctrl/Cmd+Option drops Alt under the kitty flags too                     | Documented as a difference; 137.C17, decided with the 152.C2 macOS run (accepted by the maintainer)  |
+| N2  | nit      | Builder doc implied control-character text comes from real input              | Fixed: described as a defensive guard                                                                |
+| N3  | nit      | The test model's Ctrl transform was narrower than xkbcommon's                 | Fixed: the full transform, with a test                                                               |
+| N4  | nit      | A Ctrl+Shift+C copy was recorded to FREC as "Ctrl+C"                          | Fixed: the name comes from the held modifiers                                                        |
+| N5  | nit      | The coverage header did not list the rewritten `?1036` row                    | Fixed                                                                                                |
+
+Changed asserted bytes (F1, VT52 mode only): F13 `CSI 57376u` → nothing; Shift+Home `CSI 1;2H`
+→ `CSI H` (`ESC O H` under application cursor keys); Ctrl+Delete `CSI 3;5~` → `CSI 3~`; Shift+F5
+`CSI 15;2~` → `CSI 15~`; Shift+Menu `CSI 29;2~` → `CSI 29~`. ANSI mode is unchanged.
+
+Changed asserted bytes (R2, `flag_two_without_flag_eight_reports_a_modified_repeat_but_no_release`,
+formerly `flag_two_reports_the_event_of_a_modified_enter_tab_backspace`): at flags 2 and 1|2,
+Shift+Enter release `CSI 13;2:3u` → nothing, Alt+Backspace release `CSI 127;3:3u` → nothing. R4:
+the VT52 control-key test now expects flags-0 bytes under any flags and level, and the VT52
+modifier-key test expects nothing (was `CSI 57441;2u` under flag 8).
+
+### 137 benchmark record
+
+Filled by 137.9 and 137.24.
+
+**137.9 baseline `before_137_phase2`** (2026-12-06, at `f6ac8199`, quiet slot granted by the
+orchestrator: Tasks 136 and 155 idle). Prebuilt `bench` binary
+(`cargo bench -p freminal-terminal-emulator --bench buffer_benches`, criterion's 10-sample
+config). Before each group: `uptime` load 2.0 and falling (1-minute), CPU PSI `some avg10=0.00`,
+`vmstat` 94–96% idle; heavy unrelated disk writes (about 0.7 GB/s `bo`) throughout, no CPU
+contention. A confirmation run against the baseline straight after stayed within ±3% on every
+ID.
+
+| Group              | ID             | Baseline (mean) | Confirmation run |
+| ------------------ | -------------- | --------------- | ---------------- |
+| `bench_encode_key` | `legacy_mix`   | 228.68 ns       | +2.6%            |
+| `bench_encode_key` | `kkp_mix`      | 276.75 ns       | +2.3%            |
+| `bench_encode_key` | `kkp_full_mix` | 1.2411 µs       | −1.8%            |
+| `bench_to_payload` | `legacy_mix`   | 121.07 ns       | −1.2%            |
+| `bench_to_payload` | `kkp_mix`      | 173.89 ns       | −0.2% (n.s.)     |
+
+`bench_to_payload` was retired at 137.23 with `TerminalInput::to_payload`; its baseline above
+stays as a record only. `bench_encode_key` measures the 137.7 adapter (lowering to `TerminalInput` plus `to_payload`,
+with the event text cloned into the meta), so its `legacy_mix` and `kkp_mix` sit above
+`bench_to_payload`'s over the same keys. 137.24 gates `bench_encode_key` at 5%.
+
+**Gate procedure (maintainer correction, 2026-12-06).** The hot-path gate is **5%, confirmed on
+a re-run**, not the 15% default: it applies to `bench_build_snapshot` (137.13) and
+`bench_encode_key` (137.24). An ID passes when it is within 5% on two clean runs. For the
+10-sample `dirty` IDs, whose confidence intervals are about ±15% wide, one pair does not
+decide: take two interleaved clean pairs (base binary, after binary, base, after). A `dirty` ID
+over 5% in both pairs is reported to the orchestrator with its intervals, not called either
+way.
+
+**137.13 baseline `before_137_13`** (2026-12-06, the prebuilt `fd237d8c` bench binary, saved
+before any 137.13 edit; quiet slot granted by the orchestrator with Task 136 paused). A first
+run began under residual load (1-minute load 16.6, CPU PSI `avg60` 6.85) and was discarded;
+the recorded run started at load 4.5 and falling, PSI `avg10` 0.00, `vmstat` 96% idle. Its
+means agree with the discarded run within ±3% on every ID except the 10-sample `dirty`
+variants, whose own confidence intervals are about ±15% wide.
+
+| ID                                                      | Baseline (mean) |
+| ------------------------------------------------------- | --------------- |
+| `build_snapshot_80x24_dirty`                            | 22.630 µs       |
+| `build_snapshot_80x24_clean`                            | 127.77 ns       |
+| `build_snapshot_80x24_partial_dirty`                    | 20.410 µs       |
+| `build_snapshot_80x24_dirty_cjk`                        | 24.100 µs       |
+| `build_snapshot_80x24_dirty_combining`                  | 20.818 µs       |
+| `build_snapshot_80x24_dirty_emoji_zwj_flags`            | 20.451 µs       |
+| `build_snapshot_80x24_dirty_mixed`                      | 29.089 µs       |
+| `snapshot_10k_scrollback_dirty`                         | 3.2996 ms       |
+| `snapshot_10k_scrollback_clean`                         | 127.77 ns       |
+| `bench_build_snapshot_command_blocks/clean/0`           | 130.21 ns       |
+| `bench_build_snapshot_command_blocks/text_change/0`     | 650.29 ns       |
+| `bench_build_snapshot_command_blocks/clean/500`         | 174.49 ns       |
+| `bench_build_snapshot_command_blocks/text_change/500`   | 2.3526 µs       |
+| `bench_build_snapshot_command_blocks/clean/10000`       | 800.31 ns       |
+| `bench_build_snapshot_command_blocks/text_change/10000` | 3.0439 µs       |
+
+**137.13 gate run** (2026-12-06, quiet slot granted by the orchestrator: Task 136 paused, Task
+154 writing contracts only). Two interleaved pairs from the worktree root: base binary
+`fd237d8c` saved `gate13_1`, after binary `98684fbc` compared against it, then the same with
+`gate13_2`. Before each run: 1-minute load 8.5 → 4.9 → 7.0 and falling from earlier work,
+CPU PSI `some avg10` 0.00–0.29, `vmstat` 95–96% idle (heavy unrelated disk writes as before).
+Change of the after binary against the base, criterion's interval `[low mean high]`:
+
+| ID                                 | Pair 1                        | Pair 2                         |
+| ---------------------------------- | ----------------------------- | ------------------------------ |
+| `80x24_dirty`                      | [−13.3% −4.7% +3.2%] n.s.     | [−11.9% −4.0% +3.6%] n.s.      |
+| `80x24_clean`                      | [+0.2% +0.8% +1.3%]           | [+0.6% +0.8% +1.0%]            |
+| `80x24_partial_dirty`              | [−9.5% +5.2% +21.9%] n.s.     | [−12.2% +2.2% +19.9%] n.s.     |
+| `80x24_dirty_cjk`                  | [−15.7% −1.2% +17.0%] n.s.    | [−16.7% −1.8% +15.9%] n.s.     |
+| `80x24_dirty_combining`            | [−8.8% +7.7% +29.4%] n.s.     | [−23.9% −6.3% +10.0%] n.s.     |
+| `80x24_dirty_emoji_zwj_flags`      | [−12.3% +4.6% +24.1%] n.s.    | [−14.3% +2.5% +23.0%] n.s.     |
+| `80x24_dirty_mixed`                | [−11.6% +3.3% +20.3%] n.s.    | [−9.2% +3.5% +17.9%] n.s.      |
+| `snapshot_10k_scrollback_dirty`    | **[+7.5% +10.1% +13.5%]**     | **[+3.9% +8.0% +12.0%]**       |
+| `snapshot_10k_scrollback_clean`    | [−0.2% +0.2% +0.6%] n.s.      | [−1.2% −0.8% −0.4%]            |
+| `command_blocks/clean/0`           | [−3.1% −2.8% −2.5%]           | [−0.7% −0.2% +0.2%] n.s.       |
+| `command_blocks/text_change/0`     | **[+14.8% +15.1% +15.4%]**    | **[+14.0% +14.3% +14.5%]**     |
+| `command_blocks/clean/500`         | [−4.3% −3.7% −3.0%]           | [−0.9% −0.1% +0.8%] n.s.       |
+| `command_blocks/text_change/500`   | **[+4.9% +5.6% +6.2%]**       | **[+6.4% +8.2% +11.2%]**       |
+| `command_blocks/clean/10000`       | [−1.4% −0.9% −0.2%]           | [+1.3% +1.7% +2.2%]            |
+| `command_blocks/text_change/10000` | [+1.1% +2.3% +3.2%]           | [+4.4% +4.9% +5.2%]            |
+
+**Result: the 5% gate fails.** Three IDs are over 5% in both pairs with tight intervals:
+`command_blocks/text_change/0` (+15.1%, +14.3%; 650 → 750 ns), `snapshot_10k_scrollback_dirty`
+(+10.1%, +8.0%) and `command_blocks/text_change/500` (+5.6%, +8.2%). No 10-sample `dirty`
+80x24 ID is over 5% in both pairs. Stopped and reported to the orchestrator; 137.14 has not
+started. The cause is not yet profiled: the only snapshot change is one `Copy` field read
+through a `const fn` accessor in `collect_mode_fields`, so struct layout or code placement is
+the first suspect.
+
+**137.13 gate re-run after 137.C9** (2026-12-06, quiet slot granted: Tasks 136 and 154 paused).
+Two interleaved pairs, base binary `fd237d8c` (`regate13_1`, `regate13_2`) against `417ebd95`.
+Before each run: 1-minute load 13.2 → 8.2 → 5.6 → 5.6, falling; CPU PSI `some avg10`
+0.04–0.63; `vmstat` 94–96% idle, except one sample of 79% idle (18% user) at the start of
+pair 2's base run, so pair 2's base may be slowed and its "after" deltas biased faster.
+
+| ID                                 | Pair 1                      | Pair 2                       |
+| ---------------------------------- | --------------------------- | ---------------------------- |
+| `80x24_dirty`                      | [−5.9% +2.3% +12.3%] n.s.   | [−13.1% −3.5% +6.4%] n.s.    |
+| `80x24_clean`                      | [−2.2% −1.5% −0.7%]         | [−0.5% +0.3% +0.9%] n.s.     |
+| `80x24_partial_dirty`              | [−16.0% −1.5% +16.0%] n.s.  | [−9.3% +5.3% +22.5%] n.s.    |
+| `80x24_dirty_cjk`                  | [−16.1% −0.9% +18.7%] n.s.  | [−7.3% +8.4% +26.7%] n.s.    |
+| `80x24_dirty_combining`            | [−14.2% +6.7% +31.3%] n.s.  | [−3.8% +16.5% +41.0%] n.s.   |
+| `80x24_dirty_emoji_zwj_flags`      | [−19.0% −2.7% +15.7%] n.s.  | [−4.5% +13.3% +35.6%] n.s.   |
+| `80x24_dirty_mixed`                | [−15.2% −3.0% +11.8%] n.s.  | [−21.2% −8.3% +5.7%] n.s.    |
+| `snapshot_10k_scrollback_dirty`    | [−0.4% +0.8% +2.1%] n.s.    | [−27.7% −17.1% −6.0%]        |
+| `snapshot_10k_scrollback_clean`    | [−0.1% +0.4% +0.8%] n.s.    | [−3.6% −2.9% −2.3%]          |
+| `command_blocks/clean/0`           | [−1.5% −1.1% −0.8%]         | [−0.6% −0.3% −0.0%] n.s.     |
+| `command_blocks/text_change/0`     | [−5.0% −4.6% −4.1%]         | [−2.9% −2.2% −1.5%]          |
+| `command_blocks/clean/500`         | [−7.9% −7.5% −7.1%]         | [−3.4% −2.8% −2.1%]          |
+| `command_blocks/text_change/500`   | [−0.5% +0.0% +0.4%] n.s.    | [−4.2% −3.3% −2.2%]          |
+| `command_blocks/clean/10000`       | [−4.2% −3.9% −3.5%]         | [−2.1% −1.8% −1.5%]          |
+| `command_blocks/text_change/10000` | [−3.8% −3.4% −3.0%]         | [−0.3% −0.1% +0.2%] n.s.     |
+
+**Result.** The three IDs that failed are fixed: `command_blocks/text_change/0` −4.6% / −2.2%,
+`snapshot_10k_scrollback_dirty` +0.8% (n.s.) / −17.1% (disturbed pair), and
+`command_blocks/text_change/500` +0.0% / −3.3%. Every tight-interval ID is within 5% in both
+pairs. One 10-sample `dirty` ID has its mean over 5% in both pairs and is reported to the
+orchestrator with its intervals, not called (gate procedure): `80x24_dirty_combining`, +6.7%
+[−14.2%, +31.3%] and +16.5% [−3.8%, +41.0%], neither significant. `dirty_emoji_zwj_flags`
+(+13.3%) and `dirty_cjk` (+8.4%) are over 5% in pair 2 only.
+
+**Methodology change for `bench_build_snapshot` (maintainer ruling, 2026-12-06).** The
+`dirty` intervals of about ±15–20% in every 10-sample figure above were not random noise.
+criterion's saved samples show the per-iteration time climbing with the iterations per
+sample, because `iter_batched(…, BatchSize::SmallInput)` holds a batch of freshly set-up
+emulators alive together and the batch grows with the iteration count (colder caches and TLB
+in later samples). Per-iteration µs by sample, `regate13_1`:
+
+| ID                      | 1    | 2    | 3    | 4    | 5    | 6    | 7    | 8    | 9    | 10   |
+| ----------------------- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- |
+| `80x24_dirty`           | 16.5 | 15.7 | 19.9 | 21.5 | 23.1 | 22.5 | 22.5 | 21.9 | 22.3 | 22.2 |
+| `80x24_dirty_combining` | 11.8 | 11.1 | 13.7 | 16.2 | 16.7 | 18.3 | 19.2 | 19.9 | 20.1 | 20.3 |
+| `80x24_partial_dirty`   | 10.4 | 16.0 | 18.5 | 20.0 | 21.2 | 22.6 | 20.1 | 20.5 | 20.6 | 20.8 |
+
+The per-sample coefficient of variation was 12–24% for these IDs and about 1% for
+`80x24_clean` (`iter`, no batch) and `snapshot_10k_scrollback_dirty` (`LargeInput`).
+Change, applied identically to HEAD and to a `/tmp` `git archive` export of `fd237d8c`:
+
+- the seven `iter_batched` IDs of `bench_build_snapshot` (`dirty`, `partial_dirty` and the
+  five `dirty_*`) use `BatchSize::PerIteration`, so each timed call runs right after its own
+  setup with one emulator alive (timer overhead is tens of ns against about 20 µs);
+- the group uses `sample_size(100)` and `measurement_time(5 s)`; the rest of the file keeps
+  its 10-sample, 2-second configuration.
+
+Figures for these IDs recorded before this change (the 137.13 baseline and both gate runs)
+do not carry across: the IDs now measure one warm emulator rather than one among many. The
+edit also serves 137.24 and Task 136's 136.20.
+
+**137.13 gate under the new method** (2026-12-06; quiet slot granted, Tasks 136 and 154 paused).
+Base: the `fd237d8c` export with the bench edit; after: `039efb19` (HEAD, with 137.C9). Two
+interleaved pairs of the `bench_build_snapshot` group (`pi13_1`, `pi13_2`), about 43 s per run.
+`uptime`, CPU PSI and `vmstat` were logged before and after every run: 1-minute load 7.1 → 3.5
+and falling, PSI `some avg10` 0.00–0.54, 94–96% idle in every before- and after-state except a
+single 83%-idle sample just before pair 2's base run started; no after-state showed contention,
+so no run was marked contaminated. Per-sample spread is now 0.7–4.0% (it was 12–24%).
+
+| ID                            | After, pair 1 | Change, pair 1         | Change, pair 2         |
+| ----------------------------- | ------------- | ---------------------- | ---------------------- |
+| `80x24_dirty`                 | 12.302 µs     | [−13.2% −12.4% −11.8%] | [−12.1% −11.8% −11.5%] |
+| `80x24_clean`                 | 126.86 ns     | [−2.8% −2.6% −2.3%]    | [−1.3% −1.0% −0.7%]    |
+| `80x24_partial_dirty`         | 5.8154 µs     | [−10.9% −10.1% −9.4%]  | [−6.3% −5.6% −4.8%]    |
+| `80x24_dirty_cjk`             | 11.715 µs     | [−1.8% −1.4% −1.0%]    | [−4.1% −3.7% −3.2%]    |
+| `80x24_dirty_combining`       | 9.0857 µs     | [−5.2% −4.6% −4.0%]    | [−7.2% −6.7% −6.3%]    |
+| `80x24_dirty_emoji_zwj_flags` | 9.6942 µs     | [−2.2% −1.9% −1.5%]    | [−6.1% −5.7% −5.3%]    |
+| `80x24_dirty_mixed`           | 13.456 µs     | [−4.2% −4.0% −3.8%]    | [−4.0% −3.4% −2.6%]    |
+
+**Result: the 137.13 gate passes.** Every ID is faster than the base in both pairs, with
+intervals under ±1%. The size of the speed-up (−12% on `80x24_dirty`, where 137.13 and 137.C9
+change nothing that is timed) says code placement still moves these IDs by several percent
+in either direction; it is recorded, not claimed as an improvement.
+
+**137.24 gate** (2026-12-07; quiet slot granted, Task 136 idle and Task 158 paused). Base: a
+`/tmp` export of `f6ac8199` (the `before_137_phase2` commit, the 137.7 adapter); after: HEAD
+`84ef1a6b` (the native encoder); the `bench_encode_key` event lists are identical in both. Two
+interleaved pairs (`g24_1`, `g24_2`), `uptime`, CPU PSI and `vmstat` logged before and after
+each run: 1-minute load 3.5 → 2.8 and falling, PSI `some avg10` 0.00–0.12, 96–97% idle in every
+after-state (one 85%-idle sample just before pair 2's HEAD run; its after-state was clean). The
+base runs reproduce the 137.9 baseline (228.8 / 283.7 / 1210 ns against 228.7 / 276.8 /
+1241 ns).
+
+| ID             | After, pair 1 | Change, pair 1         | Change, pair 2         |
+| -------------- | ------------- | ---------------------- | ---------------------- |
+| `legacy_mix`   | 175.31 ns     | [−24.6% −23.9% −23.4%] | [−23.3% −22.9% −22.5%] |
+| `kkp_mix`      | 196.72 ns     | [−31.1% −30.4% −29.8%] | [−30.1% −29.9% −29.7%] |
+| `kkp_full_mix` | 643.81 ns     | [−47.2% −46.9% −46.7%] | [−46.0% −45.8% −45.6%] |
+
+**Result: the 137.24 gate passes.** Every ID is faster than the adapter baseline in both pairs,
+with intervals under ±0.6%.
 
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
@@ -5947,7 +7768,8 @@ run; the maintainer runs it before merge.**
   as no match for `Left` and `Right`.
 - **Verification:** a tracker test with that `ModifiersChanged` input on macOS.
 - **Scheduling:** Task 137 Phase 2 (`task-137/keyboard-encoder`), with 137.C4 and B14, the
-  other side-tracker rules. It is outside 152's file scope.
+  other side-tracker rules. It is outside 152's file scope. Placed in 137.6.
+- **Done** in 137.6.
 
 #### 152.C2 — Docs describe the macOS behaviour before it is verified
 
@@ -6264,7 +8086,8 @@ Same procedure. The quiet test passed before every side (PSI some avg10 0.00, id
   `PaneRenderCache::previous_cursor_quad` and `last_frame_cursor_damage`. Do not extract a
   helper only to make a test possible (`freminal-extend-or-extract`).
 - Verification: tests that fail if any arm records the wrong quad, through `show()` itself.
-- Scheduled: Task 137 Phase 2, with 137.C5 (one GUI frame-path harness).
+- Scheduled: Task 137 Phase 2, with 137.C5 (one GUI frame-path harness). Placed in 137.5.
+- Done in 137.5 (`show_frame_tests` in `widget.rs`).
 
 **Out of scope.** Presenting several rects instead of one bounding box
 (`PresentRegion::Region` is a single `DamageRect`). That is measured in Task 156.
@@ -7962,4 +9785,6 @@ panes in the background, so they hit this more often than before).
 **Carried in from Task 158.** 158.C7: `build_window_from_pending_layout` hands its first-pane spawn
 site to `build_tabs_for_window` untested (needs a live event loop); use 137.5's `ShowHarness` if
 Task 137 has merged by then, otherwise a window-creation seam. 158.C9: no test pins where
-`central_body` calls hidden-pane sizing (after the active pane loop).
+`central_body` calls hidden-pane sizing (after the active pane loop). Task 137 merged first, so 158.C7 uses
+137.5's `ShowHarness`. 137.C18: broadcast input to a `--hold` pane whose program has ended (close
+it, or skip it); the maintainer's ruling is recorded in that entry before Task 159 starts.

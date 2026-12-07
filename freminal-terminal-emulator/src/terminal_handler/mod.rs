@@ -456,7 +456,7 @@ pub struct TerminalHandler {
     /// Level 1: currently behaves like level 0 in this implementation
     /// (Ctrl-key combinations still send C0 control bytes; no extended format).
     /// Level 2: ALL modified keys use the extended-format encoding as implemented
-    /// by `TerminalInput::to_payload`.
+    /// by `KeyEvent::encode`.
     modify_other_keys_level: u8,
     /// Whether Application Escape Key mode (`?7727`) is active.
     ///
@@ -1476,6 +1476,12 @@ impl TerminalHandler {
         self.modify_other_keys_level
     }
 
+    /// Return whether the terminal is in ANSI or VT52 mode (DECANM, `?2`).
+    #[must_use]
+    pub const fn vt52_mode(&self) -> Decanm {
+        self.vt52_mode
+    }
+
     /// Return the Application Escape Key mode (`?7727`) state.
     #[must_use]
     pub const fn application_escape_key(&self) -> ApplicationEscapeKey {
@@ -2438,10 +2444,15 @@ impl TerminalHandler {
                     self.insert_mode = *irm;
                 }
 
-                // ── KAM (2), SRM (12), ?1001, ?1034, ?1035 — recognised, ──
-                // not implemented. Set and reset are logged and change
-                // nothing; DECRQM answers Ps=0 (not recognised), in the
-                // ANSI form for KAM/SRM and the DEC form for the rest.
+                // ── KAM (2), SRM (12), ?1001, ?1034 — recognised, not ──
+                // implemented; ?1035 — permanently set ──────────────────
+                // DECRQM answers each mode's own report: Ps=0 (not
+                // recognised) for the modes that are recognised but not
+                // implemented, in the ANSI form for KAM/SRM and the DEC form
+                // for the rest. ?1035 (NumLock overrides keypad) is reported
+                // as Ps=3 (permanently set) because the keypad's NumLock-on
+                // keys always send their character, even under the
+                // application keypad.
                 Mode::Kam(Kam::Query)
                 | Mode::Srm(Srm::Query)
                 | Mode::HiliteMouseTracking(HiliteMouseTracking::Query)
@@ -2449,12 +2460,19 @@ impl TerminalHandler {
                 | Mode::NumLockOverridesKeypad(NumLockOverridesKeypad::Query) => {
                     self.write_csi_response(&mode.report(None));
                 }
+                // Set and reset of the modes that are not implemented are
+                // logged and change nothing.
                 Mode::Kam(_)
                 | Mode::Srm(_)
                 | Mode::HiliteMouseTracking(_)
-                | Mode::MetaSendsEighthBit(_)
-                | Mode::NumLockOverridesKeypad(_) => {
+                | Mode::MetaSendsEighthBit(_) => {
                     tracing::debug!("Recognised but not implemented mode ignored: {mode}");
+                }
+                // Set and reset of ?1035 are logged and change nothing: the
+                // NumLock-on keys always send their character, so there is
+                // nothing to switch.
+                Mode::NumLockOverridesKeypad(_) => {
+                    tracing::debug!("Permanently set mode left unchanged: {mode}");
                 }
 
                 // ── Scroll Mode (DECSCLM, ?4) — recognised, never settable ──

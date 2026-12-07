@@ -1196,9 +1196,11 @@ have run, and a sequence-tagged seed lets that report win regardless of arrival 
 ### Broadcast
 
 Broadcast is per tab and keyboard-only. Mouse, scroll-derived arrow keys, mouse-tracking reports,
-resize, focus and selection are pane-local. A key or paste is broadcast as the active pane's encoded
-bytes (bracketed-paste wrapping decided by the active pane), not re-encoded per destination; Task 137
-owns encoding per destination.
+resize, focus and selection are pane-local. A key is encoded once per destination pane, under that
+pane's own modes (cursor-key mode, kitty keyboard flags, 8-bit controls, auto-repeat), so a pane in
+another mode gets bytes for its own mode. A paste goes to every broadcast target, each wrapped for
+bracketed paste from its own snapshot; the paste guard asks once, on the active pane's paste, and
+its decision applies to every target.
 
 ### Close guard
 
@@ -1589,7 +1591,8 @@ Three lifetime classes were separated, because only one was unowned:
   duplicate is a trap: `control_key` maps `Space` to `Ctrl(NUL)` and has a C0 table,
   `egui_key_to_terminal_input` maps `Space` to a space and has none, and both are right for their call
   sites. Characterisation tests pin the divergence (FUTURE_PLANS B.16). Its parameters were named
-  instead (`InputCarryState`, `PaneFocus`).
+  instead (`InputCarryState`, `PaneFocus`). Task 137 later deleted both functions: every key is now
+  encoded by `KeyEvent::encode` from a mode-free key event.
 - **Success criterion: the pointer-motion pane-resolution chain is headlessly testable**, not line
   counts.
 

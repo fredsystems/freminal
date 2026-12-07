@@ -18,6 +18,11 @@
 //! This crate makes no input-policy decision: a record reports what winit
 //! said and what egui-winit did, nothing more.
 //!
+//! A key the windowing layer intercepts before egui-winit sees it gets a record
+//! from the same recorder (so it applies the same per-side modifier tracker),
+//! with [`EmittedEvents`] empty. That record is delivered on its own, not
+//! through a frame's [`KeyRecordBatch`], because it indexes no egui event.
+//!
 //! # How the pairing stays exact
 //!
 //! A record's [`EmittedEvents`] holds indices into the `RawInput::events` of
@@ -318,7 +323,30 @@ impl KeyRecorder {
     /// `draft` is the winit-derived record; `tail` and `offset` are as for
     /// [`classify_emitted`]. The per-side state is updated by this event
     /// first, so the record shows the state after it.
-    pub(crate) fn record_key(&mut self, mut draft: KeyRecord, tail: &[egui::Event], offset: usize) {
+    pub(crate) fn record_key(&mut self, draft: KeyRecord, tail: &[egui::Event], offset: usize) {
+        let record = self.complete(draft, classify_emitted(tail, offset), offset);
+        self.pending.push(record);
+    }
+
+    /// Build the record of a key event the windowing layer intercepts before
+    /// egui-winit sees it, and hand it back instead of buffering it.
+    ///
+    /// The per-side state is updated exactly as for [`Self::record_key`], so
+    /// the record shows the state after the event and the next record starts
+    /// from it. `emitted` is empty, because egui-winit never saw the event,
+    /// and `queued_at` is `offset`, the length of the frame's event list now.
+    pub(crate) fn record_intercepted_key(&mut self, draft: KeyRecord, offset: usize) -> KeyRecord {
+        self.complete(draft, EmittedEvents::default(), offset)
+    }
+
+    /// Fill the parts of `draft` that the recorder owns: the per-side state
+    /// after the event, the egui events it produced and its position.
+    fn complete(
+        &mut self,
+        mut draft: KeyRecord,
+        emitted: EmittedEvents,
+        offset: usize,
+    ) -> KeyRecord {
         draft.sides = self.tracker.apply(&SideTrackerEvent::Key {
             logical_key: &draft.logical_key,
             physical_key: draft.physical_key,
@@ -326,9 +354,9 @@ impl KeyRecorder {
             transition: draft.transition,
             repeat: draft.repeat,
         });
-        draft.emitted = classify_emitted(tail, offset);
+        draft.emitted = emitted;
         draft.queued_at = EventIndex::new(offset);
-        self.pending.push(draft);
+        draft
     }
 
     /// Take every buffered record. Called at the moment the frame's events are
@@ -445,6 +473,25 @@ mod tests {
     }
 
     #[test]
+    fn key_then_appended_paste_emits_both() {
+        // A lone Ctrl+V: the key reaches egui as a key and the windowing layer
+        // appends the clipboard text after it. One record claims both.
+        let emitted = classify_after(
+            2,
+            &[
+                key_event(egui::Key::V, true),
+                egui::Event::Paste("x".to_owned()),
+            ],
+        );
+        assert_eq!(emitted.key, Some(index(2)));
+        assert_eq!(emitted.text, None);
+        assert_eq!(
+            emitted.clipboard,
+            Some((ClipboardEvent::Paste, EventIndex::new(3)))
+        );
+    }
+
+    #[test]
     fn unmapped_key_with_printable_text_emits_only_text() {
         let emitted = classify_after(4, &[text_event("é")]);
         assert_eq!(emitted.key, None);
@@ -551,6 +598,62 @@ mod tests {
         assert_eq!(seen[0].origin, KeyOrigin::FocusSynthesized);
         assert_eq!(seen[0].emitted, EmittedEvents::default());
         assert_eq!(seen[0].sides.super_key, ModifierSide::Right);
+    }
+
+    #[test]
+    fn an_intercepted_key_has_no_emission_a_position_and_is_not_buffered() {
+        let mut recorder = KeyRecorder::default();
+        let record = recorder.record_intercepted_key(
+            draft(
+                Key::Character(SmolStr::new("5")),
+                KeyCode::Numpad5,
+                Some("5"),
+            ),
+            7,
+        );
+        assert_eq!(record.emitted, EmittedEvents::default());
+        assert_eq!(record.queued_at, index(7));
+        assert_eq!(record.physical_key, PhysicalKey::Code(KeyCode::Numpad5));
+        assert_eq!(record.logical_key, Key::Character(SmolStr::new("5")));
+
+        // The record travels to the caller; the frame's batch holds none.
+        let mut seen = Vec::new();
+        recorder.take().deliver_once(|r| seen.push(r));
+        assert_eq!(seen, Vec::<KeyRecord>::new());
+    }
+
+    #[test]
+    fn an_intercepted_key_shows_the_sides_held_when_it_arrives() {
+        let mut recorder = KeyRecorder::default();
+        let mut ctrl = draft(Key::Named(NamedKey::Control), KeyCode::ControlLeft, None);
+        ctrl.location = KeyLocation::Left;
+        recorder.record_key(ctrl, &[], 0);
+
+        let intercepted = recorder.record_intercepted_key(
+            draft(
+                Key::Named(NamedKey::ContextMenu),
+                KeyCode::ContextMenu,
+                None,
+            ),
+            0,
+        );
+        assert_eq!(intercepted.sides.control, ModifierSide::Left);
+    }
+
+    #[test]
+    fn an_intercepted_modifier_press_advances_the_shared_side_state() {
+        // The same tracker serves both paths: a modifier applied through the
+        // intercept is held for the next forwarded record.
+        let mut recorder = KeyRecorder::default();
+        let mut alt = draft(Key::Named(NamedKey::Alt), KeyCode::AltRight, None);
+        alt.location = KeyLocation::Right;
+        let intercepted = recorder.record_intercepted_key(alt, 0);
+        assert_eq!(intercepted.sides.alt, ModifierSide::Right);
+
+        recorder.record_key(letter("a", KeyCode::KeyA), &[], 0);
+        let mut seen = Vec::new();
+        recorder.take().deliver_once(|r| seen.push(r));
+        assert_eq!(seen[0].sides.alt, ModifierSide::Right);
     }
 
     #[test]

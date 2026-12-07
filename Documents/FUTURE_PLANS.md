@@ -19,6 +19,9 @@ versions** as a result of the post-v0.7.0 senior-engineer audit:
 - **B.3 (Quick-Select / Hints)** → absorbed into **Task 82** in v0.14.0.
 - **B.8 (IME / CJK)** → absorbed into **Task 88** in v0.16.0.
 
+B.16 (reconcile the two key-encoding functions) was resolved by Task 137 (v0.13.1), which deleted
+both functions; every key is now encoded by `KeyEvent::encode`. Its entry is removed.
+
 Their entries below are retained for historical context but the source of truth is now the
 respective version plan document.
 
@@ -314,18 +317,6 @@ burst stays cheap on weak hardware. The price is a slow catch-up after a very la
 25 s to settle 100k lines). A dynamic pacer (larger budget or shorter interval while a large
 backlog exists, decaying once caught up) would give fast catch-up without a large fixed burst.
 **Trigger:** a report of memory staying high after a large dump. Measure first. **Scope:** Small.
-
----
-
-### B.16 — Reconcile the Two Key-Encoding Functions
-
-**Severity: Low** | **Reference: Task 122.C1**
-
-`control_key` and `egui_key_to_terminal_input` (`freminal/src/gui/terminal/input.rs`) look like
-duplicates and are not (they disagree on `Key::Space`, and only `control_key` has the C0 table).
-`key_encoding_characterisation_tests` pins both across the whole `egui::Key` range, so a
-reconciliation is safe to attempt, but any change must update those tests deliberately. Coordinate
-with Task 137, which owns key identity. **Scope:** Small.
 
 ---
 

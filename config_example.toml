@@ -694,6 +694,11 @@ limit = 10000
 #     paste_unsafe    = "Ctrl+Shift+Alt+V"  # paste, skipping the paste-guard dialog
 #     select_all      = (unbound)
 #
+#     A lone Ctrl+V is not a paste shortcut: it is sent to the running program
+#     (0x16, or CSI 118;5u under the kitty keyboard protocol flags), where vim's
+#     visual-block mode and readline's quoted-insert use it. The keyboard's
+#     Paste key and, on macOS, Cmd+V also paste (Cmd+Alt+V skips the guard).
+#
 #   Search:
 #     open_search     = "Ctrl+Shift+F"
 #     search_next     = (unbound, Enter in search bar)
@@ -780,8 +785,9 @@ limit = 10000
 #                                            apply every change live; available
 #                                            from the Session menu)
 #
-# Example: remap copy/paste to Ctrl+C / Ctrl+V (warning: this will prevent
-# Ctrl+C from sending SIGINT to the running program):
+# Example: remap copy/paste to Ctrl+C / Ctrl+V (warning: binding Ctrl+C takes it
+# from the running program, so it can no longer send SIGINT, and binding Ctrl+V
+# takes it from the program, which then never receives 0x16):
 #
 # [keybindings]
 # copy = "Ctrl+C"
