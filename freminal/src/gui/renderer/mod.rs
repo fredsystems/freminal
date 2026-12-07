@@ -88,7 +88,7 @@ pub use gpu::{
     CursorOnlyDrawInputs, FrameDrawInputs, PaneBackground, TerminalRenderer, WindowPostRenderer,
 };
 pub use image_geometry::{
-    CellGrid, ImageDrawEntry, ImageVertsInput, ScreenRows, build_image_verts,
+    CellGrid, ImageDrawEntry, ImageLayerRanges, ImageVertsInput, ScreenRows, build_image_verts,
 };
 pub use image_palette::{CursorImageColors, ImagePalette, ImagePaletteColors};
 pub use retire::{GlRetireQueue, WindowGlTeardown};

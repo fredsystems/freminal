@@ -30,11 +30,12 @@
 //! anyway, and no listed image is cut across a fold in practice.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use conv2::{ApproxFrom, ValueFrom};
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_terminal_emulator::{
-    ImageSizeMode, InlineImage, PlaceholderRun, ResolvedPlacement, SourceCrop,
+    ImageLayer, ImageSizeMode, InlineImage, PlaceholderRun, ResolvedPlacement, SourceCrop,
 };
 use tracing::error;
 
@@ -63,6 +64,48 @@ pub struct ImageDrawEntry {
     pub instance_id: u64,
     /// The underlying image id: which GPU texture to bind.
     pub image_id: u64,
+    /// The pass the entry is drawn in, relative to cell backgrounds and text.
+    pub layer: ImageLayer,
+}
+
+/// The contiguous index ranges of the draw order, one per [`ImageLayer`].
+///
+/// The draw order is sorted by `z`, and a layer is a band of `z`, so each
+/// layer's entries are contiguous and the layers follow one another:
+/// `below_background`, then `below_text`, then `above_text`, together covering
+/// every index of the draw order exactly once. An empty layer is an empty
+/// range, and its pass is not drawn.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImageLayerRanges {
+    /// Entries drawn under cell backgrounds.
+    pub below_background: Range<usize>,
+    /// Entries drawn over cell backgrounds and under text.
+    pub below_text: Range<usize>,
+    /// Entries drawn over text.
+    pub above_text: Range<usize>,
+}
+
+impl ImageLayerRanges {
+    /// No entries in any layer.
+    pub const EMPTY: Self = Self {
+        below_background: 0..0,
+        below_text: 0..0,
+        above_text: 0..0,
+    };
+
+    /// The ranges of a draw order already sorted by layer (as
+    /// [`build_image_verts`] leaves it).
+    #[must_use]
+    pub fn of_sorted(draw_order: &[ImageDrawEntry]) -> Self {
+        let count = |layer: ImageLayer| draw_order.iter().filter(|e| e.layer == layer).count();
+        let below_background_end = count(ImageLayer::BelowBackground);
+        let below_text_end = below_background_end + count(ImageLayer::BelowText);
+        Self {
+            below_background: 0..below_background_end,
+            below_text: below_background_end..below_text_end,
+            above_text: below_text_end..draw_order.len(),
+        }
+    }
 }
 
 /// How a snapshot row maps to a screen row.
@@ -234,17 +277,20 @@ impl CellPixels {
 ///
 /// Emits `IMG_VERTEX_FLOATS` floats per vertex, `VERTS_PER_QUAD` vertices per
 /// quad.
+///
+/// Returns the index ranges of the three layers within `draw_order` (see
+/// [`ImageLayerRanges`]); a placeholder run is always in the layer under text.
 pub fn build_image_verts(
     input: &ImageVertsInput<'_>,
     verts: &mut Vec<f32>,
     draw_order: &mut Vec<ImageDrawEntry>,
-) {
+) -> ImageLayerRanges {
     // Reuse existing heap allocation: clear but keep capacity.
     verts.clear();
     draw_order.clear();
 
     if (input.placements.is_empty() && input.runs.is_empty()) || input.images.is_empty() {
-        return;
+        return ImageLayerRanges::EMPTY;
     }
 
     let mut drawn: Vec<DrawnQuad> = Vec::with_capacity(input.placements.len() + input.runs.len());
@@ -282,9 +328,11 @@ pub fn build_image_verts(
         draw_order.push(ImageDrawEntry {
             instance_id: d.instance,
             image_id: d.image_id,
+            layer: ImageLayer::from_z(d.z_index),
         });
         verts.extend_from_slice(&d.quad.vertices());
     }
+    ImageLayerRanges::of_sorted(draw_order)
 }
 
 // ---------------------------------------------------------------------------
@@ -782,7 +830,8 @@ mod tests {
             order,
             vec![ImageDrawEntry {
                 instance_id: p.instance.get(),
-                image_id: 1
+                image_id: 1,
+                layer: ImageLayer::AboveText,
             }]
         );
     }
@@ -1260,8 +1309,9 @@ mod tests {
         let mut draw_order = vec![ImageDrawEntry {
             instance_id: 99,
             image_id: 99,
+            layer: ImageLayer::AboveText,
         }];
-        build_image_verts(
+        let ranges = build_image_verts(
             &ImageVertsInput {
                 placements: &[],
                 runs: &[],
@@ -1274,6 +1324,7 @@ mod tests {
         );
         assert_eq!(verts, Vec::<f32>::new());
         assert_eq!(draw_order, Vec::<ImageDrawEntry>::new());
+        assert_eq!(ranges, ImageLayerRanges::EMPTY);
     }
 
     #[test]
@@ -1291,5 +1342,140 @@ mod tests {
         p.origin_row = RowNumber::ALTERNATE_BASE;
         let (verts, _) = build(&[p], &[], &images(&[image(1, 8, 16)]));
         assert_eq!(verts, Vec::<f32>::new());
+    }
+
+    // ── layer ranges ───────────────────────────────────────────────────────
+
+    /// A placement of image `image_id` one cell wide at `col` of row 0, at
+    /// `z`.
+    fn placement_at_z(image_id: u64, col: i64, z: i32) -> ResolvedPlacement {
+        let mut p = placement(image_id, (0, col), (1, 1));
+        p.z_index = z;
+        p.layer = ImageLayer::from_z(z);
+        p
+    }
+
+    /// The draw order and its layer ranges for `placements` and `runs`, all
+    /// of image 1 (or the run's image).
+    fn build_ranges(
+        placements: &[ResolvedPlacement],
+        runs: &[PlaceholderRun],
+    ) -> (Vec<ImageDrawEntry>, ImageLayerRanges) {
+        let images = images(&[image(1, 8, 16), image(2, 8, 16)]);
+        let screen_row_of: &dyn Fn(i64) -> Option<i64> = &Some;
+        let rows = ScreenRows {
+            window_start: window_start(),
+            window_rows: 4,
+            screen_row_of,
+        };
+        let mut verts = Vec::new();
+        let mut order = Vec::new();
+        let ranges = build_image_verts(
+            &ImageVertsInput {
+                placements,
+                runs,
+                images: &images,
+                rows: &rows,
+                grid: GRID,
+            },
+            &mut verts,
+            &mut order,
+        );
+        (order, ranges)
+    }
+
+    #[test]
+    fn no_entries_leave_every_layer_range_empty() {
+        let (order, ranges) = build_ranges(&[], &[]);
+        assert_eq!(order.len(), 0);
+        assert_eq!(ranges, ImageLayerRanges::EMPTY);
+    }
+
+    #[test]
+    fn the_layers_partition_a_mixed_draw_order_at_their_z_boundaries() {
+        let placements = [
+            placement_at_z(1, 0, i32::MAX),
+            placement_at_z(1, 1, 0),
+            placement_at_z(1, 2, -1),
+            placement_at_z(1, 3, -1_073_741_824),
+            placement_at_z(1, 4, -1_073_741_825),
+            placement_at_z(1, 5, i32::MIN),
+        ];
+        let (order, ranges) = build_ranges(&placements, &[]);
+        assert_eq!(
+            ranges.below_background,
+            0..2,
+            "i32::MIN and the one below the threshold"
+        );
+        assert_eq!(ranges.below_text, 2..4, "the threshold itself and -1");
+        assert_eq!(ranges.above_text, 4..6, "0 and i32::MAX");
+        let layers: Vec<ImageLayer> = order.iter().map(|e| e.layer).collect();
+        assert_eq!(
+            layers,
+            vec![
+                ImageLayer::BelowBackground,
+                ImageLayer::BelowBackground,
+                ImageLayer::BelowText,
+                ImageLayer::BelowText,
+                ImageLayer::AboveText,
+                ImageLayer::AboveText,
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_layer_is_an_empty_range_between_its_neighbours() {
+        let placements = [
+            placement_at_z(1, 0, -2_000_000_000),
+            placement_at_z(1, 1, 3),
+        ];
+        let (_, ranges) = build_ranges(&placements, &[]);
+        assert_eq!(ranges.below_background, 0..1);
+        assert_eq!(ranges.below_text, 1..1);
+        assert_eq!(ranges.above_text, 1..2);
+    }
+
+    #[test]
+    fn placeholder_runs_are_in_the_layer_under_text() {
+        let placements = [placement_at_z(1, 0, -5), placement_at_z(1, 1, 0)];
+        let runs = [run(2, (1, 0), 3, (0, 0), (3, 1))];
+        let (order, ranges) = build_ranges(&placements, &runs);
+        assert_eq!(ranges.below_background, 0..0);
+        assert_eq!(ranges.below_text, 0..2, "the z = -5 placement and the run");
+        assert_eq!(ranges.above_text, 2..3);
+        assert_eq!(order[1].layer, ImageLayer::BelowText);
+        assert_eq!(
+            order[1].image_id, 2,
+            "the run, at z = -1, sorts after z = -5"
+        );
+    }
+
+    #[test]
+    fn a_run_follows_a_below_background_placement_in_the_layer_under_text() {
+        let placements = [placement_at_z(1, 0, i32::MIN)];
+        let runs = [run(2, (1, 0), 1, (0, 0), (1, 1))];
+        let (_, ranges) = build_ranges(&placements, &runs);
+        assert_eq!(ranges.below_background, 0..1);
+        assert_eq!(ranges.below_text, 1..2);
+        assert_eq!(ranges.above_text, 2..2);
+    }
+
+    #[test]
+    fn of_sorted_counts_each_layer_of_a_sorted_order() {
+        let entry = |layer| ImageDrawEntry {
+            instance_id: 0,
+            image_id: 0,
+            layer,
+        };
+        let order = [
+            entry(ImageLayer::BelowText),
+            entry(ImageLayer::BelowText),
+            entry(ImageLayer::BelowText),
+            entry(ImageLayer::AboveText),
+        ];
+        let ranges = ImageLayerRanges::of_sorted(&order);
+        assert_eq!(ranges.below_background, 0..0);
+        assert_eq!(ranges.below_text, 0..3);
+        assert_eq!(ranges.above_text, 3..4);
     }
 }

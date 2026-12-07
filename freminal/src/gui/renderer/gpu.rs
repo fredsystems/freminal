@@ -24,7 +24,7 @@ use super::super::atlas::GlyphAtlas;
 use super::errors::{BufferAllocError, GpuInitError, ShaderCompileError, TextureUploadError};
 use super::gl_facade::Gl;
 use super::gl_init_state::GlInitState;
-use super::image_geometry::ImageDrawEntry;
+use super::image_geometry::{ImageDrawEntry, ImageLayerRanges};
 use super::image_palette::{ImagePalette, ImagePaletteGeneration, resolve_indexed};
 use super::retire::GlRetireQueue;
 use super::shaders::{
@@ -170,6 +170,8 @@ pub struct FrameDrawInputs<'a> {
     pub image_verts: &'a [f32],
     /// The per-image draw runs `image_verts` is partitioned into.
     pub image_draw_order: &'a [ImageDrawEntry],
+    /// The ranges of `image_draw_order` each image pass draws.
+    pub image_layers: &'a ImageLayerRanges,
     /// The images visible in this snapshot, keyed by image id.
     pub snap_images: &'a std::collections::HashMap<u64, InlineImage>,
     /// The pane's colours that palette-indexed images resolve through (see
@@ -214,6 +216,8 @@ pub struct CursorOnlyDrawInputs<'a> {
     /// The per-image draw runs the retained image vertices are partitioned
     /// into.
     pub image_draw_order: &'a [ImageDrawEntry],
+    /// The ranges of `image_draw_order` each image pass draws.
+    pub image_layers: &'a ImageLayerRanges,
     /// Viewport width in pixels.
     pub viewport_width: i32,
     /// Viewport height in pixels.
@@ -245,6 +249,57 @@ struct BackgroundInstanceUniforms {
     cell_height: f32,
     /// Background opacity in `0.0..=1.0`.
     bg_opacity: f32,
+}
+
+/// One image pass: the slice of the draw order to draw and the size of the
+/// vertex buffer its quads sit in.
+struct ImagePass<'a> {
+    /// Number of floats in the image vertex buffer.
+    vert_floats: usize,
+    /// The whole draw order; vertex slab `n` belongs to `draw_order[n]`.
+    draw_order: &'a [ImageDrawEntry],
+    /// The indices of `draw_order` this pass draws.
+    range: std::ops::Range<usize>,
+}
+
+/// Everything the layered pane draw reads: what lies under the cells, how
+/// much each buffer holds, which slots to draw from, and the draw order and
+/// layer ranges of the images.
+///
+/// The full and the cursor-only paths both draw the pane from this, so the
+/// order of the layers is written once.
+#[derive(Debug, Clone, Copy)]
+struct LayeredDraw<'a> {
+    /// What the pane draws underneath its cells.
+    background: PaneBackground,
+    /// Background-image opacity in `0.0..=1.0`.
+    bg_image_opacity: f32,
+    /// How the background image is fitted to the viewport.
+    bg_image_mode: freminal_common::config::BackgroundImageMode,
+    /// Floats in the cell-background instance buffer.
+    bg_inst_floats: usize,
+    /// Floats in the decoration vertex buffer.
+    deco_floats: usize,
+    /// Floats in the foreground instance buffer.
+    fg_floats: usize,
+    /// Floats in the image vertex buffer.
+    image_floats: usize,
+    /// The image draw order the image vertex buffer is partitioned into.
+    image_draw_order: &'a [ImageDrawEntry],
+    /// The ranges of `image_draw_order` each image pass draws.
+    image_layers: &'a ImageLayerRanges,
+    /// Viewport width in pixels.
+    viewport_width: i32,
+    /// Viewport height in pixels.
+    viewport_height: i32,
+    /// Cell width in pixels.
+    cell_width: f32,
+    /// Cell height in pixels.
+    cell_height: f32,
+    /// The slot of the background, foreground and image buffers.
+    buf_idx: usize,
+    /// The slot of the decoration buffer.
+    deco_buf_idx: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -957,6 +1012,7 @@ impl TerminalRenderer {
             fg_instances,
             image_verts,
             image_draw_order,
+            image_layers,
             snap_images,
             image_colors,
             viewport_width,
@@ -1042,40 +1098,30 @@ impl TerminalRenderer {
         #[cfg(feature = "gpu-profiling")]
         self.gpu_profile.end_upload_begin_draw(gl, gpu_timing_frame);
 
-        // 3. Draw in order: base fill → bg image → cell backgrounds →
-        //    decorations → foreground → images.
-        let vp_w = gl_f32_i32(viewport_width);
-        let vp_h = gl_f32_i32(viewport_height);
-
-        // 3-0. OSC 11 base fill: underneath everything,
-        // including the background image. No GL call when there is no
-        // override.
-        let base_fill_bytes = self.draw_base_fill(gl, vp_w, vp_h, background);
-        #[cfg(not(feature = "frame-profiling"))]
-        let _ = base_fill_bytes;
-
-        // 3a. Background image (drawn behind everything but the base fill).
-        let bg_image_bytes =
-            self.draw_background_image(gl, vp_w, vp_h, bg_image_opacity, bg_image_mode);
-        #[cfg(not(feature = "frame-profiling"))]
-        let _ = bg_image_bytes;
-
-        // 3b. Cell backgrounds, decorations, foreground glyphs, inline images.
-        self.draw_background_instanced(
+        // 3. Draw the pane's layers, base fill first, in the order
+        //    `draw_pane_layers` documents.
+        let backdrop_bytes = self.draw_pane_layers(
             gl,
-            bg_instances.len(),
-            BackgroundInstanceUniforms {
-                vp_w,
-                vp_h,
+            LayeredDraw {
+                background,
+                bg_image_opacity,
+                bg_image_mode,
+                bg_inst_floats: bg_instances.len(),
+                deco_floats: deco_verts.len(),
+                fg_floats: fg_instances.len(),
+                image_floats: image_verts.len(),
+                image_draw_order,
+                image_layers,
+                viewport_width,
+                viewport_height,
                 cell_width,
                 cell_height,
-                bg_opacity: background.opacity,
+                buf_idx,
+                deco_buf_idx,
             },
-            buf_idx,
         );
-        self.draw_decorations(gl, deco_verts.len(), vp_w, vp_h, deco_buf_idx);
-        self.draw_foreground(gl, fg_instances.len(), vp_w, vp_h, buf_idx);
-        self.draw_images(gl, image_verts.len(), image_draw_order, vp_w, vp_h, buf_idx);
+        #[cfg(not(feature = "frame-profiling"))]
+        let _ = backdrop_bytes;
 
         // The draw phase ends here -- every terminal draw GL
         // command above has been issued. The framebuffer-restore bind
@@ -1104,7 +1150,7 @@ impl TerminalRenderer {
             decoration_vbo_bytes: deco_bytes,
             image_vertex_vbo_bytes: img_bytes,
             // The two per-draw one-quad uploads.
-            background_quad_vbo_bytes: base_fill_bytes.saturating_add(bg_image_bytes),
+            background_quad_vbo_bytes: backdrop_bytes,
             image_texture_bytes,
             atlas_full_bytes,
             atlas_subrect_bytes,
@@ -1154,6 +1200,7 @@ impl TerminalRenderer {
             fg_total_floats,
             image_total_floats,
             image_draw_order,
+            image_layers,
             viewport_width,
             viewport_height,
             cell_width,
@@ -1208,43 +1255,33 @@ impl TerminalRenderer {
         #[cfg(feature = "gpu-profiling")]
         self.gpu_profile.end_upload_begin_draw(gl, gpu_timing_frame);
 
-        // 2. Draw in order: base fill → bg image → cell backgrounds →
-        //    decorations → foreground → images. The base fill is redrawn
+        // 2. Draw the pane's layers in the order `draw_pane_layers`
+        //    documents. The base fill is redrawn
         //    here exactly as on a full frame: a cursor-only present
         //    repaints the whole scissored region, so skipping the fill
         //    would reveal the theme background beneath it.
-        let vp_w = gl_f32_i32(viewport_width);
-        let vp_h = gl_f32_i32(viewport_height);
-
-        let base_fill_bytes = self.draw_base_fill(gl, vp_w, vp_h, background);
-        #[cfg(not(feature = "frame-profiling"))]
-        let _ = base_fill_bytes;
-        let bg_image_bytes =
-            self.draw_background_image(gl, vp_w, vp_h, bg_image_opacity, bg_image_mode);
-        #[cfg(not(feature = "frame-profiling"))]
-        let _ = bg_image_bytes;
-        self.draw_background_instanced(
+        let backdrop_bytes = self.draw_pane_layers(
             gl,
-            bg_inst_total_floats,
-            BackgroundInstanceUniforms {
-                vp_w,
-                vp_h,
+            LayeredDraw {
+                background,
+                bg_image_opacity,
+                bg_image_mode,
+                bg_inst_floats: bg_inst_total_floats,
+                deco_floats: deco_verts.len(),
+                fg_floats: fg_total_floats,
+                image_floats: image_total_floats,
+                image_draw_order,
+                image_layers,
+                viewport_width,
+                viewport_height,
                 cell_width,
                 cell_height,
-                bg_opacity: background.opacity,
+                buf_idx,
+                deco_buf_idx,
             },
-            buf_idx,
         );
-        self.draw_decorations(gl, deco_verts.len(), vp_w, vp_h, deco_buf_idx);
-        self.draw_foreground(gl, fg_total_floats, vp_w, vp_h, buf_idx);
-        self.draw_images(
-            gl,
-            image_total_floats,
-            image_draw_order,
-            vp_w,
-            vp_h,
-            buf_idx,
-        );
+        #[cfg(not(feature = "frame-profiling"))]
+        let _ = backdrop_bytes;
 
         // Draw phase ends here -- see `draw_with_verts`.
         #[cfg(feature = "gpu-profiling")]
@@ -1270,7 +1307,7 @@ impl TerminalRenderer {
         #[cfg(feature = "frame-profiling")]
         UploadByteCounts {
             decoration_vbo_bytes: deco_bytes,
-            background_quad_vbo_bytes: base_fill_bytes.saturating_add(bg_image_bytes),
+            background_quad_vbo_bytes: backdrop_bytes,
             atlas_full_bytes,
             atlas_subrect_bytes,
             ..UploadByteCounts::default()
@@ -1590,22 +1627,94 @@ impl TerminalRenderer {
         upload.rgba.len().value_as::<u64>().unwrap_or(0)
     }
 
-    /// Execute the image draw call.
+    /// Draw a pane, bottom to top: the OSC 11 base fill, the background
+    /// image, images under cell backgrounds, cell backgrounds, images under
+    /// text, decorations (selection, cursor, underlines), foreground glyphs,
+    /// images over text. An image pass with an empty range draws nothing, and
+    /// the base fill is skipped when there is no override.
     ///
-    /// Draws one textured quad per image that has vertices in `image_verts`.
-    /// Iterates `image_draw_order` — the authoritative `(z, image id, instance)`
-    /// order computed by [`super::image_geometry::build_image_verts`] — so that higher
-    /// z-index images render on top of lower ones, and so the draw order is
-    /// guaranteed to match the vertex slab order.
-    fn draw_images(
-        &self,
-        gl: &Gl<'_>,
-        vert_floats: usize,
-        image_draw_order: &[ImageDrawEntry],
-        vp_w: f32,
-        vp_h: f32,
-        buf_idx: usize,
-    ) {
+    /// Returns the bytes uploaded for the base fill and the background image
+    /// quads, the only uploads this makes.
+    fn draw_pane_layers(&self, gl: &Gl<'_>, layers: LayeredDraw<'_>) -> u64 {
+        let LayeredDraw {
+            background,
+            bg_image_opacity,
+            bg_image_mode,
+            bg_inst_floats,
+            deco_floats,
+            fg_floats,
+            image_floats,
+            image_draw_order,
+            image_layers,
+            viewport_width,
+            viewport_height,
+            cell_width,
+            cell_height,
+            buf_idx,
+            deco_buf_idx,
+        } = layers;
+        let vp_w = gl_f32_i32(viewport_width);
+        let vp_h = gl_f32_i32(viewport_height);
+        let uniforms = BackgroundInstanceUniforms {
+            vp_w,
+            vp_h,
+            cell_width,
+            cell_height,
+            bg_opacity: background.opacity,
+        };
+        // The base fill is underneath everything, the background image
+        // included.
+        let base_fill_bytes = self.draw_base_fill(gl, vp_w, vp_h, background);
+        let bg_image_bytes =
+            self.draw_background_image(gl, vp_w, vp_h, bg_image_opacity, bg_image_mode);
+        let image_pass = |range: &std::ops::Range<usize>| ImagePass {
+            vert_floats: image_floats,
+            draw_order: image_draw_order,
+            range: range.clone(),
+        };
+
+        self.draw_images(
+            gl,
+            image_pass(&image_layers.below_background),
+            vp_w,
+            vp_h,
+            buf_idx,
+        );
+        self.draw_background_instanced(gl, bg_inst_floats, uniforms, buf_idx);
+        self.draw_images(
+            gl,
+            image_pass(&image_layers.below_text),
+            vp_w,
+            vp_h,
+            buf_idx,
+        );
+        self.draw_decorations(gl, deco_floats, vp_w, vp_h, deco_buf_idx);
+        self.draw_foreground(gl, fg_floats, vp_w, vp_h, buf_idx);
+        self.draw_images(
+            gl,
+            image_pass(&image_layers.above_text),
+            vp_w,
+            vp_h,
+            buf_idx,
+        );
+        base_fill_bytes.saturating_add(bg_image_bytes)
+    }
+
+    /// Execute one image pass.
+    ///
+    /// Draws one textured quad per entry of `pass.range`, a range of
+    /// `pass.draw_order` — the authoritative `(z, image id, instance)` order
+    /// computed by [`super::image_geometry::build_image_verts`] — so that
+    /// higher z-index images render on top of lower ones, and so the draw
+    /// order is guaranteed to match the vertex slab order. Program, vertex
+    /// array, buffer and texture-unit state are bound once per pass; an empty
+    /// range binds and draws nothing.
+    fn draw_images(&self, gl: &Gl<'_>, pass: ImagePass<'_>, vp_w: f32, vp_h: f32, buf_idx: usize) {
+        let ImagePass {
+            vert_floats,
+            draw_order,
+            range,
+        } = pass;
         let (Some(prog), Some(vao), Some(vbo)) =
             (self.img_program, self.img_vao, self.img_vbo[buf_idx])
         else {
@@ -1615,6 +1724,9 @@ impl TerminalRenderer {
         if vert_floats == 0 {
             return;
         }
+        let Some(entries) = draw_order.get(range.clone()).filter(|e| !e.is_empty()) else {
+            return;
+        };
 
         // How many quads do we have in the buffer?
         let total_quads = vert_floats / (VERTS_PER_QUAD * IMG_VERTEX_FLOATS);
@@ -1636,14 +1748,15 @@ impl TerminalRenderer {
             setup_img_attribs(gl);
         }
 
-        // Draw one quad (6 vertices) per PLACEMENT, in `image_draw_order`.
+        // Draw one quad (6 vertices) per PLACEMENT, in draw order.
         // `build_image_verts` emits quads in this exact same order, so vertex
-        // slab N corresponds to `image_draw_order[N]`. The texture lookup
+        // slab N corresponds to `draw_order[N]`; the pass starts at slab
+        // `range.start`. The texture lookup
         // key is `entry.image_id` (the underlying pixel data), not
         // `entry.instance_id` — several placements may share
         // one uploaded texture.
-        let mut quad_idx: i32 = 0;
-        for entry in image_draw_order {
+        let mut quad_idx = gl_i32(range.start);
+        for entry in entries {
             let Some(tex) = self.image_textures.get(&entry.image_id) else {
                 // Texture not uploaded yet (race) — skip.
                 quad_idx += 1;
@@ -3507,15 +3620,15 @@ mod upload_byte_attribution_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::{
-        CursorOnlyDrawInputs, FrameDrawInputs, GlyphAtlas, ImageDrawEntry, ImagePalette,
-        InlineImage, PaneBackground, TerminalRenderer,
+        CursorOnlyDrawInputs, FrameDrawInputs, GlyphAtlas, ImageDrawEntry, ImageLayerRanges,
+        ImagePalette, InlineImage, PaneBackground, TerminalRenderer,
     };
     use crate::gui::renderer::gl_facade::Gl;
     use crate::gui::renderer::gl_facade::recording::GlCallPayload;
     use crate::gui::renderer::image_palette::{CursorImageColors, ImagePaletteColors};
     use conv2::ConvUtil;
     use freminal_common::config::BackgroundImageMode;
-    use freminal_terminal_emulator::{AnimationControl, ImageSizeMode, ImageUsageHint};
+    use freminal_terminal_emulator::{AnimationControl, ImageLayer, ImageSizeMode, ImageUsageHint};
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -3582,6 +3695,7 @@ mod upload_byte_attribution_tests {
             fg_instances: &[],
             image_verts: &[],
             image_draw_order: &[],
+            image_layers: &ImageLayerRanges::EMPTY,
             snap_images,
             image_colors,
             viewport_width: 800,
@@ -3614,6 +3728,7 @@ mod upload_byte_attribution_tests {
             fg_total_floats: 0,
             image_total_floats: 0,
             image_draw_order: &[],
+            image_layers: &ImageLayerRanges::EMPTY,
             viewport_width: 800,
             viewport_height: 600,
             cell_width: 10.0,
@@ -3679,7 +3794,9 @@ mod upload_byte_attribution_tests {
         let image_draw_order = vec![ImageDrawEntry {
             instance_id: 0,
             image_id: 7,
+            layer: ImageLayer::AboveText,
         }];
+        let image_layers = ImageLayerRanges::of_sorted(&image_draw_order);
         let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
         let img = make_test_image(7, 4, 4); // 4*4*4 = 64 bytes
         let expected_image_texture_bytes = img.pixels.len().value_as::<u64>().unwrap_or(0);
@@ -3694,6 +3811,7 @@ mod upload_byte_attribution_tests {
             FrameDrawInputs {
                 image_verts: &image_verts,
                 image_draw_order: &image_draw_order,
+                image_layers: &image_layers,
                 ..base_inputs(&snap_images, &colors)
             },
         );
@@ -3769,8 +3887,10 @@ mod upload_byte_attribution_tests {
             .map(|(instance_id, &image_id)| ImageDrawEntry {
                 instance_id: u64::try_from(instance_id).unwrap_or(0),
                 image_id,
+                layer: ImageLayer::AboveText,
             })
             .collect();
+        let image_layers = ImageLayerRanges::of_sorted(&image_draw_order);
         draw(
             renderer,
             gl,
@@ -3778,6 +3898,7 @@ mod upload_byte_attribution_tests {
             FrameDrawInputs {
                 image_verts: &image_verts,
                 image_draw_order: &image_draw_order,
+                image_layers: &image_layers,
                 ..base_inputs(snap_images, colors)
             },
         )

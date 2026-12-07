@@ -2121,3 +2121,232 @@ mod translucent_base_fill_pixel_tests {
         assert_eq!(pixel_at(&captured, CELL), [r, g, b, 255]);
     }
 }
+
+#[cfg(test)]
+mod image_layer_pixel_tests {
+    use super::super::headless::{
+        CursorPresence, EXPLICIT_BACKGROUND, SyntheticFrame, SyntheticImage,
+    };
+    use super::{PixelFrame, capture, capture_cursor_only_over_cleared_framebuffer};
+    use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors};
+    use freminal_common::themes::CATPPUCCIN_MOCHA;
+
+    const COLS: usize = 6;
+    const ROWS: usize = 3;
+    /// The cell holding the explicit background, and the default-background
+    /// cell to its right.
+    const EXPLICIT_CELL: (usize, usize) = (2, 1);
+    const DEFAULT_CELL: (usize, usize) = (3, 1);
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    const BELOW_BACKGROUND: i32 = i32::MIN;
+    const BELOW_TEXT: i32 = -1;
+    const ABOVE_TEXT: i32 = 0;
+
+    fn base() -> SyntheticFrame {
+        SyntheticFrame::new(COLS, ROWS)
+            .with_cursor(CursorPresence::Hidden)
+            .with_explicit_background_cell(EXPLICIT_CELL.0, EXPLICIT_CELL.1)
+    }
+
+    /// An image of `rgba` at `z` over the explicit cell and the default cell
+    /// beside it.
+    fn over_both_cells(z_index: i32, rgba: [u8; 4]) -> SyntheticImage {
+        SyntheticImage {
+            z_index,
+            origin: EXPLICIT_CELL,
+            span: (2, 1),
+            rgba,
+        }
+    }
+
+    fn cell_size(frame: &PixelFrame) -> (u32, u32) {
+        (
+            frame.width / u32::try_from(COLS).unwrap(),
+            frame.height / u32::try_from(ROWS).unwrap(),
+        )
+    }
+
+    /// The top-left pixel of `cell`, which no glyph reaches.
+    fn corner(frame: &PixelFrame, (col, row): (usize, usize)) -> (u32, u32) {
+        let (cw, ch) = cell_size(frame);
+        (
+            u32::try_from(col).unwrap() * cw,
+            u32::try_from(row).unwrap() * ch,
+        )
+    }
+
+    fn corner_pixel(frame: &PixelFrame, cell: (usize, usize)) -> [u8; 4] {
+        let (x, y) = corner(frame, cell);
+        frame.pixel(x, y).expect("pixel inside the frame")
+    }
+
+    /// The pixels of `cell` that `bare` (the frame without images) draws as
+    /// fully opaque, glyph pixels over a default background, with what they
+    /// read.
+    fn opaque_glyph_pixels(bare: &PixelFrame, cell: (usize, usize)) -> Vec<(u32, u32, [u8; 4])> {
+        let (cw, ch) = cell_size(bare);
+        let (x0, y0) = corner(bare, cell);
+        let mut found = Vec::new();
+        for y in y0..y0 + ch {
+            for x in x0..x0 + cw {
+                let px = bare.pixel(x, y).expect("pixel inside the frame");
+                if px[3] == 255 {
+                    found.push((x, y, px));
+                }
+            }
+        }
+        found
+    }
+
+    fn explicit_background() -> [u8; 4] {
+        let (r, g, b) = ResolvedColors::resolve(
+            &CATPPUCCIN_MOCHA,
+            &ColorPalette::default(),
+            &DynamicColorOverrides::default(),
+        )
+        .rgb(EXPLICIT_BACKGROUND);
+        [r, g, b, 255]
+    }
+
+    /// An image under the text covers a default background and an explicit
+    /// one, and the text is drawn over it.
+    #[test]
+    fn an_image_below_text_covers_backgrounds_and_sits_under_the_glyphs() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "image-below-text-bare") else {
+            return;
+        };
+        let with = capture(&base().with_image(over_both_cells(BELOW_TEXT, RED))).expect("capture");
+
+        assert_eq!(
+            corner_pixel(&bare, EXPLICIT_CELL),
+            explicit_background(),
+            "premise: the explicit cell shows its background"
+        );
+        assert_eq!(corner_pixel(&bare, DEFAULT_CELL), [0, 0, 0, 0], "premise");
+        for cell in [EXPLICIT_CELL, DEFAULT_CELL] {
+            assert_eq!(
+                corner_pixel(&with, cell),
+                RED,
+                "the image covers the {cell:?} cell's background"
+            );
+        }
+
+        for cell in [EXPLICIT_CELL, DEFAULT_CELL] {
+            let glyphs = opaque_glyph_pixels(&bare, cell);
+            let text: Vec<_> = glyphs
+                .iter()
+                .filter(|(_, _, px)| *px != explicit_background())
+                .collect();
+            assert!(
+                !text.is_empty(),
+                "premise: the {cell:?} cell has text pixels"
+            );
+            for &&(x, y, px) in &text {
+                assert_ne!(px, RED, "premise: the text is not red");
+                assert_eq!(
+                    with.pixel(x, y),
+                    Some(px),
+                    "the glyph pixel ({x}, {y}) of the {cell:?} cell is drawn over the image"
+                );
+            }
+        }
+    }
+
+    /// An image over the text covers the glyphs.
+    #[test]
+    fn an_image_above_text_covers_the_glyphs() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "image-above-text-bare") else {
+            return;
+        };
+        let with = capture(&base().with_image(over_both_cells(ABOVE_TEXT, RED))).expect("capture");
+
+        for cell in [EXPLICIT_CELL, DEFAULT_CELL] {
+            assert_eq!(corner_pixel(&with, cell), RED, "the {cell:?} cell's corner");
+            let glyphs = opaque_glyph_pixels(&bare, cell);
+            assert!(
+                !glyphs.is_empty(),
+                "premise: the {cell:?} cell has glyph pixels"
+            );
+            for (x, y, px) in glyphs {
+                assert_ne!(px, RED, "premise: the pixel is not red");
+                assert_eq!(
+                    with.pixel(x, y),
+                    Some(RED),
+                    "the glyph pixel ({x}, {y}) of the {cell:?} cell is covered"
+                );
+            }
+        }
+    }
+
+    /// An image under the backgrounds is hidden by an explicit background and
+    /// shows where the background is the default, with the glyphs over it.
+    #[test]
+    fn an_image_below_the_backgrounds_shows_only_under_default_backgrounds() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "image-below-background-bare")
+        else {
+            return;
+        };
+        let with =
+            capture(&base().with_image(over_both_cells(BELOW_BACKGROUND, RED))).expect("capture");
+
+        assert_eq!(
+            corner_pixel(&with, EXPLICIT_CELL),
+            explicit_background(),
+            "the explicit background hides the image"
+        );
+        assert_eq!(
+            corner_pixel(&with, DEFAULT_CELL),
+            RED,
+            "a default background shows the image"
+        );
+
+        let glyphs = opaque_glyph_pixels(&bare, DEFAULT_CELL);
+        assert!(
+            !glyphs.is_empty(),
+            "premise: the default cell has glyph pixels"
+        );
+        for (x, y, px) in glyphs {
+            assert_eq!(
+                with.pixel(x, y),
+                Some(px),
+                "the glyph pixel ({x}, {y}) is drawn over the image"
+            );
+        }
+    }
+
+    /// Images of all three layers stack in order where they overlap: over the
+    /// default cell the one above the text wins, and a cursor-only frame
+    /// redrawn over a cleared framebuffer draws exactly the full frame.
+    #[test]
+    fn all_three_layers_stack_and_a_cursor_only_frame_draws_them_alike() {
+        let frame = base()
+            .with_image(over_both_cells(BELOW_BACKGROUND, RED))
+            .with_image(SyntheticImage {
+                z_index: BELOW_TEXT,
+                origin: (0, 0),
+                span: (1, 1),
+                rgba: GREEN,
+            })
+            .with_image(SyntheticImage {
+                z_index: ABOVE_TEXT,
+                origin: DEFAULT_CELL,
+                span: (1, 1),
+                rgba: BLUE,
+            });
+        let Some(full) = super::tests::capture_or_skip(&frame, "image-layers-full") else {
+            return;
+        };
+        let redrawn = capture_cursor_only_over_cleared_framebuffer(&frame).expect("capture");
+
+        assert_eq!(corner_pixel(&full, EXPLICIT_CELL), explicit_background());
+        assert_eq!(corner_pixel(&full, (0, 0)), GREEN);
+        assert_eq!(corner_pixel(&full, DEFAULT_CELL), BLUE);
+        assert_eq!(
+            full.differing_pixels(&redrawn, 0),
+            Some(0),
+            "the cursor-only frame must draw every layer as the full frame does"
+        );
+    }
+}

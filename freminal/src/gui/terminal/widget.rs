@@ -44,8 +44,8 @@ use super::{
         renderer::{
             BackgroundFrame, CellGrid, CursorBlinkPhase, CursorDrawParams, CursorImageColors,
             CursorOnlyDrawInputs, CursorVertRange, FgRenderOptions, FrameDrawInputs, GlRetireQueue,
-            ImageDrawEntry, ImagePalette, ImagePaletteColors, ImageVertsInput, MatchHighlight,
-            PaneBackground, ScreenRows, TerminalRenderer, WindowPostRenderer,
+            ImageDrawEntry, ImageLayerRanges, ImagePalette, ImagePaletteColors, ImageVertsInput,
+            MatchHighlight, PaneBackground, ScreenRows, TerminalRenderer, WindowPostRenderer,
             build_background_instances, build_cursor_verts_only, build_foreground_instances,
             build_image_verts, gl_facade::Gl,
         },
@@ -349,7 +349,7 @@ fn build_pane_image_verts(
     (cell_width, cell_height): (u32, u32),
     verts: &mut Vec<f32>,
     draw_order: &mut Vec<ImageDrawEntry>,
-) {
+) -> ImageLayerRanges {
     let screen_row_of = |snap_row: i64| layout.snapshot_to_screen(snap_row);
     let rows = ScreenRows {
         window_start: snap.row_number_at(layout.flat_window_start),
@@ -371,7 +371,7 @@ fn build_pane_image_verts(
         },
         verts,
         draw_order,
-    );
+    )
 }
 
 /// Resolve a pointer position in the command-block gutter to the
@@ -1346,6 +1346,9 @@ pub struct RenderState {
     /// draw order can never drift apart. Retained (not recomputed) on the
     /// cursor-only fast path, alongside `image_verts` and `snap_images`.
     pub(super) image_draw_order: Vec<ImageDrawEntry>,
+    /// The ranges of [`Self::image_draw_order`] the three image passes draw,
+    /// computed with it and retained with it.
+    pub(super) image_layers: ImageLayerRanges,
     /// Snapshot image map from the last full rebuild, cloned into `RenderState`
     /// so the `PaintCallback` closure (`Send`+`Sync`) can pass it to `draw_with_verts`.
     pub(super) snap_images: std::collections::HashMap<u64, InlineImage>,
@@ -1489,6 +1492,7 @@ pub fn new_render_state(window_post: Arc<Mutex<WindowPostRenderer>>) -> Arc<Mute
         fg_instances: Vec::new(),
         image_verts: Vec::new(),
         image_draw_order: Vec::new(),
+        image_layers: ImageLayerRanges::EMPTY,
         snap_images: std::collections::HashMap::new(),
         image_palette: ImagePalette::default(),
         cursor_vert_range: None,
@@ -4158,7 +4162,7 @@ impl FreminalTerminalWidget {
                         &snap.resolved_colors,
                         &mut rs_ref.fg_instances,
                     );
-                    build_pane_image_verts(
+                    rs_ref.image_layers = build_pane_image_verts(
                         snap,
                         &layout,
                         (cell_w, cell_h),
@@ -4538,6 +4542,7 @@ impl FreminalTerminalWidget {
                         // `draw_images` used to emit `rs_ref.image_verts`
                         // last time.
                         image_draw_order: &rs_ref.image_draw_order,
+                        image_layers: &rs_ref.image_layers,
                         viewport_width: vp.width_px,
                         viewport_height: vp.height_px,
                         cell_width: cw,
@@ -4595,6 +4600,7 @@ impl FreminalTerminalWidget {
                                     fg_instances: &rs_ref.fg_instances,
                                     image_verts: &rs_ref.image_verts,
                                     image_draw_order: &rs_ref.image_draw_order,
+                                    image_layers: &rs_ref.image_layers,
                                     snap_images: &rs_ref.snap_images,
                                     image_colors: &rs_ref.image_palette,
                                     viewport_width: vp.width_px,
@@ -4620,6 +4626,7 @@ impl FreminalTerminalWidget {
                                 fg_instances: &rs_ref.fg_instances,
                                 image_verts: &rs_ref.image_verts,
                                 image_draw_order: &rs_ref.image_draw_order,
+                                image_layers: &rs_ref.image_layers,
                                 snap_images: &rs_ref.snap_images,
                                 image_colors: &rs_ref.image_palette,
                                 viewport_width: vp.width_px,
@@ -6560,6 +6567,7 @@ mod render_state_tests {
             cursor_vert_range: None,
             image_verts: Vec::new(),
             image_draw_order: Vec::new(),
+            image_layers: ImageLayerRanges::EMPTY,
             snap_images: std::collections::HashMap::new(),
             image_palette: ImagePalette::default(),
             cell_width_px: 0.0,

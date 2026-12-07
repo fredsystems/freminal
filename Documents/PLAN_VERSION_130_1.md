@@ -5349,6 +5349,16 @@ raster, `has_visible_images` (the image map comes from the lists), `inject_virtu
 (136.C9) and `signed_cell_offset`. Text over a kitty image no longer hides it on screen (the stamps
 no longer feed rendering). One draw call per placeholder run. 136.C1, 136.C9 closed.
 
+**136.9b done.** `ImageDrawEntry.layer` and `ImageLayerRanges` (the sorted order is already
+partitioned, since layers are monotonic in z); `draw_images` draws one `ImagePass`; a new
+`draw_pane_layers` holds the layer sequence once for both the full and the cursor-only paths
+(base fill, background image, below-background images, cell backgrounds, below-text images,
+decorations, glyphs, above-text images). Headless gained `SyntheticImage` (solid-colour 1×1
+textures through the real `build_image_verts`); call-order tests and pixel tests for each layer
+(run with `nix develop .#gl-pixel --command bash -c 'FREMINAL_REQUIRE_GL=1 xvfb-run -a cargo test
+-p freminal --features gl-pixel pixel_harness'`, 41 passed); a mutation drawing below-text images
+before the backgrounds fails five of them.
+
 #### 136.10 — Cursor after a placement; room below
 
 Scope: `B/buffer/images.rs` (`park_cursor_below_image`, room-making), `GK` (`C=1`),
