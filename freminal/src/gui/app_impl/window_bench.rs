@@ -101,7 +101,7 @@ use crate::gui::chrome_damage::{self, ChromeSignals};
 use crate::gui::frame_damage::PaneDamageInput;
 use crate::gui::geometry_interop;
 use crate::gui::hidden_resize::SETTLE_DELAY;
-use crate::gui::hidden_sizing::{FontSizes, HiddenSizing};
+use crate::gui::hidden_sizing::{FontSizes, HiddenGeometry, HiddenSizing};
 use crate::gui::pane_grid::{PaneGridMetrics, pane_content_rect, pane_grid, tab_pane_layout};
 use crate::gui::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
 use crate::gui::pointer_motion::{
@@ -702,13 +702,16 @@ impl HiddenSizingFixture {
         self.sizing.frame(
             &mut self.tabs,
             self.now,
-            Self::central_rect(width),
-            &Self::metrics(),
-            HIDDEN_CELL_PX,
-            FontSizes {
-                base: HIDDEN_FONT_SIZE,
-                active: HIDDEN_FONT_SIZE,
+            HiddenGeometry {
+                central_rect: Self::central_rect(width),
+                metrics: Self::metrics(),
+                fonts: FontSizes {
+                    base: HIDDEN_FONT_SIZE,
+                    active: HIDDEN_FONT_SIZE,
+                },
             },
+            HIDDEN_CELL_PX,
+            0,
         )
     }
 
@@ -745,14 +748,16 @@ impl HiddenSizingFixture {
     }
 
     /// Run frames at `width`, answering every dispatched resize, until the
-    /// scheduler asks for no wake-up and a frame sent nothing.
+    /// scheduler asks for no wake-up and a frame sent nothing. At least two
+    /// frames run: startup sizing waits for a second frame to confirm the
+    /// layout before it sends anything.
     fn settle(&mut self, width: f32) -> Option<DragOutcome> {
         let mut resizes = 0;
         for settle_frames in 1..=SETTLE_FRAME_LIMIT {
             let wake = self.frame(width);
             let found = self.complete_dispatched();
             resizes += found;
-            if wake.is_none() && found == 0 {
+            if settle_frames >= 2 && wake.is_none() && found == 0 {
                 return Some(DragOutcome {
                     resizes,
                     settle_frames,

@@ -19,13 +19,14 @@
 //!   tabs are resized first and a tab that is switched to leaves the queue
 //!   (the active pane loop resizes it live on that same frame);
 //! - whether a size change should wait for the drag to settle or be applied at
-//!   once (the first laid-out frame sizes every hidden pane immediately; any
-//!   later change settles first);
-//! - which panes can be targeted at all.
+//!   once (the first frame whose layout matches the one before it sizes every
+//!   hidden pane immediately; any later change settles first);
+//! - which panes can be targeted at all, and how many may be resized at once
+//!   across every window of the application.
 //!
-//! Panes whose font is zoomed away from the active tab's are not targeted: the
-//! font manager measures one size at a time, so their cell size is unknown
-//! here. They keep resizing on first show.
+//! A tab whose active pane is zoomed away from the shown tab's font size is
+//! not targeted: the font manager measures one size at a time, so its cell
+//! size is unknown here. It keeps resizing on first show.
 //!
 //! Nothing here is drawn, so nothing here triggers damage. A hidden pane's
 //! resize completes when its PTY thread publishes a snapshot, which already
@@ -35,10 +36,10 @@ use std::time::Instant;
 
 use freminal_common::geometry::Rect;
 use freminal_terminal_emulator::io::InputEvent;
-use tracing::error;
+use tracing::debug;
 
 use super::hidden_resize::{
-    HiddenPaneTarget, HiddenResizeScheduler, RetargetUrgency, TabRecency, batch_limit,
+    HiddenPaneTarget, HiddenResizeScheduler, RetargetUrgency, SETTLE_DELAY, TabRecency, batch_limit,
 };
 use super::pane_grid::{PaneGrid, PaneGridMetrics, tab_pane_grids};
 use super::panes::PaneId;
@@ -60,28 +61,52 @@ pub(super) struct FontSizes {
 /// pane's grid is moving. The values are compared exactly: they are the same
 /// numbers from one frame to the next unless something really changed.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct HiddenGeometry {
+pub(super) struct HiddenGeometry {
     /// The rectangle the tab's panes are laid out in.
-    central_rect: Rect,
+    pub(super) central_rect: Rect,
     /// The cell and gutter sizes the grids are measured in.
-    metrics: PaneGridMetrics,
+    pub(super) metrics: PaneGridMetrics,
     /// The font sizes those metrics belong to.
-    fonts: FontSizes,
+    pub(super) fonts: FontSizes,
 }
 
 /// What [`HiddenSizing`] knows about the hidden panes' targets so far.
 #[derive(Debug, Clone, PartialEq)]
 enum HiddenLayoutState {
-    /// No frame has computed targets yet; the next one sizes every hidden pane
-    /// at once.
+    /// No frame has run yet.
     NeverLaidOut,
+    /// One or more frames have run but none has yet repeated the layout of the
+    /// frame before it. The first frame can lay out before a restored window
+    /// geometry or a tiling window manager's resize has applied, so its
+    /// layout is not trusted until a second frame agrees with it.
+    FirstSeen {
+        /// The geometry of the latest frame.
+        geometry: HiddenGeometry,
+        /// When the first frame ran; bounds how long to wait for agreement.
+        since: Instant,
+    },
     /// What the last retarget was given.
     Targeted {
         /// The geometry the targets were computed from.
         geometry: HiddenGeometry,
-        /// The targets themselves.
-        key: Vec<(TabId, PaneId, PaneGrid)>,
+        /// The targets themselves, each with the grid last sent to its pane.
+        key: Vec<HiddenPaneTarget>,
     },
+}
+
+/// What a frame does with the targets it just computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutDecision {
+    /// The scheduler already has these targets.
+    Keep,
+    /// The layout has not been confirmed stable; remember `geometry` and look
+    /// again next frame.
+    AwaitStableLayout {
+        /// When the first frame ran, carried forward.
+        since: Instant,
+    },
+    /// Hand the targets to the scheduler with this urgency.
+    Retarget(RetargetUrgency),
 }
 
 /// A window's hidden-pane sizing: the scheduler, the order tabs were shown in,
@@ -99,101 +124,193 @@ pub(super) struct HiddenSizing {
     recency: TabRecency,
     /// The targets the scheduler was last given.
     laid_out: HiddenLayoutState,
+    /// Most hidden panes that may be resizing at once across every window of
+    /// the application; at least 1.
+    batch_limit: usize,
 }
 
 impl HiddenSizing {
     /// Hidden-pane sizing for a window, batching as many panes at once as
     /// this machine allows.
     pub(super) fn new() -> Self {
+        Self::with_batch_limit(batch_limit())
+    }
+
+    /// Hidden-pane sizing that allows `batch_limit` panes (at least 1) to be
+    /// resizing at once across the application.
+    fn with_batch_limit(batch_limit: usize) -> Self {
         Self {
-            scheduler: HiddenResizeScheduler::new(batch_limit()),
+            scheduler: HiddenResizeScheduler::new(),
             recency: TabRecency::default(),
             laid_out: HiddenLayoutState::NeverLaidOut,
+            batch_limit: batch_limit.max(1),
         }
+    }
+
+    /// Number of this window's hidden panes sent a resize and not yet
+    /// finished. Other windows count it against the shared batch.
+    pub(super) fn in_flight_len(&self) -> usize {
+        self.scheduler.in_flight_len()
+    }
+
+    /// Whether any frame has run since this was created.
+    #[cfg(test)]
+    pub(super) fn has_laid_out(&self) -> bool {
+        self.laid_out != HiddenLayoutState::NeverLaidOut
     }
 
     /// Run one frame of hidden-pane sizing.
     ///
     /// Call once per frame after the active tab's panes have been laid out
-    /// and sent their live resizes. `central_rect` and `metrics` are the ones
-    /// that frame used, `cell_px` is the cell size in physical pixels (sent
-    /// with each resize), and `fonts` says which font size those metrics
-    /// belong to.
+    /// and sent their live resizes. `geometry` is what that frame used: its
+    /// central rect, its cell metrics and the font size those metrics belong
+    /// to. `cell_px` is the cell size in physical pixels (sent with each
+    /// resize). `other_windows_in_flight` is the number of hidden panes the
+    /// application's other windows have in flight: the batch is shared, so
+    /// this window may only fill what they leave free.
     ///
     /// Returns the instant the window must wake by itself, if any.
     pub(super) fn frame(
         &mut self,
         tabs: &mut TabManager,
         now: Instant,
-        central_rect: Rect,
-        metrics: &PaneGridMetrics,
+        geometry: HiddenGeometry,
         cell_px: (usize, usize),
-        fonts: FontSizes,
+        other_windows_in_flight: usize,
     ) -> Option<Instant> {
         let active_tab = tabs.active_tab().id;
         self.recency.shown(active_tab);
         self.scheduler.promote(active_tab);
 
-        let geometry = HiddenGeometry {
-            central_rect,
-            metrics: *metrics,
-            fonts,
+        // Cell sizes that are not finite and positive cannot measure a grid
+        // (the grid function would log a fallback for every pane): leave the
+        // targets as they were and let in-flight resizes finish.
+        let layout_wake = if metrics_can_measure_a_grid(&geometry.metrics) {
+            let targets = hidden_targets(tabs, active_tab, geometry);
+            self.retarget_if_changed(tabs, now, geometry, targets)
+        } else {
+            None
         };
-        let targets = hidden_targets(tabs, active_tab, central_rect, metrics, fonts);
-        self.retarget_if_changed(tabs, now, geometry, targets);
+
+        // Finish what has finished before counting free slots, so a slot
+        // freed this frame is used this frame: nothing wakes the window for
+        // a dispatch that waits for the next one.
+        self.scheduler
+            .complete_in_flight(now, &|pane| observed_grid(tabs, pane));
+        let in_use = self
+            .scheduler
+            .in_flight_len()
+            .saturating_add(other_windows_in_flight);
+        let free_slots = self.batch_limit.saturating_sub(in_use);
 
         let step = {
             let tabs: &TabManager = tabs;
-            self.scheduler
-                .poll(now, |pane| observed_grid(tabs, pane), &self.recency)
+            self.scheduler.poll(
+                now,
+                free_slots,
+                |pane| observed_grid(tabs, pane),
+                &self.recency,
+            )
         };
 
         for (pane_id, grid) in step.dispatch {
             if let Err(e) = send_resize(tabs, pane_id, grid, cell_px) {
-                error!("Failed to send hidden-pane resize event for {pane_id}: {e}");
+                // A send only fails when the channel is disconnected: the
+                // pane is dead and the dead-pane drain reaps it.
+                debug!("Hidden-pane resize for {pane_id} not sent, its channel is closed: {e}");
                 // A pane that cannot be sent to would only hold its slot until
                 // the in-flight timeout.
                 self.scheduler.forget(pane_id);
             }
         }
-        step.next_wake
+
+        match (step.next_wake, layout_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Hand `targets` to the scheduler when they differ from the last set.
     ///
-    /// The first call is applied immediately (startup sizing: the chrome
-    /// heights are unknown before the first frame, so hidden tabs are sized on
-    /// the first laid-out frame, before any switch is possible). A change of
-    /// `geometry` waits for the size to settle. A change of the targets alone
-    /// (a tab switched, opened or closed) replaces the waiting set but keeps
-    /// the scheduler's current eligibility, so panes already waiting are not
+    /// Startup sizing: the chrome heights are unknown before the first frame
+    /// and the first frame's layout may still move, so hidden tabs are sized
+    /// on the first frame whose geometry equals the frame before it (normally
+    /// the second), before any switch is possible. If `SETTLE_DELAY` passes
+    /// without two such frames the ordinary settle path takes over. After
+    /// that, a change of `geometry` waits for the size to settle, and a change
+    /// of the targets alone (a tab switched, opened or closed, or a pane's
+    /// last-sent grid reset) replaces the waiting set but keeps the
+    /// scheduler's current eligibility, so panes already waiting are not
     /// delayed by it.
+    ///
+    /// Returns the instant to wake at when startup sizing is still waiting
+    /// for a second frame and there are panes to size, so that frame happens
+    /// without something else having to request it.
     fn retarget_if_changed(
         &mut self,
         tabs: &TabManager,
         now: Instant,
         geometry: HiddenGeometry,
         targets: Vec<HiddenPaneTarget>,
-    ) {
-        let key: Vec<(TabId, PaneId, PaneGrid)> =
-            targets.iter().map(|t| (t.tab, t.pane, t.target)).collect();
+    ) -> Option<Instant> {
+        match self.decide(now, geometry, &targets) {
+            LayoutDecision::Keep => None,
+            LayoutDecision::AwaitStableLayout { since } => {
+                let wake = (!targets.is_empty()).then_some(now);
+                self.laid_out = HiddenLayoutState::FirstSeen { geometry, since };
+                wake
+            }
+            LayoutDecision::Retarget(urgency) => {
+                self.scheduler.retarget(now, targets.clone(), urgency);
+                self.laid_out = HiddenLayoutState::Targeted {
+                    geometry,
+                    key: targets,
+                };
+                self.recency
+                    .retain(|tab| tabs.iter().any(|live| live.id == tab));
+                None
+            }
+        }
+    }
 
-        let urgency = match &self.laid_out {
-            HiddenLayoutState::NeverLaidOut => RetargetUrgency::Immediate,
+    /// What to do with `targets` computed from `geometry` at `now`.
+    fn decide(
+        &self,
+        now: Instant,
+        geometry: HiddenGeometry,
+        targets: &[HiddenPaneTarget],
+    ) -> LayoutDecision {
+        match &self.laid_out {
+            HiddenLayoutState::NeverLaidOut => LayoutDecision::AwaitStableLayout { since: now },
+            HiddenLayoutState::FirstSeen {
+                geometry: previous,
+                since,
+            } => {
+                if *previous == geometry {
+                    LayoutDecision::Retarget(RetargetUrgency::Immediate)
+                } else if now.saturating_duration_since(*since) >= SETTLE_DELAY {
+                    LayoutDecision::Retarget(RetargetUrgency::Settle)
+                } else {
+                    LayoutDecision::AwaitStableLayout { since: *since }
+                }
+            }
             HiddenLayoutState::Targeted {
                 geometry: previous, ..
-            } if *previous != geometry => RetargetUrgency::Settle,
-            HiddenLayoutState::Targeted { key: previous, .. } if *previous != key => {
-                RetargetUrgency::KeepEligibility
+            } if *previous != geometry => LayoutDecision::Retarget(RetargetUrgency::Settle),
+            HiddenLayoutState::Targeted { key, .. } if key.as_slice() != targets => {
+                LayoutDecision::Retarget(RetargetUrgency::KeepEligibility)
             }
-            HiddenLayoutState::Targeted { .. } => return,
-        };
-
-        self.scheduler.retarget(now, targets, urgency);
-        self.laid_out = HiddenLayoutState::Targeted { geometry, key };
-        self.recency
-            .retain(|tab| tabs.iter().any(|live| live.id == tab));
+            HiddenLayoutState::Targeted { .. } => LayoutDecision::Keep,
+        }
     }
+}
+
+/// Whether the cell metrics can measure a grid: both cell sizes finite and
+/// positive.
+fn metrics_can_measure_a_grid(metrics: &PaneGridMetrics) -> bool {
+    [metrics.logical_char_w, metrics.logical_char_h]
+        .iter()
+        .all(|size| size.is_finite() && *size > 0.0)
 }
 
 /// Whether two effective font sizes are the same size.
@@ -201,24 +318,33 @@ fn same_font_size(a: f32, b: f32) -> bool {
     (a - b).abs() < f32::EPSILON
 }
 
-/// The target of every targetable pane in every tab but `active_tab`.
+/// The target of every pane in every tab but `active_tab` that is drawn at the
+/// shown tab's font size.
+///
+/// A tab is drawn at its active pane's effective font size, whatever its
+/// other panes' zoom, so that is the size compared with `fonts.active`.
 fn hidden_targets(
     tabs: &TabManager,
     active_tab: TabId,
-    central_rect: Rect,
-    metrics: &PaneGridMetrics,
-    fonts: FontSizes,
+    geometry: HiddenGeometry,
 ) -> Vec<HiddenPaneTarget> {
+    let HiddenGeometry {
+        central_rect,
+        metrics,
+        fonts,
+    } = geometry;
     let mut targets = Vec::new();
     for tab in tabs.iter().filter(|tab| tab.id != active_tab) {
-        for (pane_id, target) in tab_pane_grids(tab, central_rect, metrics) {
+        let tab_font = tab.active_pane().map_or(fonts.base, |pane| {
+            pane.view_state.effective_font_size(fonts.base)
+        });
+        if !same_font_size(tab_font, fonts.active) {
+            continue;
+        }
+        for (pane_id, target) in tab_pane_grids(tab, central_rect, &metrics) {
             let Some(pane) = tab.pane_tree.find(pane_id) else {
                 continue;
             };
-            let effective = pane.view_state.effective_font_size(fonts.base);
-            if !same_font_size(effective, fonts.active) {
-                continue;
-            }
             let (cols, rows) = pane.view_state.last_sent_size;
             targets.push(HiddenPaneTarget {
                 tab: tab.id,
@@ -275,8 +401,9 @@ mod tests {
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
     use super::*;
+    use crate::gui::app_impl::window_bench::detached_pane;
     use crate::gui::hidden_resize::{IN_FLIGHT_TIMEOUT, SETTLE_DELAY};
-    use crate::gui::panes::{Pane, PaneIdGenerator};
+    use crate::gui::panes::{Pane, PaneIdGenerator, SplitDirection};
     use crate::gui::test_support::window_of;
 
     /// 10 × 20 logical pixels per cell, so a 800 × 600 rect is 80 × 30.
@@ -298,6 +425,14 @@ mod tests {
     /// A resize a pane received: its index in the window's tab order and the
     /// grid it was sent.
     type Resized = (usize, (usize, usize));
+
+    fn geometry_of(central_rect: Rect, metrics: PaneGridMetrics) -> HiddenGeometry {
+        HiddenGeometry {
+            central_rect,
+            metrics,
+            fonts: FONTS,
+        }
+    }
 
     fn central(width: f32) -> Rect {
         Rect::from_min_max(point(0.0, 0.0), point(width, 600.0))
@@ -327,11 +462,7 @@ mod tests {
                 tabs,
                 receivers,
                 pane_ids,
-                sizing: HiddenSizing {
-                    scheduler: HiddenResizeScheduler::new(batch),
-                    recency: TabRecency::default(),
-                    laid_out: HiddenLayoutState::NeverLaidOut,
-                },
+                sizing: HiddenSizing::with_batch_limit(batch),
                 base: Instant::now(),
             }
         }
@@ -341,20 +472,16 @@ mod tests {
         }
 
         fn pane(&self, index: usize) -> &Pane {
+            let id = self.pane_ids[index];
             self.tabs
                 .iter()
-                .nth(index)
-                .and_then(|tab| tab.pane_tree.find(self.pane_ids[index]))
+                .find_map(|tab| tab.pane_tree.find(id))
                 .unwrap()
         }
 
         fn pane_mut(&mut self, index: usize) -> &mut Pane {
             let id = self.pane_ids[index];
-            self.tabs
-                .iter_mut()
-                .nth(index)
-                .and_then(|tab| tab.pane_tree.find_mut(id))
-                .unwrap()
+            self.pane_by_id_mut(id)
         }
 
         /// What the active pane loop does each frame: resize the active
@@ -377,10 +504,26 @@ mod tests {
         /// One frame at `ms` after the base instant: the active loop, then
         /// hidden-pane sizing.
         fn frame(&mut self, ms: u64, central_rect: Rect) -> Option<Instant> {
+            self.frame_with_others(ms, central_rect, 0)
+        }
+
+        /// As [`Self::frame`], with `others` hidden panes in flight in other
+        /// windows.
+        fn frame_with_others(
+            &mut self,
+            ms: u64,
+            central_rect: Rect,
+            others: usize,
+        ) -> Option<Instant> {
             self.active_loop(central_rect);
             let now = self.at(ms);
-            self.sizing
-                .frame(&mut self.tabs, now, central_rect, &METRICS, CELL_PX, FONTS)
+            self.sizing.frame(
+                &mut self.tabs,
+                now,
+                geometry_of(central_rect, METRICS),
+                CELL_PX,
+                others,
+            )
         }
 
         /// Run a frame, then drain every pane's input channel and return the
@@ -423,6 +566,7 @@ mod tests {
                 let found = self.pump(ms, central_rect);
                 self.finish(&found);
                 let quiet = found.is_empty()
+                    && matches!(self.sizing.laid_out, HiddenLayoutState::Targeted { .. })
                     && self.sizing.scheduler.in_flight_len() == 0
                     && self.sizing.scheduler.waiting_len() == 0;
                 all.extend(
@@ -445,10 +589,47 @@ mod tests {
         fn is_pending(&self, index: usize) -> bool {
             self.sizing.scheduler.is_pending(self.pane_ids[index])
         }
+
+        /// Split tab `tab_index`'s only pane side by side. Returns the new
+        /// pane and the index its input receiver has in `receivers` (resizes
+        /// it is sent are reported under that index).
+        fn split_tab(&mut self, tab_index: usize) -> (PaneId, usize) {
+            let mut ids = PaneIdGenerator::new(1000 + u64::try_from(self.receivers.len()).unwrap());
+            let (pane, rx) = detached_pane(ids.next_id());
+            let new_id = pane.id;
+            let target = self.pane_ids[tab_index];
+            self.tabs
+                .iter_mut()
+                .nth(tab_index)
+                .unwrap()
+                .pane_tree
+                .split_with_id(target, SplitDirection::Horizontal, pane)
+                .unwrap();
+            self.receivers.push(rx);
+            self.pane_ids.push(new_id);
+            (new_id, self.receivers.len() - 1)
+        }
+
+        fn pane_by_id_mut(&mut self, id: PaneId) -> &mut Pane {
+            self.tabs
+                .iter_mut()
+                .find_map(|tab| tab.pane_tree.find_mut(id))
+                .unwrap()
+        }
+    }
+
+    fn no_resizes() -> Vec<Resized> {
+        Vec::new()
+    }
+
+    /// The resizes in `resized` not sent to tab 0, the active tab in the
+    /// tests that use this.
+    fn hidden_only(resized: Vec<Resized>) -> Vec<Resized> {
+        resized.into_iter().filter(|(i, _)| *i != 0).collect()
     }
 
     #[test]
-    fn first_frame_sizes_every_hidden_pane_in_batches() {
+    fn startup_sizes_every_hidden_pane_in_batches() {
         let mut f = Fixture::new(6, 2);
         let rect = central(800.0);
         let mut by_frame: Vec<Vec<usize>> = Vec::new();
@@ -569,7 +750,9 @@ mod tests {
         let mut f = Fixture::new(3, 1);
         let rect = central(800.0);
 
-        let found = f.pump(0, rect);
+        // The first frame only records the layout; the second sizes.
+        f.pump(0, rect);
+        let found = f.pump(1, rect);
         assert_eq!(
             found.iter().filter(|(i, _)| *i != 0).collect::<Vec<_>>(),
             vec![&(1, (80, 30))],
@@ -578,7 +761,7 @@ mod tests {
         assert!(f.is_pending(2), "tab 2 is still queued");
 
         f.tabs.switch_to(2).unwrap();
-        f.frame(1, rect);
+        f.frame(2, rect);
 
         assert!(!f.is_pending(2), "the active tab is no longer scheduled");
         assert_eq!(
@@ -594,7 +777,8 @@ mod tests {
         let mut f = Fixture::new(5, 1);
         let rect = central(800.0);
 
-        let first = f.pump(0, rect);
+        f.pump(0, rect);
+        let first = f.pump(1, rect);
         f.finish(&first);
         assert!(f.is_pending(2) && f.is_pending(3) && f.is_pending(4));
 
@@ -602,14 +786,14 @@ mod tests {
         // next pane goes at once, with no settle wait.
         f.tabs.switch_to(4).unwrap();
         let found: Vec<Resized> = f
-            .pump(1, rect)
+            .pump(2, rect)
             .into_iter()
             .filter(|(i, _)| *i != 4)
             .collect();
         assert_eq!(found, vec![(2, (80, 30))]);
         f.finish(&found);
 
-        let (remaining, ms) = f.run_to_idle(2, rect);
+        let (remaining, ms) = f.run_to_idle(3, rect);
         assert_eq!(remaining, vec![(3, (80, 30))]);
         assert!(
             ms < u64::try_from(SETTLE_DELAY.as_millis()).unwrap(),
@@ -705,10 +889,11 @@ mod tests {
     fn a_closed_tab_leaves_the_queue() {
         let mut f = Fixture::new(3, 1);
         f.pump(0, central(800.0));
+        f.pump(1, central(800.0));
         assert!(f.is_pending(2));
 
         f.tabs.close_tab(2).unwrap();
-        f.frame(1, central(800.0));
+        f.frame(2, central(800.0));
 
         assert!(!f.is_pending(2));
         assert_eq!(f.sizing.scheduler.waiting_len(), 0);
@@ -718,12 +903,13 @@ mod tests {
     fn a_closed_pane_in_flight_is_forgotten() {
         let mut f = Fixture::new(3, 1);
         f.pump(0, central(800.0));
+        f.pump(1, central(800.0));
         assert_eq!(f.sizing.scheduler.in_flight_len(), 1);
 
         f.tabs.close_tab(1).unwrap();
         let closed = f.pane_ids.remove(1);
         f.drain();
-        f.frame(1, central(800.0));
+        f.frame(2, central(800.0));
 
         assert!(
             !f.sizing.scheduler.is_pending(closed),
@@ -745,6 +931,7 @@ mod tests {
         ));
 
         f.frame(0, central(800.0));
+        f.frame(1, central(800.0));
 
         assert!(!f.is_pending(1), "the failed pane does not hold a slot");
         assert_eq!(f.last_sent(1), (0, 0), "nothing was recorded as sent");
@@ -777,8 +964,9 @@ mod tests {
     #[test]
     fn the_wake_is_the_in_flight_timeout_while_a_resize_is_outstanding() {
         let mut f = Fixture::new(2, 8);
-        let wake = f.frame(0, central(800.0));
-        assert_eq!(wake, Some(f.at(0) + IN_FLIGHT_TIMEOUT));
+        f.frame(0, central(800.0));
+        let wake = f.frame(1, central(800.0));
+        assert_eq!(wake, Some(f.at(1) + IN_FLIGHT_TIMEOUT));
     }
 
     #[test]
@@ -794,5 +982,315 @@ mod tests {
         let mut f = Fixture::new(2, 8);
         let (_, ms) = f.run_to_idle(0, central(800.0));
         assert_eq!(f.frame(ms + 1, central(800.0)), None);
+    }
+
+    // ── a tab is measured at its active pane's zoom ───────────────────
+
+    #[test]
+    fn a_hidden_tab_whose_active_pane_is_zoomed_is_not_targeted_at_all() {
+        let mut f = Fixture::new(2, 8);
+        let (sibling, _) = f.split_tab(1);
+        // Tab 1's active pane is its first pane; the sibling is unzoomed.
+        f.pane_mut(1).view_state.zoom_delta = 4.0;
+
+        let (all, _) = f.run_to_idle(0, central(800.0));
+
+        assert_eq!(all, no_resizes(), "no pane of the tab is sized");
+        assert!(!f.is_pending(1));
+        assert!(!f.sizing.scheduler.is_pending(sibling));
+        assert_eq!(f.last_sent(1), (0, 0));
+    }
+
+    #[test]
+    fn a_hidden_tab_whose_active_pane_is_unzoomed_is_targeted_in_full() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        let (sibling, sibling_index) = f.split_tab(1);
+        // The sibling is zoomed but the tab is drawn at its active pane's
+        // size, so both panes are measured at the shown size.
+        f.pane_by_id_mut(sibling).view_state.zoom_delta = 4.0;
+
+        let (all, _) = f.run_to_idle(0, rect);
+
+        let expected: Vec<(PaneId, PaneGrid)> =
+            tab_pane_grids(f.tabs.iter().nth(1).unwrap(), rect, &METRICS);
+        assert_eq!(expected.len(), 2);
+        for (id, grid) in expected {
+            let index = if id == sibling { sibling_index } else { 1 };
+            assert!(
+                all.contains(&(index, (grid.cols, grid.rows))),
+                "pane {id} is sized to {grid:?}"
+            );
+        }
+        assert_eq!(all.len(), 2, "each pane is sized once");
+    }
+
+    // ── the batch is shared across windows ────────────────────────────
+
+    #[test]
+    fn two_windows_never_exceed_one_shared_batch() {
+        let rect = central(800.0);
+        let mut a = Fixture::new(6, 3);
+        let mut b = Fixture::new(6, 3);
+        let mut peak = 0;
+
+        for ms in 0..60 {
+            a.frame_with_others(ms, rect, b.sizing.in_flight_len());
+            let from_a = a.drain();
+            b.frame_with_others(ms, rect, a.sizing.in_flight_len());
+            let from_b = b.drain();
+
+            let together = a.sizing.in_flight_len() + b.sizing.in_flight_len();
+            assert!(together <= 3, "{together} in flight across both windows");
+            peak = peak.max(together);
+            a.finish(&from_a);
+            b.finish(&from_b);
+        }
+
+        assert_eq!(peak, 3, "the shared budget is used in full");
+        for index in 1..6 {
+            assert_eq!(a.last_sent(index), (80, 30), "window a, tab {index}");
+            assert_eq!(b.last_sent(index), (80, 30), "window b, tab {index}");
+        }
+    }
+
+    #[test]
+    fn a_window_sends_only_what_other_windows_leave_free() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(4, 2);
+        f.frame_with_others(0, rect, 0);
+
+        f.frame_with_others(1, rect, 2);
+        assert_eq!(
+            hidden_only(f.drain()),
+            no_resizes(),
+            "other windows hold the whole batch"
+        );
+
+        f.frame_with_others(2, rect, 1);
+        assert_eq!(
+            hidden_only(f.drain()).len(),
+            1,
+            "one slot is left for this window"
+        );
+
+        f.frame_with_others(3, rect, 1);
+        assert_eq!(
+            hidden_only(f.drain()),
+            no_resizes(),
+            "its own in-flight pane now uses that slot"
+        );
+        assert_eq!(f.sizing.in_flight_len(), 1);
+    }
+
+    #[test]
+    fn a_zero_batch_limit_still_sends_one_pane_at_a_time() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(4, 0);
+        f.frame(0, rect);
+        f.frame(1, rect);
+        assert_eq!(hidden_only(f.drain()).len(), 1);
+        assert_eq!(f.sizing.in_flight_len(), 1);
+    }
+
+    // ── startup sizing waits for a stable layout ──────────────────────
+
+    #[test]
+    fn the_first_frame_sends_nothing_and_asks_to_be_woken_at_once() {
+        let mut f = Fixture::new(3, 8);
+        let wake = f.frame(0, central(800.0));
+
+        assert_eq!(hidden_only(f.drain()), no_resizes());
+        assert_eq!(wake, Some(f.at(0)), "the confirming frame is requested");
+        assert!(f.sizing.has_laid_out());
+    }
+
+    #[test]
+    fn a_first_frame_layout_that_changes_on_frame_two_is_sized_at_the_final_grid() {
+        let mut f = Fixture::new(3, 8);
+
+        // Frame 1 lays out before a window geometry applies; frame 2 differs.
+        assert_eq!(hidden_only(f.pump(0, central(800.0))), no_resizes());
+        assert_eq!(hidden_only(f.pump(10, central(1000.0))), no_resizes());
+
+        // Frame 3 agrees with frame 2.
+        let found = hidden_only(f.pump(20, central(1000.0)));
+        assert_eq!(
+            found,
+            vec![(1, (100, 30)), (2, (100, 30))],
+            "only the confirmed grid is sent, never the frame-1 one"
+        );
+        f.finish(&found);
+        let (rest, _) = f.run_to_idle(21, central(1000.0));
+        assert!(
+            rest.is_empty(),
+            "each hidden pane is sent exactly one resize"
+        );
+    }
+
+    #[test]
+    fn a_layout_that_never_stabilises_is_sized_by_the_settle_path() {
+        let mut f = Fixture::new(4, 8);
+
+        // A different width every 10 ms for 400 ms: no two frames agree.
+        for step in 0..40_u16 {
+            let at = u64::from(step) * 10;
+            let found = hidden_only(f.pump(at, central(f32::from(800 + 10 * step))));
+            assert!(found.is_empty(), "nothing is sent while the layout moves");
+        }
+
+        let last = central(f32::from(800_u16 + 10 * 39));
+        let settled = 39 * 10 + u64::try_from(SETTLE_DELAY.as_millis()).unwrap();
+        let (all, _) = f.run_to_idle(settled, last);
+        assert_eq!(
+            all,
+            vec![(1, (119, 30)), (2, (119, 30)), (3, (119, 30))],
+            "every hidden pane is sized once, after the settle, at the final grid"
+        );
+    }
+
+    #[test]
+    fn a_layout_still_changing_when_the_settle_delay_ends_is_sized_through_the_settle_path() {
+        let mut f = Fixture::new(2, 8);
+        f.frame(0, central(800.0));
+        // Still inside the delay: a changed layout is not sized yet.
+        f.frame(149, central(900.0));
+        assert_eq!(hidden_only(f.drain()), no_resizes());
+
+        // At the delay the layout is retargeted through the settle path, so
+        // nothing is sent until a further settle delay has passed.
+        let wake = f.frame(150, central(1000.0));
+        assert_eq!(hidden_only(f.drain()), no_resizes());
+        assert_eq!(wake, Some(f.at(150) + SETTLE_DELAY));
+        let found = hidden_only(f.pump(150 + 150, central(1000.0)));
+        assert_eq!(found, vec![(1, (100, 30))]);
+    }
+
+    // ── a reset last-sent grid is sent again ──────────────────────────
+
+    #[test]
+    fn a_reset_last_sent_size_with_an_unchanged_target_is_sent_once_more() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        let (_, ms) = f.run_to_idle(0, rect);
+        assert_eq!(f.last_sent(1), (80, 30));
+
+        f.pane_mut(1).view_state.last_sent_size = (0, 0);
+        let found = hidden_only(f.pump(ms + 1, rect));
+        assert_eq!(found, vec![(1, (80, 30))], "the reset pane is re-sent");
+        f.finish(&found);
+
+        let (again, _) = f.run_to_idle(ms + 2, rect);
+        assert!(again.is_empty(), "and only once");
+        assert_eq!(f.last_sent(1), (80, 30));
+    }
+
+    // ── cell metrics that cannot measure a grid ───────────────────────
+
+    fn frame_with_metrics(f: &mut Fixture, ms: u64, metrics: &PaneGridMetrics) -> Option<Instant> {
+        let now = f.at(ms);
+        f.sizing.frame(
+            &mut f.tabs,
+            now,
+            geometry_of(central(800.0), *metrics),
+            CELL_PX,
+            0,
+        )
+    }
+
+    #[test]
+    fn unusable_cell_metrics_target_nothing() {
+        for size in [f32::NAN, f32::INFINITY, 0.0, -10.0] {
+            for bad in [
+                PaneGridMetrics {
+                    logical_char_w: size,
+                    ..METRICS
+                },
+                PaneGridMetrics {
+                    logical_char_h: size,
+                    ..METRICS
+                },
+            ] {
+                let mut f = Fixture::new(3, 8);
+                let wake = frame_with_metrics(&mut f, 0, &bad);
+
+                assert_eq!(wake, None, "{size}: nothing to wake for");
+                assert!(!f.sizing.has_laid_out(), "{size}: no layout was recorded");
+                assert_eq!(hidden_only(f.drain()), no_resizes());
+                assert_eq!(f.sizing.scheduler.waiting_len(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn unusable_cell_metrics_still_poll_the_scheduler() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(3, 1);
+        f.pump(0, rect);
+        let first = f.pump(1, rect);
+        assert_eq!(hidden_only(first.clone()), vec![(1, (80, 30))]);
+        f.finish(&first);
+
+        let bad = PaneGridMetrics {
+            logical_char_w: f32::NAN,
+            ..METRICS
+        };
+        frame_with_metrics(&mut f, 2, &bad);
+
+        assert_eq!(
+            hidden_only(f.drain()),
+            vec![(2, (80, 30))],
+            "the finished pane's slot went to the next waiting pane"
+        );
+        assert_eq!(f.sizing.in_flight_len(), 1);
+    }
+
+    // ── a closed channel is logged quietly ────────────────────────────
+
+    /// Collects what a `tracing` subscriber writes.
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Everything logged while `run` executes, at any level.
+    fn logged(run: impl FnOnce()) -> String {
+        let buffer = LogBuffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        let bytes = buffer.0.lock().unwrap().clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn a_disconnected_pane_is_logged_at_debug_not_error() {
+        let mut f = Fixture::new(2, 1);
+        drop(std::mem::replace(
+            &mut f.receivers[1],
+            crossbeam_channel::unbounded().1,
+        ));
+
+        let log = logged(|| {
+            f.frame(0, central(800.0));
+            f.frame(1, central(800.0));
+        });
+
+        assert!(log.contains("DEBUG"), "logged at debug: {log:?}");
+        assert!(log.contains("channel is closed"), "says why: {log:?}");
+        assert!(!log.contains("ERROR"), "not an error: {log:?}");
     }
 }

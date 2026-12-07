@@ -20,6 +20,16 @@
 //! published snapshot reports the grid it was sent, which also frees the slot
 //! for the next waiting pane. Tabs shown most recently are served first.
 //!
+//! The batch is a budget shared by every window of the application, so the
+//! scheduler does not know its size: the caller says how many slots are free
+//! each time it polls.
+//!
+//! A pane that never reports the grid it was sent (a program in DECCOLM, or
+//! one holding a synchronized update open) holds its slot for the whole of
+//! [`IN_FLIGHT_TIMEOUT`] before the next pane may use it. That is deliberate:
+//! the scheduler cannot tell a slow pane from one that will never answer, and
+//! waiting out the timeout keeps the batch bound honest.
+//!
 //! The scheduler is a pure state machine: it holds no clock (every
 //! time-dependent method takes `now`), no threads and no GUI types. The
 //! caller supplies targets and observed grids and acts on the dispatches it
@@ -175,8 +185,6 @@ pub(super) struct SchedulerStep {
 /// Decides when each hidden pane is sent its resize.
 #[derive(Debug, Clone)]
 pub(super) struct HiddenResizeScheduler {
-    /// Most panes in flight at once; at least 1.
-    batch: usize,
     /// Whether waiting panes may be dispatched yet.
     eligibility: Eligibility,
     /// Every waiting or in-flight pane.
@@ -184,10 +192,9 @@ pub(super) struct HiddenResizeScheduler {
 }
 
 impl HiddenResizeScheduler {
-    /// A scheduler that keeps at most `batch` panes in flight (at least 1).
-    pub(super) fn new(batch: usize) -> Self {
+    /// A scheduler with nothing waiting and nothing in flight.
+    pub(super) const fn new() -> Self {
         Self {
-            batch: batch.max(1),
             eligibility: Eligibility::Eligible,
             entries: Vec::new(),
         }
@@ -281,13 +288,20 @@ impl HiddenResizeScheduler {
     /// First, in-flight panes complete when `observed` reports the grid that
     /// was sent, or when [`IN_FLIGHT_TIMEOUT`] has passed since the dispatch;
     /// a pane `observed` reports as `None` is gone and is forgotten. Then, if
-    /// the queue is eligible, waiting panes are dispatched until the batch is
-    /// full: tabs in `recency` order (shown tabs, most recent first, then
-    /// never-shown tabs in the order their targets were given), and panes
-    /// within a tab in the order given.
+    /// the queue is eligible, at most `free_slots` waiting panes are
+    /// dispatched: tabs in `recency` order (shown tabs, most recent first,
+    /// then never-shown tabs in the order their targets were given), and
+    /// panes within a tab in the order given.
+    ///
+    /// `free_slots` is how many more panes may be sent a resize right now,
+    /// counting this scheduler's own in-flight panes and any other source of
+    /// resizes sharing the batch. A caller that counts its own in-flight
+    /// panes should call [`Self::complete_in_flight`] first, so a slot freed
+    /// by a completion this frame is counted as free.
     pub(super) fn poll(
         &mut self,
         now: Instant,
+        free_slots: usize,
         observed: impl Fn(PaneId) -> Option<PaneGrid>,
         recency: &TabRecency,
     ) -> SchedulerStep {
@@ -300,7 +314,7 @@ impl HiddenResizeScheduler {
         }
 
         let dispatch = match self.eligibility {
-            Eligibility::Eligible => self.dispatch_waiting(now, recency),
+            Eligibility::Eligible => self.dispatch_waiting(now, free_slots, recency),
             Eligibility::SettlingUntil(_) => Vec::new(),
         };
 
@@ -311,8 +325,13 @@ impl HiddenResizeScheduler {
     }
 
     /// Release the slot of every in-flight pane that finished or timed out,
-    /// moving a pane with a newer target back to waiting.
-    fn complete_in_flight(&mut self, now: Instant, observed: &impl Fn(PaneId) -> Option<PaneGrid>) {
+    /// moving a pane with a newer target back to waiting. Does nothing a
+    /// second time at the same `now`, so [`Self::poll`] repeats it harmlessly.
+    pub(super) fn complete_in_flight(
+        &mut self,
+        now: Instant,
+        observed: &impl Fn(PaneId) -> Option<PaneGrid>,
+    ) {
         self.entries.retain_mut(|entry| {
             let EntryState::InFlight {
                 sent,
@@ -338,9 +357,13 @@ impl HiddenResizeScheduler {
         });
     }
 
-    /// Send waiting panes until the batch is full, in dispatch order.
-    fn dispatch_waiting(&mut self, now: Instant, recency: &TabRecency) -> Vec<(PaneId, PaneGrid)> {
-        let free = self.batch.saturating_sub(self.in_flight_len());
+    /// Send up to `free` waiting panes, in dispatch order.
+    fn dispatch_waiting(
+        &mut self,
+        now: Instant,
+        free: usize,
+        recency: &TabRecency,
+    ) -> Vec<(PaneId, PaneGrid)> {
         if free == 0 || self.waiting_len() == 0 {
             return Vec::new();
         }
@@ -471,13 +494,19 @@ mod tests {
     /// Observed grids keyed by pane; a pane absent from the map is gone.
     type Observed = HashMap<PaneId, PaneGrid>;
 
+    /// Poll the way the caller does: complete finished panes first, then
+    /// offer however many of the `batch` slots are free.
     fn poll(
         scheduler: &mut HiddenResizeScheduler,
+        batch: usize,
         now: Instant,
         observed: &Observed,
         recency: &TabRecency,
     ) -> SchedulerStep {
-        scheduler.poll(now, |pane| observed.get(&pane).copied(), recency)
+        let grid_of = |pane: PaneId| observed.get(&pane).copied();
+        scheduler.complete_in_flight(now, &grid_of);
+        let free = batch.saturating_sub(scheduler.in_flight_len());
+        scheduler.poll(now, free, grid_of, recency)
     }
 
     fn at(base: Instant, ms: u64) -> Instant {
@@ -499,7 +528,7 @@ mod tests {
         let old = grid(80, 24);
         let observed: Observed = ids.iter().map(|&p| (p, old)).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(8);
+        let mut scheduler = HiddenResizeScheduler::new();
         let mut total = Vec::new();
 
         // Forty retargets 10 ms apart, each a different size: always inside
@@ -508,20 +537,32 @@ mod tests {
             let size = grid(80 + usize::try_from(step).unwrap_or(0), 24);
             let targets = ids.iter().map(|&p| target(tab(1), p, size)).collect();
             scheduler.retarget(at(base, step * 10), targets, RetargetUrgency::Settle);
-            let result = poll(&mut scheduler, at(base, step * 10), &observed, &recency);
+            let result = poll(&mut scheduler, 8, at(base, step * 10), &observed, &recency);
             total.extend(result.dispatch);
         }
         assert!(total.is_empty(), "nothing is sent while the size is moving");
 
         let last = grid(80 + 39, 24);
-        let after = poll(&mut scheduler, at(base, 39 * 10 + 150), &observed, &recency);
+        let after = poll(
+            &mut scheduler,
+            8,
+            at(base, 39 * 10 + 150),
+            &observed,
+            &recency,
+        );
         assert_eq!(
             after.dispatch,
             ids.iter().map(|&p| (p, last)).collect::<Vec<_>>(),
             "every pane gets exactly one resize, to the final size"
         );
 
-        let later = poll(&mut scheduler, at(base, 39 * 10 + 400), &observed, &recency);
+        let later = poll(
+            &mut scheduler,
+            8,
+            at(base, 39 * 10 + 400),
+            &observed,
+            &recency,
+        );
         assert_eq!(
             later.dispatch,
             no_dispatch(),
@@ -535,16 +576,16 @@ mod tests {
         let ids = panes(1);
         let observed: Observed = HashMap::from([(ids[0], grid(80, 24))]);
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(4);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             vec![target(tab(1), ids[0], grid(100, 30))],
             RetargetUrgency::Settle,
         );
 
-        let early = poll(&mut scheduler, at(base, 149), &observed, &recency);
+        let early = poll(&mut scheduler, 4, at(base, 149), &observed, &recency);
         assert_eq!(early.dispatch, no_dispatch());
-        let on_time = poll(&mut scheduler, at(base, 150), &observed, &recency);
+        let on_time = poll(&mut scheduler, 4, at(base, 150), &observed, &recency);
         assert_eq!(on_time.dispatch, vec![(ids[0], grid(100, 30))]);
     }
 
@@ -554,14 +595,14 @@ mod tests {
         let ids = panes(1);
         let observed: Observed = HashMap::from([(ids[0], grid(80, 24))]);
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(4);
+        let mut scheduler = HiddenResizeScheduler::new();
         let targets = vec![target(tab(1), ids[0], grid(100, 30))];
         scheduler.retarget(base, targets.clone(), RetargetUrgency::Settle);
         scheduler.retarget(at(base, 100), targets, RetargetUrgency::Settle);
 
-        let first_deadline = poll(&mut scheduler, at(base, 150), &observed, &recency);
+        let first_deadline = poll(&mut scheduler, 4, at(base, 150), &observed, &recency);
         assert_eq!(first_deadline.dispatch, no_dispatch());
-        let second_deadline = poll(&mut scheduler, at(base, 250), &observed, &recency);
+        let second_deadline = poll(&mut scheduler, 4, at(base, 250), &observed, &recency);
         assert_eq!(second_deadline.dispatch.len(), 1);
     }
 
@@ -571,7 +612,7 @@ mod tests {
         let ids = panes(2);
         let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(4);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             ids.iter()
@@ -580,7 +621,7 @@ mod tests {
             RetargetUrgency::Immediate,
         );
 
-        let step = poll(&mut scheduler, base, &observed, &recency);
+        let step = poll(&mut scheduler, 4, base, &observed, &recency);
         assert_eq!(dispatched_panes(&step), ids);
     }
 
@@ -590,7 +631,7 @@ mod tests {
         let ids = panes(2);
         let mut observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(1);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             ids.iter()
@@ -598,13 +639,13 @@ mod tests {
                 .collect(),
             RetargetUrgency::Immediate,
         );
-        let first = poll(&mut scheduler, base, &observed, &recency);
+        let first = poll(&mut scheduler, 1, base, &observed, &recency);
         assert_eq!(dispatched_panes(&first), vec![ids[0]]);
 
         // The first pane finishes much later; the second is sent at once with
         // no further settle wait.
         observed.insert(ids[0], grid(100, 30));
-        let second = poll(&mut scheduler, at(base, 700), &observed, &recency);
+        let second = poll(&mut scheduler, 1, at(base, 700), &observed, &recency);
         assert_eq!(dispatched_panes(&second), vec![ids[1]]);
 
         // A Settle retarget defers again.
@@ -616,7 +657,7 @@ mod tests {
                 .collect(),
             RetargetUrgency::Settle,
         );
-        let deferred = poll(&mut scheduler, at(base, 900), &observed, &recency);
+        let deferred = poll(&mut scheduler, 1, at(base, 900), &observed, &recency);
         assert_eq!(deferred.dispatch, no_dispatch());
     }
 
@@ -626,7 +667,7 @@ mod tests {
         let ids = panes(2);
         let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(4);
+        let mut scheduler = HiddenResizeScheduler::new();
         let size = grid(100, 30);
         scheduler.retarget(
             at(base, 0),
@@ -641,14 +682,14 @@ mod tests {
             RetargetUrgency::KeepEligibility,
         );
 
-        let early = poll(&mut scheduler, at(base, 149), &observed, &recency);
+        let early = poll(&mut scheduler, 4, at(base, 149), &observed, &recency);
         assert_eq!(early.dispatch, no_dispatch());
         assert_eq!(
             early.next_wake,
             Some(at(base, 150)),
             "the deadline keeps the instant the Settle retarget gave it"
         );
-        let due = poll(&mut scheduler, at(base, 150), &observed, &recency);
+        let due = poll(&mut scheduler, 4, at(base, 150), &observed, &recency);
         assert_eq!(dispatched_panes(&due), vec![ids[1]]);
     }
 
@@ -658,14 +699,14 @@ mod tests {
         let ids = panes(3);
         let mut observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(1);
+        let mut scheduler = HiddenResizeScheduler::new();
         let size = grid(100, 30);
         scheduler.retarget(
             base,
             ids.iter().map(|&p| target(tab(1), p, size)).collect(),
             RetargetUrgency::Immediate,
         );
-        let first = poll(&mut scheduler, base, &observed, &recency);
+        let first = poll(&mut scheduler, 1, base, &observed, &recency);
         assert_eq!(dispatched_panes(&first), vec![ids[0]]);
 
         // The set changes while a pane is still in flight.
@@ -677,7 +718,7 @@ mod tests {
 
         // As soon as the slot frees, the next pane goes: no settle wait.
         observed.insert(ids[0], size);
-        let next = poll(&mut scheduler, at(base, 20), &observed, &recency);
+        let next = poll(&mut scheduler, 1, at(base, 20), &observed, &recency);
         assert_eq!(dispatched_panes(&next), vec![ids[1]]);
     }
 
@@ -687,7 +728,7 @@ mod tests {
         let ids = panes(5);
         let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(2);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             ids.iter()
@@ -696,9 +737,9 @@ mod tests {
             RetargetUrgency::Immediate,
         );
 
-        let first = poll(&mut scheduler, base, &observed, &recency);
+        let first = poll(&mut scheduler, 2, base, &observed, &recency);
         assert_eq!(first.dispatch.len(), 2);
-        let second = poll(&mut scheduler, at(base, 10), &observed, &recency);
+        let second = poll(&mut scheduler, 2, at(base, 10), &observed, &recency);
         assert_eq!(
             second.dispatch,
             no_dispatch(),
@@ -709,12 +750,47 @@ mod tests {
     }
 
     #[test]
+    fn poll_dispatches_at_most_the_free_slots_it_is_given() {
+        let base = Instant::now();
+        let ids = panes(3);
+        let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
+        let recency = TabRecency::default();
+        let mut scheduler = HiddenResizeScheduler::new();
+        scheduler.retarget(
+            base,
+            ids.iter()
+                .map(|&p| target(tab(1), p, grid(100, 30)))
+                .collect(),
+            RetargetUrgency::Immediate,
+        );
+        let grid_of = |pane: PaneId| observed.get(&pane).copied();
+
+        let none_free = scheduler.poll(base, 0, grid_of, &recency);
+        assert_eq!(
+            none_free.dispatch,
+            no_dispatch(),
+            "no free slot, no dispatch"
+        );
+        assert_eq!(scheduler.waiting_len(), 3);
+
+        let one_free = scheduler.poll(at(base, 1), 1, grid_of, &recency);
+        assert_eq!(dispatched_panes(&one_free), vec![ids[0]]);
+
+        let many_free = scheduler.poll(at(base, 2), 99, grid_of, &recency);
+        assert_eq!(
+            dispatched_panes(&many_free),
+            vec![ids[1], ids[2]],
+            "never more than are waiting"
+        );
+    }
+
+    #[test]
     fn next_pane_is_dispatched_only_after_an_observed_completion() {
         let base = Instant::now();
         let ids = panes(2);
         let mut observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(1);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             ids.iter()
@@ -723,19 +799,19 @@ mod tests {
             RetargetUrgency::Immediate,
         );
 
-        let first = poll(&mut scheduler, base, &observed, &recency);
+        let first = poll(&mut scheduler, 1, base, &observed, &recency);
         assert_eq!(dispatched_panes(&first), vec![ids[0]]);
 
-        let stalled = poll(&mut scheduler, at(base, 50), &observed, &recency);
+        let stalled = poll(&mut scheduler, 1, at(base, 50), &observed, &recency);
         assert_eq!(stalled.dispatch, no_dispatch());
 
         // An unrelated grid is not a completion.
         observed.insert(ids[0], grid(90, 30));
-        let wrong = poll(&mut scheduler, at(base, 60), &observed, &recency);
+        let wrong = poll(&mut scheduler, 1, at(base, 60), &observed, &recency);
         assert_eq!(wrong.dispatch, no_dispatch());
 
         observed.insert(ids[0], grid(100, 30));
-        let done = poll(&mut scheduler, at(base, 70), &observed, &recency);
+        let done = poll(&mut scheduler, 1, at(base, 70), &observed, &recency);
         assert_eq!(dispatched_panes(&done), vec![ids[1]]);
         assert!(!scheduler.is_pending(ids[0]));
     }
@@ -760,10 +836,10 @@ mod tests {
             target(tab(2), ids[5], size),
             target(tab(2), ids[6], size),
         ];
-        let mut scheduler = HiddenResizeScheduler::new(8);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(base, targets, RetargetUrgency::Immediate);
 
-        let step = poll(&mut scheduler, base, &observed, &recency);
+        let step = poll(&mut scheduler, 8, base, &observed, &recency);
         assert_eq!(
             dispatched_panes(&step),
             vec![ids[5], ids[6], ids[2], ids[3], ids[0], ids[1], ids[4]],
@@ -781,7 +857,7 @@ mod tests {
         recency.shown(tab(1));
 
         let size = grid(100, 30);
-        let mut scheduler = HiddenResizeScheduler::new(2);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             vec![
@@ -792,7 +868,7 @@ mod tests {
             RetargetUrgency::Immediate,
         );
 
-        let step = poll(&mut scheduler, base, &observed, &recency);
+        let step = poll(&mut scheduler, 2, base, &observed, &recency);
         assert_eq!(dispatched_panes(&step), vec![ids[2], ids[0]]);
     }
 
@@ -802,7 +878,7 @@ mod tests {
         let ids = panes(3);
         let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(1);
+        let mut scheduler = HiddenResizeScheduler::new();
         let size = grid(100, 30);
         scheduler.retarget(
             base,
@@ -813,7 +889,7 @@ mod tests {
             ],
             RetargetUrgency::Immediate,
         );
-        let first = poll(&mut scheduler, base, &observed, &recency);
+        let first = poll(&mut scheduler, 1, base, &observed, &recency);
         assert_eq!(dispatched_panes(&first), vec![ids[0]]);
 
         scheduler.promote(tab(1));
@@ -821,7 +897,7 @@ mod tests {
         assert!(!scheduler.is_pending(ids[1]), "waiting pane is dropped");
         assert_eq!(scheduler.in_flight_len(), 0);
 
-        let next = poll(&mut scheduler, at(base, 10), &observed, &recency);
+        let next = poll(&mut scheduler, 1, at(base, 10), &observed, &recency);
         assert_eq!(dispatched_panes(&next), vec![ids[2]]);
     }
 
@@ -831,13 +907,13 @@ mod tests {
         let ids = panes(1);
         let mut observed: Observed = HashMap::from([(ids[0], grid(80, 24))]);
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(4);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             vec![target(tab(1), ids[0], grid(100, 30))],
             RetargetUrgency::Immediate,
         );
-        let first = poll(&mut scheduler, base, &observed, &recency);
+        let first = poll(&mut scheduler, 4, base, &observed, &recency);
         assert_eq!(first.dispatch, vec![(ids[0], grid(100, 30))]);
 
         for size in [grid(110, 35), grid(120, 40)] {
@@ -851,7 +927,7 @@ mod tests {
         assert_eq!(scheduler.waiting_len(), 0);
 
         observed.insert(ids[0], grid(100, 30));
-        let requeued = poll(&mut scheduler, at(base, 20), &observed, &recency);
+        let requeued = poll(&mut scheduler, 4, at(base, 20), &observed, &recency);
         assert_eq!(
             requeued.dispatch,
             vec![(ids[0], grid(120, 40))],
@@ -859,7 +935,7 @@ mod tests {
         );
 
         observed.insert(ids[0], grid(120, 40));
-        let done = poll(&mut scheduler, at(base, 30), &observed, &recency);
+        let done = poll(&mut scheduler, 4, at(base, 30), &observed, &recency);
         assert_eq!(done.dispatch, no_dispatch());
         assert!(!scheduler.is_pending(ids[0]));
     }
@@ -870,13 +946,13 @@ mod tests {
         let ids = panes(1);
         let mut observed: Observed = HashMap::from([(ids[0], grid(80, 24))]);
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(4);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             vec![target(tab(1), ids[0], grid(100, 30))],
             RetargetUrgency::Immediate,
         );
-        poll(&mut scheduler, base, &observed, &recency);
+        poll(&mut scheduler, 4, base, &observed, &recency);
 
         // Moves away and back before completion: the requeue is withdrawn.
         for size in [grid(110, 35), grid(100, 30)] {
@@ -888,7 +964,7 @@ mod tests {
         }
 
         observed.insert(ids[0], grid(100, 30));
-        let done = poll(&mut scheduler, at(base, 20), &observed, &recency);
+        let done = poll(&mut scheduler, 4, at(base, 20), &observed, &recency);
         assert_eq!(done.dispatch, no_dispatch());
         assert!(!scheduler.is_pending(ids[0]));
     }
@@ -899,7 +975,7 @@ mod tests {
         let ids = panes(3);
         let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(8);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             ids.iter()
@@ -918,7 +994,7 @@ mod tests {
         assert!(scheduler.is_pending(ids[1]));
         assert!(!scheduler.is_pending(ids[2]));
 
-        let step = poll(&mut scheduler, at(base, 160), &observed, &recency);
+        let step = poll(&mut scheduler, 8, at(base, 160), &observed, &recency);
         assert_eq!(step.dispatch, vec![(ids[1], grid(110, 35))]);
     }
 
@@ -928,7 +1004,7 @@ mod tests {
         let ids = panes(2);
         let observed: Observed = ids.iter().map(|&p| (p, grid(100, 30))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(8);
+        let mut scheduler = HiddenResizeScheduler::new();
         let already = HiddenPaneTarget {
             last_sent: Some(grid(100, 30)),
             ..target(tab(1), ids[0], grid(100, 30))
@@ -940,7 +1016,7 @@ mod tests {
         scheduler.retarget(base, vec![already, stale], RetargetUrgency::Immediate);
 
         assert!(!scheduler.is_pending(ids[0]));
-        let step = poll(&mut scheduler, base, &observed, &recency);
+        let step = poll(&mut scheduler, 8, base, &observed, &recency);
         assert_eq!(dispatched_panes(&step), vec![ids[1]]);
     }
 
@@ -950,7 +1026,7 @@ mod tests {
         let ids = panes(2);
         let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(1);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             ids.iter()
@@ -958,14 +1034,14 @@ mod tests {
                 .collect(),
             RetargetUrgency::Immediate,
         );
-        let first = poll(&mut scheduler, base, &observed, &recency);
+        let first = poll(&mut scheduler, 1, base, &observed, &recency);
         assert_eq!(dispatched_panes(&first), vec![ids[0]]);
 
-        let almost = poll(&mut scheduler, at(base, 999), &observed, &recency);
+        let almost = poll(&mut scheduler, 1, at(base, 999), &observed, &recency);
         assert_eq!(almost.dispatch, no_dispatch());
         assert!(scheduler.is_pending(ids[0]));
 
-        let timed_out = poll(&mut scheduler, at(base, 1000), &observed, &recency);
+        let timed_out = poll(&mut scheduler, 1, at(base, 1000), &observed, &recency);
         assert_eq!(dispatched_panes(&timed_out), vec![ids[1]]);
         assert!(!scheduler.is_pending(ids[0]));
     }
@@ -976,7 +1052,7 @@ mod tests {
         let ids = panes(2);
         let mut observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(1);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             ids.iter()
@@ -984,10 +1060,10 @@ mod tests {
                 .collect(),
             RetargetUrgency::Immediate,
         );
-        poll(&mut scheduler, base, &observed, &recency);
+        poll(&mut scheduler, 1, base, &observed, &recency);
 
         observed.remove(&ids[0]);
-        let step = poll(&mut scheduler, at(base, 10), &observed, &recency);
+        let step = poll(&mut scheduler, 1, at(base, 10), &observed, &recency);
         assert!(!scheduler.is_pending(ids[0]));
         assert_eq!(dispatched_panes(&step), vec![ids[1]]);
     }
@@ -998,7 +1074,7 @@ mod tests {
         let ids = panes(2);
         let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(1);
+        let mut scheduler = HiddenResizeScheduler::new();
         scheduler.retarget(
             base,
             ids.iter()
@@ -1006,7 +1082,7 @@ mod tests {
                 .collect(),
             RetargetUrgency::Immediate,
         );
-        poll(&mut scheduler, base, &observed, &recency);
+        poll(&mut scheduler, 1, base, &observed, &recency);
 
         scheduler.forget(ids[0]);
         scheduler.forget(ids[1]);
@@ -1022,9 +1098,9 @@ mod tests {
         let ids = panes(3);
         let mut observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(2);
+        let mut scheduler = HiddenResizeScheduler::new();
 
-        let idle = poll(&mut scheduler, base, &observed, &recency);
+        let idle = poll(&mut scheduler, 2, base, &observed, &recency);
         assert_eq!(idle.next_wake, None, "idle scheduler needs no wake");
 
         scheduler.retarget(
@@ -1034,26 +1110,26 @@ mod tests {
                 .collect(),
             RetargetUrgency::Settle,
         );
-        let settling = poll(&mut scheduler, at(base, 50), &observed, &recency);
+        let settling = poll(&mut scheduler, 2, at(base, 50), &observed, &recency);
         assert_eq!(settling.next_wake, Some(at(base, 150)));
 
         // Past the deadline two panes go out at t=200: the wake is their
         // timeout, even though a third pane still waits for a slot.
-        let sent = poll(&mut scheduler, at(base, 200), &observed, &recency);
+        let sent = poll(&mut scheduler, 2, at(base, 200), &observed, &recency);
         assert_eq!(sent.dispatch.len(), 2);
         assert_eq!(sent.next_wake, Some(at(base, 1200)));
 
         // One completes and the third goes out later; the earliest timeout
         // is still the older dispatch.
         observed.insert(ids[0], grid(100, 30));
-        let third = poll(&mut scheduler, at(base, 500), &observed, &recency);
+        let third = poll(&mut scheduler, 2, at(base, 500), &observed, &recency);
         assert_eq!(dispatched_panes(&third), vec![ids[2]]);
         assert_eq!(third.next_wake, Some(at(base, 1200)));
 
         for &p in &ids {
             observed.insert(p, grid(100, 30));
         }
-        let done = poll(&mut scheduler, at(base, 600), &observed, &recency);
+        let done = poll(&mut scheduler, 2, at(base, 600), &observed, &recency);
         assert_eq!(done.next_wake, None);
     }
 
@@ -1063,7 +1139,7 @@ mod tests {
         let ids = panes(2);
         let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
         let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(1);
+        let mut scheduler = HiddenResizeScheduler::new();
 
         // One pane goes out at t=0; its timeout is t=1000.
         scheduler.retarget(
@@ -1071,7 +1147,7 @@ mod tests {
             vec![target(tab(1), ids[0], grid(100, 30))],
             RetargetUrgency::Immediate,
         );
-        poll(&mut scheduler, base, &observed, &recency);
+        poll(&mut scheduler, 1, base, &observed, &recency);
 
         // A drag keeps retargeting; the settle deadline is later than the
         // in-flight timeout, which must win.
@@ -1083,18 +1159,18 @@ mod tests {
             ],
             RetargetUrgency::Settle,
         );
-        let timeout_first = poll(&mut scheduler, at(base, 950), &observed, &recency);
+        let timeout_first = poll(&mut scheduler, 1, at(base, 950), &observed, &recency);
         assert_eq!(timeout_first.next_wake, Some(at(base, 1000)));
 
         // A pane sent at t=900 times out at t=1900, after the settle
         // deadline set at t=910, so the deadline wins.
-        let mut late = HiddenResizeScheduler::new(1);
+        let mut late = HiddenResizeScheduler::new();
         late.retarget(
             at(base, 900),
             vec![target(tab(1), ids[0], grid(100, 30))],
             RetargetUrgency::Immediate,
         );
-        poll(&mut late, at(base, 900), &observed, &recency);
+        poll(&mut late, 1, at(base, 900), &observed, &recency);
         late.retarget(
             at(base, 910),
             vec![
@@ -1103,7 +1179,7 @@ mod tests {
             ],
             RetargetUrgency::Settle,
         );
-        let deadline_first = poll(&mut late, at(base, 920), &observed, &recency);
+        let deadline_first = poll(&mut late, 1, at(base, 920), &observed, &recency);
         assert_eq!(deadline_first.next_wake, Some(at(base, 1060)));
     }
 
@@ -1121,24 +1197,6 @@ mod tests {
     #[test]
     fn batch_limit_is_within_bounds_on_this_machine() {
         assert!((1..=8).contains(&batch_limit()));
-    }
-
-    #[test]
-    fn scheduler_batch_is_at_least_one() {
-        let base = Instant::now();
-        let ids = panes(2);
-        let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
-        let recency = TabRecency::default();
-        let mut scheduler = HiddenResizeScheduler::new(0);
-        scheduler.retarget(
-            base,
-            ids.iter()
-                .map(|&p| target(tab(1), p, grid(100, 30)))
-                .collect(),
-            RetargetUrgency::Immediate,
-        );
-        let step = poll(&mut scheduler, base, &observed, &recency);
-        assert_eq!(step.dispatch.len(), 1);
     }
 
     #[test]

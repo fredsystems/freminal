@@ -664,6 +664,10 @@ impl FreminalGui {
                 && let Some(win) = self.windows.get_mut(&window_id)
             {
                 win.tabs = new_tabs;
+                // The old tabs' recency, targets and in-flight resizes name
+                // panes that no longer exist; the new tabs are sized afresh,
+                // like a new window's.
+                win.hidden_sizing = super::hidden_sizing::HiddenSizing::new();
                 // Schedule geometry restoration for this window — applied on the
                 // next frame via ctx.send_viewport_cmd in update().
                 if first_window.size.is_some() || first_window.position.is_some() {
@@ -1256,6 +1260,59 @@ mod spawn_site_tests {
             tab_count,
             Some(2),
             "the layout's tabs replaced the window's"
+        );
+    }
+
+    /// A layout loaded into a running window starts that window's hidden-pane
+    /// sizing over: the old tabs' recency, targets and in-flight resizes name
+    /// panes that no longer exist.
+    #[test]
+    fn a_runtime_layout_load_resets_the_windows_hidden_sizing() {
+        use crate::gui::hidden_sizing::{FontSizes, HiddenGeometry};
+        use crate::gui::pane_grid::PaneGridMetrics;
+        use freminal_common::geometry::{Rect, point};
+
+        let mut gui = gui_started_with_hold_and_a_command();
+        {
+            let win = gui
+                .windows
+                .get_mut(&WindowId::for_test(1))
+                .unwrap_or_else(|| panic!("window 1 exists"));
+            assert!(
+                !win.hidden_sizing.has_laid_out(),
+                "a new window starts fresh"
+            );
+            win.hidden_sizing.frame(
+                &mut win.tabs,
+                std::time::Instant::now(),
+                HiddenGeometry {
+                    central_rect: Rect::from_min_max(point(0.0, 0.0), point(800.0, 600.0)),
+                    metrics: PaneGridMetrics {
+                        logical_char_w: 10.0,
+                        logical_char_h: 20.0,
+                        gutter_inset_logical: 0.0,
+                    },
+                    fonts: FontSizes {
+                        base: 14.0,
+                        active: 14.0,
+                    },
+                },
+                (10, 20),
+                0,
+            );
+            assert!(win.hidden_sizing.has_laid_out(), "the frame was recorded");
+        }
+
+        let _commands =
+            gui.apply_layout_to_window(&window_of(vec![single_tab("only")]), WindowId::for_test(1));
+
+        let win = gui
+            .windows
+            .get(&WindowId::for_test(1))
+            .unwrap_or_else(|| panic!("window 1 exists"));
+        assert!(
+            !win.hidden_sizing.has_laid_out(),
+            "the replaced tabs are sized afresh"
         );
     }
 

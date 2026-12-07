@@ -135,9 +135,10 @@ pub(super) fn resize_overlay_repaint_delay(
 }
 
 /// Whether an observed char-grid size change is a GENUINE OS-window resize,
-/// rather than the spurious `last_sent_size` churn caused by new
-/// window/tab/split/pane-close/zoom transitions (which reset `last_sent_size`
-/// to `(0, 0)`).
+/// rather than the spurious `last_sent_size` churn caused by pane-close and
+/// zoom transitions (which reset `last_sent_size` to `(0, 0)` to force a
+/// resend). New windows, tabs and splits do not reset it: a pane starts with
+/// the grid it was spawned at recorded as sent.
 ///
 /// `window_resized` must be true only for a real resize between two KNOWN
 /// window sizes (see `window_genuinely_resized` at the call site) — NOT for
@@ -1434,8 +1435,9 @@ mod resize_overlay_tests {
         assert!(!resize_is_genuine(false, false));
         assert!(!resize_is_genuine(false, true));
         // The spurious case: char-grid size
-        // changed (e.g. new tab/split reset last_sent_size to (0,0), or the
-        // first `None -> Some` geometry observation on launch) but the OS
+        // changed (e.g. a pane close or zoom toggle reset last_sent_size to
+        // (0,0), or the first `None -> Some` geometry observation on launch)
+        // but the OS
         // window did not genuinely resize between two known sizes.
         assert!(!resize_is_genuine(true, false));
         // The only genuine case: a real OS-window resize alongside a char-grid

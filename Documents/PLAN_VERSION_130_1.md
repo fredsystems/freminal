@@ -7756,6 +7756,16 @@ Scope: `freminal/src/gui/hidden_sizing.rs`, `freminal/src/gui/hidden_resize.rs`,
 Verification: as 158.2, plus `cargo bench --no-run -p freminal`. Prohibitions: no change outside
 scope; no damage triggers; no `bool` fields or parameters.
 
+**Done (2026-12-07).** All bullets with their tests (16 new). Accepted implementer choices:
+`frame` takes the existing `HiddenGeometry` (central rect, metrics, fonts) to stay within seven
+arguments; while startup sizing waits for its confirming frame with hidden panes to size, `frame`
+asks for an immediate wake, so a window that goes idle after frame 1 still sizes its hidden tabs
+(bounded by the `SETTLE_DELAY` fallback); the batch limit moved from the scheduler to
+`HiddenSizing` (`with_batch_limit` for tests); `frame` completes finished resizes before counting
+free slots. Tests that assumed sizing on frame 1 now take one leading frame. The `hidden_sizing`
+group's code changed after the 158.7 capture (a completion pass before counting slots, a wider
+key); its recorded numbers predate this commit.
+
 ##### 158.9b — Spawn-grid fallback and `Args::default` (R8, R14)
 
 Scope: `freminal/src/gui/pty.rs`, `freminal-common/src/args.rs`,

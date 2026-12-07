@@ -3454,16 +3454,28 @@ impl freminal_windowing::App for FreminalGui {
             // hidden queue here), and with the same central rect, cell
             // metrics and font size that loop used, so the two cannot
             // disagree. Nothing hidden is drawn: this only sends resizes.
+            //
+            // The batch of panes resizing at once is shared by every window.
+            // This window was removed from the map for the frame, so the sum
+            // over the map is exactly the other windows' share.
+            let other_windows_in_flight: usize = self
+                .windows
+                .values()
+                .map(|other| other.hidden_sizing.in_flight_len())
+                .sum();
             if let Some(wake) = win.hidden_sizing.frame(
                 &mut win.tabs,
                 now,
-                central_rect,
-                &grid_metrics,
-                (font_width, font_height),
-                hidden_sizing::FontSizes {
-                    base: self.config.font.size,
-                    active: effective,
+                hidden_sizing::HiddenGeometry {
+                    central_rect,
+                    metrics: grid_metrics,
+                    fonts: hidden_sizing::FontSizes {
+                        base: self.config.font.size,
+                        active: effective,
+                    },
                 },
+                (font_width, font_height),
+                other_windows_in_flight,
             ) {
                 let delay = wake.saturating_duration_since(now);
                 shortest_repaint_delay =
@@ -3472,8 +3484,10 @@ impl freminal_windowing::App for FreminalGui {
 
             // Resize overlay: show a transient cols×rows HUD only
             // on a genuine OS-window resize, not the last_sent_size churn from
-            // new tabs/splits/pane-close/zoom (which reset last_sent_size to
+            // pane-close and zoom toggles (which reset last_sent_size to
             // (0, 0)) nor the first geometry observation on window creation.
+            // New tabs and splits do not reset it: a pane starts with its
+            // spawn grid recorded as sent.
             // Split-border drags are excluded: the whole-window readout does
             // not change when an internal border moves. See `resize_is_genuine`
             // and `window_genuinely_resized`.
