@@ -34,7 +34,7 @@ pub use command_block_log::CommandBlocksGeneration;
 use compression::BlockSlot;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
-pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult};
+pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
 pub use reflow_remap::ReflowRemap;
 use row_store::RowStore;
 
@@ -68,6 +68,8 @@ mod image_alt_screen_tests;
 mod image_cell_trim_tests;
 #[cfg(test)]
 mod image_clip_tests;
+#[cfg(test)]
+mod image_cursor_rule_tests;
 #[cfg(test)]
 mod image_delete_tests;
 #[cfg(test)]

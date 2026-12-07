@@ -17,7 +17,7 @@
 use conv2::ValueFrom;
 use freminal_common::buffer_states::osc::{ITerm2InlineImageData, ImageDimension};
 
-use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
+use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest, PlacementCursor};
 use freminal_buffer::image_store::{
     ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
     next_placement_instance_id,
@@ -148,7 +148,15 @@ impl TerminalHandler {
         // so this placement never merges with an unrelated one, and pass
         // `None` sub-cell offset (kitty-only).
         let placement_instance = next_placement_instance_id();
-        let place_result = self.buffer.place_image(
+
+        // doNotMoveCursor: the iTerm2 protocol keeps the cursor at its
+        // pre-image position, i.e. on the image origin.
+        let cursor = if data.do_not_move_cursor {
+            PlacementCursor::RestoreAfterPlacing
+        } else {
+            PlacementCursor::BelowImage
+        };
+        let _ = self.buffer.place_image_with_cursor(
             inline_image,
             0,
             PlaceImageRequest {
@@ -166,14 +174,8 @@ impl TerminalHandler {
                     mode: size_mode,
                 },
             },
+            cursor,
         );
-
-        // doNotMoveCursor: the iTerm2 protocol keeps the cursor at its
-        // pre-image position, i.e. on the image origin. Locate it by row
-        // number so scrollback eviction during placement cannot displace it.
-        if data.do_not_move_cursor {
-            self.buffer.restore_cursor_to_image_origin(&place_result);
-        }
     }
 
     /// Handle `OSC 1337 ; MultipartFile = [args]` — begin a multipart transfer.

@@ -49,6 +49,58 @@ pub enum ImagePlacementMode {
     FixedOrigin,
 }
 
+/// Where the cursor ends up after an inline image is placed.
+///
+/// Each graphics protocol has its own rule, so the caller passes it to
+/// [`Buffer::place_image_with_cursor`]; [`ImagePlacementMode::FixedOrigin`]
+/// never moves the cursor whatever this says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacementCursor {
+    /// Past the image's rectangle: right by its columns and down by its rows.
+    /// When that column is past the last one the cursor wraps to column 0 of
+    /// that row, and when the row is past the bottom of the scroll region the
+    /// region scrolls up to make room and the cursor ends on its bottom row
+    /// (the kitty graphics protocol with `C=0`).
+    AfterRectangle,
+    /// Column 0 of the row below the image, appending a blank row when none
+    /// exists there (sixel and iTerm2 inline images).
+    BelowImage,
+    /// Exactly where it was, and nothing else moves either: no room is made,
+    /// so no row is appended past the screen and nothing scrolls. An image
+    /// that reaches past the bottom of the screen is clipped there, and is
+    /// recorded at the cursor's row with its full size (the kitty graphics
+    /// protocol with `C=1`).
+    Unmoved,
+    /// Makes room and scrolls exactly as [`Self::BelowImage`] does, then puts
+    /// the cursor back on the row and column it started on, wherever the
+    /// scroll took that row (the iTerm2 `doNotMoveCursor` argument).
+    RestoreAfterPlacing,
+}
+
+/// How far an inline image's rows may push the screen up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowGrowth {
+    /// The image's rows, and the cursor row below them, are appended to the
+    /// buffer as needed, scrolling the screen the way line feeds do.
+    ScrollScreen,
+    /// No row is appended past the end of the screen (rows a young buffer has
+    /// not created yet are, up to the screen's height), and an image taller
+    /// than the room is clipped. Room was made inside the scroll region, or
+    /// none is made at all.
+    WithinScreen,
+}
+
+/// Where an inline image's rows start, once room has been made for it.
+#[derive(Debug, Clone, Copy)]
+struct InlineRoom {
+    /// Retained index of the image's top row.
+    origin_idx: usize,
+    /// How the buffer may grow to hold the image.
+    growth: RowGrowth,
+    /// The bottom margin's row, when the cursor must not end below it.
+    cursor_cap: Option<RowNumber>,
+}
+
 /// Everything [`Buffer::place_image`] needs to know about an image besides the
 /// image itself and the caller's scroll offset: how it is identified on the
 /// wire, how it is drawn, and where it is anchored.
@@ -1693,19 +1745,18 @@ impl Buffer {
     /// clips it to the visible rows and width, and neither scrolls the buffer
     /// nor moves the cursor; `scroll_offset` is returned unchanged.
     ///
-    /// After an inline placement the cursor is moved to the row immediately below
-    /// the image, at column 0 — matching iTerm2/Kitty behaviour. If no row
-    /// already exists below the image (the common case: the image was
-    /// placed at the buffer's tail), a fresh blank row is appended so
-    /// subsequent output never overwrites the image's own cells (previously
-    /// the cursor was parked on the image's own last
-    /// row in this case, so the very next character write destroyed the
-    /// image via `Self::clear_images_overwritten_by_text`). The only
-    /// exception is a primary-buffer image tall enough that appending
-    /// this row and re-enforcing the scrollback limit drains the image
-    /// itself off the top — an edge case limited to images taller than
-    /// the entire scrollback, where the cursor falls back to the last
-    /// remaining row.
+    /// This is [`Self::place_image_with_cursor`] with
+    /// [`PlacementCursor::BelowImage`]: the cursor is moved to the row
+    /// immediately below the image, at column 0. If no row already exists
+    /// below the image (the common case: the image was placed at the buffer's
+    /// tail), a fresh blank row is appended so subsequent output never
+    /// overwrites the image's own cells (the cursor parked on the image's own
+    /// last row would let the very next character write destroy the image via
+    /// `Self::clear_images_overwritten_by_text`). The only exception is a
+    /// primary-buffer image tall enough that appending this row and
+    /// re-enforcing the scrollback limit drains the image itself off the top
+    /// — an edge case limited to images taller than the entire scrollback,
+    /// where the cursor falls back to the last remaining row.
     ///
     /// If the image extends beyond the right edge of the terminal, it is
     /// clipped to the terminal width (cells beyond the edge are not placed).
@@ -1719,6 +1770,11 @@ impl Buffer {
     /// below the image when it is on screen, else on the last row; an image
     /// taller than the screen keeps its bottom rows and clamps its origin to
     /// the top, as the primary fallback does.
+    ///
+    /// Nothing outside the image's own rectangle is cleared. Inside it, a
+    /// sixel or iTerm2 image removes the sixel and iTerm2 placements whose
+    /// cells it overwrites, whole; a kitty image removes nothing (the
+    /// placements stay in the store, and the cells it overwrites are replaced).
     ///
     /// When at least one cell was stamped, the placement is also recorded in
     /// [`Self::placements`]: a named key that is already present is replaced,
@@ -1742,6 +1798,43 @@ impl Buffer {
         scroll_offset: usize,
         request: PlaceImageRequest,
     ) -> PlaceImageResult {
+        self.place_image_with_cursor(image, scroll_offset, request, PlacementCursor::BelowImage)
+    }
+
+    /// [`Self::place_image`] with an explicit rule for where the cursor ends
+    /// up (see [`PlacementCursor`]).
+    ///
+    /// With [`PlacementCursor::AfterRectangle`] the room the image needs is
+    /// made before it is stamped or recorded, so the placement is recorded at
+    /// its final row. Let `screen_y` be the cursor's screen row, `rows` the
+    /// image's height and `bottom` the bottom margin's screen row:
+    ///
+    /// - The cursor started inside a scroll region that DECSTBM narrowed, and
+    ///   `screen_y + rows` is past `bottom`: the region scrolls up by the
+    ///   overshoot (`screen_y + rows - bottom`, the way SU does, so placements
+    ///   move by the margin rule and DECLRMM confines the scroll). The text
+    ///   moved up, so the image's top row is `bottom - rows`, no higher than
+    ///   the region's top row, and the cursor ends on the bottom margin. An
+    ///   image taller than the region is clipped to the screen.
+    /// - Otherwise the image starts on the cursor's row and the screen scrolls
+    ///   as line feeds at its bottom do (scrollback grows on the primary
+    ///   screen, front rows are evicted on the alternate one) until the cursor
+    ///   row below the image is on screen; the cursor ends on the last row
+    ///   when that row is past the screen, and on `screen_y + rows` when it is
+    ///   not.
+    ///
+    /// The cursor's column is then `x + cols`, or 0 when that is not a column.
+    ///
+    /// With [`PlacementCursor::Unmoved`] no room is made: nothing scrolls, the
+    /// cursor stays put, and an image that reaches past the bottom of the
+    /// screen is clipped there while its placement keeps its full size.
+    pub fn place_image_with_cursor(
+        &mut self,
+        image: InlineImage,
+        scroll_offset: usize,
+        request: PlaceImageRequest,
+        cursor: PlacementCursor,
+    ) -> PlaceImageResult {
         let request = self.with_stable_instance(image.id, request);
         let PlaceImageRequest {
             protocol,
@@ -1761,6 +1854,21 @@ impl Buffer {
         let image_id = image.id;
         let display_cols = usize::value_from(size.cols).unwrap_or(usize::MAX);
         let display_rows = usize::value_from(size.rows).unwrap_or(usize::MAX);
+        let start_col = self.cursor.pos.x;
+
+        // Clamp display_cols to not exceed terminal width.
+        let effective_cols = display_cols.min(self.width.saturating_sub(start_col));
+
+        // A sixel or iTerm2 image owns the cells it covers: overwriting one of
+        // them deletes that whole image. Done before the new image is stored,
+        // so a deleted image's data is never confused with the new one's.
+        if protocol != ImageProtocol::Kitty {
+            let first_row = self.cursor.pos.y;
+            self.delete_cell_owned_images_under(
+                first_row..first_row.saturating_add(display_rows),
+                start_col..start_col + effective_cols,
+            );
+        }
 
         // Store the image centrally. Kitty image data must survive
         // scroll-out (addressable by id/number until explicit free or quota
@@ -1771,82 +1879,28 @@ impl Buffer {
             self.image_store.insert(image);
         }
 
-        let start_col = self.cursor.pos.x;
-
-        // Clamp display_cols to not exceed terminal width.
-        let effective_cols = display_cols.min(self.width.saturating_sub(start_col));
-
-        // Before placing new image cells, clear any existing image cells in
-        // the column range from the cursor row downward.  This handles the
-        // common case where a new (possibly smaller) image replaces an old
-        // (possibly larger) one at the same position — without this, stale
-        // cells from the old image persist below the new one.
-        self.clear_image_cells_under(
-            self.cursor.pos.y..self.rows.len(),
-            start_col,
-            start_col + effective_cols,
-            image_id,
-        );
-
+        let room = self.make_room_for_inline_image(cursor, display_rows);
         let mut current_offset = scroll_offset;
 
-        // Place image cells row by row.
-        //
-        // We track `base_row` which starts at the cursor's current row and
-        // shifts downward as rows are created.  Unlike `scroll_up()`, we
-        // grow the buffer by pushing new rows and then let
-        // `enforce_scrollback_limit` trim excess from the top — this avoids
-        // the infinite-loop problem where `scroll_up()` keeps rows.len()
-        // constant.
-        //
         // The origin is recorded as a stable row number, so the scrollback
-        // drains below need no compensation: `base_row` is re-derived from the
-        // number after each one.
-        let origin_row = self.cursor_row_number();
-        let mut base_row = self.cursor.pos.y;
-        let mut any_stamped = false;
-
-        for img_row in 0..display_rows {
-            let target_row = base_row + img_row;
-
-            // Ensure the target row exists.
-            while target_row >= self.rows.len() {
-                self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
-            }
-
-            // Invalidate the row cache for this row.
-            self.rows.invalidate(target_row);
-
-            let row = &mut self.rows[target_row];
-            row.dirty = true;
-
-            let mut placed_count = 0usize;
-            for img_col in 0..effective_cols {
-                let col = start_col + img_col;
-                if col >= self.width {
-                    break;
-                }
-                let placement = ImagePlacement {
-                    image_id,
-                    col_in_image: img_col,
-                    row_in_image: img_row,
-                    protocol,
-                    image_number,
-                    placement_id,
-                    z_index,
-                    source_crop,
-                    placement_instance,
-                    subcell_offset,
-                };
-                row.set_image_cell(col, placement, self.current_tag.clone());
-                placed_count += 1;
-            }
-            self.image_cell_count += placed_count;
-            if placed_count > 0 {
-                self.stamp_image_row(image_id, target_row);
-                any_stamped = true;
-            }
-        }
+        // drains below need no compensation: the origin index is re-derived
+        // from the number after each one.
+        let origin_row = self.rows.number_of(room.origin_idx);
+        let any_stamped = self.grow_and_stamp_inline(
+            room,
+            &CellStamp {
+                image_id,
+                protocol,
+                image_number,
+                placement_id,
+                z_index,
+                source_crop,
+                placement_instance,
+                subcell_offset,
+            },
+            start_col,
+            (effective_cols, display_rows),
+        );
 
         // An image none of whose cells fit (e.g. the cursor sat past the last
         // column) is referenced by nothing and has no horizon, so eviction
@@ -1862,18 +1916,44 @@ impl Buffer {
             self.record_put(&request, image_id, (origin_row, start_col), size);
         }
 
-        // Enforce scrollback limit — this may drain rows from the top.
-        if self.kind == BufferType::Primary {
-            current_offset = self.enforce_scrollback_limit(current_offset);
-            // An origin drained off the top clamps to the oldest row, as the
-            // hand-counted compensation this replaces did.
-            base_row = origin_row.rows_after(self.rows.base()).unwrap_or(0);
-        } else {
-            base_row = self.trim_alternate_to_height(origin_row);
+        // Nothing grew past the screen and the cursor never moved: there is
+        // nothing to trim or park.
+        if cursor == PlacementCursor::Unmoved {
+            self.debug_assert_invariants();
+            return PlaceImageResult {
+                scroll_offset: current_offset,
+                origin_row,
+                origin_col: start_col,
+                placement_instance,
+            };
         }
 
-        current_offset =
-            self.park_cursor_below_image(origin_row, base_row, display_rows, current_offset);
+        // Enforce scrollback limit — this may drain rows from the top.
+        let base_row = if self.kind == BufferType::Primary {
+            current_offset = self.enforce_scrollback_limit(current_offset);
+            // An origin drained off the top clamps to the oldest row.
+            origin_row.rows_after(self.rows.base()).unwrap_or(0)
+        } else {
+            self.trim_alternate_to_height(origin_row)
+        };
+
+        current_offset = self.park_cursor_below_image(
+            origin_row,
+            base_row,
+            display_rows,
+            room.cursor_cap,
+            current_offset,
+        );
+        match cursor {
+            PlacementCursor::AfterRectangle => {
+                let x_end = start_col.saturating_add(display_cols);
+                self.cursor.pos.x = if x_end >= self.width { 0 } else { x_end };
+            }
+            PlacementCursor::BelowImage | PlacementCursor::Unmoved => {}
+            PlacementCursor::RestoreAfterPlacing => {
+                self.restore_cursor_to_cell(origin_row, start_col);
+            }
+        }
 
         self.debug_assert_invariants();
         PlaceImageResult {
@@ -1884,18 +1964,117 @@ impl Buffer {
         }
     }
 
-    /// Move the cursor to column 0 of the row below an inline image whose top
-    /// row is `base_row` and `display_rows` tall (iTerm2 behaviour), appending
-    /// a blank row first when none exists there. Returns the scroll offset
-    /// after any scrollback trim the appended row caused.
+    /// Grow the buffer to hold an inline image's rows as `room` allows, then
+    /// stamp its cells. Returns whether any cell was stamped.
+    ///
+    /// Rows are appended by pushing and trimmed from the top afterwards by
+    /// `enforce_scrollback_limit`: `scroll_up()` keeps `rows.len()` constant
+    /// and would never make room.
+    fn grow_and_stamp_inline(
+        &mut self,
+        room: InlineRoom,
+        stamp: &CellStamp,
+        start_col: usize,
+        (cols, rows): (usize, usize),
+    ) -> bool {
+        let grow_to = match room.growth {
+            RowGrowth::ScrollScreen => room.origin_idx.saturating_add(rows),
+            RowGrowth::WithinScreen => room
+                .origin_idx
+                .saturating_add(rows)
+                .min(self.visible_window_start(0) + self.height),
+        };
+        while self.rows.len() < grow_to {
+            self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
+        }
+        self.stamp_image_cells(stamp, room.origin_idx, start_col, (cols, rows))
+    }
+
+    /// Make the room an inline image of `rows` rows needs, and say where it
+    /// starts. Only [`PlacementCursor::AfterRectangle`] makes room ahead of
+    /// time (see [`Self::place_image_with_cursor`]); [`PlacementCursor::Unmoved`]
+    /// makes none and the other rules start the image on the cursor's row and
+    /// let the buffer grow below it.
+    fn make_room_for_inline_image(&mut self, cursor: PlacementCursor, rows: usize) -> InlineRoom {
+        let from_cursor = InlineRoom {
+            origin_idx: self.cursor.pos.y,
+            growth: RowGrowth::ScrollScreen,
+            cursor_cap: None,
+        };
+        if cursor == PlacementCursor::Unmoved {
+            return InlineRoom {
+                growth: RowGrowth::WithinScreen,
+                ..from_cursor
+            };
+        }
+        if cursor != PlacementCursor::AfterRectangle {
+            return from_cursor;
+        }
+        let (top, bottom) = (self.scroll_region_top, self.scroll_region_bottom);
+        let narrowed = top > 0 || bottom + 1 < self.height;
+        let screen_y = self.cursor_screen_y();
+        let overshoot = screen_y.saturating_add(rows).saturating_sub(bottom);
+        if !narrowed || screen_y < top || screen_y > bottom || overshoot == 0 {
+            return from_cursor;
+        }
+
+        self.scroll_region_up_n(overshoot);
+        // The text moved up and the cursor stayed: the image ends on the row
+        // above the bottom margin, and no higher than the region's top row.
+        let window_start = self.visible_window_start(0);
+        InlineRoom {
+            origin_idx: window_start + bottom.saturating_sub(rows).max(top),
+            growth: RowGrowth::WithinScreen,
+            cursor_cap: Some(self.rows.number_of(window_start + bottom)),
+        }
+    }
+
+    /// Delete every sixel and iTerm2 placement that has a cell inside
+    /// `cols` on the retained rows `rows`, whole: its store entry, all of its
+    /// cells, and its image data once no cell references it.
+    ///
+    /// Kitty cells in the rectangle are left alone: a kitty placement is
+    /// removed only by an explicit delete.
+    fn delete_cell_owned_images_under(&mut self, rows: Range<usize>, cols: Range<usize>) {
+        let mut keys: Vec<PlacementKey> = Vec::new();
+        for row_idx in rows.start..rows.end.min(self.rows.len()) {
+            let cells = self.rows[row_idx].cells_for_image_scan();
+            for cell in cells.iter().take(cols.end).skip(cols.start) {
+                if let Some(placement) = cell.image_placement()
+                    && placement.protocol != ImageProtocol::Kitty
+                {
+                    let key = PlacementKey::of(placement);
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+            }
+        }
+        self.clear_placements(keys);
+    }
+
+    /// Move the cursor to the row below an inline image whose top row is
+    /// `base_row` and `display_rows` tall, appending a blank row first when
+    /// none exists there. Returns the scroll offset after any scrollback trim
+    /// the appended row caused. The column is the caller's to set.
+    ///
+    /// `cursor_cap` is a row the cursor must not pass: the bottom margin the
+    /// scroll region made room against. With it the cursor never lands below
+    /// that row, and no row is appended.
     fn park_cursor_below_image(
         &mut self,
         origin_row: RowNumber,
         mut base_row: usize,
         display_rows: usize,
+        cursor_cap: Option<RowNumber>,
         mut current_offset: usize,
     ) -> usize {
-        let mut final_row = base_row + display_rows;
+        let cap_idx = cursor_cap.map(|cap| cap.rows_after(self.rows.base()).unwrap_or(0));
+        let below = |base_row: usize| {
+            let row = base_row.saturating_add(display_rows);
+            cap_idx.map_or(row, |cap| row.min(cap))
+        };
+        let mut final_row = below(base_row);
         if final_row >= self.rows.len() {
             // No row exists below the image yet (the common case: the image
             // was placed at the buffer's tail). Append one so subsequent
@@ -1909,7 +2088,7 @@ impl Buffer {
                 base_row = self.trim_alternate_to_height(origin_row);
             }
 
-            final_row = base_row + display_rows;
+            final_row = below(base_row);
         }
         if final_row < self.rows.len() {
             self.cursor.pos.y = final_row;
@@ -2034,28 +2213,22 @@ impl Buffer {
         origin_row.rows_after(self.rows.base()).unwrap_or(0)
     }
 
-    /// Put the cursor back on the top-left cell of the image `result` describes.
-    ///
-    /// `place_image` always moves the cursor below the image, so protocols whose
-    /// placement leaves the cursor in place (kitty `C=1`, iTerm2
-    /// `doNotMoveCursor`, sixel in DECSDM display mode) call this afterwards.
+    /// Put the cursor back on the cell `(origin_row, origin_col)` the image
+    /// was placed at ([`PlacementCursor::RestoreAfterPlacing`]).
     ///
     /// The row is located by its stable [`RowNumber`], never by an index read
-    /// before the call: placement can evict scrollback rows from the top, which
-    /// shifts every retained index. An origin row that was itself
+    /// before the placement: placement can evict scrollback rows from the top,
+    /// which shifts every retained index. An origin row that was itself
     /// evicted, or one that scrolled above the live window (an image taller
     /// than the space below the cursor), clamps to the top of the live
     /// window: the cursor is never parked in off-screen scrollback, where the
     /// next write would be invisible. DECOM is not consulted, and an origin
     /// still inside the window is restored exactly even when placement
     /// scrolled the screen.
-    pub fn restore_cursor_to_image_origin(&mut self, result: &PlaceImageResult) {
-        let origin = result.origin_row.rows_after(self.rows.base()).unwrap_or(0);
+    fn restore_cursor_to_cell(&mut self, origin_row: RowNumber, origin_col: usize) {
+        let origin = origin_row.rows_after(self.rows.base()).unwrap_or(0);
         let y = origin.max(self.visible_window_start(0));
-        self.set_cursor_pos_raw(CursorPos {
-            x: result.origin_col,
-            y,
-        });
+        self.set_cursor_pos_raw(CursorPos { x: origin_col, y });
     }
 
     /// Stamp an image's cell grid at an explicit screen origin `(origin_row,

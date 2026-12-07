@@ -30,7 +30,7 @@ use freminal_common::buffer_states::kitty_graphics::{
     format_feature_query_reply_body, format_kitty_response_body,
 };
 
-use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
+use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest, PlacementCursor};
 use freminal_buffer::image_store::{
     AnimationRunMode, FrameSeek, ImagePixelFormat, ImageProtocol, InlineImage, SourceCrop,
     SubCellOffset, next_image_id, next_placement_instance_id,
@@ -1067,6 +1067,16 @@ const fn raw_pixel_length_error(actual: usize, expected: usize) -> Option<KittyG
         Some(KittyGraphicsError::TooMuchData)
     } else {
         None
+    }
+}
+
+/// Where the cursor goes after a placement `control` asks for: with `C=1` it
+/// stays where it was, otherwise it moves past the placement's rectangle.
+const fn kitty_placement_cursor(control: &KittyControlData) -> PlacementCursor {
+    if control.no_cursor_movement {
+        PlacementCursor::Unmoved
+    } else {
+        PlacementCursor::AfterRectangle
     }
 }
 
@@ -2269,7 +2279,7 @@ impl TerminalHandler {
         // unspecified one that shares an image id with another placement. A
         // re-put of a named placement keeps the instance the buffer holds.
         let placement_instance = next_placement_instance_id();
-        let place_result = self.buffer.place_image(
+        let _ = self.buffer.place_image_with_cursor(
             image_to_place,
             0,
             PlaceImageRequest {
@@ -2283,14 +2293,8 @@ impl TerminalHandler {
                 mode: ImagePlacementMode::Inline,
                 size,
             },
+            kitty_placement_cursor(&cmd.control),
         );
-
-        // `C=1` (no cursor movement): put the cursor back on the image origin,
-        // located by row number so scrollback eviction during placement cannot
-        // displace it.
-        if cmd.control.no_cursor_movement {
-            self.buffer.restore_cursor_to_image_origin(&place_result);
-        }
     }
 
     /// Decode a Kitty graphics payload into pixel data.
@@ -3041,7 +3045,7 @@ impl TerminalHandler {
         // `p=0`/unspecified one that shares an image id with another
         // placement.
         let placement_instance = next_placement_instance_id();
-        let place_result = self.buffer.place_image(
+        let _ = self.buffer.place_image_with_cursor(
             inline_image,
             0,
             PlaceImageRequest {
@@ -3055,16 +3059,8 @@ impl TerminalHandler {
                 mode: ImagePlacementMode::Inline,
                 size,
             },
+            kitty_placement_cursor(control),
         );
-
-        // `C=1` (no cursor movement) — mirrors `stamp_kitty_put`'s handling of
-        // the same flag on `a=p`. `place_image`
-        // always moves the cursor below the image, so `C=1` must explicitly
-        // put it back on the image origin, located by row number so scrollback
-        // eviction during placement cannot displace it.
-        if control.no_cursor_movement {
-            self.buffer.restore_cursor_to_image_origin(&place_result);
-        }
     }
 
     /// Handle a Kitty relative placement (`P=`/`Q=`/`H=`/`V=` present on
@@ -11708,11 +11704,11 @@ mod tests {
         );
     }
 
-    /// Regression: at scrollback capacity, placing an image
-    /// evicts rows DURING the placement. `C=1` must still leave the cursor on
-    /// the image's origin cell, not on whatever row now holds the stale index.
+    /// At scrollback capacity, `C=1` makes no room: an image reaching past the
+    /// bottom is clipped there, no row is appended or evicted, and the cursor
+    /// stays on the image's origin cell.
     #[test]
-    fn kitty_put_c1_at_scrollback_capacity_keeps_cursor_on_image_origin() {
+    fn kitty_put_c1_at_scrollback_capacity_evicts_nothing_and_keeps_the_cursor() {
         use freminal_common::buffer_states::kitty_graphics::{KittyAction, KittyControlData};
 
         let mut handler = TerminalHandler::new(80, 4).with_scrollback_limit(4);
@@ -11727,8 +11723,8 @@ mod tests {
         }
         handler.handle_data(b"ab");
         let base_before = handler.buffer().row_base();
-        let origin = handler.buffer().cursor_row_number();
-        let x_before = handler.buffer().cursor().pos.x;
+        let rows_before = handler.buffer().rows().len();
+        let pos_before = handler.buffer().cursor().pos;
 
         handler.handle_kitty_graphics(KittyGraphicsCommand {
             control: KittyControlData {
@@ -11742,31 +11738,41 @@ mod tests {
             payload: Vec::new(),
         });
 
-        assert!(
-            handler.buffer().row_base() > base_before,
-            "setup: placement must evict rows"
-        );
-        assert_eq!(handler.buffer().cursor_row_number(), origin);
+        assert_eq!(handler.buffer().row_base(), base_before, "nothing evicted");
+        assert_eq!(handler.buffer().rows().len(), rows_before, "nothing added");
         let pos = handler.buffer().cursor().pos;
-        assert_eq!(pos.x, x_before, "C=1 leaves the column alone");
+        assert_eq!(pos, pos_before, "C=1 leaves the cursor alone");
         let placement = handler.buffer().rows()[pos.y].cells()[pos.x]
             .image_placement()
             .expect("cursor sits on the image origin cell");
         assert_eq!((placement.col_in_image, placement.row_in_image), (0, 0));
+        let stored = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the placement is recorded");
+        assert_eq!(stored.size.rows, 2, "with its full size");
     }
 
-    /// An image taller than the screen scrolls its own origin
-    /// into scrollback. `C=1` must not park the cursor there, where the next
-    /// write would be invisible: it clamps to the top of the live window.
+    /// An image taller than the space below the cursor with `C=1` scrolls
+    /// nothing: the cursor does not move, the screen keeps its height, and the
+    /// placement is recorded at the cursor's row with its full size (the
+    /// handler already limits `r=` to the screen's height), clipped when drawn.
     #[test]
-    fn kitty_put_c1_with_an_image_taller_than_the_screen_keeps_the_cursor_on_screen() {
+    fn kitty_put_c1_with_an_image_taller_than_the_space_below_scrolls_nothing() {
         use freminal_common::buffer_states::kitty_graphics::{KittyAction, KittyControlData};
 
         let mut handler = TerminalHandler::new(80, 4);
         let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
         handler.set_write_tx(tx);
         handler.handle_kitty_graphics(kitty_rgba_2x2_cmd(KittyAction::Transmit));
+        handler.handle_newline();
+        handler.handle_newline();
         handler.handle_data(b"ab");
+        let pos_before = handler.buffer().cursor().pos;
+        let origin = handler.buffer().cursor_row_number();
+        assert_eq!(pos_before.y, 2, "setup: two rows below the cursor");
 
         handler.handle_kitty_graphics(KittyGraphicsCommand {
             control: KittyControlData {
@@ -11780,17 +11786,31 @@ mod tests {
             payload: Vec::new(),
         });
 
-        let screen = handler.buffer().cursor_screen_pos();
-        assert_eq!(screen.y, 0, "clamped to the top of the live window");
+        assert_eq!(handler.buffer().cursor().pos, pos_before);
         assert!(
-            handler.buffer().rows().len() > 4,
-            "setup: the image scrolled rows into scrollback"
+            handler.buffer().rows().len() <= 4,
+            "no row went into scrollback"
+        );
+        let stored = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the placement is recorded");
+        assert_eq!(stored.size.rows, 4, "taller than the 2 rows left");
+        assert_eq!(
+            stored.anchor,
+            freminal_buffer::placement_store::PlacementAnchor::Absolute {
+                origin_row: origin,
+                origin_col: 2,
+            }
         );
     }
 
-    /// Same regression for `a=T` (transmit-and-display) with `C=1`.
+    /// Same for `a=T` (transmit-and-display) with `C=1`: nothing is evicted
+    /// and the cursor stays on the image origin.
     #[test]
-    fn kitty_transmit_and_display_c1_at_scrollback_capacity_keeps_cursor_on_image_origin() {
+    fn kitty_transmit_and_display_c1_at_scrollback_capacity_evicts_nothing_and_keeps_the_cursor() {
         use freminal_common::buffer_states::kitty_graphics::KittyAction;
 
         let mut handler = TerminalHandler::new(80, 4).with_scrollback_limit(4);
@@ -11803,7 +11823,8 @@ mod tests {
             handler.handle_carriage_return();
         }
         let base_before = handler.buffer().row_base();
-        let origin = handler.buffer().cursor_row_number();
+        let rows_before = handler.buffer().rows().len();
+        let pos_before = handler.buffer().cursor().pos;
 
         let mut cmd = kitty_rgba_2x2_cmd(KittyAction::TransmitAndDisplay);
         cmd.control.display_cols = Some(2);
@@ -11811,12 +11832,10 @@ mod tests {
         cmd.control.no_cursor_movement = true;
         handler.handle_kitty_graphics(cmd);
 
-        assert!(
-            handler.buffer().row_base() > base_before,
-            "setup: placement must evict rows"
-        );
-        assert_eq!(handler.buffer().cursor_row_number(), origin);
+        assert_eq!(handler.buffer().row_base(), base_before);
+        assert_eq!(handler.buffer().rows().len(), rows_before);
         let pos = handler.buffer().cursor().pos;
+        assert_eq!(pos, pos_before);
         let placement = handler.buffer().rows()[pos.y].cells()[pos.x]
             .image_placement()
             .expect("cursor sits on the image origin cell");
@@ -14532,12 +14551,10 @@ mod tests {
 
     /// Companion to `kitty_transmit_and_display_with_no_cursor_movement`:
     /// locks in the other half of that behavior. Without `C=1`,
-    /// `a=T`/Put must let the cursor move below the placed image — to the
-    /// fresh row `Buffer::place_image` appends below it — not
-    /// leave it at the pre-call position and not clamp it onto the image's
-    /// own last row.
+    /// `a=T`/Put moves the cursor right by the placement's columns and down
+    /// by its rows, so it lands just past the rectangle's bottom-right corner.
     #[test]
-    fn kitty_transmit_and_display_without_no_cursor_movement_moves_cursor_below_image() {
+    fn kitty_transmit_and_display_without_no_cursor_movement_moves_cursor_past_the_rectangle() {
         use freminal_common::buffer_states::kitty_graphics::{
             KittyAction, KittyControlData, KittyFormat,
         };
@@ -14564,19 +14581,10 @@ mod tests {
         handler.handle_kitty_graphics(cmd);
 
         let cursor_after = handler.buffer.cursor().pos;
-        let image_last_row = cursor_before.y + 2 - 1; // 2-row image placed at cursor_before.y.
-        assert!(
-            cursor_after.y > image_last_row,
-            "cursor (row {}) must be strictly below the image's last row \
-             ({image_last_row}) — a fresh blank row, not the image's own \
-             last row, and not left at the pre-call row ({})",
-            cursor_after.y,
-            cursor_before.y,
-        );
-        assert_eq!(cursor_after.x, 0);
-        assert_ne!(
-            cursor_after, cursor_before,
-            "without C=1 the cursor must actually move"
+        assert_eq!(
+            (cursor_after.x, cursor_after.y),
+            (cursor_before.x + 2, cursor_before.y + 2),
+            "right by the 2 columns, down by the 2 rows"
         );
     }
 

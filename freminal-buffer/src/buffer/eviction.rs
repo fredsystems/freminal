@@ -101,6 +101,17 @@ mod tests {
 
     /// Place an image of `cols` x `rows` at the cursor, returning its id.
     fn place(buf: &mut Buffer, protocol: ImageProtocol, cols: usize, rows: usize) -> u64 {
+        place_instance(buf, protocol, (cols, rows), 1)
+    }
+
+    /// [`place`] under the placement instance `instance`, for tests that keep
+    /// several placements in the store at once.
+    fn place_instance(
+        buf: &mut Buffer,
+        protocol: ImageProtocol,
+        (cols, rows): (usize, usize),
+        instance: u64,
+    ) -> u64 {
         let image = make_image(cols, rows);
         let id = image.id;
         let _ = buf.place_image(
@@ -112,7 +123,7 @@ mod tests {
                 placement_id: None,
                 z_index: 0,
                 source_crop: None,
-                placement_instance: 1,
+                placement_instance: instance,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
                 size: native_size(cols, rows),
@@ -644,20 +655,44 @@ mod tests {
         buf.debug_assert_invariants();
     }
 
-    /// Replacing part of an image leaves the rest of it on screen; it is still
-    /// referenced and must survive.
+    /// A sixel or iTerm2 image is one unit: overwriting part of it deletes all
+    /// of it, cells, placement and data.
     #[test]
-    fn a_partly_overwritten_image_survives_the_replacement() {
+    fn a_partly_overwritten_sixel_is_deleted_whole() {
         let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
         let big = place(&mut buf, ImageProtocol::Sixel, 4, 2);
+        assert_eq!(buf.placements().len(), 1);
         buf.cursor.pos.x = 0;
         buf.cursor.pos.y = 0;
 
         let small = place(&mut buf, ImageProtocol::Sixel, 2, 1);
 
         assert!(buf.image_store().contains(small));
-        assert!(buf.image_store().contains(big), "4 of its 8 cells remain");
-        assert_eq!(cells_of(&buf, big), 4);
+        assert!(
+            !buf.image_store().contains(big),
+            "overwritten in part: gone whole"
+        );
+        assert_eq!(cells_of(&buf, big), 0, "its other cells went with it");
+        assert_eq!(cells_of(&buf, small), 2);
+        assert_eq!(buf.placements().len(), 1, "only the new placement is left");
+        buf.debug_assert_invariants();
+    }
+
+    /// A kitty image removes nothing it lands on: the placement it overlaps
+    /// stays in the store and keeps the cells outside the new rectangle.
+    #[test]
+    fn a_kitty_image_over_part_of_a_sixel_leaves_the_sixel_placement() {
+        let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
+        let sixel = place_instance(&mut buf, ImageProtocol::Sixel, (4, 2), 10);
+        buf.cursor.pos.x = 0;
+        buf.cursor.pos.y = 0;
+
+        let kitty = place_instance(&mut buf, ImageProtocol::Kitty, (2, 1), 11);
+
+        assert!(buf.image_store().contains(kitty));
+        assert!(buf.image_store().contains(sixel), "not deleted");
+        assert_eq!(cells_of(&buf, sixel), 6, "only two of its cells were taken");
+        assert_eq!(buf.placements().len(), 2);
         buf.debug_assert_invariants();
     }
 

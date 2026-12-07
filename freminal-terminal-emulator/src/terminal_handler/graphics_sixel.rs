@@ -17,7 +17,7 @@ use freminal_common::buffer_states::{
     modes::decsdm::Decsdm, modes::private_color_registers::PrivateColorRegisters,
 };
 
-use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
+use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest, PlacementCursor};
 use freminal_buffer::image_store::{
     ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
     next_placement_instance_id,
@@ -121,7 +121,7 @@ impl TerminalHandler {
         } else {
             ImagePlacementMode::Inline
         };
-        self.buffer.place_image(
+        self.buffer.place_image_with_cursor(
             inline_image,
             0,
             PlaceImageRequest {
@@ -143,6 +143,9 @@ impl TerminalHandler {
                     mode: ImageSizeMode::NativePixels,
                 },
             },
+            // Column 0 of the row below the image, as sixel defines it; the
+            // fixed-origin mode never moves the cursor.
+            PlacementCursor::BelowImage,
         );
     }
 }

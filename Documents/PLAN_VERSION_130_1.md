@@ -5426,6 +5426,17 @@ DECSTBM margins, at the right edge, `C=1`.
   deletes the sixel or iTerm2 placements whose cells it overwrites, whole (the D1 policy, as
   today inside the rectangle).
 
+**Done.** `PlacementCursor { AfterRectangle, BelowImage, Unmoved, RestoreAfterPlacing }` passed to
+`Buffer::place_image_with_cursor` (`place_image` keeps meaning `BelowImage`; a request field would
+have touched the benches and ten out-of-scope test files). Kitty `C=0` uses the spec rule with
+room made before stamping (region scroll through the SU path when the cursor started inside a
+narrowed region, ending on the bottom margin; otherwise line-feed growth); kitty `C=1` makes no
+room at all (review fix: kitty scrolls only as a result of moving the cursor), the placement is
+recorded at the cursor row with its full size and clipped when drawn; iTerm2 `doNotMoveCursor`
+keeps today's flow (`RestoreAfterPlacing`); sixel keeps `BelowImage`. The "every row below" clear
+is gone; a sixel or iTerm2 image deletes the sixel or iTerm2 placements it overlaps, whole (a
+partly overwritten sixel is now deleted whole: one test rewritten). 131.C5 closed.
+
 #### 136.11 — Relative placements follow their parent
 
 Scope: `GK` (`handle_kitty_relative_placement` and helpers, the `real_placements` users),

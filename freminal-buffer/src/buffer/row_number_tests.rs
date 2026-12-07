@@ -15,7 +15,7 @@ use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 
 use crate::buffer::images::native_size;
 use crate::{
-    buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlaceImageResult},
+    buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor},
     cell::Cell,
     image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
 };
@@ -69,8 +69,13 @@ fn image(cols: usize, rows: usize) -> InlineImage {
     }
 }
 
-fn place(buf: &mut Buffer, cols: usize, rows: usize) -> PlaceImageResult {
-    buf.place_image(
+fn place_with(
+    buf: &mut Buffer,
+    cols: usize,
+    rows: usize,
+    cursor: PlacementCursor,
+) -> PlaceImageResult {
+    buf.place_image_with_cursor(
         image(cols, rows),
         0,
         PlaceImageRequest {
@@ -84,7 +89,18 @@ fn place(buf: &mut Buffer, cols: usize, rows: usize) -> PlaceImageResult {
             mode: ImagePlacementMode::Inline,
             size: native_size(cols, rows),
         },
+        cursor,
     )
+}
+
+fn place(buf: &mut Buffer, cols: usize, rows: usize) -> PlaceImageResult {
+    place_with(buf, cols, rows, PlacementCursor::BelowImage)
+}
+
+/// Place an image the way iTerm2 `doNotMoveCursor` does: make room as usual,
+/// then put the cursor back on its row and column.
+fn place_restoring(buf: &mut Buffer, cols: usize, rows: usize) -> PlaceImageResult {
+    place_with(buf, cols, rows, PlacementCursor::RestoreAfterPlacing)
 }
 
 // ── RowStore numbering through the Buffer API ────────────────────────────
@@ -1010,7 +1026,7 @@ fn erase_scrollback_advances_the_base() {
     assert_eq!(buf.row_index_of(old_base), None);
 }
 
-// ── Restoring the cursor to an image origin ────────────────
+// ── Restoring the cursor to an image origin (PlacementCursor::RestoreAfterPlacing) ──
 
 /// The cell under the cursor, which must be the image's top-left cell.
 fn assert_cursor_on_image_origin(buf: &Buffer, x: usize) {
@@ -1028,7 +1044,7 @@ fn assert_cursor_on_image_origin(buf: &Buffer, x: usize) {
 }
 
 #[test]
-fn restore_cursor_to_image_origin_survives_eviction_during_placement() {
+fn restored_cursor_survives_eviction_during_placement() {
     let mut buf = small_buffer(); // 3 visible + 5 scrollback = 8 rows max
     for i in 0..7 {
         line(&mut buf, &format!("pad {i}"));
@@ -1039,22 +1055,19 @@ fn restore_cursor_to_image_origin_survives_eviction_during_placement() {
     // Stamps rows 7..8 and appends one below: two rows are evicted DURING
     // the placement, so any index read before it is stale afterwards. The
     // origin stays inside the live window, so it is restored exactly.
-    let result = place(&mut buf, 1, 2);
+    let _ = place_restoring(&mut buf, 1, 2);
     assert_eq!(
         buf.row_base(),
         RowNumber::new(2),
         "setup must evict two rows"
     );
-    assert_ne!(buf.cursor_row_number(), expected, "place_image moved it");
-
-    buf.restore_cursor_to_image_origin(&result);
 
     assert_eq!(buf.cursor_row_number(), expected);
     assert_cursor_on_image_origin(&buf, 4);
 }
 
 #[test]
-fn restore_cursor_to_image_origin_without_eviction_matches_the_pre_placement_cursor() {
+fn restored_cursor_without_eviction_matches_the_pre_placement_cursor() {
     // The screen scrolls (rows are appended below the window) but nothing is
     // evicted: the cursor must come back to where it was in the content, not
     // to the same screen row, so `C=1` still leaves it on the image origin.
@@ -1065,8 +1078,7 @@ fn restore_cursor_to_image_origin_without_eviction_matches_the_pre_placement_cur
     let before = buf.cursor().pos;
     let before_number = buf.cursor_row_number();
 
-    let result = place(&mut buf, 2, 1);
-    buf.restore_cursor_to_image_origin(&result);
+    let _ = place_restoring(&mut buf, 2, 1);
 
     assert_eq!(buf.cursor().pos, before);
     assert_eq!(buf.cursor_row_number(), before_number);
@@ -1074,20 +1086,18 @@ fn restore_cursor_to_image_origin_without_eviction_matches_the_pre_placement_cur
 }
 
 #[test]
-fn restore_cursor_to_image_origin_clamps_an_evicted_origin_to_the_window_top() {
+fn restored_cursor_clamps_an_evicted_origin_to_the_window_top() {
     let mut buf = small_buffer();
     for i in 0..6 {
         line(&mut buf, &format!("pad {i}"));
     }
 
     // 10 rows from row 6 evict well past the origin itself.
-    let result = place(&mut buf, 1, 10);
+    let result = place_restoring(&mut buf, 1, 10);
     assert!(
         buf.row_index_of(result.origin_row).is_none(),
         "setup: the origin row must itself be evicted"
     );
-
-    buf.restore_cursor_to_image_origin(&result);
 
     assert_eq!(
         buf.cursor().pos.y,
@@ -1099,7 +1109,7 @@ fn restore_cursor_to_image_origin_clamps_an_evicted_origin_to_the_window_top() {
 }
 
 #[test]
-fn restore_cursor_to_image_origin_for_an_image_taller_than_the_screen_stays_on_screen() {
+fn restored_cursor_for_an_image_taller_than_the_screen_stays_on_screen() {
     // An image taller than the space below the cursor
     // scrolls its own origin above the window without evicting it. C=1 must
     // not park the cursor in off-screen scrollback.
@@ -1107,7 +1117,7 @@ fn restore_cursor_to_image_origin_for_an_image_taller_than_the_screen_stays_on_s
     for i in 0..2 {
         line(&mut buf, &format!("pad {i}"));
     }
-    let result = place(&mut buf, 1, 8);
+    let result = place_restoring(&mut buf, 1, 8);
     let origin = result
         .origin_row
         .rows_after(buf.row_base())
@@ -1117,14 +1127,12 @@ fn restore_cursor_to_image_origin_for_an_image_taller_than_the_screen_stays_on_s
         "setup: the origin must be above the live window"
     );
 
-    buf.restore_cursor_to_image_origin(&result);
-
     assert_eq!(buf.cursor().pos.y, buf.visible_window_start(0));
     assert_eq!(buf.cursor().pos.x, 0);
 }
 
 #[test]
-fn restore_cursor_to_image_origin_ignores_decom() {
+fn restored_cursor_ignores_decom() {
     use freminal_common::buffer_states::modes::decom::Decom;
 
     let mut buf = Buffer::new(20, 5);
@@ -1133,10 +1141,10 @@ fn restore_cursor_to_image_origin_ignores_decom() {
     }
     buf.set_cursor_pos(Some(2), None);
     let before = buf.cursor().pos;
-    let result = place(&mut buf, 1, 1);
-
+    // Entering origin mode homes the cursor; put it back, buffer-absolute.
     buf.set_decom(Decom::OriginMode);
-    buf.restore_cursor_to_image_origin(&result);
+    buf.set_cursor_pos_raw(before);
+    let _ = place_restoring(&mut buf, 1, 1);
 
     assert_eq!(buf.cursor().pos, before, "restore is buffer-absolute");
 }

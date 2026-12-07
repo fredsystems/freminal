@@ -3470,3 +3470,164 @@ mod framing_and_ordering {
         assert!(replies[3].status.starts_with("ENOENT:"));
     }
 }
+
+/// Where the cursor goes after a placement: right by the rectangle's columns
+/// and down by its rows (the specification's rule), wrapping to column 0 past
+/// the last column, with room made first when the rows run past the bottom of
+/// the scroll region or the screen. `C=1` and relative placements leave it.
+mod cursor_after_placement {
+    use super::*;
+
+    /// A terminal `width` x `height` cells large.
+    fn sized(width: usize, height: usize) -> Term {
+        let mut term = Term::refusing();
+        term.state.set_win_size(width, height, 8, 16);
+        term
+    }
+
+    /// `ESC [ row ; col H` for 1-based coordinates.
+    fn cup(row: usize, col: usize) -> Vec<u8> {
+        format!("\x1b[{row};{col}H").into_bytes()
+    }
+
+    /// Fill the screen with one letter per row, so every row exists.
+    fn fill(term: &mut Term, height: usize) {
+        let text: Vec<String> = (0..height)
+            .map(|row| char::from(b'A' + u8::try_from(row).unwrap_or(0)).to_string())
+            .collect();
+        term.feed(text.join("\r\n").as_bytes());
+    }
+
+    const fn row_count(term: &Term) -> usize {
+        term.state.handler.buffer().rows().len()
+    }
+
+    /// The distinct rows that show an image, in order.
+    fn image_rows(term: &Term) -> Vec<usize> {
+        let mut rows: Vec<usize> = term.image_cells().iter().map(|&(row, _)| row).collect();
+        rows.dedup();
+        rows
+    }
+
+    #[test]
+    fn the_cursor_moves_right_by_the_columns_and_down_by_the_rows() {
+        let mut term = sized(20, 10);
+        term.feed(&cup(3, 4));
+        assert_eq!(term.cursor(), (3, 2));
+
+        assert_ok(&term.send("a=T,i=1,c=3,r=2,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(term.cursor(), (6, 4));
+    }
+
+    #[test]
+    fn a_put_moves_the_cursor_by_the_same_rule() {
+        let mut term = sized(20, 10);
+        assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+        term.feed(&cup(3, 4));
+
+        assert_ok(&term.command("a=p,i=1,c=2,r=3"), "i=1");
+
+        assert_eq!(term.cursor(), (5, 5));
+    }
+
+    #[test]
+    fn a_rectangle_past_the_last_column_wraps_to_column_zero_of_the_row_below_it() {
+        let mut term = sized(20, 10);
+        term.feed(&cup(3, 18));
+        assert_eq!(term.cursor(), (17, 2));
+
+        assert_ok(&term.send("a=T,i=1,c=3,r=2,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(term.cursor(), (0, 4));
+    }
+
+    #[test]
+    fn a_rectangle_ending_on_the_last_column_leaves_the_cursor_on_it() {
+        let mut term = sized(20, 10);
+        term.feed(&cup(3, 18));
+
+        assert_ok(&term.send("a=T,i=1,c=2,r=2,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(term.cursor(), (19, 4));
+    }
+
+    #[test]
+    fn at_the_bottom_the_screen_scrolls_and_the_cursor_ends_on_the_last_row() {
+        let mut term = sized(20, 5);
+        term.feed(&cup(4, 1));
+
+        // Rows 3..=6, the cursor row below them is 7: three past the bottom.
+        assert_ok(&term.send("a=T,i=1,c=2,r=4,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(row_count(&term), 8, "three rows went into scrollback");
+        assert_eq!(term.cursor(), (2, 7));
+        assert_eq!(image_rows(&term), vec![3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn inside_a_scroll_region_the_region_scrolls_and_the_cursor_ends_on_the_bottom_margin() {
+        let mut term = sized(20, 8);
+        fill(&mut term, 8);
+        term.feed(b"\x1b[3;6r");
+        term.feed(&cup(5, 1));
+        assert_eq!(term.cursor(), (0, 4));
+
+        // Rows 4..=6 would end on row 7; the bottom margin is row 5.
+        assert_ok(&term.send("a=T,i=1,c=1,r=3,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(row_count(&term), 8, "the region scrolled in place");
+        assert_eq!(term.cursor(), (1, 5));
+        assert_eq!(image_rows(&term), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn below_the_scroll_region_the_screen_scrolls_instead() {
+        let mut term = sized(20, 8);
+        fill(&mut term, 8);
+        term.feed(b"\x1b[3;6r");
+        term.feed(&cup(7, 1));
+
+        assert_ok(&term.send("a=T,i=1,c=1,r=3,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(row_count(&term), 10, "two rows went into scrollback");
+        assert_eq!(term.cursor(), (1, 9));
+        assert_eq!(image_rows(&term), vec![6, 7, 8]);
+    }
+
+    #[test]
+    fn a_relative_placement_leaves_the_cursor_where_the_parent_put_it() {
+        let mut term = sized(20, 10);
+        term.feed(&cup(3, 4));
+        assert_ok(
+            &term.send("a=T,i=1,p=1,c=2,r=2,f=32,s=1,v=1", &PIXEL),
+            "i=1,p=1",
+        );
+        let after_parent = term.cursor();
+        assert_eq!(after_parent, (5, 4));
+        assert_ok(&term.send("a=t,i=2,f=32,s=1,v=1", &PIXEL), "i=2");
+
+        assert_ok(&term.command("a=p,i=2,p=1,P=1,Q=1,c=1,r=1"), "i=2,p=1");
+
+        assert_eq!(term.cursor(), after_parent);
+    }
+
+    #[test]
+    fn c_one_makes_no_room_when_the_image_runs_past_the_bottom() {
+        let mut term = sized(20, 5);
+        fill(&mut term, 5);
+        term.feed(&cup(4, 3));
+        let before = term.cursor();
+        let rows_before = row_count(&term);
+
+        // Rows 3..=6 on a screen that ends at row 4.
+        assert_ok(
+            &term.send("a=T,i=1,C=1,c=2,r=4,f=32,s=1,v=1", &PIXEL),
+            "i=1",
+        );
+
+        assert_eq!(term.cursor(), before, "the cursor did not move");
+        assert_eq!(row_count(&term), rows_before, "nothing scrolled");
+        assert_eq!(image_rows(&term), vec![3, 4], "clipped at the screen's end");
+    }
+}
