@@ -43,6 +43,7 @@ use freminal::gui::terminal::cursor_appearance::CursorAppearance;
 use freminal::gui::terminal::damage_bench::{
     BenchLayout, CursorQuadPx, DamageGeometryPx, aggregate, bounded_frame, cursor_only_frame,
 };
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
 use freminal_common::buffer_states::cursor::StateColors;
 use freminal_common::buffer_states::fonts::{FontDecorationFlags, FontDecorations, UnderlineStyle};
@@ -2032,7 +2033,9 @@ fn bench_image_animation_tick(c: &mut Criterion) {
         b.iter_batched(
             ViewState::default,
             |mut view_state| {
-                std::hint::black_box(view_state.tick_image_animations(&images));
+                std::hint::black_box(
+                    view_state.tick_image_animations(BufferType::Primary, &images),
+                );
             },
             BatchSize::SmallInput,
         );

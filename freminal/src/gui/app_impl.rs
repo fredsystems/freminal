@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use conv2::{ApproxFrom, ConvUtil, ValueFrom};
 use egui::{self, CentralPanel, Panel, ViewportCommand};
 use egui_glow::CallbackFn;
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::config::{CommandBlocksConfig, ThemeMode};
 use freminal_common::geometry::Rect;
 use freminal_common::send_or_log;
@@ -559,7 +560,7 @@ fn classify_selecting_panes(active_tab: &Tab) -> pointer_motion::SelectingPanes 
 ///
 /// `command_blocks` feeds [`PaneSnapshotInputs::gutter_eligible`], computed
 /// here at the pane-lookup boundary (this function has `self.config` in
-/// scope via its caller) alongside `snap.is_alternate_screen`/
+/// scope via its caller) alongside `snap.active_screen`/
 /// `snap.command_blocks` — neither this function nor
 /// [`resolve_pane_under_pointer`] takes a `bool` for this
 /// (`freminal-state-representation` forbids bool parameters outright); the
@@ -608,7 +609,7 @@ fn resolve_pointer_observation_for(
                 PaneSnapshotInputs {
                     has_urls: snap.has_urls,
                     gutter_eligible: gutter_config_active
-                        && !snap.is_alternate_screen
+                        && snap.active_screen == BufferType::Primary
                         && !snap.command_blocks.is_empty(),
                     geometry,
                 }

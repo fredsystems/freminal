@@ -3849,6 +3849,7 @@ numerics.
   id and checks each keeps its own frame; a texture re-upload test across the switch.
 - **Scheduling:** Task 136 (not Task 135), which rewrites the placement model and the image
   snapshot and is the next task to touch both GUI files.
+- **Closed in 136.9c:** textures, clocks and pixel pointers keyed by screen and id.
 
 #### 135.C2 — `format_kitty_response_body` takes a bare `bool`
 
@@ -5359,6 +5360,13 @@ textures through the real `build_image_verts`); call-order tests and pixel tests
 -p freminal --features gl-pixel pixel_harness'`, 41 passed); a mutation drawing below-text images
 before the backgrounds fails five of them.
 
+**136.9c done.** `TerminalSnapshot::active_screen: BufferType` replaces `is_alternate_screen`
+(readers updated; `BufferType` now derives `Hash`); one `ImageKey { screen, id }` keys the texture
+cache, the animation clocks and the pixel-pointer map. A screen switch drops the other screen's
+textures and clocks (the cache holds one screen's at a time), uploads the same id afresh, starts
+a fresh clock, and still fires `image_pixels_changed`. The emulator's private
+`previous_was_alternate` became `previous_screen: BufferType`. 135.C1 and 136.C10 closed.
+
 #### 136.10 — Cursor after a placement; room below
 
 Scope: `B/buffer/images.rs` (`park_cursor_below_image`, room-making), `GK` (`C=1`),
@@ -5673,7 +5681,7 @@ Verification: `cargo xtask lint-markdown`.
   placements, and the change never reaches the row epoch.
 - **Scheduling:** 136.11 (deleted; children resolve from anchors and join the row basis).
 
-#### 136.C10 — The snapshot's active screen is a transported `bool`
+#### 136.C10 — The snapshot's active screen is a transported `bool` (closed in 136.9c)
 
 - **Surfaced:** 136.1 (`T/snapshot.rs:149`, `is_alternate_screen: bool`), which
   `freminal-state-representation` forbids across the snapshot boundary; `BufferType` exists.

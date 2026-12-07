@@ -76,6 +76,7 @@ use freminal_buffer::buffer::CommandBlocksGeneration;
 use freminal_buffer::image_store::InlineImage;
 use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
 
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::command_block::CommandBlock;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::{
@@ -278,14 +279,13 @@ pub struct TerminalEmulator {
     /// byte-identical primary rows no longer forces a full-flatten redraw.
     ///
     /// `previous_visible_snap` always holds the cache for the buffer identified
-    /// by `previous_was_alternate`; this field holds the other one.
+    /// by `previous_screen`; this field holds the other one.
     stashed_visible_snap_other_buffer: VisibleSnap,
-    /// Whether the previous snapshot was taken while in the alternate screen
-    /// buffer.  Used to detect primary↔alternate transitions and swap
+    /// The screen the previous snapshot was taken on.  Used to detect primary↔alternate transitions and swap
     /// `previous_visible_snap` with `stashed_visible_snap_other_buffer` so the
     /// wrong buffer's content is never reused across a switch, while the
     /// correct same-buffer baseline is preserved for change detection.
-    previous_was_alternate: bool,
+    previous_screen: BufferType,
     /// Scroll offset requested by the GUI (rows from the bottom, 0 = live).
     ///
     /// Updated when an `InputEvent::ScrollOffset(n)` is received.  Reset to 0
@@ -360,7 +360,7 @@ impl TerminalEmulator {
             command_blocks_cache: None,
             image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
-            previous_was_alternate: false,
+            previous_screen: BufferType::Primary,
             requested_scroll_offset: 0,
             extra_flatten_rows: 0,
             previous_effective_scroll_offset: 0,
@@ -398,7 +398,7 @@ impl TerminalEmulator {
             command_blocks_cache: None,
             image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
-            previous_was_alternate: false,
+            previous_screen: BufferType::Primary,
             requested_scroll_offset: 0,
             extra_flatten_rows: 0,
             previous_effective_scroll_offset: 0,
@@ -520,7 +520,7 @@ impl TerminalEmulator {
             command_blocks_cache: None,
             image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
-            previous_was_alternate: false,
+            previous_screen: BufferType::Primary,
             requested_scroll_offset: 0,
             extra_flatten_rows: 0,
             previous_effective_scroll_offset: 0,
@@ -809,7 +809,8 @@ impl TerminalEmulator {
     pub fn build_snapshot(&mut self) -> TerminalSnapshot {
         // ── Cheap immutable reads (no &mut borrow of handler needed) ────────
         let (term_width, term_height) = self.internal.handler.win_size();
-        let is_alternate_screen = self.internal.handler.is_alternate_screen();
+        let active_screen = self.internal.handler.buffer().kind();
+        let is_alternate_screen = matches!(active_screen, BufferType::Alternate);
 
         let total_rows = self.internal.handler.buffer().rows().len();
 
@@ -854,12 +855,12 @@ impl TerminalEmulator {
         // baseline (or `None` if we've never rendered it), and the buffer we
         // just left is stashed for when we return. This preserves same-buffer
         // change detection across the switch.
-        if is_alternate_screen != self.previous_was_alternate {
+        if active_screen != self.previous_screen {
             std::mem::swap(
                 &mut self.previous_visible_snap,
                 &mut self.stashed_visible_snap_other_buffer,
             );
-            self.previous_was_alternate = is_alternate_screen;
+            self.previous_screen = active_screen;
         }
 
         // ── Invalidate the snap cache when scroll offset changes ─────────
@@ -1069,7 +1070,7 @@ impl TerminalEmulator {
             cursor_pos,
             show_cursor,
             cursor_visual_style,
-            is_alternate_screen,
+            active_screen,
             screen_inversion,
             term_width,
             term_height,
@@ -1906,7 +1907,7 @@ mod tests {
         // Enter alternate screen via DECSET ?1049
         emu.handle_incoming_data(b"\x1b[?1049h");
         let snap2 = emu.build_snapshot();
-        assert!(snap2.is_alternate_screen);
+        assert_eq!(snap2.active_screen, BufferType::Alternate);
         assert_eq!(snap2.scroll_offset, 0);
         assert_eq!(snap2.max_scroll_offset, 0);
     }
@@ -1938,17 +1939,17 @@ mod tests {
         emu.handle_incoming_data(b"\x1b[?1049h");
         emu.handle_incoming_data(b"ALT");
         let first_alt = emu.build_snapshot();
-        assert!(first_alt.is_alternate_screen);
+        assert_eq!(first_alt.active_screen, BufferType::Alternate);
         assert!(visible_text(&first_alt).contains("ALT"));
 
         emu.handle_incoming_data(b"\x1b[?1049l");
         let back = emu.build_snapshot();
-        assert!(!back.is_alternate_screen);
+        assert_eq!(back.active_screen, BufferType::Primary);
         assert_eq!(visible_text(&back), "primary", "primary text intact");
 
         emu.handle_incoming_data(b"\x1b[?1049h");
         let second_alt = emu.build_snapshot();
-        assert!(second_alt.is_alternate_screen);
+        assert_eq!(second_alt.active_screen, BufferType::Alternate);
         assert_eq!(
             visible_text(&second_alt),
             "",
@@ -1958,7 +1959,7 @@ mod tests {
 
         emu.handle_incoming_data(b"\x1b[?1049l");
         let primary_again = emu.build_snapshot();
-        assert!(!primary_again.is_alternate_screen);
+        assert_eq!(primary_again.active_screen, BufferType::Primary);
         assert_eq!(visible_text(&primary_again), "primary");
     }
 
@@ -2007,7 +2008,7 @@ mod tests {
         emu.handle_incoming_data(b"\x1b[?1049h");
         emu.handle_incoming_data(b"alt screen stuff");
         let alt_snap = emu.build_snapshot();
-        assert!(alt_snap.is_alternate_screen);
+        assert_eq!(alt_snap.active_screen, BufferType::Alternate);
 
         // Leave the alternate screen — `switch_to_primary` restores the primary
         // rows exactly as they were. The restored content is byte-identical to
@@ -2016,8 +2017,9 @@ mod tests {
         // the now-deleted sticky `content_changed` bool instead).
         emu.handle_incoming_data(b"\x1b[?1049l");
         let returned = emu.build_snapshot();
-        assert!(
-            !returned.is_alternate_screen,
+        assert_eq!(
+            returned.active_screen,
+            BufferType::Primary,
             "should be back on the primary screen"
         );
         assert!(
@@ -2084,8 +2086,9 @@ mod tests {
         let _ = emu.build_snapshot();
         emu.handle_incoming_data(b"\x1b[?1049l");
         let returned_once = emu.build_snapshot();
-        assert!(
-            !returned_once.is_alternate_screen,
+        assert_eq!(
+            returned_once.active_screen,
+            BufferType::Primary,
             "back on primary after first excursion"
         );
         assert_ne!(
@@ -2102,8 +2105,9 @@ mod tests {
         let _ = emu.build_snapshot();
         emu.handle_incoming_data(b"\x1b[?1049l");
         let returned_twice = emu.build_snapshot();
-        assert!(
-            !returned_twice.is_alternate_screen,
+        assert_eq!(
+            returned_twice.active_screen,
+            BufferType::Primary,
             "back on primary after second excursion"
         );
         assert_ne!(

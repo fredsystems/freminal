@@ -19,6 +19,7 @@ use freminal_buffer::{
 };
 use freminal_common::{
     buffer_states::{
+        buffer_type::BufferType,
         cluster_table::ClusterTableView,
         command_block::CommandBlock,
         cursor::CursorPos,
@@ -64,6 +65,31 @@ pub struct BufferExtent {
     pub row_base: RowNumber,
     /// Number of retained rows (scrollback + visible).
     pub total_rows: usize,
+}
+
+/// Names one image of a pane: the screen it lives on and its client image id.
+///
+/// A pane's primary and alternate screens keep separate image stores, so a
+/// client may use the same `i=` id on both. A GUI cache or clock keyed by the
+/// id alone would carry one screen's image state (texture, current frame, loop
+/// count) over to the other on a screen switch; keying by this pair keeps each
+/// image's state its own. `TerminalSnapshot::images` holds the images of
+/// [`TerminalSnapshot::active_screen`] only, so a key for the other screen is
+/// never present in the current snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImageKey {
+    /// The screen the image lives on.
+    pub screen: BufferType,
+    /// The client image id on that screen.
+    pub id: u64,
+}
+
+impl ImageKey {
+    /// The key of image `id` on `screen`.
+    #[must_use]
+    pub const fn new(screen: BufferType, id: u64) -> Self {
+        Self { screen, id }
+    }
 }
 
 /// A point-in-time snapshot of the terminal state, ready for the GUI to render.
@@ -147,8 +173,13 @@ pub struct TerminalSnapshot {
     /// Current cursor shape / blink style.
     pub cursor_visual_style: CursorVisualStyle,
 
-    /// `true` when the alternate screen buffer is currently active.
-    pub is_alternate_screen: bool,
+    /// The screen the pane is showing: the primary screen or the alternate
+    /// screen.
+    ///
+    /// Anything the GUI keeps per screen (the image texture cache, the
+    /// animation clocks, the damage baselines) is keyed by this, since the
+    /// two screens of one pane may hold the same client image id.
+    pub active_screen: BufferType,
 
     /// Whether the screen is displayed in normal or reverse video (DECSCNM
     /// `?5`).
@@ -521,7 +552,7 @@ impl TerminalSnapshot {
             cursor_pos: CursorPos { x: 0, y: 0 },
             show_cursor: false,
             cursor_visual_style: CursorVisualStyle::default(),
-            is_alternate_screen: false,
+            active_screen: BufferType::Primary,
             screen_inversion: ScreenInversion::Normal,
             term_width: 0,
             term_height: 0,
@@ -574,6 +605,27 @@ impl TerminalSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_snapshot_shows_the_primary_screen() {
+        assert_eq!(TerminalSnapshot::empty().active_screen, BufferType::Primary);
+    }
+
+    #[test]
+    fn image_keys_on_different_screens_are_distinct() {
+        let primary = ImageKey::new(BufferType::Primary, 7);
+        let alternate = ImageKey::new(BufferType::Alternate, 7);
+        assert_ne!(primary, alternate, "same id, different screen");
+        assert_eq!(primary, ImageKey::new(BufferType::Primary, 7));
+        assert_ne!(primary, ImageKey::new(BufferType::Primary, 8));
+
+        let mut map = HashMap::new();
+        map.insert(primary, "primary");
+        map.insert(alternate, "alternate");
+        assert_eq!(map.len(), 2, "both screens' image 7 coexist as map keys");
+        assert_eq!(map.get(&primary), Some(&"primary"));
+        assert_eq!(map.get(&alternate), Some(&"alternate"));
+    }
 
     #[test]
     fn empty_modify_other_keys_is_zero() {

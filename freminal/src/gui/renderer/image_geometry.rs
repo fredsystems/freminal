@@ -53,8 +53,9 @@ const ORIGIN_COL_LIMIT: i64 = 1 << 20;
 /// One entry in the authoritative image draw order.
 ///
 /// Carries both the placement instance id (identifying the vertex slab in the
-/// image VBO) and the underlying image id (the key into the GPU texture cache
-/// in `gpu.rs`'s `image_textures` map): texture upload and lookup are keyed by
+/// image VBO) and the underlying image id (which, with the active screen,
+/// forms the `ImageKey` into the GPU texture cache in `gpu.rs`'s
+/// `image_textures` map): texture upload and lookup are keyed by screen and
 /// `image_id` (the pixel data, which several placements may share), while the
 /// instance tells placements of one image apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -20,6 +20,7 @@
 //! without an egui or GPU context.
 
 use freminal_common::buffer_states::{
+    buffer_type::BufferType,
     command_block::{CommandBlock, CommandStatus},
     row_number::RowNumber,
 };
@@ -182,10 +183,10 @@ pub fn duration_label_anchor_row(
 #[must_use]
 pub const fn command_block_overlays_visible(
     feature_enabled: bool,
-    is_alternate_screen: bool,
+    active_screen: BufferType,
     has_blocks: bool,
 ) -> bool {
-    feature_enabled && !is_alternate_screen && has_blocks
+    feature_enabled && matches!(active_screen, BufferType::Primary) && has_blocks
 }
 
 /// Format a finished command's wall-clock duration as a compact label
@@ -306,12 +307,20 @@ mod tests {
     #[test]
     fn overlays_visible_only_when_enabled_present_and_primary_screen() {
         // All preconditions met → visible.
-        assert!(command_block_overlays_visible(true, false, true));
+        assert!(command_block_overlays_visible(
+            true,
+            BufferType::Primary,
+            true
+        ));
     }
 
     #[test]
     fn overlays_hidden_when_feature_disabled() {
-        assert!(!command_block_overlays_visible(false, false, true));
+        assert!(!command_block_overlays_visible(
+            false,
+            BufferType::Primary,
+            true
+        ));
     }
 
     #[test]
@@ -320,12 +329,20 @@ mod tests {
         // alternate screen must not show stale primary-screen command
         // affordances, even though blocks are present and the feature
         // is on.
-        assert!(!command_block_overlays_visible(true, true, true));
+        assert!(!command_block_overlays_visible(
+            true,
+            BufferType::Alternate,
+            true
+        ));
     }
 
     #[test]
     fn overlays_hidden_when_no_blocks() {
-        assert!(!command_block_overlays_visible(true, false, false));
+        assert!(!command_block_overlays_visible(
+            true,
+            BufferType::Primary,
+            false
+        ));
     }
 
     #[test]
@@ -335,7 +352,7 @@ mod tests {
         for enabled in [false, true] {
             for has_blocks in [false, true] {
                 assert!(
-                    !command_block_overlays_visible(enabled, true, has_blocks),
+                    !command_block_overlays_visible(enabled, BufferType::Alternate, has_blocks),
                     "alt-screen should suppress overlays (enabled={enabled}, has_blocks={has_blocks})"
                 );
             }

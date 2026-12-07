@@ -21,13 +21,13 @@ use std::{
 use conv2::ConvUtil;
 use egui;
 use freminal_common::buffer_states::{
-    cluster_table::ClusterTableView, command_block::CommandBlockId, row_number::RowNumber,
-    tchar::TChar,
+    buffer_type::BufferType, cluster_table::ClusterTableView, command_block::CommandBlockId,
+    row_number::RowNumber, tchar::TChar,
 };
 use freminal_terminal_emulator::{
     AnimationControl, AnimationRunMode, InlineImage,
     io::SearchCorpus,
-    snapshot::{BufferExtent, TerminalSnapshot},
+    snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
 
 use super::mouse::ImmediateMouseReportState;
@@ -400,7 +400,8 @@ impl ImageAnimationClock {
 
 /// Result of one [`ViewState::tick_image_animations`] call.
 pub struct ImageAnimationTick {
-    /// Image ids whose displayed frame changed this tick.
+    /// Ids (on the screen the tick ran for) of the images whose displayed
+    /// frame changed this tick.
     pub changed: Vec<u64>,
     /// Shortest time until some running animation is due to advance again,
     /// if any animation is currently running. `None` = nothing to schedule.
@@ -1281,8 +1282,10 @@ pub struct ViewState {
 
     // ── Kitty animated image playback ──────────────────
     /// Per-image animation playback clocks (GUI-side, ephemeral), keyed by
-    /// image id. Absent for still images / images not yet seen animating.
-    image_anim_clocks: HashMap<u64, ImageAnimationClock>,
+    /// screen and image id: the two screens of a pane may hold the same id, and
+    /// each image plays from its own clock. Absent for still images / images
+    /// not yet seen animating.
+    image_anim_clocks: HashMap<ImageKey, ImageAnimationClock>,
 
     // ── Selection commit edge flag ───────────────────────
     /// Per-frame edge flag: set when a mouse-release finalizes a
@@ -1630,12 +1633,13 @@ impl ViewState {
 
     // ── Kitty animated image playback ──────────────────
 
-    /// The 1-based frame currently selected for `id`, or `1` if there is no
-    /// playback clock for `id` (still image, or not seen animating yet).
+    /// The 1-based frame currently selected for image `id` on `screen`, or `1`
+    /// if there is no playback clock for it (still image, or not seen
+    /// animating yet).
     #[must_use]
-    pub fn selected_frame(&self, id: u64) -> u32 {
+    pub fn selected_frame(&self, screen: BufferType, id: u64) -> u32 {
         self.image_anim_clocks
-            .get(&id)
+            .get(&ImageKey::new(screen, id))
             .map_or(1, |clock| clock.current_frame)
     }
 
@@ -1645,9 +1649,13 @@ impl ViewState {
     /// plus the shortest duration until the next frame is due (for repaint
     /// scheduling).
     ///
-    /// `images` is the snapshot's image map for this frame. Still images and
-    /// stopped animations are left alone. Clocks for ids no longer present
-    /// (or no longer animated) are pruned.
+    /// `images` is the snapshot's image map for this frame and `screen` is
+    /// the snapshot's active screen, which the map belongs to. Still images
+    /// and stopped animations are left alone. Clocks for images no longer
+    /// present (or no longer animated) are pruned, and so are the clocks of
+    /// the other screen: after a screen switch the other screen's image of the
+    /// same id starts from a fresh clock, never from the previous screen's
+    /// frame or loop count, and a switch back starts fresh again.
     ///
     /// A running animation advances **at most one frame per tick**, however
     /// long ago the frame started: after a suspend there is no catch-up burst.
@@ -1657,13 +1665,16 @@ impl ViewState {
     /// nowhere to go and holds. The scan is bounded by the frame count.
     pub fn tick_image_animations(
         &mut self,
+        screen: BufferType,
         images: &HashMap<u64, InlineImage>,
     ) -> ImageAnimationTick {
         let now = Instant::now();
 
-        // Prune clocks for ids that vanished or are no longer animated.
-        self.image_anim_clocks
-            .retain(|id, _| images.get(id).is_some_and(InlineImage::is_animated));
+        // Prune clocks for images that vanished, are no longer animated, or
+        // belong to the screen that is not showing.
+        self.image_anim_clocks.retain(|key, _| {
+            key.screen == screen && images.get(&key.id).is_some_and(InlineImage::is_animated)
+        });
 
         let mut changed = Vec::new();
         let mut next_due: Option<Duration> = None;
@@ -1680,7 +1691,7 @@ impl ViewState {
 
             let clock = self
                 .image_anim_clocks
-                .entry(*id)
+                .entry(ImageKey::new(screen, *id))
                 .or_insert_with(|| ImageAnimationClock::new(now));
 
             let mut moved = clock.apply_control_events(control, frame_count, now);
@@ -1712,8 +1723,8 @@ impl ViewState {
         ImageAnimationTick { changed, next_due }
     }
 
-    /// Test-only helper: seed a playback clock directly with a back-dated
-    /// `frame_started`, so tests can deterministically exercise wall-clock
+    /// Test-only helper: seed a primary-screen playback clock directly with a
+    /// back-dated `frame_started`, so tests can deterministically exercise wall-clock
     /// advancement without real `sleep`s (see `flaky-tests-are-bugs`).
     #[cfg(test)]
     pub(crate) fn seed_anim_clock_for_test(
@@ -1724,7 +1735,7 @@ impl ViewState {
         loops_done: u32,
     ) {
         self.image_anim_clocks.insert(
-            id,
+            ImageKey::new(BufferType::Primary, id),
             ImageAnimationClock {
                 current_frame,
                 frame_started: Instant::now()
@@ -4166,19 +4177,88 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_switch_between_same_id_animated_images_carries_no_playback_state() {
+        let mut vs = ViewState::new();
+        let primary_key = ImageKey::new(BufferType::Primary, 1);
+        let alternate_key = ImageKey::new(BufferType::Alternate, 1);
+
+        // The primary screen's image 1 is on frame 3 with one loop done.
+        let mut primary_images = HashMap::new();
+        primary_images.insert(1, anim_image(1, 4, 40, AnimationRunMode::Running, 1));
+        vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 1);
+        vs.tick_image_animations(BufferType::Primary, &primary_images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
+        assert_eq!(vs.image_anim_clocks[&primary_key].loops_done, 1);
+
+        // Switch to the alternate screen, whose image 1 is another animation:
+        // it starts from its own, fresh clock, and the primary's is gone.
+        let mut alternate_images = HashMap::new();
+        alternate_images.insert(1, anim_image(1, 6, 40, AnimationRunMode::Running, 1));
+        vs.tick_image_animations(BufferType::Alternate, &alternate_images);
+        assert_eq!(
+            vs.selected_frame(BufferType::Alternate, 1),
+            1,
+            "the alternate image does not inherit the primary image's frame"
+        );
+        assert_eq!(
+            vs.image_anim_clocks[&alternate_key].loops_done, 0,
+            "nor its loop count"
+        );
+        assert!(
+            !vs.image_anim_clocks.contains_key(&primary_key),
+            "the inactive screen's clock is pruned"
+        );
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            1,
+            "and the primary has no clock to report while it is away"
+        );
+
+        // The alternate image plays on to frame 2 with two loops done...
+        if let Some(clock) = vs.image_anim_clocks.get_mut(&alternate_key) {
+            clock.current_frame = 2;
+            clock.loops_done = 2;
+        }
+        vs.tick_image_animations(BufferType::Alternate, &alternate_images);
+        assert_eq!(vs.selected_frame(BufferType::Alternate, 1), 2);
+
+        // ... and switching back starts the primary image afresh (a kitty
+        // client cannot observe a restart), not on the alternate's frame 2.
+        vs.tick_image_animations(BufferType::Primary, &primary_images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 1);
+        assert_eq!(vs.image_anim_clocks[&primary_key].loops_done, 0);
+        assert!(!vs.image_anim_clocks.contains_key(&alternate_key));
+    }
+
+    #[test]
+    fn a_tick_for_one_screen_never_reads_the_other_screens_clock() {
+        // A clock seeded for the primary screen's image 1 does not make the
+        // alternate screen's image 1 report that frame, even though the
+        // alternate map holds the same id.
+        let mut vs = ViewState::new();
+        vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 1);
+        let mut images = HashMap::new();
+        images.insert(1, anim_image(1, 4, 40, AnimationRunMode::Running, 1));
+
+        vs.tick_image_animations(BufferType::Alternate, &images);
+
+        assert_eq!(vs.selected_frame(BufferType::Alternate, 1), 1);
+    }
+
+    #[test]
     fn tick_still_image_is_noop() {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
         images.insert(1, anim_image(1, 0, 40, AnimationRunMode::Running, 1));
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
             "a still image (no extra frames) must never report as changed"
         );
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             1,
             "a still image has no clock and always reports frame 1"
         );
@@ -4198,14 +4278,14 @@ mod tests {
         // takes one step, not two: there is no catch-up.
         vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.contains(&1),
             "image should be reported changed after advancing"
         );
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             2,
             "a tick advances one frame, even when two gaps have elapsed"
         );
@@ -4219,15 +4299,19 @@ mod tests {
         // Many hundreds of gaps behind, as after a long suspend.
         vs.seed_anim_clock_for_test(1, 1, Duration::from_secs(30), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
         assert_eq!(tick.changed, vec![1]);
-        assert_eq!(vs.selected_frame(1), 2, "exactly one step, not a catch-up");
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "exactly one step, not a catch-up"
+        );
 
         // The lag was dropped rather than carried: the very next tick is
         // not due yet.
-        let again = vs.tick_image_animations(&images);
+        let again = vs.tick_image_animations(BufferType::Primary, &images);
         assert!(again.changed.is_empty(), "the lag was dropped, not carried");
-        assert_eq!(vs.selected_frame(1), 2);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 2);
         assert!(
             again
                 .next_due
@@ -4245,11 +4329,11 @@ mod tests {
         // exactly one wrap occurs.
         vs.seed_anim_clock_for_test(1, 3, Duration::from_millis(50), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(tick.changed.contains(&1), "wrap must report a change");
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             1,
             "infinite-loop animation must wrap from the last frame back to frame 1"
         );
@@ -4266,14 +4350,14 @@ mod tests {
         // advance again it definitely would have.
         vs.seed_anim_clock_for_test(1, 3, Duration::from_secs(1), 1);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
             "an exhausted finite-loop animation must hold, not advance"
         );
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             3,
             "must hold at the last frame once loop_count is exhausted"
         );
@@ -4292,14 +4376,14 @@ mod tests {
         // have advanced by now — proving Stopped truly holds.
         vs.seed_anim_clock_for_test(1, 2, Duration::from_secs(10), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
             "a stopped animation must never advance"
         );
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             2,
             "a stopped animation must hold its current frame"
         );
@@ -4316,10 +4400,10 @@ mod tests {
 
         // `images` does not contain id 99 at all.
         let images: HashMap<u64, InlineImage> = HashMap::new();
-        let _ = vs.tick_image_animations(&images);
+        let _ = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(
-            vs.selected_frame(99),
+            vs.selected_frame(BufferType::Primary, 99),
             1,
             "clock for a vanished image id must be pruned, reverting to frame 1"
         );
@@ -4333,14 +4417,14 @@ mod tests {
         images.insert(1, anim_image(1, 2, 40, AnimationRunMode::RunLoading, 1));
         vs.seed_anim_clock_for_test(1, 3, Duration::from_secs(1), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
             "RunLoading at the last frame must not advance"
         );
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             3,
             "RunLoading must hold at the last frame, never wrap to frame 1"
         );
@@ -4354,7 +4438,7 @@ mod tests {
         // 10ms into a 40ms gap: 30ms remaining, well short of a full step.
         vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(10), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
@@ -4426,7 +4510,7 @@ mod tests {
         ));
         vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(40), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(tick.changed, vec![1]);
         let due = tick.next_due.unwrap();
@@ -4441,15 +4525,15 @@ mod tests {
         let mut vs = ViewState::new();
         let mut images = single(anim_image(1, 2, 40, AnimationRunMode::Running, 1));
         vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(10), 0);
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
 
         // The stored gap shrinks while no control generation changes: the
         // tick must read the stored gap, not a remembered one.
         images.get_mut(&1).unwrap().root_gap_ms = 5;
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(tick.changed, vec![1], "10 ms exceeds the new 5 ms gap");
-        assert_eq!(vs.selected_frame(1), 2);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 2);
     }
 
     /// Give `img` the stated gaps: the root's, then one per extra frame.
@@ -4464,7 +4548,10 @@ mod tests {
     /// Back-date an existing clock without disturbing which one-shot events
     /// it has already seen.
     fn age_clock(vs: &mut ViewState, id: u64, ago: Duration) {
-        let clock = vs.image_anim_clocks.get_mut(&id).unwrap();
+        let clock = vs
+            .image_anim_clocks
+            .get_mut(&ImageKey::new(BufferType::Primary, id))
+            .unwrap();
         clock.frame_started = Instant::now().checked_sub(ago).unwrap();
     }
 
@@ -4484,11 +4571,11 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(tick.changed, vec![1]);
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             4,
             "one step lands on the next gapful frame"
         );
@@ -4505,11 +4592,16 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 2, Duration::from_millis(100), 0);
 
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
 
-        assert_eq!(vs.selected_frame(1), 1, "the gapless last frame is skipped");
         assert_eq!(
-            vs.image_anim_clocks[&1].loops_done, 1,
+            vs.selected_frame(BufferType::Primary, 1),
+            1,
+            "the gapless last frame is skipped"
+        );
+        assert_eq!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].loops_done,
+            1,
             "passing the end is a loop"
         );
     }
@@ -4525,10 +4617,14 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 2, Duration::from_secs(5), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(tick.changed.is_empty(), "nothing moved");
-        assert_eq!(vs.selected_frame(1), 2, "no frame has a gap to move to");
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "no frame has a gap to move to"
+        );
         assert!(
             tick.next_due.is_none(),
             "an all-gapless animation schedules no repaint"
@@ -4546,18 +4642,18 @@ mod tests {
         ));
 
         // A fresh clock starts on the gapless root and leaves it at once.
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             2,
             "the root is not shown in a running loop"
         );
 
         // The loop wraps from the last frame past the root to frame 2.
         vs.seed_anim_clock_for_test(1, 3, Duration::from_millis(100), 0);
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             2,
             "the gapless root is skipped on every loop"
         );
@@ -4565,9 +4661,9 @@ mod tests {
         // Once the root has a gap it takes its turn.
         images.get_mut(&1).unwrap().root_gap_ms = 40;
         vs.seed_anim_clock_for_test(1, 3, Duration::from_millis(100), 0);
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             1,
             "a root with a gap is part of the loop"
         );
@@ -4582,16 +4678,20 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
         assert_eq!(tick.changed, vec![1]);
-        assert_eq!(vs.selected_frame(1), 3, "the seek shows its frame");
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            3,
+            "the seek shows its frame"
+        );
 
         // The animation then plays on from the sought frame. The control
         // still carries the same seek, and must not re-snap to it.
         age_clock(&mut vs, 1, Duration::from_millis(100));
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             1,
             "frame 3 wrapped to frame 1; the seek was consumed, not sticky"
         );
@@ -4605,15 +4705,18 @@ mod tests {
         img.animation.seek.frame = 2;
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 2, Duration::from_millis(30), 0);
-        let started = vs.image_anim_clocks[&1].frame_started;
+        let started = vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].frame_started;
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(
             tick.changed.is_empty(),
             "seeking to the frame on screen changes nothing"
         );
-        assert_eq!(vs.image_anim_clocks[&1].frame_started, started);
+        assert_eq!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].frame_started,
+            started
+        );
     }
 
     #[test]
@@ -4625,10 +4728,10 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 2, Duration::ZERO, 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(tick.changed.is_empty(), "nothing moved");
-        assert_eq!(vs.selected_frame(1), 2);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 2);
     }
 
     #[test]
@@ -4644,10 +4747,10 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
 
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             3,
             "the sought frame has no gap, so playback moves on in the same tick"
         );
@@ -4662,12 +4765,12 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
 
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
         age_clock(&mut vs, 1, Duration::from_secs(10));
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(tick.changed.is_empty(), "nothing moved");
-        assert_eq!(vs.selected_frame(1), 3);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
     }
 
     #[test]
@@ -4679,10 +4782,10 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             2,
             "it shows the sought frame for its gap"
         );
@@ -4699,25 +4802,35 @@ mod tests {
         let mut img = anim_image(1, 2, 40, AnimationRunMode::Running, 2);
         let spent = single(img.clone());
         vs.seed_anim_clock_for_test(1, 3, Duration::from_secs(1), 1);
-        vs.tick_image_animations(&spent);
-        assert_eq!(vs.selected_frame(1), 3, "precondition: the loops are spent");
+        vs.tick_image_animations(BufferType::Primary, &spent);
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            3,
+            "precondition: the loops are spent"
+        );
 
         // A command with a non-zero `s=` bumps the reset generation.
         img.animation.loop_reset_generation = 1;
         let reset = single(img);
-        vs.tick_image_animations(&reset);
+        vs.tick_image_animations(BufferType::Primary, &reset);
 
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             1,
             "the loop count started over, so it wraps"
         );
-        assert_eq!(vs.image_anim_clocks[&1].loops_done, 1);
+        assert_eq!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].loops_done,
+            1
+        );
 
         // The reset is consumed: it does not zero the count again.
         age_clock(&mut vs, 1, Duration::from_secs(1));
-        vs.tick_image_animations(&reset);
-        assert_eq!(vs.image_anim_clocks[&1].loops_done, 1);
+        vs.tick_image_animations(BufferType::Primary, &reset);
+        assert_eq!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].loops_done,
+            1
+        );
     }
 
     #[test]
@@ -4730,14 +4843,18 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 4, Duration::ZERO, 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(tick.changed, vec![1]);
-        assert_eq!(vs.selected_frame(1), 3, "the old frame 4 is now frame 3");
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            3,
+            "the old frame 4 is now frame 3"
+        );
 
         // Consumed: a second tick must not shift it again.
-        vs.tick_image_animations(&images);
-        assert_eq!(vs.selected_frame(1), 3);
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
     }
 
     #[test]
@@ -4749,16 +4866,19 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 2, Duration::from_millis(30), 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(
             tick.changed,
             vec![1],
             "a different picture is now on screen"
         );
-        assert_eq!(vs.selected_frame(1), 2);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 2);
         assert!(
-            vs.image_anim_clocks[&1].frame_started.elapsed() < Duration::from_millis(30),
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)]
+                .frame_started
+                .elapsed()
+                < Duration::from_millis(30),
             "the replacement frame gets a fresh gap"
         );
     }
@@ -4773,9 +4893,13 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 4, Duration::ZERO, 0);
 
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
 
-        assert_eq!(vs.selected_frame(1), 3, "clamped to the new last frame");
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            3,
+            "clamped to the new last frame"
+        );
     }
 
     #[test]
@@ -4785,10 +4909,14 @@ mod tests {
         let images = single(anim_image(1, 1, 40, AnimationRunMode::Stopped, 1));
         vs.seed_anim_clock_for_test(1, 6, Duration::ZERO, 0);
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(tick.changed, vec![1]);
-        assert_eq!(vs.selected_frame(1), 2, "the clock is clamped every tick");
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            2,
+            "the clock is clamped every tick"
+        );
     }
 
     #[test]
@@ -4805,9 +4933,9 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
 
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
 
-        assert_eq!(vs.selected_frame(1), 3);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
     }
 
     #[test]
@@ -4824,9 +4952,9 @@ mod tests {
         let images = single(img);
         vs.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
 
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
 
-        assert_eq!(vs.selected_frame(1), 4);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 4);
     }
 
     /// A stopped animation of `frame_count` frames carrying `control`.
@@ -4868,7 +4996,7 @@ mod tests {
             total - after_all,
             control_after_deletions(deleted),
         ));
-        batched.tick_image_animations(&images);
+        batched.tick_image_animations(BufferType::Primary, &images);
 
         let mut stepped = ViewState::new();
         stepped.seed_anim_clock_for_test(1, start, Duration::ZERO, 0);
@@ -4878,10 +5006,13 @@ mod tests {
                 remaining,
                 control_after_deletions(&deleted[..done]),
             ));
-            stepped.tick_image_animations(&images);
+            stepped.tick_image_animations(BufferType::Primary, &images);
         }
 
-        (batched.selected_frame(1), stepped.selected_frame(1))
+        (
+            batched.selected_frame(BufferType::Primary, 1),
+            stepped.selected_frame(BufferType::Primary, 1),
+        )
     }
 
     #[test]
@@ -4926,12 +5057,12 @@ mod tests {
         vs.seed_anim_clock_for_test(1, 5, Duration::ZERO, 0);
         let images = single(image_with_control(4, control_after_deletions(&[1, 1])));
 
-        vs.tick_image_animations(&images);
-        assert_eq!(vs.selected_frame(1), 3, "5 -> 4 -> 3");
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3, "5 -> 4 -> 3");
 
         // Consumed: a second tick must not replay any of them.
-        vs.tick_image_animations(&images);
-        assert_eq!(vs.selected_frame(1), 3);
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
     }
 
     #[test]
@@ -4943,18 +5074,25 @@ mod tests {
         assert_eq!(deleted.len(), pending_window() + 1);
         let images = single(image_with_control(3, control_after_deletions(&deleted)));
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(tick.changed, vec![1]);
-        assert_eq!(vs.selected_frame(1), 1, "too far behind to replay");
+        assert_eq!(
+            vs.selected_frame(BufferType::Primary, 1),
+            1,
+            "too far behind to replay"
+        );
         assert!(
-            vs.image_anim_clocks[&1].frame_started.elapsed() < Duration::from_secs(1),
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)]
+                .frame_started
+                .elapsed()
+                < Duration::from_secs(1),
             "the root frame gets a fresh gap"
         );
 
         // Consumed: it stays on the root frame afterwards.
-        vs.tick_image_animations(&images);
-        assert_eq!(vs.selected_frame(1), 1);
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 1);
     }
 
     #[test]
@@ -4967,10 +5105,10 @@ mod tests {
         assert_eq!(deleted.len(), pending_window());
         let images = single(image_with_control(3, control_after_deletions(&deleted)));
 
-        let tick = vs.tick_image_animations(&images);
+        let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert!(tick.changed.is_empty(), "nothing on screen moved");
-        assert_eq!(vs.selected_frame(1), 2);
+        assert_eq!(vs.selected_frame(BufferType::Primary, 1), 2);
     }
 
     #[test]
@@ -4990,16 +5128,16 @@ mod tests {
         let mut stepped = ViewState::new();
         stepped.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
         for img in &steps {
-            stepped.tick_image_animations(&single(img.clone()));
+            stepped.tick_image_animations(BufferType::Primary, &single(img.clone()));
         }
-        assert_eq!(stepped.selected_frame(1), 4);
+        assert_eq!(stepped.selected_frame(BufferType::Primary, 1), 4);
 
         let mut batched = ViewState::new();
         batched.seed_anim_clock_for_test(1, 1, Duration::ZERO, 0);
         let last = steps.last().expect("three steps").clone();
-        batched.tick_image_animations(&single(last));
+        batched.tick_image_animations(BufferType::Primary, &single(last));
         assert_eq!(
-            batched.selected_frame(1),
+            batched.selected_frame(BufferType::Primary, 1),
             4,
             "the seek is applied after the first deletion and before the second"
         );
@@ -5015,10 +5153,10 @@ mod tests {
 
         let mut vs = ViewState::new();
         vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 0);
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             2,
             "the seek followed every deletion, so it is in the current numbering"
         );
@@ -5036,14 +5174,18 @@ mod tests {
 
         let mut vs = ViewState::new();
         vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 0);
-        vs.tick_image_animations(&images);
+        vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(
-            vs.selected_frame(1),
+            vs.selected_frame(BufferType::Primary, 1),
             1,
             "the seek's numbering is unknown, so it is not applied"
         );
-        assert_eq!(vs.image_anim_clocks[&1].seen_seek, 1, "and it is consumed");
+        assert_eq!(
+            vs.image_anim_clocks[&ImageKey::new(BufferType::Primary, 1)].seen_seek,
+            1,
+            "and it is consumed"
+        );
     }
 
     // ─── SearchState::render_epoch ──────────────────────────────

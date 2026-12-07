@@ -7,13 +7,14 @@
 //!
 //! Every test feeds raw bytes through `TerminalEmulator::handle_incoming_data`
 //! (which wraps `TerminalState::handle_incoming_data`) and asserts only
-//! observable state: the `pointer_shape` and `is_alternate_screen` fields of
+//! observable state: the `pointer_shape` and `active_screen` fields of
 //! the built snapshot, and the exact bytes written to the PTY.  Ops are
 //! covered at unit level in `terminal_handler/osc_pointer.rs` and in the
 //! parser; this suite pins how they compose with screen switching, resets,
 //! tmux passthrough, S8C1T framing and reply ordering.
 
 use crossbeam_channel::Receiver;
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::pointer_shape::PointerShape;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::interface::TerminalEmulator;
@@ -90,7 +91,7 @@ impl Rig {
     }
 
     fn screen(&mut self) -> Screen {
-        if self.emu.build_snapshot().is_alternate_screen {
+        if self.emu.build_snapshot().active_screen == BufferType::Alternate {
             Screen::Alternate
         } else {
             Screen::Primary

@@ -36,8 +36,10 @@ use super::vertex::{
     BG_INSTANCE_FLOATS, DECO_VERTEX_FLOATS, FG_INSTANCE_FLOATS, IMG_VERTEX_FLOATS, VERTS_PER_QUAD,
     extract_atlas_rect, pane_base_color, quad_vertices,
 };
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::colors::ResolvedColors;
+use freminal_terminal_emulator::snapshot::ImageKey;
 use freminal_terminal_emulator::{ImagePixelFormat, InlineImage};
 
 // Real per-buffer upload-byte attribution, feature-gated the
@@ -174,6 +176,10 @@ pub struct FrameDrawInputs<'a> {
     pub image_layers: &'a ImageLayerRanges,
     /// The images visible in this snapshot, keyed by image id.
     pub snap_images: &'a std::collections::HashMap<u64, InlineImage>,
+    /// The screen `snap_images` belongs to. The texture cache is keyed by
+    /// screen and id, so a switch to the other screen never reuses the
+    /// textures of the screen that was showing.
+    pub active_screen: BufferType,
     /// The pane's colours that palette-indexed images resolve through (see
     /// [`ImagePalette`]); direct-colour images ignore them.
     pub image_colors: &'a ImagePalette,
@@ -218,6 +224,9 @@ pub struct CursorOnlyDrawInputs<'a> {
     pub image_draw_order: &'a [ImageDrawEntry],
     /// The ranges of `image_draw_order` each image pass draws.
     pub image_layers: &'a ImageLayerRanges,
+    /// The screen the retained images belong to: the screen of the last full
+    /// rebuild, whose textures are the ones to bind.
+    pub active_screen: BufferType,
     /// Viewport width in pixels.
     pub viewport_width: i32,
     /// Viewport height in pixels.
@@ -258,6 +267,8 @@ struct ImagePass<'a> {
     vert_floats: usize,
     /// The whole draw order; vertex slab `n` belongs to `draw_order[n]`.
     draw_order: &'a [ImageDrawEntry],
+    /// The screen whose textures the pass binds.
+    screen: BufferType,
     /// The indices of `draw_order` this pass draws.
     range: std::ops::Range<usize>,
 }
@@ -288,6 +299,8 @@ struct LayeredDraw<'a> {
     image_draw_order: &'a [ImageDrawEntry],
     /// The ranges of `image_draw_order` each image pass draws.
     image_layers: &'a ImageLayerRanges,
+    /// The screen whose image textures the passes bind.
+    active_screen: BufferType,
     /// Viewport width in pixels.
     viewport_width: i32,
     /// Viewport height in pixels.
@@ -505,10 +518,14 @@ pub struct TerminalRenderer {
     img_program: Option<glow::Program>,
     img_vao: Option<glow::VertexArray>,
     img_vbo: [Option<glow::Buffer>; 2],
-    /// Per-image GL textures, keyed by `InlineImage::id`.
+    /// Per-image GL textures, keyed by screen and `InlineImage::id`.
     ///
-    /// Populated on first use and evicted when the image is no longer visible.
-    image_textures: std::collections::HashMap<u64, ImageTexture>,
+    /// Populated on first use and evicted when the image is no longer visible
+    /// on the active screen, which includes every texture of the other screen:
+    /// the cache holds one screen's textures at a time, and a same-id image on
+    /// the other screen is uploaded afresh rather than reusing the old
+    /// texture.
+    image_textures: std::collections::HashMap<ImageKey, ImageTexture>,
 
     // ---- background image pass ----
     /// Shader program for the background image quad.
@@ -1014,6 +1031,7 @@ impl TerminalRenderer {
             image_draw_order,
             image_layers,
             snap_images,
+            active_screen,
             image_colors,
             viewport_width,
             viewport_height,
@@ -1058,9 +1076,10 @@ impl TerminalRenderer {
 
         // 1b. Sync image textures (upload new, evict stale).
         #[cfg(feature = "frame-profiling")]
-        let image_texture_bytes = self.sync_image_textures(gl, snap_images, image_colors);
+        let image_texture_bytes =
+            self.sync_image_textures(gl, active_screen, snap_images, image_colors);
         #[cfg(not(feature = "frame-profiling"))]
-        self.sync_image_textures(gl, snap_images, image_colors);
+        self.sync_image_textures(gl, active_screen, snap_images, image_colors);
 
         // 2. Upload pre-built vertex data using orphan-then-write.
         //
@@ -1112,6 +1131,7 @@ impl TerminalRenderer {
                 image_floats: image_verts.len(),
                 image_draw_order,
                 image_layers,
+                active_screen,
                 viewport_width,
                 viewport_height,
                 cell_width,
@@ -1201,6 +1221,7 @@ impl TerminalRenderer {
             image_total_floats,
             image_draw_order,
             image_layers,
+            active_screen,
             viewport_width,
             viewport_height,
             cell_width,
@@ -1272,6 +1293,7 @@ impl TerminalRenderer {
                 image_floats: image_total_floats,
                 image_draw_order,
                 image_layers,
+                active_screen,
                 viewport_width,
                 viewport_height,
                 cell_width,
@@ -1421,9 +1443,15 @@ impl TerminalRenderer {
     /// Synchronise the set of image GL textures with the current snapshot's
     /// image map.
     ///
-    /// - New images (ID not yet in `self.image_textures`) are uploaded.
-    /// - Stale images (ID in `self.image_textures` but not in `snap_images`)
-    ///   are deleted.
+    /// `screen` is the snapshot's active screen, which `snap_images` belongs
+    /// to; textures are keyed by `(screen, id)`.
+    ///
+    /// - New images (key not yet in `self.image_textures`) are uploaded.
+    /// - Stale images (key in `self.image_textures` but not in `snap_images`
+    ///   on `screen`) are deleted. That includes every texture of the other
+    ///   screen, so a screen switch frees the old screen's textures, keeps the
+    ///   cache bounded, and uploads a same-id image on the new screen afresh
+    ///   rather than reusing the old screen's texture.
     /// - Palette-indexed images are resolved to RGBA under `palette` before
     ///   upload, and re-uploaded when the palette's generation changes even
     ///   though their pixels did not (a theme switch, an OSC 4/10/11/12/17/19
@@ -1444,12 +1472,14 @@ impl TerminalRenderer {
     fn sync_image_textures(
         &mut self,
         gl: &Gl<'_>,
+        screen: BufferType,
         snap_images: &std::collections::HashMap<u64, InlineImage>,
         palette: &ImagePalette,
     ) -> u64 {
-        // Delete textures for images no longer in the visible snapshot.
-        self.image_textures.retain(|id, tex| {
-            if snap_images.contains_key(id) {
+        // Delete textures for images no longer in the visible snapshot, and
+        // every texture of the screen that is not showing.
+        self.image_textures.retain(|key, tex| {
+            if key.screen == screen && snap_images.contains_key(&key.id) {
                 true
             } else {
                 unsafe { gl.delete_texture(tex.texture) };
@@ -1459,13 +1489,14 @@ impl TerminalRenderer {
 
         let mut bytes: u64 = 0;
         for (id, img) in snap_images {
+            let key = ImageKey::new(screen, *id);
             // Pointer identity of the currently-selected frame's pixel
             // buffer. Used only for equality comparison — never
             // dereferenced.
             let cur_ptr = std::sync::Arc::as_ptr(&img.pixels).addr();
             let wanted_colors = TextureColors::wanted(img.pixel_format, palette);
 
-            let up_to_date = self.image_textures.get(id).is_some_and(|existing| {
+            let up_to_date = self.image_textures.get(&key).is_some_and(|existing| {
                 existing.uploaded_pixels_ptr == cur_ptr
                     && existing.uploaded_colors == wanted_colors
                     && existing.width_px == img.width_px
@@ -1488,7 +1519,7 @@ impl TerminalRenderer {
                 continue;
             };
 
-            let dims_match = self.image_textures.get(id).is_some_and(|existing| {
+            let dims_match = self.image_textures.get(&key).is_some_and(|existing| {
                 existing.width_px == img.width_px && existing.height_px == img.height_px
             });
 
@@ -1496,11 +1527,11 @@ impl TerminalRenderer {
                 // Same id, same dimensions, different pixel `Arc` or palette:
                 // an animation frame swap or a recolour. Re-upload in place
                 // via a sub-image update instead of recreating the texture.
-                self.reupload_image_texture(gl, *id, img, &upload)
+                self.reupload_image_texture(gl, key, img, &upload)
             } else {
                 // No existing texture, or dimensions changed: delete any stale
                 // texture and create a fresh one.
-                self.create_image_texture(gl, *id, img, &upload)
+                self.create_image_texture(gl, key, img, &upload)
             });
         }
         bytes
@@ -1510,18 +1541,18 @@ impl TerminalRenderer {
     /// existing, same-dimensioned texture via `tex_sub_image_2d`.
     ///
     /// Returns the exact bytes transferred: `upload.rgba.len()`,
-    /// the slice actually handed to `tex_sub_image_2d`, or `0` if `id` no
+    /// the slice actually handed to `tex_sub_image_2d`, or `0` if `key` no
     /// longer has an existing texture to re-upload into.
     fn reupload_image_texture(
         &mut self,
         gl: &Gl<'_>,
-        id: u64,
+        key: ImageKey,
         img: &InlineImage,
         upload: &ImageUpload<'_>,
     ) -> u64 {
         let w = gl_i32_u32(img.width_px);
         let h = gl_i32_u32(img.height_px);
-        let Some(existing) = self.image_textures.get_mut(&id) else {
+        let Some(existing) = self.image_textures.get_mut(&key) else {
             return 0;
         };
         unsafe {
@@ -1545,7 +1576,7 @@ impl TerminalRenderer {
         upload.rgba.len().value_as::<u64>().unwrap_or(0)
     }
 
-    /// Delete any stale texture for `id`, then create and upload a fresh GL
+    /// Delete any stale texture for `key`, then create and upload a fresh GL
     /// texture for `img`, recording its pixel-`Arc` identity, colours and
     /// dimensions.
     ///
@@ -1555,14 +1586,14 @@ impl TerminalRenderer {
     fn create_image_texture(
         &mut self,
         gl: &Gl<'_>,
-        id: u64,
+        key: ImageKey,
         img: &InlineImage,
         upload: &ImageUpload<'_>,
     ) -> u64 {
         let w = gl_i32_u32(img.width_px);
         let h = gl_i32_u32(img.height_px);
 
-        if let Some(stale) = self.image_textures.remove(&id) {
+        if let Some(stale) = self.image_textures.remove(&key) {
             unsafe { gl.delete_texture(stale.texture) };
         }
 
@@ -1570,7 +1601,7 @@ impl TerminalRenderer {
             match gl.create_texture() {
                 Ok(t) => t,
                 Err(e) => {
-                    error!("create image texture {id}: {e}");
+                    error!("create image texture {}: {e}", key.id);
                     return 0;
                 }
             }
@@ -1614,7 +1645,7 @@ impl TerminalRenderer {
         }
 
         self.image_textures.insert(
-            id,
+            key,
             ImageTexture {
                 texture: tex,
                 uploaded_pixels_ptr: upload.pixels_ptr,
@@ -1646,6 +1677,7 @@ impl TerminalRenderer {
             image_floats,
             image_draw_order,
             image_layers,
+            active_screen,
             viewport_width,
             viewport_height,
             cell_width,
@@ -1670,6 +1702,7 @@ impl TerminalRenderer {
         let image_pass = |range: &std::ops::Range<usize>| ImagePass {
             vert_floats: image_floats,
             draw_order: image_draw_order,
+            screen: active_screen,
             range: range.clone(),
         };
 
@@ -1713,6 +1746,7 @@ impl TerminalRenderer {
         let ImagePass {
             vert_floats,
             draw_order,
+            screen,
             range,
         } = pass;
         let (Some(prog), Some(vao), Some(vbo)) =
@@ -1757,7 +1791,10 @@ impl TerminalRenderer {
         // one uploaded texture.
         let mut quad_idx = gl_i32(range.start);
         for entry in entries {
-            let Some(tex) = self.image_textures.get(&entry.image_id) else {
+            let Some(tex) = self
+                .image_textures
+                .get(&ImageKey::new(screen, entry.image_id))
+            else {
                 // Texture not uploaded yet (race) — skip.
                 quad_idx += 1;
                 continue;
@@ -3620,8 +3657,8 @@ mod upload_byte_attribution_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::{
-        CursorOnlyDrawInputs, FrameDrawInputs, GlyphAtlas, ImageDrawEntry, ImageLayerRanges,
-        ImagePalette, InlineImage, PaneBackground, TerminalRenderer,
+        BufferType, CursorOnlyDrawInputs, FrameDrawInputs, GlyphAtlas, ImageDrawEntry, ImageKey,
+        ImageLayerRanges, ImagePalette, InlineImage, PaneBackground, TerminalRenderer,
     };
     use crate::gui::renderer::gl_facade::Gl;
     use crate::gui::renderer::gl_facade::recording::GlCallPayload;
@@ -3697,6 +3734,7 @@ mod upload_byte_attribution_tests {
             image_draw_order: &[],
             image_layers: &ImageLayerRanges::EMPTY,
             snap_images,
+            active_screen: BufferType::Primary,
             image_colors,
             viewport_width: 800,
             viewport_height: 600,
@@ -3729,6 +3767,7 @@ mod upload_byte_attribution_tests {
             image_total_floats: 0,
             image_draw_order: &[],
             image_layers: &ImageLayerRanges::EMPTY,
+            active_screen: BufferType::Primary,
             viewport_width: 800,
             viewport_height: 600,
             cell_width: 10.0,
@@ -3870,11 +3909,31 @@ mod upload_byte_attribution_tests {
     }
 
     /// Draw `snap_images` once more under `colors`, without priming: the
-    /// renderer keeps its textures from the previous call.
+    /// renderer keeps its textures from the previous call. The images are the
+    /// primary screen's.
     fn draw_images_again(
         gl: &Gl<'_>,
         renderer: &mut TerminalRenderer,
         atlas: &mut GlyphAtlas,
+        snap_images: &HashMap<u64, InlineImage>,
+        colors: &ImagePalette,
+    ) -> super::UploadByteCounts {
+        draw_images_on_screen(
+            gl,
+            renderer,
+            atlas,
+            BufferType::Primary,
+            snap_images,
+            colors,
+        )
+    }
+
+    /// [`draw_images_again`] for the images of `screen`.
+    fn draw_images_on_screen(
+        gl: &Gl<'_>,
+        renderer: &mut TerminalRenderer,
+        atlas: &mut GlyphAtlas,
+        screen: BufferType,
         snap_images: &HashMap<u64, InlineImage>,
         colors: &ImagePalette,
     ) -> super::UploadByteCounts {
@@ -3899,6 +3958,7 @@ mod upload_byte_attribution_tests {
                 image_verts: &image_verts,
                 image_draw_order: &image_draw_order,
                 image_layers: &image_layers,
+                active_screen: screen,
                 ..base_inputs(snap_images, colors)
             },
         )
@@ -4140,6 +4200,130 @@ mod upload_byte_attribution_tests {
         let state = gl.recorded().expect("recording facade");
         assert_eq!(state.count_of("tex_sub_image_2d"), 1);
         assert_eq!(state.count_of("delete_texture"), 0);
+    }
+
+    /// A 4x4 image `id` whose every byte is `fill`, with its own pixel buffer.
+    fn filled_test_image(id: u64, fill: u8) -> InlineImage {
+        InlineImage {
+            pixels: Arc::new(vec![fill; 64]),
+            ..make_test_image(id, 4, 4)
+        }
+    }
+
+    #[test]
+    fn a_same_id_image_on_the_other_screen_is_uploaded_afresh() {
+        let (gl, mut renderer) = init_renderer();
+        let palette = ImagePalette::default();
+        let mut atlas = GlyphAtlas::new(32, 128);
+
+        let mut primary: HashMap<u64, InlineImage> = HashMap::new();
+        primary.insert(1, filled_test_image(1, 1));
+        let first = draw_images_on_screen(
+            &gl,
+            &mut renderer,
+            &mut atlas,
+            BufferType::Primary,
+            &primary,
+            &palette,
+        );
+        assert_eq!(first.image_texture_bytes, 64);
+
+        // The alternate screen's image 1: same id, same size, other pixels.
+        // Reusing the primary's texture in place would be a `tex_sub_image_2d`;
+        // the cache instead drops the primary's texture and creates one.
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        let mut alternate: HashMap<u64, InlineImage> = HashMap::new();
+        alternate.insert(1, filled_test_image(1, 2));
+        let second = draw_images_on_screen(
+            &gl,
+            &mut renderer,
+            &mut atlas,
+            BufferType::Alternate,
+            &alternate,
+            &palette,
+        );
+
+        assert_eq!(second.image_texture_bytes, 64);
+        let state = gl.recorded().expect("recording facade");
+        assert_eq!(state.count_of("create_texture"), 1);
+        assert_eq!(state.count_of("tex_image_2d"), 1);
+        assert_eq!(state.count_of("tex_sub_image_2d"), 0);
+        assert_eq!(state.count_of("delete_texture"), 1, "the primary's texture");
+        let keys: Vec<ImageKey> = renderer.image_textures.keys().copied().collect();
+        assert_eq!(keys, vec![ImageKey::new(BufferType::Alternate, 1)]);
+    }
+
+    #[test]
+    fn a_screen_switch_uploads_even_when_both_screens_share_one_pixel_buffer() {
+        // Pixel-pointer identity alone cannot tell the screens' images apart
+        // (a reused allocation looks the same), so the key has to.
+        let (gl, mut renderer) = init_renderer();
+        let palette = ImagePalette::default();
+        let mut atlas = GlyphAtlas::new(32, 128);
+
+        let mut images: HashMap<u64, InlineImage> = HashMap::new();
+        images.insert(1, filled_test_image(1, 3));
+        draw_images_on_screen(
+            &gl,
+            &mut renderer,
+            &mut atlas,
+            BufferType::Primary,
+            &images,
+            &palette,
+        );
+
+        if let Some(state) = gl.recorded() {
+            state.clear();
+        }
+        let switched = draw_images_on_screen(
+            &gl,
+            &mut renderer,
+            &mut atlas,
+            BufferType::Alternate,
+            &images,
+            &palette,
+        );
+
+        assert_eq!(switched.image_texture_bytes, 64, "uploaded, not reused");
+        assert_eq!(
+            gl.recorded()
+                .expect("recording facade")
+                .count_of("create_texture"),
+            1
+        );
+    }
+
+    #[test]
+    fn switching_screens_back_and_forth_keeps_one_screens_textures() {
+        let (gl, mut renderer) = init_renderer();
+        let palette = ImagePalette::default();
+        let mut atlas = GlyphAtlas::new(32, 128);
+        let mut images: HashMap<u64, InlineImage> = HashMap::new();
+        images.insert(1, filled_test_image(1, 4));
+        images.insert(2, filled_test_image(2, 5));
+
+        for screen in [
+            BufferType::Primary,
+            BufferType::Alternate,
+            BufferType::Primary,
+        ] {
+            draw_images_on_screen(&gl, &mut renderer, &mut atlas, screen, &images, &palette);
+            assert_eq!(renderer.image_textures.len(), 2, "bounded to one screen");
+            assert!(renderer.image_textures.keys().all(|k| k.screen == screen));
+        }
+
+        // A screen with no images frees everything.
+        draw_images_on_screen(
+            &gl,
+            &mut renderer,
+            &mut atlas,
+            BufferType::Alternate,
+            &HashMap::new(),
+            &palette,
+        );
+        assert!(renderer.image_textures.is_empty());
     }
 
     #[test]

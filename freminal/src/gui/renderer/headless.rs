@@ -55,6 +55,7 @@ use crate::gui::font_manager::FontManager;
 use crate::gui::ligature_shaping::LigatureShaping;
 use crate::gui::shaping::ShapingCache;
 use crate::gui::terminal::cursor_appearance::CursorAppearance;
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::cluster_table::ClusterTableView;
 use freminal_common::buffer_states::cursor::{ReverseVideo, StateColors};
 use freminal_common::buffer_states::format_tag::FormatTag;
@@ -705,6 +706,8 @@ impl HeadlessRenderer {
                 image_draw_order: &scene.draw_order,
                 image_layers: &scene.layers,
                 snap_images: &scene.images,
+                // A synthetic scene has the one screen.
+                active_screen: BufferType::Primary,
                 image_colors: &ImagePalette::default(),
                 viewport_width: vp_w,
                 viewport_height: vp_h,
@@ -781,6 +784,7 @@ impl HeadlessRenderer {
                 image_total_floats: self.last_images.verts.len(),
                 image_draw_order: &self.last_images.draw_order,
                 image_layers: &self.last_images.layers,
+                active_screen: BufferType::Primary,
                 viewport_width: vp_w,
                 viewport_height: vp_h,
                 cell_width: cell_width_f32,

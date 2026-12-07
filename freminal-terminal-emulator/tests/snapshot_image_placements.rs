@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
@@ -128,7 +129,7 @@ fn each_screen_has_its_own_list() {
 
     emu.handle_incoming_data(b"\x1b[?1049h");
     let alt = emu.build_snapshot();
-    assert!(alt.is_alternate_screen);
+    assert_eq!(alt.active_screen, BufferType::Alternate);
     assert!(
         alt.image_placements.is_empty(),
         "the primary screen's placement is not on the alternate screen"
@@ -141,7 +142,7 @@ fn each_screen_has_its_own_list() {
 
     emu.handle_incoming_data(b"\x1b[?1049l");
     let primary = emu.build_snapshot();
-    assert!(!primary.is_alternate_screen);
+    assert_eq!(primary.active_screen, BufferType::Primary);
     assert_eq!(listed_ids(&primary), vec![1]);
     assert!(!primary.image_placements[0].origin_row.is_alternate());
 }

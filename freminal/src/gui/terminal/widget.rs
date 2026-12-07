@@ -18,8 +18,9 @@ use crate::gui::{
 use crossbeam_channel::{Receiver, Sender};
 use freminal_common::{
     buffer_states::{
-        command_block::CommandStatus, modes::decscnm::ScreenInversion, pointer_shape::PointerShape,
-        progress::ProgressState, row_number::RowNumber, tchar::TChar, url::Url,
+        buffer_type::BufferType, command_block::CommandStatus, modes::decscnm::ScreenInversion,
+        pointer_shape::PointerShape, progress::ProgressState, row_number::RowNumber, tchar::TChar,
+        url::Url,
     },
     colors::ResolvedColors,
     config::{Config, MacosOptionAsAlt, UnfocusedCursorStyle},
@@ -29,7 +30,7 @@ use freminal_common::{
 use freminal_terminal_emulator::{
     InlineImage, LineWidth,
     io::{InputEvent, SearchCorpus},
-    snapshot::TerminalSnapshot,
+    snapshot::{ImageKey, TerminalSnapshot},
 };
 
 use egui::{self, Color32, Context, CursorIcon, Key, Pos2, Rect, Ui};
@@ -456,7 +457,7 @@ pub(super) fn compute_command_block_hover_rows(
 ) -> Option<(usize, usize)> {
     if !crate::gui::command_blocks::command_block_overlays_visible(
         command_blocks_config.enabled,
-        snap.is_alternate_screen,
+        snap.active_screen,
         !snap.command_blocks.is_empty(),
     ) {
         return None;
@@ -1352,6 +1353,11 @@ pub struct RenderState {
     /// Snapshot image map from the last full rebuild, cloned into `RenderState`
     /// so the `PaintCallback` closure (`Send`+`Sync`) can pass it to `draw_with_verts`.
     pub(super) snap_images: std::collections::HashMap<u64, InlineImage>,
+    /// The screen [`Self::snap_images`] belongs to (the snapshot's active
+    /// screen at the last full rebuild). The renderer keys its image
+    /// textures by screen and id, and cursor-only frames, which never upload
+    /// textures, bind the textures of this screen.
+    pub(super) snap_images_screen: BufferType,
     /// The pane's colours as of the last full rebuild, which palette-indexed
     /// images in [`Self::snap_images`] resolve through at texture upload,
     /// with a generation that advances exactly when they change (see
@@ -1494,6 +1500,7 @@ pub fn new_render_state(window_post: Arc<Mutex<WindowPostRenderer>>) -> Arc<Mute
         image_draw_order: Vec::new(),
         image_layers: ImageLayerRanges::EMPTY,
         snap_images: std::collections::HashMap::new(),
+        snap_images_screen: BufferType::Primary,
         image_palette: ImagePalette::default(),
         cursor_vert_range: None,
         cell_width_px: 0.0,
@@ -1840,7 +1847,7 @@ pub struct PaneRenderCache {
     /// Pointer identity of each visible image's *selected-frame* pixel
     /// buffer, as of the last full vertex rebuild.
     ///
-    /// Maps image id -> `Arc::as_ptr(..).addr()` of whichever `Arc<Vec<u8>>`
+    /// Maps image (screen and id) -> `Arc::as_ptr(..).addr()` of whichever `Arc<Vec<u8>>`
     /// was uploaded to the GPU (root `pixels` for still images, the
     /// GUI-selected animation frame for animated images — see
     /// `build_image_pixel_ptrs`). A store-only pixel mutation that changes no
@@ -1848,7 +1855,7 @@ pub struct PaneRenderCache {
     /// comparing this map against the current snapshot's pixel pointers
     /// detects the change and forces a full rebuild + texture re-upload even
     /// though `content_changed`/`image_frame_changed` stay false.
-    pub(super) last_rendered_image_pixel_ptrs: std::collections::HashMap<u64, usize>,
+    pub(super) last_rendered_image_pixel_ptrs: std::collections::HashMap<ImageKey, usize>,
     /// The cursor and cursor-text colours that the last full rebuild resolved
     /// palette-indexed images against, or `None` before the first rebuild (and
     /// after [`Self::invalidate_content`]).
@@ -2088,8 +2095,13 @@ impl Default for PaneRenderCache {
     }
 }
 
-/// Build a map of image id -> pointer address of the currently-*selected*
-/// frame's pixel buffer, for every image in `images`.
+/// Build a map of image (on `screen`, by id) -> pointer address of the
+/// currently-*selected* frame's pixel buffer, for every image in `images`,
+/// which is `screen`'s image map.
+///
+/// The key carries the screen so that a switch to the other screen changes the
+/// map even when an image of the same id happens to share a pixel buffer
+/// address (an allocation reused): the pane must repaint on a switch.
 ///
 /// This mirrors exactly which `Arc<Vec<u8>>` the full-rebuild path uploads to
 /// the GPU (see the `rs_ref.snap_images` frame-swap loop in `show()`): for an
@@ -2103,9 +2115,10 @@ impl Default for PaneRenderCache {
 /// the other full-rebuild triggers (`content_changed`, `image_frame_changed`,
 /// ...) would otherwise fire, and the GPU texture would go stale forever.
 fn build_image_pixel_ptrs(
+    screen: BufferType,
     images: &std::collections::HashMap<u64, InlineImage>,
     selected: impl Fn(u64) -> u32,
-) -> std::collections::HashMap<u64, usize> {
+) -> std::collections::HashMap<ImageKey, usize> {
     images
         .iter()
         .map(|(id, img)| {
@@ -2114,7 +2127,7 @@ fn build_image_pixel_ptrs(
             } else {
                 &img.pixels
             };
-            (*id, Arc::as_ptr(px).addr())
+            (ImageKey::new(screen, *id), Arc::as_ptr(px).addr())
         })
         .collect()
 }
@@ -2126,11 +2139,12 @@ fn build_image_pixel_ptrs(
 /// See [`build_image_pixel_ptrs`] for exactly which pixel buffer is compared
 /// per image.
 pub(super) fn image_pixels_changed(
+    screen: BufferType,
     images: &std::collections::HashMap<u64, InlineImage>,
     selected: impl Fn(u64) -> u32,
-    prev: &std::collections::HashMap<u64, usize>,
+    prev: &std::collections::HashMap<ImageKey, usize>,
 ) -> bool {
-    build_image_pixel_ptrs(images, selected) != *prev
+    build_image_pixel_ptrs(screen, images, selected) != *prev
 }
 
 /// Pixel geometry shared by every row-range rect a [`build_bounded_damage`]
@@ -3290,7 +3304,10 @@ impl FreminalTerminalWidget {
         // We also force one repaint on the frame the pointer leaves so the
         // clearing frame is guaranteed.
         let mut gutter_hovered = false;
-        if gutter_inset > 0.0 && command_blocks_config.enabled && !snap.is_alternate_screen {
+        if gutter_inset > 0.0
+            && command_blocks_config.enabled
+            && snap.active_screen == BufferType::Primary
+        {
             let gutter_hit_rect = egui::Rect::from_min_max(
                 pane_rect.min,
                 egui::pos2(terminal_rect.min.x, pane_rect.max.y),
@@ -3370,7 +3387,7 @@ impl FreminalTerminalWidget {
         let mut left_mouse_button_pressed_gutter = false;
         if gutter_inset > 0.0
             && command_blocks_config.enabled
-            && !snap.is_alternate_screen
+            && snap.active_screen == BufferType::Primary
             && !snap.command_blocks.is_empty()
             && !suppress_input
             && !context_menu_open
@@ -4172,6 +4189,7 @@ impl FreminalTerminalWidget {
                     // Clone the image map into RenderState so the PaintCallback
                     // (which must be Send+Sync+'static) can pass it to the renderer.
                     rs_ref.snap_images.clone_from(snap.images.as_ref());
+                    rs_ref.snap_images_screen = snap.active_screen;
                     // The colours palette-indexed images resolve through at
                     // upload. Built here, once per full rebuild, so a
                     // direct-colour pane pays one small copy and compare per
@@ -4192,7 +4210,8 @@ impl FreminalTerminalWidget {
                     // path (which reads `img.pixels`) needs the swapped frame.
                     for (id, img) in &mut rs_ref.snap_images {
                         if img.is_animated()
-                            && let Some(px) = img.frame_pixels(view_state.selected_frame(*id))
+                            && let Some(px) =
+                                img.frame_pixels(view_state.selected_frame(snap.active_screen, *id))
                         {
                             img.pixels = Arc::clone(px);
                         }
@@ -4264,7 +4283,9 @@ impl FreminalTerminalWidget {
                     // otherwise a one-off pixel mutation would pin the pane in
                     // the full-rebuild path forever.
                     cache.last_rendered_image_pixel_ptrs =
-                        build_image_pixel_ptrs(&snap.images, |id| view_state.selected_frame(id));
+                        build_image_pixel_ptrs(snap.active_screen, &snap.images, |id| {
+                            view_state.selected_frame(snap.active_screen, id)
+                        });
                     // The cursor colours the indexed-image textures resolve
                     // under as of this rebuild; see the field's doc for why
                     // only this block records it.
@@ -4543,6 +4564,7 @@ impl FreminalTerminalWidget {
                         // last time.
                         image_draw_order: &rs_ref.image_draw_order,
                         image_layers: &rs_ref.image_layers,
+                        active_screen: rs_ref.snap_images_screen,
                         viewport_width: vp.width_px,
                         viewport_height: vp.height_px,
                         cell_width: cw,
@@ -4602,6 +4624,7 @@ impl FreminalTerminalWidget {
                                     image_draw_order: &rs_ref.image_draw_order,
                                     image_layers: &rs_ref.image_layers,
                                     snap_images: &rs_ref.snap_images,
+                                    active_screen: rs_ref.snap_images_screen,
                                     image_colors: &rs_ref.image_palette,
                                     viewport_width: vp.width_px,
                                     viewport_height: vp.height_px,
@@ -4628,6 +4651,7 @@ impl FreminalTerminalWidget {
                                 image_draw_order: &rs_ref.image_draw_order,
                                 image_layers: &rs_ref.image_layers,
                                 snap_images: &rs_ref.snap_images,
+                                active_screen: rs_ref.snap_images_screen,
                                 image_colors: &rs_ref.image_palette,
                                 viewport_width: vp.width_px,
                                 viewport_height: vp.height_px,
@@ -4821,7 +4845,7 @@ impl FreminalTerminalWidget {
         // shifted right by the inset), so it never overlaps glyph cells.
         if gutter_inset > 0.0
             && command_blocks_config.enabled
-            && !snap.is_alternate_screen
+            && snap.active_screen == BufferType::Primary
             && !snap.command_blocks.is_empty()
         {
             let win_start = flat_window_start;
@@ -4893,7 +4917,7 @@ impl FreminalTerminalWidget {
             && gutter_inset > 0.0
             && crate::gui::command_blocks::command_block_overlays_visible(
                 command_blocks_config.enabled,
-                snap.is_alternate_screen,
+                snap.active_screen,
                 !snap.command_blocks.is_empty(),
             )
         {
@@ -6569,6 +6593,7 @@ mod render_state_tests {
             image_draw_order: Vec::new(),
             image_layers: ImageLayerRanges::EMPTY,
             snap_images: std::collections::HashMap::new(),
+            snap_images_screen: BufferType::Primary,
             image_palette: ImagePalette::default(),
             cell_width_px: 0.0,
             cell_height_px: 0.0,
@@ -6952,10 +6977,10 @@ mod image_pixels_changed_tests {
         let mut images = std::collections::HashMap::new();
         images.insert(1, still_image(1));
 
-        let prev = build_image_pixel_ptrs(&images, |_| 1);
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 1);
 
         assert!(
-            !image_pixels_changed(&images, |_| 1, &prev),
+            !image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
             "identical pixel pointers across frames must not trigger a rebuild"
         );
     }
@@ -6964,14 +6989,14 @@ mod image_pixels_changed_tests {
     fn still_image_pixel_replacement_is_flagged() {
         let mut images = std::collections::HashMap::new();
         images.insert(1, still_image(1));
-        let prev = build_image_pixel_ptrs(&images, |_| 1);
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 1);
 
         // Simulate a store-level mutation that replaces the root pixel
         // buffer with a new allocation (same id, new `Arc`).
         images.insert(1, still_image(1));
 
         assert!(
-            image_pixels_changed(&images, |_| 1, &prev),
+            image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
             "a new pixel Arc for the same image id must trigger a rebuild"
         );
     }
@@ -6982,7 +7007,7 @@ mod image_pixels_changed_tests {
         // animation whose playback clock has advanced to frame 2).
         let mut images = std::collections::HashMap::new();
         images.insert(1, animated_image(1));
-        let prev = build_image_pixel_ptrs(&images, |_| 2);
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 2);
 
         // `a=c` compose: overwrite frame 2's pixels with a new `Arc`,
         // in place, without touching any cell or `run_mode`.
@@ -6992,7 +7017,7 @@ mod image_pixels_changed_tests {
         }
 
         assert!(
-            image_pixels_changed(&images, |_| 2, &prev),
+            image_pixels_changed(BufferType::Primary, &images, |_| 2, &prev),
             "compose replacing the selected frame's pixels must trigger a rebuild"
         );
     }
@@ -7003,7 +7028,7 @@ mod image_pixels_changed_tests {
         // targets frame 2, which is not currently visible.
         let mut images = std::collections::HashMap::new();
         images.insert(1, animated_image(1));
-        let prev = build_image_pixel_ptrs(&images, |_| 1);
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 1);
 
         {
             let img = images.get_mut(&1).unwrap();
@@ -7011,8 +7036,27 @@ mod image_pixels_changed_tests {
         }
 
         assert!(
-            !image_pixels_changed(&images, |_| 1, &prev),
+            !image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
             "a mutation to a frame that isn't currently selected must not force a rebuild"
+        );
+    }
+
+    #[test]
+    fn a_screen_switch_to_a_same_id_image_sharing_its_pixels_is_flagged() {
+        // The same id on the other screen, even with the very same pixel
+        // buffer (an allocation reused), is a different image: the pane has to
+        // repaint when the screen changes.
+        let mut images = std::collections::HashMap::new();
+        images.insert(1, still_image(1));
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 1);
+
+        assert!(
+            image_pixels_changed(BufferType::Alternate, &images, |_| 1, &prev),
+            "the same id and pixels on the other screen must trigger a rebuild"
+        );
+        assert!(
+            !image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
+            "and the original screen still compares equal"
         );
     }
 
@@ -7020,19 +7064,19 @@ mod image_pixels_changed_tests {
     fn new_and_removed_image_ids_are_flagged() {
         let mut images = std::collections::HashMap::new();
         images.insert(1, still_image(1));
-        let prev = build_image_pixel_ptrs(&images, |_| 1);
+        let prev = build_image_pixel_ptrs(BufferType::Primary, &images, |_| 1);
 
         // A new image id appears.
         images.insert(2, still_image(2));
         assert!(
-            image_pixels_changed(&images, |_| 1, &prev),
+            image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
             "an added image id must trigger a rebuild"
         );
 
         // The original id disappears, leaving only the new one.
         images.remove(&1);
         assert!(
-            image_pixels_changed(&images, |_| 1, &prev),
+            image_pixels_changed(BufferType::Primary, &images, |_| 1, &prev),
             "a removed image id must trigger a rebuild"
         );
     }
