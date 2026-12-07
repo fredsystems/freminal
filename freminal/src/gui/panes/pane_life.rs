@@ -1,0 +1,246 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! The life cycle of a pane whose child may end while the pane stays open.
+//!
+//! A pane started with a hold policy keeps its place after its child exits and
+//! shows the child's last output.  Input meant for the child has no reader any
+//! more, so the first of it closes the pane instead.  [`PaneLife::gate_input`]
+//! is the one place that decision is made; every path that would send a key,
+//! text or paste to the child asks it first.
+
+use super::Pane;
+use crate::gui::pane_exit::PaneDeath;
+
+/// Where a pane is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneLife {
+    /// The child runs (or the pane closes itself when it ends).
+    Running,
+    /// The child has ended and the pane is held open, showing its last output.
+    Held,
+    /// Input meant for the ended child arrived at a held pane: the next
+    /// per-frame death poll ([`Pane::poll_exit`]) closes it.
+    CloseRequested,
+}
+
+/// What a path that would send input to a pane's child does with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneInputGate {
+    /// The child can read it: send it.
+    Send,
+    /// The pane is held and the child has ended: send nothing; the pane has
+    /// been marked to close.
+    CloseHeldPane,
+}
+
+/// What the per-frame death poll decides for a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneExit {
+    /// The pane stays open.
+    Keep,
+    /// The pane closes (its tab closes when it was the last pane, its window
+    /// when that was the last tab).
+    Close,
+}
+
+impl PaneLife {
+    /// Decide whether input meant for the pane's child may be sent.
+    ///
+    /// A running pane sends.  A held pane (or one already marked to close)
+    /// sends nothing and becomes [`PaneLife::CloseRequested`], so a key or a
+    /// paste dismisses it.  Every send path in the GUI calls this before it
+    /// writes a key, text, paste, dropped file or recalled command; freminal's
+    /// own bindings never reach it, and neither do mouse reports and focus
+    /// events, which are dropped for a held pane without closing it (see
+    /// [`PaneLife::accepts_reports`]).
+    ///
+    /// Input that does not come from the user's own gesture on this pane is
+    /// not gated here: a running pane's broadcast fan-out reaches a held pane's
+    /// `input_tx` directly, and the PTY thread drops it (the program is gone)
+    /// without closing the pane.
+    pub const fn gate_input(&mut self) -> PaneInputGate {
+        match *self {
+            Self::Running => PaneInputGate::Send,
+            Self::Held | Self::CloseRequested => {
+                *self = Self::CloseRequested;
+                PaneInputGate::CloseHeldPane
+            }
+        }
+    }
+
+    /// Whether mouse reports and focus events may be sent to the pane's child.
+    ///
+    /// `false` once the child has ended: there is nobody to report to, and
+    /// unlike keys these never close the pane.
+    #[must_use]
+    pub const fn accepts_reports(self) -> bool {
+        matches!(self, Self::Running)
+    }
+}
+
+impl Pane {
+    /// [`PaneLife::gate_input`] for this pane.
+    pub const fn gate_input(&mut self) -> PaneInputGate {
+        self.life.gate_input()
+    }
+
+    /// Poll this pane's death channel once and decide whether the pane closes.
+    ///
+    /// [`PaneDeath::Closed`] closes it.  [`PaneDeath::Held`] marks it held and
+    /// keeps it, unless the user already asked to close it, and forgets the
+    /// reaped child's pid.  A pane marked
+    /// [`PaneLife::CloseRequested`] closes.
+    pub fn poll_exit(&mut self) -> PaneExit {
+        match self.pty_dead_rx.try_recv() {
+            Ok(PaneDeath::Closed) => return PaneExit::Close,
+            Ok(PaneDeath::Held) => {
+                if self.life == PaneLife::Running {
+                    self.life = PaneLife::Held;
+                }
+                // The child has been reaped, so its pid may be reused by an
+                // unrelated process; nothing may read `/proc/<pid>/cwd` for it
+                // (new tabs, splits and layout saves start from the working
+                // directory the pane last reported instead).
+                self.child_pid = None;
+            }
+            Err(_) => {}
+        }
+        match self.life {
+            PaneLife::CloseRequested => PaneExit::Close,
+            PaneLife::Running | PaneLife::Held => PaneExit::Keep,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    use arc_swap::ArcSwap;
+    use crossbeam_channel::Sender;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+
+    use super::*;
+    use crate::gui::panes::PaneId;
+    use crate::gui::pty::{TabChannels, WindowCommandBudget};
+    use crate::gui::renderer::WindowPostRenderer;
+    use crate::gui::shell_history::new_seeded_history;
+
+    fn pane_with_death_sender() -> (Pane, Sender<PaneDeath>) {
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
+        let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
+        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
+        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded(1);
+        let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
+        let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
+        let channels = TabChannels {
+            arc_swap: Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty())),
+            input_tx,
+            window_cmd_rx,
+            clipboard_rx,
+            search_buffer_rx,
+            pty_dead_rx,
+            command_event_rx,
+            echo_off: Arc::new(AtomicBool::new(false)),
+            window_cmd_budget: WindowCommandBudget::default(),
+            child_pid: None,
+            history_seed: new_seeded_history(),
+            shell_program: None,
+        };
+        let pane = Pane::from_channels(
+            PaneId::first(),
+            channels,
+            Arc::new(Mutex::new(WindowPostRenderer::new())),
+            "held".to_owned(),
+        );
+        (pane, pty_dead_tx)
+    }
+
+    #[test]
+    fn a_new_pane_is_running_and_sends() {
+        let (mut pane, _tx) = pane_with_death_sender();
+        assert_eq!(pane.life, PaneLife::Running);
+        assert!(pane.life.accepts_reports());
+        assert_eq!(pane.gate_input(), PaneInputGate::Send);
+        assert_eq!(pane.life, PaneLife::Running);
+    }
+
+    #[test]
+    fn a_closed_death_closes_the_pane() {
+        let (mut pane, tx) = pane_with_death_sender();
+        assert_eq!(pane.poll_exit(), PaneExit::Keep);
+        tx.send(PaneDeath::Closed).unwrap();
+        assert_eq!(pane.poll_exit(), PaneExit::Close);
+    }
+
+    #[test]
+    fn a_held_death_forgets_the_reaped_childs_pid() {
+        let (mut pane, tx) = pane_with_death_sender();
+        pane.child_pid = Some(4242);
+        assert_eq!(pane.poll_exit(), PaneExit::Keep);
+        assert_eq!(pane.child_pid, Some(4242), "a running pane keeps its pid");
+
+        tx.send(PaneDeath::Held).unwrap();
+        assert_eq!(pane.poll_exit(), PaneExit::Keep);
+        assert_eq!(pane.child_pid, None, "a held pane has no child to look up");
+    }
+
+    #[test]
+    fn a_held_death_marks_the_pane_held_and_keeps_it() {
+        let (mut pane, tx) = pane_with_death_sender();
+        tx.send(PaneDeath::Held).unwrap();
+        assert_eq!(pane.poll_exit(), PaneExit::Keep);
+        assert_eq!(pane.life, PaneLife::Held);
+        assert!(!pane.life.accepts_reports());
+        // Polling again changes nothing.
+        assert_eq!(pane.poll_exit(), PaneExit::Keep);
+        assert_eq!(pane.life, PaneLife::Held);
+    }
+
+    #[test]
+    fn input_to_a_held_pane_closes_it_and_sends_nothing() {
+        let (mut pane, tx) = pane_with_death_sender();
+        tx.send(PaneDeath::Held).unwrap();
+        assert_eq!(pane.poll_exit(), PaneExit::Keep);
+
+        assert_eq!(pane.gate_input(), PaneInputGate::CloseHeldPane);
+        assert_eq!(pane.life, PaneLife::CloseRequested);
+        // The next poll performs the close through the usual path.
+        assert_eq!(pane.poll_exit(), PaneExit::Close);
+    }
+
+    #[test]
+    fn further_input_while_a_close_is_pending_still_sends_nothing() {
+        let (mut pane, tx) = pane_with_death_sender();
+        tx.send(PaneDeath::Held).unwrap();
+        pane.poll_exit();
+        assert_eq!(pane.gate_input(), PaneInputGate::CloseHeldPane);
+        assert_eq!(pane.gate_input(), PaneInputGate::CloseHeldPane);
+        assert_eq!(pane.life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn a_pending_close_is_not_undone_by_a_late_held_death() {
+        let (mut pane, tx) = pane_with_death_sender();
+        pane.life = PaneLife::CloseRequested;
+        tx.send(PaneDeath::Held).unwrap();
+        assert_eq!(pane.poll_exit(), PaneExit::Close);
+        assert_eq!(pane.life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn reports_are_dropped_for_a_held_pane_without_closing_it() {
+        let (mut pane, tx) = pane_with_death_sender();
+        tx.send(PaneDeath::Held).unwrap();
+        pane.poll_exit();
+
+        assert!(!pane.life.accepts_reports());
+        assert_eq!(pane.life, PaneLife::Held);
+        assert_eq!(pane.poll_exit(), PaneExit::Keep);
+    }
+}

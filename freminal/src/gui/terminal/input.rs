@@ -55,6 +55,7 @@ use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
 use crate::gui::panes::copy_request::SelectionAfterCopy;
+use crate::gui::panes::{PaneInputGate, PaneLife};
 
 /// Build an [`InputEvent::ScrollOffset`] for a target raw scroll offset,
 /// computing the fold-aware `extra_rows` the renderer needs at that offset.
@@ -441,11 +442,12 @@ pub fn drain_pending_raw_keys(
     snap: &TerminalSnapshot,
     super_pressed: bool,
     key_broadcast_targets: &[Sender<InputEvent>],
+    pane_life: &mut PaneLife,
 ) {
     if pending.is_empty() {
         return;
     }
-    let modes = InputModes::from_snapshot(snap);
+    let modes = InputModes::for_pane(snap, *pane_life);
     // Kitty keyboard protocol: key *releases* are reported only when
     // `REPORT_EVENT_TYPES` (bit 1) is set. Without it the encoder falls back
     // to the legacy press encoding for a release, so forwarding one emits a
@@ -453,7 +455,7 @@ pub fn drain_pending_raw_keys(
     // presses. The egui key path already gates on exactly this
     // (`kkp & 2 != 0`, see the release block in `write_input_to_terminal`);
     // the raw-key path was missing the same guard.
-    let report_event_types = snap.kitty_keyboard_flags & 2 != 0;
+    let report_event_types = modes.kitty_keyboard_flags & 2 != 0;
     for (event, mods) in pending.drain(..) {
         let Some(codepoint) = kitty_keycode_to_codepoint(event.key_code) else {
             continue;
@@ -504,6 +506,14 @@ pub fn drain_pending_raw_keys(
         };
 
         if bytes.is_empty() {
+            continue;
+        }
+
+        // A held pane's child has ended: a key press closes the pane instead
+        // of being sent. A release never reaches this point for a held pane
+        // (its keyboard flags are 0, so no release is reported), and must not
+        // close it.
+        if event.pressed && pane_life.gate_input() == PaneInputGate::CloseHeldPane {
             continue;
         }
 
@@ -1164,6 +1174,22 @@ impl InputModes {
             kitty_keyboard_flags: snap.kitty_keyboard_flags,
         }
     }
+
+    /// The input-encoding modes in force for a pane in `life`.
+    ///
+    /// A held pane's program has ended, so the kitty keyboard flags it left
+    /// set have no listener: its keyboard protocol counts as legacy (flags 0),
+    /// as its mouse tracking counts as off. Key releases and modifier-only
+    /// presses then produce no bytes, so they cannot close the pane before a
+    /// shortcut such as Ctrl+Shift+C completes; only a key that would be typed
+    /// in a plain terminal does.
+    pub(super) const fn for_pane(snap: &TerminalSnapshot, life: PaneLife) -> Self {
+        let mut modes = Self::from_snapshot(snap);
+        if !life.accepts_reports() {
+            modes.kitty_keyboard_flags = 0;
+        }
+        modes
+    }
 }
 
 /// Collect all bytes from a slice of `TerminalInput` values into a single
@@ -1550,6 +1576,11 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     pub(super) snap: &'a TerminalSnapshot,
     pub(super) input_tx: &'a Sender<InputEvent>,
     pub(super) view_state: &'a mut ViewState,
+    /// The pane's life state. Every key, text or dropped input this call would
+    /// send to the child goes through [`PaneLife::gate_input`] first; a held
+    /// pane (child ended) is marked to close instead and nothing is sent, and
+    /// mouse reports and focus events are dropped for it.
+    pub(super) pane_life: &'a mut PaneLife,
     pub(super) character_size_x: f32,
     pub(super) character_size_y: f32,
     /// `ctx.pixels_per_point()` for this frame. Needed to
@@ -1806,6 +1837,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         snap,
         input_tx,
         view_state,
+        pane_life,
         character_size_x,
         character_size_y,
         pixels_per_point,
@@ -1867,7 +1899,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     // to the PTY — the visible content is historical, not the live terminal
     // output the PTY application expects mouse coordinates to refer to.
     // Standard terminal emulator behavior (xterm, kitty, WezTerm, etc.).
-    let effective_mouse_tracking = if view_state.scroll_offset > 0 {
+    //
+    // A held pane's program has ended, so whatever tracking mode it left on
+    // has no listener: the pane is treated as having none, which leaves clicks,
+    // drags and selection to the terminal and reports nothing.
+    let effective_mouse_tracking = if view_state.scroll_offset > 0 || !pane_life.accepts_reports() {
         &MouseTrack::NoTracking
     } else {
         &snap.mouse_tracking
@@ -1937,7 +1973,10 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             ..
         } = event
         {
-            let kkp = snap.kitty_keyboard_flags;
+            // A held pane's flags are forced to 0 (see `InputModes::for_pane`),
+            // so a release is never reported for it and never closes it.
+            let release_modes = InputModes::for_pane(snap, *pane_life);
+            let kkp = release_modes.kitty_keyboard_flags;
             if kkp & 2 != 0
                 && kkp & (1 | 8) != 0
                 && let Some(ti) = egui_key_to_terminal_input(*key, *modifiers, super_pressed)
@@ -1946,7 +1985,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     event_type: KeyEventType::Release,
                     associated_text: None,
                 };
-                let modes = InputModes::from_snapshot(snap);
+                let modes = release_modes;
                 send_terminal_inputs(std::slice::from_ref(&ti), input_tx, &modes, &release_meta);
                 // Broadcast: mirror the KKP release sequence to the
                 // other panes. Each pane shares the same KKP mode here, so
@@ -2488,12 +2527,15 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             }
             Event::WindowFocused(focused) => {
                 // Forward focus change to the PTY consumer thread so it can
-                // send the focus-reporting escape sequence if enabled.
-                send_or_log!(
-                    input_tx,
-                    InputEvent::FocusChange(*focused),
-                    "Failed to send focus change event"
-                );
+                // send the focus-reporting escape sequence if enabled. A held
+                // pane's child has ended, so there is nobody to tell.
+                if pane_life.accepts_reports() {
+                    send_or_log!(
+                        input_tx,
+                        InputEvent::FocusChange(*focused),
+                        "Failed to send focus change event"
+                    );
+                }
 
                 if !*focused {
                     view_state.mouse_position = None;
@@ -3021,7 +3063,13 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 }
 
                 // Mouse tracking is off or no mouse position tracked — handle
-                // scroll ourselves.
+                // scroll ourselves. On the alternate screen that means turning
+                // the wheel into arrow keys for the program, which a held pane
+                // no longer has: the wheel is dropped there without closing
+                // the pane (the primary screen still scrolls its scrollback).
+                if snap.is_alternate_screen && !pane_life.accepts_reports() {
+                    continue;
+                }
                 handle_scroll_fallback(
                     scroll_amount_to_do,
                     character_size_y,
@@ -3041,22 +3089,32 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
 
             // Capture encoded bytes for recording before sending.
             let encoded = raw_report.unwrap_or_else(|| {
-                let modes = InputModes::from_snapshot(snap);
+                let modes = InputModes::for_pane(snap, *pane_life);
                 encode_terminal_inputs(&inputs, &modes, &event_meta)
             });
 
-            if !encoded.is_empty()
-                && let Err(e) = input_tx.send(InputEvent::Key(encoded.clone()))
-            {
-                error!("Failed to send key input to PTY consumer: {e}");
+            // A key or typed text closes a held pane instead of being sent,
+            // and is not broadcast either. A mouse report (`raw_report`) never
+            // arises for a held pane: its effective mouse tracking is off.
+            let may_send = encoded.is_empty() || pane_life.gate_input() == PaneInputGate::Send;
+
+            if may_send {
+                if !encoded.is_empty()
+                    && let Err(e) = input_tx.send(InputEvent::Key(encoded.clone()))
+                {
+                    error!("Failed to send key input to PTY consumer: {e}");
+                }
+
+                // Broadcast: mirror this keyboard/paste payload to every
+                // other pane in the tab. The encoded bytes already carry the
+                // active pane's bracketed-paste / cursor-key wrapping.
+                broadcast_key_bytes(key_broadcast_targets, &encoded);
             }
 
-            // Broadcast: mirror this keyboard/paste payload to every
-            // other pane in the tab. The encoded bytes already carry the
-            // active pane's bracketed-paste / cursor-key wrapping.
-            broadcast_key_bytes(key_broadcast_targets, &encoded);
-
-            // Emit recording event for keyboard input.
+            // Emit recording event for keyboard input. This is emitted even
+            // when the input was gated above and not sent: the recording logs
+            // the user's gesture (which, for a held pane, closed it), not what
+            // reached the program.
             if let Some(ctx) = recording_ctx {
                 // For paste events, emit ClipboardPaste instead of KeyboardInput.
                 if let Event::Paste(text) = event {
@@ -3838,7 +3896,7 @@ mod input_modes_s8c1t_tests {
             RawKeyMods::default(),
         )];
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut PaneLife::Running);
 
         let Ok(InputEvent::Key(bytes)) = rx.try_recv() else {
             panic!("expected one key report");
@@ -3948,7 +4006,7 @@ mod raw_key_tests {
             RawKeyMods::default(),
         )];
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut PaneLife::Running);
 
         assert!(
             rx.try_recv().is_err(),
@@ -3987,7 +4045,7 @@ mod raw_key_tests {
                 ),
             ];
 
-            drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+            drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut PaneLife::Running);
 
             let mut sent = Vec::new();
             while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
@@ -4026,7 +4084,7 @@ mod raw_key_tests {
             ),
         ];
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut PaneLife::Running);
 
         let mut sent = Vec::new();
         while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
@@ -4066,7 +4124,7 @@ mod raw_key_tests {
             ),
         ];
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut PaneLife::Running);
 
         let mut sent = Vec::new();
         while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
@@ -4090,7 +4148,7 @@ mod raw_key_tests {
             RawKeyMods::default(),
         )];
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut PaneLife::Running);
 
         assert_eq!(pending, []);
         assert!(rx.try_recv().is_err());
@@ -4102,7 +4160,7 @@ mod raw_key_tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut pending: Vec<(RawKeyEvent, RawKeyMods)> = Vec::new();
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut PaneLife::Running);
 
         assert!(rx.try_recv().is_err());
     }
@@ -4123,7 +4181,7 @@ mod raw_key_tests {
             RawKeyMods::default(),
         )];
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut PaneLife::Running);
 
         match rx.try_recv() {
             Ok(InputEvent::Key(bytes)) => assert_eq!(bytes, b"7"),
@@ -4145,7 +4203,7 @@ mod raw_key_tests {
             RawKeyMods::default(),
         )];
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut PaneLife::Running);
         assert!(rx.try_recv().is_err());
     }
 
@@ -4198,7 +4256,7 @@ mod application_keypad_tests {
             },
             RawKeyMods::default(),
         )];
-        drain_pending_raw_keys(&mut pending, &tx, snap, false, &[]);
+        drain_pending_raw_keys(&mut pending, &tx, snap, false, &[], &mut PaneLife::Running);
         let mut sent = Vec::new();
         while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
             sent.extend(bytes);
@@ -4467,6 +4525,7 @@ mod pointer_moved_frame_path_tests {
         let binding_map = BindingMap::default();
 
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap,
             input_tx: &input_tx,
@@ -4537,6 +4596,7 @@ mod pointer_moved_frame_path_tests {
         let binding_map = BindingMap::default();
 
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap: &snap,
             input_tx: &input_tx,
@@ -4598,6 +4658,7 @@ mod pointer_moved_frame_path_tests {
             .events
             .push(Event::PointerMoved(egui::pos2(10.0, 10.0)));
         let result = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap: &snap,
             input_tx: &input_tx,
@@ -4638,6 +4699,7 @@ mod pointer_moved_frame_path_tests {
             .push(Event::PointerMoved(egui::pos2(11.0, 10.0)));
 
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap: &snap,
             input_tx: &input_tx,
@@ -4777,6 +4839,7 @@ mod alt_text_tests {
         input_state.raw.events.extend(events);
         input_state.modifiers = final_mods;
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap,
             input_tx: &input_tx,
@@ -5244,6 +5307,7 @@ mod alt_text_tests {
         input_state.modifiers = ALT;
         let snap = snapshot_after(b"");
         let result = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap: &snap,
             input_tx: &input_tx,
@@ -5273,6 +5337,7 @@ mod alt_text_tests {
         // A frame with no events still records the modifiers (Alt released).
         let idle = InputState::default();
         let result = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &idle,
             snap: &snap,
             input_tx: &input_tx,
@@ -5331,6 +5396,7 @@ mod mouse_report_raw_path_tests {
         input_state.raw.events.extend(events);
         let binding_map = BindingMap::default();
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap,
             input_tx: &input_tx,
@@ -5503,6 +5569,7 @@ mod logical_row_seam_tests {
         input_state.raw.events.extend(events);
         let binding_map = BindingMap::default();
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap,
             input_tx: &input_tx,
@@ -5960,6 +6027,7 @@ mod super_hold_state_tests {
         input_state.raw.events.extend(events);
         let binding_map = BindingMap::default();
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap: &snap,
             input_tx: &input_tx,
@@ -6294,6 +6362,7 @@ mod zoom_wheel_tests {
         input_state.raw.events.extend(events);
         let binding_map = BindingMap::default();
         let result = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap,
             input_tx: &input_tx,
@@ -6730,5 +6799,444 @@ mod zoom_wheel_tests {
                 assert_eq!(sent.len(), 1, "{modifiers:?}: the scroll offset update");
             }
         }
+    }
+}
+
+/// A held pane (its child has ended) takes no input: a key or typed text
+/// closes it and sends nothing; its mouse tracking counts as off, so nothing is
+/// reported and selection works locally; the wheel never becomes arrow keys;
+/// freminal's bound actions still run.
+#[cfg(test)]
+mod held_pane_input_tests {
+    use super::*;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+
+    fn snapshot(tracking: MouseTrack) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = tracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap
+    }
+
+    /// What one `write_input_to_terminal` pass did.
+    struct Driven {
+        sent: Vec<InputEvent>,
+        deferred: Vec<KeyAction>,
+        view_state: ViewState,
+    }
+
+    /// Run `write_input_to_terminal` over `events` for a pane in `life`.
+    fn drive_on(snap: &TerminalSnapshot, events: Vec<Event>, life: &mut PaneLife) -> Driven {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut view_state = ViewState::new();
+        let mut input_state = InputState::default();
+        input_state.raw.events = events;
+        let binding_map = BindingMap::default();
+
+        let result = write_input_to_terminal(WriteInputParams {
+            pane_life: life,
+            input: &input_state,
+            snap,
+            input_tx: &input_tx,
+            view_state: &mut view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: PaneFocus::Active,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                previous_key: None,
+                scroll_amount: 0.0,
+                text_modifiers: Modifiers::NONE,
+            },
+        });
+
+        Driven {
+            sent: input_rx.try_iter().collect(),
+            deferred: result.deferred_actions,
+            view_state,
+        }
+    }
+
+    /// As [`drive_on`] with mouse tracking on, the usual case for these tests.
+    fn drive(events: Vec<Event>, life: &mut PaneLife) -> (Vec<InputEvent>, Vec<KeyAction>) {
+        let driven = drive_on(&snapshot(MouseTrack::XtMseBtn), events, life);
+        (driven.sent, driven.deferred)
+    }
+
+    fn typed(text: &str) -> Event {
+        Event::Text(text.to_owned())
+    }
+
+    fn press_at(x: f32) -> Event {
+        Event::PointerButton {
+            pos: egui::pos2(x, 40.0),
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    fn release_at(x: f32) -> Event {
+        Event::PointerButton {
+            pos: egui::pos2(x, 40.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    fn click() -> Event {
+        press_at(36.0)
+    }
+
+    /// A press, a drag to the right and the release: the gesture that selects
+    /// text when no mouse tracking is in force.
+    fn click_and_drag() -> Vec<Event> {
+        vec![
+            press_at(36.0),
+            Event::PointerMoved(egui::pos2(100.0, 40.0)),
+            release_at(100.0),
+        ]
+    }
+
+    fn wheel_up() -> Event {
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 16.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    #[test]
+    fn typed_text_is_sent_to_a_running_pane() {
+        let mut life = PaneLife::Running;
+        let (sent, _) = drive(vec![typed("x")], &mut life);
+        assert!(matches!(sent.as_slice(), [InputEvent::Key(b)] if b == b"x"));
+        assert_eq!(life, PaneLife::Running);
+    }
+
+    #[test]
+    fn typed_text_closes_a_held_pane_and_sends_nothing() {
+        let mut life = PaneLife::Held;
+        let (sent, _) = drive(vec![typed("x")], &mut life);
+        assert!(sent.is_empty(), "nothing reaches the PTY: {sent:?}");
+        assert_eq!(life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn a_key_press_closes_a_held_pane_and_sends_nothing() {
+        let mut life = PaneLife::Held;
+        let key = Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let (sent, _) = drive(vec![key], &mut life);
+        assert!(sent.is_empty(), "nothing reaches the PTY: {sent:?}");
+        assert_eq!(life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn a_mouse_click_is_reported_to_a_running_pane() {
+        let mut life = PaneLife::Running;
+        let (sent, _) = drive(vec![click()], &mut life);
+        assert_eq!(sent.len(), 1, "the click is reported: {sent:?}");
+    }
+
+    #[test]
+    fn a_running_pane_with_tracking_reports_a_drag_and_selects_nothing() {
+        let mut life = PaneLife::Running;
+        let driven = drive_on(&snapshot(MouseTrack::XtMseBtn), click_and_drag(), &mut life);
+        assert!(!driven.sent.is_empty(), "the gesture is reported");
+        assert!(!driven.view_state.selection.has_selection());
+    }
+
+    #[test]
+    fn a_held_pane_selects_locally_whatever_tracking_it_left_on() {
+        let mut life = PaneLife::Held;
+        let driven = drive_on(&snapshot(MouseTrack::XtMseBtn), click_and_drag(), &mut life);
+        assert!(
+            driven.sent.is_empty(),
+            "nothing is reported: {:?}",
+            driven.sent
+        );
+        assert!(
+            driven.view_state.selection.has_selection(),
+            "the drag selects text as on a pane without tracking"
+        );
+        assert_eq!(life, PaneLife::Held, "selecting does not close the pane");
+    }
+
+    #[test]
+    fn a_focus_event_is_dropped_for_a_held_pane_without_closing_it() {
+        let mut life = PaneLife::Held;
+        let (sent, _) = drive(vec![Event::WindowFocused(true)], &mut life);
+        assert!(sent.is_empty(), "no focus event is sent: {sent:?}");
+        assert_eq!(life, PaneLife::Held);
+
+        let mut life = PaneLife::Running;
+        let (sent, _) = drive(vec![Event::WindowFocused(true)], &mut life);
+        assert!(matches!(sent.as_slice(), [InputEvent::FocusChange(true)]));
+    }
+
+    /// The alternate-screen wheel becomes arrow keys for a running program.
+    #[test]
+    fn the_alternate_screen_wheel_sends_arrow_keys_to_a_running_pane() {
+        let mut snap = snapshot(MouseTrack::NoTracking);
+        snap.is_alternate_screen = true;
+        let mut life = PaneLife::Running;
+        let driven = drive_on(&snap, vec![wheel_up()], &mut life);
+        assert!(
+            driven.sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            "arrow keys are sent: {:?}",
+            driven.sent
+        );
+    }
+
+    /// There is no program left to receive them: the wheel is dropped on a held
+    /// pane's alternate screen, and does not close the pane.
+    #[test]
+    fn the_alternate_screen_wheel_is_dropped_for_a_held_pane() {
+        let mut snap = snapshot(MouseTrack::XtMseBtn);
+        snap.is_alternate_screen = true;
+        let mut life = PaneLife::Held;
+        let driven = drive_on(&snap, vec![wheel_up()], &mut life);
+        assert!(driven.sent.is_empty(), "nothing is sent: {:?}", driven.sent);
+        assert_eq!(life, PaneLife::Held);
+    }
+
+    /// Scrollback is the pane's own, so the wheel still scrolls it when held.
+    #[test]
+    fn the_primary_screen_wheel_still_scrolls_a_held_pane() {
+        let mut snap = snapshot(MouseTrack::XtMseBtn);
+        snap.max_scroll_offset = 100;
+        let mut life = PaneLife::Held;
+        let driven = drive_on(&snap, vec![wheel_up()], &mut life);
+        assert!(
+            driven
+                .sent
+                .iter()
+                .any(|e| matches!(e, InputEvent::ScrollOffset { offset, .. } if *offset > 0)),
+            "the scroll window is moved up: {:?}",
+            driven.sent
+        );
+        assert!(driven.view_state.scroll_offset > 0);
+        assert_eq!(life, PaneLife::Held);
+    }
+
+    #[test]
+    fn a_bound_action_still_dispatches_on_a_held_pane() {
+        let mut life = PaneLife::Held;
+        let (sent, deferred) = drive(
+            vec![Event::Key {
+                key: Key::T,
+                physical_key: Some(Key::T),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+            }],
+            &mut life,
+        );
+        assert!(sent.is_empty(), "a bound action sends no key: {sent:?}");
+        assert_eq!(
+            deferred,
+            vec![KeyAction::NewTab],
+            "the binding still dispatches"
+        );
+        assert_eq!(life, PaneLife::Held, "and does not close the pane");
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn release(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    type RawKey = (
+        freminal_windowing::RawKeyEvent,
+        freminal_windowing::RawKeyMods,
+    );
+
+    fn with_kitty_flags(flags: u32) -> TerminalSnapshot {
+        let mut snap = snapshot(MouseTrack::NoTracking);
+        snap.kitty_keyboard_flags = flags;
+        snap
+    }
+
+    /// A running program that asked for key releases gets them; the control
+    /// for the held-pane test below.
+    #[test]
+    fn a_running_pane_with_release_reporting_is_sent_the_release() {
+        let mut life = PaneLife::Running;
+        let driven = drive_on(
+            &with_kitty_flags(0b11),
+            vec![release(Key::A, Modifiers::NONE)],
+            &mut life,
+        );
+        assert!(
+            driven.sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            "the release is reported: {:?}",
+            driven.sent
+        );
+    }
+
+    /// The program that asked for key releases is gone: releasing the keys of
+    /// a shortcut after it ran must not close the pane.
+    #[test]
+    fn releasing_a_bound_key_does_not_close_a_held_pane() {
+        let mut life = PaneLife::Held;
+        let chord = Modifiers::CTRL | Modifiers::SHIFT;
+        let driven = drive_on(
+            &with_kitty_flags(0b11),
+            vec![
+                press(Key::C, chord),
+                release(Key::C, chord),
+                release(Key::C, Modifiers::NONE),
+            ],
+            &mut life,
+        );
+        assert!(driven.sent.is_empty(), "nothing is sent: {:?}", driven.sent);
+        assert_eq!(life, PaneLife::Held);
+    }
+
+    /// With report-all-keys a bare Ctrl or Shift press would encode as a key
+    /// of its own; for a held pane they encode nothing, so the chord that
+    /// follows still runs and the pane stays open.
+    #[test]
+    fn modifier_presses_before_a_chord_do_not_close_a_held_pane() {
+        let mut life = PaneLife::Held;
+        let driven = drive_on(
+            &with_kitty_flags(8),
+            vec![
+                press(Key::ControlLeft, Modifiers::CTRL),
+                press(Key::ShiftLeft, Modifiers::CTRL | Modifiers::SHIFT),
+                press(Key::T, Modifiers::CTRL | Modifiers::SHIFT),
+            ],
+            &mut life,
+        );
+        assert!(driven.sent.is_empty(), "nothing is sent: {:?}", driven.sent);
+        assert_eq!(driven.deferred, vec![KeyAction::NewTab]);
+        assert_eq!(life, PaneLife::Held);
+    }
+
+    /// The same bare modifier press is a key for a running program that asked
+    /// for it.
+    #[test]
+    fn a_running_pane_with_report_all_keys_is_sent_a_bare_modifier() {
+        let mut life = PaneLife::Running;
+        let driven = drive_on(
+            &with_kitty_flags(8),
+            vec![press(Key::ControlLeft, Modifiers::CTRL)],
+            &mut life,
+        );
+        assert!(
+            driven.sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            "{:?}",
+            driven.sent
+        );
+    }
+
+    /// A key that a plain terminal would type still closes the held pane, the
+    /// kitty flags the dead program left notwithstanding.
+    #[test]
+    fn a_printable_key_still_closes_a_held_pane_whatever_flags_it_left() {
+        for flags in [0b11, 8] {
+            let mut life = PaneLife::Held;
+            let driven = drive_on(&with_kitty_flags(flags), vec![typed("x")], &mut life);
+            assert!(driven.sent.is_empty(), "flags {flags}: {:?}", driven.sent);
+            assert_eq!(life, PaneLife::CloseRequested, "flags {flags}");
+        }
+    }
+
+    fn raw_press(key_code: winit::keyboard::KeyCode) -> RawKey {
+        (
+            freminal_windowing::RawKeyEvent {
+                key_code,
+                pressed: true,
+                repeat: false,
+            },
+            freminal_windowing::RawKeyMods::default(),
+        )
+    }
+
+    fn raw_release(key_code: winit::keyboard::KeyCode) -> RawKey {
+        (
+            freminal_windowing::RawKeyEvent {
+                key_code,
+                pressed: false,
+                repeat: false,
+            },
+            freminal_windowing::RawKeyMods::default(),
+        )
+    }
+
+    /// The raw-key path (keys egui never sees) has the same rule: a release
+    /// and a modifier press close nothing; a key press does.
+    #[test]
+    fn raw_key_releases_and_modifier_presses_do_not_close_a_held_pane() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let snap = with_kitty_flags(0b1011);
+        let mut pending = vec![
+            raw_release(winit::keyboard::KeyCode::Numpad1),
+            raw_press(winit::keyboard::KeyCode::ShiftLeft),
+        ];
+        let mut life = PaneLife::Held;
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut life);
+        assert!(rx.try_recv().is_err(), "nothing is sent");
+        assert_eq!(life, PaneLife::Held);
+
+        let mut pending = vec![raw_press(winit::keyboard::KeyCode::Numpad1)];
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut life);
+        assert!(rx.try_recv().is_err(), "nothing is sent");
+        assert_eq!(life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn a_raw_key_closes_a_held_pane_and_sends_nothing() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let snap = snapshot(MouseTrack::XtMseBtn);
+        let mut pending = vec![(
+            freminal_windowing::RawKeyEvent {
+                key_code: winit::keyboard::KeyCode::Numpad1,
+                pressed: true,
+                repeat: false,
+            },
+            freminal_windowing::RawKeyMods::default(),
+        )];
+        let mut life = PaneLife::Held;
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut life);
+        assert!(rx.try_recv().is_err(), "nothing reaches the PTY");
+        assert_eq!(life, PaneLife::CloseRequested);
     }
 }

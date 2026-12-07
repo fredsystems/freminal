@@ -26,6 +26,7 @@ use super::frame_drain::{
 };
 use super::geometry_interop;
 use super::menu_bar_visibility::MenuBarVisibility;
+use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::panes;
 use super::pointer_motion::{
     self, PaneSnapshotInputs, PointerMotionInputs, PointerObservations,
@@ -35,6 +36,7 @@ use super::pointer_motion::{
 use super::published_frame_state::PanePointerPublication;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
+use super::session::{StartupSource, startup_source};
 use super::settings_dispatch::option_as_alt_for;
 use super::tabs::{Tab, TabManager};
 use super::terminal::cursor_appearance::{
@@ -1057,6 +1059,7 @@ impl freminal_windowing::App for FreminalGui {
                 &repaint_handle,
                 initial_size,
                 super::pty::PtyTabConfig {
+                    spawn: pane_spawn_choice(PaneSpawnSite::NewWindow, &self.args),
                     cwd: None,
                     shell_override: None,
                     extra_env: None,
@@ -3218,6 +3221,7 @@ impl freminal_windowing::App for FreminalGui {
                             &key_broadcast_targets,
                             &present_region_for_panes,
                             split_border_hover,
+                            &mut pane.life,
                         )
                     });
                 #[cfg(feature = "frame-profiling")]
@@ -3302,6 +3306,7 @@ impl freminal_windowing::App for FreminalGui {
                             &pane_snap,
                             super_pressed,
                             &key_broadcast_targets,
+                            &mut pane.life,
                         );
                     }
                 }
@@ -3341,11 +3346,12 @@ impl freminal_windowing::App for FreminalGui {
                         }
                         PaletteAction::Submit(text) => {
                             let len = text.len();
-                            let ok = crate::gui::command_history::send_command_text(
-                                &pane.input_tx,
-                                &text,
-                            );
-                            if !ok {
+                            // A recalled command is input meant for the
+                            // program: a held pane closes instead of
+                            // receiving it.
+                            if crate::gui::command_history::submit_command_text(pane, &text)
+                                == crate::gui::command_history::CommandSubmit::SendFailed
+                            {
                                 crate::gui::command_history::log_submit_failure(pane_id, len);
                             }
                             pane.view_state.command_history.close();
@@ -3353,6 +3359,11 @@ impl freminal_windowing::App for FreminalGui {
                         }
                     }
                 }
+
+                // A key, drop or recalled command for a held pane's ended
+                // program marked it to close above; the next frame closes it,
+                // so make sure that frame runs.
+                win.follow_up.request_for_held_close(pane.life);
 
                 // Focus transfer: a non-active pane is focused either
                 // by an explicit left-click or (when focus-follows-mouse is
@@ -4685,6 +4696,11 @@ impl freminal_windowing::App for FreminalGui {
         let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(pane_id) else {
             return;
         };
+        // A held pane's child has ended: motion reports are dropped, and
+        // unlike keys they never close the pane.
+        if !pane.life.accepts_reports() {
+            return;
+        }
         let snap = pane.arc_swap.load();
         crate::gui::terminal::pty_mouse_report::maybe_send_immediate_motion_report(
             &mut pane.view_state,
@@ -4964,6 +4980,7 @@ impl FreminalGui {
             &repaint_handle,
             initial_size,
             super::pty::PtyTabConfig {
+                spawn: pane_spawn_choice(PaneSpawnSite::Startup, &self.args),
                 cwd: first_tab_cwd.as_deref(),
                 shell_override: None,
                 extra_env: None,
@@ -5209,7 +5226,7 @@ impl FreminalGui {
                 position: extra_window.position.map(<[i32; 2]>::into),
                 transparent: true,
                 icon: self.icon.clone(),
-                app_id: Some("freminal".into()),
+                app_id: Some(self.args.window_app_id().to_owned()),
                 option_as_alt: option_as_alt_for(self.config.keyboard.macos_option_as_alt),
             });
         }
@@ -5238,9 +5255,12 @@ impl FreminalGui {
     /// Resolve the startup layout or session-restore source to a
     /// `ResolvedLayout`, if any applies.
     ///
-    /// Tries in priority order:
-    /// 1. `--layout` CLI flag
-    /// 2. `startup.layout` in config
+    /// The source is chosen by [`startup_source`], the same decision
+    /// `will_layout_or_restore_apply` uses.  In priority order:
+    /// 1. `--layout`, with the trailing command-line arguments as the
+    ///    layout's positionals (`$1`, `$2`)
+    /// 2. `startup.layout` in config, with no positionals; skipped when a
+    ///    command was given on the command line
     /// 3. `last_session.toml` when `startup.restore_last_session` is on
     ///    and neither a positional command nor `--working-directory` was
     ///    supplied.
@@ -5249,70 +5269,81 @@ impl FreminalGui {
     /// fails.  On failure, pushes an error toast so the caller can fall
     /// back to a default PTY.
     fn resolve_startup_layout_or_session(&self) -> Option<freminal_common::layout::ResolvedLayout> {
-        // Priority 1 + 2: --layout / startup.layout.
-        if let Some(name_or_path) = self
-            .args
-            .layout
-            .clone()
-            .or_else(|| self.config.startup.layout.clone())
-        {
-            let path = Self::resolve_startup_layout_path(&name_or_path);
-            let positional: Vec<String> = self
-                .args
-                .layout_vars
-                .iter()
-                .filter(|s| !s.contains('='))
-                .cloned()
-                .collect();
-            let var_map = self.args.layout_var_map();
-            return match freminal_common::layout::Layout::from_file(&path) {
-                Ok(layout) => match layout.apply_variables(&positional, &var_map).resolve() {
-                    Ok(resolved) if resolved.windows.is_empty() => {
-                        // A structurally-valid but empty layout (no windows /
-                        // no panes) cannot produce a usable window.  Treat it
-                        // as "no layout applies" so the caller falls back to a
-                        // default shell rather than rendering a blank/fatal
-                        // window.
-                        error!("Layout '{}' contains no windows", path.display());
-                        self.push_error_toast(
-                            "Layout is empty",
-                            Some(format!(
-                                "{} defines no windows or panes; starting a default shell.",
-                                path.display()
-                            )),
-                        );
-                        None
-                    }
-                    Ok(mut resolved) => {
-                        self.apply_cli_working_directory(&mut resolved);
-                        Some(resolved)
-                    }
-                    Err(e) => {
-                        error!("Failed to resolve layout '{}': {e}", path.display());
-                        self.push_error_toast(
-                            "Failed to resolve layout",
-                            Some(format!("{}: {e}", path.display())),
-                        );
-                        None
-                    }
-                },
-                Err(e) => {
-                    error!("Failed to load layout '{}': {e}", path.display());
+        let saved_session = Self::saved_session_path();
+        match startup_source(&self.args, &self.config.startup, saved_session.as_deref()) {
+            StartupSource::ExplicitLayout { name, positionals } => {
+                self.resolve_startup_layout(name, positionals)
+            }
+            StartupSource::ConfiguredLayout(name) => self.resolve_startup_layout(name, &[]),
+            StartupSource::SessionRestore(path) => self.resolve_saved_session(path),
+            StartupSource::DefaultPane => None,
+        }
+    }
+
+    /// Load and resolve the startup layout `name_or_path`, passing
+    /// `positionals` as its `$1`, `$2`.  `--var NAME=VALUE` overrides apply;
+    /// a `--var` value without `=` is ignored.
+    ///
+    /// Returns `None` after pushing an error toast if the layout cannot be
+    /// loaded or resolved, or defines no windows.
+    fn resolve_startup_layout(
+        &self,
+        name_or_path: &str,
+        positionals: &[String],
+    ) -> Option<freminal_common::layout::ResolvedLayout> {
+        let path = Self::resolve_startup_layout_path(name_or_path);
+        let var_map = self.args.layout_var_map();
+        match freminal_common::layout::Layout::from_file(&path) {
+            Ok(layout) => match layout.apply_variables(positionals, &var_map).resolve() {
+                Ok(resolved) if resolved.windows.is_empty() => {
+                    // A structurally-valid but empty layout (no windows /
+                    // no panes) cannot produce a usable window.  Treat it
+                    // as "no layout applies" so the caller falls back to a
+                    // default shell rather than rendering a blank/fatal
+                    // window.
+                    error!("Layout '{}' contains no windows", path.display());
                     self.push_error_toast(
-                        "Failed to load layout",
+                        "Layout is empty",
+                        Some(format!(
+                            "{} defines no windows or panes; starting a default shell.",
+                            path.display()
+                        )),
+                    );
+                    None
+                }
+                Ok(mut resolved) => {
+                    self.apply_cli_working_directory(&mut resolved);
+                    Some(resolved)
+                }
+                Err(e) => {
+                    error!("Failed to resolve layout '{}': {e}", path.display());
+                    self.push_error_toast(
+                        "Failed to resolve layout",
                         Some(format!("{}: {e}", path.display())),
                     );
                     None
                 }
-            };
+            },
+            Err(e) => {
+                error!("Failed to load layout '{}': {e}", path.display());
+                self.push_error_toast(
+                    "Failed to load layout",
+                    Some(format!("{}: {e}", path.display())),
+                );
+                None
+            }
         }
+    }
 
-        // Priority 3: session restore.
-        let path = Self::last_session_path()?;
-        if !path.exists() {
-            return None;
-        }
-        match freminal_common::layout::Layout::from_file(&path).and_then(|l| {
+    /// Load and resolve the saved session at `path`.
+    ///
+    /// Returns `None` after pushing an error toast if the file cannot be
+    /// applied or holds no windows.
+    fn resolve_saved_session(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<freminal_common::layout::ResolvedLayout> {
+        match freminal_common::layout::Layout::from_file(path).and_then(|l| {
             l.apply_variables(&[], &std::collections::HashMap::new())
                 .resolve()
         }) {
@@ -7390,5 +7421,85 @@ mod chrome_snapshot_shortcut_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod held_pane_pointer_tests {
+    //! The out-of-frame pointer-motion report: a running pane's program is told
+    //! about the motion, a held pane's (ended) program is not.
+
+    use crate::gui::panes::PaneLife;
+    use crate::gui::published_frame_state::PanePointerReportInputs;
+    use crate::gui::test_support::gui_with_windows;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+    use freminal_common::config::Config;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::{App as _, PointerMotionEvent, WindowId};
+    use std::sync::Arc;
+
+    /// Move the pointer over the only pane of a one-pane window whose program
+    /// asked for all-motion reports, with the pane in `life`; return what the
+    /// pane's PTY thread was sent.
+    fn motion_over_pane(life: PaneLife) -> Vec<InputEvent> {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let window_id = WindowId::for_test(1);
+        let (pane_id, input_rx) = &panes[0][0];
+
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = MouseTrack::XtMseAny;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        let win = gui.windows.get_mut(&window_id).expect("window 1 exists");
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .pane_tree
+            .find_mut(*pane_id)
+            .expect("the pane exists");
+        pane.arc_swap.store(Arc::new(snap));
+        pane.life = life;
+        win.published.publish_pane_pointer_report_inputs(
+            *pane_id,
+            PanePointerReportInputs {
+                terminal_rect: egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(100.0, 100.0),
+                ),
+                cell_size: egui::vec2(8.0, 16.0),
+                pixels_per_point: 1.0,
+                modal_or_drag: false,
+                context_menu: false,
+                search_overlay: false,
+                command_history: false,
+                scrollbar_drag: false,
+                scrollbar_hit_rect: None,
+            },
+        );
+
+        gui.on_pointer_moved(
+            window_id,
+            PointerMotionEvent {
+                pos: egui::pos2(20.0, 20.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        );
+
+        input_rx.try_iter().collect()
+    }
+
+    #[test]
+    fn motion_is_reported_to_a_running_pane() {
+        let sent = motion_over_pane(PaneLife::Running);
+        assert!(
+            sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            "the motion is reported: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn motion_is_not_reported_to_a_held_pane() {
+        let sent = motion_over_pane(PaneLife::Held);
+        assert!(sent.is_empty(), "nothing is sent: {sent:?}");
     }
 }

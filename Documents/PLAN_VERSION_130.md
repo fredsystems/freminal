@@ -65,7 +65,7 @@ re-decomposed at activation.
 | 137 | Keyboard Protocol Conformance               | v0.13.1   | XL    | In progress | 128, 131; option (b) decided       |
 | 152 | macOS Option as Alt & Per-Side Alt          | v0.13.1   | M     | Complete    | 147; 137.3–137.4                   |
 | 153 | Cursor-Trail Damage (#592)                  | v0.13.1   | M     | Complete    | 134 (merge order)                  |
-| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | v0.13.1   | S     | In progress | `main` merged (#594, #595)         |
+| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | v0.13.1   | S     | Complete    | `main` merged (#594, #595)         |
 | 155 | Missing-Repaint Audit & Fixes (#570)        | v0.13.1   | M     | Complete    | None                               |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | v0.13.1   | L     | Planned     | None                               |
 | 157 | Replies While a Window Is Hidden            | v0.13.1   | L     | Planned     | 155                                |

@@ -14,6 +14,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{error, warn};
 
+use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
 use super::{FreminalGui, panes, pty, renderer, tabs};
@@ -96,6 +97,7 @@ impl FreminalGui {
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                spawn: pane_spawn_choice(PaneSpawnSite::NewTab, &self.args),
                 cwd: cwd_path,
                 shell_override: None,
                 extra_env: None,
@@ -226,6 +228,7 @@ impl FreminalGui {
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                spawn: pane_spawn_choice(PaneSpawnSite::Split, &self.args),
                 cwd: cwd_path,
                 shell_override: None,
                 extra_env: None,
@@ -316,7 +319,7 @@ impl FreminalGui {
             position: None,
             transparent: true,
             icon: self.icon.clone(),
-            app_id: Some("freminal".into()),
+            app_id: Some(self.args.window_app_id().to_owned()),
             option_as_alt: option_as_alt_for(self.config.keyboard.macos_option_as_alt),
         });
     }
@@ -333,6 +336,7 @@ impl FreminalGui {
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
         initial_size: freminal_common::pty_write::FreminalTerminalSize,
+        site: PaneSpawnSite,
     ) -> Option<panes::Pane> {
         let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(false))
             .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
@@ -390,6 +394,7 @@ impl FreminalGui {
             repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                spawn: pane_spawn_choice(site, &self.args),
                 cwd,
                 shell_override,
                 extra_env,

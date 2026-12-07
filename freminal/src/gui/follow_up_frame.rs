@@ -27,6 +27,7 @@
 
 use freminal_windowing::{WindowHandle, WindowId};
 
+use super::panes::PaneLife;
 use super::renderer::WindowPostRenderer;
 
 /// Where a repaint request for a window ends up.
@@ -71,6 +72,18 @@ impl FollowUpFrame {
         std::mem::replace(self, Self::NotNeeded)
     }
 
+    /// Request a follow-up when a held pane was asked to close this frame.
+    ///
+    /// A key, paste, file drop or recalled command meant for a held pane's
+    /// ended program marks the pane [`PaneLife::CloseRequested`]; the close
+    /// itself is performed by the next frame's dead-pane poll, so that frame
+    /// must run rather than wait for whatever else might schedule one.
+    pub(super) const fn request_for_held_close(&mut self, life: PaneLife) {
+        if matches!(life, PaneLife::CloseRequested) {
+            self.request();
+        }
+    }
+
     /// Request a follow-up when this frame hands a pending shader to the
     /// paint callback that will consume it.
     ///
@@ -107,6 +120,21 @@ mod tests {
     use super::*;
     use crate::gui::test_support::{RecordingSink, gui_with_windows};
     use freminal_common::config::Config;
+
+    /// A held pane marked to close owes the frame that closes it; a pane
+    /// that is running, or held with no close asked for, owes none.
+    #[test]
+    fn only_a_pending_held_close_owes_a_frame() {
+        for (life, owed) in [
+            (PaneLife::Running, FollowUpFrame::NotNeeded),
+            (PaneLife::Held, FollowUpFrame::NotNeeded),
+            (PaneLife::CloseRequested, FollowUpFrame::Needed),
+        ] {
+            let mut follow_up = FollowUpFrame::default();
+            follow_up.request_for_held_close(life);
+            assert_eq!(follow_up, owed, "{life:?}");
+        }
+    }
 
     #[test]
     fn a_new_request_owes_no_frame() {

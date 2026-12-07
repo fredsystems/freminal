@@ -525,6 +525,7 @@ mod tests {
             clipboard_rx,
             search_buffer_rx,
             pty_dead_rx,
+            life: crate::gui::panes::PaneLife::Running,
             command_event_rx,
             recent_commands: std::collections::VecDeque::new(),
             history_seed: crate::gui::shell_history::new_seeded_history(),
