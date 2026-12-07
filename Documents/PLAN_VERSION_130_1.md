@@ -7471,59 +7471,116 @@ triplicated, 158.C4.
 #### 158.4 — The hidden-pane resize scheduler (pure type, not wired)
 
 Scope: new `freminal/src/gui/hidden_resize.rs`, `freminal/src/gui/mod.rs` (module declaration).
-What: a GUI-side, egui-free, clock-injected scheduler (every method takes `now: Instant`):
+What: a GUI-side, egui-free, clock-injected scheduler (every time-dependent method takes
+`now: Instant`; no `Instant::now()` inside), using `pane_grid::PaneGrid`:
 
-- `TabRecency` — most-recently-shown order of `TabId`s: `shown(tab)`, `retain(live)`, `order()`.
-- `HiddenResizeScheduler::new(k: usize)`; `fn batch_limit() -> usize` = `available_parallelism / 2`
-  clamped to `1..=8` (fallback 1).
-- `retarget(now, targets: Vec<(TabId, PaneId, PaneGrid)>, urgency: RetargetUrgency)`:
-  `RetargetUrgency::{Settle, Immediate}`; `Settle` sets the deadline to `now + SETTLE_DELAY`
-  (150 ms) and restarts it on every call; `Immediate` makes the queue eligible at once. Replaces
-  every waiting target (a waiting pane is resized once, to the latest target); a pane already in
-  flight keeps its slot and is re-queued only if its new target differs from the one in flight.
-  Panes whose `last_sent` grid already equals the target are not queued.
-- `promote(tab)` — removes that tab's panes from the queue (the active pane loop resizes them
-  live on the same frame) and frees their in-flight slots.
+- `TabRecency` — most-recently-shown order of `TabId`s: `shown(tab)` moves it to the front,
+  `retain(|TabId| -> bool)`, `rank(tab) -> Option<usize>` (0 = most recent).
+- `HiddenPaneTarget { tab: TabId, pane: PaneId, target: PaneGrid, last_sent: Option<PaneGrid> }`
+  (`last_sent` is the pane's `view_state.last_sent_size`, `None` when never sent).
+- `batch_limit_for(cores: usize) -> usize` = `(cores / 2).clamp(1, 8)`; `batch_limit()` applies it
+  to `std::thread::available_parallelism()` (1 on error).
+- `HiddenResizeScheduler::new(k: usize)` (`k` clamped to at least 1).
+- `retarget(now, targets: Vec<HiddenPaneTarget>, urgency: RetargetUrgency)` with
+  `RetargetUrgency::{Settle, Immediate}`. The waiting set is replaced by the new targets (a pane
+  absent from `targets` stops waiting; a waiting pane is resized once, to its latest target).
+  A target equal to `last_sent` is not queued. A pane already in flight keeps its slot; if its new
+  target differs from the grid in flight it is re-queued with the new target once it completes,
+  otherwise nothing more is queued for it. `Settle` sets the eligibility deadline to
+  `now + SETTLE_DELAY` (150 ms) and restarts it on every call; `Immediate` makes the queue
+  eligible at once. Once eligible the queue stays eligible until the next `Settle` retarget.
+- `promote(tab)` — removes that tab's panes from the waiting set and from flight (the active
+  pane loop resizes them live on the same frame), freeing their slots.
+- `forget(pane)` — drops the pane wherever it is.
 - `poll(now, observed: impl Fn(PaneId) -> Option<PaneGrid>, recency: &TabRecency) -> SchedulerStep`:
-  completes in-flight panes whose observed (published-snapshot) grid equals their target, or whose
-  dispatch is older than `IN_FLIGHT_TIMEOUT` (1 s; a program in DECCOLM or a dead PTY never
-  reports the target); then, when the queue is eligible, dispatches waiting panes in recency order
-  (tab order for never-shown tabs) until `k` are in flight. `SchedulerStep { dispatch: Vec<(PaneId,
-  PaneGrid)>, next_wake: Option<Instant> }` (`next_wake` is the settle deadline or the earliest
-  in-flight timeout; snapshot publishes already wake the window).
-- `forget(pane)` / `retain_panes(live)` for closed panes and tabs.
+  first completes in-flight panes whose observed grid equals the grid sent, or whose dispatch is
+  at least `IN_FLIGHT_TIMEOUT` (1 s) old (a program in DECCOLM or a dead PTY never reports the
+  target); `None` from `observed` means the pane is gone and it is forgotten. Then, if the queue
+  is eligible, dispatches waiting panes until `k` are in flight: tabs by `recency.rank` (shown tabs
+  first, most recent first), never-shown tabs after them in the order their targets were given,
+  and panes within a tab in the order given. `SchedulerStep { dispatch: Vec<(PaneId, PaneGrid)>,
+  next_wake: Option<Instant> }`: `next_wake` is the settle deadline while panes wait on it, and the
+  earliest in-flight timeout otherwise (snapshot publishes already wake the window for normal
+  completion); `None` when idle.
+- Read-only accessors for tests and wiring: `in_flight_len()`, `waiting_len()`,
+  `is_pending(pane)` (waiting or in flight).
 
-Deliverable: the module with unit tests: one resize per pane across a simulated drag (many
-`Settle` retargets, then settle); never more than `k` in flight; next pane dispatched only after an
-observed completion; recency order; promoted tab leaves the queue; retarget while in flight sends at
-most one follow-up; timeout completes a stuck pane; `Immediate` dispatches without waiting;
-`batch_limit` clamping (via a pure `batch_limit_for(cores)`). Verification: as 158.2. Prohibitions:
-no wiring into `PerWindowState`/`app_impl`; no egui types; no `bool` parameters or fields
-(`freminal-state-representation`).
+Deliverable: the module with unit tests: one dispatch per pane across a simulated drag (many
+`Settle` retargets inside `SETTLE_DELAY`, then the deadline passes); nothing dispatched before the
+deadline; `Immediate` dispatches on the first poll; never more than `k` in flight; the next pane is
+dispatched only after an observed completion; dispatch follows recency then given order; a
+promoted tab leaves the queue and frees its slots; retarget while in flight re-queues once with the
+latest target and not when unchanged; a target equal to `last_sent` is skipped; timeout completes a
+stuck pane; `observed` returning `None` forgets a pane; `next_wake` values; `batch_limit_for`
+clamping (0, 1, 2, 3, 16, 64 cores); `TabRecency` ordering and `retain`. Verification: as 158.2.
+Prohibitions: no wiring into `PerWindowState`/`app_impl`; no egui types; no `bool` parameters or
+fields (`freminal-state-representation`); no threads or timers.
 
-#### 158.5 — Wire the scheduler: settle-then-batch, switch priority, startup sizing
+**Done (2026-12-07).** `gui/hidden_resize.rs` (24 tests). Review: `next_wake` returned only the
+settle deadline while panes waited on it, so a stuck in-flight pane could be noticed late during a
+drag; now the earlier of the deadline and the earliest in-flight timeout.
 
-Scope: `freminal/src/gui/window.rs` (`PerWindowState` field), `freminal/src/gui/app_impl.rs`,
+#### 158.5a — A pane's last-sent size starts at its spawn grid
+
+Scope: `freminal/src/gui/pty.rs` (`TabChannels`, `spawn_pty_tab`), `freminal/src/gui/panes/mod.rs`
+(`Pane::from_channels`), and test constructors of `TabChannels` if any. What: since 158.2 the PTY
+and the model both start at the spawn grid, so that grid has in effect been sent. `TabChannels`
+gains `spawn_grid: PaneGrid` (from `initial_size.width`/`height`), and `Pane::from_channels` sets
+`view_state.last_sent_size` to it. Effect: the first frame of a pane already at its real size sends
+no `Resize` (no redundant `SIGWINCH`), and a hidden pane spawned at its real size is neither queued
+by the scheduler nor resized on first show. Paths that reset `last_sent_size` to `(0, 0)` to force
+a resend are unchanged. Deliverable: the field, the initialisation, and tests: a pane built by
+`from_channels` starts with `last_sent_size` equal to the spawn grid; the existing spawn and resize
+tests still pass. Verification: as 158.2. Prohibitions: no change to the active pane loop, the
+scheduler, or any `(0, 0)` reset site.
+
+#### 158.5b — Wire the scheduler: settle-then-batch, switch priority, startup sizing
+
+Scope: new `freminal/src/gui/hidden_sizing.rs`, `freminal/src/gui/mod.rs` (module declaration),
+`freminal/src/gui/window.rs` (`PerWindowState` field), `freminal/src/gui/app_impl.rs`
+(`central_body`: one call, plus folding its wake into the frame's repaint delay),
 `freminal/src/gui/layout_ops.rs` and `freminal/src/gui/app_impl/window_bench.rs` (field
-initialisers and the fixture), `freminal/src/gui/frame_drain.rs` / `actions.rs` only to call
-`forget`/`retain_panes` where panes or tabs close. What: each `PerWindowState` owns a
-`HiddenResizeScheduler` and a `TabRecency`. In `central_body`, after the central rect and cell
-metrics are known: `recency.shown(active tab)` when the active-pane key changes, and
-`scheduler.promote(active tab)`; when the central rect, cell metrics or set of tabs/panes changed
-since the last retarget, compute `tab_pane_grids` for every hidden tab and `retarget` with
-`Settle`, except on the first frame a window has a laid-out central rect, which retargets with
-`Immediate` (startup sizing, decision D1); `poll` with each pane's `arc_swap` snapshot
-`(term_width, term_height)`; for each dispatch send `InputEvent::Resize(cols, rows, font_w, font_h)`
-on that pane's `input_tx` and set its `view_state.last_sent_size`; fold `next_wake` into the
-frame's repaint delay. A hidden tab whose effective font size differs from the active one is not
-targeted (decision D2). Deliverable: the wiring plus tests on the window fixture (no PTY): hidden
-tabs have their real grid before first show (startup `Immediate`); after a resize settles every
-hidden pane matches; during a simulated drag each hidden pane receives at most one `Resize`; at
-most `k` are in flight; switching to a queued tab resizes it on that frame and removes it from the
-queue; switching to an already-sized tab sends no `Resize`; a closed pane leaves the scheduler.
-Verification: as 158.2. Prohibitions: PTY thread and emulator unchanged; no new damage triggers
-(a hidden pane's snapshot publish already wakes the window; nothing hidden is drawn); no change to
-the active-tab live path beyond `promote`.
+initialisers), `freminal/src/gui/hidden_resize.rs` and `freminal/src/gui/pane_grid.rs` (removing
+their `TODO(158.5)` dead-code expectations only). What: a GUI-side glue type, egui-free, that
+`PerWindowState` owns:
+
+- `HiddenSizing { scheduler: HiddenResizeScheduler, recency: TabRecency, laid_out:
+  HiddenLayoutState }`, `HiddenLayoutState::{NeverLaidOut, Targeted(Vec<(TabId, PaneId, PaneGrid)>)}`;
+  `HiddenSizing::new()` uses `batch_limit()`.
+- `fn frame(&mut self, tabs: &mut TabManager, now: Instant, central_rect: Rect, metrics:
+  &PaneGridMetrics, cell_px: (usize, usize), fonts: FontSizes) -> Option<Instant>` with
+  `FontSizes { base: f32, active: f32 }`, called once per frame from `central_body` after the
+  active pane loop (when `win.tabs` is no longer borrowed), with the frame's central rect, the
+  `grid_metrics`, `(font_width, font_height)` and `(config.font.size, effective)`. Each call:
+  1. `recency.shown(active tab id)` and `scheduler.promote(active tab id)`.
+  2. Targets: for every non-active tab, `tab_pane_grids(tab, central_rect, metrics)`, skipping a
+     pane whose `view_state.effective_font_size(base)` differs from `active` (decision D2,
+     158.C3); `last_sent` is `last_sent_size`, `None` when `(0, 0)`.
+  3. Key = the `(tab, pane, target)` list. `NeverLaidOut` → `retarget(Immediate)` (startup sizing,
+     D1); key differs from the stored one → `retarget(Settle)`; equal → no retarget. Store the
+     key; on each retarget also `recency.retain` the live tabs.
+  4. `poll(now, observed, &recency)` where `observed(pane)` is the pane's published snapshot
+     `(term_width, term_height)` as a `PaneGrid`, `None` when the pane no longer exists in `tabs`.
+  5. For each dispatch: send `InputEvent::Resize(cols, rows, cell_px.0, cell_px.1)` on the pane's
+     `input_tx` and set its `last_sent_size` (only when the send succeeds; log otherwise).
+  6. Return `next_wake`; `central_body` folds `next_wake - now` into the frame's shortest repaint
+     delay.
+- Closed panes and tabs need no extra calls: a changed tab set changes the key (the waiting set is
+  replaced), and an in-flight pane that disappears is forgotten by `observed`.
+
+Deliverable: the module and wiring, with tests on `HiddenSizing::frame` over a `TabManager` of
+PTY-less panes with input receivers (the `test_support` pattern): the first frame sizes every
+hidden pane (`Immediate`, K-batched; completions simulated by storing a snapshot with the new
+grid), so hidden tabs have their real grid before first show; after a resize settles every hidden
+pane matches; during a simulated drag (many frames with changing `central_rect` inside the settle
+window) each hidden pane receives at most one `Resize`; at most `k` are in flight; switching to a
+queued tab removes it from the queue on that frame (the active loop then sends its resize);
+switching to an already-sized tab: the active loop's grid equals `last_sent_size`, so no `Resize`;
+a zoomed-font hidden pane is not targeted; a closed tab's panes leave the scheduler; `next_wake`
+is returned. Verification: as 158.2. Prohibitions: PTY thread and emulator unchanged; no new
+damage triggers (a hidden pane's snapshot publish already wakes the window; nothing hidden is
+drawn); no change to the active-tab live path; no egui types in `hidden_sizing.rs`; no `bool`
+fields or parameters.
 
 #### 158.6 — Absorbs 154.C2: each spawn site passes the right site
 
@@ -7574,15 +7631,15 @@ published yet) with the 158.3 grid function, as the startup sites do; hidden tab
 go through the 158.5 scheduler like any other. Verification: a test that a runtime layout load
 spawns at the window grid, not 100×100. Scheduled: 158.8, after 158.5.
 
-#### 158.C4 — Three copies of the detached test pane constructor
+#### 158.C4 — Four copies of the detached test pane constructor
 
-Surface: 158.3 review. Impact: `pane_grid.rs` tests, `panes/mod.rs` tests and
-`app_impl/window_bench.rs` each build a PTY-less `Pane` field by field, so a new `Pane` field must
-be added three times. Scope of fix: one shared constructor reachable from both `cfg(test)` code
+Surface: 158.3 review. Impact: `pane_grid.rs` tests, `panes/mod.rs` tests, `test_support.rs`
+(`tab_with_input_rx`) and `app_impl/window_bench.rs` each build a PTY-less `Pane` field by field,
+so a new `Pane` field must be added four times. Scope of fix: one shared constructor reachable from both `cfg(test)` code
 and the bench seam (the bench seam is compiled without `cfg(test)`, so the constructor lives
 beside it or behind the same visibility). Approach: move the constructor to one place and call it
-from all three. Verification: the three sites use it; `cargo xtask test`, clippy, bench compile.
-Scheduled: 158.8 (158.4/158.5 tests will be a fourth user, so it is done after them).
+from all of them. Verification: every site uses it; `cargo xtask test`, clippy, bench compile.
+Scheduled: 158.8 (158.5b tests add another user, so it is done after them).
 
 #### 158.C3 — Hidden panes with their own font zoom are not pre-sized
 
