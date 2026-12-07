@@ -649,49 +649,16 @@ impl HiddenSizingFixture {
     /// `None` if a split fails, which no benchmark can recover from.
     #[must_use]
     pub fn new(shape: HiddenSizingShape) -> Option<Self> {
-        let mut ids = PaneIdGenerator::new(0);
         let mut channels = Vec::new();
-        let mut tabs: Option<TabManager> = None;
-        for offset in 0..shape.tabs {
-            let id = if offset == 0 {
-                TabId::first()
-            } else {
-                TabId::offset(u64::try_from(offset).ok()?)
-            };
-            let first_pane = ids.next_id();
-            let (pane, rx) = detached_pane(first_pane);
+        let tabs = tab_manager_of(shape.tabs, shape.panes_per_tab, |id| {
+            let (pane, input_rx) = detached_pane(id);
             channels.push(PaneChannel {
-                pane: first_pane,
-                input_rx: rx,
+                pane: id,
+                input_rx,
                 resizes: 0,
             });
-            let mut tab = Tab::new(id, pane);
-            let mut last_pane = first_pane;
-            for split in 1..shape.panes_per_tab {
-                let new_pane = ids.next_id();
-                let (pane, rx) = detached_pane(new_pane);
-                channels.push(PaneChannel {
-                    pane: new_pane,
-                    input_rx: rx,
-                    resizes: 0,
-                });
-                let direction = if split % 2 == 1 {
-                    SplitDirection::Horizontal
-                } else {
-                    SplitDirection::Vertical
-                };
-                tab.pane_tree
-                    .split_with_id(last_pane, direction, pane)
-                    .ok()?;
-                last_pane = new_pane;
-            }
-            match tabs.as_mut() {
-                None => tabs = Some(TabManager::new(tab)),
-                Some(manager) => manager.add_tab(tab),
-            }
-        }
-        let mut tabs = tabs?;
-        tabs.switch_to(0).ok()?;
+            pane
+        })?;
 
         let mut fixture = Self {
             tabs,

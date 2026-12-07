@@ -9396,7 +9396,8 @@ Scope: `Documents/DESIGN_DECISIONS.md` (a short "frames withheld from hidden win
   `tab_manager_of` (S, `window_bench.rs` only). Verification: the `window_bench` tests and
   `cargo bench --no-run`; the `hidden_sizing` bench IDs are unchanged. Scheduled: after 157.4,
   before the final review (it touches the seam 157.4's after-capture uses, so not between the
-  two captures).
+  two captures). Fixed: `HiddenSizingFixture::new` builds through `tab_manager_of` (same pane
+  order and split pattern); `window_bench` and `hidden_sizing` tests pass, both benches build.
 
 ## Task 158 — Hidden tabs are kept at their real size (first tab-switch flash)
 
