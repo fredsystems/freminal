@@ -504,10 +504,19 @@ name = "Two"
         Args::parse_from(argv).with_execute_folded()
     }
 
-    fn startup_with_layout(layout: Option<&str>, restore: bool) -> StartupConfig {
+    /// A `[startup]` section with `layout` (if any) and session restore on.
+    fn startup_restoring(layout: Option<&str>) -> StartupConfig {
         StartupConfig {
             layout: layout.map(str::to_owned),
-            restore_last_session: restore,
+            restore_last_session: true,
+        }
+    }
+
+    /// A `[startup]` section with `layout` (if any) and session restore off.
+    fn startup_not_restoring(layout: Option<&str>) -> StartupConfig {
+        StartupConfig {
+            layout: layout.map(str::to_owned),
+            restore_last_session: false,
         }
     }
 
@@ -520,7 +529,7 @@ name = "Two"
     #[test]
     fn command_with_configured_layout_skips_the_layout() {
         let args = parsed_args(&["freminal", "-e", "btop"]);
-        let startup = startup_with_layout(Some("dev"), true);
+        let startup = startup_restoring(Some("dev"));
         assert_eq!(
             startup_source(&args, &startup, Some(saved_session())),
             StartupSource::DefaultPane
@@ -530,7 +539,7 @@ name = "Two"
     #[test]
     fn positional_command_with_configured_layout_skips_the_layout() {
         let args = parsed_args(&["freminal", "btop"]);
-        let startup = startup_with_layout(Some("dev"), false);
+        let startup = startup_not_restoring(Some("dev"));
         assert_eq!(
             startup_source(&args, &startup, None),
             StartupSource::DefaultPane
@@ -540,7 +549,7 @@ name = "Two"
     #[test]
     fn explicit_layout_takes_the_trailing_arguments_as_positionals() {
         let args = parsed_args(&["freminal", "--layout", "dev", "a", "b"]);
-        let startup = startup_with_layout(Some("configured"), true);
+        let startup = startup_restoring(Some("configured"));
         assert_eq!(
             startup_source(&args, &startup, Some(saved_session())),
             StartupSource::ExplicitLayout {
@@ -553,7 +562,7 @@ name = "Two"
     #[test]
     fn explicit_layout_without_trailing_arguments_has_no_positionals() {
         let args = parsed_args(&["freminal", "--layout", "dev"]);
-        let startup = startup_with_layout(None, false);
+        let startup = startup_not_restoring(None);
         assert_eq!(
             startup_source(&args, &startup, None),
             StartupSource::ExplicitLayout {
@@ -566,7 +575,7 @@ name = "Two"
     #[test]
     fn explicit_layout_source_is_chosen_with_working_directory() {
         let args = parsed_args(&["freminal", "--layout", "dev", "--working-directory", "/tmp"]);
-        let startup = startup_with_layout(None, true);
+        let startup = startup_restoring(None);
         assert!(matches!(
             startup_source(&args, &startup, Some(saved_session())),
             StartupSource::ExplicitLayout { name: "dev", .. }
@@ -576,7 +585,7 @@ name = "Two"
     #[test]
     fn configured_layout_applies_without_a_command() {
         let args = parsed_args(&["freminal"]);
-        let startup = startup_with_layout(Some("dev"), true);
+        let startup = startup_restoring(Some("dev"));
         assert_eq!(
             startup_source(&args, &startup, Some(saved_session())),
             StartupSource::ConfiguredLayout("dev")
@@ -586,7 +595,7 @@ name = "Two"
     #[test]
     fn configured_layout_applies_with_working_directory() {
         let args = parsed_args(&["freminal", "--working-directory", "/tmp"]);
-        let startup = startup_with_layout(Some("dev"), true);
+        let startup = startup_restoring(Some("dev"));
         assert_eq!(
             startup_source(&args, &startup, None),
             StartupSource::ConfiguredLayout("dev")
@@ -596,7 +605,7 @@ name = "Two"
     #[test]
     fn saved_session_restores_when_enabled_and_nothing_overrides_it() {
         let args = parsed_args(&["freminal"]);
-        let startup = startup_with_layout(None, true);
+        let startup = startup_restoring(None);
         assert_eq!(
             startup_source(&args, &startup, Some(saved_session())),
             StartupSource::SessionRestore(saved_session())
@@ -606,7 +615,7 @@ name = "Two"
     #[test]
     fn missing_saved_session_gives_the_default_pane() {
         let args = parsed_args(&["freminal"]);
-        let startup = startup_with_layout(None, true);
+        let startup = startup_restoring(None);
         assert_eq!(
             startup_source(&args, &startup, None),
             StartupSource::DefaultPane
@@ -616,7 +625,7 @@ name = "Two"
     #[test]
     fn disabled_restore_gives_the_default_pane() {
         let args = parsed_args(&["freminal"]);
-        let startup = startup_with_layout(None, false);
+        let startup = startup_not_restoring(None);
         assert_eq!(
             startup_source(&args, &startup, Some(saved_session())),
             StartupSource::DefaultPane
@@ -625,7 +634,7 @@ name = "Two"
 
     #[test]
     fn command_and_working_directory_each_skip_session_restore() {
-        let startup = startup_with_layout(None, true);
+        let startup = startup_restoring(None);
         for argv in [
             &["freminal", "btop"][..],
             &["freminal", "--working-directory", "/tmp"][..],

@@ -10,7 +10,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{debug, error};
 
-use super::pane_exit::PaneSpawnSite;
+use super::pane_spawn_site::PaneSpawnSite;
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
 use super::{FreminalGui, chrome_damage, panes, renderer, rendering, tabs, terminal};
@@ -835,7 +835,7 @@ impl FreminalGui {
 #[cfg(test)]
 mod tests {
     use super::{FirstWindowPrealloc, FreminalGui, layout_first_pane_site, send_startup_command};
-    use crate::gui::pane_exit::PaneSpawnSite;
+    use crate::gui::pane_spawn_site::PaneSpawnSite;
     use crate::gui::panes::PaneId;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::config::Config;

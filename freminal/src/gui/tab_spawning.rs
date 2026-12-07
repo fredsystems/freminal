@@ -14,7 +14,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{error, warn};
 
-use super::pane_exit::{PaneSpawnSite, pane_spawn_choice};
+use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
 use super::{FreminalGui, panes, pty, renderer, tabs};

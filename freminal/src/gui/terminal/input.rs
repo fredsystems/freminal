@@ -6880,26 +6880,35 @@ mod held_pane_input_tests {
         Event::Text(text.to_owned())
     }
 
-    fn button_at(x: f32, pressed: bool) -> Event {
+    fn press_at(x: f32) -> Event {
         Event::PointerButton {
             pos: egui::pos2(x, 40.0),
             button: PointerButton::Primary,
-            pressed,
+            pressed: true,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    fn release_at(x: f32) -> Event {
+        Event::PointerButton {
+            pos: egui::pos2(x, 40.0),
+            button: PointerButton::Primary,
+            pressed: false,
             modifiers: Modifiers::default(),
         }
     }
 
     fn click() -> Event {
-        button_at(36.0, true)
+        press_at(36.0)
     }
 
     /// A press, a drag to the right and the release: the gesture that selects
     /// text when no mouse tracking is in force.
     fn click_and_drag() -> Vec<Event> {
         vec![
-            button_at(36.0, true),
+            press_at(36.0),
             Event::PointerMoved(egui::pos2(100.0, 40.0)),
-            button_at(100.0, false),
+            release_at(100.0),
         ]
     }
 
@@ -7054,15 +7063,30 @@ mod held_pane_input_tests {
         assert_eq!(life, PaneLife::Held, "and does not close the pane");
     }
 
-    fn key_event(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
+    fn press(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
             key,
             physical_key: Some(key),
-            pressed,
+            pressed: true,
             repeat: false,
             modifiers,
         }
     }
+
+    fn release(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    type RawKey = (
+        freminal_windowing::RawKeyEvent,
+        freminal_windowing::RawKeyMods,
+    );
 
     fn with_kitty_flags(flags: u32) -> TerminalSnapshot {
         let mut snap = snapshot(MouseTrack::NoTracking);
@@ -7077,7 +7101,7 @@ mod held_pane_input_tests {
         let mut life = PaneLife::Running;
         let driven = drive_on(
             &with_kitty_flags(0b11),
-            vec![key_event(Key::A, false, Modifiers::NONE)],
+            vec![release(Key::A, Modifiers::NONE)],
             &mut life,
         );
         assert!(
@@ -7096,9 +7120,9 @@ mod held_pane_input_tests {
         let driven = drive_on(
             &with_kitty_flags(0b11),
             vec![
-                key_event(Key::C, true, chord),
-                key_event(Key::C, false, chord),
-                key_event(Key::C, false, Modifiers::NONE),
+                press(Key::C, chord),
+                release(Key::C, chord),
+                release(Key::C, Modifiers::NONE),
             ],
             &mut life,
         );
@@ -7115,9 +7139,9 @@ mod held_pane_input_tests {
         let driven = drive_on(
             &with_kitty_flags(8),
             vec![
-                key_event(Key::ControlLeft, true, Modifiers::CTRL),
-                key_event(Key::ShiftLeft, true, Modifiers::CTRL | Modifiers::SHIFT),
-                key_event(Key::T, true, Modifiers::CTRL | Modifiers::SHIFT),
+                press(Key::ControlLeft, Modifiers::CTRL),
+                press(Key::ShiftLeft, Modifiers::CTRL | Modifiers::SHIFT),
+                press(Key::T, Modifiers::CTRL | Modifiers::SHIFT),
             ],
             &mut life,
         );
@@ -7133,7 +7157,7 @@ mod held_pane_input_tests {
         let mut life = PaneLife::Running;
         let driven = drive_on(
             &with_kitty_flags(8),
-            vec![key_event(Key::ControlLeft, true, Modifiers::CTRL)],
+            vec![press(Key::ControlLeft, Modifiers::CTRL)],
             &mut life,
         );
         assert!(
@@ -7155,32 +7179,44 @@ mod held_pane_input_tests {
         }
     }
 
+    fn raw_press(key_code: winit::keyboard::KeyCode) -> RawKey {
+        (
+            freminal_windowing::RawKeyEvent {
+                key_code,
+                pressed: true,
+                repeat: false,
+            },
+            freminal_windowing::RawKeyMods::default(),
+        )
+    }
+
+    fn raw_release(key_code: winit::keyboard::KeyCode) -> RawKey {
+        (
+            freminal_windowing::RawKeyEvent {
+                key_code,
+                pressed: false,
+                repeat: false,
+            },
+            freminal_windowing::RawKeyMods::default(),
+        )
+    }
+
     /// The raw-key path (keys egui never sees) has the same rule: a release
     /// and a modifier press close nothing; a key press does.
     #[test]
     fn raw_key_releases_and_modifier_presses_do_not_close_a_held_pane() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let snap = with_kitty_flags(0b1011);
-        let raw = |key_code, pressed| {
-            (
-                freminal_windowing::RawKeyEvent {
-                    key_code,
-                    pressed,
-                    repeat: false,
-                },
-                freminal_windowing::RawKeyMods::default(),
-            )
-        };
         let mut pending = vec![
-            raw(winit::keyboard::KeyCode::Numpad1, false),
-            raw(winit::keyboard::KeyCode::ShiftLeft, true),
+            raw_release(winit::keyboard::KeyCode::Numpad1),
+            raw_press(winit::keyboard::KeyCode::ShiftLeft),
         ];
         let mut life = PaneLife::Held;
         drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut life);
         assert!(rx.try_recv().is_err(), "nothing is sent");
         assert_eq!(life, PaneLife::Held);
 
-        let mut pending = vec![raw(winit::keyboard::KeyCode::Numpad1, true)];
+        let mut pending = vec![raw_press(winit::keyboard::KeyCode::Numpad1)];
         drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut life);
         assert!(rx.try_recv().is_err(), "nothing is sent");
         assert_eq!(life, PaneLife::CloseRequested);

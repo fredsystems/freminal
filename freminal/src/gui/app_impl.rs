@@ -26,7 +26,7 @@ use super::frame_drain::{
 };
 use super::geometry_interop;
 use super::menu_bar_visibility::MenuBarVisibility;
-use super::pane_exit::{PaneSpawnSite, pane_spawn_choice};
+use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::panes;
 use super::pointer_motion::{
     self, PaneSnapshotInputs, PointerMotionInputs, PointerObservations,

@@ -1191,6 +1191,10 @@ pub fn run_terminal(
                 // an idle pane reach a true 0% CPU floor. Resize (`PtyWrite::Resize`)
                 // stays on this thread because it owns `pair.master`, keeping
                 // resize latency unaffected.
+                // A held pane (its child has ended) logs one error-level line
+                // at the first terminal-generated write after that (an in-band
+                // resize report, a colour-scheme report): expected, and every
+                // later failed write in the run goes to debug.
                 let mut failures = WriteFailures::default();
                 run_writer_loop(&write_rx, &replies, |msg| {
                     process_pty_write(&mut writer, &*pair.master, msg, &mut failures);
@@ -1347,6 +1351,94 @@ mod write_failure_tests {
         };
         assert_eq!(failures.record(), WriteFailureReport::Repeat);
         assert_eq!(failures.consecutive, u32::MAX);
+    }
+}
+
+/// `process_pty_write` against a real PTY master and a writer that fails.
+///
+/// Unix only, like the other tests that open a real PTY.
+#[cfg(all(test, unix))]
+mod process_pty_write_tests {
+    use super::{PtyWrite, WriteFailures, process_pty_write};
+    use portable_pty::{MasterPty, PtySize, native_pty_system};
+    use tracing::Level;
+
+    /// A writer whose first `failures_left` writes fail, as a PTY nobody
+    /// reads from does, and which succeeds afterwards.
+    struct FailingWriter {
+        failures_left: u32,
+    }
+
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.failures_left > 0 {
+                self.failures_left -= 1;
+                return Err(std::io::Error::other("pty closed"));
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Run `process_pty_write` for each of `writes` against a writer that
+    /// fails its first `failing` writes, on a real PTY master; return the
+    /// levels it logged and the failure run it left behind.
+    fn write_through(failing: u32, writes: usize) -> (Vec<Level>, WriteFailures) {
+        let Ok(pair) = native_pty_system().openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        }) else {
+            panic!("a pty pair must open to provide a master");
+        };
+        let master: &dyn MasterPty = &*pair.master;
+        let mut sink: Box<dyn std::io::Write + Send> = Box::new(FailingWriter {
+            failures_left: failing,
+        });
+        let mut failures = WriteFailures::default();
+
+        let events = crate::log_capture::capture(|| {
+            for _ in 0..writes {
+                process_pty_write(
+                    &mut sink,
+                    master,
+                    &PtyWrite::Write(b"report".to_vec()),
+                    &mut failures,
+                );
+            }
+        });
+        (
+            events.into_iter().map(|(level, _)| level).collect(),
+            failures,
+        )
+    }
+
+    /// `process_pty_write` itself reports a run of failed writes once at error
+    /// level and the rest at debug, and a write that succeeds ends the run.
+    #[test]
+    fn process_pty_write_logs_the_first_failure_loudly_and_the_rest_quietly() {
+        let (levels, failures) = write_through(3, 3);
+        assert_eq!(levels, vec![Level::ERROR, Level::DEBUG, Level::DEBUG]);
+        assert_eq!(failures.consecutive, 3);
+    }
+
+    #[test]
+    fn process_pty_write_starts_a_new_run_after_a_successful_write() {
+        // Two failures, then a success: the run counter is back at zero.
+        let (levels, failures) = write_through(2, 3);
+        assert_eq!(levels, vec![Level::ERROR, Level::DEBUG]);
+        assert_eq!(failures.consecutive, 0);
+    }
+
+    #[test]
+    fn process_pty_write_logs_nothing_for_writes_that_succeed() {
+        let (levels, failures) = write_through(0, 5);
+        assert!(levels.is_empty(), "{levels:?}");
+        assert_eq!(failures.consecutive, 0);
     }
 }
 

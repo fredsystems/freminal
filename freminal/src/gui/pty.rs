@@ -38,9 +38,8 @@ use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_terminal_emulator::terminal_handler::TerminalHandler;
 use freminal_windowing::{RepaintProxy, WindowId};
 
-use super::pane_exit::{
-    HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, PaneSpawnChoice, held_exit_bytes,
-};
+use super::pane_exit::{HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
+use super::pane_spawn_site::PaneSpawnChoice;
 
 /// Ask the system allocator to release free heap pages back to the OS.
 ///
@@ -847,7 +846,7 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
 /// (non-layout) pane.
 pub struct PtyTabConfig<'a> {
     /// What the child runs and what the pane does when it exits, chosen by
-    /// [`pane_spawn_choice`](super::pane_exit::pane_spawn_choice) for the site that spawns the pane.
+    /// `pane_spawn_choice` for the site that spawns the pane.
     pub spawn: PaneSpawnChoice<'a>,
     /// Working directory for the child process.
     pub cwd: Option<&'a Path>,

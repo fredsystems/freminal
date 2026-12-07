@@ -6534,6 +6534,24 @@ all fixed here:
 - R10, R11: `[COMMAND]` help mentions `--hold`; release-notes material corrected.
 - R12: the exit types and helpers move from `gui/pty.rs` to `gui/pane_exit.rs`.
 
+Re-review of 154.3 (2026-12-06): no blocking or should-fix findings; nits N1 (spawn-site items
+`pub(crate)`), N2 (spawn-site half split into `gui/pane_spawn_site.rs`), N4 (`process_pty_write`
+tested with a failing writer; the held pane's single error line documented) and N5 (no bare
+`bool` test-helper parameters) fixed in a follow-up commit; N3 is 154.C2.
+
+#### 154.C2 — No test that each spawn site passes the right site
+
+Surface: 154.3 re-review (N3). Impact: `pane_spawn_choice` is tested per `PaneSpawnSite`, but a
+call site passing the wrong constant (for example `Startup` where `NewTab` belongs) would make a
+new tab run the command-line command or be held, and no test would catch it. Every site was
+checked by hand at review (`NewWindow` app_impl, `Startup` app_impl, `NewTab` / `Split` / leaf
+tab_spawning, `LayoutPane` layout_ops, `StartupLayoutFirstPane` via `layout_first_pane_site`).
+Scope of fix: the GUI spawn entry points. Approach: per-site tests that each entry point hands
+`spawn_pty_tab` the right site and program. Verification: each test fails when its site's
+constant is changed. Scheduled: Task 158, which reworks these same spawn paths (startup sizing
+of every tab's panes): add the per-site tests while those paths are being reworked; use the
+137.5 `ShowHarness` or a spawn seam if a real PTY spawn is not viable.
+
 #### 154.C1 — `--layout` positionals become the command (pre-existing)
 
 Surface: 154.2 recon (2026-12-06). Impact: `freminal --layout dev ~/proj` runs `~/proj` as the
