@@ -4438,6 +4438,8 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** a test for `a=p,i=1,p=1,P=1,Q=1` answering `EINVAL`.
 - **Scheduling:** Task 136 (not Task 135), with the placement model rewrite; 135.11 does not pin
   this case.
+- **Done in 136.11:** a self-parent answers `EINVAL` before the cycle walk, pinned in the
+  conformance suite (closed by 136.C23).
 
 #### 135.C31 — Background-instance build regressed about 8% at the 135.C28 commit
 
@@ -6303,6 +6305,112 @@ The new script steps were not run in a freminal window; manual verification is s
   and a context-menu target across a narrowing and a widening reflow.
 - **Scheduled: Task 159 (v0.13.1)** ("GUI anchors follow a reflow", Lane C after Task 158; user
   ruling 2026-12-07; the stub is on the integration branch).
+
+#### Final-review findings (2026-12-07)
+
+The final adversarial review over `2eb2e1da..HEAD` reported R1–R15. Each one is fixed below, all
+in this task, before the final report. Test, clippy, docs, markdown, the Windows check and fuzz replay
+were green at review time.
+
+#### 136.C17 — A virtual parent's removal leaves its relative children (R1, R2, R15)
+
+- **Surfaced:** final review R1 (blocking) and R2. `remove_virtual_where`
+  (`placement_store.rs:983-1007`) touches only `virtuals`, and `cascade_remove` follows only
+  `RelativeToPlacement`. A `RelativeToVirtual` child names a key, not an instance, so it survives
+  `d=i/I/n/N/r/R`, a re-transmit and virtual-cap eviction, and is re-adopted by any later virtual
+  placement matching the key. With `Q=0`, `oldest_of_image` picks the oldest virtual placement, but
+  resolution reads `virtual_for(img, 0)`, which returns the newest.
+- **Impact:** this contradicts the spec ("If its parent is deleted, it is deleted as well"), the
+  136.1 parameter (no re-adoption) and the documentation. Children are drawn at the wrong virtual
+  placement, and their images are never freed.
+- **Approach:** anchor `RelativeToVirtual` by the virtual `PlacementInstance`. Every virtual removal
+  cascades into its real descendants and reports them as `Cascaded`, so `settle_deleted_images`
+  frees their images. KITTY_PROTOCOL_REFERENCE and COVERAGE are revised to match (R15).
+- **Verification:** tests for `d=i`, `d=I,p=N`, a re-transmit, the virtual cap, no re-adoption by
+  a re-created parent, and `Q=0` with two unnamed virtual placements following the oldest.
+
+#### 136.C18 — Placement resolution is O(P×V) under program control (R3)
+
+- **Surfaced:** final review R3. `resolve_placements` (`images.rs:509-526`) does linear
+  `parents.contains` and `origins.iter().find` per placement, and `virtual_parent_origins` scans
+  every run per parent. It runs on every merge while placements exist, on every list rebuild and on
+  every geometric delete. 4096 virtual parents with 4096 children cost about 16.7M comparisons twice.
+- **Approach:** a `HashMap` of the parents and their origins, and the runs grouped by virtual
+  instance in one pass.
+- **Verification:** a unit test at the caps (`virtual × children`), behaviour unchanged; the merge and
+  snapshot bench rows hold.
+
+#### 136.C19 — Geometric deletes and ED 2 judge relative children off the drawn rule (R4, R8)
+
+- **Surfaced:** final review R4 and R8. `select_by_geometry` (`images.rs:1286-1294`) resolves
+  virtual-parent children from runs over the whole buffer and calls `row.cells()` on compact rows.
+  That decompacts all compacted scrollback for one `d=p`, and the answer depends on compression
+  state. `drop_placements_from` (ED 2) uses `last_covered_row`, which is `None` for any relative
+  anchor, so on-screen children survive ED 2.
+- **Approach:** deletes and ED 2 resolve children over the live screen rows (the rows a delete's
+  cell coordinates name), from runs read without decompacting compact rows. ED 2 removes every
+  non-virtual placement, relative ones included, that is not wholly in the scrollback by its resolved
+  position (136.1).
+- **Verification:** tests for `d=p` at a virtual-parent child's drawn cell; ED 2 with an on-screen
+  child of a scrolled-back parent and of a virtual parent; a delete over compacted scrollback leaves
+  those rows compact.
+
+#### 136.C20 — Cap eviction neither logs nor frees (R5)
+
+- **Surfaced:** final review R5. `record_placement`, `place_relative_image` and
+  `register_virtual_placement` drop `evicted`, and the D3 `debug!` log is missing.
+- **Approach:** a payload-free `debug!` with the count. Evicted placements (and their cascaded
+  children) go through the same image-freeing rule as deletes.
+- **Verification:** tests that an image left without placements by eviction is freed, and that a
+  cascaded child's image is freed too.
+
+#### 136.C21 — Damage and list extent miss a native-size image after the cell size changes (R6)
+
+- **Surfaced:** final review R6 (read, not run). `NativePixels` placements draw at their pixel size
+  and `row_clip_window` leaves them uncut, but the marks and the window filter use
+  `resolved_touched_rows` (`size.rows`). After a font shrink, moving or deleting one repaints only its
+  footprint rows. `ExplicitColumns` has the same problem when the cell aspect changes.
+- **Approach:** the drawn quad is clipped to the placement's footprint rows plus its spill row, so
+  the drawn extent and the reported extent are one region (`freminal-damage-model`). A placement
+  keeps the cells it was given, as kitty's placement rectangle does. A pixel test after a cell-size
+  change.
+- **Verification:** a GUI test that the quad never exceeds the footprint after a cell-size change,
+  and the pixel harness.
+
+#### 136.C22 — A re-put mid-chain placement can push its descendants past the depth cap (R7)
+
+- **Surfaced:** final review R7. The depth check (`graphics_kitty.rs:3117-3125`) counts only the
+  parent's chain. Re-putting a named placement that has descendants under a deeper chain leaves them
+  unresolvable and undeletable by geometry, with no error.
+- **Approach:** the check adds the re-put placement's subtree height and answers `ETOODEEP`.
+- **Verification:** a test re-putting a placement with descendants under a chain that would exceed
+  the cap.
+
+#### 136.C23 — 135.C30 not marked closed (R9)
+
+- **Done (this commit):** 135.C30 carries its "Done in 136.11" line.
+
+#### 136.C24 — The placeholder's third diacritic can exceed a byte (R10)
+
+- **Surfaced:** final review R10 (`unicode_placeholder.rs:281`). A table index up to 296 shifted by
+  24 yields ids of 2^32 or more.
+- **Approach:** an index above 255 is treated as absent (the spec defines a byte). Tested.
+
+#### 136.C25 — std `try_from` instead of `conv2` (R11)
+
+- **Surfaced:** final review R11 (`kitty_placement_size.rs:59-60`, `unicode_placeholder.rs:70`).
+- **Approach:** `conv2` per `freminal-numeric-conversions`; behaviour unchanged.
+
+#### 136.C26 — `cascade_remove` scans with nothing to remove, and its doc is wrong (R12, R13)
+
+- **Surfaced:** final review R12 and R13 (`placement_store.rs:742-752`). It runs on every line
+  feed at scrollback capacity.
+- **Approach:** return early when `roots` is empty, and correct the doc comment.
+
+#### 136.C27 — `kitty_graphics.py` steps 17–20 not run in freminal (R14)
+
+- **Scheduled:** the maintainer's manual test of the Task 136 branch before merge. The steps print
+  their expected result. A GUI run is not possible from the task lane.
 
 ### Size
 
