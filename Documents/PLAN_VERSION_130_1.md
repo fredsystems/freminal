@@ -1393,6 +1393,8 @@ in "134 benchmark record": the diagnosis, the user rulings for candidates A–D 
 - **Verification:** Task 136's placeholder tests; 134.10's test pinning today's behaviour is
   updated when the behaviour changes.
 - **Schedule:** Task 136 (placeholder re-stamping and inheritance), which follows 134.
+- **Closed in 136.12b:** placeholder cells keep their text, so a later diacritic attaches and
+  changes the cell's tile.
 
 #### 134.C10 — Previous cell at the soft-wrap start column under DECLRMM
 
@@ -3984,6 +3986,9 @@ numerics.
   old placeholder cells show the new image.
 - **Scheduling:** Task 136 (not Task 135); it replaces placeholder stamping.
 
+- **Closed in 136.12b:** placeholders are text; deleting or re-transmitting the image leaves them,
+  and a new virtual placement shows them again (tested).
+
 #### 135.C10 — An abandoned transfer's spec-shaped tail chunks are not swallowed
 
 - **Surfaced:** 135.5 review.
@@ -5309,6 +5314,30 @@ Tests: draw order per layer (recording harness call order); equal-z tie by id; r
 translation under folds and extra rows; a screen switch between same-id animated images keeps
 each clock; pixel-harness tests for an image under text, under backgrounds and over text.
 Verification adds `cargo xtask check-gl-pixel`.
+
+**Split by the task lead (2026-12-07), before implementation**, into three commits, each green:
+
+- **136.9a — Geometry from the lists.** `build_image_verts` reads `image_placements` and
+  `image_placeholder_runs` instead of the per-cell vector; the per-cell vector, its buffer
+  rasterization, `has_visible_images`' cell scan where nothing else needs it, and
+  `inject_virtual_parent_relatives` are deleted (136.C9). Quads keep today's single pass after the
+  glyphs. Geometry per entry: origin cell to pixels through the GUI's snapshot-to-screen row
+  mapping (136.C1); an explicit size fills `cols × rows` cells, a native size draws the source
+  rectangle at its pixel size; `RowClip` cuts its rows from the top and bottom (UVs cut in
+  proportion); `subcell_offset` translates; every quad is clipped on the CPU to the pane's cell
+  grid (UVs adjusted), since a quad may reach past the grid's right or bottom edge. Runs: the
+  contain fit of the image in the virtual rectangle (`virtual_size` cells), centred, and the run's
+  tile slice of it (136.12 design). Sort key `(z, image_id, instance)`, runs at `z = -1`. The two
+  benches move to the new inputs (the `build_image_verts` workload stays 8 placements of 4 × 4
+  cells; the buffer_benches helper counts list entries).
+- **136.9b — Three passes.** `ImageDrawEntry` carries its `ImageLayer`; the draw order is
+  partitioned by layer; `draw_images` draws one range; both draw paths draw the three ranges at
+  the "Design" positions. Headless and the pixel harness gain enough image support for one image
+  quad; pixel tests for an image under backgrounds, under text and over text; recording-harness
+  call-order tests.
+- **136.9c — Screen keying.** `TerminalSnapshot::active_screen: BufferType` replaces
+  `is_alternate_screen` and its readers (136.C10); the texture cache and the animation clocks are
+  keyed by `(BufferType, image id)` (135.C1), with the screen-switch test.
 
 #### 136.10 — Cursor after a placement; room below
 
