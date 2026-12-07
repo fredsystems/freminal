@@ -7191,6 +7191,17 @@ from 11,976 to 11,620 tests.
 
   Status: not yet run (maintainer).
 
+**Done** (2026-12-07; written by the task lead after the documentation implementer was blocked
+twice by a provider filter). `KITTY_PROTOCOL_REFERENCE.md`: the keyboard section's opening,
+the modifier and functional-key notes, the Ctrl table (`ctrl+9` is 57), a "Where the spec is
+silent and freminal follows kitty" list, and a current-state subsection replacing the 101.1
+audit deltas; the differences list (137.15) stands. `ESCAPE_SEQUENCE_COVERAGE.md`: header,
+DECPAM, `?1035` (done, permanently set), XTMODKEYS, the four kitty keyboard rows (done),
+DECANM's VT52 key table, the remaining-gaps list. `ESCAPE_SEQUENCE_GAPS.md`: header, summary,
+"Keyboard Gaps" (closed rows removed; ISO_Level5, MEDIA_REVERSE and IME rows), `?1035` removed
+from the DEC private mode gaps and the not-planned lists. `DESIGN_DECISIONS.md`: the Broadcast
+paragraph (keys per destination, pastes to every target, guard once, mouse pane-local).
+
 ##### 137.26 — Direct tests for the windowing paste paths (137.C14)
 
 - **Scope:** `freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/egui_integration.rs`,
