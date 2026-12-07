@@ -40,7 +40,7 @@
 //! whenever it removes the placement, and refuses an anchor that would make a
 //! placement its own ancestor.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -569,6 +569,11 @@ pub struct PlacementStore {
     virtuals: BTreeMap<PlacementInstance, VirtualPlacement>,
     /// Named virtual placements only.
     virtual_by_key: HashMap<PlacementKey, PlacementInstance>,
+    /// The instances of each image's virtual placements, oldest first. An image
+    /// with none has no entry. Kept in step with `virtuals` by every path that
+    /// adds, replaces or removes one, so a per-image lookup is a map access
+    /// rather than a scan of every virtual placement.
+    virtuals_by_image: HashMap<u64, BTreeSet<PlacementInstance>>,
     /// How many of `placements` have a protocol that owns the cells it covers
     /// (every protocol but kitty): see [`PlacementStore::cell_owned_len`].
     /// Kept in step by every path that adds, replaces, changes or removes a
@@ -593,6 +598,7 @@ impl PlacementStore {
             by_key: HashMap::new(),
             virtuals: BTreeMap::new(),
             virtual_by_key: HashMap::new(),
+            virtuals_by_image: HashMap::new(),
             cell_owned: 0,
             generation: PlacementsGeneration::next(),
         }
@@ -926,12 +932,16 @@ impl PlacementStore {
         self.touch();
         let key = v.key;
         let replaced = self.virtuals.insert(target, v);
-        if let Some(old) = &replaced
-            && old.key.is_named()
-            && self.virtual_by_key.get(&old.key) == Some(&target)
-        {
-            self.virtual_by_key.remove(&old.key);
+        if let Some(old) = &replaced {
+            self.unindex_virtual(old.key.image_id, target);
+            if old.key.is_named() && self.virtual_by_key.get(&old.key) == Some(&target) {
+                self.virtual_by_key.remove(&old.key);
+            }
         }
+        self.virtuals_by_image
+            .entry(key.image_id)
+            .or_default()
+            .insert(target);
         if key.is_named() {
             self.virtual_by_key.insert(key, target);
         }
@@ -942,6 +952,7 @@ impl PlacementStore {
                 break;
             };
             if let Some(old) = self.virtuals.remove(&victim) {
+                self.unindex_virtual(old.key.image_id, victim);
                 if old.key.is_named() && self.virtual_by_key.get(&old.key) == Some(&victim) {
                     self.virtual_by_key.remove(&old.key);
                 }
@@ -953,6 +964,17 @@ impl PlacementStore {
             instance: target,
             replaced,
             evicted,
+        }
+    }
+
+    /// Drop `instance` from `image_id`'s entry of the per-image index, and the
+    /// entry itself once it is empty.
+    fn unindex_virtual(&mut self, image_id: u64, instance: PlacementInstance) {
+        if let Some(instances) = self.virtuals_by_image.get_mut(&image_id) {
+            instances.remove(&instance);
+            if instances.is_empty() {
+                self.virtuals_by_image.remove(&image_id);
+            }
         }
     }
 
@@ -971,6 +993,7 @@ impl PlacementStore {
         let mut removed = Vec::with_capacity(doomed.len());
         for instance in doomed {
             if let Some(v) = self.virtuals.remove(&instance) {
+                self.unindex_virtual(v.key.image_id, instance);
                 if v.key.is_named() && self.virtual_by_key.get(&v.key) == Some(&instance) {
                     self.virtual_by_key.remove(&v.key);
                 }
@@ -992,10 +1015,10 @@ impl PlacementStore {
     #[must_use]
     pub fn virtual_for(&self, image_id: u64, placement_id: u32) -> Option<&VirtualPlacement> {
         if placement_id == 0 {
-            self.virtuals
-                .values()
-                .rev()
-                .find(|v| v.key.image_id == image_id)
+            self.virtuals_by_image
+                .get(&image_id)
+                .and_then(BTreeSet::last)
+                .and_then(|instance| self.virtuals.get(instance))
         } else {
             let key = PlacementKey {
                 image_id,
@@ -1021,9 +1044,10 @@ impl PlacementStore {
             .find(|p| p.key.image_id == image_id)
             .map(|p| p.instance);
         let virtual_ = self
-            .virtuals
-            .values()
-            .find(|v| v.key.image_id == image_id)
+            .virtuals_by_image
+            .get(&image_id)
+            .and_then(BTreeSet::first)
+            .and_then(|instance| self.virtuals.get(instance))
             .map(|v| (v.instance, v.key));
         match (real, virtual_) {
             (Some(real), Some((instance, key))) => Some(if instance < real {
@@ -1089,6 +1113,7 @@ impl PlacementStore {
         self.by_key.clear();
         self.virtuals.clear();
         self.virtual_by_key.clear();
+        self.virtuals_by_image.clear();
         self.touch();
     }
 
@@ -1249,6 +1274,22 @@ mod tests {
             .filter(|p| p.protocol.is_deleted_by_overwrite())
             .count();
         assert_eq!(store.cell_owned_len(), recount, "cell_owned_len vs recount");
+    }
+
+    /// The per-image virtual index against a recount of every virtual
+    /// placement: same images, same instances, and no empty entries.
+    fn assert_virtual_index_matches(store: &PlacementStore) {
+        let mut recount: HashMap<u64, BTreeSet<PlacementInstance>> = HashMap::new();
+        for v in store.virtuals() {
+            recount
+                .entry(v.key.image_id)
+                .or_default()
+                .insert(v.instance);
+        }
+        assert_eq!(
+            store.virtuals_by_image, recount,
+            "virtuals_by_image vs recount"
+        );
     }
 
     fn put_as(
@@ -1821,6 +1862,11 @@ mod tests {
             store.virtual_for(5, 6).map(|v| v.instance),
             Some(v.instance)
         );
+        assert_virtual_index_matches(&store);
+        assert_eq!(
+            store.virtuals_by_image.get(&5),
+            Some(&BTreeSet::from([v.instance]))
+        );
     }
 
     #[test]
@@ -1839,6 +1885,37 @@ mod tests {
             store.virtual_for(5, 6).expect("kept").instance,
             first.instance
         );
+        assert_virtual_index_matches(&store);
+        assert_eq!(
+            store.virtuals_by_image.get(&5).map(BTreeSet::len),
+            Some(1),
+            "a named replace does not add a second index entry"
+        );
+    }
+
+    #[test]
+    fn named_replace_is_what_pid_zero_resolves_to_when_it_is_the_newest() {
+        let mut store = PlacementStore::new();
+        let named = virt(5, 6);
+        let newer = virt(5, 0);
+        store.insert_virtual(named);
+        store.insert_virtual(newer);
+        assert_eq!(
+            store.virtual_for(5, 0).map(|v| v.instance),
+            Some(newer.instance)
+        );
+
+        // Replacing the older, named one keeps its instance, so the unnamed
+        // one stays the newest.
+        let mut again = virt(5, 6);
+        again.z_index = 3;
+        store.insert_virtual(again);
+        assert_virtual_index_matches(&store);
+        assert_eq!(
+            store.virtual_for(5, 0).map(|v| v.instance),
+            Some(newer.instance)
+        );
+        assert_eq!(store.virtual_for(5, 6).expect("kept").z_index, 3);
     }
 
     #[test]
@@ -1847,6 +1924,7 @@ mod tests {
         store.insert_virtual(virt(5, 0));
         store.insert_virtual(virt(5, 0));
         assert_eq!(store.virtual_len(), 2);
+        assert_virtual_index_matches(&store);
     }
 
     #[test]
@@ -1867,6 +1945,40 @@ mod tests {
             Some(other_image.instance)
         );
         assert!(store.virtual_for(7, 0).is_none());
+        assert_virtual_index_matches(&store);
+    }
+
+    #[test]
+    fn virtual_for_pid_zero_falls_back_to_the_next_newest_after_removals() {
+        let mut store = PlacementStore::new();
+        let first = virt(5, 1);
+        let second = virt(5, 2);
+        let third = virt(5, 0);
+        store.insert_virtual(first);
+        store.insert_virtual(second);
+        store.insert_virtual(third);
+
+        store.remove_virtual_where(|v| v.instance == third.instance);
+        assert_virtual_index_matches(&store);
+        assert_eq!(
+            store.virtual_for(5, 0).map(|v| v.instance),
+            Some(second.instance)
+        );
+
+        store.remove_virtual_where(|v| v.instance == second.instance);
+        assert_virtual_index_matches(&store);
+        assert_eq!(
+            store.virtual_for(5, 0).map(|v| v.instance),
+            Some(first.instance)
+        );
+
+        store.remove_virtual_where(|v| v.instance == first.instance);
+        assert_virtual_index_matches(&store);
+        assert!(store.virtual_for(5, 0).is_none());
+        assert!(
+            store.virtuals_by_image.is_empty(),
+            "an image with no virtual placements has no entry"
+        );
     }
 
     #[test]
@@ -1905,6 +2017,39 @@ mod tests {
         assert_eq!(out.evicted[0].instance, first);
         assert_eq!(store.virtual_len(), MAX_VIRTUAL_PLACEMENTS_PER_SCREEN);
         assert!(store.virtuals().all(|v| v.instance != first));
+        assert_virtual_index_matches(&store);
+        assert_eq!(
+            store.virtuals_by_image.get(&1).map(BTreeSet::len),
+            Some(MAX_VIRTUAL_PLACEMENTS_PER_SCREEN)
+        );
+    }
+
+    #[test]
+    fn eviction_at_the_cap_keeps_the_index_and_pid_zero_consistent() {
+        let mut store = PlacementStore::new();
+        // The oldest virtual placement belongs to image 9 alone, so evicting
+        // it must remove image 9's entry entirely.
+        store.insert_virtual(virt(9, 0));
+        let mut last = None;
+        for _ in 1..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+            let v = virt(1, 0);
+            last = Some(v.instance);
+            store.insert_virtual(v);
+        }
+        assert_virtual_index_matches(&store);
+        assert!(store.virtual_for(9, 0).is_some());
+
+        let newest = virt(1, 0);
+        let out = store.insert_virtual(newest);
+        assert_eq!(out.evicted.len(), 1);
+        assert_virtual_index_matches(&store);
+        assert!(store.virtual_for(9, 0).is_none());
+        assert!(!store.virtuals_by_image.contains_key(&9));
+        assert_eq!(
+            store.virtual_for(1, 0).map(|v| v.instance),
+            Some(newest.instance)
+        );
+        assert!(last.is_some_and(|l| l < newest.instance));
     }
 
     #[test]
@@ -1915,6 +2060,7 @@ mod tests {
             store.insert_virtual(virt(1, 0));
         }
         assert!(store.virtual_for(9, 9).is_none());
+        assert_virtual_index_matches(&store);
     }
 
     #[test]
@@ -1928,6 +2074,8 @@ mod tests {
         assert_eq!(store.virtual_len(), 1);
         assert!(store.virtual_for(1, 1).is_none());
         assert!(store.virtual_for(2, 1).is_some());
+        assert_virtual_index_matches(&store);
+        assert!(!store.virtuals_by_image.contains_key(&1));
     }
 
     #[test]
@@ -1953,6 +2101,8 @@ mod tests {
         assert_eq!(store.virtual_len(), 0);
         assert_eq!(store.instance_for_key(p.key), None);
         assert!(store.virtual_for(1, 1).is_none());
+        assert_virtual_index_matches(&store);
+        assert!(store.virtuals_by_image.is_empty());
         assert_ne!(store.generation(), before);
 
         let empty = store.generation();

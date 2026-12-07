@@ -5763,7 +5763,7 @@ this.
 
 #### 136.18 — Cleanup entries
 
-Scope: per entry (136.C5, 136.C7, 136.C11, 136.C13, 136.C14, 136.C15).
+Scope: per entry (136.C5, 136.C7, 136.C13, 136.C14, 136.C15; 136.C11 withdrawn).
 
 #### 136.19 — Fuzz coverage
 
@@ -5890,6 +5890,9 @@ Verification: `cargo xtask lint-markdown`.
   `discard_reflow_remap`.
 - **Verification:** reflow tests unchanged; `reflow_full_depth` holds.
 - **Scheduling:** 136.18.
+- **Withdrawn (orchestrator ruling, 2026-12-07):** an audit of every `ReflowRemap` consumer found
+  the pending remap unread by production code today, but it is the source a fix for 136.C16 needs
+  (the GUI anchors must be translated through it), so it stays.
 
 #### 136.C12 — A virtual-parent child's list entry lags a placeholder-only change (closed in 136.12a)
 
@@ -5912,6 +5915,9 @@ Verification: `cargo xtask lint-markdown`.
   store's virtual mutators.
 - **Verification:** store unit tests; `bench_build_snapshot_images/placeholder/1x10x5` holds.
 - **Scheduling:** 136.18.
+- **Done in 136.18:** `virtuals_by_image` (image id to its virtual instances, oldest first) kept by
+  every virtual mutator; `virtual_for(id, 0)` and `oldest_of_image` read it; checked against a
+  recount in the store's tests.
 
 #### 136.C14 — `a=p` deep-clones the stored image and re-inserts it
 
@@ -5931,6 +5937,26 @@ Verification: `cargo xtask lint-markdown`.
   `translucent_base_fill_pixel_tests` case; drop it if so, otherwise record why it stays.
 - **Verification:** the pixel harness; `instanced_bg*` hold.
 - **Scheduling:** 136.18.
+
+#### 136.C16 — GUI anchors are not translated through `ReflowRemap` on a width change
+
+- **Surfaced:** 136.C11 audit (code at `cda9ec5c`). The GUI selection (`SelectionState` anchor and
+  end, `freminal/src/gui/view_state.rs:76`, `432-434`), the last click (`:1165`) and the
+  context-menu cell (`:1186`) hold `RowNumber`s across time but never receive a reflow remap: no GUI
+  file references `ReflowRemap`. A width-changing reflow renumbers every row, so they fall below the
+  new `row_base`; `SelectionState::reconcile` (`view_state.rs:566-593`) then clears the selection or
+  clamps an end to the top row, and the last click and the context-menu cell have no reconcile.
+  Pre-existing (not caused by Task 136). It contradicts `freminal-row-addressing` and
+  `DESIGN_DECISIONS.md` (~L1932), which say every logical anchor is translated through the remap.
+  No test covers a selection across a reflow.
+- **Impact:** a selection made before a window resize that changes the width is lost or moved; a
+  pending context menu or a click-drag can address the wrong cell.
+- **Approach:** carry the reflow remap (the buffer's pending remap, kept for this) to the GUI with
+  the snapshot (a sparse, generation-stamped field), and translate the selection, last click and
+  context-menu cell through `map_cell` when it changes; tests for a selection, a block selection
+  and a context-menu target across a narrowing and a widening reflow.
+- **Scheduled: Task 159 (v0.13.1)** ("GUI anchors follow a reflow", Lane C after Task 158; user
+  ruling 2026-12-07; the stub is on the integration branch).
 
 ### Size
 
