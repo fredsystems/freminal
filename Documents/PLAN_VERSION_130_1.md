@@ -6946,6 +6946,35 @@ lookup; a press synthesized at focus-in is skipped. Correction applied: `M10.Lev
 - **Deliverable.** The exact change that makes P2-D8 (b) work without regressing the Wayland
   child-window paste fix, as a file list and a step list for 137.21.
 
+**Done** (2026-12-06; READ-ONLY, findings below; decisions P2-D13 to P2-D18 pending).
+
+- **egui-winit's own paste shortcut is narrow.** `is_paste_command` matches only a lone
+  `command` + V (no Shift, no Alt) or the Paste key (and Shift+Insert on Windows), and swallows
+  the key. Ctrl+Shift+V already arrives as `Event::Key`.
+- **freminal's windowing intercept is wider.** It matches `command` + V with any extra
+  modifiers, so today it also takes Ctrl+Shift+V and Ctrl+Shift+Alt+V before the binding map,
+  and the GUI guesses `PasteUnsafe` from Alt.
+- **The bound Paste action does not read the clipboard reliably.** `guarded_paste` and
+  `unguarded_paste` (`gui/actions.rs`) use `arboard`, which the code itself calls unreliable on
+  Wayland; only the intercept's cross-window read protects Wayland child windows today. Narrowing
+  the intercept without replacing that read would regress Ctrl+Shift+V there (and the Edit-menu
+  Paste already has the weakness).
+- **`set_clipboard_shortcuts(false)`** exists in egui-winit 0.37 but is global: it also removes
+  Ctrl+C/X/V from egui text fields (settings, rename, save-layout, search).
+- **Copy and Cut need no change**; macOS Cmd+V cannot be a binding (`BindingModifiers` has no
+  Command), so it must stay an intercept; a record can already claim both a `Key` and a `Paste`
+  event.
+
+Recommended mechanism (for 137.21): keep clipboard shortcuts on; for a lone Ctrl+V off macOS,
+forward the event to egui-winit with the shortcuts off for that one call (it emits
+`Event::Key` and a record), then append `Event::Paste` read through the cross-window clipboard,
+claimed by the same record. The terminal treats a `Paste` whose record also has a key as a
+by-product and sends Ctrl+V; text fields still paste. The Paste key and macOS Cmd+V stay
+record-less `Event::Paste`. The bound `Paste` / `PasteUnsafe` actions request the paste from the
+windowing layer (`WindowHandle::request_paste`, the same cross-window read) with a typed
+`PasteGuardMode { Enforced, Bypassed }` intent; `arboard` paste helpers are deleted. Q15 is
+then resolved (`C01.v` expects `0x16` / `CSI 118;5u`).
+
 ##### 137.21 — Q15: a lone Ctrl+V reaches the application
 
 - **Scope:** fixed by 137.20, plus `config_example.toml` (the `[keybindings]` paste comment
