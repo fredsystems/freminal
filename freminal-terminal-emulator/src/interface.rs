@@ -2331,6 +2331,28 @@ mod tests {
     }
 
     #[test]
+    fn image_pixels_are_one_exact_allocation_shared_with_the_snapshot() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=T,i=5");
+
+        let stored = stored_image(&emu, 5);
+        // One RGBA pixel: width x height x 4 bytes, exactly.
+        assert_eq!(stored.pixels.len(), 4);
+        assert_eq!(
+            stored.pixels.len(),
+            usize::try_from(stored.width_px * stored.height_px * 4).unwrap()
+        );
+
+        let snap = emu.build_snapshot();
+        let shared = &snap.images()[&5];
+        assert!(
+            std::ptr::eq(stored.pixels.as_ptr(), shared.pixels.as_ptr()),
+            "the snapshot reads the very pixel buffer the store holds"
+        );
+        assert!(Arc::ptr_eq(&stored.pixels, &shared.pixels));
+    }
+
+    #[test]
     fn a_frame_edit_after_a_snapshot_does_not_change_that_snapshot() {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         send_kitty_pixel(&mut emu, "a=T,i=5");

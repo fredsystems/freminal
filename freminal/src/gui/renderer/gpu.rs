@@ -158,7 +158,7 @@ pub struct SceneImages<'a> {
     /// clock selected, by image id. An image with no entry shows its own
     /// `pixels`. This is how the selected frame reaches the texture upload
     /// without the shared image being altered.
-    pub selected_pixels: &'a std::collections::HashMap<u64, Arc<Vec<u8>>>,
+    pub selected_pixels: &'a std::collections::HashMap<u64, Arc<[u8]>>,
 }
 
 /// Everything one full pane draw reads that is not a GL handle: the
@@ -456,13 +456,13 @@ struct ImageUpload<'a> {
 /// the frames its texture is actually (re)uploaded.
 fn prepare_image_upload<'a>(
     img: &InlineImage,
-    pixels: &'a Arc<Vec<u8>>,
+    pixels: &'a Arc<[u8]>,
     palette: &ImagePalette,
 ) -> Option<ImageUpload<'a>> {
     let pixels_ptr = Arc::as_ptr(pixels).addr();
     if !img.pixel_format.is_indexed() {
         return Some(ImageUpload {
-            rgba: Cow::Borrowed(pixels.as_slice()),
+            rgba: Cow::Borrowed(&**pixels),
             pixels_ptr,
             colors: TextureColors::Direct,
         });
@@ -3652,7 +3652,7 @@ mod upload_byte_attribution_tests {
     use std::sync::Arc;
 
     /// No animated image: every image draws its own pixels.
-    static NO_SELECTED_PIXELS: std::sync::LazyLock<HashMap<u64, Arc<Vec<u8>>>> =
+    static NO_SELECTED_PIXELS: std::sync::LazyLock<HashMap<u64, Arc<[u8]>>> =
         std::sync::LazyLock::new(HashMap::new);
 
     /// A fully opaque pane background with no OSC 11 override.
@@ -3690,7 +3690,7 @@ mod upload_byte_attribution_tests {
             .saturating_mul(4);
         InlineImage {
             id,
-            pixels: Arc::new(vec![0u8; byte_len]),
+            pixels: Arc::from(vec![0u8; byte_len]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px,
             height_px,
@@ -3868,7 +3868,7 @@ mod upload_byte_attribution_tests {
             .unwrap_or(0)
             .saturating_mul(usize::try_from(height_px).unwrap_or(0));
         InlineImage {
-            pixels: Arc::new(vec![
+            pixels: Arc::from(vec![
                 0u8;
                 pixel_count.saturating_mul(format.bytes_per_pixel())
             ]),
@@ -4073,7 +4073,7 @@ mod upload_byte_attribution_tests {
         let mut malformed = make_indexed_test_image(1, 8, 8, ImagePixelFormat::Indexed8);
         // 8x8 declared, but only 10 index bytes: resolving would give 40
         // bytes where the texture upload reads 256.
-        malformed.pixels = Arc::new(vec![0u8; 10]);
+        malformed.pixels = Arc::from(vec![0u8; 10]);
         let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
         put_image(&mut snap_images, 1, malformed);
 
@@ -4202,7 +4202,7 @@ mod upload_byte_attribution_tests {
     /// A 4x4 image `id` whose every byte is `fill`, with its own pixel buffer.
     fn filled_test_image(id: u64, fill: u8) -> InlineImage {
         InlineImage {
-            pixels: Arc::new(vec![fill; 64]),
+            pixels: Arc::from(vec![fill; 64]),
             ..make_test_image(id, 4, 4)
         }
     }
@@ -4696,7 +4696,7 @@ mod image_upload_tests {
     ) -> InlineImage {
         InlineImage {
             id: 1,
-            pixels: Arc::new(pixels),
+            pixels: Arc::from(pixels),
             pixel_format: format,
             width_px,
             height_px,
@@ -4735,7 +4735,7 @@ mod image_upload_tests {
         let img = image(1, 1, ImagePixelFormat::Rgba8, vec![1, 2, 3, 4]);
         let upload = prepare_image_upload(&img, &img.pixels, &palette((9, 8, 7))).unwrap();
         assert!(matches!(upload.rgba, Cow::Borrowed(_)));
-        assert!(std::ptr::eq(upload.rgba.as_ref(), img.pixels.as_slice()));
+        assert!(std::ptr::eq(upload.rgba.as_ptr(), img.pixels.as_ptr()));
         assert_eq!(upload.colors, TextureColors::Direct);
     }
 

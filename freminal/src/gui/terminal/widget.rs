@@ -1363,7 +1363,7 @@ pub struct RenderState {
     /// and [`build_image_pixel_ptrs`] both resolve an image's pixels through
     /// this map, so a frame change is seen as a changed pixel buffer exactly as
     /// before, while the shared image data stays as the snapshot built it.
-    pub(super) selected_pixels: std::collections::HashMap<u64, Arc<Vec<u8>>>,
+    pub(super) selected_pixels: std::collections::HashMap<u64, Arc<[u8]>>,
     /// The screen [`Self::snap_images`] belongs to (the snapshot's active
     /// screen at the last full rebuild). The renderer keys its image
     /// textures by screen and id, and cursor-only frames, which never upload
@@ -1859,7 +1859,7 @@ pub struct PaneRenderCache {
     /// Pointer identity of each visible image's *selected-frame* pixel
     /// buffer, as of the last full vertex rebuild.
     ///
-    /// Maps image (screen and id) -> `Arc::as_ptr(..).addr()` of whichever `Arc<Vec<u8>>`
+    /// Maps image (screen and id) -> `Arc::as_ptr(..).addr()` of whichever `Arc<[u8]>`
     /// was uploaded to the GPU (root `pixels` for still images, the
     /// GUI-selected animation frame for animated images — see
     /// `build_image_pixel_ptrs`). A store-only pixel mutation that changes no
@@ -2115,7 +2115,7 @@ impl Default for PaneRenderCache {
 /// map even when an image of the same id happens to share a pixel buffer
 /// address (an allocation reused): the pane must repaint on a switch.
 ///
-/// This mirrors exactly which `Arc<Vec<u8>>` the full-rebuild path uploads to
+/// This mirrors exactly which `Arc<[u8]>` the full-rebuild path uploads to
 /// the GPU (see [`selected_frame_pixels`], which fills
 /// `RenderState::selected_pixels`): for an animated image, the selected frame
 /// (per `selected`, the GUI-side wall-clock playback cursor) via
@@ -2155,7 +2155,7 @@ fn build_image_pixel_ptrs(
 fn selected_frame_pixels(
     images: &std::collections::HashMap<u64, Arc<InlineImage>>,
     selected: impl Fn(u64) -> u32,
-    out: &mut std::collections::HashMap<u64, Arc<Vec<u8>>>,
+    out: &mut std::collections::HashMap<u64, Arc<[u8]>>,
 ) {
     out.clear();
     for (id, img) in images {
@@ -6967,7 +6967,7 @@ mod live_profiling_tests {
 mod image_pixels_changed_tests {
     //! Regression coverage for a Kitty `a=c` animation compose
     //! overwrites an existing frame's pixels in place (a new
-    //! `Arc<Vec<u8>>`) without changing any cell or `run_mode`, so neither
+    //! `Arc<[u8]>`) without changing any cell or `run_mode`, so neither
     //! `content_changed` nor `image_frame_changed` fires and the full-rebuild
     //! path (the only path that refreshes `snap_images` and drives
     //! `sync_image_textures`) never runs. `image_pixels_changed` /
@@ -6983,7 +6983,7 @@ mod image_pixels_changed_tests {
     fn still_image(id: u64) -> InlineImage {
         InlineImage {
             id,
-            pixels: Arc::new(vec![0u8; 4]),
+            pixels: Arc::from(vec![0u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
@@ -7003,7 +7003,7 @@ mod image_pixels_changed_tests {
     fn animated_image(id: u64) -> InlineImage {
         InlineImage {
             frames: vec![ImageFrame {
-                pixels: Arc::new(vec![0u8; 4]),
+                pixels: Arc::from(vec![0u8; 4]),
                 gap_ms: 40,
                 usage_hint: ImageUsageHint::Persistent,
             }],
@@ -7052,7 +7052,7 @@ mod image_pixels_changed_tests {
         // in place, without touching any cell or `run_mode`.
         {
             let img = Arc::make_mut(images.get_mut(&1).unwrap());
-            img.frames[0].pixels = Arc::new(vec![255u8; 4]);
+            img.frames[0].pixels = Arc::from(vec![255u8; 4]);
         }
 
         assert!(
@@ -7071,7 +7071,7 @@ mod image_pixels_changed_tests {
 
         {
             let img = Arc::make_mut(images.get_mut(&1).unwrap());
-            img.frames[0].pixels = Arc::new(vec![255u8; 4]);
+            img.frames[0].pixels = Arc::from(vec![255u8; 4]);
         }
 
         assert!(
@@ -7135,7 +7135,7 @@ mod image_pixels_changed_tests {
         images.insert(2, Arc::new(animated_image(2)));
         let mut selected_pixels = std::collections::HashMap::new();
         // Stale entries from the previous rebuild are dropped.
-        selected_pixels.insert(9, Arc::new(vec![0u8; 4]));
+        selected_pixels.insert(9, Arc::<[u8]>::from(vec![0u8; 4]));
 
         selected_frame_pixels(&images, |_| 99, &mut selected_pixels);
 
@@ -8801,7 +8801,7 @@ mod image_row_mapping_tests {
         snap.command_blocks = Arc::from(vec![block]);
         let image = InlineImage {
             id: 7,
-            pixels: Arc::new(vec![0u8; 4]),
+            pixels: Arc::from(vec![0u8; 4]),
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: CELL_W,
             height_px: CELL_H * 2,

@@ -5094,7 +5094,7 @@ mod row_epoch_tests {
     fn store_one_cell_image(buf: &mut Buffer, image_id: u64) {
         buf.insert_image(InlineImage {
             id: image_id,
-            pixels: std::sync::Arc::new(vec![0u8; 4]),
+            pixels: std::sync::Arc::from(vec![0u8; 4]),
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: 8,
             height_px: 16,
@@ -5139,7 +5139,7 @@ mod row_epoch_tests {
         let _ = buf.place_image(
             InlineImage {
                 id: next_image_id(),
-                pixels: std::sync::Arc::new(vec![0u8; 3 * 4]),
+                pixels: std::sync::Arc::from(vec![0u8; 3 * 4]),
                 pixel_format: ImagePixelFormat::Rgba8,
                 width_px: 24,
                 height_px: 16,

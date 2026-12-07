@@ -421,7 +421,7 @@ mod tests {
         let id = next_image_id();
         buf.image_store_mut().insert(InlineImage {
             id,
-            pixels: Arc::new(vec![0u8; 4]),
+            pixels: Arc::from(vec![0u8; 4]),
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,

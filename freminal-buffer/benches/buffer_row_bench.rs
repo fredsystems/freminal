@@ -1462,7 +1462,7 @@ fn bench_command_block_record(c: &mut Criterion) {
 fn make_bench_image(id: u64) -> InlineImage {
     InlineImage {
         id,
-        pixels: std::sync::Arc::new(vec![0u8; 4096]),
+        pixels: std::sync::Arc::from(vec![0u8; 4096]),
         pixel_format: freminal_buffer::image_store::ImagePixelFormat::Rgba8,
         width_px: 32,
         height_px: 32,

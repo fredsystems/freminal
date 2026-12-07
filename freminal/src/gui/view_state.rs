@@ -4151,14 +4151,14 @@ mod tests {
     ) -> InlineImage {
         let frames = (0..n_extra_frames)
             .map(|_| ImageFrame {
-                pixels: Arc::new(vec![0u8; 4]),
+                pixels: Arc::from(vec![0u8; 4]),
                 gap_ms,
                 usage_hint: ImageUsageHint::Persistent,
             })
             .collect();
         InlineImage {
             id,
-            pixels: Arc::new(vec![0u8; 4]),
+            pixels: Arc::from(vec![0u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,

@@ -420,7 +420,7 @@ impl ImageScene {
     /// own pixels except where `selected_pixels` names another buffer.
     const fn draw_images<'a>(
         &'a self,
-        selected_pixels: &'a HashMap<u64, Arc<Vec<u8>>>,
+        selected_pixels: &'a HashMap<u64, Arc<[u8]>>,
     ) -> SceneImages<'a> {
         SceneImages {
             snap_images: &self.images,
@@ -438,7 +438,7 @@ impl ImageScene {
                 image_id,
                 Arc::new(InlineImage {
                     id: image_id,
-                    pixels: Arc::new(image.rgba.to_vec()),
+                    pixels: Arc::from(image.rgba.to_vec()),
                     pixel_format: ImagePixelFormat::Rgba8,
                     width_px: 1,
                     height_px: 1,

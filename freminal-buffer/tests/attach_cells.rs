@@ -376,7 +376,7 @@ fn put_sixel(buf: &mut Buffer, row: usize, col: usize) -> u64 {
     let id = next_image_id();
     buf.insert_image(InlineImage {
         id,
-        pixels: std::sync::Arc::new(vec![0u8; 4]),
+        pixels: std::sync::Arc::from(vec![0u8; 4]),
         pixel_format: ImagePixelFormat::Rgba8,
         width_px: 1,
         height_px: 1,

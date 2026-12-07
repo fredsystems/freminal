@@ -694,7 +694,7 @@ mod tests {
     fn image(id: u64, width: u32, height: u32) -> InlineImage {
         InlineImage {
             id,
-            pixels: Arc::new(vec![0u8; 4]),
+            pixels: Arc::from(vec![0u8; 4]),
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: width,
             height_px: height,

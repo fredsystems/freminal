@@ -4256,7 +4256,7 @@ mod image_tests {
         let id = next_image_id();
         InlineImage {
             id,
-            pixels: Arc::new(vec![0u8; cols * rows * 4]),
+            pixels: Arc::from(vec![0u8; cols * rows * 4]),
             pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: u32::try_from(cols * 8).unwrap(),
             height_px: u32::try_from(rows * 16).unwrap(),
@@ -8926,7 +8926,7 @@ mod coverage_gap_tests {
         let id = next_image_id();
         buf.image_store_mut().insert(InlineImage {
             id,
-            pixels: std::sync::Arc::new(vec![0u8; 4]),
+            pixels: std::sync::Arc::from(vec![0u8; 4]),
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: 8,
             height_px: 16,
@@ -9502,7 +9502,7 @@ mod coverage_gap_tests {
         let id = next_image_id();
         let image = InlineImage {
             id,
-            pixels: Arc::new(vec![255u8; 3 * 4]), // 3 cols × 1 row RGBA
+            pixels: Arc::from(vec![255u8; 3 * 4]), // 3 cols × 1 row RGBA
             pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: 3,
             height_px: 1,

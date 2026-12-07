@@ -305,8 +305,7 @@ impl Term {
         self.image(id)
             .frame_pixels(frame)
             .unwrap_or_else(|| panic!("image {id} has no frame {frame}"))
-            .as_ref()
-            .clone()
+            .to_vec()
     }
 
     /// Whether the active screen holds any placement. A kitty placement
@@ -548,7 +547,7 @@ mod response_matrix {
             "i=3,I=4",
             "EINVAL",
         );
-        assert_eq!(term.image(3).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(3).pixels[..], PIXEL);
     }
 
     #[test]
@@ -705,7 +704,7 @@ mod response_matrix {
         assert_ok(&term.send("a=T,i=31,f=32,s=1,v=1", &PIXEL), "i=31");
         assert_ok(&term.send("a=q,i=31,f=32,s=1,v=1", &px(&[RED])), "i=31");
         assert_eq!(term.image_count(), 1);
-        assert_eq!(term.image(31).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(31).pixels[..], PIXEL);
         assert!(term.has_cells(), "its placement survives the query");
 
         let mut empty = Term::refusing();
@@ -928,7 +927,7 @@ mod response_matrix {
                 assert_ok(&reply, "i=1");
             }
         }
-        assert_eq!(term.image(1).pixels.as_slice(), data.as_slice());
+        assert_eq!(&term.image(1).pixels[..], data.as_slice());
     }
 
     #[test]
@@ -1072,7 +1071,7 @@ mod image_ids {
     fn a_client_image_id_is_the_key_the_image_is_stored_under() {
         let mut term = Term::refusing();
         assert_ok(&term.send("a=t,i=7,f=32,s=1,v=1", &PIXEL), "i=7");
-        assert_eq!(term.image(7).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(7).pixels[..], PIXEL);
         assert!(!term.has_image(1));
     }
 
@@ -1112,8 +1111,8 @@ mod image_ids {
         assert_ok(&term.send("a=t,I=13,f=32,s=1,v=1", &PIXEL), "i=1,I=13");
         assert_ok(&term.send("a=t,I=13,f=32,s=1,v=1", &px(&[RED])), "i=2,I=13");
         assert_eq!(term.image_count(), 2);
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
-        assert_eq!(term.image(2).pixels.as_slice(), RED);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
+        assert_eq!(&term.image(2).pixels[..], RED);
     }
 
     #[test]
@@ -1150,7 +1149,7 @@ mod image_ids {
         assert!(term.has_cells());
         assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &px(&[RED])), "i=1");
         assert!(!term.has_cells(), "the old placements are gone");
-        assert_eq!(term.image(1).pixels.as_slice(), RED);
+        assert_eq!(&term.image(1).pixels[..], RED);
     }
 
     #[test]
@@ -1159,7 +1158,7 @@ mod image_ids {
         assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
         assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1", &px(&[RED])), "i=1");
         assert_eq!(term.image_cells().len(), 1);
-        assert_eq!(term.image(1).pixels.as_slice(), RED);
+        assert_eq!(&term.image(1).pixels[..], RED);
     }
 
     #[test]
@@ -1201,7 +1200,7 @@ mod image_ids {
         assert_ok(&term.send("a=T,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
         assert_silent(&term.send("a=t,i=1,f=32,s=1,v=1,m=1", &[1, 2, 3]));
         assert_ok(&term.send("m=0", &[4]), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
         assert_eq!(term.image_count(), 1);
         assert!(!term.has_cells(), "the old placements stay deleted");
     }
@@ -1213,7 +1212,7 @@ mod image_ids {
         assert_silent(&term.send("a=q,i=1,f=32,s=1,v=1,m=1", &[1, 2, 3]));
         assert!(term.has_image(1));
         assert_ok(&term.send("m=0", &[4]), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
         assert!(term.has_cells());
     }
 
@@ -1252,7 +1251,7 @@ mod transmission {
         let image = term.image(1);
         assert_eq!((image.width_px, image.height_px), (2, 1));
         assert_eq!(image.pixel_format, ImagePixelFormat::Rgba8);
-        assert_eq!(image.pixels.as_slice(), px(&[RED, BLUE]));
+        assert_eq!(&image.pixels[..], px(&[RED, BLUE]));
     }
 
     #[test]
@@ -1262,10 +1261,7 @@ mod transmission {
             &term.send("a=t,i=1,f=24,s=2,v=1", &[1, 2, 3, 4, 5, 6]),
             "i=1",
         );
-        assert_eq!(
-            term.image(1).pixels.as_slice(),
-            [1, 2, 3, 255, 4, 5, 6, 255]
-        );
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 255, 4, 5, 6, 255]);
     }
 
     #[test]
@@ -1274,7 +1270,7 @@ mod transmission {
         assert_ok(&term.send("a=t,i=1,f=100", &png_bytes(2, 1, RED)), "i=1");
         let image = term.image(1);
         assert_eq!((image.width_px, image.height_px), (2, 1));
-        assert_eq!(image.pixels.as_slice(), px(&[RED, RED]));
+        assert_eq!(&image.pixels[..], px(&[RED, RED]));
 
         assert_ok(
             &term.send("a=t,i=2,f=100,s=9,v=9", &png_bytes(3, 2, BLUE)),
@@ -1292,10 +1288,7 @@ mod transmission {
         let mut term = Term::refusing();
         let data = [1, 2, 3, 4, 5, 6];
         assert_ok(&term.send("a=t,i=1,f=24,s=2,v=1,o=z", &zlib(&data)), "i=1");
-        assert_eq!(
-            term.image(1).pixels.as_slice(),
-            [1, 2, 3, 255, 4, 5, 6, 255]
-        );
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 255, 4, 5, 6, 255]);
     }
 
     #[test]
@@ -1304,7 +1297,7 @@ mod transmission {
         let png = png_bytes(2, 1, GREEN);
         let control = format!("a=t,i=1,f=100,o=z,S={}", png.len());
         assert_ok(&term.send(&control, &zlib(&png)), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), px(&[GREEN, GREEN]));
+        assert_eq!(&term.image(1).pixels[..], px(&[GREEN, GREEN]));
     }
 
     #[test]
@@ -1340,7 +1333,7 @@ mod transmission {
         assert_silent(&term.send("a=t,i=1,f=32,s=2,v=2,m=1", &data[..6]));
         assert_silent(&term.send("m=1", &data[6..12]));
         assert_ok(&term.send("m=0", &data[12..]), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), data.as_slice());
+        assert_eq!(&term.image(1).pixels[..], data.as_slice());
     }
 
     #[test]
@@ -1360,7 +1353,7 @@ mod transmission {
         let (head, tail) = compressed.split_at(6);
         assert_silent(&term.send("a=t,i=1,f=32,s=2,v=1,o=z,m=1", head));
         assert_ok(&term.send("m=0", tail), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), px(&[RED, GREEN]));
+        assert_eq!(&term.image(1).pixels[..], px(&[RED, GREEN]));
     }
 
     #[test]
@@ -1426,7 +1419,7 @@ mod transmission {
         assert_ok(&term.send("a=t,i=1,f=8,s=2,v=2", &[0, 1, 248, 255]), "i=1");
         let image = term.image(1);
         assert_eq!(image.pixel_format, ImagePixelFormat::Indexed8);
-        assert_eq!(image.pixels.as_slice(), [0, 1, 248, 255]);
+        assert_eq!(&image.pixels[..], [0, 1, 248, 255]);
         assert_eq!((image.width_px, image.height_px), (2, 2));
     }
 
@@ -1437,7 +1430,7 @@ mod transmission {
         assert_ok(&term.send("a=t,i=1,f=16,s=2,v=2", &data), "i=1");
         let image = term.image(1);
         assert_eq!(image.pixel_format, ImagePixelFormat::IndexedAlpha16);
-        assert_eq!(image.pixels.as_slice(), data);
+        assert_eq!(&image.pixels[..], data);
     }
 
     #[test]
@@ -1469,11 +1462,11 @@ mod transmission {
     fn indexed_data_can_be_compressed_and_chunked() {
         let mut term = Term::refusing();
         assert_ok(&term.send("a=t,i=1,f=8,s=2,v=1,o=z", &zlib(&[3, 4])), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), [3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [3, 4]);
 
         assert_silent(&term.send("a=t,i=2,f=16,s=2,v=1,m=1", &[1, 2, 3]));
         assert_ok(&term.send("m=0", &[4]), "i=2");
-        assert_eq!(term.image(2).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(2).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -1638,7 +1631,7 @@ mod limits {
         let file = TempFile::with_contents(&PIXEL);
         let control = "a=t,i=1,t=f,f=32,s=1,v=1,S=4000000000";
         assert_ok(&term.send(control, file.path_bytes()), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
     }
 }
 
@@ -1781,7 +1774,7 @@ mod host_media {
             &term.send("a=t,i=1,t=f,f=32,s=1,v=1", file.path_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
         assert!(file.exists());
     }
 
@@ -1790,7 +1783,7 @@ mod host_media {
         let mut term = Term::allowing();
         let file = TempFile::with_contents(&png_bytes(2, 1, GREEN));
         assert_ok(&term.send("a=t,i=1,t=f,f=100", file.path_bytes()), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), px(&[GREEN, GREEN]));
+        assert_eq!(&term.image(1).pixels[..], px(&[GREEN, GREEN]));
     }
 
     #[test]
@@ -1828,7 +1821,7 @@ mod host_media {
             &term.send("a=t,i=1,t=f,f=32,s=1,v=1,O=4,S=4", file.path_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -1839,7 +1832,7 @@ mod host_media {
             &term.send("a=t,i=1,t=f,f=32,s=1,v=1,O=4", file.path_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -1852,7 +1845,7 @@ mod host_media {
             &term.send("a=t,i=1,t=f,f=100,O=4,S=0", file.path_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), px(&[BLUE, BLUE]));
+        assert_eq!(&term.image(1).pixels[..], px(&[BLUE, BLUE]));
     }
 
     #[test]
@@ -1997,7 +1990,7 @@ mod host_media {
         std::os::unix::fs::symlink(file.path(), &link).or_panic("creating a symlink");
         let payload = link.to_str().or_panic("a UTF-8 path").as_bytes().to_vec();
         assert_ok(&term.send("a=t,i=1,t=f,f=32,s=1,v=1", &payload), "i=1");
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
     }
 
     #[test]
@@ -2008,7 +2001,7 @@ mod host_media {
             &term.send("a=t,i=1,t=t,f=32,s=1,v=1", file.path_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
         assert!(!file.exists(), "a marked temporary file is consumed");
     }
 
@@ -2168,7 +2161,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=1,v=1", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
         assert!(!object.exists(), "the object is unlinked after the read");
     }
 
@@ -2180,7 +2173,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=1,v=1", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(1).pixels[..], PIXEL);
     }
 
     #[test]
@@ -2191,7 +2184,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=1,v=1,O=2,S=4", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -2202,7 +2195,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=1,v=1", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
         assert!(!object.exists());
     }
 
@@ -2214,7 +2207,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=1,v=1,S=6", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(1).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -2225,7 +2218,7 @@ mod shared_memory {
             &term.send("a=t,i=1,t=s,f=32,s=2,v=1,S=0", object.name.as_bytes()),
             "i=1",
         );
-        assert_eq!(term.image(1).pixels.as_slice(), px(&[RED, BLUE]));
+        assert_eq!(&term.image(1).pixels[..], px(&[RED, BLUE]));
     }
 
     #[test]
@@ -2419,7 +2412,7 @@ mod feature_query {
         let mut term = Term::refusing();
         assert_ok(&term.send("a=T,i=31,f=32,s=1,v=1", &PIXEL), "i=31");
         assert_features(&term.command("a=q,i=31,e=t"), &[("i", "31"), ("e", "t")]);
-        assert_eq!(term.image(31).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(31).pixels[..], PIXEL);
         assert!(term.has_cells());
     }
 
@@ -2433,7 +2426,7 @@ mod feature_query {
         );
         assert!(term.image_count() == 0, "nothing is stored before the end");
         assert_ok(&term.send("m=0", &[4]), "i=5");
-        assert_eq!(term.image(5).pixels.as_slice(), [1, 2, 3, 4]);
+        assert_eq!(&term.image(5).pixels[..], [1, 2, 3, 4]);
     }
 
     #[test]
@@ -2923,7 +2916,7 @@ mod animation {
         assert_silent(&add_frame(&mut term, "q=2", &[WHITE, WHITE]));
         assert_eq!(term.image(1).frames.len(), 1);
         assert_eq!(term.image_count(), 2, "no other image was evicted");
-        assert_eq!(term.image(2).pixels.as_slice(), PIXEL);
+        assert_eq!(&term.image(2).pixels[..], PIXEL);
     }
 
     #[test]

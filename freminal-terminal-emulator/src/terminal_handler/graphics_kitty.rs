@@ -2932,7 +2932,7 @@ impl TerminalHandler {
 
         let inline_image = InlineImage {
             id: assigned_id,
-            pixels: std::sync::Arc::new(pixels),
+            pixels: std::sync::Arc::from(pixels),
             pixel_format: kitty_pixel_format(control),
             width_px: img_width_px,
             height_px: img_height_px,
@@ -3270,7 +3270,7 @@ impl TerminalHandler {
                 self.send_kitty_error(id, quiet, KittyGraphicsError::EditFrameNotFound);
                 return None;
             };
-            return Some(frame_pixels.as_ref().clone());
+            return Some(frame_pixels.to_vec());
         }
         match cmd.control.display_cols {
             Some(base_frame) if base_frame > 0 => {
@@ -3278,7 +3278,7 @@ impl TerminalHandler {
                     self.send_kitty_error(id, quiet, KittyGraphicsError::BaseFrameNotFound);
                     return None;
                 };
-                Some(base_pixels.as_ref().clone())
+                Some(base_pixels.to_vec())
             }
             _ => {
                 let bg = cmd.control.cell_y_offset.unwrap_or(0);
@@ -3395,7 +3395,7 @@ impl TerminalHandler {
         // Either way the reply names the 1-based number of the frame written.
         let written_frame = match write {
             FrameWrite::Edit(frame) => {
-                if !image_to_store.set_frame_pixels(frame, std::sync::Arc::new(canvas)) {
+                if !image_to_store.set_frame_pixels(frame, std::sync::Arc::from(canvas)) {
                     self.send_kitty_error(id, quiet, KittyGraphicsError::EditFrameNotFound);
                     return;
                 }
@@ -3406,7 +3406,7 @@ impl TerminalHandler {
             }
             FrameWrite::Append => {
                 let new_gap = gap_ms.unwrap_or(DEFAULT_ANIMATION_FRAME_GAP_MS);
-                image_to_store.push_frame(std::sync::Arc::new(canvas), new_gap);
+                image_to_store.push_frame(std::sync::Arc::from(canvas), new_gap);
                 // The root frame is number 1; `frames` holds the rest.
                 u32::value_from(image_to_store.frames.len())
                     .map_or(u32::MAX, |extra| extra.saturating_add(1))
@@ -3539,7 +3539,7 @@ impl TerminalHandler {
         frame: u32,
         id: KittyResponseId,
         quiet: u8,
-    ) -> Option<std::sync::Arc<Vec<u8>>> {
+    ) -> Option<std::sync::Arc<[u8]>> {
         let Some(pixels) = image.frame_pixels(frame).cloned() else {
             self.send_kitty_error(id, quiet, KittyGraphicsError::FrameNotFound);
             return None;
@@ -3618,7 +3618,7 @@ impl TerminalHandler {
         // `C` (no_cursor_movement under a=c) — compose mode.
         let overwrite = cmd.control.no_cursor_movement;
 
-        let mut dest_canvas = dest_pixels.as_ref().clone();
+        let mut dest_canvas = dest_pixels.to_vec();
         if let Err(error) = composite_rect(
             &mut dest_canvas,
             img_w,
@@ -3641,7 +3641,7 @@ impl TerminalHandler {
             .unwrap_or_default()
             .merged_with(stored_image.frame_usage_hint(src_frame).unwrap_or_default());
 
-        if !stored_image.set_frame_pixels(dest_frame, std::sync::Arc::new(dest_canvas)) {
+        if !stored_image.set_frame_pixels(dest_frame, std::sync::Arc::from(dest_canvas)) {
             self.send_kitty_error(id, quiet, KittyGraphicsError::DestinationFrameNotFound);
             return;
         }
@@ -9202,7 +9202,7 @@ mod tests {
         let store = handler.buffer().image_store();
         assert_eq!(store.len(), 1, "a query must not add or remove images");
         let image = store.get(31).expect("image 31 survives the query");
-        assert_eq!(image.pixels.as_slice(), &[9, 9, 9, 255]);
+        assert_eq!(&image.pixels[..], &[9, 9, 9, 255]);
     }
 
     #[test]
@@ -9479,7 +9479,7 @@ mod tests {
             .image_store()
             .get(51)
             .expect("the transfer completed as one image");
-        assert_eq!(image.pixels.as_slice(), &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(&image.pixels[..], &[1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(sole_reply(&rx).contains("i=51;OK"));
     }
 
@@ -13633,7 +13633,7 @@ mod tests {
             .expect("image 42 is stored")
             .clone();
         for &(fill, gap_ms) in extra_frames {
-            image.push_frame(std::sync::Arc::new(vec![fill; 16]), gap_ms);
+            image.push_frame(std::sync::Arc::from(vec![fill; 16]), gap_ms);
         }
         handler.buffer_mut().insert_image(image);
         while rx.try_recv().is_ok() {}
@@ -14035,8 +14035,8 @@ mod tests {
             .get(id)
             .expect("image stored")
             .clone();
-        image.push_frame(std::sync::Arc::new(vec![10; 16]), 0);
-        image.push_frame(std::sync::Arc::new(vec![20; 16]), 0);
+        image.push_frame(std::sync::Arc::from(vec![10; 16]), 0);
+        image.push_frame(std::sync::Arc::from(vec![20; 16]), 0);
         handler.buffer_mut().insert_image(image);
         while rx.try_recv().is_ok() {}
 
@@ -15197,8 +15197,7 @@ mod tests {
         let frame = stored_42(&handler)
             .frame_pixels(2)
             .expect("frame 2")
-            .as_ref()
-            .clone();
+            .to_vec();
         let mut expected = vec![10u8; 16];
         expected[4..8].copy_from_slice(&[1, 2, 3, 255]);
         assert_eq!(frame, expected, "only the transmitted pixel changes");
@@ -15262,8 +15261,7 @@ mod tests {
         let frame = stored_42(&handler)
             .frame_pixels(4)
             .expect("new frame")
-            .as_ref()
-            .clone();
+            .to_vec();
         assert_eq!(&frame[0..4], &[1, 2, 3, 255]);
         assert_eq!(&frame[4..8], &[20; 4], "the rest comes from frame 3");
     }
@@ -15482,8 +15480,8 @@ mod tests {
             .get(id)
             .expect("assigned image")
             .clone();
-        image.push_frame(std::sync::Arc::new(vec![10; 16]), 40);
-        image.push_frame(std::sync::Arc::new(vec![20; 16]), 40);
+        image.push_frame(std::sync::Arc::from(vec![10; 16]), 40);
+        image.push_frame(std::sync::Arc::from(vec![20; 16]), 40);
         assert!(handler.buffer_mut().image_store_mut().replace_image(image));
         while rx.try_recv().is_ok() {}
         (handler, rx, id)
@@ -15938,7 +15936,7 @@ mod tests {
         // A second animated image holds 16 pool bytes of its own.
         add_bystander(&mut handler, 43);
         let mut other = handler.buffer().image_store().get(43).expect("43").clone();
-        other.push_frame(std::sync::Arc::new(vec![5; 16]), 40);
+        other.push_frame(std::sync::Arc::from(vec![5; 16]), 40);
         assert!(handler.buffer_mut().image_store_mut().replace_image(other));
         set_pool_cap(&mut handler, 47);
 
@@ -17763,7 +17761,7 @@ mod tests {
             .get(5)
             .expect("image 5 stored")
             .clone();
-        with_frame.push_frame(std::sync::Arc::new(vec![0; 16]), 40);
+        with_frame.push_frame(std::sync::Arc::from(vec![0; 16]), 40);
         handler.buffer_mut().insert_image(with_frame);
         assert!(placements_showing_image(&handler, 5) > 0);
         assert!(stored_placement(&handler, 5).is_some());

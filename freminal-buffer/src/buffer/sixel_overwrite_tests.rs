@@ -34,7 +34,7 @@ use crate::{
 fn image_of(bytes: usize) -> InlineImage {
     InlineImage {
         id: next_image_id(),
-        pixels: Arc::new(vec![0u8; bytes]),
+        pixels: Arc::from(vec![0u8; bytes]),
         pixel_format: ImagePixelFormat::Rgba8,
         width_px: 8,
         height_px: 16,

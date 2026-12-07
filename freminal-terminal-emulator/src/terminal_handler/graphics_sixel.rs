@@ -97,7 +97,7 @@ impl TerminalHandler {
 
         let inline_image = InlineImage {
             id: image_id,
-            pixels: std::sync::Arc::new(sixel_image.pixels),
+            pixels: std::sync::Arc::from(sixel_image.pixels),
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: sixel_image.width,
             height_px: sixel_image.height,

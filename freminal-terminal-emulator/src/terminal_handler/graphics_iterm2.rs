@@ -130,7 +130,7 @@ impl TerminalHandler {
         let pixels = img.into_raw();
         let inline_image = InlineImage {
             id: next_image_id(),
-            pixels: std::sync::Arc::new(pixels),
+            pixels: std::sync::Arc::from(pixels),
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: img_width_px,
             height_px: img_height_px,

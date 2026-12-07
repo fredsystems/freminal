@@ -5985,6 +5985,13 @@ its fields).
 **136.20d done.** `ImageKey` hashes with one `write_u64(id ^ screen bit)` (the alternate screen sets
 bit 63); derived `Eq` unchanged; tests cover equal-key hashing and a colliding pair staying distinct.
 
+**136.20e done.** `InlineImage::pixels` and `ImageFrame::pixels` are `Arc<[u8]>` (producers convert
+with `Arc::from(vec)`, which frees the `Vec` buffer at once, so one allocation per image or frame
+instead of two); pixel-pointer identity for damage and texture caching is unchanged (`addr()` of the
+slice's data pointer). Bench literals follow the type (`buffer_row_bench.rs:1465`,
+`render_loop_bench.rs:1997`, `:2006`, `:2068`: `Arc::new(vec![..])` to `Arc::from(vec![..])`;
+setup only). `fuzz-replay` passes.
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"

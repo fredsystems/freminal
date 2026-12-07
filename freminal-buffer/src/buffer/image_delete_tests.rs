@@ -47,7 +47,7 @@ fn place(
 ) {
     let image = InlineImage {
         id,
-        pixels: Arc::new(vec![0u8; cols * rows * 4]),
+        pixels: Arc::from(vec![0u8; cols * rows * 4]),
         pixel_format: ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
@@ -456,7 +456,7 @@ fn removing_a_parent_reports_its_children_as_cascaded() {
     let parent = PlacementInstance::from_raw(1_000_000);
     buf.insert_image(InlineImage {
         id: 8,
-        pixels: Arc::new(vec![0u8; 4]),
+        pixels: Arc::from(vec![0u8; 4]),
         pixel_format: ImagePixelFormat::Rgba8,
         width_px: 1,
         height_px: 1,

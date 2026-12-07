@@ -92,7 +92,7 @@ pub fn next_placement_instance_id() -> u64 {
 #[derive(Debug, Clone)]
 pub struct ImageFrame {
     /// Decoded pixel data for this frame, in the owning image's pixel format.
-    pub pixels: Arc<Vec<u8>>,
+    pub pixels: Arc<[u8]>,
     /// Gap to the next frame, in milliseconds (kitty `z=`). `0` means
     /// gapless: playback skips the frame.
     pub gap_ms: u32,
@@ -381,7 +381,7 @@ pub struct InlineImage {
 
     /// Decoded pixel data, laid out as `pixel_format` says (4 bytes per
     /// pixel for RGBA, 1 or 2 for the indexed formats).
-    pub pixels: Arc<Vec<u8>>,
+    pub pixels: Arc<[u8]>,
 
     /// Layout of `pixels` and of every frame's pixel buffer.
     pub pixel_format: ImagePixelFormat,
@@ -432,7 +432,7 @@ impl InlineImage {
     ///
     /// Returns `None` if the frame does not exist.
     #[must_use]
-    pub fn frame_pixels(&self, frame_1based: u32) -> Option<&Arc<Vec<u8>>> {
+    pub fn frame_pixels(&self, frame_1based: u32) -> Option<&Arc<[u8]>> {
         match frame_1based {
             0 => None,
             1 => Some(&self.pixels),
@@ -467,7 +467,7 @@ impl InlineImage {
     ///
     /// The frame starts [`ImageUsageHint::Persistent`]; see
     /// [`Self::set_frame_usage_hint`].
-    pub fn push_frame(&mut self, pixels: Arc<Vec<u8>>, gap_ms: u32) {
+    pub fn push_frame(&mut self, pixels: Arc<[u8]>, gap_ms: u32) {
         self.frames.push(ImageFrame {
             pixels,
             gap_ms,
@@ -515,7 +515,7 @@ impl InlineImage {
 
     /// Replace an existing frame's pixel data by 1-based frame number
     /// (1 = root). Returns `false` if the frame does not exist.
-    pub fn set_frame_pixels(&mut self, frame_1based: u32, pixels: Arc<Vec<u8>>) -> bool {
+    pub fn set_frame_pixels(&mut self, frame_1based: u32, pixels: Arc<[u8]>) -> bool {
         match frame_1based {
             0 => false,
             1 => {
@@ -1108,7 +1108,7 @@ mod tests {
         let pixels = vec![0u8; cols * rows * 4];
         InlineImage {
             id,
-            pixels: Arc::new(pixels),
+            pixels: Arc::from(pixels),
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: u32::try_from(cols * 8).unwrap(),
             height_px: u32::try_from(rows * 16).unwrap(),
@@ -1124,7 +1124,7 @@ mod tests {
     /// accounting exercised by quota/eviction tests.
     fn make_test_image_with_pixel_bytes(id: u64, byte_len: usize) -> InlineImage {
         let mut img = make_test_image(id, 1, 1);
-        img.pixels = Arc::new(vec![0u8; byte_len]);
+        img.pixels = Arc::from(vec![0u8; byte_len]);
         img
     }
 
@@ -1135,7 +1135,7 @@ mod tests {
     fn make_test_image_with_frame(id: u64, base_bytes: usize, frame_bytes: usize) -> InlineImage {
         let mut img = make_test_image_with_pixel_bytes(id, base_bytes);
         img.frames.push(ImageFrame {
-            pixels: Arc::new(vec![0u8; frame_bytes]),
+            pixels: Arc::from(vec![0u8; frame_bytes]),
             gap_ms: 0,
             usage_hint: ImageUsageHint::Persistent,
         });
@@ -1338,12 +1338,12 @@ mod tests {
     fn inline_image_with_frames_reports_correct_frame_count_and_is_animated() {
         let mut img = make_test_image(1, 2, 2);
         img.frames.push(ImageFrame {
-            pixels: Arc::new(vec![0u8; 16]),
+            pixels: Arc::from(vec![0u8; 16]),
             gap_ms: 100,
             usage_hint: ImageUsageHint::Persistent,
         });
         img.frames.push(ImageFrame {
-            pixels: Arc::new(vec![0u8; 16]),
+            pixels: Arc::from(vec![0u8; 16]),
             gap_ms: 100,
             usage_hint: ImageUsageHint::Persistent,
         });
@@ -1364,7 +1364,7 @@ mod tests {
     fn inline_image_clone_shares_frame_pixel_arcs() {
         let mut img = make_test_image(1, 2, 2);
         img.frames.push(ImageFrame {
-            pixels: Arc::new(vec![1u8; 16]),
+            pixels: Arc::from(vec![1u8; 16]),
             gap_ms: 50,
             usage_hint: ImageUsageHint::Persistent,
         });
@@ -1402,12 +1402,12 @@ mod tests {
     fn frame_pixels_root_and_additional_frames() {
         let mut img = make_test_image(1, 2, 2);
         img.frames.push(ImageFrame {
-            pixels: Arc::new(vec![1u8; 16]),
+            pixels: Arc::from(vec![1u8; 16]),
             gap_ms: 40,
             usage_hint: ImageUsageHint::Persistent,
         });
         img.frames.push(ImageFrame {
-            pixels: Arc::new(vec![2u8; 16]),
+            pixels: Arc::from(vec![2u8; 16]),
             gap_ms: 40,
             usage_hint: ImageUsageHint::Persistent,
         });
@@ -1514,7 +1514,7 @@ mod tests {
         let mut img = make_test_image(1, 2, 2);
         assert_eq!(img.frame_count(), 1);
 
-        img.push_frame(Arc::new(vec![9u8; 16]), 40);
+        img.push_frame(Arc::from(vec![9u8; 16]), 40);
 
         assert_eq!(img.frame_count(), 2);
         assert!(img.is_animated());
@@ -1528,16 +1528,16 @@ mod tests {
     #[test]
     fn set_frame_pixels_edits_root_and_additional_frames() {
         let mut img = make_test_image(1, 2, 2);
-        img.push_frame(Arc::new(vec![0u8; 16]), 40);
+        img.push_frame(Arc::from(vec![0u8; 16]), 40);
 
-        assert!(img.set_frame_pixels(1, Arc::new(vec![7u8; 16])));
+        assert!(img.set_frame_pixels(1, Arc::from(vec![7u8; 16])));
         assert_eq!(img.pixels.as_ref(), &vec![7u8; 16]);
 
-        assert!(img.set_frame_pixels(2, Arc::new(vec![8u8; 16])));
+        assert!(img.set_frame_pixels(2, Arc::from(vec![8u8; 16])));
         assert_eq!(img.frames[0].pixels.as_ref(), &vec![8u8; 16]);
 
         assert!(
-            !img.set_frame_pixels(99, Arc::new(vec![0u8; 16])),
+            !img.set_frame_pixels(99, Arc::from(vec![0u8; 16])),
             "editing a nonexistent frame should return false"
         );
     }
@@ -1545,7 +1545,7 @@ mod tests {
     #[test]
     fn set_frame_gap_updates_root_gap_ms_and_frame_gap_ms() {
         let mut img = make_test_image(1, 2, 2);
-        img.push_frame(Arc::new(vec![0u8; 16]), 0);
+        img.push_frame(Arc::from(vec![0u8; 16]), 0);
 
         assert!(img.set_frame_gap(1, 50));
         assert_eq!(img.root_gap_ms, 50);
@@ -1864,7 +1864,7 @@ mod tests {
     #[test]
     fn frame_usage_hint_reads_and_writes_the_root_and_later_frames() {
         let mut img = make_test_image(1, 1, 1);
-        img.push_frame(Arc::new(vec![0u8; 4]), 40);
+        img.push_frame(Arc::from(vec![0u8; 4]), 40);
 
         assert_eq!(img.frame_usage_hint(0), None);
         assert_eq!(img.frame_usage_hint(1), Some(ImageUsageHint::Persistent));
@@ -2113,7 +2113,7 @@ mod tests {
 
         let mut grown = store.get(1).unwrap().clone();
         grown.frames.push(ImageFrame {
-            pixels: Arc::new(vec![0u8; 400]),
+            pixels: Arc::from(vec![0u8; 400]),
             gap_ms: 0,
             usage_hint: ImageUsageHint::Persistent,
         });
@@ -2132,7 +2132,7 @@ mod tests {
 
         let mut grown = store.get(1).unwrap().clone();
         grown.frames.push(ImageFrame {
-            pixels: Arc::new(vec![0u8; 401]),
+            pixels: Arc::from(vec![0u8; 401]),
             gap_ms: 0,
             usage_hint: ImageUsageHint::Persistent,
         });
@@ -2148,13 +2148,13 @@ mod tests {
         store.insert(make_test_image_with_frame(2, 10, 300));
 
         let mut grown = store.get(2).unwrap().clone();
-        grown.frames[0].pixels = Arc::new(vec![0u8; 401]);
+        grown.frames[0].pixels = Arc::from(vec![0u8; 401]);
 
         assert!(
             !store.admits_animation_change(&grown),
             "600 (image 1) + 401 (image 2) is one byte over 1000"
         );
-        grown.frames[0].pixels = Arc::new(vec![0u8; 400]);
+        grown.frames[0].pixels = Arc::from(vec![0u8; 400]);
         assert!(store.admits_animation_change(&grown));
     }
 
@@ -2171,7 +2171,7 @@ mod tests {
         );
 
         let mut smaller = same_size;
-        smaller.frames[0].pixels = Arc::new(vec![0u8; 10]);
+        smaller.frames[0].pixels = Arc::from(vec![0u8; 10]);
         assert!(store.admits_animation_change(&smaller));
     }
 
@@ -2374,12 +2374,12 @@ mod tests {
 
         // A frame edit builds a new image and replaces the entry.
         let mut edited = store.get(1).unwrap().clone();
-        assert!(edited.set_frame_pixels(2, Arc::new(vec![7u8; 30])));
+        assert!(edited.set_frame_pixels(2, Arc::from(vec![7u8; 30])));
         assert!(store.replace_image(edited));
 
-        assert_eq!(held.frames[0].pixels.as_slice(), vec![0u8; 30].as_slice());
+        assert_eq!(&held.frames[0].pixels[..], vec![0u8; 30].as_slice());
         assert_eq!(
-            store.get(1).unwrap().frames[0].pixels.as_slice(),
+            &store.get(1).unwrap().frames[0].pixels[..],
             vec![7u8; 30].as_slice()
         );
         assert!(!Arc::ptr_eq(&held, store.get_shared(1).unwrap()));

@@ -1994,7 +1994,7 @@ fn bench_image_animation_tick(c: &mut Criterion) {
     for id in 1..=NUM_IMAGES {
         let frames = (0..EXTRA_FRAMES)
             .map(|_| ImageFrame {
-                pixels: Arc::new(vec![0u8; 4]),
+                pixels: Arc::from(vec![0u8; 4]),
                 gap_ms: GAP_MS,
                 usage_hint: ImageUsageHint::Persistent,
             })
@@ -2003,7 +2003,7 @@ fn bench_image_animation_tick(c: &mut Criterion) {
             id,
             Arc::new(InlineImage {
                 id,
-                pixels: Arc::new(vec![0u8; 4]),
+                pixels: Arc::from(vec![0u8; 4]),
                 pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
                 width_px: 1,
                 height_px: 1,
@@ -2065,7 +2065,7 @@ fn bench_build_image_verts(c: &mut Criterion) {
             id,
             Arc::new(InlineImage {
                 id,
-                pixels: Arc::new(vec![0u8; 4]),
+                pixels: Arc::from(vec![0u8; 4]),
                 pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
                 width_px: 20,
                 height_px: 40,

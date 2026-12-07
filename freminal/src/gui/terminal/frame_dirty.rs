@@ -1010,7 +1010,7 @@ pub(super) fn evaluate_frame_dirty_state(
 
     // ── Store-level image pixel mutation detection ────
     // A Kitty `a=c` animation compose overwrites an existing frame's
-    // pixels in place (a new `Arc<Vec<u8>>` for that frame) without
+    // pixels in place (a new `Arc<[u8]>` for that frame) without
     // touching any cell or `run_mode`, so `content_changed` and
     // `image_frame_changed` both stay false and the full-rebuild path
     // (the only path that refreshes `snap_images` and therefore
@@ -2597,7 +2597,7 @@ mod evaluate_frame_dirty_state_tests {
         let mut snap = base_snapshot();
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
@@ -2651,11 +2651,11 @@ mod evaluate_frame_dirty_state_tests {
     #[test]
     fn image_frame_change_alongside_a_row_change_still_yields_reevaluate_not_rows() {
         let mut snap = base_snapshot();
-        let frame2_pixels = Arc::new(vec![2u8; 4]);
-        let frame3_pixels = Arc::new(vec![3u8; 4]);
+        let frame2_pixels = Arc::<[u8]>::from(vec![2u8; 4]);
+        let frame3_pixels = Arc::<[u8]>::from(vec![3u8; 4]);
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
@@ -3486,7 +3486,7 @@ mod evaluate_frame_dirty_state_tests {
         let mut snap = base_snapshot();
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
@@ -3525,11 +3525,11 @@ mod evaluate_frame_dirty_state_tests {
         // pixel pointer so the pixel-mutation detector agrees with what
         // the tick lands on and only `image_frame_changed` fires.
         let mut snap = base_snapshot();
-        let frame2_pixels = Arc::new(vec![2u8; 4]);
-        let frame3_pixels = Arc::new(vec![3u8; 4]);
+        let frame2_pixels = Arc::<[u8]>::from(vec![2u8; 4]);
+        let frame3_pixels = Arc::<[u8]>::from(vec![3u8; 4]);
         let image = InlineImage {
             id: 1,
-            pixels: Arc::new(vec![1u8; 4]),
+            pixels: Arc::from(vec![1u8; 4]),
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
@@ -3588,7 +3588,7 @@ mod evaluate_frame_dirty_state_tests {
     fn still_image(format: freminal_terminal_emulator::ImagePixelFormat) -> InlineImage {
         InlineImage {
             id: 1,
-            pixels: Arc::new(vec![5u8; format.bytes_per_pixel()]),
+            pixels: Arc::from(vec![5u8; format.bytes_per_pixel()]),
             pixel_format: format,
             width_px: 1,
             height_px: 1,
@@ -3670,7 +3670,7 @@ mod evaluate_frame_dirty_state_tests {
         images.insert(
             1,
             Arc::new(InlineImage {
-                pixels: Arc::new(vec![9u8; 4]),
+                pixels: Arc::from(vec![9u8; 4]),
                 ..still_image(ImagePixelFormat::Rgba8)
             }),
         );
