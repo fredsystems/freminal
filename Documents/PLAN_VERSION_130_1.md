@@ -7766,6 +7766,24 @@ free slots. Tests that assumed sizing on frame 1 now take one leading frame. The
 group's code changed after the 158.7 capture (a completion pass before counting slots, a wider
 key); its recorded numbers predate this commit.
 
+**Re-capture on the final tip (2026-12-07 09:08–09:09, `c2d2594c`, quiet slot granted by the
+orchestrator: no other cargo, rustc or perf; 1-minute load 7–9 on 32 cores).** Change is the
+mean of the two final rounds against the 158.7 numbers:
+
+| ID                            | 158.7 (`a63ceb1f`) | Final round 1 | Final round 2 | Change |
+| ----------------------------- | ------------------ | ------------- | ------------- | ------ |
+| `hidden_sizing/steady/1x1`    | 10.86 ns           | 12.87 ns      | 12.76 ns      | +17.5% |
+| `hidden_sizing/steady/16x4`   | 1.346 µs           | 1.381 µs      | 1.397 µs      | +3.2%  |
+| `hidden_sizing/drag/16x4`     | 296.9 µs           | 311.2 µs      | 310.4 µs      | +4.7%  |
+| `hidden_sizing/active_grid/4` | 57.42 ns           | 57.58 ns      | 56.85 ns      | −0.4%  |
+
+`steady/1x1` is confirmed above 5% on both runs (+2 ns per frame, 0.00001% of a 16.7 ms frame):
+the single-tab frame now also runs the cell-metrics check, the in-flight completion pass and the
+free-slot count that the R2 and R12 fixes added. `steady/16x4` and `drag/16x4` are under 5%.
+Both comparisons are within the branch; the code did not exist on the base, and the gated
+existing groups (`chrome_frame_record`, `chrome`) do not run it. Raised to the orchestrator for a
+ruling.
+
 ##### 158.9b — Spawn-grid fallback and `Args::default` (R8, R14)
 
 Scope: `freminal/src/gui/pty.rs`, `freminal-common/src/args.rs`,
