@@ -22,7 +22,7 @@ use freminal_buffer::image_store::{
     ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
     next_placement_instance_id,
 };
-use freminal_buffer::placement_store::PlacementSize;
+use freminal_buffer::placement_store::{MAX_PLACEMENT_EXTENT, PlacementSize};
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 use super::TerminalHandler;
@@ -80,19 +80,20 @@ impl TerminalHandler {
             return;
         }
 
-        let (term_width, term_height) = self.win_size();
-
-        // Compute display size in terminal cells using actual cell pixel dimensions.
-        let display_cols = {
-            let cols =
-                usize::value_from(sixel_image.width.div_ceil(self.cell_pixel_width)).unwrap_or(0);
-            cols.min(term_width).max(1)
+        // The display size in cells, from the image's own pixel size and the
+        // actual cell pixel dimensions. It is not held to the terminal: the
+        // image is drawn at its pixel size, so an image taller or wider than
+        // the screen keeps its whole extent and is clipped when drawn. The
+        // sixel pixel limit keeps it within `MAX_PLACEMENT_EXTENT`; the cap is
+        // applied all the same.
+        let extent = |pixels: u32, cell_pixels: u32| {
+            usize::value_from(pixels.div_ceil(cell_pixels.max(1)))
+                .unwrap_or(0)
+                .min(usize::value_from(MAX_PLACEMENT_EXTENT).unwrap_or(usize::MAX))
+                .max(1)
         };
-        let display_rows = {
-            let rows =
-                usize::value_from(sixel_image.height.div_ceil(self.cell_pixel_height)).unwrap_or(0);
-            rows.min(term_height).max(1)
-        };
+        let display_cols = extent(sixel_image.width, self.cell_pixel_width);
+        let display_rows = extent(sixel_image.height, self.cell_pixel_height);
 
         let image_id = next_image_id();
 
@@ -536,6 +537,39 @@ mod tests {
     // -----------------------------------------------------------------------
     // DECSDM (?80) — Sixel Display Mode behavior tests
     // -----------------------------------------------------------------------
+
+    /// The placement's `(cols, rows)` after `body` is drawn on an 80x24
+    /// terminal of 8x16 px cells.
+    fn sixel_extent(body: &[u8]) -> (u32, u32) {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        handler.handle_device_control_string(&build_sixel_dcs(b"0;0;0", body));
+        let size = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the sixel image is placed")
+            .size;
+        (size.cols, size.rows)
+    }
+
+    #[test]
+    fn a_sixel_image_taller_than_the_terminal_keeps_its_rows() {
+        // 70 bands of 6 px are 420 px: 27 rows of 16 px on a 24-row terminal.
+        let mut body = b"#1;2;100;0;0".to_vec();
+        for _ in 0..70 {
+            body.extend_from_slice(b"#1~-");
+        }
+        assert_eq!(sixel_extent(&body), (1, 27));
+    }
+
+    #[test]
+    fn a_sixel_image_wider_than_the_terminal_keeps_its_columns() {
+        // 700 px wide: 88 columns of 8 px on an 80-column terminal.
+        assert_eq!(sixel_extent(b"#1;2;100;0;0#1!700~"), (88, 1));
+    }
 
     #[test]
     fn sixel_scrolling_mode_cursor_advances() {

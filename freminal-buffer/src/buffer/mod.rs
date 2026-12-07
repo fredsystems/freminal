@@ -76,6 +76,8 @@ mod image_delete_tests;
 mod image_fixed_origin_tests;
 #[cfg(test)]
 mod image_live_screen_resolution_tests;
+#[cfg(test)]
+mod image_tall_placement_tests;
 mod images;
 mod lifecycle;
 mod lines;

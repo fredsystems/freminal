@@ -65,6 +65,18 @@ pub const MAX_PLACEMENTS_PER_SCREEN: usize = 4096;
 /// evicts the oldest virtual placement. See the module docs.
 pub const MAX_VIRTUAL_PLACEMENTS_PER_SCREEN: usize = 4096;
 
+/// The most rows or columns one placement covers. A count asked for above it,
+/// by a client or by an image's pixel size, is cut to it.
+///
+/// The cap is the largest image the protocols accept (10 000 pixels a side,
+/// the kitty and sixel limits), so an image placed at its own size never
+/// reaches it: a row is at least one pixel tall. It exists for a `c` or `r`
+/// given by the sender and for counts derived from one, which would otherwise
+/// be as large as a `u32` and make every put that has to scroll past the image
+/// run for that many rows. See `Buffer::place_image_with_cursor` for what a put
+/// does with the rows.
+pub const MAX_PLACEMENT_EXTENT: u32 = 10_000;
+
 /// The shortest chain of relative placements an implementation must support.
 ///
 /// The spec (kitty graphics protocol, "Relative placements") sets this

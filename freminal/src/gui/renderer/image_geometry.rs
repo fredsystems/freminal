@@ -479,9 +479,11 @@ fn source_window(crop: Option<SourceCrop>, image: &InlineImage) -> Rect {
 /// The part of the placement's rectangle a scroll left showing, relative to
 /// its origin: the rows cut from the top and the bottom are outside it. A side
 /// with no cut is unbounded, so a quad is cut only where a scroll cut it: an
-/// image that is not cut is never trimmed to its stored rows, which a
-/// footprint held to the terminal, or a frame drawn just before a new cell
-/// size has reached the terminal, can leave shorter than the picture.
+/// image that is not cut is never trimmed to its stored rows. The stored
+/// footprint is the picture's whole extent (an image taller than the screen
+/// keeps all its rows, held only to the placement cap), so the one case where it
+/// is shorter than the picture is a frame drawn just before a new cell size has
+/// reached the terminal.
 fn row_clip_window(placement: &ResolvedPlacement, cell: CellPixels) -> Rect {
     let clip = placement.clip;
     let mut window = Rect::UNBOUNDED;

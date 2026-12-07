@@ -2019,6 +2019,31 @@ stable `RowNumber`, so a placement stays on its text through scrollback eviction
   No hot production path drops a full store (pane close and RIS are rare, the alternate-screen
   clear's store is normally empty, every other removal drops one image).
 
+### A placement keeps its whole extent
+
+The footprint used to be held to the terminal's size at put time, while the renderer draws a native
+image at its pixel size, so a 50-row image on a 24-row screen stored 24 rows and drew 50: the
+rows past the footprint had no damage mark and dropped out of the placement list once the
+footprint scrolled away. The footprint is now the image's whole extent, bounded only by
+`MAX_PLACEMENT_EXTENT` (10 000 rows or columns), as in kitty.
+
+- **Why a cap, and why this one.** Every put that scrolls past the image does work per row (rows
+  appended, scrollback evicted, cells blanked for sixel and iTerm2), and a `c` or `r` from the stream
+  can be as large as a `u32`. 10 000 is the largest image the protocols accept per side, so an image
+  at its own size never reaches it. kitty bounds the work differently (at most 10 000 blank history
+  lines, then it only shifts the image); freminal numbers rows without gaps, so it bounds the count
+  instead and a given `r` or `c` above the cap is cut (documented in `KITTY_PROTOCOL_REFERENCE.md`).
+- **Cursor and scroll.** The screen scrolls by the whole height and the cursor ends on the row below
+  the image (the spec's rule, one row more than kitty's); the cursor is located by the image's row
+  number, not an index, because eviction can remove the image's top rows during the put.
+- **Margins.** A tall image placed with the cursor inside a narrowed region is aligned to the bottom
+  margin and cut above the region (kitty's observable result), so it stays inside the page area and
+  scrolls and clips with the text; where the rectangle's top row has no row number, it is placed at
+  the region top with its lower rows cut instead.
+- **Which images.** A sixel image and an iTerm2 image sized `auto` on both axes are native-size and
+  keep their extent. An iTerm2 size given in any unit is a rectangle of cells the image stretches
+  over, so holding it to the terminal is consistent with how it is drawn.
+
 ### The extent follows the cell size
 
 A placement's footprint in cells is derived from the cell pixel size when it is made, and the

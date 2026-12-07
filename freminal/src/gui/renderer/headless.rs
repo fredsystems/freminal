@@ -209,6 +209,10 @@ pub enum ToastPresence {
     Absent,
 }
 
+/// The row number of the grid's first row in a synthetic frame: far enough
+/// from row 0 that a placement can start above the grid.
+const GRID_FIRST_ROW: u64 = 1_000_000;
+
 /// How many images one [`SyntheticFrame`] can carry.
 pub const MAX_SYNTHETIC_IMAGES: usize = 6;
 
@@ -234,6 +238,10 @@ pub struct SyntheticImage {
     pub source_px: (u32, u32),
     /// How the image fills its span.
     pub mode: ImageSizeMode,
+    /// How many rows of the placement lie above the first row of the grid: its
+    /// origin row is that many rows before [`Self::origin`]'s row, in the
+    /// scrollback, as an image taller than the screen has after it scrolled.
+    pub rows_above_grid: u32,
 }
 
 impl SyntheticImage {
@@ -252,6 +260,7 @@ impl SyntheticImage {
             rgba,
             source_px: (1, 1),
             mode: ImageSizeMode::ExplicitCells,
+            rows_above_grid: 0,
         }
     }
 
@@ -487,7 +496,11 @@ impl ImageScene {
                 image_id,
                 layer: ImageLayer::from_z(image.z_index),
                 z_index: image.z_index,
-                origin_row: RowNumber::new(image.origin.1.value_as::<u64>().unwrap_or(0)),
+                origin_row: RowNumber::new(
+                    GRID_FIRST_ROW
+                        .saturating_add(image.origin.1.value_as::<u64>().unwrap_or(0))
+                        .saturating_sub(u64::from(image.rows_above_grid)),
+                ),
                 origin_col: image.origin.0.value_as::<i64>().unwrap_or(0),
                 size: PlacementSize {
                     cols: image.span.0,
@@ -503,7 +516,7 @@ impl ImageScene {
 
         let screen_row_of: &dyn Fn(i64) -> Option<i64> = &Some;
         let rows = ScreenRows {
-            window_start: RowNumber::new(0),
+            window_start: RowNumber::new(GRID_FIRST_ROW),
             window_rows: frame.rows,
             screen_row_of,
         };

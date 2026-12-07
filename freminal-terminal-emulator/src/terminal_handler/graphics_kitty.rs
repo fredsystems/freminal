@@ -2115,7 +2115,6 @@ impl TerminalHandler {
             source_px: source_crop.map_or(image_px, |crop| (crop.width, crop.height)),
             offset_px: subcell_offset.map_or((0, 0), |offset| (offset.x, offset.y)),
             cell_px: (self.cell_pixel_width, self.cell_pixel_height),
-            terminal: self.win_size(),
         })
     }
 
@@ -2134,14 +2133,16 @@ impl TerminalHandler {
         image_id: u64,
         image_px: (u32, u32),
     ) {
-        let size = kitty_virtual_placement_size(KittyPlacementBasis {
-            cols: control.display_cols,
-            rows: control.display_rows,
-            source_px: image_px,
-            offset_px: (0, 0),
-            cell_px: (self.cell_pixel_width, self.cell_pixel_height),
-            terminal: self.win_size(),
-        });
+        let size = kitty_virtual_placement_size(
+            KittyPlacementBasis {
+                cols: control.display_cols,
+                rows: control.display_rows,
+                source_px: image_px,
+                offset_px: (0, 0),
+                cell_px: (self.cell_pixel_width, self.cell_pixel_height),
+            },
+            self.win_size(),
+        );
         let stored = self.buffer.register_virtual_placement(
             PlacementKey {
                 image_id,
@@ -11919,7 +11920,7 @@ mod tests {
     /// An image taller than the space below the cursor with `C=1` scrolls
     /// nothing: the cursor does not move, the screen keeps its height, and the
     /// placement is recorded at the cursor's row with its full size (the
-    /// handler already limits `r=` to the screen's height), clipped when drawn.
+    /// handler no longer holds `r=` to the screen's height), clipped when drawn.
     #[test]
     fn kitty_put_c1_with_an_image_taller_than_the_space_below_scrolls_nothing() {
         use freminal_common::buffer_states::kitty_graphics::{KittyAction, KittyControlData};
@@ -11958,7 +11959,10 @@ mod tests {
             .iter()
             .next()
             .expect("the placement is recorded");
-        assert_eq!(stored.size.rows, 4, "taller than the 2 rows left");
+        assert_eq!(
+            stored.size.rows, 9,
+            "the whole of r=9, past the 2 rows left"
+        );
         assert_eq!(
             stored.anchor,
             freminal_buffer::placement_store::PlacementAnchor::Absolute {

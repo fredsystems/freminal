@@ -23,7 +23,7 @@ use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlacementCursor},
     image_store::{AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id},
-    placement_store::{PlacementAnchor, PlacementInstance},
+    placement_store::{PlacementAnchor, PlacementInstance, RowClip},
 };
 
 fn image(cols: usize, rows: usize) -> InlineImage {
@@ -387,8 +387,11 @@ fn a_cursor_above_the_scroll_region_with_room_does_not_scroll() {
     assert_eq!(origin_of(&buf, 1), (0, 0));
 }
 
+/// The region is rows 2 to 5 (0-based) of a screen with no rows above it, so a
+/// 9-row image's top row would be row -4: it cannot be numbered. The image is
+/// placed at the region's top row with the rows below the bottom margin cut.
 #[test]
-fn a_placement_taller_than_the_scroll_region_is_clipped_to_the_screen() {
+fn a_placement_taller_than_the_scroll_region_falls_back_to_cutting_its_bottom() {
     let mut buf = screen_with_region();
     buf.set_cursor_pos(Some(0), Some(3));
 
@@ -396,13 +399,18 @@ fn a_placement_taller_than_the_scroll_region_is_clipped_to_the_screen() {
 
     assert_eq!(buf.rows.len(), 8, "no row was appended");
     assert_eq!(cursor(&buf), (1, 5), "on the bottom margin");
-    assert_eq!(
-        origin_of(&buf, 1),
-        (2, 0),
-        "no higher than the region's top"
-    );
+    assert_eq!(origin_of(&buf, 1), (2, 0), "at the region's top row");
     assert_eq!(rows_of(&buf, 1), 9, "the placement keeps its full size");
-    assert_eq!(image_rows(&buf), vec![2, 3, 4, 5, 6, 7]);
+    let placed = buf
+        .placements()
+        .get(PlacementInstance::from_raw(1))
+        .expect("stored");
+    assert_eq!(placed.clip, RowClip { top: 0, bottom: 6 });
+    assert_eq!(
+        image_rows(&buf),
+        vec![2, 3, 4],
+        "the rows between the margins above the cursor's"
+    );
     for (row, expected) in [(0, b'A'), (1, b'B')] {
         assert_eq!(letter(&buf, row), Some(TChar::Ascii(expected)));
     }

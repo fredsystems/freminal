@@ -1923,6 +1923,22 @@ The placement model as built:
   axis that was derived or natural before the ceiling, never to an explicit `c` or
   `r`. `c=0` and `r=0` mean not specified. `a=p` without `c`/`r` sizes from its
   own crop, offset and the current cell size, not from the transmit.
+- **An image keeps its whole extent, however large.** Rows and columns are not
+  held to the terminal: an image taller than the screen stores all its rows, and
+  one wider than it all its columns (the drawing is clipped at the screen's edge,
+  where the spec says a wider image is truncated on the right). Damage, the
+  placement list, deletes by geometry and the spill row use that same extent, so
+  every row the image is drawn on is repainted when it moves or goes, the rows
+  above the live window included. Only `MAX_PLACEMENT_EXTENT` (10 000 rows or
+  columns, the kitty and sixel pixel limit) bounds it; no image placed at its own
+  size reaches it, since a cell is at least one pixel. **Difference from kitty:**
+  a given `c` or `r` above the cap is cut to it (kitty keeps the number and
+  bounds the work by scrolling at most 10 000 blank lines into the history and
+  shifting the image's position for the rest), and a derived axis follows the
+  cut count. A sixel image and an iTerm2 image sized `auto` on both axes are
+  native-size images and keep their extent too; an iTerm2 size given in any unit
+  is a rectangle of cells the image is stretched over and stays held to the
+  terminal.
 - **The extent follows the cell size.** When the cell pixel size changes (a font
   size or display scale change) the terminal re-derives every real placement's
   footprint, on the active and the parked screen, with the rule above and the new
@@ -1934,7 +1950,9 @@ The placement model as built:
   a cut-away pixel never returns. Draw, clip, damage, deletes by geometry and the
   spill row all use the new footprint. Virtual placements are not rescaled (their
   placeholder cells define them). The given `c` or `r` is kept as the count it was
-  clamped to at the put, not as sent (kitty keeps the sent value).
+  cut to at the put (the cap above), not as sent (kitty keeps the sent value). A
+  tall image's row count changes with the cell height like any other; it is held
+  to the cap, not to the terminal.
 - **Cursor.** For `C=0` and a non-relative placement the cursor moves to
   column `x + cols` and row `y + rows` (the row below the placement, the spec's
   rule). A column past the last column becomes 0 on that row. Room is made
@@ -1947,7 +1965,25 @@ The placement model as built:
   never move the cursor or make room, and an image reaching past the bottom of the
   screen is recorded with its full size and clipped when drawn. Sixel and iTerm2
   keep their own rule (column 0 of the row below the image, and the iTerm2
-  do-not-move-cursor argument).
+  do-not-move-cursor argument). An image taller than the screen scrolls the screen
+  by its full height (up to the cap), so the text above it goes to the scrollback
+  in order and the cursor ends on the last row, below the image; in kitty's own
+  test, an image four screens tall, the cursor ends on the last row too, but the
+  image ends on that row, so freminal scrolls one row more. A scrollback shorter
+  than the image evicts its top rows: the placement stays for the rows that are
+  left.
+- **A tall image in a scroll region is aligned to the bottom margin.** When the
+  cursor starts inside a DECSTBM region and the image is taller than the rows
+  between the margins above the bottom margin, the image ends on the row above
+  the bottom margin and the rows that would be above the region's top row are cut
+  (a row clip from the top), so its bottom part shows and it lies inside the page
+  area: later scrolls of the region move it and clip it further, as they do any
+  placement inside the page area. kitty scrolls the region by the whole excess
+  and clips the image to the page area, which comes to the same. When the top row
+  of the rectangle cannot be numbered (it would be before row 0, or before the
+  alternate screen's first row), freminal places the image at the region's top
+  row instead and cuts the rows below the bottom margin, so the top part of the
+  image shows. kitty has no such case (its rows can be negative).
 - **Nothing outside a placement's own rectangle is cleared** when it is put,
   for any protocol (a sixel or iTerm2 image deletes the sixel and iTerm2
   placements whose cells it overwrites, whole).

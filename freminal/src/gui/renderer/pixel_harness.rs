@@ -2542,6 +2542,7 @@ mod native_image_cell_size_pixel_tests {
             rgba: RED,
             source_px: image_px,
             mode: ImageSizeMode::NativePixels,
+            rows_above_grid: 0,
         });
         let drawn = capture(&frame).expect("capture");
 
@@ -2598,5 +2599,123 @@ mod native_image_cell_size_pixel_tests {
         assert!(filled(&drawn, (x0, y0), (w, h)));
         assert_eq!(drawn.pixel(x0 + w, y0), bare.pixel(x0 + w, y0));
         assert_eq!(drawn.pixel(x0, y0 + h), bare.pixel(x0, y0 + h));
+    }
+}
+
+/// A native-size image taller than the screen, scrolled so its origin is above
+/// the grid: every row the renderer draws it on is a row the terminal damages
+/// when the image goes.
+///
+/// A real emulator places the image, so the extent and the damage are the
+/// terminal's, and the frame is drawn from the placement it published.
+#[cfg(test)]
+mod tall_native_image_pixel_tests {
+    use freminal_terminal_emulator::ImageSizeMode;
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+
+    use super::super::headless::{CursorPresence, SyntheticFrame, SyntheticImage};
+    use super::{PixelFrame, capture};
+
+    const COLS: usize = 10;
+    const ROWS: usize = 3;
+    /// The image is this many rows tall, two more than the grid.
+    const IMAGE_ROWS: u32 = 5;
+    const RED: [u8; 4] = [255, 0, 0, 255];
+
+    fn base() -> SyntheticFrame {
+        SyntheticFrame::new(COLS, ROWS).with_cursor(CursorPresence::Hidden)
+    }
+
+    fn base64_zeros(bytes: usize) -> String {
+        let tail = match bytes % 3 {
+            0 => "",
+            1 => "AA==",
+            _ => "AAA=",
+        };
+        format!("{}{tail}", "AAAA".repeat(bytes / 3))
+    }
+
+    /// Whether any pixel of grid row `row` of `frame` is [`RED`], in the first
+    /// `width` pixels from the left.
+    fn row_is_drawn(frame: &PixelFrame, cell: (u32, u32), row: u32, width: u32) -> bool {
+        (row * cell.1..(row + 1) * cell.1)
+            .any(|y| (0..width).any(|x| frame.pixel(x, y) == Some(RED)))
+    }
+
+    #[test]
+    fn every_row_a_scrolled_tall_image_is_drawn_on_is_damaged_when_it_goes() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "tall-native-bare") else {
+            return;
+        };
+        let cell = (
+            bare.width / u32::try_from(COLS).unwrap(),
+            bare.height / u32::try_from(ROWS).unwrap(),
+        );
+        let image_px = (cell.0, cell.1 * IMAGE_ROWS);
+
+        // The emulator places the image at its first row: it is two rows
+        // taller than the grid, so three rows are above the grid afterwards.
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(
+            COLS,
+            ROWS,
+            usize::try_from(cell.0).unwrap(),
+            usize::try_from(cell.1).unwrap(),
+        );
+        emu.handle_incoming_data(b"\x1b[1;1H");
+        let payload = base64_zeros(
+            usize::try_from(image_px.0).unwrap() * usize::try_from(image_px.1).unwrap() * 4,
+        );
+        let put = format!(
+            "\x1b_Ga=T,f=32,s={},v={},i=1,q=2;{payload}\x1b\\",
+            image_px.0, image_px.1
+        );
+        emu.handle_incoming_data(put.as_bytes());
+        let placed = emu.build_snapshot();
+        let placement = placed.image_placements()[0];
+        assert_eq!(
+            (placement.size.cols, placement.size.rows),
+            (1, IMAGE_ROWS),
+            "the terminal keeps all five rows on a three-row screen"
+        );
+        let live_start =
+            placed.row_base.get() + u64::try_from(placed.total_rows - placed.term_height).unwrap();
+        let above_grid = live_start - placement.origin_row.get();
+        assert_eq!(above_grid, 3, "premise: three rows are above the grid");
+
+        // What the terminal repaints when the image is deleted.
+        emu.handle_incoming_data(b"\x1b_Ga=d,d=i,i=1,q=2\x1b\\");
+        let deleted = emu.build_snapshot();
+        let damaged: Vec<u32> = (0..ROWS)
+            .filter(|&row| placed.row_epochs[row] != deleted.row_epochs[row])
+            .map(|row| u32::try_from(row).unwrap())
+            .collect();
+
+        // What the renderer draws from the placement the terminal published.
+        let frame = base().with_image(SyntheticImage {
+            z_index: 0,
+            origin: (0, 0),
+            span: (placement.size.cols, placement.size.rows),
+            rgba: RED,
+            source_px: image_px,
+            mode: ImageSizeMode::NativePixels,
+            rows_above_grid: u32::try_from(above_grid).unwrap(),
+        });
+        let drawn_frame = capture(&frame).expect("capture");
+        let drawn: Vec<u32> = (0..u32::try_from(ROWS).unwrap())
+            .filter(|&row| row_is_drawn(&drawn_frame, cell, row, cell.0))
+            .collect();
+
+        assert_eq!(
+            drawn,
+            vec![0, 1],
+            "the last two image rows are on the grid; the row below is the cursor's"
+        );
+        for row in &drawn {
+            assert!(
+                damaged.contains(row),
+                "row {row} is drawn on but not damaged when the image goes: {damaged:?}"
+            );
+        }
     }
 }

@@ -13,7 +13,7 @@
 
 use conv2::ValueFrom;
 use freminal_buffer::image_store::ImageSizeMode;
-use freminal_buffer::placement_store::PlacementSize;
+use freminal_buffer::placement_store::{MAX_PLACEMENT_EXTENT, PlacementSize};
 
 /// What the size of one kitty placement is computed from.
 ///
@@ -32,12 +32,10 @@ pub(super) struct KittyPlacementBasis {
     pub(super) offset_px: (u32, u32),
     /// The pixel size of one cell.
     pub(super) cell_px: (u32, u32),
-    /// The terminal's columns and rows: no placement is larger.
-    pub(super) terminal: (usize, usize),
 }
 
 /// `numerator / denominator` rounded up; a zero denominator gives `u128::MAX`
-/// (which every caller then clamps to the terminal).
+/// (which every caller then clamps).
 const fn ceil_div(numerator: u128, denominator: u128) -> u128 {
     if denominator == 0 {
         u128::MAX
@@ -55,7 +53,7 @@ const fn given(value: Option<u32>) -> Option<u32> {
     }
 }
 
-/// A count of cells held to `1..=limit` (the terminal's extent on that axis).
+/// A count of cells held to `1..=limit` (the extent allowed on that axis).
 fn clamp_cells(cells: u128, limit: usize) -> u32 {
     // conv2 has no `u128` conversions, so the narrowing from `u128` is the one
     // step left to std; every other step is a `conv2` conversion.
@@ -80,12 +78,17 @@ fn clamp_cells(cells: u128, limit: usize) -> u32 {
 /// The `X=`/`Y=` offset is part of the footprint of an axis that was derived
 /// or is natural, and never of an axis the sender gave ("it is not added to
 /// the number of rows/columns"). A `c` or `r` of 0 is "not specified" (the
-/// protocol's default for both), so it counts as absent. Every count is held to `1..=terminal`. A
-/// derived axis uses the clamped count of the given one, so the footprint
-/// matches what is drawn. All arithmetic saturates, as the counts come from
-/// the stream.
+/// protocol's default for both), so it counts as absent.
+///
+/// Every count is held to at least 1 and at most [`MAX_PLACEMENT_EXTENT`], not to the
+/// terminal: an image taller or wider than the screen keeps its whole extent,
+/// as kitty does, and is clipped when drawn. A given `c` or `r` above the cap
+/// is cut to it, and a derived axis uses the cut count of the given one, so the
+/// footprint matches what is drawn. All arithmetic saturates, as the counts
+/// come from the stream.
 pub(super) fn kitty_placement_size(basis: KittyPlacementBasis) -> PlacementSize {
-    let (term_cols, term_rows) = basis.terminal;
+    let extent = usize::value_from(MAX_PLACEMENT_EXTENT).unwrap_or(usize::MAX);
+    let (term_cols, term_rows) = (extent, extent);
     let cell_w = u128::from(basis.cell_px.0.max(1));
     let cell_h = u128::from(basis.cell_px.1.max(1));
     let source_w = u128::from(basis.source_px.0);
@@ -152,11 +155,16 @@ pub(super) fn kitty_placement_size(basis: KittyPlacementBasis) -> PlacementSize 
 /// image's pixel size in cells rounded up, independently of the other axis:
 /// no aspect ratio is derived, and the crop and the `X=`/`Y=` offset play no
 /// part (`basis.source_px` is the whole image and `basis.offset_px` is
-/// ignored). Every count is held to `1..=terminal`. Placeholders fit the image
-/// into the rectangle themselves, so the mode only records whether the sender
-/// gave a size.
-pub(super) fn kitty_virtual_placement_size(basis: KittyPlacementBasis) -> PlacementSize {
-    let (term_cols, term_rows) = basis.terminal;
+/// ignored). Every count is held to `1..=terminal` (the terminal's columns and
+/// rows): the placeholder cells that tile it must fit the screen, unlike a
+/// displayed placement, which is only held to [`MAX_PLACEMENT_EXTENT`].
+/// Placeholders fit the image into the rectangle themselves, so the mode only
+/// records whether the sender gave a size.
+pub(super) fn kitty_virtual_placement_size(
+    basis: KittyPlacementBasis,
+    terminal: (usize, usize),
+) -> PlacementSize {
+    let (term_cols, term_rows) = terminal;
     let cell_w = u128::from(basis.cell_px.0.max(1));
     let cell_h = u128::from(basis.cell_px.1.max(1));
     let (given_cols, given_rows) = (given(basis.cols), given(basis.rows));
@@ -195,7 +203,6 @@ mod tests {
             source_px: IMAGE,
             offset_px: (0, 0),
             cell_px: CELL,
-            terminal: TERMINAL,
         }
     }
 
@@ -305,18 +312,91 @@ mod tests {
     }
 
     #[test]
-    fn counts_are_held_to_the_terminal() {
-        // Rows past the terminal: the width follows the clamped 24 rows
-        // (768 px, 96 cells), which the 80 columns then hold.
+    fn counts_are_not_held_to_the_terminal() {
+        // 1000 rows on a 24-row terminal: the width follows all of them. 1000
+        // rows of 16 px are 16000 px tall, so a 2:1 image is 32000 px wide:
+        // 4000 columns of 8 px, on an 80-column terminal.
         let rows = kitty_placement_size(basis(None, Some(1000)));
-        assert_eq!(shape(rows), (80, 24, ImageSizeMode::ExplicitRows));
+        assert_eq!(shape(rows), (4000, 1000, ImageSizeMode::ExplicitRows));
 
-        // 1000 columns clamp to 80 (640 px wide, 320 px tall = 20 rows).
+        // 1000 columns on an 80-column terminal: 8000 px wide, 4000 px tall,
+        // 250 rows.
         let columns = kitty_placement_size(basis(Some(1000), None));
-        assert_eq!(shape(columns), (80, 20, ImageSizeMode::ExplicitColumns));
+        assert_eq!(shape(columns), (1000, 250, ImageSizeMode::ExplicitColumns));
 
         let both = kitty_placement_size(basis(Some(1000), Some(1000)));
-        assert_eq!(shape(both), (80, 24, ImageSizeMode::ExplicitCells));
+        assert_eq!(shape(both), (1000, 1000, ImageSizeMode::ExplicitCells));
+    }
+
+    #[test]
+    fn a_native_image_taller_or_wider_than_the_terminal_keeps_its_whole_extent() {
+        // 40 x 1000 px on 8 x 16 cells: 5 columns, 63 rows; the terminal has 24.
+        let tall = kitty_placement_size(KittyPlacementBasis {
+            source_px: (40, 1000),
+            ..basis(None, None)
+        });
+        assert_eq!(shape(tall), (5, 63, ImageSizeMode::NativePixels));
+        // 2000 x 20 px: 250 columns on an 80-column terminal.
+        let wide = kitty_placement_size(KittyPlacementBasis {
+            source_px: (2000, 20),
+            ..basis(None, None)
+        });
+        assert_eq!(shape(wide), (250, 2, ImageSizeMode::NativePixels));
+    }
+
+    #[test]
+    fn an_image_of_the_largest_accepted_size_on_one_pixel_cells_reaches_the_cap_exactly() {
+        let size = kitty_placement_size(KittyPlacementBasis {
+            source_px: (10_000, 10_000),
+            cell_px: (1, 1),
+            ..basis(None, None)
+        });
+        assert_eq!(
+            shape(size),
+            (
+                MAX_PLACEMENT_EXTENT,
+                MAX_PLACEMENT_EXTENT,
+                ImageSizeMode::NativePixels
+            )
+        );
+    }
+
+    /// A given `r` (or `c`) of the cap, one past it, and a huge value: the
+    /// count is cut to the cap, never beyond, and never a hang or an overflow.
+    #[test]
+    fn a_given_count_is_cut_to_the_cap() {
+        for asked in [
+            MAX_PLACEMENT_EXTENT - 1,
+            MAX_PLACEMENT_EXTENT,
+            MAX_PLACEMENT_EXTENT + 1,
+            1 << 31,
+            u32::MAX,
+        ] {
+            let kept = asked.min(MAX_PLACEMENT_EXTENT);
+            let both = kitty_placement_size(basis(Some(asked), Some(asked)));
+            assert_eq!(
+                shape(both),
+                (kept, kept, ImageSizeMode::ExplicitCells),
+                "c = r = {asked}"
+            );
+            let rows = kitty_placement_size(basis(None, Some(asked)));
+            assert_eq!(rows.rows, kept, "r = {asked}");
+            assert!(rows.cols <= MAX_PLACEMENT_EXTENT, "r = {asked}");
+            let columns = kitty_placement_size(basis(Some(asked), None));
+            assert_eq!(columns.cols, kept, "c = {asked}");
+            assert!(columns.rows <= MAX_PLACEMENT_EXTENT, "c = {asked}");
+        }
+    }
+
+    #[test]
+    fn a_derived_axis_follows_the_cut_count_of_the_given_one() {
+        // c = 10 001 is cut to 10 000 columns: 80 000 px wide, 40 000 px tall
+        // for a 2:1 image, 2500 rows. The uncut count would give 2501.
+        let columns = kitty_placement_size(basis(Some(MAX_PLACEMENT_EXTENT + 1), None));
+        assert_eq!(
+            shape(columns),
+            (MAX_PLACEMENT_EXTENT, 2500, ImageSizeMode::ExplicitColumns)
+        );
     }
 
     #[test]
@@ -360,9 +440,10 @@ mod tests {
             cell_px: (0, 0),
             ..basis(None, Some(2))
         });
-        // Counted as 1x1-pixel cells, then held to the terminal.
+        // Counted as 1x1-pixel cells: the 2 rows are 2 px tall and the 40 x 20
+        // image is 4 px wide.
         assert_eq!(size.rows, 2);
-        assert!((1..=80).contains(&size.cols));
+        assert_eq!(size.cols, 4);
     }
 
     #[test]
@@ -373,11 +454,10 @@ mod tests {
             source_px: (u32::MAX, 1),
             offset_px: (u32::MAX, u32::MAX),
             cell_px: (1, u32::MAX),
-            terminal: (usize::MAX, usize::MAX),
         });
         assert_eq!(size.mode, ImageSizeMode::ExplicitRows);
-        assert!(size.cols >= 1);
-        assert!(size.rows >= 1);
+        assert!((1..=MAX_PLACEMENT_EXTENT).contains(&size.cols));
+        assert_eq!(size.rows, MAX_PLACEMENT_EXTENT);
     }
 
     // ── virtual placements ─────────────────────────────────────────────────
@@ -386,37 +466,46 @@ mod tests {
     fn a_virtual_placement_takes_each_missing_axis_from_the_image_independently() {
         // Only c: the rows are the image height in cells (20 px = 2 rows), not
         // derived from the aspect ratio (which would be 3).
-        let columns = kitty_virtual_placement_size(basis(Some(10), None));
+        let columns = kitty_virtual_placement_size(basis(Some(10), None), TERMINAL);
         assert_eq!(shape(columns), (10, 2, ImageSizeMode::ExplicitCells));
 
         // Only r: the columns are the image width in cells (40 px = 5).
-        let rows = kitty_virtual_placement_size(basis(None, Some(5)));
+        let rows = kitty_virtual_placement_size(basis(None, Some(5)), TERMINAL);
         assert_eq!(shape(rows), (5, 5, ImageSizeMode::ExplicitCells));
 
-        let neither = kitty_virtual_placement_size(basis(None, None));
+        let neither = kitty_virtual_placement_size(basis(None, None), TERMINAL);
         assert_eq!(shape(neither), (5, 2, ImageSizeMode::NativePixels));
     }
 
     #[test]
     fn a_virtual_placement_ignores_the_offset() {
-        let size = kitty_virtual_placement_size(KittyPlacementBasis {
-            offset_px: (7, 15),
-            ..basis(None, None)
-        });
+        let size = kitty_virtual_placement_size(
+            KittyPlacementBasis {
+                offset_px: (7, 15),
+                ..basis(None, None)
+            },
+            TERMINAL,
+        );
         assert_eq!(shape(size), (5, 2, ImageSizeMode::NativePixels));
     }
 
     #[test]
     fn a_virtual_placement_is_held_to_the_terminal() {
-        let size = kitty_virtual_placement_size(KittyPlacementBasis {
-            source_px: (100_000, 100_000),
-            ..basis(None, None)
-        });
+        let size = kitty_virtual_placement_size(
+            KittyPlacementBasis {
+                source_px: (100_000, 100_000),
+                ..basis(None, None)
+            },
+            TERMINAL,
+        );
         assert_eq!(shape(size), (80, 24, ImageSizeMode::NativePixels));
-        let size = kitty_virtual_placement_size(KittyPlacementBasis {
-            source_px: (100_000, 100_000),
-            ..basis(Some(1000), None)
-        });
+        let size = kitty_virtual_placement_size(
+            KittyPlacementBasis {
+                source_px: (100_000, 100_000),
+                ..basis(Some(1000), None)
+            },
+            TERMINAL,
+        );
         assert_eq!(shape(size), (80, 24, ImageSizeMode::ExplicitCells));
     }
 
@@ -424,9 +513,9 @@ mod tests {
     fn a_virtual_placement_treats_a_zero_count_as_not_specified() {
         // `c=0` takes the columns from the image like an absent key, and with
         // `r=0` as well the placement is native.
-        let size = kitty_virtual_placement_size(basis(Some(0), Some(3)));
+        let size = kitty_virtual_placement_size(basis(Some(0), Some(3)), TERMINAL);
         assert_eq!(shape(size), (5, 3, ImageSizeMode::ExplicitCells));
-        let size = kitty_virtual_placement_size(basis(Some(0), Some(0)));
+        let size = kitty_virtual_placement_size(basis(Some(0), Some(0)), TERMINAL);
         assert_eq!(shape(size), (5, 2, ImageSizeMode::NativePixels));
     }
 }

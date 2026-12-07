@@ -6595,6 +6595,21 @@ scheduled). It found R6 only partly fixed (N1), plus N2–N5.
      given in any unit stay clamped cells. D5 stays (cursor on the row below; the tall-image test
      asserts D5 and notes kitty's row).
 - **Report required:** the worst-case bound of every loop that walks a placement's rows.
+- **Done:** placements are held to `[1, MAX_PLACEMENT_EXTENT]` on both axes, not to the terminal
+  (virtual placements stay held to the terminal). The same rule applies at put and at rescale. Sixel
+  and iTerm2 auto-sized images lose the row clamp; explicit iTerm2 sizes keep it. Margins use M3 (the
+  image aligned to the bottom margin, with `clip.top`), falling back to M2 (`clip.bottom`) when the top
+  row cannot be numbered; both stay inside the page area. `park_cursor_below_image` finds the cursor
+  row from the row number. A font change that grows a tall image's rows makes no room, like `C=1`.
+  Loop bounds:
+  - put: at most cap + h rows pushed and evicted;
+  - sixel/iTerm2 cell blanking: at most cap × w cells, which needs 1 px cells (at 8 px it is 1250
+    rows);
+  - per merge: marks are placements × window rows, unchanged;
+  - per frame: `screen_run` is window-clamped;
+  - everything else is O(placements).
+  `r=2³¹` is cut to the cap and runs in milliseconds. Mutation checks per mechanism; 47 pixel tests
+  pass.
 
 #### 136.C33 — Cascaded children's images are not freed on the buffer's other removal paths (N2)
 

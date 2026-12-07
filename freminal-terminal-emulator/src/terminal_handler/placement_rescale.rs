@@ -50,9 +50,8 @@ impl TerminalHandler {
         if old_cell == new_cell {
             return;
         }
-        let terminal = self.win_size();
         self.buffer.rescale_placements(|placement, image_px| {
-            rescale_placement(placement, image_px, old_cell, new_cell, terminal);
+            rescale_placement(placement, image_px, old_cell, new_cell);
         });
     }
 }
@@ -60,14 +59,14 @@ impl TerminalHandler {
 /// Re-derive `placement`'s size, sub-cell offset and row clip for cells of
 /// `new_cell` pixels, which were `old_cell` pixels when it was last sized.
 ///
-/// `image_px` is the pixel size of the image it shows and `terminal` the
-/// terminal's columns and rows, which no placement is larger than.
+/// `image_px` is the pixel size of the image it shows. The new extent is held
+/// to `MAX_PLACEMENT_EXTENT`, as a put holds it, and not to the terminal: an
+/// image taller than the screen keeps its rows.
 fn rescale_placement(
     placement: &mut Placement,
     image_px: CellPx,
     old_cell: CellPx,
     new_cell: CellPx,
-    terminal: (usize, usize),
 ) {
     let mode = placement.size.mode;
     if mode == ImageSizeMode::ExplicitCells {
@@ -95,7 +94,6 @@ fn rescale_placement(
             .map_or(image_px, |crop| (crop.width, crop.height)),
         offset_px: offset.map_or((0, 0), |offset| (offset.x, offset.y)),
         cell_px: new_cell,
-        terminal,
     });
 
     placement.clip = rescale_clip(placement.clip, size.rows, old_cell.1, new_cell.1);
@@ -130,8 +128,8 @@ mod tests {
         SubCellOffset, next_image_id,
     };
     use freminal_buffer::placement_store::{
-        Placement, PlacementAnchor, PlacementInstance, PlacementKey, PlacementSize,
-        PlacementsGeneration, RowClip,
+        MAX_PLACEMENT_EXTENT, Placement, PlacementAnchor, PlacementInstance, PlacementKey,
+        PlacementSize, PlacementsGeneration, RowClip,
     };
     use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
     use freminal_common::buffer_states::row_number::RowNumber;
@@ -142,7 +140,6 @@ mod tests {
         KittyPlacementBasis, kitty_placement_size,
     };
 
-    const TERMINAL: (usize, usize) = (80, 24);
     /// A 40x20 pixel image: 2:1.
     const IMAGE: CellPx = (40, 20);
     const CELL: CellPx = (8, 16);
@@ -183,7 +180,6 @@ mod tests {
             source_px: crop.map_or(IMAGE, |crop| (crop.width, crop.height)),
             offset_px: offset.map_or((0, 0), |offset| (offset.x, offset.y)),
             cell_px: cell,
-            terminal: TERMINAL,
         })
     }
 
@@ -201,7 +197,7 @@ mod tests {
     }
 
     fn rescaled(mut p: Placement, new_cell: CellPx) -> Placement {
-        rescale_placement(&mut p, IMAGE, CELL, new_cell, TERMINAL);
+        rescale_placement(&mut p, IMAGE, CELL, new_cell);
         p
     }
 
@@ -390,16 +386,43 @@ mod tests {
     }
 
     #[test]
-    fn the_new_extent_is_held_to_the_terminal() {
+    fn the_new_extent_is_not_held_to_the_terminal_but_to_the_cap() {
         let p = put(None, None, None, None);
 
-        let huge = {
+        // A 2000 x 1000 px image on 1 px cells is taller than any terminal.
+        let tall = {
             let mut q = p;
-            rescale_placement(&mut q, (100_000, 100_000), CELL, (1, 1), TERMINAL);
+            rescale_placement(&mut q, (2000, 1000), CELL, (1, 1));
             q
         };
+        assert_eq!((tall.size.cols, tall.size.rows), (2000, 1000));
 
-        assert_eq!((huge.size.cols, huge.size.rows), (80, 24));
+        // Beyond the cap (an image the protocols would refuse) it is cut.
+        let huge = {
+            let mut q = p;
+            rescale_placement(&mut q, (100_000, 100_000), CELL, (1, 1));
+            q
+        };
+        assert_eq!(
+            (huge.size.cols, huge.size.rows),
+            (MAX_PLACEMENT_EXTENT, MAX_PLACEMENT_EXTENT)
+        );
+    }
+
+    #[test]
+    fn a_tall_native_image_grows_and_shrinks_its_rows_with_the_cell_height() {
+        // 40 x 1000 px: 63 rows of 16 px, 125 rows of 8 px, 32 rows of 32 px.
+        let mut p = put(None, None, None, None);
+        rescale_placement(&mut p, (40, 1000), CELL, CELL);
+        assert_eq!(p.size.rows, 63);
+
+        let mut shrunk = p;
+        rescale_placement(&mut shrunk, (40, 1000), CELL, (8, 8));
+        assert_eq!(shrunk.size.rows, 125);
+
+        let mut grown = shrunk;
+        rescale_placement(&mut grown, (40, 1000), (8, 8), (8, 32));
+        assert_eq!(grown.size.rows, 32);
     }
 
     #[test]
