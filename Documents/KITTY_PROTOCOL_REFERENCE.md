@@ -1983,7 +1983,7 @@ untouched by ctrl (so `ctrl+-` is `-`).
 freminal follows the keyboard spec first and uses kitty's observable behaviour only where the
 spec is silent. These are the places where the two disagree and freminal follows the spec, or
 where freminal has a mode kitty does not (checked against kitty 0.51.1; kitty's code read for
-behaviour only). The rest of this section is refreshed when the keyboard encoder work lands.
+behaviour only).
 
 - **Flag 4 (report alternate keys) alone.** The spec says the flag affects a key "only if a key
   event was already going to be represented as an escape code due to one of the other
@@ -2001,6 +2001,11 @@ behaviour only). The rest of this section is refreshed when the keyboard encoder
   alone, where the spec is silent, freminal follows kitty and sends the raw text.
 - **`?1036` (meta sends escape).** kitty has no such mode. With it reset, freminal ignores
   Alt for legacy text keys, as xterm does.
+- **macOS Option with Ctrl or Cmd held.** winit applies the Option-as-Alt policy only when
+  neither Control nor Command is held, and then reports the key with Option ignored. freminal
+  drops Alt in that case in every encoding, so with `[keyboard] macos_option_as_alt` naming the
+  held Option side, Ctrl+Option+a is `CSI 97;5u` under a kitty flag rather than `CSI 97;7u`
+  (legacy: Ctrl+a, no `ESC` prefix).
 
 ### Where the spec is silent and freminal follows kitty
 

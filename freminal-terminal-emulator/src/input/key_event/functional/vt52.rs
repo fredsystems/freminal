@@ -211,7 +211,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::input::{FunctionKeyNumber, KeyId};
+    use crate::input::{FunctionKeyNumber, KeyId, MediaKey};
 
     const NONE: KeyModifiers = KeyModifiers::NONE;
     const SHIFT: KeyModifiers = KeyModifiers {
@@ -229,6 +229,30 @@ mod tests {
     };
     const NUM: KeyModifiers = KeyModifiers {
         num_lock: true,
+        ..KeyModifiers::NONE
+    };
+    const ALT: KeyModifiers = KeyModifiers {
+        alt: true,
+        ..KeyModifiers::NONE
+    };
+    const SUPER: KeyModifiers = KeyModifiers {
+        super_key: true,
+        ..KeyModifiers::NONE
+    };
+    const SUPER_ALT: KeyModifiers = KeyModifiers {
+        super_key: true,
+        alt: true,
+        ..KeyModifiers::NONE
+    };
+    const CTRL_SHIFT: KeyModifiers = KeyModifiers {
+        ctrl: true,
+        shift: true,
+        ..KeyModifiers::NONE
+    };
+    const CTRL_ALT_SHIFT: KeyModifiers = KeyModifiers {
+        ctrl: true,
+        alt: true,
+        shift: true,
         ..KeyModifiers::NONE
     };
 
@@ -703,14 +727,28 @@ mod tests {
         ]
     }
 
+    /// The modifiers the legacy ANSI encoding of `key` is compared under to
+    /// give the VT52 bytes: none for a key whose legacy form carries a
+    /// parameter, since VT52 mode has no modifier parameter, and `held` for
+    /// Enter, Tab, Backspace and Escape, whose table columns carry none.
+    fn comparable_held(key: FunctionalKey, held: KeyModifiers) -> KeyModifiers {
+        match key {
+            FunctionalKey::Enter
+            | FunctionalKey::Tab
+            | FunctionalKey::Backspace
+            | FunctionalKey::Escape => held,
+            _ => NONE,
+        }
+    }
+
     #[test]
-    fn a_key_with_no_vt52_entry_keeps_its_legacy_ansi_bytes() {
+    fn a_key_with_no_vt52_entry_keeps_its_unmodified_legacy_ansi_bytes() {
         for key in no_vt52_entry() {
             for modes in [vt52(0), vt52_application_cursor(0)] {
-                for held in [NONE, SHIFT] {
+                for held in [NONE, SHIFT, CTRL] {
                     assert_eq!(
                         press(key, held, &modes),
-                        press(key, held, &legacy_ansi(&modes)),
+                        press(key, comparable_held(key, held), &legacy_ansi(&modes)),
                         "{key:?} {held:?}"
                     );
                 }
@@ -737,7 +775,7 @@ mod tests {
                             };
                             assert_eq!(
                                 sent(key, held, kind, &modes),
-                                sent(key, held, kind, &legacy_ansi(&modes)),
+                                sent(key, comparable_held(key, held), kind, &legacy_ansi(&modes)),
                                 "{key:?} {held:?} {kind:?} flags {flags} level {level}"
                             );
                         }
@@ -745,6 +783,102 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_modifier_adds_no_parameter_to_a_key_with_no_vt52_entry() {
+        let vt52 = vt52(0);
+        for (key, expected) in [
+            (FunctionalKey::Home, &b"\x1b[H"[..]),
+            (FunctionalKey::End, b"\x1b[F"),
+            (FunctionalKey::Insert, b"\x1b[2~"),
+            (FunctionalKey::Delete, b"\x1b[3~"),
+            (FunctionalKey::PageUp, b"\x1b[5~"),
+            (FunctionalKey::PageDown, b"\x1b[6~"),
+            (function_key(5), b"\x1b[15~"),
+            (function_key(12), b"\x1b[24~"),
+            (FunctionalKey::Menu, b"\x1b[29~"),
+        ] {
+            for held in [SHIFT, CTRL, CTRL_ALT, ALT, SUPER] {
+                assert_eq!(press(key, held, &vt52), expected, "{key:?} {held:?}");
+            }
+        }
+        // In ANSI mode the same keys carry the parameter.
+        assert_eq!(
+            press(FunctionalKey::Home, SHIFT, &ansi(&vt52)),
+            b"\x1b[1;2H"
+        );
+        assert_eq!(
+            press(FunctionalKey::Delete, CTRL, &ansi(&vt52)),
+            b"\x1b[3;5~"
+        );
+    }
+
+    #[test]
+    fn shift_home_is_home_and_ctrl_delete_is_csi_three_tilde() {
+        assert_eq!(press(FunctionalKey::Home, SHIFT, &vt52(0)), b"\x1b[H");
+        assert_eq!(press(FunctionalKey::Delete, CTRL, &vt52(0)), b"\x1b[3~");
+        assert_eq!(
+            keypad_press(KeypadKey::Home, SHIFT, &vt52(0)),
+            b"\x1b[H",
+            "the keypad Home is the same key"
+        );
+    }
+
+    #[test]
+    fn a_key_whose_only_legacy_form_is_csi_u_sends_nothing_in_vt52_mode() {
+        for key in [
+            function_key(13),
+            function_key(35),
+            FunctionalKey::PrintScreen,
+            FunctionalKey::Pause,
+            FunctionalKey::Media(MediaKey::PlayPause),
+            FunctionalKey::Media(MediaKey::RaiseVolume),
+        ] {
+            for held in [NONE, SHIFT, CTRL, CTRL_ALT] {
+                assert_eq!(press(key, held, &vt52(0)), Vec::<u8>::new(), "{key:?}");
+                assert_eq!(
+                    press(key, held, &vt52(1 | 8)),
+                    Vec::<u8>::new(),
+                    "{key:?} after a kitty push"
+                );
+            }
+            assert!(
+                !press(key, NONE, &ansi(&vt52(0))).is_empty(),
+                "{key:?} is a CSI u in ANSI mode"
+            );
+        }
+    }
+
+    #[test]
+    fn a_control_key_keeps_the_alt_prefix_and_the_table_in_vt52_mode() {
+        let vt52 = vt52(0);
+        assert_eq!(press(FunctionalKey::Enter, ALT, &vt52), b"\x1b\r");
+        assert_eq!(press(FunctionalKey::Backspace, ALT, &vt52), b"\x1b\x7f");
+        assert_eq!(press(FunctionalKey::Tab, SHIFT, &vt52), b"\x1b[Z");
+        assert_eq!(press(FunctionalKey::Backspace, CTRL, &vt52), b"\x08");
+        assert_eq!(press(FunctionalKey::Escape, ALT, &vt52), b"\x1b\x1b");
+    }
+
+    #[test]
+    fn a_control_key_combination_with_no_column_drops_the_modifiers_no_column_carries() {
+        let vt52 = vt52(0);
+        // Ctrl+Shift has a column of its own: Enter is CR.
+        assert_eq!(press(FunctionalKey::Enter, CTRL_SHIFT, &vt52), b"\r");
+        // Super, Hyper and Meta have none: the key is sent without them.
+        assert_eq!(press(FunctionalKey::Tab, SUPER, &vt52), b"\t");
+        assert_eq!(press(FunctionalKey::Enter, SUPER_ALT, &vt52), b"\x1b\r");
+        // Ctrl+Shift+Alt has none either: Shift is dropped, as Ctrl+Alt remains.
+        assert_eq!(
+            press(FunctionalKey::Enter, CTRL_ALT_SHIFT, &vt52),
+            b"\x1b\r"
+        );
+        // ANSI mode sends the `CSI u` form for each.
+        assert_eq!(press(FunctionalKey::Tab, SUPER, &ansi(&vt52)), b"\x1b[9;9u");
+        assert_eq!(
+            press(FunctionalKey::Enter, CTRL_ALT_SHIFT, &ansi(&vt52)),
+            b"\x1b[13;8u"
+        );
     }
 
     #[test]
@@ -790,17 +924,19 @@ mod tests {
     }
 
     #[test]
-    fn eight_bit_controls_do_not_open_the_fallback_csi_forms_in_vt52_mode() {
+    fn eight_bit_controls_do_not_open_the_csi_forms_in_vt52_mode() {
         let eight_bit = EncodeModes {
             s8c1t: S8c1t::EightBit,
             ..vt52(0)
         };
         assert_eq!(press(FunctionalKey::Delete, NONE, &eight_bit), b"\x1b[3~");
-        assert_eq!(press(FunctionalKey::Home, SHIFT, &eight_bit), b"\x1b[1;2H");
+        assert_eq!(press(FunctionalKey::Home, SHIFT, &eight_bit), b"\x1b[H");
+        assert_eq!(press(FunctionalKey::Delete, CTRL, &eight_bit), b"\x1b[3~");
         assert_eq!(
             press(FunctionalKey::Home, SHIFT, &ansi(&eight_bit)),
             b"\x9b1;2H"
         );
+        assert_eq!(press(FunctionalKey::Tab, SHIFT, &eight_bit), b"\x1b[Z");
         assert_eq!(
             keypad_press(KeypadKey::Delete, NONE, &eight_bit),
             b"\x1b[3~"

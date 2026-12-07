@@ -451,8 +451,14 @@ fn event_key_name(source: &Event, held: KeyModifiers) -> (String, u8) {
             key.name().to_string(),
             modifiers_to_recording_u8(*modifiers),
         ),
-        Event::Copy => ("Ctrl+C".to_string(), key_modifiers_to_recording_u8(held)),
-        Event::Cut => ("Ctrl+X".to_string(), key_modifiers_to_recording_u8(held)),
+        Event::Copy => (
+            clipboard_key_name(held, 'C'),
+            key_modifiers_to_recording_u8(held),
+        ),
+        Event::Cut => (
+            clipboard_key_name(held, 'X'),
+            key_modifiers_to_recording_u8(held),
+        ),
         _ => (String::new(), 0),
     }
 }
@@ -487,6 +493,24 @@ const fn sides_to_recording_u8(sides: SideModifiers) -> u8 {
         bits |= 8;
     }
     bits
+}
+
+/// The recorded name of the clipboard shortcut of `letter` with `held` modifiers:
+/// `Ctrl+Shift+C`, `Super+C`. The modifiers come in a fixed order.
+fn clipboard_key_name(held: KeyModifiers, letter: char) -> String {
+    let mut name = String::new();
+    for (is_held, label) in [
+        (held.ctrl, "Ctrl+"),
+        (held.alt, "Alt+"),
+        (held.shift, "Shift+"),
+        (held.super_key, "Super+"),
+    ] {
+        if is_held {
+            name.push_str(label);
+        }
+    }
+    name.push(letter);
+    name
 }
 
 /// Encode the modifiers of a key event as a packed `u8` for FREC v2 recording,
@@ -1483,7 +1507,34 @@ mod tests {
             keys.iter()
                 .map(|(name, bits, _)| (name.as_str(), *bits))
                 .collect::<Vec<_>>(),
-            vec![("Ctrl+C", 1 | 2)]
+            vec![("Ctrl+Shift+C", 1 | 2)]
+        );
+    }
+
+    #[test]
+    fn clipboard_shortcuts_are_named_after_the_modifiers_held() {
+        let held = |ctrl: bool, alt: bool, shift: bool, super_key: bool| KeyModifiers {
+            ctrl,
+            alt,
+            shift,
+            super_key,
+            ..KeyModifiers::NONE
+        };
+        assert_eq!(
+            clipboard_key_name(held(true, false, false, false), 'C'),
+            "Ctrl+C"
+        );
+        assert_eq!(
+            clipboard_key_name(held(true, false, true, false), 'X'),
+            "Ctrl+Shift+X"
+        );
+        assert_eq!(
+            clipboard_key_name(held(false, false, false, true), 'C'),
+            "Super+C"
+        );
+        assert_eq!(
+            clipboard_key_name(held(true, true, true, true), 'C'),
+            "Ctrl+Alt+Shift+Super+C"
         );
     }
 

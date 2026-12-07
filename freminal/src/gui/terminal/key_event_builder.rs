@@ -51,8 +51,10 @@
 //!   without Option (`charactersIgnoringModifiers`), so Option is not Alt and is
 //!   dropped, and Ctrl+Option+`a` is Ctrl+`a`.
 //!
-//! Text with a control character in it is never composed text: it is what Ctrl
-//! turned a key into, so a real Ctrl+Alt chord keeps both modifiers.
+//! Text with a control character in it is never treated as composed text, so a
+//! Ctrl+Alt chord whose record carries one keeps both modifiers. winit's `text`
+//! is free of Ctrl on every platform, so real input does not reach this guard;
+//! it is defensive, for a record whose text holds a control character.
 
 use egui::Key as EguiKey;
 use freminal_common::config::MacosOptionAsAlt;
@@ -369,7 +371,8 @@ fn text_is_the_key(record: &KeyRecord) -> bool {
 }
 
 /// Whether the record's text is printable: present, and with no control
-/// character. Control text is what Ctrl made of the key, not composed text.
+/// character. Text with a control character in it is not composed text (a
+/// defensive guard: winit's `text` is free of Ctrl).
 fn has_composed_text(record: &KeyRecord) -> bool {
     record
         .text

@@ -33,7 +33,10 @@
 //!
 //! VT52 mode changes them only by taking the legacy family whatever the kitty
 //! flags, `modifyOtherKeys` level and application escape key mode were: the
-//! `CSI` forms are not parsed there, so Escape is a plain `ESC`.
+//! `CSI` forms are not parsed there, so Escape is a plain `ESC`. Every column of
+//! the table carries no parameter, so the table stays as it is, with Alt's `ESC`
+//! prefix. A combination with no column (Super, Hyper or Meta held, or Shift
+//! with Ctrl and Alt) is encoded with the modifiers no column can carry dropped.
 //!
 //! An unmodified press with a fixed form is a single byte or a borrowed static
 //! slice in 7-bit mode, so the common keystroke does not allocate. Every other
@@ -42,7 +45,8 @@
 use std::io::Write as _;
 
 use freminal_common::buffer_states::modes::{
-    application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, lnm::Lnm, s8c1t::S8c1t,
+    application_escape_key::ApplicationEscapeKey, decanm::Decanm, decbkm::Decbkm, lnm::Lnm,
+    s8c1t::S8c1t,
 };
 
 use super::{
@@ -288,6 +292,11 @@ fn legacy(key: ControlKey, held: KeyModifiers, modes: &EncodeModes) -> TerminalI
     {
         return application_escape(modes.s8c1t);
     }
+    let held = if matches!(modes.vt52, Decanm::Vt52) {
+        vt52_held(held)
+    } else {
+        held
+    };
     Column::of(held).map_or_else(
         || {
             let params = Params {
@@ -298,6 +307,25 @@ fn legacy(key: ControlKey, held: KeyModifiers, modes: &EncodeModes) -> TerminalI
         },
         |column| table(key, column, modes),
     )
+}
+
+/// The modifiers VT52 mode acts on: `held` without those no column of the table
+/// can carry.
+///
+/// The `CSI u` form is not parsed in VT52 mode and xterm sends no modifier
+/// parameter there, so a combination with no column is encoded with the
+/// modifiers it cannot carry dropped, as a text key is: Super, Hyper and Meta,
+/// and Shift when Ctrl and Alt are held with it (Ctrl+Alt has a column,
+/// Ctrl+Shift+Alt has none). Every column of the table carries no parameter, so
+/// Alt keeps its `ESC` prefix.
+const fn vt52_held(held: KeyModifiers) -> KeyModifiers {
+    KeyModifiers {
+        shift: held.shift && !(held.ctrl && held.alt),
+        super_key: false,
+        hyper: false,
+        meta: false,
+        ..held
+    }
 }
 
 /// An event in the kitty family.

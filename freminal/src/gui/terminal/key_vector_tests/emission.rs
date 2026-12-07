@@ -435,13 +435,20 @@ fn identify(event: &KeyEvent) -> Result<WinitKeyEvent, &'static str> {
     })
 }
 
-/// The control character xkbcommon makes of `c` with Ctrl held: the letters and
-/// the characters from `@` to `_` lose their upper bits, Space is NUL, and any
-/// other character is unchanged.
+/// The character xkbcommon makes of `c` with Ctrl held: every character from `@`
+/// to `~` keeps its low five bits (`a` is `\x01`, `[` is ESC, `?` is `\x1f`),
+/// Space and `2` are NUL, `3` to `7` are ESC to US, `8` is DEL, `/` is US, and
+/// any other character is unchanged.
 fn ctrl_applied(c: char) -> char {
     match c {
-        ' ' => '\0',
-        'a'..='z' | '@'..='_' => char::from(u8::try_from(c).map_or(0, |byte| byte & 0x1f)),
+        ' ' | '2' => '\0',
+        '3' => '\x1b',
+        '4' => '\x1c',
+        '5' => '\x1d',
+        '6' => '\x1e',
+        '7' | '/' => '\x1f',
+        '8' => '\x7f',
+        '@'..='~' => u8::try_from(c).map_or(c, |byte| char::from(byte & 0x1f)),
         other => other,
     }
 }
@@ -901,6 +908,39 @@ mod tests {
             Delivery::Egui { events, record } => (events, record),
             other => panic!("expected a delivery to egui, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn ctrl_applies_the_xkbcommon_transform_to_the_text() {
+        for (typed, expected) in [
+            ('a', '\x01'),
+            ('z', '\x1a'),
+            ('@', '\0'),
+            ('[', '\x1b'),
+            ('\\', '\x1c'),
+            (']', '\x1d'),
+            ('`', '\0'),
+            ('~', '\x1e'),
+            (' ', '\0'),
+            ('2', '\0'),
+            ('3', '\x1b'),
+            ('7', '\x1f'),
+            ('8', '\x7f'),
+            ('/', '\x1f'),
+            ('1', '1'),
+            ('9', '9'),
+            ('-', '-'),
+        ] {
+            assert_eq!(ctrl_applied(typed), expected, "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn a_ctrl_held_text_key_has_ctrl_free_text_and_ctrl_applied_all_modifiers_text() {
+        let (_, record) = egui_delivery(&KeyEvent::press(us('a', 'A'), Mods::CTRL));
+        let record = record.expect("a text key has a record");
+        assert_eq!(record.text.as_deref(), Some("a"));
+        assert_eq!(record.text_with_all_modifiers.as_deref(), Some("\x01"));
     }
 
     #[test]

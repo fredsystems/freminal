@@ -7,7 +7,8 @@ key is encoded from a mode-free key event, natively, for every progressive-enhan
 flag and in legacy mode, following the kitty keyboard specification (kitty 0.51.1 as
 tie-breaker where the spec is silent). Changed rows: the kitty keyboard rows
 (`CSI > u`, `CSI < u`, `CSI ? u`, `CSI = u`), DECPAM (`ESC =`): with NumLock on the
-keypad types its characters, `?1035` (now reported permanently set), XTMODKEYS
+keypad types its characters, `?1035` (now reported permanently set), `?1036` (legacy
+Ctrl+Alt is `ESC` plus the Ctrl form; under a kitty flag Alt is a modifier), XTMODKEYS
 (`modifyOtherKeys` levels 1 and 2) and DECANM (`?2`, the VT52 key table). Modified F3
 is `CSI 13 ; m ~` in every mode and Shift+Tab is `CSI Z` (terminfo `kf15`… and `kcbt`).
 

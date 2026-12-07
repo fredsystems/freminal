@@ -5885,6 +5885,24 @@ The other findings:
   and needs the same Windows verification. Not this task: no Windows machine is available to the
   task, the chord is rare, and guessing winit's behaviour would trade one wrong case for another.
 
+#### 137.C17 — macOS Ctrl/Cmd+Option drops Alt under the kitty flags
+
+- **Surface:** re-review of the final review fixes (N1, 2026-12-07).
+- **Impact:** with `[keyboard] macos_option_as_alt` naming the held Option side, Ctrl+Option+a and
+  Cmd+Option+b lose the Alt bit in every encoding (`CSI 97;5u` under a kitty flag, not
+  `CSI 97;7u`). The legacy half is the Task 152 rule (no `ESC` prefix with Ctrl or Cmd held); it is
+  applied to the one modifier set every family reads. winit itself applies the policy only with
+  neither Control nor Command held, and reports the key with Option ignored.
+- **Scope of fix:** `freminal/src/gui/terminal/key_event_builder.rs` (`modifiers`, macOS arm) and
+  `alt_text.rs`; documented today as a difference in `KITTY_PROTOCOL_REFERENCE.md`.
+- **Approach:** a maintainer decision: keep the shipped behaviour (documented), or keep Alt for the
+  kitty family when the policy names that Option side (legacy unchanged). Changing it changes
+  user-visible bytes, so it is not done without a ruling.
+- **Verification:** builder tests for the ruled shape; the macOS checklist run.
+- **Scheduling:** decided with the 152.C2 macOS checklist run (maintainer), which is where the
+  behaviour can be observed; a change, if ruled, ships in the same post-v0.13.1 follow-up PR as
+  any 152.C2 fix.
+
 ### Phase 2: activation (2026-12-06)
 
 Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
@@ -7273,6 +7291,23 @@ Every finding and its disposition:
 | R14 | nit      | The VT52 summary row did not mention the key table                          | Fixed                                                                                                      |
 
 Found while fixing: the Windows Ctrl+Alt+Shift+symbol case (137.C16, scheduled to Task 88).
+
+A second pass by the same reviewer over the fix commit (`58fd1887`) found nothing blocking, and
+confirmed that a lost paste request fails safe (it resolves to the paste's own origin). Its
+findings:
+
+| #   | Severity | Finding                                                                       | Disposition                                                                                          |
+| --- | -------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| F1  | should   | VT52 still sent modifier parameters and `CSI u` for keys with no VT52 entry   | Fixed: such keys are encoded unmodified; `CSI u`-only keys send nothing; control keys keep the table |
+| N1  | nit      | macOS Ctrl/Cmd+Option drops Alt under the kitty flags too                     | Documented as a difference; 137.C17, decided with the 152.C2 macOS run (accepted by the maintainer)  |
+| N2  | nit      | Builder doc implied control-character text comes from real input              | Fixed: described as a defensive guard                                                                |
+| N3  | nit      | The test model's Ctrl transform was narrower than xkbcommon's                 | Fixed: the full transform, with a test                                                               |
+| N4  | nit      | A Ctrl+Shift+C copy was recorded to FREC as "Ctrl+C"                          | Fixed: the name comes from the held modifiers                                                        |
+| N5  | nit      | The coverage header did not list the rewritten `?1036` row                    | Fixed                                                                                                |
+
+Changed asserted bytes (F1, VT52 mode only): F13 `CSI 57376u` → nothing; Shift+Home `CSI 1;2H`
+→ `CSI H` (`ESC O H` under application cursor keys); Ctrl+Delete `CSI 3;5~` → `CSI 3~`; Shift+F5
+`CSI 15;2~` → `CSI 15~`; Shift+Menu `CSI 29;2~` → `CSI 29~`. ANSI mode is unchanged.
 
 Changed asserted bytes (R2, `flag_two_without_flag_eight_reports_a_modified_repeat_but_no_release`,
 formerly `flag_two_reports_the_event_of_a_modified_enter_tab_backspace`): at flags 2 and 1|2,

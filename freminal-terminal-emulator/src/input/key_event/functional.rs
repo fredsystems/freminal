@@ -33,7 +33,13 @@
 //! the `vt52` module encodes them, ahead of everything here. Every other key is
 //! encoded as the legacy family encodes it, whatever the kitty flags,
 //! `modifyOtherKeys` level and application escape key mode (`?7727`) were left over
-//! from ANSI mode, and with 7-bit controls.
+//! from ANSI mode, and with 7-bit controls. The `CSI` forms are not parsed there and
+//! xterm sends no modifier parameter below VT100 level, so such a key is encoded as
+//! if unmodified (Shift+Home is Home, Ctrl+Delete is `CSI 3~`), and a key whose
+//! only legacy form is `CSI <code point> u` (`F13` to `F35`, Print Screen, Pause,
+//! the media keys) sends nothing. The Enter, Tab, Backspace and Escape keys keep
+//! the `ESC` prefix and the C0 bytes of the spec's table, which carry no
+//! parameter (see the `control` module).
 //!
 //! An unmodified press of a key with a fixed form is a borrowed static slice in
 //! 7-bit mode, so the common keystroke does not allocate. Every other sequence
@@ -246,7 +252,20 @@ fn encode_shape(event: &KeyEvent, shape: Shape, modes: &EncodeModes) -> Terminal
     if event.event == KeyEventType::Release && !reports_events {
         return nothing();
     }
+    let in_vt52 = matches!(modes.vt52, Decanm::Vt52);
+    // The `CSI u` form is not parsed in VT52 mode, and the legacy family has no
+    // other form for a key whose shape is a code point.
+    if in_vt52 && matches!(shape, Shape::CodePoint(_)) {
+        return nothing();
+    }
     let params = match family {
+        // VT52 mode has no modifier parameter anywhere (xterm's
+        // `allowModifierParm` is false at that level), so the key is encoded as
+        // if unmodified.
+        Family::Legacy if in_vt52 => Params {
+            modifier: None,
+            event: None,
+        },
         Family::Legacy => Params {
             modifier: legacy_modifier(event.mods),
             event: None,
@@ -888,19 +907,25 @@ mod tests {
     }
 
     #[test]
-    fn vt52_mode_does_not_change_the_keys_without_a_vt52_form() {
+    fn vt52_mode_keeps_the_legacy_bytes_of_the_keys_without_a_vt52_form() {
         let vt52 = |flags: u32| EncodeModes {
             vt52: Decanm::Vt52,
             ..modes(flags)
         };
         for flags in [0, 1, 2] {
-            for key in [f(5), FunctionalKey::Delete, f(13), FunctionalKey::Home] {
+            for key in [f(5), FunctionalKey::Delete, FunctionalKey::Home] {
                 assert_eq!(
                     press(key, NONE, &vt52(flags)),
-                    press(key, NONE, &modes(flags)),
+                    press(key, NONE, &modes(0)),
                     "{key:?} at flags {flags}"
                 );
             }
+            // `F13` has only the `CSI u` form, which VT52 mode does not parse.
+            assert_eq!(
+                press(f(13), NONE, &vt52(flags)),
+                Vec::<u8>::new(),
+                "F13 at flags {flags}"
+            );
         }
     }
 
