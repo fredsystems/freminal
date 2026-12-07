@@ -105,17 +105,9 @@ pub const fn unrepresentable(id: &'static str, tag: &'static str) -> Unrepresent
 }
 
 /// The open questions an `OPEN` entry may name, each with what is undecided. The
-/// label is the one `OPEN` entries carry; a question that has been resolved has no entry.
-pub const OPEN_QUESTIONS: [(&str, &str); 1] = [(
-    "Q15",
-    "a lone Ctrl+V: the paste shortcut consumes it, or the key reaches the application under the active encoding",
-)];
-
-/// Whether `question` is one an `open` entry may name.
-#[must_use]
-pub fn is_open_question(question: &str) -> bool {
-    OPEN_QUESTIONS.iter().any(|(label, _)| *label == question)
-}
+/// label is the one `OPEN` entries carry; a question that has been resolved has no
+/// entry. None is open at present.
+pub const OPEN_QUESTIONS: [(&str, &str); 0] = [];
 
 /// The tags a list entry may carry, each with what it stands for: the encoder
 /// audit findings (`B`), the findings added while building this table (`N`) and
@@ -223,7 +215,7 @@ pub fn is_allowed_tag(tag: &str) -> bool {
     ALLOWED_TAGS.iter().any(|(label, _)| *label == tag)
 }
 
-/// The four lists the ratchet reads.
+/// The lists the ratchet reads, and the open questions `open` entries may name.
 #[derive(Clone, Copy, Debug)]
 pub struct Lists<'a> {
     /// Vectors that are wrong and pinned to the bytes they produce.
@@ -234,6 +226,9 @@ pub struct Lists<'a> {
     pub accepted: &'a [AcceptedDivergence],
     /// Vectors the implementation cannot be given.
     pub unrepresentable: &'a [UnrepresentableKey],
+    /// The questions an `open` entry may name: the label and what is undecided.
+    /// The shipped lists use [`OPEN_QUESTIONS`].
+    pub questions: &'a [(&'a str, &'a str)],
 }
 
 /// A vector's entry in one of the lists.
@@ -348,7 +343,11 @@ fn build_registry<'a>(
         );
     }
     for entry in lists.open {
-        if !is_open_question(entry.question) {
+        if !lists
+            .questions
+            .iter()
+            .any(|(label, _)| *label == entry.question)
+        {
             failures.push(format!(
                 "{}: the question `{}` in OPEN is not an open question (Q5, the empty modifier field, and Q7, a pure-text event under flag 8 alone, were resolved)",
                 entry.id, entry.question

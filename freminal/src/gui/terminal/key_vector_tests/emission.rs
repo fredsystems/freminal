@@ -12,11 +12,13 @@
 //!
 //! 1. [`identify`] turns a model key into what winit reports for it: the physical
 //!    key, the location, the logical key and the text.
-//! 2. The windowing layer's two intercepts run first. A paste shortcut is read
-//!    from the clipboard and injected as `Event::Paste`, and a physical key in
-//!    its blocked set (keypad, media, print, pause, menu) goes to the raw-key
-//!    queue; neither reaches egui-winit. The paste has no key record; the raw
-//!    key's record is built like a forwarded key's, with no egui event emitted.
+//! 2. The windowing layer's intercepts run first. The Paste key (and macOS Cmd+V,
+//!    which the Linux model never produces) is read from the clipboard and
+//!    injected as `Event::Paste`, with no key record. A lone Ctrl+V is forwarded
+//!    as a key with the clipboard text appended after it, and its record claims
+//!    both. A physical key in the blocked set (keypad, media, print, pause,
+//!    menu) goes to the raw-key queue; it never reaches egui-winit, and its
+//!    record is built like a forwarded key's, with no egui event emitted.
 //! 3. [`egui_events`] is egui-winit 0.37's `on_keyboard_input`: an `Event::Key`
 //!    when the key has an egui name, then an `Event::Text` for printable text,
 //!    except that a lone Ctrl+C or Ctrl+X becomes a clipboard event and Ctrl
@@ -574,13 +576,38 @@ fn is_printable_char(c: char) -> bool {
     !private_use && !c.is_ascii_control()
 }
 
-/// The windowing layer's paste intercept: a paste key, or a Ctrl+V on a Linux
-/// host, on a press. The clipboard is taken to hold text, so the windowing layer
-/// injects the paste and egui-winit never sees the key.
-fn is_paste_shortcut(logical: &WinitKey, mods: Modifiers) -> bool {
-    matches!(logical, WinitKey::Named(NamedKey::Paste))
-        || (mods.command
-            && matches!(logical, WinitKey::Character(c) if c.as_str().eq_ignore_ascii_case("v")))
+/// What the windowing layer's paste classifier makes of a key press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasteShortcut {
+    /// Not a paste shortcut.
+    None,
+    /// The Paste key, or macOS Cmd+V: injected whole, with no key record.
+    PasteOnly,
+    /// A lone Ctrl+V: a key, with the clipboard text appended after it.
+    CtrlV,
+}
+
+/// The windowing layer's `paste_shortcut`, on a press.
+///
+/// An ASCII character key is V when it is `v`; any other logical key falls back
+/// to the physical V position. The clipboard is taken to hold text.
+fn paste_shortcut(logical: &WinitKey, physical: PhysicalKey, mods: Modifiers) -> PasteShortcut {
+    if matches!(logical, WinitKey::Named(NamedKey::Paste)) {
+        return PasteShortcut::PasteOnly;
+    }
+    let is_v = match logical {
+        WinitKey::Character(c) if c.as_str().is_ascii() => c.as_str().eq_ignore_ascii_case("v"),
+        _ => physical == PhysicalKey::Code(KeyCode::KeyV),
+    };
+    if !is_v {
+        PasteShortcut::None
+    } else if mods.mac_cmd {
+        PasteShortcut::PasteOnly
+    } else if mods.command_only() {
+        PasteShortcut::CtrlV
+    } else {
+        PasteShortcut::None
+    }
 }
 
 /// The windowing layer's blocked set: the physical keys the pinned egui cannot
@@ -721,6 +748,11 @@ fn emitted(events: &[Event]) -> EmittedEvents {
                     .clipboard
                     .get_or_insert((ClipboardEvent::Copy, index));
             }
+            Event::Paste(_) => {
+                emitted
+                    .clipboard
+                    .get_or_insert((ClipboardEvent::Paste, index));
+            }
             _ => {}
         }
     }
@@ -760,7 +792,12 @@ pub(super) fn deliver(event: &KeyEvent) -> Delivery {
         };
     }
 
-    if transition == KeyTransition::Press && is_paste_shortcut(&winit.logical_key, mods) {
+    let shortcut = if transition == KeyTransition::Press {
+        paste_shortcut(&winit.logical_key, winit.physical_key, mods)
+    } else {
+        PasteShortcut::None
+    };
+    if shortcut == PasteShortcut::PasteOnly {
         return Delivery::Egui {
             events: vec![Event::Paste("clipboard text".to_owned())],
             record: None,
@@ -788,7 +825,12 @@ pub(super) fn deliver(event: &KeyEvent) -> Delivery {
         });
     }
 
-    let events = egui_events(&winit, transition, repeat, mods);
+    let mut events = egui_events(&winit, transition, repeat, mods);
+    // A lone Ctrl+V reads the clipboard on its first press only; an
+    // auto-repeat is the key alone.
+    if shortcut == PasteShortcut::CtrlV && repeat == KeyRepeat::First {
+        events.push(Event::Paste("clipboard text".to_owned()));
+    }
     let record = record(emitted(&events));
     Delivery::Egui {
         events,
@@ -880,10 +922,84 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_v_is_a_paste_the_windowing_layer_injects_with_no_record() {
+    fn a_lone_ctrl_v_is_a_key_with_the_clipboard_text_appended_and_one_record() {
         let (events, record) = egui_delivery(&KeyEvent::press(us('v', 'V'), Mods::CTRL));
-        assert!(matches!(events.as_slice(), [Event::Paste(_)]));
-        assert!(record.is_none());
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Event::Key {
+                    key: EguiKey::V,
+                    pressed: true,
+                    ..
+                },
+                Event::Paste(_)
+            ]
+        ));
+        let emitted = record.expect("a Ctrl+V key has a record").emitted;
+        assert_eq!(emitted.key, Some(EventIndex::new(0)));
+        assert_eq!(
+            emitted.clipboard,
+            Some((ClipboardEvent::Paste, EventIndex::new(1)))
+        );
+    }
+
+    #[test]
+    fn a_ctrl_v_auto_repeat_is_the_key_alone() {
+        let (events, record) = egui_delivery(&KeyEvent::press(us('v', 'V'), Mods::CTRL).repeat());
+        assert!(matches!(
+            events.as_slice(),
+            [Event::Key {
+                key: EguiKey::V,
+                repeat: true,
+                ..
+            }]
+        ));
+        assert_eq!(record.expect("a key has a record").emitted.clipboard, None);
+    }
+
+    #[test]
+    fn ctrl_shift_v_and_ctrl_alt_v_are_plain_keys() {
+        for mods in [
+            Mods::CTRL.with(Mods::SHIFT),
+            Mods::CTRL.with(Mods::ALT),
+            Mods::CTRL.with(Mods::SHIFT).with(Mods::ALT),
+        ] {
+            let (events, record) = egui_delivery(&KeyEvent::press(us('v', 'V'), mods));
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [Event::Key {
+                        key: EguiKey::V,
+                        ..
+                    }]
+                ),
+                "{mods:?}"
+            );
+            assert_eq!(record.expect("a key has a record").emitted.clipboard, None);
+        }
+    }
+
+    #[test]
+    fn the_paste_key_and_cmd_v_are_taken_whole() {
+        let v = PhysicalKey::Code(KeyCode::KeyV);
+        assert_eq!(
+            paste_shortcut(
+                &WinitKey::Named(NamedKey::Paste),
+                PhysicalKey::Code(KeyCode::KeyP),
+                Modifiers::NONE
+            ),
+            PasteShortcut::PasteOnly
+        );
+        let cmd_alt = Modifiers {
+            mac_cmd: true,
+            command: true,
+            alt: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(
+            paste_shortcut(&WinitKey::Character(SmolStr::new("v")), v, cmd_alt),
+            PasteShortcut::PasteOnly
+        );
     }
 
     #[test]

@@ -32,7 +32,7 @@
 //! The failures of one run are collected and reported together.
 
 use freminal_terminal_emulator::test_support::kitty_key_vectors::{
-    ratchet::{Lists, check_with, label_problems, report},
+    ratchet::{Lists, OPEN_QUESTIONS, check_with, label_problems, report},
     vectors,
 };
 
@@ -45,6 +45,7 @@ const ENCODER_SHIPPED: Lists<'static> = Lists {
     open: encoder::ENCODER_OPEN,
     accepted: encoder::ENCODER_ACCEPTED,
     unrepresentable: encoder::ENCODER_UNREPRESENTABLE,
+    questions: &OPEN_QUESTIONS,
 };
 
 /// The lists for the vectors that call the encoder directly.
@@ -53,6 +54,7 @@ const DIRECT_SHIPPED: Lists<'static> = Lists {
     open: &[],
     accepted: &[],
     unrepresentable: &[],
+    questions: &OPEN_QUESTIONS,
 };
 
 /// The rows the golden-vector table is made of. Every one must appear.
@@ -177,6 +179,7 @@ mod harness {
         open: &[],
         accepted: &[],
         unrepresentable: &[],
+        questions: &[("QT", "a question for the ratchet's own tests")],
     };
 
     const fn known(id: &'static str, tag: &'static str, today: &'static [u8]) -> KnownDeviation {
@@ -318,7 +321,7 @@ mod harness {
     fn an_open_or_accepted_vector_without_expected_bytes_passes() {
         let open = [OpenQuestion {
             id: "T1",
-            question: "Q15",
+            question: "QT",
             candidates: "",
             today_bytes: b"a",
         }];
@@ -412,7 +415,7 @@ mod harness {
             },
             OpenQuestion {
                 id: "T4",
-                question: "Q15",
+                question: "QT",
                 candidates: "",
                 today_bytes: b"a",
             },

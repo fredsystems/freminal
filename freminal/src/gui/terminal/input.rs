@@ -10,7 +10,7 @@ use crate::gui::{
         PointerButtonHold, PreviousMouseState, handle_pointer_button, handle_pointer_scroll,
         motion_position_changed, motion_track_wants_report,
     },
-    view_state::{LogicalCell, PendingPaste, ViewState},
+    view_state::{LogicalCell, PasteGuardMode, PendingPaste, ViewState},
 };
 
 use conv2::ConvUtil;
@@ -1371,14 +1371,14 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 // — that path is unreliable on Wayland and would discard this
                 // known-good text.
                 //
-                // The windowing paste interceptor fires for any `command + v`,
-                // including the `PasteUnsafe` combo (Ctrl+Shift+Alt+V), so the
-                // BindingMap entry never sees it on that path. Detect the
-                // bypass intent here by the Alt modifier: Alt held ==
-                // PasteUnsafe (skip the guard).
+                // A paste requested through the binding map carries its guard
+                // mode in the window's paste request, which `update()` takes.
+                // The mode recorded here is for a paste nothing requested: the
+                // Paste key, or macOS Cmd+V, where Alt held (Cmd+Alt+V) skips
+                // the guard.
                 view_state.pending_paste = Some(PendingPaste {
                     text: text.clone(),
-                    bypass_guard: input.modifiers.alt,
+                    origin_guard_mode: PasteGuardMode::for_unrecorded_paste(input.modifiers),
                 });
                 continue;
             }

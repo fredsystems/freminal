@@ -14,8 +14,7 @@
 //! crate's tests.
 
 use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
-    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, known, open,
-    unrepresentable,
+    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, known, unrepresentable,
 };
 
 pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
@@ -30,26 +29,7 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("L01/CapsLock/f8", "LOCK-STATE", b"\x1b[57358u"),
 ];
 
-pub const OPEN: &[OpenQuestion] = &[
-    open(
-        "C01.v/f0",
-        "Q15",
-        "the paste shortcut consumes Ctrl+V (today) or the key reaches the application as Ctrl+V under the active encoding",
-        b"",
-    ),
-    open(
-        "C01.v/f1",
-        "Q15",
-        "the paste shortcut consumes Ctrl+V (today) or the key reaches the application as Ctrl+V under the active encoding",
-        b"",
-    ),
-    open(
-        "C01.v/f8",
-        "Q15",
-        "the paste shortcut consumes Ctrl+V (today) or the key reaches the application as Ctrl+V under the active encoding",
-        b"",
-    ),
-];
+pub const OPEN: &[OpenQuestion] = &[];
 
 pub const ACCEPTED_DIVERGENCES: &[AcceptedDivergence] = &[];
 

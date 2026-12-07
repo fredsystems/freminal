@@ -415,6 +415,16 @@ fn format_repaint_causes(entries: &[(String, u64)]) -> String {
         .join("; ")
 }
 
+/// How egui-winit's clipboard shortcuts (Ctrl/Cmd + C, X, V) apply to one
+/// forwarded event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardShortcuts {
+    /// Leave egui-winit's setting alone.
+    Unchanged,
+    /// Turn the shortcuts off for this event, then restore the setting.
+    OffForThisEvent,
+}
+
 /// Whether a window had OS input focus at the moment its egui state was
 /// created. A named enum rather than a `bool` so the seeding helper's call
 /// site reads unambiguously.
@@ -933,6 +943,40 @@ impl EguiState {
         window: &Window,
         event: &winit::event::WindowEvent,
     ) -> egui_winit::EventResponse {
+        self.forward_event(window, event, ClipboardShortcuts::Unchanged, None)
+    }
+
+    /// Forward a lone paste-shortcut key press to egui-winit as a key, and
+    /// append the clipboard text as an `Event::Paste` the key's record claims.
+    ///
+    /// egui-winit's own clipboard shortcuts are switched off for this one
+    /// forward only, so the press reaches egui as an ordinary `Event::Key`
+    /// (and the terminal can send it to the application) rather than being
+    /// swallowed as a paste; they are restored before returning, so text fields
+    /// keep their clipboard shortcuts. `paste` is the clipboard text the
+    /// caller read, or `None` when there is nothing to paste (an auto-repeat,
+    /// an empty clipboard); then the result is a plain key and its record.
+    ///
+    /// The `Paste` is appended after the key, never inserted, and the record
+    /// covers both events.
+    pub(crate) fn forward_paste_shortcut(
+        &mut self,
+        window: &Window,
+        event: &winit::event::WindowEvent,
+        paste: Option<String>,
+    ) -> egui_winit::EventResponse {
+        self.forward_event(window, event, ClipboardShortcuts::OffForThisEvent, paste)
+    }
+
+    /// The shared body of [`Self::on_window_event`] and
+    /// [`Self::forward_paste_shortcut`].
+    fn forward_event(
+        &mut self,
+        window: &Window,
+        event: &winit::event::WindowEvent,
+        shortcuts: ClipboardShortcuts,
+        paste: Option<String>,
+    ) -> egui_winit::EventResponse {
         // Mirror the modifier state before handing the event to egui-winit.
         //
         // Note what this does NOT claim: `event_loop::window_event` reads
@@ -957,7 +1001,19 @@ impl EguiState {
         // added by this call, and their absolute indices are the lengths
         // around it.
         let before = self.winit_state.egui_input().events.len();
-        let response = self.winit_state.on_window_event(window, event);
+        let response = match shortcuts {
+            ClipboardShortcuts::Unchanged => self.winit_state.on_window_event(window, event),
+            ClipboardShortcuts::OffForThisEvent => {
+                let previous = self.winit_state.clipboard_shortcuts();
+                self.winit_state.set_clipboard_shortcuts(false);
+                let response = self.winit_state.on_window_event(window, event);
+                self.winit_state.set_clipboard_shortcuts(previous);
+                response
+            }
+        };
+        if let Some(text) = paste {
+            self.inject_paste(text);
+        }
         let tail = self
             .winit_state
             .egui_input()

@@ -27,33 +27,14 @@ use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
     Subject, Vector, Vt52Mode,
 };
 use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
-    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, known, open,
+    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, known,
 };
 
 /// Key vectors the encoder gets wrong, each pinned to the bytes it produces.
 pub const ENCODER_DEVIATIONS: &[KnownDeviation] = &[];
 
 /// Key vectors whose right answer is an open question, pinned to the encoder's bytes.
-pub const ENCODER_OPEN: &[OpenQuestion] = &[
-    open(
-        "C01.v/f0",
-        "Q15",
-        "the paste shortcut consumes Ctrl+V (today) or the key reaches the application as Ctrl+V under the active encoding",
-        b"\x16",
-    ),
-    open(
-        "C01.v/f1",
-        "Q15",
-        "the paste shortcut consumes Ctrl+V (today) or the key reaches the application as Ctrl+V under the active encoding",
-        b"\x1b[118;5u",
-    ),
-    open(
-        "C01.v/f8",
-        "Q15",
-        "the paste shortcut consumes Ctrl+V (today) or the key reaches the application as Ctrl+V under the active encoding",
-        b"\x1b[118;5u",
-    ),
-];
+pub const ENCODER_OPEN: &[OpenQuestion] = &[];
 
 /// The policies the specification permits, pinned to the bytes the encoder
 /// produces for them.

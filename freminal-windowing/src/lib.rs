@@ -532,9 +532,13 @@ pub trait App {
     /// The record's [`EmittedEvents`] indices are positions in that pass's
     /// `RawInput::events`. A record exists for every forwarded key event,
     /// including a synthetic one and one egui-winit ignored (its
-    /// `EmittedEvents` is then empty). There is none for a key the windowing
-    /// layer intercepts before egui-winit (the Wayland paste work-around, the
-    /// keys routed to [`App::on_raw_key_event`]). Later passes of the same
+    /// `EmittedEvents` is then empty). A lone Ctrl + V (off macOS) has a
+    /// record that claims both its `Event::Key` and an `Event::Paste` the
+    /// windowing layer appended after it; the application may treat that paste
+    /// as a by-product of the key. There is none for a key the windowing layer
+    /// intercepts whole before egui-winit: the keyboard's Paste key and
+    /// macOS Cmd + V (the Wayland-safe paste work-around), and the keys routed
+    /// to [`App::on_raw_key_event`]. Later passes of the same
     /// frame receive no records, matching their empty event list. Records
     /// whose events were taken without an update are dropped.
     ///
@@ -842,6 +846,21 @@ impl WindowHandle<'_> {
             .push(WindowOp::FocusWindow(id));
     }
 
+    /// Request a paste into a window: the windowing layer reads the clipboard
+    /// and queues one `egui::Event::Paste` for that window's next frame.
+    ///
+    /// The read goes through whichever window has a working clipboard (a
+    /// Wayland child window's own clipboard cannot be read), and Windows line
+    /// endings are normalised to `\n`. Each request yields exactly one
+    /// `Event::Paste`, with empty text when the clipboard holds none, and that
+    /// event has no key record. What the paste means (a guarded or an unguarded
+    /// paste) is the application's to remember; this only moves the text.
+    pub fn request_paste(&self, id: WindowId) {
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::RequestPaste(id));
+    }
+
     /// Get a clone of the event loop proxy for cross-thread repaint requests.
     #[must_use]
     pub fn event_loop_proxy(&self) -> RepaintProxy {
@@ -907,6 +926,7 @@ pub(crate) enum WindowOp {
     SetVisible(WindowId, bool),
     SetMinimized(WindowId, bool),
     FocusWindow(WindowId),
+    RequestPaste(WindowId),
 }
 
 #[cfg(test)]

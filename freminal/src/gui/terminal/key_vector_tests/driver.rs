@@ -50,7 +50,7 @@ use crate::gui::terminal::input::{
     InputCarryState, PaneFocus, WriteInputParams, drain_pending_raw_keys, write_input_to_terminal,
 };
 use crate::gui::terminal::key_identity::KeyIdentityTable;
-use crate::gui::view_state::ViewState;
+use crate::gui::view_state::{PendingPaste, ViewState};
 
 /// The escape sequences that put a fresh terminal into `modes`.
 ///
@@ -112,11 +112,15 @@ fn sent_bytes(input_rx: &crossbeam_channel::Receiver<InputEvent>) -> Vec<u8> {
 
 /// Give a frame's events to the active pane the way `update` does: resolve the
 /// window's key records into an identity table, then run the pane's input path.
-fn run_frame(
+///
+/// `modifiers` are the modifiers egui reports for the frame. The bytes sent and
+/// the pane's view state afterwards.
+fn frame(
     events: Vec<egui::Event>,
     record: Option<KeyRecord>,
     snap: &TerminalSnapshot,
-) -> Vec<u8> {
+    modifiers: egui::Modifiers,
+) -> (Vec<u8>, ViewState) {
     let mut window_sides = SideModifiers::default();
     let mut pending: Vec<KeyRecord> = record.into_iter().collect();
     let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window_sides);
@@ -125,6 +129,7 @@ fn run_frame(
     let mut view_state = ViewState::new();
     let mut input_state = InputState::default();
     input_state.raw.events.extend(events);
+    input_state.modifiers = modifiers;
     let binding_map = BindingMap::empty();
     let _ = write_input_to_terminal(WriteInputParams {
         input: &input_state,
@@ -150,7 +155,27 @@ fn run_frame(
             bound_keys: Vec::new(),
         },
     });
-    sent_bytes(&input_rx)
+    (sent_bytes(&input_rx), view_state)
+}
+
+fn run_frame(
+    events: Vec<egui::Event>,
+    record: Option<KeyRecord>,
+    snap: &TerminalSnapshot,
+) -> Vec<u8> {
+    frame(events, record, snap, egui::Modifiers::NONE).0
+}
+
+/// The key bytes sent and the paste left for `update` to drain, after one frame
+/// of `events` under a default terminal, with `modifiers` held.
+pub(super) fn bytes_and_pending_paste(
+    events: Vec<egui::Event>,
+    record: Option<KeyRecord>,
+    modifiers: egui::Modifiers,
+) -> (Vec<u8>, Option<PendingPaste>) {
+    let snap = snapshot_for(&Modes::DEFAULT);
+    let (bytes, view_state) = frame(events, record, &snap, modifiers);
+    (bytes, view_state.pending_paste)
 }
 
 /// Give a raw key to the active pane the way the frame's raw-key drain does.

@@ -473,6 +473,25 @@ mod tests {
     }
 
     #[test]
+    fn key_then_appended_paste_emits_both() {
+        // A lone Ctrl+V: the key reaches egui as a key and the windowing layer
+        // appends the clipboard text after it. One record claims both.
+        let emitted = classify_after(
+            2,
+            &[
+                key_event(egui::Key::V, true),
+                egui::Event::Paste("x".to_owned()),
+            ],
+        );
+        assert_eq!(emitted.key, Some(index(2)));
+        assert_eq!(emitted.text, None);
+        assert_eq!(
+            emitted.clipboard,
+            Some((ClipboardEvent::Paste, EventIndex::new(3)))
+        );
+    }
+
+    #[test]
     fn unmapped_key_with_printable_text_emits_only_text() {
         let emitted = classify_after(4, &[text_event("é")]);
         assert_eq!(emitted.key, None);

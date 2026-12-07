@@ -7012,6 +7012,31 @@ then resolved (`C01.v` expects `0x16` / `CSI 118;5u`).
   - Ctrl+V sends `0x16` (legacy) and `CSI 118;5u` (flag 1).
   - macOS Cmd+V still pastes.
 
+**Done** (2026-12-07). Windowing (mechanism only): `paste_shortcut` classifies a press as
+`PasteOnly` (the Paste key, macOS Cmd+V chords), `CtrlV` (a lone Ctrl+V; physical V when the
+logical key is not ASCII) or `None`; one shared cross-window clipboard read
+(`read_shared_clipboard`, `\r\n` normalised); `EguiState::forward_paste_shortcut` forwards the
+Ctrl+V with egui-winit's clipboard shortcuts off for that event only and appends the
+`Event::Paste` the same record claims (the clipboard is read on the first press only);
+`WindowOp::RequestPaste` / `WindowHandle::request_paste` always inject one paste. GUI: a paste
+whose record has a key is part of the keystroke, so the terminal sends Ctrl+V; bound
+`Paste` / `PasteUnsafe` request the paste with `PerWindowState::paste_request:
+Option<PasteGuardMode>`; `PendingPaste.bypass_guard` became `origin_guard_mode`
+(`PasteGuardMode::for_unrecorded_paste`: only macOS Cmd+Alt+V bypasses); `guarded_paste` /
+`unguarded_paste` (`arboard`) are deleted. Q15 resolved (`C01.v` expects `0x16` /
+`CSI 118;5u`); `OPEN_QUESTIONS` is empty and the ratchet's `Lists` names its question table.
+`config_example.toml` documents the change.
+
+- Accepted deviations: `layout_ops.rs` gained the `paste_request: None` initialiser;
+  `PasteGuardMode` lives in `view_state.rs`; a focus-synthesized Ctrl+V press is not treated as
+  the shortcut; Alt with the Paste key off macOS is now guarded (the old Alt heuristic is gone).
+- Untested by unit test (need a live event loop or window): `WindowHandle::request_paste`'s
+  window id and `forward_paste_shortcut`; both are exercised by the model and vector tests.
+- Changed tests: `a_lone_ctrl_v_is_consumed_as_paste` → `a_lone_ctrl_v_reaches_the_application_as_ctrl_v`
+  (`Dropped` → `0x16` / `CSI 118;5u`);
+  `ctrl_v_is_a_paste_the_windowing_layer_injects_with_no_record` →
+  `a_lone_ctrl_v_is_a_key_with_the_clipboard_text_appended_and_one_record`.
+
 ##### 137.22 — R33: broadcast encodes per destination
 
 - **Scope:** `freminal/src/gui/app_impl.rs` (the broadcast target list), `input.rs` and

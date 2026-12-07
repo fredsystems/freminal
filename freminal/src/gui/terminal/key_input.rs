@@ -6,7 +6,9 @@
 //! The keyboard half of a pane's input pass: one [`KeyEvent`] per key record.
 //!
 //! A keystroke reaches egui as up to three events (`Event::Key`,
-//! `Event::Text`, or a clipboard event for Ctrl+C and Ctrl+X). The window's
+//! `Event::Text`, or a clipboard event for Ctrl+C and Ctrl+X; a lone Ctrl+V
+//! is an `Event::Key` followed by the `Event::Paste` the windowing layer
+//! appends for egui text fields). The window's
 //! [`KeyIdentityTable`] says which events came from one winit event. This
 //! module reads each record once, at the first event the record produced, and
 //! consumes the rest:
@@ -102,10 +104,18 @@ impl KeyInput<'_> {
         let Some(event) = self.events.get(index) else {
             return KeyOutcome::NotKeyboard;
         };
-        if !matches!(
-            event,
-            Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut
-        ) {
+        let keyboard = match event {
+            Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut => true,
+            // A paste appended to a key's own record is part of that
+            // keystroke (the windowing layer adds the clipboard text after a
+            // lone Ctrl+V); any other paste is the caller's.
+            Event::Paste(_) => self
+                .identities
+                .identity_at(index)
+                .is_some_and(|identity| identity.record().emitted.key.is_some()),
+            _ => false,
+        };
+        if !keyboard {
             return KeyOutcome::NotKeyboard;
         }
         match self.identities.record_index_at(index) {
@@ -772,6 +782,213 @@ mod tests {
             let mut harness = Harness::new(vec![event], vec![r]);
             assert_eq!(harness.run().1, vec![expected.to_vec()], "{base}");
         }
+    }
+
+    const CTRL: Modifiers = Modifiers {
+        ctrl: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+
+    fn ctrl_sides() -> SideModifiers {
+        SideModifiers {
+            control: ModifierSide::Left,
+            ..SideModifiers::default()
+        }
+    }
+
+    /// A lone Ctrl+V as the windowing layer delivers it: the key, then the
+    /// clipboard text appended after it, both claimed by one record.
+    fn ctrl_v_with_paste() -> Harness {
+        let r = record(
+            KeyCode::KeyV,
+            "v",
+            None,
+            ctrl_sides(),
+            EmittedEvents {
+                key: Some(index(0)),
+                clipboard: Some((ClipboardEvent::Paste, index(1))),
+                ..EmittedEvents::default()
+            },
+        );
+        Harness::new(
+            vec![
+                key_event(egui::Key::V, true, CTRL),
+                Event::Paste("clip".into()),
+            ],
+            vec![r],
+        )
+    }
+
+    fn ctrl_v() -> KeyCombo {
+        KeyCombo::new(
+            BindingKey::V,
+            BindingModifiers {
+                ctrl: true,
+                ..BindingModifiers::NONE
+            },
+        )
+    }
+
+    #[test]
+    fn a_ctrl_v_record_with_an_appended_paste_sends_the_key_once() {
+        for (flags, expected) in [
+            (0, &b"\x16"[..]),
+            (1, &b"\x1b[118;5u"[..]),
+            (8, &b"\x1b[118;5u"[..]),
+        ] {
+            let mut harness = ctrl_v_with_paste().flags(flags);
+            let (outcomes, sent) = harness.run();
+            assert_eq!(
+                outcomes,
+                vec![KeyOutcome::Sent, KeyOutcome::Dropped],
+                "flags {flags}"
+            );
+            assert_eq!(sent, vec![expected.to_vec()], "flags {flags}");
+        }
+    }
+
+    #[test]
+    fn a_ctrl_v_record_bound_to_paste_is_bound_and_its_paste_consumed() {
+        let mut harness = ctrl_v_with_paste().bound(bind(ctrl_v(), KeyAction::Paste));
+        let (outcomes, sent) = harness.run();
+        assert_eq!(
+            outcomes,
+            vec![KeyOutcome::Bound(KeyAction::Paste), KeyOutcome::Dropped]
+        );
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+        assert_eq!(
+            harness.bound_keys,
+            vec![PhysicalKey::Code(KeyCode::KeyV)],
+            "the key is remembered so its release is not forwarded"
+        );
+    }
+
+    #[test]
+    fn the_release_of_a_ctrl_v_bound_to_paste_is_not_forwarded() {
+        let press = record(
+            KeyCode::KeyV,
+            "v",
+            None,
+            ctrl_sides(),
+            EmittedEvents {
+                key: Some(index(0)),
+                clipboard: Some((ClipboardEvent::Paste, index(1))),
+                ..EmittedEvents::default()
+            },
+        );
+        let mut release = record(
+            KeyCode::KeyV,
+            "v",
+            None,
+            ctrl_sides(),
+            EmittedEvents {
+                key: Some(index(2)),
+                ..EmittedEvents::default()
+            },
+        );
+        release.transition = KeyTransition::Release;
+        let mut harness = Harness::new(
+            vec![
+                key_event(egui::Key::V, true, CTRL),
+                Event::Paste("clip".into()),
+                key_event(egui::Key::V, false, CTRL),
+            ],
+            vec![press, release],
+        )
+        .bound(bind(ctrl_v(), KeyAction::Paste));
+        let (outcomes, sent) = harness.run();
+        assert_eq!(
+            outcomes,
+            vec![
+                KeyOutcome::Bound(KeyAction::Paste),
+                KeyOutcome::Dropped,
+                KeyOutcome::Dropped
+            ]
+        );
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+        assert_eq!(harness.bound_keys, Vec::<PhysicalKey>::new());
+    }
+
+    #[test]
+    fn a_paste_whose_record_has_no_key_is_left_to_the_caller() {
+        // egui-winit's own paste shortcut: the record claims only the paste.
+        let r = record(
+            KeyCode::KeyV,
+            "v",
+            None,
+            ctrl_sides(),
+            EmittedEvents {
+                clipboard: Some((ClipboardEvent::Paste, index(0))),
+                ..EmittedEvents::default()
+            },
+        );
+        let mut harness = Harness::new(vec![Event::Paste("clip".into())], vec![r]);
+        let (outcomes, sent) = harness.run();
+        assert_eq!(outcomes, vec![KeyOutcome::NotKeyboard]);
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_paste_with_no_record_is_left_to_the_caller() {
+        let mut harness = Harness::new(vec![Event::Paste("clip".into())], vec![]);
+        let (outcomes, sent) = harness.run();
+        assert_eq!(outcomes, vec![KeyOutcome::NotKeyboard]);
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn ctrl_shift_v_arrives_as_a_key_bound_to_paste() {
+        let r = record(
+            KeyCode::KeyV,
+            "v",
+            Some("V"),
+            SideModifiers {
+                shift: ModifierSide::Left,
+                ..ctrl_sides()
+            },
+            EmittedEvents {
+                key: Some(index(0)),
+                ..EmittedEvents::default()
+            },
+        );
+        let mods = Modifiers {
+            shift: true,
+            ..CTRL
+        };
+        let mut harness = Harness::new(vec![key_event(egui::Key::V, true, mods)], vec![r])
+            .bound(BindingMap::default());
+        let (outcomes, sent) = harness.run();
+        assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::Paste)]);
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn ctrl_shift_alt_v_arrives_as_a_key_bound_to_paste_unsafe() {
+        let r = record(
+            KeyCode::KeyV,
+            "v",
+            Some("V"),
+            SideModifiers {
+                shift: ModifierSide::Left,
+                alt: ModifierSide::Left,
+                ..ctrl_sides()
+            },
+            EmittedEvents {
+                key: Some(index(0)),
+                ..EmittedEvents::default()
+            },
+        );
+        let mods = Modifiers {
+            shift: true,
+            alt: true,
+            ..CTRL
+        };
+        let mut harness = Harness::new(vec![key_event(egui::Key::V, true, mods)], vec![r])
+            .bound(BindingMap::default());
+        let (outcomes, sent) = harness.run();
+        assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::PasteUnsafe)]);
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
     }
 
     /// Alt+A pressed, its record, and the release of the same key.

@@ -437,9 +437,16 @@ pub(super) struct PerWindowState {
 
     /// Smart paste guard confirmation dialog for this window.
     ///
-    /// Opened by `guarded_paste` when the analyzer flags a payload, rendered
+    /// Opened by `guarded_paste_text` when the analyzer flags a payload, rendered
     /// every frame while open, and resolved when the user confirms or cancels.
     pub(super) paste_dialog: super::paste_guard::PasteDialog,
+
+    /// The guard mode of a paste requested through the binding map
+    /// (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu), set when the
+    /// request is made to the windowing layer and taken when the resulting
+    /// paste event is handled. `None` when no request is outstanding; a
+    /// second request before the first resolves replaces its mode.
+    pub(super) paste_request: Option<super::view_state::PasteGuardMode>,
 
     /// Broadcast-input confirmation dialog for this window.
     ///

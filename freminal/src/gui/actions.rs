@@ -10,6 +10,7 @@ use tracing::{debug, error, trace, warn};
 
 use super::panes::PaneId;
 use super::tabs::TabManager;
+use super::view_state::PasteGuardMode;
 use super::window::PerWindowState;
 
 /// What [`focus_pane_in_tabs`] did.
@@ -20,6 +21,20 @@ pub(super) enum PaneFocusOutcome {
     Focused,
     /// No tab holds the pane (it was closed). Nothing was changed.
     PaneNotFound,
+}
+
+/// The guard mode of the paste `action` requests, or `None` for an action that
+/// is not a paste.
+pub(super) const fn paste_mode_requested_by(
+    action: freminal_common::keybindings::KeyAction,
+) -> Option<PasteGuardMode> {
+    use freminal_common::keybindings::KeyAction;
+
+    match action {
+        KeyAction::Paste => Some(PasteGuardMode::Enforced),
+        KeyAction::PasteUnsafe => Some(PasteGuardMode::Bypassed),
+        _ => None,
+    }
 }
 
 /// Make `pane` the focused pane of its window.
@@ -709,8 +724,11 @@ impl super::FreminalGui {
                     }
                 }
             }
-            KeyAction::Paste => self.guarded_paste(win),
-            KeyAction::PasteUnsafe => Self::unguarded_paste(win),
+            KeyAction::Paste | KeyAction::PasteUnsafe => {
+                if let Some(mode) = paste_mode_requested_by(action) {
+                    Self::request_paste(win, window_id, handle, mode);
+                }
+            }
             KeyAction::Copy
             | KeyAction::SelectAll
             | KeyAction::ToggleMenuBar
@@ -821,67 +839,29 @@ impl super::FreminalGui {
         }
     }
 
-    /// Handle a paste request that has been deferred to the GUI layer so the
-    /// smart paste guard can run with access to the live config and
-    /// the per-window confirm dialog.
+    /// Ask the windowing layer for a paste into `window_id`, remembering how
+    /// strictly the guard treats it.
     ///
-    /// Reads the system clipboard, normalises line endings, and analyses the
-    /// payload. A `Safe` result is sent straight to the active pane; anything
-    /// flagged opens the confirm dialog instead (resolved later in `update()`).
-    pub(super) fn guarded_paste(&self, win: &mut PerWindowState) {
-        // A confirm dialog is already up for this window; ignore the new
-        // paste request rather than stacking a second dialog or clobbering
-        // the pending payload. The user must resolve the open one first.
-        if win.paste_dialog.is_open() {
-            return;
-        }
-
-        // Read clipboard directly via arboard, bypassing egui-winit's
-        // per-window clipboard (which fails on Wayland child windows).
-        //
-        // This is the menu-Paste / explicit-keybinding path. The far more
-        // common paste path is the windowing layer intercepting the paste
-        // shortcut and injecting an `Event::Paste` with already-read text;
-        // that goes through `guarded_paste_text` instead (see `update()`),
-        // which is why we must NOT rely on arboard for the common case.
-        let text = match arboard::Clipboard::new().and_then(|mut cb| cb.get_text()) {
-            Ok(text) if !text.is_empty() => text.replace("\r\n", "\n"),
-            Ok(_) => return,
-            Err(e) => {
-                error!("Paste: clipboard read failed: {e}");
-                return;
-            }
-        };
-
-        self.guarded_paste_text(win, text);
-    }
-
-    /// Paste the clipboard directly, bypassing the smart paste guard
-    /// (`KeyAction::PasteUnsafe`).
-    ///
-    /// This is the arboard path for the bypass action on platforms/configs
-    /// where the windowing paste interceptor does not fire (the common path
-    /// detects the bypass via the Alt modifier on `Event::Paste` and routes
-    /// through `send_paste_to_active_pane` directly).
-    pub(super) fn unguarded_paste(win: &mut PerWindowState) {
-        let text = match arboard::Clipboard::new().and_then(|mut cb| cb.get_text()) {
-            Ok(text) if !text.is_empty() => text.replace("\r\n", "\n"),
-            Ok(_) => return,
-            Err(e) => {
-                error!("Paste (unsafe): clipboard read failed: {e}");
-                return;
-            }
-        };
-        Self::send_paste_to_active_pane(win, text);
+    /// The windowing layer reads the clipboard (through whichever window has a
+    /// working one, which a Wayland child window does not) and injects one
+    /// `Event::Paste` into the window's next frame; `update()` then takes
+    /// [`PerWindowState::paste_request`] to decide whether the guard runs. A
+    /// second request before the first resolves replaces its mode.
+    pub(super) fn request_paste(
+        win: &mut PerWindowState,
+        window_id: super::WindowId,
+        handle: &freminal_windowing::WindowHandle<'_>,
+        mode: PasteGuardMode,
+    ) {
+        win.paste_request = Some(mode);
+        handle.request_paste(window_id);
     }
 
     /// Run the smart paste guard on an already-obtained `text` payload.
     ///
-    /// Shared by the arboard path ([`guarded_paste`]) and the
-    /// windowing-injected `Event::Paste` path. A `Safe` analysis sends
-    /// straight to the active pane; anything flagged opens the confirm dialog.
-    ///
-    /// [`guarded_paste`]: Self::guarded_paste
+    /// Used for every paste the windowing layer injects with the guard
+    /// enforced. A `Safe` analysis sends straight to the active pane; anything
+    /// flagged opens the confirm dialog.
     pub(super) fn guarded_paste_text(&self, win: &mut PerWindowState, text: String) {
         if win.paste_dialog.is_open() {
             return;
@@ -1314,5 +1294,21 @@ mod tests {
         let payload = "na\u{ef}ve\u{9b}201~\x1b[201~ \x1b[200~x".to_owned();
         let wrapped = wrap_bracketed_paste(payload, &RlBracket::Enabled, S8c1t::EightBit);
         assert_eq!(wrapped, b"\x9b200~na\xc3\xafve x\x9b201~");
+    }
+
+    #[test]
+    fn paste_actions_request_their_guard_mode() {
+        use freminal_common::keybindings::KeyAction;
+
+        assert_eq!(
+            paste_mode_requested_by(KeyAction::Paste),
+            Some(PasteGuardMode::Enforced)
+        );
+        assert_eq!(
+            paste_mode_requested_by(KeyAction::PasteUnsafe),
+            Some(PasteGuardMode::Bypassed)
+        );
+        assert_eq!(paste_mode_requested_by(KeyAction::Copy), None);
+        assert_eq!(paste_mode_requested_by(KeyAction::NewTab), None);
     }
 }

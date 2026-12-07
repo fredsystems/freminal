@@ -39,7 +39,7 @@ use super::terminal::cursor_appearance::{
 };
 use super::terminal::input::PaneFocus;
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
-use super::view_state;
+use super::view_state::{self, PasteGuardMode};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
 use super::{FreminalGui, PaneBorderDrag};
@@ -3792,18 +3792,23 @@ impl freminal_windowing::App for FreminalGui {
 
             // Drain a pending paste injected by the windowing layer's
             // `Event::Paste`. Use the already-read text; do not
-            // re-read the clipboard here. `bypass_guard` (the PasteUnsafe
-            // action, Ctrl+Shift+Alt+V) sends directly without analysis.
+            // re-read the clipboard here. The window's outstanding paste
+            // request (a bound `Paste` / `PasteUnsafe`) is taken with the
+            // paste it asked for, even an empty one, so it cannot outlive it.
             let pending_paste = win
                 .tabs
                 .active_tab_mut()
                 .active_pane_mut()
                 .and_then(|pane| pane.view_state.pending_paste.take());
             if let Some(pending) = pending_paste {
-                if pending.bypass_guard {
-                    Self::send_paste_to_active_pane(&mut win, pending.text);
-                } else {
-                    self.guarded_paste_text(&mut win, pending.text);
+                let mode =
+                    PasteGuardMode::resolve(win.paste_request.take(), pending.origin_guard_mode);
+                match mode {
+                    PasteGuardMode::Enforced => self.guarded_paste_text(&mut win, pending.text),
+                    PasteGuardMode::Bypassed if !pending.text.is_empty() => {
+                        Self::send_paste_to_active_pane(&mut win, pending.text);
+                    }
+                    PasteGuardMode::Bypassed => {}
                 }
             }
 
@@ -4763,6 +4768,7 @@ impl FreminalGui {
             last_tab_rects: Vec::new(),
             pending_menu_actions: Vec::new(),
             paste_dialog: super::paste_guard::PasteDialog::default(),
+            paste_request: None,
             broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog::default(),
             close_dialog: super::close_guard::CloseGuardDialog::default(),
             pending_force_close: false,

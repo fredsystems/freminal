@@ -1027,8 +1027,45 @@ impl CommandHistoryState {
     }
 }
 
-/// GUI-local view state for the terminal widget.
-///
+/// Whether the smart paste guard runs on a paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteGuardMode {
+    /// The guard analyses the payload and may ask for confirmation.
+    #[default]
+    Enforced,
+    /// The payload is sent as is: the user invoked the unguarded paste
+    /// (`KeyAction::PasteUnsafe`, or Cmd+Alt+V on macOS).
+    Bypassed,
+}
+
+impl PasteGuardMode {
+    /// The mode a drained paste runs under: the one requested through the
+    /// binding map when there is one, otherwise the one its event implies.
+    #[must_use]
+    pub const fn resolve(request: Option<Self>, origin: Self) -> Self {
+        match request {
+            Some(mode) => mode,
+            None => origin,
+        }
+    }
+
+    /// The mode a paste event implies by itself when no paste was requested
+    /// through the binding map: the windowing layer injects one for a shortcut
+    /// it takes whole (the Paste key, macOS Cmd+V) or egui-winit makes one
+    /// (Shift+Insert on Windows). Read from the modifiers held in the frame.
+    ///
+    /// Only Cmd+Alt+V (macOS) bypasses: `mac_cmd` is never set elsewhere, so
+    /// Alt held with the Paste key on another platform is still guarded.
+    #[must_use]
+    pub const fn for_unrecorded_paste(modifiers: egui::Modifiers) -> Self {
+        if modifiers.mac_cmd && modifiers.alt {
+            Self::Bypassed
+        } else {
+            Self::Enforced
+        }
+    }
+}
+
 /// A paste payload awaiting handling by the GUI layer.
 ///
 /// Stashed by `write_input_to_terminal` when an `Event::Paste` arrives (the
@@ -1038,9 +1075,9 @@ impl CommandHistoryState {
 pub struct PendingPaste {
     /// The clipboard text to paste (already read by the windowing layer).
     pub text: String,
-    /// When `true`, skip the smart paste guard entirely and send directly —
-    /// the user invoked the `PasteUnsafe` action (Ctrl+Shift+Alt+V).
-    pub bypass_guard: bool,
+    /// The guard mode the event itself implies, used when no paste was
+    /// requested through the binding map for this window.
+    pub origin_guard_mode: PasteGuardMode,
 }
 
 /// Everything here belongs to the render thread only.  The PTY thread never
@@ -1112,7 +1149,7 @@ pub struct ViewState {
     /// The windowing layer intercepts paste shortcuts, reads the clipboard via
     /// the reliable egui-winit path, and injects `Event::Paste(text)`. The
     /// payload is stashed here by `write_input_to_terminal` and drained in
-    /// `update()`, where (unless `bypass_guard` is set) the smart paste guard
+    /// `update()`, where (unless the guard is bypassed) the smart paste guard
     /// runs with access to the config and the confirm dialog. Using the
     /// injected text avoids a second, unreliable `arboard` clipboard read on
     /// this path.
@@ -5206,5 +5243,49 @@ mod tests {
         assert!(is_word_char(&cluster));
         assert!(is_word_char(&TChar::from('é')));
         assert!(!is_word_char(&TChar::Space));
+    }
+
+    // ── Paste guard mode ───────────────────────────────────────────────
+
+    #[test]
+    fn a_requested_guard_mode_wins_over_the_one_the_event_implies() {
+        for origin in [PasteGuardMode::Enforced, PasteGuardMode::Bypassed] {
+            assert_eq!(
+                PasteGuardMode::resolve(Some(PasteGuardMode::Enforced), origin),
+                PasteGuardMode::Enforced
+            );
+            assert_eq!(
+                PasteGuardMode::resolve(Some(PasteGuardMode::Bypassed), origin),
+                PasteGuardMode::Bypassed
+            );
+            assert_eq!(PasteGuardMode::resolve(None, origin), origin);
+        }
+    }
+
+    #[test]
+    fn only_cmd_with_alt_bypasses_an_unrequested_paste() {
+        let held = |mac_cmd: bool, alt: bool, ctrl: bool| egui::Modifiers {
+            mac_cmd,
+            alt,
+            ctrl,
+            command: mac_cmd || ctrl,
+            ..egui::Modifiers::NONE
+        };
+        assert_eq!(
+            PasteGuardMode::for_unrecorded_paste(held(true, true, false)),
+            PasteGuardMode::Bypassed
+        );
+        for modifiers in [
+            held(false, false, false),
+            held(true, false, false),
+            held(false, true, false),
+            held(false, true, true),
+        ] {
+            assert_eq!(
+                PasteGuardMode::for_unrecorded_paste(modifiers),
+                PasteGuardMode::Enforced,
+                "{modifiers:?}"
+            );
+        }
     }
 }

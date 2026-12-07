@@ -27,7 +27,7 @@ mod emission;
 
 use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{Subject, Vector};
 use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
-    Lists, check_with, report,
+    Lists, OPEN_QUESTIONS, check_with, report,
 };
 use freminal_terminal_emulator::test_support::kitty_key_vectors::vectors;
 
@@ -37,6 +37,7 @@ const SHIPPED: Lists<'static> = Lists {
     open: deviations::OPEN,
     accepted: deviations::ACCEPTED_DIVERGENCES,
     unrepresentable: deviations::UNREPRESENTABLE,
+    questions: &OPEN_QUESTIONS,
 };
 
 /// The vectors that are key events: the ones with a GUI path.
@@ -57,7 +58,9 @@ mod driver_tests {
     //! The driver and the platform model, on single keys, so a defect in either
     //! cannot hide behind the shipped lists.
 
-    use super::driver::{run, snapshot_for};
+    use super::driver::{bytes_and_pending_paste, run, snapshot_for};
+    use super::emission::{Delivery, deliver};
+    use crate::gui::view_state::PasteGuardMode;
     use freminal_common::buffer_states::modes::{
         application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm,
         keypad::KeypadMode, lnm::Lnm, meta_sends_escape::MetaSendsEscape, s8c1t::S8c1t,
@@ -65,6 +68,7 @@ mod driver_tests {
     use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
         Expect, Key, KeyEvent, Modes, Mods, Outcome, Source, TextKey, Vector,
     };
+    use freminal_windowing::KeyRecord;
 
     /// A key on a US layout, by the character it types without Shift.
     const fn us(c: char, shifted: char) -> Key {
@@ -136,11 +140,79 @@ mod driver_tests {
     }
 
     #[test]
-    fn a_lone_ctrl_v_is_consumed_as_paste() {
-        assert!(matches!(
-            sent(KeyEvent::press(us('v', 'V'), Mods::CTRL), Modes::DEFAULT),
-            Outcome::Dropped(_)
-        ));
+    fn a_lone_ctrl_v_reaches_the_application_as_ctrl_v() {
+        let ctrl_v = KeyEvent::press(us('v', 'V'), Mods::CTRL);
+        assert_eq!(
+            sent(ctrl_v, Modes::DEFAULT),
+            Outcome::Bytes(b"\x16".to_vec())
+        );
+        // Under the kitty flags the key is reported as itself.
+        for flags in [1, 8] {
+            assert_eq!(
+                sent(ctrl_v, Modes::DEFAULT.flags(flags)),
+                Outcome::Bytes(b"\x1b[118;5u".to_vec()),
+                "flags {flags}"
+            );
+        }
+    }
+
+    /// The delivery of a key as egui events and a record.
+    fn delivered(event: &KeyEvent) -> (Vec<egui::Event>, Option<KeyRecord>) {
+        match deliver(event) {
+            Delivery::Egui { events, record } => (events, record),
+            other => panic!("expected a delivery to egui, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_lone_ctrl_v_leaves_no_paste_for_the_gui_to_drain() {
+        let (events, record) = delivered(&KeyEvent::press(us('v', 'V'), Mods::CTRL));
+        let (bytes, pending) = bytes_and_pending_paste(events, record, egui::Modifiers::NONE);
+        assert_eq!(bytes, b"\x16");
+        assert!(pending.is_none(), "the appended paste is part of the key");
+    }
+
+    #[test]
+    fn a_paste_with_no_record_is_stashed_under_the_guard() {
+        let (bytes, pending) = bytes_and_pending_paste(
+            vec![egui::Event::Paste("x".to_owned())],
+            None,
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(bytes, Vec::<u8>::new());
+        let pending = pending.expect("a record-less paste is stashed");
+        assert_eq!(pending.text, "x");
+        assert_eq!(pending.origin_guard_mode, PasteGuardMode::Enforced);
+    }
+
+    #[test]
+    fn a_record_less_paste_under_cmd_and_alt_bypasses_the_guard() {
+        let cmd_alt = egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            alt: true,
+            ..egui::Modifiers::NONE
+        };
+        let (_, pending) =
+            bytes_and_pending_paste(vec![egui::Event::Paste("x".to_owned())], None, cmd_alt);
+        assert_eq!(
+            pending.expect("stashed").origin_guard_mode,
+            PasteGuardMode::Bypassed
+        );
+    }
+
+    #[test]
+    fn a_record_less_paste_under_alt_alone_stays_guarded() {
+        let alt = egui::Modifiers {
+            alt: true,
+            ..egui::Modifiers::NONE
+        };
+        let (_, pending) =
+            bytes_and_pending_paste(vec![egui::Event::Paste("x".to_owned())], None, alt);
+        assert_eq!(
+            pending.expect("stashed").origin_guard_mode,
+            PasteGuardMode::Enforced
+        );
     }
 
     #[test]
