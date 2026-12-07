@@ -22,6 +22,7 @@ use freminal_buffer::image_store::{
     ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
     next_placement_instance_id,
 };
+use freminal_buffer::placement_store::PlacementSize;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
@@ -133,9 +134,6 @@ impl TerminalHandler {
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: img_width_px,
             height_px: img_height_px,
-            display_cols,
-            display_rows,
-            size_mode,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: freminal_buffer::image_store::AnimationControl::default(),
@@ -162,6 +160,11 @@ impl TerminalHandler {
                 placement_instance,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: PlacementSize {
+                    cols: u32::try_from(display_cols).unwrap_or(u32::MAX),
+                    rows: u32::try_from(display_rows).unwrap_or(u32::MAX),
+                    mode: size_mode,
+                },
             },
         );
 
@@ -610,13 +613,14 @@ mod tests {
 
         handler.handle_iterm2_inline_image(&image_data);
 
-        let store = handler.buffer().image_store();
-        let (_, img) = store
+        let placement = handler
+            .buffer()
+            .placements()
             .iter()
             .next()
-            .expect("image store should contain an image");
+            .expect("the image is placed");
         assert_eq!(
-            img.size_mode,
+            placement.size.mode,
             ImageSizeMode::ExplicitCells,
             "explicit width/height should set ExplicitCells"
         );
@@ -653,13 +657,14 @@ mod tests {
 
         handler.handle_iterm2_inline_image(&image_data);
 
-        let store = handler.buffer().image_store();
-        let (_, img) = store
+        let placement = handler
+            .buffer()
+            .placements()
             .iter()
             .next()
-            .expect("image store should contain an image");
+            .expect("the image is placed");
         assert_eq!(
-            img.size_mode,
+            placement.size.mode,
             ImageSizeMode::NativePixels,
             "auto/none width and height should default to NativePixels"
         );
@@ -711,6 +716,16 @@ mod tests {
         // Check that at least one image overlay has been placed.
         let has_image_cell = handler.buffer().has_any_image_cell();
         assert!(has_image_cell, "Expected at least one image cell in buffer");
+
+        // The placement carries the 4x2 cell size that was asked for.
+        let size = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the image is placed")
+            .size;
+        assert_eq!((size.cols, size.rows), (4, 2));
     }
 
     /// Display a 2x2 PNG inline and return the id the image store gave it.

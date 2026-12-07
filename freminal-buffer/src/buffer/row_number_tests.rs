@@ -13,10 +13,11 @@
 
 use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 
+use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlaceImageResult},
     cell::Cell,
-    image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
+    image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
@@ -61,9 +62,6 @@ fn image(cols: usize, rows: usize) -> InlineImage {
         pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
-        display_cols: cols,
-        display_rows: rows,
-        size_mode: ImageSizeMode::NativePixels,
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
@@ -84,6 +82,7 @@ fn place(buf: &mut Buffer, cols: usize, rows: usize) -> PlaceImageResult {
             placement_instance: 1,
             subcell_offset: None,
             mode: ImagePlacementMode::Inline,
+            size: native_size(cols, rows),
         },
     )
 }
@@ -790,8 +789,7 @@ fn reflow_of_an_image_bearing_wrapped_line_keeps_marks_on_their_rows() {
         next_image_id(),
         1,
         0,
-        1,
-        1,
+        native_size(1, 1),
         ImageProtocol::Sixel,
         None,
         None,

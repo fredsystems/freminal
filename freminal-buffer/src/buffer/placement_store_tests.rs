@@ -30,6 +30,16 @@ use crate::{
     },
 };
 
+/// The size of a placement `cols` x `rows` cells large that stretches its image
+/// over them.
+fn explicit_size(cols: usize, rows: usize) -> PlacementSize {
+    PlacementSize {
+        cols: u32::try_from(cols).unwrap(),
+        rows: u32::try_from(rows).unwrap(),
+        mode: ImageSizeMode::ExplicitCells,
+    }
+}
+
 fn image(id: u64, cols: usize, rows: usize) -> InlineImage {
     InlineImage {
         id,
@@ -37,9 +47,6 @@ fn image(id: u64, cols: usize, rows: usize) -> InlineImage {
         pixel_format: ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
-        display_cols: cols,
-        display_rows: rows,
-        size_mode: ImageSizeMode::ExplicitCells,
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
@@ -90,6 +97,7 @@ impl Put {
             placement_instance: self.instance,
             subcell_offset: None,
             mode,
+            size: explicit_size(self.cols, self.rows),
         }
     }
 }
@@ -186,6 +194,61 @@ fn a_kitty_put_records_a_placement_anchored_at_the_origin() {
         (stored.size.cols, stored.size.rows, stored.size.mode),
         (3, 2, ImageSizeMode::ExplicitCells)
     );
+}
+
+#[test]
+fn two_placements_of_one_image_record_and_stamp_their_own_sizes() {
+    let mut buf = alt_buf(20, 10);
+    let id = next_image_id();
+    let sized = |cols: u32, rows: u32, mode: ImageSizeMode, instance: u64| PlaceImageRequest {
+        size: PlacementSize { cols, rows, mode },
+        ..Put::kitty(id, instance, 0, 0).request(ImagePlacementMode::Inline)
+    };
+
+    buf.set_cursor_pos(Some(0), Some(0));
+    let _ = buf.place_image(
+        image(id, 2, 2),
+        0,
+        sized(4, 2, ImageSizeMode::ExplicitRows, 1),
+    );
+    buf.set_cursor_pos(Some(10), Some(5));
+    let _ = buf.place_image(
+        image(id, 2, 2),
+        0,
+        sized(3, 1, ImageSizeMode::ExplicitCells, 2),
+    );
+
+    let recorded: Vec<(u64, PlacementSize)> = buf
+        .placements()
+        .iter()
+        .map(|p| (p.instance.get(), p.size))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            (
+                1,
+                PlacementSize {
+                    cols: 4,
+                    rows: 2,
+                    mode: ImageSizeMode::ExplicitRows
+                }
+            ),
+            (
+                2,
+                PlacementSize {
+                    cols: 3,
+                    rows: 1,
+                    mode: ImageSizeMode::ExplicitCells
+                }
+            ),
+        ]
+    );
+    // The cells stamped are each placement's own footprint: 4x2 and 3x1.
+    assert_eq!(buf.image_cell_count, 4 * 2 + 3);
+    // The stored image has no size of its own to disagree with either.
+    let stored = buf.image_store().get(id).unwrap();
+    assert_eq!((stored.width_px, stored.height_px), (16, 32));
 }
 
 #[test]
@@ -289,8 +352,7 @@ fn place_image_at_records_when_a_cell_is_stamped() {
         id,
         2,
         3,
-        2,
-        3,
+        explicit_size(2, 3),
         ImageProtocol::Kitty,
         Some(4),
         Some(6),
@@ -325,8 +387,7 @@ fn place_image_at_past_the_buffer_end_records_nothing() {
         id,
         10,
         0,
-        2,
-        2,
+        explicit_size(2, 2),
         ImageProtocol::Kitty,
         None,
         None,
@@ -468,8 +529,7 @@ fn clear_visible_removes_the_placements_of_the_cleared_cells() {
             id,
             row,
             0,
-            2,
-            1,
+            explicit_size(2, 1),
             ImageProtocol::Kitty,
             None,
             None,
@@ -623,8 +683,7 @@ fn ed2_removes_visible_and_below_placements_and_keeps_scrollback_ones() {
             id,
             row,
             0,
-            2,
-            rows,
+            explicit_size(2, rows),
             ImageProtocol::Kitty,
             None,
             None,
@@ -657,8 +716,7 @@ fn eviction_drops_a_placement_whose_last_row_is_below_the_base_and_keeps_a_strad
             id,
             row,
             0,
-            2,
-            3,
+            explicit_size(2, 3),
             ImageProtocol::Kitty,
             None,
             None,
@@ -687,8 +745,7 @@ fn a_placement_leaves_the_store_when_the_scrollback_limit_evicts_it() {
         id,
         0,
         0,
-        2,
-        1,
+        explicit_size(2, 1),
         ImageProtocol::Kitty,
         None,
         None,
@@ -724,8 +781,7 @@ fn erase_scrollback_drops_the_placements_in_the_scrollback() {
             id,
             row,
             0,
-            2,
-            1,
+            explicit_size(2, 1),
             ImageProtocol::Kitty,
             None,
             None,

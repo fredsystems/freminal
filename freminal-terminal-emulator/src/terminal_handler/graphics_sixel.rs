@@ -19,8 +19,10 @@ use freminal_common::buffer_states::{
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
 use freminal_buffer::image_store::{
-    ImagePixelFormat, ImageProtocol, InlineImage, next_image_id, next_placement_instance_id,
+    ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
+    next_placement_instance_id,
 };
+use freminal_buffer::placement_store::PlacementSize;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 use super::TerminalHandler;
@@ -99,13 +101,6 @@ impl TerminalHandler {
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: sixel_image.width,
             height_px: sixel_image.height,
-            display_cols,
-            display_rows,
-            // Sixel has no display-size argument (unlike kitty `c=`/`r=` or
-            // iTerm2 explicit width/height): the display grid is always
-            // derived from the decoded image's native pixel size, so this is
-            // unconditionally `NativePixels`.
-            size_mode: freminal_buffer::image_store::ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: freminal_buffer::image_store::AnimationControl::default(),
@@ -138,6 +133,15 @@ impl TerminalHandler {
                 placement_instance,
                 subcell_offset: None,
                 mode,
+                // Sixel has no display-size argument (unlike kitty `c=`/`r=`
+                // or iTerm2 explicit width/height): the display grid is
+                // always derived from the decoded image's native pixel size,
+                // so the mode is unconditionally `NativePixels`.
+                size: PlacementSize {
+                    cols: u32::try_from(display_cols).unwrap_or(u32::MAX),
+                    rows: u32::try_from(display_rows).unwrap_or(u32::MAX),
+                    mode: ImageSizeMode::NativePixels,
+                },
             },
         );
     }
@@ -178,13 +182,14 @@ mod tests {
         let dcs = build_sixel_dcs(b"0;0;0", sixel_body);
         handler.handle_device_control_string(&dcs);
 
-        let store = handler.buffer().image_store();
-        let (_, img) = store
+        let placement = handler
+            .buffer()
+            .placements()
             .iter()
             .next()
-            .expect("image store should contain an image");
+            .expect("the sixel image is placed");
         assert_eq!(
-            img.size_mode,
+            placement.size.mode,
             ImageSizeMode::NativePixels,
             "Sixel has no display-size argument, so it must always be NativePixels"
         );
@@ -523,6 +528,17 @@ mod tests {
         let sixel_body = b"#1;2;100;0;0#1~-#1~-#1~";
         let dcs = build_sixel_dcs(b"0;0;0", sixel_body);
         handler.handle_device_control_string(&dcs);
+
+        // The placement covers the image's native footprint: 1 column (8 px
+        // wide at most) and 2 rows (18 px tall).
+        let size = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the sixel image is placed")
+            .size;
+        assert_eq!((size.cols, size.rows), (1, 2));
 
         let cursor_after = handler.buffer.cursor().pos;
         // In scrolling mode, cursor moves below the image and x resets to 0.

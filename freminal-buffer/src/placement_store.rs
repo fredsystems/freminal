@@ -199,13 +199,19 @@ pub enum PlacementAnchor {
 }
 
 /// The size of a placement, in cells, and how the image fills it.
+///
+/// The size belongs to the placement, not to the image: two placements of one
+/// image carry their own. `cols` x `rows` is the footprint the placement
+/// covers (the cells it stamps, the cursor movement it causes, what deletes
+/// and damage see); `mode` says how the image's pixels fill it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlacementSize {
     /// Width in cells.
     pub cols: u32,
     /// Height in cells.
     pub rows: u32,
-    /// Whether the image is drawn at its pixel size or scaled to the cells.
+    /// How the image fills the footprint: at its pixel size, stretched over
+    /// it, or at its aspect ratio from one given axis.
     pub mode: ImageSizeMode,
 }
 

@@ -5236,17 +5236,43 @@ path leaves the store untouched (rows carry their numbers).
 
 #### 136.7 — Per-placement size; `c`/`r` aspect derivation
 
-Scope: `B/image_store.rs` (`InlineImage` loses `display_cols`, `display_rows`, `size_mode`),
-`B/buffer/images.rs`, `GK` (`apply_put_display_overrides`, `compute_display_size_from_pixels`),
-`graphics_sixel.rs`, `graphics_iterm2.rs`, `freminal/src/gui/renderer/vertex.rs` (reads the
-size from the cell's placement during the dual-write), struct-literal sites (benches, tests).
+Scope: `B/image_store.rs` (`InlineImage` loses `display_cols`, `display_rows`, `size_mode`;
+`ImageSizeMode` gains the one-axis modes), `B/buffer/images.rs` (`PlaceImageRequest` carries the
+size), `GK` (`apply_put_display_overrides`, `compute_display_size_from_pixels`, the virtual-size
+computation), `graphics_sixel.rs`, `graphics_iterm2.rs`,
+`freminal/src/gui/renderer/image_geometry.rs` (the one-axis modes), struct-literal sites (benches,
+tests).
 
-What: size lives on the placement. `a=p` never rewrites the stored image. One of `c`/`r`
-derives the other from the source rectangle's aspect ratio per 136.1 item 5; both stretch;
-neither is native size. Two placements of one image with different sizes coexist.
+What (136.1 "`c`/`r`" binding, `freminal-numeric-conversions` for every pixel computation):
 
-Tests: two sizes of one image; `c` only, `r` only, with a crop; re-put changes only its own
-placement.
+- The size lives on the placement (`PlacementSize`); `a=p` and `a=T` never rewrite the stored
+  image; sixel and iTerm2 pass their size in the request. Two placements of one image with
+  different sizes coexist.
+- `ImageSizeMode` becomes `NativePixels` (neither `c` nor `r`), `ExplicitCells` (both: stretch),
+  `ExplicitRows` (only `r`: drawn `r × cell height` tall, width from the source aspect ratio) and
+  `ExplicitColumns` (only `c`: mirror).
+- Footprint in cells (cursor movement, deletes, damage): from the source rectangle after the crop;
+  only `r` → `cols = ceil(r × cell_h × crop_w / crop_h / cell_w)`; only `c` → `rows =
+  ceil(c × cell_w × crop_h / crop_w / cell_h)`; neither → `ceil(crop px / cell px)` per axis. The
+  `X`/`Y` offset is added to a derived or natural axis before the ceiling, never to an explicit
+  `c`/`r` (spec sentence; differs from kitty). Clamps as today.
+- A virtual placement's size: each missing axis from `ceil(image px / cell px)` independently,
+  ignoring crop and offset (136.1 "Placeholders").
+- The renderer draws the one-axis modes at their aspect-correct pixel size anchored at the origin
+  cell (the footprint may be a fraction of a cell larger).
+
+Tests: two sizes of one image; `c` only, `r` only, each with a crop and with an offset; a
+non-square image's derived axis; re-put changes only its own placement; a virtual placement with
+only `c`; the renderer's one-axis quads.
+
+**Done.** `InlineImage` has no size; `PlaceImageRequest.size`; the pure sizing in new
+`T/terminal_handler/kitty_placement_size.rs` (`kitty_placement_size`,
+`kitty_virtual_placement_size`; u128 saturating arithmetic; cell size held to at least 1) and the
+handler's `kitty_display_size`; the renderer draws `ExplicitRows`/`ExplicitColumns` at their
+aspect-correct size. Review fixes: `c=0`/`r=0` mean "not specified" (spec default 0), and the
+sizing moved out of `GK`. Behaviour change by design: `a=p` without `c`/`r` sizes from its own
+crop, offset and the current cell size instead of reusing the transmit-time cell count. New
+cleanup: 136.C14.
 
 #### 136.8 — Snapshot placement list and row basis
 
@@ -5575,7 +5601,7 @@ against the delivered behaviour (135.14 ruling) and record the table here.
 
 #### 136.18 — Cleanup entries
 
-Scope: per entry (136.C5, 136.C7, 136.C11, 136.C13).
+Scope: per entry (136.C5, 136.C7, 136.C11, 136.C13, 136.C14).
 
 #### 136.19 — Fuzz coverage
 
@@ -5722,6 +5748,15 @@ Verification: `cargo xtask lint-markdown`.
   store's virtual mutators.
 - **Verification:** store unit tests; `bench_build_snapshot_images/placeholder/1x10x5` holds.
 - **Scheduling:** 136.18.
+
+#### 136.C14 — `a=p` deep-clones the stored image and re-inserts it
+
+- **Surfaced:** 136.7 report. `handle_kitty_put` clones the stored `InlineImage` (its `frames`
+  `Vec` included) and passes it to `place_image`, which inserts it again unchanged.
+- **Approach:** place by image id (the image is already stored) without cloning or re-inserting;
+  together with 136.C7's `Arc<InlineImage>`.
+- **Verification:** `bench_kitty_place` improves or holds; placement tests unchanged.
+- **Scheduling:** 136.18 (with 136.C7).
 
 ### Size
 

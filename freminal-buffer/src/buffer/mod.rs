@@ -4270,6 +4270,7 @@ mod scrollback_limit_tests {
 
 #[cfg(test)]
 mod image_tests {
+    use super::images::native_size;
     use super::*;
     use crate::image_store::{ImagePlacement, ImageProtocol, InlineImage, next_image_id};
     use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
@@ -4285,9 +4286,6 @@ mod image_tests {
             pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: u32::try_from(cols * 8).unwrap(),
             height_px: u32::try_from(rows * 16).unwrap(),
-            display_cols: cols,
-            display_rows: rows,
-            size_mode: crate::image_store::ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: crate::image_store::AnimationControl::default(),
@@ -4316,6 +4314,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 2),
             },
         );
 
@@ -4369,6 +4368,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
             },
         );
 
@@ -4387,6 +4387,7 @@ mod image_tests {
                 placement_instance: 2,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
             },
         );
 
@@ -4433,6 +4434,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
             },
         );
         buf.cursor.pos.x = 0;
@@ -4451,6 +4453,7 @@ mod image_tests {
                 placement_instance: 2,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
             },
         );
         assert!(buf.image_store().contains(sixel_id));
@@ -4495,6 +4498,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
             },
         );
 
@@ -4522,6 +4526,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
             },
         );
         buf.cursor.pos.x = 0;
@@ -4540,6 +4545,7 @@ mod image_tests {
                 placement_instance: 2,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
             },
         );
 
@@ -4579,6 +4585,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 2),
             },
         );
 
@@ -4621,6 +4628,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 2),
             },
         );
 
@@ -4688,6 +4696,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(4, 4),
             },
         );
 
@@ -4729,6 +4738,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(10, 1),
             },
         );
 
@@ -4765,6 +4775,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
             },
         );
 
@@ -4807,6 +4818,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 2),
             },
         );
 
@@ -4852,6 +4864,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(2, 1),
             },
         );
 
@@ -4896,6 +4909,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(2, 1),
             },
         );
         assert!(buf.image_store().contains(img_id));
@@ -4931,6 +4945,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(2, 1),
             },
         );
 
@@ -4967,6 +4982,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(2, 1),
             },
         );
         assert!(buf.image_store().contains(img_id));
@@ -5005,6 +5021,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(2, 1),
             },
         );
 
@@ -5044,6 +5061,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(2, 1),
             },
         );
         assert!(buf.image_store().contains(img_id));
@@ -5075,6 +5093,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(2, 1),
             },
         );
 
@@ -5092,6 +5111,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
             },
         );
 
@@ -5120,6 +5140,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(2, 1),
             },
         );
 
@@ -5141,6 +5162,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(2, 1),
             },
         );
 
@@ -5309,6 +5331,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 5),
             },
         );
 
@@ -5331,6 +5354,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 2),
             },
         );
 
@@ -5392,6 +5416,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(5, 3),
             },
         );
 
@@ -5430,6 +5455,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 2),
             },
         );
         assert_eq!(count_image_cells(&buf, id_a), 6);
@@ -5452,6 +5478,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 2),
             },
         );
         assert_eq!(count_image_cells(&buf, id_b), 6);
@@ -5497,6 +5524,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(5, 3),
             },
         );
         assert_eq!(count_image_cells(&buf, img_id), 15);
@@ -5534,6 +5562,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(5, 3),
             },
         );
         assert_eq!(count_image_cells(&buf, img_id), 15);
@@ -5569,6 +5598,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(5, 3),
             },
         );
         assert_eq!(count_image_cells(&buf, img_id), 15);
@@ -5603,6 +5633,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(5, 3),
             },
         );
         assert_eq!(count_image_cells(&buf, img_id), 15);
@@ -5639,6 +5670,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(5, 3),
             },
         );
         assert_eq!(count_image_cells(&buf, img_id), 15);
@@ -5675,6 +5707,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(5, 3),
             },
         );
         assert_eq!(count_image_cells(&buf, img_id), 15);
@@ -5754,6 +5787,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(10, 3),
             },
         );
 
@@ -5818,6 +5852,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(8, 2),
             },
         );
 
@@ -5869,6 +5904,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(5, 2),
             },
         );
 
@@ -5952,6 +5988,7 @@ mod image_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(10, 3),
             },
         );
         assert_eq!(buf.image_cell_count, 30);
@@ -9922,6 +9959,7 @@ mod image_clearing_tests {
 
 #[cfg(test)]
 mod coverage_gap_tests {
+    use super::images::native_size;
     use super::*;
 
     /// Helper: create an alternate-screen buffer with given dimensions
@@ -10498,9 +10536,6 @@ mod coverage_gap_tests {
             pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: 3,
             height_px: 1,
-            display_cols: 3,
-            display_rows: 1,
-            size_mode: crate::image_store::ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: crate::image_store::AnimationControl::default(),
@@ -10519,6 +10554,7 @@ mod coverage_gap_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
             },
         );
         // Should have placed at most 1 cell (col 4; cols 5+ out of bounds)

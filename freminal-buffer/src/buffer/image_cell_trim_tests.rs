@@ -17,11 +17,10 @@ use std::sync::Arc;
 
 use freminal_common::buffer_states::{format_tag::FormatTag, modes::declrmm::Declrmm};
 
+use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
-    image_store::{
-        AnimationControl, ImagePlacement, ImageProtocol, ImageSizeMode, InlineImage, next_image_id,
-    },
+    image_store::{AnimationControl, ImagePlacement, ImageProtocol, InlineImage, next_image_id},
     row::Row,
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
@@ -250,9 +249,6 @@ fn make_image(cols: usize, rows: usize) -> InlineImage {
         pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
-        display_cols: cols,
-        display_rows: rows,
-        size_mode: ImageSizeMode::NativePixels,
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
@@ -276,6 +272,7 @@ fn place(buf: &mut Buffer, protocol: ImageProtocol, cols: usize, rows: usize) ->
             placement_instance: 1,
             subcell_offset: None,
             mode: ImagePlacementMode::Inline,
+            size: native_size(cols, rows),
         },
     );
     id

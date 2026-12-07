@@ -1248,7 +1248,7 @@ mod evaluate_frame_dirty_state_tests {
     use freminal_common::cursor::CursorVisualStyle;
     use freminal_terminal_emulator::snapshot::{ImageKey, TerminalSnapshot};
     use freminal_terminal_emulator::{
-        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, ImageUsageHint, InlineImage,
+        AnimationControl, AnimationRunMode, ImageFrame, ImageUsageHint, InlineImage,
     };
 
     /// The appearance of an ordinary focused, visible cursor: the default
@@ -2600,9 +2600,6 @@ mod evaluate_frame_dirty_state_tests {
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
@@ -2661,9 +2658,6 @@ mod evaluate_frame_dirty_state_tests {
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: vec![
                 ImageFrame {
                     pixels: Arc::clone(&frame2_pixels),
@@ -3495,9 +3489,6 @@ mod evaluate_frame_dirty_state_tests {
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
@@ -3541,9 +3532,6 @@ mod evaluate_frame_dirty_state_tests {
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: vec![
                 ImageFrame {
                     pixels: Arc::clone(&frame2_pixels),
@@ -3603,9 +3591,6 @@ mod evaluate_frame_dirty_state_tests {
             pixel_format: format,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),

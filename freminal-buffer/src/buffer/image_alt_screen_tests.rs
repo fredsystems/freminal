@@ -15,10 +15,11 @@ use std::sync::Arc;
 
 use freminal_common::buffer_states::tchar::TChar;
 
+use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
     cell::Cell,
-    image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
+    image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
     row::Row,
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
@@ -38,9 +39,6 @@ fn place(buf: &mut Buffer, cols: usize, rows: usize) -> u64 {
         pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
-        display_cols: cols,
-        display_rows: rows,
-        size_mode: ImageSizeMode::NativePixels,
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
@@ -59,6 +57,7 @@ fn place(buf: &mut Buffer, cols: usize, rows: usize) -> u64 {
             placement_instance: 1,
             subcell_offset: None,
             mode: ImagePlacementMode::Inline,
+            size: native_size(cols, rows),
         },
     );
     id

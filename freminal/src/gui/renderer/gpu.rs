@@ -3665,7 +3665,7 @@ mod upload_byte_attribution_tests {
     use crate::gui::renderer::image_palette::{CursorImageColors, ImagePaletteColors};
     use conv2::ConvUtil;
     use freminal_common::config::BackgroundImageMode;
-    use freminal_terminal_emulator::{AnimationControl, ImageLayer, ImageSizeMode, ImageUsageHint};
+    use freminal_terminal_emulator::{AnimationControl, ImageLayer, ImageUsageHint};
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -3708,9 +3708,6 @@ mod upload_byte_attribution_tests {
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px,
             height_px,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
@@ -4658,7 +4655,7 @@ mod image_upload_tests {
     };
     use crate::gui::renderer::image_palette::{CursorImageColors, ImagePaletteColors};
     use freminal_common::colors::ResolvedColors;
-    use freminal_terminal_emulator::{AnimationControl, ImageSizeMode, ImageUsageHint};
+    use freminal_terminal_emulator::{AnimationControl, ImageUsageHint};
     use std::sync::Arc;
 
     /// Palette entry `i` is `(i, 1, 2)`; background `(200, 1, 2)`; cursor
@@ -4702,9 +4699,6 @@ mod image_upload_tests {
             pixel_format: format,
             width_px,
             height_px,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),

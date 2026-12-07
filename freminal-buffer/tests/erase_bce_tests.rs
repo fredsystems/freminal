@@ -669,14 +669,18 @@ fn ich_with_a_huge_count_does_not_overflow() {
 /// Stamp Kitty image cells across the whole of row 1 so the image-accounting
 /// paths in DCH and ECH run with a huge count.
 fn with_kitty_images_on_row_1(tag: FormatTag) -> Buffer {
-    use freminal_buffer::image_store::ImageProtocol;
+    use freminal_buffer::image_store::{ImageProtocol, ImageSizeMode};
+    use freminal_buffer::placement_store::PlacementSize;
     let mut buf = filled(tag);
     buf.place_image_at(
         7,
         1,
         0,
-        WIDTH,
-        1,
+        PlacementSize {
+            cols: u32::try_from(WIDTH).unwrap_or(u32::MAX),
+            rows: 1,
+            mode: ImageSizeMode::NativePixels,
+        },
         ImageProtocol::Kitty,
         None,
         None,

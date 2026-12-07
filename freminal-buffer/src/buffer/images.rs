@@ -53,8 +53,11 @@ pub enum ImagePlacementMode {
 /// image itself and the caller's scroll offset: how it is identified on the
 /// wire, how it is drawn, and where it is anchored.
 ///
-/// The fields other than `mode` are stamped onto every cell the placement
-/// covers (see [`ImagePlacement`]); `mode` only steers placement.
+/// The fields other than `mode` and `size` are stamped onto every cell the
+/// placement covers (see [`ImagePlacement`]); `mode` only steers placement.
+/// `size` is the placement's own size: the cells it stamps, and the size it is
+/// recorded with. The image carries no size of its own, so two placements of
+/// one image can differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaceImageRequest {
     pub protocol: ImageProtocol,
@@ -66,6 +69,8 @@ pub struct PlaceImageRequest {
     pub placement_instance: u64,
     pub subcell_offset: Option<SubCellOffset>,
     pub mode: ImagePlacementMode,
+    /// The footprint in cells and how the image fills it.
+    pub size: PlacementSize,
 }
 
 /// The per-cell fields stamped on every cell of one placement; see
@@ -140,6 +145,19 @@ type NamedVirtual = Option<(PlacementInstance, (u32, u32))>;
 /// that wide, so saturation only ever applies to a corrupt request.
 fn saturating_u32(n: usize) -> u32 {
     u32::value_from(n).unwrap_or(u32::MAX)
+}
+
+/// The size of a placement that covers `cols` x `rows` cells and draws its
+/// image at its native pixel size: what a sixel image, or a kitty put with
+/// neither `c` nor `r`, records. For tests that place an image of a known cell
+/// footprint.
+#[cfg(test)]
+pub fn native_size(cols: usize, rows: usize) -> PlacementSize {
+    PlacementSize {
+        cols: saturating_u32(cols),
+        rows: saturating_u32(rows),
+        mode: crate::image_store::ImageSizeMode::NativePixels,
+    }
 }
 
 /// The first row an absolutely anchored placement covers: its origin row
@@ -1664,12 +1682,12 @@ impl Buffer {
     /// Place an inline image at the current cursor position.
     ///
     /// The image is stored in the central `ImageStore` and cells in the
-    /// rectangular region `[cursor_y .. cursor_y + display_rows) ×
-    /// [cursor_x .. cursor_x + display_cols)` are filled with
-    /// `ImagePlacement` references.
+    /// rectangular region `[cursor_y .. cursor_y + size.rows) ×
+    /// [cursor_x .. cursor_x + size.cols)` are filled with
+    /// `ImagePlacement` references, `size` being `request.size`.
     ///
-    /// `request` carries the per-cell placement fields and `request.mode`,
-    /// which selects where the image is anchored.
+    /// `request` carries the per-cell placement fields, the placement's size
+    /// and `request.mode`, which selects where the image is anchored.
     /// [`ImagePlacementMode::Inline`] is the behaviour described below. [`ImagePlacementMode::FixedOrigin`]
     /// instead anchors the image at row 0, column 0 of the visible screen,
     /// clips it to the visible rows and width, and neither scrolls the buffer
@@ -1734,19 +1752,15 @@ impl Buffer {
             placement_instance,
             subcell_offset,
             mode,
+            size,
         } = request;
         if mode == ImagePlacementMode::FixedOrigin {
             return self.place_image_fixed_origin(image, scroll_offset, request);
         }
 
         let image_id = image.id;
-        let display_cols = image.display_cols;
-        let display_rows = image.display_rows;
-        let size = PlacementSize {
-            cols: saturating_u32(display_cols),
-            rows: saturating_u32(display_rows),
-            mode: image.size_mode,
-        };
+        let display_cols = usize::value_from(size.cols).unwrap_or(usize::MAX);
+        let display_rows = usize::value_from(size.rows).unwrap_or(usize::MAX);
 
         // Store the image centrally. Kitty image data must survive
         // scroll-out (addressable by id/number until explicit free or quota
@@ -1927,12 +1941,15 @@ impl Buffer {
             placement_instance,
             subcell_offset,
             mode: _,
+            size,
         } = request;
         let image_id = image.id;
-        let full_cols = saturating_u32(image.display_cols);
-        let full_rows = saturating_u32(image.display_rows);
-        let display_cols = image.display_cols.min(self.width);
-        let display_rows = image.display_rows.min(self.height);
+        let display_cols = usize::value_from(size.cols)
+            .unwrap_or(usize::MAX)
+            .min(self.width);
+        let display_rows = usize::value_from(size.rows)
+            .unwrap_or(usize::MAX)
+            .min(self.height);
         // A young primary buffer holds fewer rows than the screen is tall. Its
         // missing rows are screen rows all the same, so materialise the ones
         // the image needs (never more than `height`, so no scrollback grows).
@@ -1961,8 +1978,11 @@ impl Buffer {
                 image_id,
                 first_row,
                 0,
-                display_cols,
-                display_rows,
+                PlacementSize {
+                    cols: saturating_u32(display_cols),
+                    rows: saturating_u32(display_rows),
+                    mode: size.mode,
+                },
                 protocol,
                 image_number,
                 placement_id,
@@ -1972,12 +1992,11 @@ impl Buffer {
                 subcell_offset,
             );
             // `place_image_at` recorded the clipped rectangle it stamped; the
-            // placement's size is the image's own, clipped only when drawn.
+            // placement's size is the requested one, clipped only when drawn.
             let _ = self
                 .placements
                 .update(PlacementInstance::from_raw(placement_instance), |p| {
-                    p.size.cols = full_cols;
-                    p.size.rows = full_rows;
+                    p.size = size;
                 });
         } else if protocol != ImageProtocol::Kitty {
             let _ = self.image_store.remove(image_id);
@@ -2049,6 +2068,9 @@ impl Buffer {
     /// positioned explicitly. A placement positioned from another one goes
     /// through [`Self::place_relative_image`] instead.
     ///
+    /// `size` is the placement's footprint (`size.cols` x `size.rows` cells
+    /// are stamped, those that fit) and is recorded as the placement's size.
+    ///
     /// When at least one cell was stamped, the placement is also recorded in
     /// [`Self::placements`], anchored at the origin row's number. A named
     /// placement that is already on screen keeps its instance
@@ -2062,8 +2084,7 @@ impl Buffer {
         image_id: u64,
         origin_row: usize,
         origin_col: usize,
-        display_cols: usize,
-        display_rows: usize,
+        size: PlacementSize,
         protocol: ImageProtocol,
         image_number: Option<u32>,
         placement_id: Option<u32>,
@@ -2086,14 +2107,17 @@ impl Buffer {
             },
             origin_row,
             origin_col,
-            (display_cols, display_rows),
+            (
+                usize::value_from(size.cols).unwrap_or(usize::MAX),
+                usize::value_from(size.rows).unwrap_or(usize::MAX),
+            ),
         );
 
         // Mirror the cells: no stamped cell, no placement. An image that is
-        // not in the store has no size mode to record, so it is not recorded.
-        let Some(size_mode) = self.image_store.get(image_id).map(|i| i.size_mode) else {
+        // not in the store has nothing to show, so it is not recorded.
+        if !self.image_store.contains(image_id) {
             return;
-        };
+        }
         if any_stamped {
             let origin_row = self.rows.number_of(origin_row);
             self.record_placement(Placement {
@@ -2108,11 +2132,7 @@ impl Buffer {
                     origin_row,
                     origin_col: saturating_u32(origin_col),
                 },
-                size: PlacementSize {
-                    cols: saturating_u32(display_cols),
-                    rows: saturating_u32(display_rows),
-                    mode: size_mode,
-                },
+                size,
                 z_index,
                 source_crop,
                 subcell_offset,

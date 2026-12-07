@@ -32,8 +32,8 @@ use freminal_common::buffer_states::kitty_graphics::{
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest};
 use freminal_buffer::image_store::{
-    AnimationRunMode, FrameSeek, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage,
-    SourceCrop, SubCellOffset, next_image_id, next_placement_instance_id,
+    AnimationRunMode, FrameSeek, ImagePixelFormat, ImageProtocol, InlineImage, SourceCrop,
+    SubCellOffset, next_image_id, next_placement_instance_id,
 };
 use freminal_buffer::placement_store::{
     MAX_RELATIVE_PLACEMENT_DEPTH, Placement, PlacementAnchor, PlacementError, PlacementInstance,
@@ -44,6 +44,9 @@ use freminal_common::host_capabilities::KittyFileTransmission;
 
 use super::TerminalHandler;
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
+use super::kitty_placement_size::{
+    KittyPlacementBasis, kitty_placement_size, kitty_virtual_placement_size,
+};
 use super::{KittyImageState, KittyTransfer};
 use crate::ansi_components::apc::MAX_APC_BYTES;
 use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
@@ -1037,19 +1040,6 @@ fn delete_kitty_temp_file(loaded: &LoadedKittyFile) -> Result<(), KittyFileError
         )))
     } else {
         Ok(())
-    }
-}
-
-/// Determine the `ImageSizeMode` for an image from a kitty command's control
-/// data: if EITHER `c=`/`r=` is present, kitty derives/scales the display
-/// grid, so the image is drawn scaled to fill it (`ExplicitCells`);
-/// otherwise the display grid was derived from the image's native pixel
-/// size (`NativePixels`).
-const fn kitty_image_size_mode(control: &KittyControlData) -> ImageSizeMode {
-    if control.display_cols.is_some() || control.display_rows.is_some() {
-        ImageSizeMode::ExplicitCells
-    } else {
-        ImageSizeMode::NativePixels
     }
 }
 
@@ -2092,117 +2082,58 @@ impl TerminalHandler {
         Some(u64::from(image_id_hint))
     }
 
-    /// Apply `a=p` display-size overrides (`c=`/`r=`) to a stored image,
-    /// returning the resized `InlineImage` plus its (possibly overridden)
-    /// display dimensions in cells.
-    fn apply_put_display_overrides(
-        &self,
-        cmd: &KittyGraphicsCommand,
-        stored_image: InlineImage,
-    ) -> (InlineImage, usize, usize) {
-        let (term_width, term_height) = self.win_size();
-
-        let display_cols = cmd
-            .control
-            .display_cols
-            .map_or(stored_image.display_cols, |c| {
-                let cols = usize::value_from(c).unwrap_or(0);
-                cols.min(term_width).max(1)
-            });
-
-        let display_rows = cmd
-            .control
-            .display_rows
-            .map_or(stored_image.display_rows, |r| {
-                let rows = usize::value_from(r).unwrap_or(0);
-                rows.min(term_height).max(1)
-            });
-
-        let size_mode = kitty_image_size_mode(&cmd.control);
-
-        let image_to_place = InlineImage {
-            id: stored_image.id,
-            pixels: stored_image.pixels,
-            pixel_format: stored_image.pixel_format,
-            width_px: stored_image.width_px,
-            height_px: stored_image.height_px,
-            display_cols,
-            display_rows,
-            size_mode,
-            frames: stored_image.frames.clone(),
-            root_gap_ms: stored_image.root_gap_ms,
-            animation: stored_image.animation,
-            // `N` does not apply to a placement: the stored hint is kept.
-            usage_hint: stored_image.usage_hint,
-        };
-
-        (image_to_place, display_cols, display_rows)
-    }
-
-    /// Compute display dimensions in cells for a freshly transmitted image
-    /// (not yet in the store), applying `c=`/`r=` overrides when present
-    /// and clamping to the terminal size. Falls back to the natural size
-    /// (`img_*_px` divided by cell pixel size) when no override is given.
-    fn compute_display_size_from_pixels(
+    /// The size of a displayed kitty placement of an image `image_px` pixels
+    /// large, from the command's `c=`/`r=`, the placement's source crop and
+    /// its `X=`/`Y=` offset, in this terminal's cells.
+    ///
+    /// Reads nothing from the stored image and writes nothing to it: the size
+    /// belongs to the placement alone. See [`kitty_placement_size`].
+    fn kitty_display_size(
         &self,
         control: &KittyControlData,
-        img_width_px: u32,
-        img_height_px: u32,
-    ) -> (usize, usize) {
-        let (term_width, term_height) = self.win_size();
-
-        let display_cols = control.display_cols.map_or_else(
-            || {
-                let cols =
-                    usize::value_from(img_width_px.div_ceil(self.cell_pixel_width)).unwrap_or(0);
-                cols.min(term_width).max(1)
-            },
-            |c| {
-                let cols = usize::value_from(c).unwrap_or(0);
-                cols.min(term_width).max(1)
-            },
-        );
-
-        let display_rows = control.display_rows.map_or_else(
-            || {
-                let rows =
-                    usize::value_from(img_height_px.div_ceil(self.cell_pixel_height)).unwrap_or(0);
-                rows.min(term_height).max(1)
-            },
-            |r| {
-                let rows = usize::value_from(r).unwrap_or(0);
-                rows.min(term_height).max(1)
-            },
-        );
-
-        (display_cols, display_rows)
+        image_px: (u32, u32),
+        source_crop: Option<SourceCrop>,
+        subcell_offset: Option<SubCellOffset>,
+    ) -> PlacementSize {
+        kitty_placement_size(KittyPlacementBasis {
+            cols: control.display_cols,
+            rows: control.display_rows,
+            source_px: source_crop.map_or(image_px, |crop| (crop.width, crop.height)),
+            offset_px: subcell_offset.map_or((0, 0), |offset| (offset.x, offset.y)),
+            cell_px: (self.cell_pixel_width, self.cell_pixel_height),
+            terminal: self.win_size(),
+        })
     }
 
-    /// Register a virtual (Unicode placeholder) placement of `image_id` in the
-    /// active screen's placement store, named by `control`'s placement id and
-    /// carrying its `z`. Shared by [`Self::handle_kitty_put`] and
-    /// [`Self::place_kitty_image`].
+    /// Register a virtual (Unicode placeholder) placement of `image_id`, an
+    /// image `image_px` pixels large, in the active screen's placement store,
+    /// named by `control`'s placement id and carrying its `z`. Shared by
+    /// [`Self::handle_kitty_put`] and [`Self::place_kitty_image`].
     ///
     /// The store keeps one virtual placement per named key (a re-registration
     /// replaces it in place) and adds a new one for every unnamed
-    /// registration; see `Buffer::register_virtual_placement`.
+    /// registration; see `Buffer::register_virtual_placement`. Its size is
+    /// [`kitty_virtual_placement_size`].
     fn register_virtual_placement(
         &mut self,
         control: &KittyControlData,
         image_id: u64,
-        display_cols: usize,
-        display_rows: usize,
+        image_px: (u32, u32),
     ) {
+        let size = kitty_virtual_placement_size(KittyPlacementBasis {
+            cols: control.display_cols,
+            rows: control.display_rows,
+            source_px: image_px,
+            offset_px: (0, 0),
+            cell_px: (self.cell_pixel_width, self.cell_pixel_height),
+            terminal: self.win_size(),
+        });
         self.buffer.register_virtual_placement(
             PlacementKey {
                 image_id,
                 placement_id: control.placement_id.unwrap_or(0),
             },
-            PlacementSize {
-                cols: u32::try_from(display_cols).unwrap_or(u32::MAX),
-                rows: u32::try_from(display_rows).unwrap_or(u32::MAX),
-                mode: kitty_image_size_mode(control),
-            },
+            size,
             control.z_index.unwrap_or(0),
         );
     }
@@ -2210,9 +2141,9 @@ impl TerminalHandler {
     /// Handle `a=p` (Put) — display a previously transmitted image.
     ///
     /// Looks up the image by `i=<image_id>` (or, if absent, resolves `I=`
-    /// to the newest image with that number) in the image store, applies
-    /// any display-size overrides (`c=`/`r=`) from the control data, and
-    /// places the image into the buffer.
+    /// to the newest image with that number) in the image store and places
+    /// it into the buffer. The placement's size comes from the command
+    /// (`c=`/`r=`, crop, offset); the stored image is not changed.
     fn handle_kitty_put(&mut self, cmd: &KittyGraphicsCommand, image_id: u32, quiet: u8) {
         /// Most stored image ids listed in the unknown-id debug log.
         const MAX_LISTED_IDS: usize = 16;
@@ -2261,15 +2192,6 @@ impl TerminalHandler {
             return;
         };
 
-        // Apply display-size overrides from the Put command, if present.
-        let (image_to_place, display_cols, display_rows) =
-            self.apply_put_display_overrides(cmd, stored_image);
-
-        // Update the store with the possibly-resized image.
-        self.buffer
-            .image_store_mut()
-            .insert_protocol_retained(image_to_place.clone());
-
         let reply_id =
             KittyResponseId::for_command(&cmd.control, u32::value_from(id).unwrap_or_default());
 
@@ -2277,16 +2199,19 @@ impl TerminalHandler {
         // virtual/normal placement paths below. A failure to place is the
         // reply to an `a=p`.
         if cmd.control.parent_image_id.is_some() {
-            let outcome =
-                self.handle_kitty_relative_placement(&cmd.control, id, display_cols, display_rows);
+            let outcome = self.handle_kitty_relative_placement(&cmd.control, id);
             self.send_kitty_reply(reply_id, quiet, outcome);
             return;
         }
 
         if cmd.control.unicode_placeholder {
-            self.register_virtual_placement(&cmd.control, id, display_cols, display_rows);
+            self.register_virtual_placement(
+                &cmd.control,
+                id,
+                (stored_image.width_px, stored_image.height_px),
+            );
         } else {
-            self.stamp_kitty_put(cmd, id, image_to_place, display_cols, display_rows);
+            self.stamp_kitty_put(cmd, id, stored_image);
         }
 
         self.send_kitty_reply(reply_id, quiet, Ok(()));
@@ -2305,23 +2230,29 @@ impl TerminalHandler {
         cmd: &KittyGraphicsCommand,
         id: u64,
         image_to_place: InlineImage,
-        display_cols: usize,
-        display_rows: usize,
     ) {
-        let cursor = self.buffer.cursor().pos;
-        tracing::debug!(
-            "Kitty graphics: a=p placing image id={id} at cursor ({},{}) \
-             {display_cols}x{display_rows} cells, C={}",
-            cursor.x,
-            cursor.y,
-            u8::from(cmd.control.no_cursor_movement),
-        );
         let source_crop = resolve_source_crop(
             &cmd.control,
             image_to_place.width_px,
             image_to_place.height_px,
         );
         let subcell_offset = self.resolve_subcell_offset(&cmd.control);
+        let size = self.kitty_display_size(
+            &cmd.control,
+            (image_to_place.width_px, image_to_place.height_px),
+            source_crop,
+            subcell_offset,
+        );
+        let cursor = self.buffer.cursor().pos;
+        tracing::debug!(
+            "Kitty graphics: a=p placing image id={id} at cursor ({},{}) \
+             {}x{} cells, C={}",
+            cursor.x,
+            cursor.y,
+            size.cols,
+            size.rows,
+            u8::from(cmd.control.no_cursor_movement),
+        );
 
         // Kitty spec REPLACE semantics: a second `a=p` put
         // with the SAME non-zero `p=` replaces that one placement; `p=0`/
@@ -2350,6 +2281,7 @@ impl TerminalHandler {
                 placement_instance,
                 subcell_offset,
                 mode: ImagePlacementMode::Inline,
+                size,
             },
         );
 
@@ -2975,9 +2907,6 @@ impl TerminalHandler {
             return;
         }
 
-        let (display_cols, display_rows) =
-            self.compute_display_size_from_pixels(control, img_width_px, img_height_px);
-
         let assigned_id = if image_id_hint > 0 {
             u64::from(image_id_hint)
         } else if control.sent_image_number().is_some() {
@@ -2999,17 +2928,12 @@ impl TerminalHandler {
             next_image_id()
         };
 
-        let size_mode = kitty_image_size_mode(control);
-
         let inline_image = InlineImage {
             id: assigned_id,
             pixels: std::sync::Arc::new(pixels),
             pixel_format: kitty_pixel_format(control),
             width_px: img_width_px,
             height_px: img_height_px,
-            display_cols,
-            display_rows,
-            size_mode,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: freminal_buffer::image_store::AnimationControl::default(),
@@ -3047,12 +2971,7 @@ impl TerminalHandler {
         // stray `P=`/`Q=` fields falls through to the normal store-only path
         // below.
         if control.parent_image_id.is_some() && should_display {
-            if let Err(error) = self.handle_kitty_relative_placement(
-                control,
-                assigned_id,
-                display_cols,
-                display_rows,
-            ) {
+            if let Err(error) = self.handle_kitty_relative_placement(control, assigned_id) {
                 tracing::debug!(
                     "Kitty graphics: relative placement after transmit failed ({error}); \
                      the transmit is still acknowledged"
@@ -3065,21 +2984,13 @@ impl TerminalHandler {
         // If this is a virtual (Unicode placeholder) placement, store it in
         // the buffer's virtual placements instead of placing cells in the buffer.
         if control.unicode_placeholder {
-            self.register_virtual_placement(control, assigned_id, display_cols, display_rows);
+            self.register_virtual_placement(control, assigned_id, (img_width_px, img_height_px));
         } else if should_display {
-            self.stamp_kitty_transmit_display(
-                control,
-                assigned_id,
-                inline_image,
-                display_cols,
-                display_rows,
-                img_width_px,
-                img_height_px,
-            );
+            self.stamp_kitty_transmit_display(control, assigned_id, inline_image);
         } else {
             tracing::debug!(
                 "Kitty graphics: stored image id={assigned_id} (a={action:?}, not placing), \
-                 {display_cols}x{display_rows} cells, {img_width_px}x{img_height_px} px",
+                 {img_width_px}x{img_height_px} px",
             );
         }
 
@@ -3095,27 +3006,27 @@ impl TerminalHandler {
     ///
     /// Split out of [`Self::place_kitty_image`] to keep that function
     /// within the line-count lint limit.
-    #[allow(clippy::too_many_arguments)]
-    // All parameters are required placement inputs already resolved by the
-    // caller; grouping into a struct would obscure the data flow without
-    // reducing coupling, matching the established convention for
-    // `place_kitty_image`-adjacent methods.
     fn stamp_kitty_transmit_display(
         &mut self,
         control: &KittyControlData,
         assigned_id: u64,
         inline_image: InlineImage,
-        display_cols: usize,
-        display_rows: usize,
-        img_width_px: u32,
-        img_height_px: u32,
     ) {
-        tracing::debug!(
-            "Kitty graphics: placing image id={assigned_id} at cursor, \
-             {display_cols}x{display_rows} cells, {img_width_px}x{img_height_px} px",
-        );
+        let (img_width_px, img_height_px) = (inline_image.width_px, inline_image.height_px);
         let source_crop = resolve_source_crop(control, img_width_px, img_height_px);
         let subcell_offset = self.resolve_subcell_offset(control);
+        let size = self.kitty_display_size(
+            control,
+            (img_width_px, img_height_px),
+            source_crop,
+            subcell_offset,
+        );
+        tracing::debug!(
+            "Kitty graphics: placing image id={assigned_id} at cursor, \
+             {}x{} cells, {img_width_px}x{img_height_px} px",
+            size.cols,
+            size.rows,
+        );
 
         // Kitty spec REPLACE semantics: a second `a=T`
         // with the SAME non-zero `p=` replaces that one placement;
@@ -3142,6 +3053,7 @@ impl TerminalHandler {
                 placement_instance,
                 subcell_offset,
                 mode: ImagePlacementMode::Inline,
+                size,
             },
         );
 
@@ -3181,8 +3093,6 @@ impl TerminalHandler {
         &mut self,
         control: &KittyControlData,
         child_image_id: u64,
-        display_cols: usize,
-        display_rows: usize,
     ) -> Result<(), KittyGraphicsError> {
         // A relative placement cannot itself be virtual. (A virtual placement
         // MAY be a parent; it just can't also be `U=1` while carrying `P=`.)
@@ -3243,6 +3153,12 @@ impl TerminalHandler {
             .map_or((0, 0), |img| (img.width_px, img.height_px));
         let source_crop = resolve_source_crop(control, child_width_px, child_height_px);
         let subcell_offset = self.resolve_subcell_offset(control);
+        let size = self.kitty_display_size(
+            control,
+            (child_width_px, child_height_px),
+            source_crop,
+            subcell_offset,
+        );
 
         tracing::debug!(
             "Kitty graphics: relative placement child (image_id={child_image_id}, \
@@ -3255,11 +3171,7 @@ impl TerminalHandler {
             protocol: ImageProtocol::Kitty,
             image_number: control.image_number,
             anchor,
-            size: PlacementSize {
-                cols: u32::try_from(display_cols).unwrap_or(u32::MAX),
-                rows: u32::try_from(display_rows).unwrap_or(u32::MAX),
-                mode: kitty_image_size_mode(control),
-            },
+            size,
             z_index: control.z_index.unwrap_or(0),
             source_crop,
             subcell_offset,
@@ -4760,9 +4672,9 @@ mod tests {
     use super::ImageDataDisposition;
     use super::ImagePixelFormat;
     use super::ImageProtocol;
-    use super::ImageSizeMode;
     use super::ImageUsageHint;
     use super::SourceCrop;
+    use freminal_buffer::image_store::ImageSizeMode;
 
     use freminal_buffer::cell::Cell;
     use freminal_buffer::row::Row;
@@ -5594,14 +5506,22 @@ mod tests {
 
         handler.handle_kitty_graphics(cmd);
 
+        let size = only_placement_size(&handler);
+        assert_eq!((size.cols, size.rows), (10, 5));
         let img = handler.buffer().image_store().get(55).unwrap();
-        assert_eq!(img.display_cols, 10);
-        assert_eq!(img.display_rows, 5);
+        assert_eq!((img.width_px, img.height_px), (2, 2));
     }
 
     // -----------------------------------------------------------------------
     // ImageSizeMode provenance
     // -----------------------------------------------------------------------
+
+    /// The size of the only placement the active screen holds.
+    fn only_placement_size(handler: &TerminalHandler) -> PlacementSize {
+        let store = handler.buffer().placements();
+        assert_eq!(store.len(), 1, "exactly one placement");
+        store.iter().next().map(|p| p.size).expect("one placement")
+    }
 
     #[test]
     fn kitty_transmit_with_display_cols_and_rows_sets_explicit_cells_mode() {
@@ -5629,9 +5549,8 @@ mod tests {
 
         handler.handle_kitty_graphics(cmd);
 
-        let img = handler.buffer().image_store().get(60).unwrap();
         assert_eq!(
-            img.size_mode,
+            only_placement_size(&handler).mode,
             ImageSizeMode::ExplicitCells,
             "explicit c=/r= on a=T should set ExplicitCells"
         );
@@ -5646,9 +5565,8 @@ mod tests {
         let cmd = kitty_rgba_2x2_cmd(KittyAction::TransmitAndDisplay);
         handler.handle_kitty_graphics(cmd);
 
-        let img = handler.buffer().image_store().get(42).unwrap();
         assert_eq!(
-            img.size_mode,
+            only_placement_size(&handler).mode,
             ImageSizeMode::NativePixels,
             "no c=/r= on a=T should default to NativePixels"
         );
@@ -5676,9 +5594,8 @@ mod tests {
         };
         handler.handle_kitty_graphics(put_cmd);
 
-        let img = handler.buffer().image_store().get(42).unwrap();
         assert_eq!(
-            img.size_mode,
+            only_placement_size(&handler).mode,
             ImageSizeMode::ExplicitCells,
             "explicit c=/r= on a=p should set ExplicitCells"
         );
@@ -5703,9 +5620,8 @@ mod tests {
         };
         handler.handle_kitty_graphics(put_cmd);
 
-        let img = handler.buffer().image_store().get(42).unwrap();
         assert_eq!(
-            img.size_mode,
+            only_placement_size(&handler).mode,
             ImageSizeMode::NativePixels,
             "no c=/r= on a=p should default to NativePixels"
         );
@@ -8740,9 +8656,11 @@ mod tests {
     fn register_virtual(handler: &mut TerminalHandler, image_id: u64, placement_id: u32) {
         let control = KittyControlData {
             placement_id: Some(placement_id),
+            display_cols: Some(2),
+            display_rows: Some(2),
             ..KittyControlData::default()
         };
-        handler.register_virtual_placement(&control, image_id, 2, 2);
+        handler.register_virtual_placement(&control, image_id, (1, 1));
     }
 
     /// Store a one-cell placement of `child_image` relative to the virtual
@@ -11745,16 +11663,12 @@ mod tests {
         };
         handler.handle_kitty_graphics(put_cmd);
 
-        // Check the image in the store was updated with new display dimensions.
+        // The placement carries the overridden size; the stored image is
+        // still the 2x2 pixel image that was transmitted.
+        let size = only_placement_size(&handler);
+        assert_eq!((size.cols, size.rows), (10, 5));
         let img = handler.buffer().image_store().get(42).unwrap();
-        assert_eq!(
-            img.display_cols, 10,
-            "display_cols should be overridden to 10"
-        );
-        assert_eq!(
-            img.display_rows, 5,
-            "display_rows should be overridden to 5"
-        );
+        assert_eq!((img.width_px, img.height_px), (2, 2));
 
         // Verify image cells were placed.
         let has_image = handler.buffer().has_any_image_cell();
@@ -19303,6 +19217,331 @@ mod tests {
         assert_eq!(
             handler.buffer().image_store().get(31).unwrap().pixel_format,
             ImagePixelFormat::Rgba8
+        );
+    }
+}
+
+/// The size a kitty placement gets from `c`/`r`, the source crop and the
+/// `X`/`Y` offset, and that the stored image takes no part in it.
+#[cfg(test)]
+mod placement_size_tests {
+    use std::sync::Arc;
+
+    use freminal_buffer::image_store::ImageSizeMode;
+    use freminal_common::pty_write::PtyWrite;
+
+    use super::*;
+
+    /// A 40x20 pixel image (2:1), placed in 8x16 cells: 5x2 cells natively.
+    const IMAGE: (u32, u32) = (40, 20);
+
+    fn shape(size: PlacementSize) -> (u32, u32, ImageSizeMode) {
+        (size.cols, size.rows, size.mode)
+    }
+
+    // ── through the handler ────────────────────────────────────────────────
+
+    fn handler() -> (TerminalHandler, crossbeam_channel::Receiver<PtyWrite>) {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        (handler, rx)
+    }
+
+    /// Store (without displaying) a 40x20 RGBA image as image `id`.
+    fn transmit(handler: &mut TerminalHandler, id: u32) {
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Transmit),
+                format: Some(KittyFormat::Rgba),
+                src_width: Some(IMAGE.0),
+                src_height: Some(IMAGE.1),
+                image_id: Some(id),
+                ..KittyControlData::default()
+            },
+            payload: vec![0u8; 40 * 20 * 4],
+        });
+    }
+
+    fn put(handler: &mut TerminalHandler, control: &KittyControlData) {
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Put),
+                ..control.clone()
+            },
+            payload: Vec::new(),
+        });
+    }
+
+    /// The sizes of every placement of `image_id`, in creation order.
+    fn sizes_of(handler: &TerminalHandler, image_id: u64) -> Vec<(u32, u32, ImageSizeMode)> {
+        handler
+            .buffer()
+            .placements()
+            .iter()
+            .filter(|p| p.key.image_id == image_id)
+            .map(|p| shape(p.size))
+            .collect()
+    }
+
+    fn named(placement_id: u32, image_id: u32) -> KittyControlData {
+        KittyControlData {
+            image_id: Some(image_id),
+            placement_id: Some(placement_id),
+            ..KittyControlData::default()
+        }
+    }
+
+    #[test]
+    fn two_puts_of_one_image_coexist_with_their_own_sizes() {
+        let (mut handler, _rx) = handler();
+        transmit(&mut handler, 7);
+        let before = handler.buffer().image_store().get(7).cloned().unwrap();
+
+        put(
+            &mut handler,
+            &KittyControlData {
+                image_id: Some(7),
+                display_cols: Some(10),
+                ..KittyControlData::default()
+            },
+        );
+        put(
+            &mut handler,
+            &KittyControlData {
+                image_id: Some(7),
+                display_rows: Some(2),
+                ..KittyControlData::default()
+            },
+        );
+
+        assert_eq!(
+            sizes_of(&handler, 7),
+            [
+                (10, 3, ImageSizeMode::ExplicitColumns),
+                (8, 2, ImageSizeMode::ExplicitRows),
+            ]
+        );
+        // Neither put rewrote the stored image.
+        let after = handler.buffer().image_store().get(7).unwrap();
+        assert_eq!((after.width_px, after.height_px), IMAGE);
+        assert!(Arc::ptr_eq(&before.pixels, &after.pixels));
+    }
+
+    #[test]
+    fn a_reput_of_a_named_placement_changes_only_its_own_size() {
+        let (mut handler, _rx) = handler();
+        transmit(&mut handler, 7);
+        put(
+            &mut handler,
+            &KittyControlData {
+                display_cols: Some(10),
+                ..named(1, 7)
+            },
+        );
+        put(
+            &mut handler,
+            &KittyControlData {
+                display_rows: Some(2),
+                ..named(2, 7)
+            },
+        );
+
+        put(
+            &mut handler,
+            &KittyControlData {
+                display_cols: Some(4),
+                ..named(1, 7)
+            },
+        );
+
+        let by_key = |placement_id: u32| {
+            handler
+                .buffer()
+                .placements()
+                .iter()
+                .find(|p| p.key.placement_id == placement_id)
+                .map(|p| shape(p.size))
+        };
+        assert_eq!(handler.buffer().placements().len(), 2);
+        assert_eq!(by_key(1), Some((4, 1, ImageSizeMode::ExplicitColumns)));
+        assert_eq!(by_key(2), Some((8, 2, ImageSizeMode::ExplicitRows)));
+    }
+
+    #[test]
+    fn a_put_derives_its_size_from_the_crop_and_adds_the_offset_to_the_derived_axis() {
+        let (mut handler, _rx) = handler();
+        transmit(&mut handler, 7);
+
+        // The 10x20 crop is portrait: 2 rows = 32 px tall, 16 px wide, and the
+        // 3 px X offset makes 19 px = 3 columns; Y is not added to the rows.
+        put(
+            &mut handler,
+            &KittyControlData {
+                image_id: Some(7),
+                display_rows: Some(2),
+                src_rect_width: Some(10),
+                src_rect_height: Some(20),
+                cell_x_offset: Some(3),
+                cell_y_offset: Some(5),
+                ..KittyControlData::default()
+            },
+        );
+
+        assert_eq!(sizes_of(&handler, 7), [(3, 2, ImageSizeMode::ExplicitRows)]);
+    }
+
+    #[test]
+    fn a_zero_c_or_r_is_not_specified() {
+        let (mut handler, _rx) = handler();
+        transmit(&mut handler, 7);
+
+        // `c=0,r=2` derives the columns from the aspect ratio, as `r=2` does.
+        put(
+            &mut handler,
+            &KittyControlData {
+                image_id: Some(7),
+                display_cols: Some(0),
+                display_rows: Some(2),
+                ..KittyControlData::default()
+            },
+        );
+        // `c=0,r=0` is native.
+        put(
+            &mut handler,
+            &KittyControlData {
+                image_id: Some(7),
+                display_cols: Some(0),
+                display_rows: Some(0),
+                ..KittyControlData::default()
+            },
+        );
+
+        assert_eq!(
+            sizes_of(&handler, 7),
+            [
+                (8, 2, ImageSizeMode::ExplicitRows),
+                (5, 2, ImageSizeMode::NativePixels),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_put_with_neither_axis_covers_the_native_footprint_including_the_offset() {
+        let (mut handler, _rx) = handler();
+        transmit(&mut handler, 7);
+
+        put(
+            &mut handler,
+            &KittyControlData {
+                image_id: Some(7),
+                cell_x_offset: Some(7),
+                ..KittyControlData::default()
+            },
+        );
+
+        // 40 + 7 = 47 px = 6 columns; 20 px = 2 rows.
+        assert_eq!(sizes_of(&handler, 7), [(6, 2, ImageSizeMode::NativePixels)]);
+    }
+
+    #[test]
+    fn a_transmit_and_display_sizes_the_placement_and_leaves_the_image_alone() {
+        let (mut handler, _rx) = handler();
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::TransmitAndDisplay),
+                format: Some(KittyFormat::Rgba),
+                src_width: Some(IMAGE.0),
+                src_height: Some(IMAGE.1),
+                image_id: Some(9),
+                display_cols: Some(10),
+                ..KittyControlData::default()
+            },
+            payload: vec![0u8; 40 * 20 * 4],
+        });
+
+        assert_eq!(
+            sizes_of(&handler, 9),
+            [(10, 3, ImageSizeMode::ExplicitColumns)]
+        );
+        let stored = handler.buffer().image_store().get(9).unwrap();
+        assert_eq!((stored.width_px, stored.height_px), IMAGE);
+    }
+
+    #[test]
+    fn a_put_stamps_the_cells_of_the_size_it_derived() {
+        let (mut handler, _rx) = handler();
+        transmit(&mut handler, 7);
+        put(
+            &mut handler,
+            &KittyControlData {
+                image_id: Some(7),
+                display_rows: Some(2),
+                ..KittyControlData::default()
+            },
+        );
+
+        // 8 columns x 2 rows of cells, nothing else.
+        let cells: usize = handler
+            .buffer()
+            .rows()
+            .iter()
+            .map(freminal_buffer::row::Row::count_image_cells)
+            .sum();
+        assert_eq!(cells, 16);
+        // The cursor is on the row below the footprint.
+        assert_eq!(handler.cursor_pos().y, 2);
+    }
+
+    #[test]
+    fn a_virtual_placement_with_only_columns_takes_its_rows_from_the_image_height() {
+        let (mut handler, _rx) = handler();
+        transmit(&mut handler, 7);
+        put(
+            &mut handler,
+            &KittyControlData {
+                image_id: Some(7),
+                placement_id: Some(3),
+                unicode_placeholder: true,
+                display_cols: Some(10),
+                ..KittyControlData::default()
+            },
+        );
+
+        let virtual_placement = handler
+            .buffer()
+            .virtual_placement_for(7, 3)
+            .expect("the virtual placement is registered");
+        assert_eq!(
+            shape(virtual_placement.size),
+            (10, 2, ImageSizeMode::ExplicitCells)
+        );
+    }
+
+    #[test]
+    fn a_relative_placement_is_sized_from_its_own_crop() {
+        let (mut handler, _rx) = handler();
+        transmit(&mut handler, 1);
+        put(&mut handler, &named(1, 1));
+        transmit(&mut handler, 2);
+
+        // 4 columns = 32 px wide; the 10x20 crop is portrait, so 64 px tall =
+        // 4 rows.
+        put(
+            &mut handler,
+            &KittyControlData {
+                image_id: Some(2),
+                parent_image_id: Some(1),
+                display_cols: Some(4),
+                src_rect_width: Some(10),
+                src_rect_height: Some(20),
+                ..KittyControlData::default()
+            },
+        );
+
+        assert_eq!(
+            sizes_of(&handler, 2),
+            [(4, 4, ImageSizeMode::ExplicitColumns)]
         );
     }
 }

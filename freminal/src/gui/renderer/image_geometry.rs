@@ -404,11 +404,20 @@ fn local_quad(
 /// The rectangle the image is drawn into, relative to the placement's origin,
 /// and the window of the texture it shows.
 ///
-/// An explicit size stretches the source (the crop, or the whole image) over
-/// `cols x rows` cells. A native size draws the source at its own pixel size,
-/// whatever the cells measure now: a crop is drawn at the crop's size and an
-/// image at its own. A native source with no size (a zero-sized crop or image)
-/// falls back to the placement's cells.
+/// The mode says how the source (the crop, or the whole image) fills the
+/// placement:
+///
+/// - `ExplicitCells` stretches it over `cols x rows` cells.
+/// - `ExplicitRows` draws it `rows` cells tall and as wide as its aspect ratio
+///   makes it; `ExplicitColumns` draws it `cols` cells wide and as tall as its
+///   aspect ratio makes it. The other axis is anchored at the origin and may
+///   cover a fraction of a cell more than it, which is what the placement's
+///   cells round up to.
+/// - `NativePixels` draws it at its own pixel size, whatever the cells measure
+///   now: a crop at the crop's size and an image at its own.
+///
+/// A source with no size (a zero-sized crop or image) falls back to the
+/// placement's cells in every mode but `ExplicitCells`, which needs none.
 fn destination_and_source(
     placement: &ResolvedPlacement,
     image: &InlineImage,
@@ -421,23 +430,25 @@ fn destination_and_source(
         gl_f32_u32(placement.size.rows) * cell.height,
     );
     let uv = source_window(placement.source_crop, image);
-    match placement.size.mode {
-        ImageSizeMode::ExplicitCells => (cells, uv),
-        ImageSizeMode::NativePixels => {
-            let (width, height) = match placement.source_crop {
-                Some(crop) if crop.width > 0 && crop.height > 0 => (crop.width, crop.height),
-                _ => (image.width_px, image.height_px),
-            };
-            if width == 0 || height == 0 {
-                (cells, uv)
-            } else {
-                (
-                    Rect::new(0.0, 0.0, gl_f32_u32(width), gl_f32_u32(height)),
-                    uv,
-                )
-            }
+    let (source_width, source_height) = match placement.source_crop {
+        Some(crop) if crop.width > 0 && crop.height > 0 => (crop.width, crop.height),
+        _ => (image.width_px, image.height_px),
+    };
+    let source = (source_width > 0 && source_height > 0)
+        .then(|| (gl_f32_u32(source_width), gl_f32_u32(source_height)));
+    let dest = match (placement.size.mode, source) {
+        (ImageSizeMode::ExplicitRows, Some((width, height))) => {
+            let drawn_height = cells.y1;
+            Rect::new(0.0, 0.0, drawn_height * width / height, drawn_height)
         }
-    }
+        (ImageSizeMode::ExplicitColumns, Some((width, height))) => {
+            let drawn_width = cells.x1;
+            Rect::new(0.0, 0.0, drawn_width, drawn_width * height / width)
+        }
+        (ImageSizeMode::NativePixels, Some((width, height))) => Rect::new(0.0, 0.0, width, height),
+        (ImageSizeMode::ExplicitCells, _) | (_, None) => cells,
+    };
+    (dest, uv)
 }
 
 /// The window of the texture a source crop (or the whole image) shows.
@@ -687,9 +698,6 @@ mod tests {
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: width,
             height_px: height,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
@@ -871,6 +879,90 @@ mod tests {
         });
         let (verts, _) = build(&[p], &[], &images(&[image(1, 100, 100)]));
         assert_one_quad(&verts, [0.0, 0.0, 50.0, 30.0], [0.1, 0.1, 0.6, 0.4]);
+    }
+
+    // ── one-axis sizes ─────────────────────────────────────────────────────
+
+    #[test]
+    fn explicit_rows_draw_the_image_that_tall_at_its_aspect_ratio() {
+        let mut p = placement(1, (0, 0), (8, 2));
+        p.size.mode = ImageSizeMode::ExplicitRows;
+        let (verts, _) = build(&[p], &[], &images(&[image(1, 100, 50)]));
+        // 2 rows = 32 px tall; a 2:1 image is 64 px wide (8 cells), not
+        // stretched to anything else.
+        assert_one_quad(&verts, [0.0, 0.0, 64.0, 32.0], [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn explicit_columns_draw_the_image_that_wide_at_its_aspect_ratio() {
+        let mut p = placement(1, (1, 2), (4, 1));
+        p.size.mode = ImageSizeMode::ExplicitColumns;
+        let (verts, _) = build(&[p], &[], &images(&[image(1, 100, 50)]));
+        // 4 columns = 32 px wide; a 2:1 image is 16 px tall, anchored at the
+        // origin cell (column 2, row 1).
+        assert_one_quad(&verts, [16.0, 16.0, 48.0, 32.0], [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn explicit_rows_use_the_aspect_ratio_of_the_crop() {
+        let mut p = placement(1, (0, 0), (1, 2));
+        p.size.mode = ImageSizeMode::ExplicitRows;
+        p.source_crop = Some(SourceCrop {
+            x: 0,
+            y: 0,
+            width: 20,
+            height: 40,
+        });
+        let (verts, _) = build(&[p], &[], &images(&[image(1, 100, 100)]));
+        // The 20x40 crop, not the square image, sets the ratio: 32 px tall,
+        // 16 px wide.
+        assert_one_quad(&verts, [0.0, 0.0, 16.0, 32.0], [0.0, 0.0, 0.2, 0.4]);
+    }
+
+    #[test]
+    fn explicit_columns_use_the_aspect_ratio_of_the_crop() {
+        let mut p = placement(1, (0, 0), (2, 1));
+        p.size.mode = ImageSizeMode::ExplicitColumns;
+        p.source_crop = Some(SourceCrop {
+            x: 50,
+            y: 50,
+            width: 50,
+            height: 25,
+        });
+        let (verts, _) = build(&[p], &[], &images(&[image(1, 100, 100)]));
+        assert_one_quad(&verts, [0.0, 0.0, 16.0, 8.0], [0.5, 0.5, 1.0, 0.75]);
+    }
+
+    #[test]
+    fn a_row_clip_of_explicit_rows_cuts_the_aspect_correct_quad() {
+        let mut p = placement(1, (0, 0), (1, 4));
+        p.size.mode = ImageSizeMode::ExplicitRows;
+        p.clip = RowClip { top: 2, bottom: 0 };
+        let (verts, _) = build(&[p], &[], &images(&[image(1, 8, 64)]));
+        // 4 rows = 64 px tall, 8 px wide; the top two rows are cut.
+        assert_one_quad(&verts, [0.0, 32.0, 8.0, 64.0], [0.0, 0.5, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_one_axis_size_is_clipped_at_the_grid_edge() {
+        let mut p = placement(1, (0, 78), (8, 2));
+        p.size.mode = ImageSizeMode::ExplicitRows;
+        let (verts, _) = build(&[p], &[], &images(&[image(1, 100, 50)]));
+        // 64 px wide from x = 624: 16 px remain inside the 640 px grid.
+        assert_one_quad(&verts, [624.0, 0.0, 640.0, 32.0], [0.0, 0.0, 0.25, 1.0]);
+    }
+
+    #[test]
+    fn a_one_axis_size_with_an_image_of_no_size_falls_back_to_the_cells() {
+        let mut rows = placement(1, (0, 0), (2, 1));
+        rows.size.mode = ImageSizeMode::ExplicitRows;
+        let (verts, _) = build(&[rows], &[], &images(&[image(1, 0, 0)]));
+        assert_one_quad(&verts, [0.0, 0.0, 16.0, 16.0], [0.0, 0.0, 1.0, 1.0]);
+
+        let mut columns = placement(1, (0, 0), (2, 1));
+        columns.size.mode = ImageSizeMode::ExplicitColumns;
+        let (verts, _) = build(&[columns], &[], &images(&[image(1, 0, 0)]));
+        assert_one_quad(&verts, [0.0, 0.0, 16.0, 16.0], [0.0, 0.0, 1.0, 1.0]);
     }
 
     // ── row clip and offset ────────────────────────────────────────────────

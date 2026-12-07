@@ -4136,7 +4136,7 @@ mod tests {
 
     // ── Kitty animated image playback ──────────────────
 
-    use freminal_terminal_emulator::{AnimationControl, ImageFrame, ImageSizeMode, ImageUsageHint};
+    use freminal_terminal_emulator::{AnimationControl, ImageFrame, ImageUsageHint};
 
     /// Build a tiny (1x1 pixel) `InlineImage` for animation-tick tests.
     ///
@@ -4162,9 +4162,6 @@ mod tests {
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames,
             root_gap_ms: gap_ms,
             animation: AnimationControl {

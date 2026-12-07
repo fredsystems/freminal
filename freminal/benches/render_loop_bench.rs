@@ -1987,7 +1987,7 @@ fn bench_build_visuals(c: &mut Criterion) {
 fn bench_image_animation_tick(c: &mut Criterion) {
     use freminal::gui::view_state::ViewState;
     use freminal_terminal_emulator::{
-        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, ImageUsageHint, InlineImage,
+        AnimationControl, AnimationRunMode, ImageFrame, ImageUsageHint, InlineImage,
     };
     use std::collections::HashMap;
 
@@ -2012,9 +2012,6 @@ fn bench_image_animation_tick(c: &mut Criterion) {
                 pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
                 width_px: 1,
                 height_px: 1,
-                display_cols: 1,
-                display_rows: 1,
-                size_mode: ImageSizeMode::NativePixels,
                 frames,
                 root_gap_ms: GAP_MS,
                 animation: AnimationControl {
@@ -2077,9 +2074,6 @@ fn bench_build_image_verts(c: &mut Criterion) {
                 pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
                 width_px: 20,
                 height_px: 40,
-                display_cols: usize::try_from(IMG_COLS).unwrap_or(0),
-                display_rows: usize::try_from(IMG_ROWS).unwrap_or(0),
-                size_mode: ImageSizeMode::NativePixels,
                 frames: Vec::new(),
                 root_gap_ms: 0,
                 animation: AnimationControl::default(),

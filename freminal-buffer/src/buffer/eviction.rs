@@ -75,10 +75,9 @@ mod tests {
     };
 
     use crate::{
-        buffer::{ImagePlacementMode, PlaceImageRequest},
+        buffer::{ImagePlacementMode, PlaceImageRequest, images::native_size},
         image_store::{
-            AnimationControl, ImagePlacement, ImageProtocol, ImageSizeMode, InlineImage,
-            next_image_id,
+            AnimationControl, ImagePlacement, ImageProtocol, InlineImage, next_image_id,
         },
         row::Row,
     };
@@ -93,9 +92,6 @@ mod tests {
             pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: u32::try_from(cols * 8).unwrap(),
             height_px: u32::try_from(rows * 16).unwrap(),
-            display_cols: cols,
-            display_rows: rows,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
@@ -119,6 +115,7 @@ mod tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(cols, rows),
             },
         );
         id
@@ -266,8 +263,7 @@ mod tests {
             id,
             1,
             0,
-            2,
-            1,
+            native_size(2, 1),
             ImageProtocol::Kitty,
             None,
             None,
@@ -540,8 +536,7 @@ mod tests {
             id,
             1,
             0,
-            2,
-            3,
+            native_size(2, 3),
             ImageProtocol::Kitty,
             None,
             None,

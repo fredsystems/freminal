@@ -723,8 +723,8 @@ mod image_count_tests {
     use std::sync::Arc;
 
     use crate::{
-        buffer::{ImagePlacementMode, PlaceImageRequest},
-        image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
+        buffer::{ImagePlacementMode, PlaceImageRequest, images::native_size},
+        image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
         row::Row,
     };
     use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
@@ -744,9 +744,6 @@ mod image_count_tests {
             pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
             width_px: 8,
             height_px: 16,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
@@ -764,6 +761,7 @@ mod image_count_tests {
                 placement_instance: 1,
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
+                size: native_size(1, 1),
             },
         );
         assert_eq!(buf.image_cell_count, 1);

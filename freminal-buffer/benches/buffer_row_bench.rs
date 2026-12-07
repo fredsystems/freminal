@@ -18,6 +18,7 @@ use freminal_buffer::compressed_block::CompressedBlock;
 use freminal_buffer::image_store::{
     AnimationControl, ImageProtocol, ImageSizeMode, ImageStore, InlineImage,
 };
+use freminal_buffer::placement_store::PlacementSize;
 use freminal_buffer::row::Row;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::{
@@ -457,6 +458,11 @@ fn build_eviction_buffer(scenario: EvictionScenario, limit: usize) -> Buffer {
                     placement_instance: 1,
                     subcell_offset: None,
                     mode: ImagePlacementMode::Inline,
+                    size: PlacementSize {
+                        cols: 4,
+                        rows: 2,
+                        mode: ImageSizeMode::NativePixels,
+                    },
                 },
             );
         }
@@ -1460,9 +1466,6 @@ fn make_bench_image(id: u64) -> InlineImage {
         pixel_format: freminal_buffer::image_store::ImagePixelFormat::Rgba8,
         width_px: 32,
         height_px: 32,
-        display_cols: 4,
-        display_rows: 2,
-        size_mode: ImageSizeMode::NativePixels,
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),

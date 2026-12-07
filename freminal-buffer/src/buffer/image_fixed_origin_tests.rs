@@ -11,9 +11,10 @@ use std::sync::Arc;
 
 use freminal_common::buffer_states::tchar::TChar;
 
+use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
-    image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
+    image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
@@ -24,9 +25,6 @@ fn image(cols: usize, rows: usize) -> InlineImage {
         pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
-        display_cols: cols,
-        display_rows: rows,
-        size_mode: ImageSizeMode::NativePixels,
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
@@ -53,6 +51,7 @@ fn place_fixed(
             placement_instance: 1,
             subcell_offset: None,
             mode: ImagePlacementMode::FixedOrigin,
+            size: native_size(cols, rows),
         },
     );
     (id, result)
@@ -229,6 +228,7 @@ fn fixed_origin_leaves_an_inline_image_lower_on_the_screen_alone() {
             placement_instance: 1,
             subcell_offset: None,
             mode: ImagePlacementMode::Inline,
+            size: native_size(3, 2),
         },
     );
     assert_eq!(image_cell_total(&buf), 3 * 2, "setup: the inline image");
@@ -289,6 +289,7 @@ fn inline_mode_still_scrolls_and_moves_the_cursor() {
             placement_instance: 1,
             subcell_offset: None,
             mode: ImagePlacementMode::Inline,
+            size: native_size(3, 3),
         },
     );
 
@@ -297,4 +298,45 @@ fn inline_mode_still_scrolls_and_moves_the_cursor() {
         "inline placement grows rows"
     );
     assert_eq!(buf.cursor().pos.x, 0, "inline placement resets the column");
+}
+
+#[test]
+fn fixed_origin_stamps_the_clipped_cells_and_records_the_requested_size() {
+    use crate::image_store::ImageSizeMode;
+    use crate::placement_store::PlacementSize;
+
+    let mut buf = Buffer::new(10, 4);
+    let img = image(2, 2);
+    let _ = buf.place_image(
+        img,
+        0,
+        PlaceImageRequest {
+            protocol: ImageProtocol::Sixel,
+            image_number: None,
+            placement_id: None,
+            z_index: 0,
+            source_crop: None,
+            placement_instance: 1,
+            subcell_offset: None,
+            mode: ImagePlacementMode::FixedOrigin,
+            size: PlacementSize {
+                cols: 30,
+                rows: 2,
+                mode: ImageSizeMode::ExplicitRows,
+            },
+        },
+    );
+
+    // Only the 10 columns of the screen are stamped...
+    assert_eq!(image_cell_total(&buf), 10 * 2);
+    // ...but the placement keeps the size that was asked for, and its mode.
+    let recorded = buf.placements().iter().next().unwrap().size;
+    assert_eq!(
+        recorded,
+        PlacementSize {
+            cols: 30,
+            rows: 2,
+            mode: ImageSizeMode::ExplicitRows,
+        }
+    );
 }

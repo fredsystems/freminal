@@ -89,6 +89,7 @@ mod graphics_iterm2;
 mod graphics_kitty;
 mod graphics_sixel;
 mod kitty_keyboard_stack;
+mod kitty_placement_size;
 mod notify_99;
 mod osc;
 mod osc_colors;

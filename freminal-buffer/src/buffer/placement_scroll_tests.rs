@@ -19,6 +19,7 @@ use freminal_common::buffer_states::{
     kitty_graphics::ImageUsageHint, modes::declrmm::Declrmm, row_number::RowNumber, tchar::TChar,
 };
 
+use crate::buffer::images::native_size;
 use crate::{
     buffer::Buffer,
     image_store::{
@@ -38,9 +39,6 @@ fn image(id: u64, cols: usize, rows: usize) -> InlineImage {
         pixel_format: ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
-        display_cols: cols,
-        display_rows: rows,
-        size_mode: ImageSizeMode::ExplicitCells,
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
@@ -77,8 +75,7 @@ fn put(buf: &mut Buffer, instance: u64, (row, col): (usize, usize), cols: usize,
         id,
         row,
         col,
-        cols,
-        rows,
+        native_size(cols, rows),
         ImageProtocol::Kitty,
         None,
         None,

@@ -301,20 +301,36 @@ impl AnimationControl {
     }
 }
 
-/// How a displayed image's on-screen size is determined.
+/// How a placement's on-screen size is determined, and so how the renderer
+/// draws the image into the placement's cells.
 ///
-/// `NativePixels` (the default for kitty without `c`/`r`, iTerm2 `auto`, and
-/// ALWAYS for sixel) means the image is drawn at its intrinsic
-/// `width_px`x`height_px`, anchored at the top-left of its origin cell.
-/// `ExplicitCells` (kitty `c`/`r`, iTerm2 explicit width/height) means the
-/// image is scaled to fill its declared `display_cols`x`display_rows` grid.
-/// Consumed by the renderer; set at handler-construction time while the
-/// protocol provenance is still known.
+/// The mode belongs to the placement, not to the image: two placements of one
+/// image can use different modes. It is set when the placement is made, while
+/// the protocol provenance (which of a width and a height were given) is still
+/// known. The placement's cell footprint is stored beside it (see
+/// `PlacementSize`); the mode says how the pixels fill it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImageSizeMode {
+    /// Neither a width nor a height was given (kitty without `c`/`r`, iTerm2
+    /// `auto`, and always sixel): the source (the crop, or the whole image) is
+    /// drawn at its own pixel size, anchored at the top-left of the origin
+    /// cell.
     #[default]
     NativePixels,
+    /// Both a width and a height were given (kitty `c` and `r`, iTerm2
+    /// explicit width and height): the source is stretched over the whole
+    /// `cols` x `rows` rectangle, whatever its aspect ratio.
     ExplicitCells,
+    /// Only a height was given (kitty `r` without `c`): the source is drawn
+    /// `rows` cells tall and as wide as its aspect ratio makes it, anchored at
+    /// the top-left of the origin cell. The stored `cols` is the number of
+    /// cells that width covers.
+    ExplicitRows,
+    /// Only a width was given (kitty `c` without `r`): the source is drawn
+    /// `cols` cells wide and as tall as its aspect ratio makes it, anchored at
+    /// the top-left of the origin cell. The stored `rows` is the number of
+    /// cells that height covers.
+    ExplicitColumns,
 }
 
 /// How the bytes of an image's pixel buffers are laid out.
@@ -373,18 +389,6 @@ pub struct InlineImage {
 
     /// Image height in pixels.
     pub height_px: u32,
-
-    /// Display size in terminal columns.
-    pub display_cols: usize,
-
-    /// Display size in terminal rows.
-    pub display_rows: usize,
-
-    /// How `display_cols`x`display_rows` should be interpreted when drawing
-    /// this image: at native pixel size, or scaled to fill the cell grid.
-    /// Set at construction time from protocol provenance;
-    /// consumed by the renderer.
-    pub size_mode: ImageSizeMode,
 
     /// Additional animation frames (frames 2..N). Empty for a still image.
     ///
@@ -1224,9 +1228,6 @@ mod tests {
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: u32::try_from(cols * 8).unwrap(),
             height_px: u32::try_from(rows * 16).unwrap(),
-            display_cols: cols,
-            display_rows: rows,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
@@ -1272,8 +1273,8 @@ mod tests {
 
         let retrieved = store.get(1).unwrap();
         assert_eq!(retrieved.id, 1);
-        assert_eq!(retrieved.display_cols, 10);
-        assert_eq!(retrieved.display_rows, 5);
+        assert_eq!(retrieved.width_px, 80);
+        assert_eq!(retrieved.height_px, 80);
     }
 
     #[test]
@@ -1301,8 +1302,8 @@ mod tests {
         assert_eq!(store.len(), 1);
 
         let img = store.get(1).unwrap();
-        assert_eq!(img.display_cols, 20);
-        assert_eq!(img.display_rows, 10);
+        assert_eq!(img.width_px, 160);
+        assert_eq!(img.height_px, 160);
     }
 
     #[test]

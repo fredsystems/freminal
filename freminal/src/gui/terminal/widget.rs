@@ -6933,7 +6933,7 @@ mod image_pixels_changed_tests {
     //! this by comparing selected-frame pixel `Arc` pointers across frames.
     use super::*;
     use freminal_terminal_emulator::{
-        AnimationControl, AnimationRunMode, ImageFrame, ImageSizeMode, ImageUsageHint,
+        AnimationControl, AnimationRunMode, ImageFrame, ImageUsageHint,
     };
 
     /// Build a 1x1-pixel `InlineImage`. `frame_pixels` (frames 2..N) share
@@ -6945,9 +6945,6 @@ mod image_pixels_changed_tests {
             pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
             width_px: 1,
             height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: ImageSizeMode::NativePixels,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl {
@@ -8705,9 +8702,6 @@ mod image_row_mapping_tests {
             pixel_format: ImagePixelFormat::Rgba8,
             width_px: CELL_W,
             height_px: CELL_H * 2,
-            display_cols: 1,
-            display_rows: 2,
-            size_mode: ImageSizeMode::ExplicitCells,
             frames: Vec::new(),
             root_gap_ms: 0,
             animation: AnimationControl::default(),
