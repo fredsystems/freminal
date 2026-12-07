@@ -616,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn no_keypad_key_reaches_the_adapter_in_vt52_mode() {
+    fn every_keypad_key_has_a_vt52_encoding() {
         for key in [
             KeypadKey::Digit5,
             KeypadKey::Decimal,

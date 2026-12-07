@@ -11,8 +11,6 @@
 //! `ctlseqs` for the legacy encodings, and from kitty's behaviour, recorded as data
 //! only, where the specification is silent.
 
-use crate::input::{KeyEventMeta, KeyEventType, KeyModifiers, TerminalInput};
-
 use super::model::{
     Expect, Key, KeyEvent, Keypad, Media, Modes, ModifierKey, Mods, Named, Side, Source, TextKey,
     Vector,
@@ -50,7 +48,6 @@ pub fn all_vectors() -> Vec<Vector> {
     non_ascii_and_ime(&mut out);
     releases_and_flag_combinations(&mut out);
     modify_other_keys(&mut out);
-    encoder_direct(&mut out);
     out
 }
 
@@ -185,13 +182,6 @@ fn each_flags(
             expected.clone(),
             source,
         );
-    }
-}
-
-const fn release_meta() -> KeyEventMeta {
-    KeyEventMeta {
-        event_type: KeyEventType::Release,
-        associated_text: None,
     }
 }
 
@@ -1798,6 +1788,16 @@ fn lock_keys(out: &mut Vec<Vector>) {
             Source::KittyTieBreak,
         );
     }
+    // A modifier key reports only under flag 8, so flag 1 sends nothing.
+    each_flags(
+        out,
+        "L02/LeftShift",
+        &[1],
+        modifier_key(ModifierKey::Shift, Side::Left, NONE),
+        BASE,
+        &bytes(b""),
+        Source::KittyTieBreak,
+    );
 }
 
 fn media_and_system_keys(out: &mut Vec<Vector>) {
@@ -2264,109 +2264,4 @@ fn modify_other_keys(out: &mut Vec<Vector>) {
         &bytes(b"\x1b[27;3;9~"),
         Source::Xterm,
     );
-}
-
-// ---------------------------------------------------------------------------
-// Encoder-direct
-// ---------------------------------------------------------------------------
-
-/// Findings only the encoder can show, because the GUI's call-site guards hide them.
-fn encoder_direct(out: &mut Vec<Vector>) {
-    // A release or repeat the encoder is asked for without flag 2 must not produce
-    // the press bytes: the application would see the key twice.
-    for flag in [8, 1] {
-        out.push(Vector::encoder(
-            format!("A19/enc/{}", flag_label(flag)),
-            TerminalInput::Ascii(b'a'),
-            release_meta(),
-            BASE.flags(flag),
-            bytes(b""),
-            Source::KittyTieBreak,
-        ));
-    }
-    for (name, input) in [
-        ("Enter", TerminalInput::Enter),
-        ("Tab", TerminalInput::Tab),
-        ("Backspace", TerminalInput::Backspace),
-    ] {
-        for flag in [1, 8] {
-            out.push(Vector::encoder(
-                format!(
-                    "{}/enc/{}",
-                    if name == "Enter" {
-                        "E04".to_owned()
-                    } else {
-                        format!("E07.{name}.E04")
-                    },
-                    flag_label(flag)
-                ),
-                input.clone(),
-                release_meta(),
-                BASE.flags(flag),
-                bytes(b""),
-                Source::KittyTieBreak,
-            ));
-        }
-    }
-    lock_and_modifier_codepoints(out);
-    function_key_codepoints(out);
-}
-
-/// Lock and modifier keys report only under flag 8, so flag 1 must send nothing.
-fn lock_and_modifier_codepoints(out: &mut Vec<Vector>) {
-    for (name, code) in [
-        ("CapsLock", 57358_u32),
-        ("ScrollLock", 57359),
-        ("NumLock", 57360),
-        ("LeftShift", 57441),
-    ] {
-        out.push(Vector::encoder(
-            format!("L02/enc.{name}/f1"),
-            TerminalInput::KittyFunctional {
-                codepoint: code,
-                mods: KeyModifiers::NONE,
-            },
-            KeyEventMeta::PRESS,
-            BASE.flags(1),
-            bytes(b""),
-            Source::KittyTieBreak,
-        ));
-    }
-}
-
-/// The function-key code points the encoder gets right, so a fix to the GUI path has
-/// a working encoder to land on.
-fn function_key_codepoints(out: &mut Vec<Vector>) {
-    for (n, code) in [(13_u8, 57376_u32), (20, 57383), (35, 57398)] {
-        for flag in [1, 8] {
-            out.push(Vector::encoder(
-                format!("F15/enc.F{n}/{}", flag_label(flag)),
-                TerminalInput::FunctionKey(n, KeyModifiers::NONE),
-                KeyEventMeta::PRESS,
-                BASE.flags(flag),
-                csi_u(code),
-                Source::Spec,
-            ));
-        }
-    }
-    let shift = KeyModifiers {
-        shift: true,
-        ..KeyModifiers::NONE
-    };
-    out.push(Vector::encoder(
-        "F17/enc.S+F13/f1",
-        TerminalInput::FunctionKey(13, shift),
-        KeyEventMeta::PRESS,
-        BASE.flags(1),
-        csi_u_mod(57376, 2),
-        Source::Spec,
-    ));
-    out.push(Vector::encoder(
-        "F17/enc.F13.L/f1|2",
-        TerminalInput::FunctionKey(13, KeyModifiers::NONE),
-        release_meta(),
-        BASE.flags(1 | 2),
-        csi_u_event(57376, 1, 3),
-        Source::Spec,
-    ));
 }

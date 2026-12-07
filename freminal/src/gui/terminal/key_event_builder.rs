@@ -47,7 +47,7 @@
 //! Text with a control character in it is never composed text: it is what Ctrl
 //! turned a key into, so a real Ctrl+Alt chord keeps both modifiers.
 
-use egui::{Key as EguiKey, Modifiers};
+use egui::Key as EguiKey;
 use freminal_common::config::MacosOptionAsAlt;
 use freminal_terminal_emulator::input::{
     FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers, KeySide,
@@ -328,10 +328,7 @@ fn modifiers(
         HostPlatform::MacOs => {
             // On macOS the decision reads only the per-side state and the
             // policy, so egui's aggregate modifiers are not consulted.
-            if mods.alt
-                && text_modifier(Modifiers::NONE, platform, option_policy, sides)
-                    == TextModifier::Plain
-            {
+            if mods.alt && text_modifier(option_policy, sides) == TextModifier::Plain {
                 mods.alt = false;
             }
         }
@@ -686,6 +683,7 @@ fn egui_key_id(key: EguiKey) -> Option<KeyId> {
 
 #[cfg(test)]
 mod tests {
+    use egui::Modifiers;
     use freminal_windowing::{EmittedEvents, EventIndex, KeyOrigin, ModifierSide};
     use winit::keyboard::SmolStr;
 
@@ -1116,6 +1114,26 @@ mod tests {
                 alt(ModifierSide::Left)
             ),
             Some(press(text_key_id('b', None, None), ALT_HELD, Some("b")))
+        );
+    }
+
+    #[test]
+    fn alt_with_super_off_macos_keeps_both() {
+        // Off macOS only Ctrl cancels the Alt of typed text; Super does not.
+        let held = sides(
+            ModifierSide::None,
+            ModifierSide::None,
+            ModifierSide::Left,
+            ModifierSide::Left,
+        );
+        let alt_super = KeyModifiers {
+            alt: true,
+            super_key: true,
+            ..KeyModifiers::NONE
+        };
+        assert_eq!(
+            build(&typed(KeyCode::KeyB, "b", "b", "b"), held),
+            Some(press(text_key_id('b', None, None), alt_super, Some("b")))
         );
     }
 

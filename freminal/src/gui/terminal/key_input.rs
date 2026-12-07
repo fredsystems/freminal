@@ -855,6 +855,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_copy_or_cut_with_no_record_sends_nothing() {
+        // Production copy and cut events always have a record; with none there is
+        // no key to report, so nothing reaches the PTY.
+        for event in [Event::Copy, Event::Cut] {
+            let mut harness = Harness::new(vec![event.clone()], vec![]);
+            let (outcomes, sent) = harness.run();
+            assert_eq!(outcomes, vec![KeyOutcome::Dropped], "{event:?}");
+            assert_eq!(sent, Vec::<Vec<u8>>::new(), "{event:?}");
+        }
+    }
+
     const CTRL: Modifiers = Modifiers {
         ctrl: true,
         command: true,

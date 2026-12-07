@@ -12,9 +12,6 @@
 //! The encoder has its own lists, governed by the same ratchet, so that moving a
 //! vector from a wrong answer to the right one is a visible change to them.
 //!
-//! Vectors that call `to_payload` directly are not key events; they run through
-//! [`run_direct`] against [`DIRECT_DEVIATIONS`].
-
 use freminal_common::buffer_states::modes::decanm::Decanm;
 use freminal_terminal_emulator::input::{
     EncodeModes, FunctionKeyNumber, FunctionalKey, KeyEvent as EncoderEvent, KeyEventType, KeyId,
@@ -24,10 +21,10 @@ use freminal_terminal_emulator::input::{
 
 use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
     EventKind, Key, KeyEvent, Keypad, Media, Modes, ModifierKey, Mods, Named, Outcome, Side,
-    Subject, Vector, Vt52Mode,
+    Vector, Vt52Mode,
 };
 use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
-    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey, known,
+    AcceptedDivergence, KnownDeviation, OpenQuestion, UnrepresentableKey,
 };
 
 /// Key vectors the encoder gets wrong, each pinned to the bytes it produces.
@@ -42,39 +39,6 @@ pub const ENCODER_ACCEPTED: &[AcceptedDivergence] = &[];
 
 /// Key vectors the encoder cannot be given at all.
 pub const ENCODER_UNREPRESENTABLE: &[UnrepresentableKey] = &[];
-
-/// Direct-call vectors the encoder gets wrong, each pinned to the bytes it
-/// produces.
-pub const DIRECT_DEVIATIONS: &[KnownDeviation] = &[
-    known("A19/enc/f8", "N2", b"\x1b[97u"),
-    known("A19/enc/f1", "N2", b"\x1b[97u"),
-    known("E04/enc/f1", "B9", b"\x1b[13u"),
-    known("E04/enc/f8", "B9", b"\x1b[13u"),
-    known("E07.Tab.E04/enc/f1", "B9", b"\x1b[9u"),
-    known("E07.Tab.E04/enc/f8", "B9", b"\x1b[9u"),
-    known("E07.Backspace.E04/enc/f1", "B9", b"\x1b[127u"),
-    known("E07.Backspace.E04/enc/f8", "B9", b"\x1b[127u"),
-    known("L02/enc.CapsLock/f1", "N3", b"\x1b[57358u"),
-    known("L02/enc.ScrollLock/f1", "N3", b"\x1b[57359u"),
-    known("L02/enc.NumLock/f1", "N3", b"\x1b[57360u"),
-    known("L02/enc.LeftShift/f1", "N3", b"\x1b[57441u"),
-];
-
-/// The vectors that call the encoder directly: the ones [`run_direct`] runs.
-pub fn direct_vectors(vectors: Vec<Vector>) -> Vec<Vector> {
-    vectors
-        .into_iter()
-        .filter(|vector| matches!(vector.subject, Subject::Encoder(..)))
-        .collect()
-}
-
-/// The vectors that are key events: the ones the encoder runs.
-pub fn key_vectors(vectors: Vec<Vector>) -> Vec<Vector> {
-    vectors
-        .into_iter()
-        .filter(|vector| matches!(vector.subject, Subject::Key(_)))
-        .collect()
-}
 
 const fn key_modifiers(mods: Mods) -> KeyModifiers {
     KeyModifiers {
@@ -245,13 +209,9 @@ pub const fn encode_modes(modes: &Modes) -> EncodeModes {
 
 /// What `vector` produces through [`EncoderEvent::encode`].
 ///
-/// A vector that is not a key event has no encoder outcome and is reported as
-/// unrepresentable.
+/// A key event the encoder cannot be given is reported as unrepresentable.
 pub fn run(vector: &Vector) -> Outcome {
-    let Subject::Key(event) = &vector.subject else {
-        return Outcome::Unrepresentable("the vector calls the encoder directly");
-    };
-    match encoder_event(event) {
+    match encoder_event(&vector.event) {
         Ok(event) => Outcome::Bytes(match event.encode(&encode_modes(&vector.modes)) {
             TerminalInputPayload::Single(byte) => vec![byte],
             TerminalInputPayload::Many(bytes) => bytes.to_vec(),
@@ -261,38 +221,10 @@ pub fn run(vector: &Vector) -> Outcome {
     }
 }
 
-/// What a vector that calls the encoder directly produces.
-///
-/// A key event has no direct call and is reported as unrepresentable.
-pub fn run_direct(vector: &Vector) -> Outcome {
-    let Subject::Encoder(input, meta) = &vector.subject else {
-        return Outcome::Unrepresentable("the vector is a key event, not a direct encoder call");
-    };
-    let modes = &vector.modes;
-    Outcome::Bytes(
-        match input.to_payload(
-            modes.decckm,
-            modes.modify_other_keys,
-            modes.application_escape_key,
-            modes.decbkm,
-            modes.lnm,
-            modes.kitty_flags,
-            modes.s8c1t,
-            meta,
-        ) {
-            TerminalInputPayload::Single(byte) => vec![byte],
-            TerminalInputPayload::Many(bytes) => bytes.to_vec(),
-            TerminalInputPayload::Owned(bytes) => bytes,
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
-        Expect, Source, TextKey,
-    };
+    use freminal_terminal_emulator::test_support::kitty_key_vectors::model::TextKey;
 
     const A_KEY: TextKey = TextKey {
         unshifted: 'a',
@@ -420,35 +352,5 @@ mod tests {
         assert_eq!(mapped.application_escape_key, modes.application_escape_key);
         assert_eq!(mapped.meta_sends_escape, modes.meta_sends_escape);
         assert_eq!(mapped.s8c1t, modes.s8c1t);
-    }
-
-    #[test]
-    fn a_vector_that_calls_the_encoder_directly_is_not_a_key_event() {
-        use freminal_terminal_emulator::input::{KeyEventMeta, TerminalInput};
-        let direct = Vector::encoder(
-            "T1",
-            TerminalInput::Ascii(b'a'),
-            KeyEventMeta::PRESS,
-            Modes::DEFAULT,
-            Expect::Bytes(b"a".to_vec()),
-            Source::Spec,
-        );
-        assert!(matches!(run(&direct), Outcome::Unrepresentable(_)));
-        assert!(key_vectors(vec![direct.clone()]).is_empty());
-        assert_eq!(direct_vectors(vec![direct.clone()]).len(), 1);
-        assert_eq!(run_direct(&direct), Outcome::Bytes(b"a".to_vec()));
-    }
-
-    #[test]
-    fn a_key_event_has_no_direct_call() {
-        let key = Vector::key(
-            "T1",
-            KeyEvent::press(Key::PureText, Mods::NONE).text("a"),
-            Modes::DEFAULT,
-            Expect::Undecided,
-            Source::Spec,
-        );
-        assert!(matches!(run_direct(&key), Outcome::Unrepresentable(_)));
-        assert!(direct_vectors(vec![key]).is_empty());
     }
 }

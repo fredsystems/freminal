@@ -5791,6 +5791,7 @@ The other findings:
 - **Verification:** tests pinning VT52 Ctrl+Shift+a, Super+a and `modifyOtherKeys` 2 Ctrl+a;
   no caller of `to_payload` left in `key_event`.
 - **Scheduling:** 137.23, before `to_payload`'s key arms are removed.
+- **Done** in 137.23.
 
 #### 137.C11 — A bound key's release is forwarded when the binding switched panes
 
@@ -5817,6 +5818,7 @@ The other findings:
   its off-macOS tests; leave record-less Copy/Cut as is and pin it with a test.
 - **Verification:** clippy and machete clean; the pinned test.
 - **Scheduling:** 137.23.
+- **Done** in 137.23.
 
 #### 137.C14 — Two windowing paste paths have no direct test
 
@@ -7140,6 +7142,23 @@ closed target, and the raw drain.
 - Includes 137.C10 (native VT52 rule for `CSI`-only text-key rows) before the deletion, and
   137.C12.
 
+**Done** (2026-12-07). `TerminalInput`, `to_payload`, `KeyEventMeta`, `collect_text`,
+`collect_alt_text` and `us_qwerty_shifted` are deleted; focus reports use
+`FocusReport { Gained, Lost }::encode` (`CSI I` / `CSI O`, S8C1T-aware), sent by a private
+`TerminalState::write_focus_report`; the generic `write` and `TerminalEmulator::write` are gone.
+The GUI's alternate-screen wheel arrows are `KeyEvent`s. 137.C10: in VT52 mode text keys drop the
+modifiers only a `CSI` form can carry (Super, Hyper, Meta; Shift under Ctrl; Ctrl on a key with no
+listed base-layout key) and ignore `modifyOtherKeys`, so no path to the old encoder remains.
+137.C12: the helpers are deleted, `alt_text::text_modifier` holds only the macOS rule, and a
+record-less Copy/Cut is pinned to send nothing. The harness `Vector` holds its `KeyEvent`
+directly (the encoder-direct vectors were each covered by a key-event vector of the same event,
+except `L02/LeftShift/f1`, added). `bench_to_payload` is retired (see the benchmark record);
+`bench_encode_key` is unchanged. `tests/terminal_input_payload.rs` and the other `to_payload`
+pin tests are deleted; each category maps to a `KeyEvent`-level test (functional, control and
+text suites), and the tests with no equivalent were ported (focus reports, the S8C1T and
+Alt-bracket key tests, DECCKM and LNM through the stream, the vttest LNM test). The suite goes
+from 11,976 to 11,620 tests.
+
 ##### 137.24 — After-capture and gate
 
 - **Scope:** no code.
@@ -7205,7 +7224,8 @@ ID.
 | `bench_to_payload` | `legacy_mix`   | 121.07 ns       | −1.2%            |
 | `bench_to_payload` | `kkp_mix`      | 173.89 ns       | −0.2% (n.s.)     |
 
-`bench_encode_key` measures the 137.7 adapter (lowering to `TerminalInput` plus `to_payload`,
+`bench_to_payload` was retired at 137.23 with `TerminalInput::to_payload`; its baseline above
+stays as a record only. `bench_encode_key` measures the 137.7 adapter (lowering to `TerminalInput` plus `to_payload`,
 with the event text cloned into the meta), so its `legacy_mix` and `kkp_mix` sit above
 `bench_to_payload`'s over the same keys. 137.24 gates `bench_encode_key` at 5%.
 

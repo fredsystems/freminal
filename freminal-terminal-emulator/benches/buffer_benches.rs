@@ -16,10 +16,8 @@
 //! - Sustained output at the default 10,000-row scrollback capacity
 //!   (`handle_incoming_data()` with every line feed evicting a row)
 //! - Sixel decoding (`parse_sixel()`) of a 400x300 image
-//! - Keyboard encoding (`TerminalInput::to_payload`) over a representative key
-//!   mix, legacy and kitty-keyboard paths
-//! - Key-event encoding (`KeyEvent::encode`) over the same mix and over a mix
-//!   exercising every kitty-keyboard flag
+//! - Key-event encoding (`KeyEvent::encode`) over a representative key mix and
+//!   over a mix exercising every kitty-keyboard flag
 
 // Benchmark harness, not production code: unwrap/expect on setup is acceptable.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -37,8 +35,8 @@ use freminal_common::buffer_states::{
 use freminal_terminal_emulator::{
     ansi::FreminalAnsiParser,
     input::{
-        EncodeModes, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventMeta, KeyEventType, KeyId,
-        KeyModifiers, KeypadKey, TerminalInput, TerminalInputPayload, TextKey,
+        EncodeModes, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
+        KeypadKey, TerminalInputPayload, TextKey,
     },
     interface::TerminalEmulator,
     state::internal::TerminalState,
@@ -548,76 +546,6 @@ fn bench_parse_sixel(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
-// bench_to_payload — keyboard encoding
-// ---------------------------------------------------------------
-
-/// A representative key mix: printable and control keys, arrows in both
-/// cursor-key modes, modified arrows, Home/End, the `CSI ~` keys, function
-/// keys in the SS3 and CSI forms, and the focus reports.
-fn key_mix() -> Vec<(TerminalInput, Decckm)> {
-    let shift = KeyModifiers {
-        shift: true,
-        ..KeyModifiers::NONE
-    };
-    let none = KeyModifiers::NONE;
-    vec![
-        (TerminalInput::Ascii(b'a'), Decckm::Ansi),
-        (TerminalInput::Ctrl(b'c'), Decckm::Ansi),
-        (TerminalInput::Enter, Decckm::Ansi),
-        (TerminalInput::Backspace, Decckm::Ansi),
-        (TerminalInput::ArrowUp(none), Decckm::Ansi),
-        (TerminalInput::ArrowDown(none), Decckm::Application),
-        (TerminalInput::ArrowLeft(shift), Decckm::Ansi),
-        (TerminalInput::Home(none), Decckm::Application),
-        (TerminalInput::End(none), Decckm::Ansi),
-        (TerminalInput::Delete(none), Decckm::Ansi),
-        (TerminalInput::PageUp(shift), Decckm::Ansi),
-        (TerminalInput::FunctionKey(1, none), Decckm::Ansi),
-        (TerminalInput::FunctionKey(5, none), Decckm::Ansi),
-        (TerminalInput::FunctionKey(9, shift), Decckm::Ansi),
-        (TerminalInput::InFocus, Decckm::Ansi),
-        (TerminalInput::LostFocus, Decckm::Ansi),
-    ]
-}
-
-fn bench_to_payload(c: &mut Criterion) {
-    let keys = key_mix();
-    let mut group = c.benchmark_group("bench_to_payload");
-    group.throughput(Throughput::Elements(
-        u64::try_from(keys.len()).unwrap_or(u64::MAX),
-    ));
-
-    // Legacy path (no kitty-keyboard flags) and kitty path (disambiguate).
-    for (id, kitty_flags) in [("legacy_mix", 0_u32), ("kkp_mix", 1_u32)] {
-        group.bench_function(id, |b| {
-            b.iter(|| {
-                let mut total = 0_usize;
-                for (key, decckm) in &keys {
-                    let payload = std::hint::black_box(key).to_payload(
-                        *decckm,
-                        0,
-                        ApplicationEscapeKey::Reset,
-                        Decbkm::BackarrowSendsDel,
-                        Lnm::LineFeed,
-                        kitty_flags,
-                        S8c1t::SevenBit,
-                        &KeyEventMeta::PRESS,
-                    );
-                    total += match payload {
-                        TerminalInputPayload::Single(_) => 1,
-                        TerminalInputPayload::Many(bytes) => bytes.len(),
-                        TerminalInputPayload::Owned(bytes) => bytes.len(),
-                    };
-                }
-                std::hint::black_box(total)
-            });
-        });
-    }
-
-    group.finish();
-}
-
-// ---------------------------------------------------------------
 // bench_encode_key — key-event encoding
 // ---------------------------------------------------------------
 
@@ -663,7 +591,8 @@ const fn function_key(n: u8) -> FunctionalKey {
     FunctionalKey::F(FunctionKeyNumber::new(n).unwrap())
 }
 
-/// The key mix of `bench_to_payload`, as key events.
+/// A representative key mix: printable and control keys, arrows, Home/End, the
+/// `CSI ~` keys, and function keys in the SS3 and CSI forms.
 fn event_mix() -> Vec<KeyEvent> {
     let shift = KeyModifiers {
         shift: true,
@@ -1543,7 +1472,6 @@ criterion_group!(
         bench_parse_osc9,
         bench_parse_kitty_apc_chunks,
         bench_parse_sixel,
-        bench_to_payload,
         bench_encode_key,
         bench_parse_cup_writes,
         bench_parse_bursty,

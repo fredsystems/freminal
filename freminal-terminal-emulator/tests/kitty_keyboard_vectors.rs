@@ -6,16 +6,12 @@
 //! Golden vectors for key encoding, with a ratchet on the deviations, run at the
 //! encoder level.
 //!
-//! Each vector is a key event (or an encoder call), the terminal modes it is made
-//! under, and the bytes the kitty keyboard protocol specification, xterm's
+//! Each vector is a key event, the terminal modes it is made under, and the bytes the kitty keyboard protocol specification, xterm's
 //! `ctlseqs` or kitty's recorded behaviour give for it. The table, the ratchet and
 //! the vocabulary live in `freminal_terminal_emulator::test_support`, so the GUI
 //! crate can run the same vectors through its real key path against lists of its
-//! own. This harness runs them against the encoder:
-//!
-//! - every key vector goes to `KeyEvent::encode`, against the encoder's lists;
-//! - every vector that calls `TerminalInput::to_payload` directly runs against its
-//!   own list.
+//! own. This harness hands every vector to `KeyEvent::encode`, against the
+//! encoder's lists.
 //!
 //! The ratchet is what makes the table useful while the encoder is still being
 //! fixed:
@@ -48,15 +44,6 @@ const ENCODER_SHIPPED: Lists<'static> = Lists {
     questions: &OPEN_QUESTIONS,
 };
 
-/// The lists for the vectors that call the encoder directly.
-const DIRECT_SHIPPED: Lists<'static> = Lists {
-    known: encoder::DIRECT_DEVIATIONS,
-    open: &[],
-    accepted: &[],
-    unrepresentable: &[],
-    questions: &OPEN_QUESTIONS,
-};
-
 /// The rows the golden-vector table is made of. Every one must appear.
 const TABLE_ROWS: &[&str] = &[
     "A01", "A04", "A05", "A07", "A09", "A10", "A11", "A12", "A13", "A14", "A15", "A16", "A17",
@@ -82,25 +69,9 @@ fn row_of(id: &str) -> &str {
 
 #[test]
 fn every_key_vector_matches_or_is_a_listed_encoder_deviation() {
-    let key_vectors = encoder::key_vectors(vectors::all_vectors());
+    let key_vectors = vectors::all_vectors();
     let failures = check_with(&key_vectors, &ENCODER_SHIPPED, encoder::run);
     assert!(failures.is_empty(), "{}", report(&failures));
-}
-
-#[test]
-fn every_direct_vector_matches_or_is_a_listed_deviation() {
-    let direct = encoder::direct_vectors(vectors::all_vectors());
-    let failures = check_with(&direct, &DIRECT_SHIPPED, encoder::run_direct);
-    assert!(failures.is_empty(), "{}", report(&failures));
-}
-
-#[test]
-fn every_vector_is_run_by_exactly_one_runner() {
-    let all = vectors::all_vectors();
-    let total = all.len();
-    let keys = encoder::key_vectors(all.clone()).len();
-    let direct = encoder::direct_vectors(all).len();
-    assert_eq!(keys + direct, total);
 }
 
 #[test]
@@ -135,8 +106,7 @@ mod harness {
     //! The ratchet and the normaliser, tested on small fake tables so that a change to
     //! the shipped lists cannot hide a defect in the harness.
 
-    use super::encoder::run_direct;
-    use freminal_terminal_emulator::input::{KeyEventMeta, TerminalInput};
+    use super::encoder::run;
     use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
         Expect, Key, KeyEvent, Modes, Mods, Source, Vector,
     };
@@ -145,29 +115,28 @@ mod harness {
         normalise,
     };
 
-    /// Run `vectors` through the direct runner: a key event has no direct call and
-    /// is unrepresentable there, which is what the unrepresentable tests need.
+    /// Run `vectors` through the encoder.
     fn check(vectors: &[Vector], lists: &Lists<'_>) -> Vec<String> {
-        check_with(vectors, lists, run_direct)
+        check_with(vectors, lists, run)
     }
 
     /// A vector that sends `a` as plain text: the encoder produces `a`.
     fn sends_a(id: &str, expected: &[u8]) -> Vector {
-        Vector::encoder(
+        Vector::key(
             id,
-            TerminalInput::Ascii(b'a'),
-            KeyEventMeta::PRESS,
+            KeyEvent::press(Key::PureText, Mods::NONE).text("a"),
             Modes::DEFAULT,
             Expect::Bytes(expected.to_vec()),
             Source::Spec,
         )
     }
 
-    /// A key event the direct runner cannot be given.
-    fn hyper_key(id: &str) -> Vector {
+    /// A key event the encoder cannot be given: `F36` is outside the protocol's
+    /// function keys.
+    fn unrepresentable_key(id: &str) -> Vector {
         Vector::key(
             id,
-            KeyEvent::press(Key::PureText, Mods::HYPER).text("a"),
+            KeyEvent::press(Key::Function(36), Mods::NONE),
             Modes::DEFAULT,
             Expect::Bytes(b"a".to_vec()),
             Source::Spec,
@@ -459,7 +428,7 @@ mod harness {
 
     #[test]
     fn an_unrepresentable_vector_must_be_listed() {
-        let report = failures_with(&[hyper_key("T1")], &NO_LISTS);
+        let report = failures_with(&[unrepresentable_key("T1")], &NO_LISTS);
         assert!(report.contains("not in UNREPRESENTABLE"), "{report}");
     }
 
@@ -479,7 +448,7 @@ mod harness {
             unrepresentable: &listed,
             ..NO_LISTS
         };
-        let report = failures_with(&[hyper_key("T1"), sends_a("T2", b"a")], &lists);
+        let report = failures_with(&[unrepresentable_key("T1"), sends_a("T2", b"a")], &lists);
         assert!(!report.contains("T1"), "{report}");
         assert!(
             report.contains("T2: in UNREPRESENTABLE but now produces"),

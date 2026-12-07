@@ -19,8 +19,8 @@ use freminal_common::terminfo_source::{FREMINAL_TI, parse_terminfo_entry};
 
 use super::TerminalHandler;
 use crate::input::{
-    EncodeModes, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventMeta, KeyEventType, KeyId,
-    KeyModifiers, KeypadKey, TerminalInput, TerminalInputPayload,
+    EncodeModes, FocusReport, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventType, KeyId,
+    KeyModifiers, KeypadKey, TerminalInputPayload,
 };
 
 /// The `TERM` handed to `lookup_termcap` where the test is not about `TN`.
@@ -291,21 +291,6 @@ fn key_bytes(key: FunctionalKey, held: KeyModifiers, under: &EncodeModes) -> Vec
     payload_bytes(event.encode(under))
 }
 
-/// The bytes of a focus report. A focus report is not a key event, so it is
-/// the one `k*` capability that `TerminalInput` still encodes.
-fn focus_report_bytes(input: &TerminalInput) -> Vec<u8> {
-    payload_bytes(input.to_payload(
-        Decckm::Ansi,
-        0,
-        ApplicationEscapeKey::Reset,
-        Decbkm::BackarrowSendsDel,
-        Lnm::LineFeed,
-        0,
-        S8c1t::SevenBit,
-        &KeyEventMeta::PRESS,
-    ))
-}
-
 /// Modifiers for the xterm parameter `n` (`n = 1 + shift + 2 * alt + 4 * ctrl`).
 fn modifiers_for_param(n: u8) -> KeyModifiers {
     let bits = n - 1;
@@ -383,11 +368,14 @@ fn add_plain_keys(expected: &mut KeyCapabilities) {
     ] {
         expect(expected, name, key_bytes(key, mods, &NORMAL));
     }
-    for (name, input) in [
-        ("kxIN", TerminalInput::InFocus),
-        ("kxOUT", TerminalInput::LostFocus),
-    ] {
-        expect(expected, name, focus_report_bytes(&input));
+    // A focus report is not a key event: it is the one `k*` capability that
+    // `FocusReport` encodes.
+    for (name, report) in [("kxIN", FocusReport::Gained), ("kxOUT", FocusReport::Lost)] {
+        expect(
+            expected,
+            name,
+            payload_bytes(report.encode(S8c1t::SevenBit)),
+        );
     }
     for (name, key) in [
         ("khome", FunctionalKey::Home),

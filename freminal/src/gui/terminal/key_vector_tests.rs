@@ -25,7 +25,6 @@ mod deviations;
 mod driver;
 mod emission;
 
-use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{Subject, Vector};
 use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
     Lists, OPEN_QUESTIONS, check_with, report,
 };
@@ -40,17 +39,9 @@ const SHIPPED: Lists<'static> = Lists {
     questions: &OPEN_QUESTIONS,
 };
 
-/// The vectors that are key events: the ones with a GUI path.
-fn key_vectors() -> Vec<Vector> {
-    vectors::all_vectors()
-        .into_iter()
-        .filter(|vector| matches!(vector.subject, Subject::Key(_)))
-        .collect()
-}
-
 #[test]
 fn every_key_vector_matches_or_is_a_listed_gui_deviation() {
-    let failures = check_with(&key_vectors(), &SHIPPED, driver::run);
+    let failures = check_with(&vectors::all_vectors(), &SHIPPED, driver::run);
     assert!(failures.is_empty(), "{}", report(&failures));
 }
 

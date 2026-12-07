@@ -21,10 +21,7 @@
 //! the keypad keys, in ANSI and in VT52 mode. The keys that produce text, and
 //! text delivered with no key, are encoded by the `text` module, from the kitty
 //! keyboard protocol's legacy text key algorithm and its `CSI u` forms with
-//! their alternate keys and associated text. The one event it leaves is a text
-//! key whose `CSI` form VT52 mode cannot parse: that is an adapter, lowered to
-//! the [`TerminalInput`] variant that expresses it most closely and encoded by
-//! [`TerminalInput::to_payload`].
+//! their alternate keys and associated text.
 
 mod functional;
 mod sequence;
@@ -55,8 +52,8 @@ use super::{
     KKP_MEDIA_TRACK_PREVIOUS_CODEPOINT, KKP_MENU_CODEPOINT, KKP_MUTE_VOLUME_CODEPOINT,
     KKP_NUM_LOCK_CODEPOINT, KKP_PAUSE_CODEPOINT, KKP_PRINT_SCREEN_CODEPOINT,
     KKP_RAISE_VOLUME_CODEPOINT, KKP_RIGHT_ALT_CODEPOINT, KKP_RIGHT_CONTROL_CODEPOINT,
-    KKP_RIGHT_SHIFT_CODEPOINT, KKP_RIGHT_SUPER_CODEPOINT, KKP_SCROLL_LOCK_CODEPOINT, KeyEventMeta,
-    KeyEventType, KeyModifiers, TerminalInput, TerminalInputPayload,
+    KKP_RIGHT_SHIFT_CODEPOINT, KKP_RIGHT_SUPER_CODEPOINT, KKP_SCROLL_LOCK_CODEPOINT, KeyEventType,
+    KeyModifiers, TerminalInputPayload,
 };
 
 /// The code point of the left Hyper key, `CSI 57445 u`.
@@ -445,12 +442,10 @@ pub struct KeyEvent {
 /// The terminal modes that decide how a key event is encoded.
 ///
 /// [`EncodeModes::from_snapshot`] reads every field from the terminal's
-/// published snapshot. `meta_sends_escape` is read by the native text-key encoder: Alt text gets the
-/// legacy `ESC` prefix only while `?1036` is set; the VT52 adapter in
-/// [`KeyEvent::encode`] does not read it, and gives Alt text the prefix whatever
-/// `?1036` says. `vt52` is read by the native encoders: in VT52 mode the cursor
-/// keys, `F1` to `F4` and the keypad send the VT52 sequences, and a text key is
-/// encoded as in the legacy family.
+/// published snapshot. `meta_sends_escape` is read by the text-key encoder: Alt
+/// text gets the legacy `ESC` prefix only while `?1036` is set. `vt52` is read by
+/// the encoders: in VT52 mode the cursor keys, `F1` to `F4` and the keypad send
+/// the VT52 sequences, and a text key is encoded as in the legacy family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EncodeModes {
     /// DECCKM: application or ANSI cursor keys.
@@ -495,46 +490,16 @@ impl EncodeModes {
     }
 }
 
-/// The input a Ctrl-modified character lowers to, as the GUI lowers it, or
-/// `None` when the character has no control code.
-///
-/// Only the VT52 adapter reaches it, for the text keys whose `CSI` form VT52 mode
-/// cannot parse.
-///
-/// Letters, `[`, `\`, `]` and space go through [`TerminalInput::Ctrl`], which
-/// the encoder masks to a C0 byte or reports as a key; the digits and `-` / `/`
-/// that have a C0 byte of their own map to it directly.
-fn ctrl_input(c: char) -> Option<TerminalInput> {
-    let byte = u8::try_from(c).ok().filter(u8::is_ascii)?;
-    match byte {
-        b'a'..=b'z' | b'A'..=b'Z' => Some(TerminalInput::Ctrl(byte.to_ascii_uppercase())),
-        b'[' | b']' | b'\\' | b' ' => Some(TerminalInput::Ctrl(byte)),
-        b'-' | b'/' | b'7' => Some(TerminalInput::Ascii(0x1F)),
-        b'2' => Some(TerminalInput::Ascii(0x00)),
-        b'3' => Some(TerminalInput::Ascii(0x1B)),
-        b'4' => Some(TerminalInput::Ascii(0x1C)),
-        b'5' => Some(TerminalInput::Ascii(0x1D)),
-        b'6' => Some(TerminalInput::Ascii(0x1E)),
-        b'8' => Some(TerminalInput::Ascii(0x7F)),
-        _ => None,
-    }
-}
-
 impl KeyEvent {
     /// The bytes to write to the PTY for this event under `modes`.
     ///
     /// The functional keys (navigation, function and system keys, Enter, Tab,
     /// Backspace and Escape, the modifier and lock keys, and the keypad), the
-    /// keys that produce text and text delivered with no key are encoded
-    /// natively, from the kitty keyboard protocol's legacy and non-legacy forms,
-    /// or from the VT52 key table in VT52 mode.
-    ///
-    /// The one adapter left is a text key whose `CSI` form VT52 mode cannot
-    /// parse: it is lowered to the nearest [`TerminalInput`] values and encoded
-    /// by [`TerminalInput::to_payload`] with the event type and text as its
-    /// [`KeyEventMeta`]. Several inputs (a multi-character text event) are
-    /// concatenated into one [`TerminalInputPayload::Owned`]; none gives an
-    /// empty payload.
+    /// keys that produce text and text delivered with no key are encoded from
+    /// the kitty keyboard protocol's legacy and non-legacy forms, or from the
+    /// VT52 key table in VT52 mode. A multi-character text event is one
+    /// [`TerminalInputPayload::Owned`]; an event that sends nothing gives an empty
+    /// payload.
     #[must_use]
     pub fn encode(&self, modes: &EncodeModes) -> TerminalInputPayload {
         match self.key {
@@ -543,77 +508,10 @@ impl KeyEvent {
             KeyId::Functional(key) => {
                 functional::encode(self, key, modes).unwrap_or_else(sequence::nothing)
             }
-            KeyId::Text(key) => text::encode(self, key, modes)
-                .unwrap_or_else(|| self.encode_vt52_text_key(key, modes)),
+            KeyId::Text(key) => text::encode(self, key, modes),
             KeyId::PureText => text::encode_pure_text(self, modes),
         }
     }
-
-    /// A text key in VT52 mode whose `CSI` form that mode cannot parse, as the
-    /// nearest [`TerminalInput`] values encoded by [`TerminalInput::to_payload`].
-    fn encode_vt52_text_key(&self, key: TextKey, modes: &EncodeModes) -> TerminalInputPayload {
-        let inputs = self.lower_text_key(key);
-        let meta = KeyEventMeta {
-            event_type: self.event,
-            associated_text: self.text.as_deref().map(str::to_owned),
-        };
-        let encode_one = |input: &TerminalInput| {
-            input.to_payload(
-                modes.cursor_key_app_mode,
-                modes.modify_other_keys,
-                modes.application_escape_key,
-                modes.backarrow_sends_bs,
-                modes.line_feed_mode,
-                modes.kitty_keyboard_flags,
-                modes.s8c1t,
-                &meta,
-            )
-        };
-        match inputs.as_slice() {
-            [] => sequence::nothing(),
-            [only] => encode_one(only),
-            several => {
-                let mut bytes = Vec::new();
-                for input in several {
-                    match encode_one(input) {
-                        TerminalInputPayload::Single(byte) => bytes.push(byte),
-                        TerminalInputPayload::Many(part) => bytes.extend_from_slice(part),
-                        TerminalInputPayload::Owned(part) => bytes.extend_from_slice(&part),
-                    }
-                }
-                TerminalInputPayload::Owned(bytes)
-            }
-        }
-    }
-
-    /// A text key: Ctrl gives its control code, Alt prefixes the text, anything
-    /// else is the typed text.
-    fn lower_text_key(&self, key: TextKey) -> Vec<TerminalInput> {
-        if self.mods.ctrl {
-            return ctrl_input(key.unshifted)
-                .or_else(|| key.base_layout.and_then(ctrl_input))
-                .into_iter()
-                .collect();
-        }
-        let text = self.text.as_deref().filter(|text| !text.is_empty());
-        if self.mods.alt
-            && let Some(text) = text
-        {
-            return vec![TerminalInput::AltText(text.into())];
-        }
-        text.map_or_else(
-            || {
-                let mut buffer = [0_u8; 4];
-                lower_chars(key.unshifted.encode_utf8(&mut buffer))
-            },
-            lower_chars,
-        )
-    }
-}
-
-/// `text` as one input per character.
-fn lower_chars(text: &str) -> Vec<TerminalInput> {
-    text.chars().map(TerminalInput::from_char).collect()
 }
 
 #[cfg(test)]
@@ -845,121 +743,6 @@ mod tests {
         ];
         for (key, expected) in rows {
             assert_eq!(key.codepoint(), expected, "{key:?}");
-        }
-    }
-
-    /// The event mix `to_payload` is benchmarked on, as the inputs and the key
-    /// events that lower to them. The focus reports are not key events.
-    fn bench_mix() -> Vec<(TerminalInput, KeyEvent, Decckm)> {
-        let none = KeyModifiers::NONE;
-        let f = |n: u8| KeyId::Functional(function_key(n));
-        let k = KeyId::Functional;
-        let mut keyed = vec![
-            (
-                TerminalInput::Ascii(b'a'),
-                KeyEvent {
-                    text: Some("a".into()),
-                    ..event(text_key('a'), none)
-                },
-                Decckm::Ansi,
-            ),
-            (
-                TerminalInput::Ctrl(b'c'),
-                event(text_key('c'), CTRL),
-                Decckm::Ansi,
-            ),
-            (
-                TerminalInput::Enter,
-                event(k(FunctionalKey::Enter), none),
-                Decckm::Ansi,
-            ),
-            (
-                TerminalInput::Backspace,
-                event(k(FunctionalKey::Backspace), none),
-                Decckm::Ansi,
-            ),
-            (
-                TerminalInput::ArrowUp(none),
-                event(k(FunctionalKey::Up), none),
-                Decckm::Ansi,
-            ),
-            (
-                TerminalInput::ArrowDown(none),
-                event(k(FunctionalKey::Down), none),
-                Decckm::Application,
-            ),
-            (
-                TerminalInput::ArrowLeft(SHIFT),
-                event(k(FunctionalKey::Left), SHIFT),
-                Decckm::Ansi,
-            ),
-            (
-                TerminalInput::Home(none),
-                event(k(FunctionalKey::Home), none),
-                Decckm::Application,
-            ),
-            (
-                TerminalInput::End(none),
-                event(k(FunctionalKey::End), none),
-                Decckm::Ansi,
-            ),
-            (
-                TerminalInput::Delete(none),
-                event(k(FunctionalKey::Delete), none),
-                Decckm::Ansi,
-            ),
-            (
-                TerminalInput::PageUp(SHIFT),
-                event(k(FunctionalKey::PageUp), SHIFT),
-                Decckm::Ansi,
-            ),
-        ];
-        for (n, mods) in [(1, none), (5, none), (9, SHIFT)] {
-            keyed.push((
-                TerminalInput::FunctionKey(n, mods),
-                event(f(n), mods),
-                Decckm::Ansi,
-            ));
-        }
-        keyed
-    }
-
-    /// The keys the native encoder owns match `to_payload` on this mix. The
-    /// functional keys match it only without a kitty flag; under flag 1 the
-    /// native encoder deliberately differs (no `SS3`), so those are compared at
-    /// flag 0 only. The text keys of the mix match it at both flags. The bytes
-    /// are compared, not the payload variant.
-    #[test]
-    fn native_encoding_is_byte_identical_to_to_payload_on_the_benchmark_mix() {
-        for flags in [0_u32, 1] {
-            for (input, key_event, decckm) in bench_mix() {
-                let mut encode_modes = modes(flags);
-                encode_modes.cursor_key_app_mode = decckm;
-                if flags != 0
-                    && let KeyId::Functional(key) = key_event.key
-                    && functional::encode(&key_event, key, &encode_modes).is_some()
-                {
-                    continue;
-                }
-                let expected = input.to_payload(
-                    decckm,
-                    0,
-                    ApplicationEscapeKey::Reset,
-                    Decbkm::BackarrowSendsDel,
-                    Lnm::LineFeed,
-                    flags,
-                    S8c1t::SevenBit,
-                    &KeyEventMeta {
-                        event_type: KeyEventType::Press,
-                        associated_text: key_event.text.as_deref().map(str::to_owned),
-                    },
-                );
-                assert_eq!(
-                    payload_bytes(key_event.encode(&encode_modes)),
-                    payload_bytes(expected),
-                    "{key_event:?} at flags {flags}"
-                );
-            }
         }
     }
 

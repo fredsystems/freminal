@@ -62,8 +62,15 @@
 //!   always in VT52 mode, it is the text itself. A repeat or release of it sends
 //!   nothing.
 //!
-//! In VT52 mode no `CSI` form is parsed, so a text key that would be one is
-//! encoded by the adapter in [`KeyEvent::encode`](super::KeyEvent::encode).
+//! In VT52 mode no `CSI` form is parsed, and xterm sends no modifier parameter
+//! there, so a text key is always encoded as the legacy family encodes it, with
+//! the modifiers only a `CSI` form could carry dropped first: Super, Hyper and
+//! Meta, and Shift while Ctrl is held. `modifyOtherKeys` does not apply. Ctrl+Shift+`a`
+//! is `0x01`, Super+`a` is `a`, and Ctrl+`a` stays `0x01` under `modifyOtherKeys`
+//! level 2. A key the algorithm does not list, held with Ctrl and with no listed
+//! key at its position, has no control code and Ctrl is one more modifier only a
+//! `CSI` form could carry, so it is dropped: the key sends its text, and Alt
+//! (while `?1036` is set) adds the `ESC` prefix.
 //!
 //! A plain one-byte press is a single byte; every other sequence is written into
 //! one `Vec`.
@@ -265,10 +272,34 @@ const fn legacy_held(held: KeyModifiers, meta_sends_escape: MetaSendsEscape) -> 
     }
 }
 
+/// `held` with Ctrl dropped.
+const fn without_ctrl(held: Held) -> Held {
+    match held {
+        Held::Ctrl => Held::Plain,
+        Held::CtrlAlt => Held::Alt,
+        other => other,
+    }
+}
+
+/// The modifiers VT52 mode acts on: `mods` without those only a `CSI` form can
+/// carry, which are Super, Hyper, Meta, and Shift while Ctrl is held.
+const fn vt52_held(mods: KeyModifiers) -> KeyModifiers {
+    KeyModifiers {
+        shift: mods.shift && !mods.ctrl,
+        super_key: false,
+        hyper: false,
+        meta: false,
+        ..mods
+    }
+}
+
 /// What the legacy family sends for a press or repeat.
 fn legacy(event: &KeyEvent, key: TextKey, modes: &EncodeModes) -> Legacy {
-    // `modifyOtherKeys` level 2 reports Alt whatever `?1036` says.
-    if modes.modify_other_keys >= MODIFY_OTHER_KEYS_FULL
+    let in_vt52 = matches!(modes.vt52, Decanm::Vt52);
+    // `modifyOtherKeys` level 2 reports Alt whatever `?1036` says. VT52 mode does
+    // not parse its `CSI` form.
+    if !in_vt52
+        && modes.modify_other_keys >= MODIFY_OTHER_KEYS_FULL
         && (event.mods.ctrl || event.mods.alt)
         && let Some(modifier) = legacy_modifier(event.mods)
     {
@@ -277,7 +308,12 @@ fn legacy(event: &KeyEvent, key: TextKey, modes: &EncodeModes) -> Legacy {
             modifier,
         };
     }
-    let pressed = legacy_held(event.mods, modes.meta_sends_escape);
+    let acted_on = if in_vt52 {
+        vt52_held(event.mods)
+    } else {
+        event.mods
+    };
+    let pressed = legacy_held(acted_on, modes.meta_sends_escape);
     let csi_u = Legacy::CsiU {
         code: u32::from(key.unshifted),
         modifier: legacy_modifier(pressed),
@@ -301,7 +337,14 @@ fn legacy(event: &KeyEvent, key: TextKey, modes: &EncodeModes) -> Legacy {
         (Held::Ctrl, Some(base)) => Legacy::Bytes(ctrl_payload(Prefix::Absent, base)),
         (Held::CtrlAlt, Some(base)) => Legacy::Bytes(ctrl_payload(Prefix::Present, base)),
         (Held::Alt | Held::AltShift | Held::Ctrl | Held::CtrlAlt, None) | (Held::AltShift, _) => {
-            csi_u
+            if in_vt52 {
+                // VT52 mode has no `CSI u` to fall back to, and no control code
+                // exists for the key: Ctrl is dropped and the key sends its text,
+                // after `ESC` while Alt is held.
+                Legacy::Bytes(listed(event, key, without_ctrl(held)))
+            } else {
+                csi_u
+            }
         }
     }
 }
@@ -406,23 +449,16 @@ fn modify_other_keys(code: u32, modifier: u16, s8c1t: S8c1t) -> TerminalInputPay
     TerminalInputPayload::Owned(bytes)
 }
 
-/// The bytes of a press or repeat in the legacy family, or `None` for a `CSI`
-/// form in VT52 mode, which the caller encodes.
-fn encode_legacy(
-    event: &KeyEvent,
-    key: TextKey,
-    modes: &EncodeModes,
-) -> Option<TerminalInputPayload> {
+/// The bytes of a press or repeat in the legacy family.
+fn encode_legacy(event: &KeyEvent, key: TextKey, modes: &EncodeModes) -> TerminalInputPayload {
     if event.event == KeyEventType::Release {
-        return Some(nothing());
+        return nothing();
     }
-    let in_vt52 = matches!(modes.vt52, Decanm::Vt52);
     match legacy(event, key, modes) {
-        Legacy::Bytes(payload) => Some(payload),
-        Legacy::CsiU { .. } | Legacy::ModifyOtherKeys { .. } if in_vt52 => None,
+        Legacy::Bytes(payload) => payload,
         // Alternate keys and associated text are not added to the legacy fallback:
         // the escape code is not there because of a kitty flag.
-        Legacy::CsiU { code, modifier } => Some(csi_u(
+        Legacy::CsiU { code, modifier } => csi_u(
             code,
             Alternates::NONE,
             Params {
@@ -431,9 +467,9 @@ fn encode_legacy(
             },
             None,
             modes.s8c1t,
-        )),
+        ),
         Legacy::ModifyOtherKeys { code, modifier } => {
-            Some(modify_other_keys(code, modifier, modes.s8c1t))
+            modify_other_keys(code, modifier, modes.s8c1t)
         }
     }
 }
@@ -492,13 +528,8 @@ fn encode_kitty(event: &KeyEvent, key: TextKey, modes: &EncodeModes) -> Terminal
     )
 }
 
-/// The bytes for `event` of a key that produces text, or `None` for a `CSI` form in
-/// VT52 mode, which the caller encodes.
-pub(super) fn encode(
-    event: &KeyEvent,
-    key: TextKey,
-    modes: &EncodeModes,
-) -> Option<TerminalInputPayload> {
+/// The bytes for `event` of a key that produces text.
+pub(super) fn encode(event: &KeyEvent, key: TextKey, modes: &EncodeModes) -> TerminalInputPayload {
     // The kitty forms are not parsed in VT52 mode, so the legacy family applies.
     let family = if matches!(modes.vt52, Decanm::Vt52) {
         Family::Legacy
@@ -507,7 +538,7 @@ pub(super) fn encode(
     };
     match family {
         Family::Legacy => encode_legacy(event, key, modes),
-        Family::Kitty => Some(encode_kitty(event, key, modes)),
+        Family::Kitty => encode_kitty(event, key, modes),
     }
 }
 
@@ -1793,15 +1824,73 @@ mod tests {
     }
 
     #[test]
-    fn vt52_leaves_a_csi_form_to_the_adapter() {
-        // The adapter masks Ctrl+Shift+a to the Ctrl byte, with no kitty flag.
-        assert_eq!(sent(&letter(CTRL_SHIFT), &vt52(0)), b"\x01");
-        // Level two is a `CSI` form too; the adapter sends the Ctrl byte as `CSI 27`.
+    fn vt52_drops_shift_under_ctrl() {
+        for flags in [0, 1, 8] {
+            assert_eq!(
+                sent(&letter(CTRL_SHIFT), &vt52(flags)),
+                b"\x01",
+                "flags {flags}"
+            );
+        }
+        assert_eq!(
+            sent(&letter(CTRL_SHIFT), &vt52(0)),
+            sent(&letter(CTRL), &vt52(0))
+        );
+    }
+
+    #[test]
+    fn vt52_drops_super_hyper_and_meta() {
+        for mods in [SUPER, HYPER, META] {
+            assert_eq!(sent(&typed_letter(mods), &vt52(0)), b"a", "{mods:?}");
+        }
+        let ctrl_super = KeyModifiers {
+            ctrl: true,
+            super_key: true,
+            ..NONE
+        };
+        assert_eq!(sent(&letter(ctrl_super), &vt52(0)), b"\x01");
+    }
+
+    #[test]
+    fn vt52_ignores_modify_other_keys() {
         let level2 = EncodeModes {
             modify_other_keys: 2,
             ..vt52(0)
         };
-        assert_eq!(sent(&letter(CTRL), &level2), b"\x1b[27;5;97~");
+        assert_eq!(sent(&letter(CTRL), &level2), b"\x01");
+        assert_eq!(sent(&typed_letter(ALT), &level2), b"\x1ba");
+        // ANSI mode still sends the `CSI 27` form.
+        let ansi = with_mok(0, 2);
+        assert_eq!(sent(&letter(CTRL), &ansi), b"\x1b[27;5;97~");
+    }
+
+    #[test]
+    fn vt52_sends_an_unlisted_key_without_a_csi_form() {
+        let umlaut = event(key('ä'), ALT, "ä");
+        assert_eq!(sent(&umlaut, &vt52(0)), b"\x1b\xc3\xa4");
+        assert_eq!(
+            sent(&umlaut, &modes(0)),
+            b"\x1b[228;3u",
+            "ANSI mode keeps the CSI form"
+        );
+        // Ctrl has no control code for the key and is dropped: its text is sent.
+        assert_eq!(sent(&event(key('ä'), CTRL, ""), &vt52(0)), "ä".as_bytes());
+        assert_eq!(sent(&event(key('ä'), CTRL, "ä"), &vt52(0)), "ä".as_bytes());
+        // Ctrl+Alt is Alt once Ctrl is dropped: `ESC` and the text.
+        assert_eq!(
+            sent(&event(key('ä'), CTRL_ALT, "ä"), &vt52(0)),
+            b"\x1b\xc3\xa4"
+        );
+        // While `?1036` is reset Alt is ignored too.
+        let no_meta = EncodeModes {
+            meta_sends_escape: MetaSendsEscape::Reset,
+            ..vt52(0)
+        };
+        assert_eq!(sent(&event(key('ä'), ALT, "ä"), &no_meta), "ä".as_bytes());
+        assert_eq!(
+            sent(&event(key('ä'), CTRL_ALT, "ä"), &no_meta),
+            "ä".as_bytes()
+        );
     }
 
     // ---- Payload shapes ----

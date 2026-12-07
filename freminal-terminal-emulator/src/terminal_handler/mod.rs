@@ -456,7 +456,7 @@ pub struct TerminalHandler {
     /// Level 1: currently behaves like level 0 in this implementation
     /// (Ctrl-key combinations still send C0 control bytes; no extended format).
     /// Level 2: ALL modified keys use the extended-format encoding as implemented
-    /// by `TerminalInput::to_payload`.
+    /// by `KeyEvent::encode`.
     modify_other_keys_level: u8,
     /// Whether Application Escape Key mode (`?7727`) is active.
     ///

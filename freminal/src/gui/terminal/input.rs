@@ -23,7 +23,10 @@ use freminal_common::config::MacosOptionAsAlt;
 use freminal_common::keybindings::{BindingKey, BindingMap, BindingModifiers, KeyAction};
 use freminal_common::send_or_log;
 use freminal_terminal_emulator::{
-    input::{EncodeModes, KeyEventMeta, KeyModifiers, TerminalInput, TerminalInputPayload},
+    input::{
+        EncodeModes, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
+        TerminalInputPayload,
+    },
     io::InputEvent,
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
@@ -713,43 +716,6 @@ pub(super) fn dispatch_binding_action(
     }
 }
 
-/// Collect all bytes from a slice of `TerminalInput` values into a single
-/// `Vec<u8>` and send them as one atomic `InputEvent::Key` to the PTY
-/// consumer thread.
-///
-/// Sending all bytes in a single message is critical for multi-byte
-/// sequences — if each byte were sent as a separate `InputEvent` the PTY
-/// application would receive them as individual characters.
-///
-/// Key events only: mouse reports are not keys and are sent raw with
-/// [`send_mouse_report`].
-///
-/// Encode terminal inputs into raw bytes using the given mode flags.
-///
-/// This is the single source of truth for converting [`TerminalInput`] slices
-/// into the byte sequence that gets sent to the PTY.
-fn encode_terminal_inputs(
-    inputs: &[TerminalInput],
-    modes: &EncodeModes,
-    meta: &KeyEventMeta,
-) -> Vec<u8> {
-    inputs
-        .iter()
-        .flat_map(|input| {
-            payload_bytes(input.to_payload(
-                modes.cursor_key_app_mode,
-                modes.modify_other_keys,
-                modes.application_escape_key,
-                modes.backarrow_sends_bs,
-                modes.line_feed_mode,
-                modes.kitty_keyboard_flags,
-                modes.s8c1t,
-                meta,
-            ))
-        })
-        .collect()
-}
-
 /// The bytes an encoder payload stands for.
 pub(super) fn payload_bytes(payload: TerminalInputPayload) -> Vec<u8> {
     match payload {
@@ -757,29 +723,6 @@ pub(super) fn payload_bytes(payload: TerminalInputPayload) -> Vec<u8> {
         TerminalInputPayload::Many(bs) => bs.to_vec(),
         TerminalInputPayload::Owned(bs) => bs,
     }
-}
-
-/// Encode and send terminal inputs to the PTY consumer thread.
-///
-/// ## Mode parameters
-///
-/// The `modes` parameter bundles all terminal mode flags that affect input
-/// encoding. See [`EncodeModes`] for the individual fields.
-pub(super) fn send_terminal_inputs(
-    inputs: &[TerminalInput],
-    input_tx: &Sender<InputEvent>,
-    modes: &EncodeModes,
-    meta: &KeyEventMeta,
-) {
-    let bytes = encode_terminal_inputs(inputs, modes, meta);
-    if bytes.is_empty() {
-        return;
-    }
-    send_or_log!(
-        input_tx,
-        InputEvent::Key(bytes),
-        "Failed to send key input to PTY consumer"
-    );
 }
 
 /// Send an already-framed mouse report to the PTY consumer thread, raw.
@@ -831,18 +774,25 @@ pub(super) fn handle_scroll_fallback(
         // behaviour: scroll on the alternate screen always sends arrow
         // keys to the PTY, regardless of the ?1007 mode flag.
         let count = abs_lines.approx_as::<usize>().unwrap_or(0).max(1);
-        let key = if lines > 0.0 {
-            TerminalInput::ArrowUp(KeyModifiers::NONE)
-        } else {
-            TerminalInput::ArrowDown(KeyModifiers::NONE)
+        let arrow = KeyEvent {
+            key: KeyId::Functional(if lines > 0.0 {
+                FunctionalKey::Up
+            } else {
+                FunctionalKey::Down
+            }),
+            mods: KeyModifiers::NONE,
+            event: KeyEventType::Press,
+            text: None,
         };
-        for _ in 0..count {
-            send_terminal_inputs(
-                std::slice::from_ref(&key),
-                input_tx,
-                &EncodeModes::from_snapshot(snap),
-                &KeyEventMeta::PRESS,
-            );
+        let bytes = payload_bytes(arrow.encode(&EncodeModes::from_snapshot(snap)));
+        if !bytes.is_empty() {
+            for _ in 0..count {
+                send_or_log!(
+                    input_tx,
+                    InputEvent::Key(bytes.clone()),
+                    "Failed to send key input to PTY consumer"
+                );
+            }
         }
     } else {
         // Primary screen: adjust scroll offset and send to PTY thread.
@@ -2553,7 +2503,10 @@ mod input_modes_s8c1t_tests {
     use super::raw_key_fixtures::numlock_on_key;
     use super::*;
     use freminal_common::buffer_states::modes::{mouse::MouseEncoding, s8c1t::S8c1t};
-    use freminal_terminal_emulator::interface::TerminalEmulator;
+    use freminal_terminal_emulator::{
+        input::{FunctionKeyNumber, TextKey},
+        interface::TerminalEmulator,
+    };
     use winit::keyboard::KeyCode;
 
     #[test]
@@ -2585,34 +2538,71 @@ mod input_modes_s8c1t_tests {
         emu.build_snapshot()
     }
 
-    fn encode_for(snap: &TerminalSnapshot, inputs: &[TerminalInput]) -> Vec<u8> {
-        encode_terminal_inputs(
-            inputs,
-            &EncodeModes::from_snapshot(snap),
-            &KeyEventMeta::PRESS,
-        )
+    fn encode_for(snap: &TerminalSnapshot, key: &KeyEvent) -> Vec<u8> {
+        payload_bytes(key.encode(&EncodeModes::from_snapshot(snap)))
+    }
+
+    fn press(key: KeyId, mods: KeyModifiers, text: Option<&str>) -> KeyEvent {
+        KeyEvent {
+            key,
+            mods,
+            event: KeyEventType::Press,
+            text: text.map(Into::into),
+        }
     }
 
     #[test]
     fn keys_use_the_eight_bit_introducer_after_s8c1t() {
         let seven = snapshot_after(b"\x1b F");
         let eight = snapshot_after(b"\x1b G");
-        let up = [TerminalInput::ArrowUp(KeyModifiers::NONE)];
+        let up = press(
+            KeyId::Functional(FunctionalKey::Up),
+            KeyModifiers::NONE,
+            None,
+        );
         assert_eq!(encode_for(&seven, &up), b"\x1b[A");
         assert_eq!(encode_for(&eight, &up), b"\x9bA");
-        let f1 = [TerminalInput::FunctionKey(1, KeyModifiers::NONE)];
+        let f1 = press(
+            KeyId::Functional(FunctionalKey::F(
+                FunctionKeyNumber::new(1).expect("F1 is a function key"),
+            )),
+            KeyModifiers::NONE,
+            None,
+        );
         assert_eq!(encode_for(&seven, &f1), b"\x1bOP");
         assert_eq!(encode_for(&eight, &f1), b"\x8fP");
     }
 
     #[test]
     fn alt_prefixed_bracket_is_not_an_introducer_in_either_mode() {
+        let alt = KeyModifiers {
+            alt: true,
+            ..KeyModifiers::NONE
+        };
+        let alt_shift = KeyModifiers { shift: true, ..alt };
+        let alt_bracket = press(
+            KeyId::Text(TextKey {
+                unshifted: '[',
+                shifted: None,
+                base_layout: None,
+            }),
+            alt,
+            Some("["),
+        );
+        let alt_o = press(
+            KeyId::Text(TextKey {
+                unshifted: 'o',
+                shifted: Some('O'),
+                base_layout: None,
+            }),
+            alt_shift,
+            Some("O"),
+        );
         for select_mode in [&b"\x1b F"[..], b"\x1b G"] {
             let snap = snapshot_after(select_mode);
-            for text in *b"[O" {
-                let alt_text = [TerminalInput::Ascii(0x1b), TerminalInput::Ascii(text)];
+            for (key, text) in [(&alt_bracket, b'['), (&alt_o, b'O')] {
                 assert_eq!(
-                    encode_for(&snap, &alt_text),
+                    encode_for(&snap, key),
                     [0x1b, text],
                     "{select_mode:?} Alt+{}",
                     char::from(text)
@@ -4693,7 +4683,8 @@ mod mouse_report_raw_path_tests {
     }
 
     /// The alternate-screen wheel-to-arrow conversion sends cursor KEYS, so
-    /// it stays on the key encoder: it honours application cursor-key mode.
+    /// it stays on the key encoder: it honours application cursor-key mode and
+    /// the kitty keyboard flags.
     #[test]
     fn alternate_scroll_arrows_still_go_through_the_key_encoder() {
         let mut snap = snapshot(MouseEncoding::Sgr, 0);
@@ -4702,8 +4693,14 @@ mod mouse_report_raw_path_tests {
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let mut view_state = ViewState::new();
 
+        // Wheel up is Up, wheel down is Down.
         handle_scroll_fallback(16.0, 16.0, &snap, &input_tx, &mut view_state);
+        handle_scroll_fallback(-16.0, 16.0, &snap, &input_tx, &mut view_state);
         snap.cursor_key_app_mode = Decckm::Application;
+        handle_scroll_fallback(16.0, 16.0, &snap, &input_tx, &mut view_state);
+        // Under kitty flag 1 the cursor keys are `CSI`, never `SS3`, whatever
+        // DECCKM says.
+        snap.kitty_keyboard_flags = 1;
         handle_scroll_fallback(16.0, 16.0, &snap, &input_tx, &mut view_state);
 
         let sent: Vec<Vec<u8>> = input_rx
@@ -4713,7 +4710,15 @@ mod mouse_report_raw_path_tests {
                 other => panic!("unexpected input event: {other:?}"),
             })
             .collect();
-        assert_eq!(sent, vec![b"\x1b[A".to_vec(), b"\x1bOA".to_vec()]);
+        assert_eq!(
+            sent,
+            vec![
+                b"\x1b[A".to_vec(),
+                b"\x1b[B".to_vec(),
+                b"\x1bOA".to_vec(),
+                b"\x1b[A".to_vec()
+            ]
+        );
     }
 }
 

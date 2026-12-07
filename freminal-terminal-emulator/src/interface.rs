@@ -45,7 +45,7 @@ type VisibleImages = (
 
 // Re-export input types from `input` so existing `interface::` import paths
 // continue to compile without modification.
-pub use crate::input::{KeyModifiers, TerminalInput, TerminalInputPayload, collect_text};
+pub use crate::input::{KeyModifiers, TerminalInputPayload};
 
 use conv2::ValueFrom;
 
@@ -694,21 +694,10 @@ impl TerminalEmulator {
         self.extra_flatten_rows = 0;
     }
 
-    /// Write to the terminal
-    ///
-    /// # Errors
-    /// Will error if the terminal cannot be locked
-    pub fn write(&self, to_write: &TerminalInput) -> Result<(), InterfaceError> {
-        self.internal
-            .write(to_write)
-            .map_err(|e| InterfaceError::PtySendFailed(e.to_string()))
-    }
-
     /// Write raw bytes directly to the PTY write channel.
     ///
     /// Used by the PTY consumer thread to forward keyboard input bytes that
-    /// arrived via `InputEvent::Key(bytes)` without re-encoding them through
-    /// `TerminalInput`.
+    /// arrived via `InputEvent::Key(bytes)`, already encoded by the GUI.
     ///
     /// # Errors
     /// Returns an error if the send to the PTY write channel fails.
@@ -1785,36 +1774,57 @@ mod tests {
         }
     }
 
-    // ── write (TerminalInput) ────────────────────────────────────────────────
+    // ── key encoding under the modes the terminal publishes ─────────────────
 
-    #[test]
-    fn write_terminal_input_sends_bytes() {
-        let (emu, rx) = TerminalEmulator::new_headless(None);
-        while rx.try_recv().is_ok() {}
+    /// The bytes `key` encodes to under the modes `emu` publishes now.
+    fn encoded_under_published_modes(
+        emu: &mut TerminalEmulator,
+        key: &crate::input::KeyEvent,
+    ) -> Vec<u8> {
+        let modes = crate::input::EncodeModes::from_snapshot(&emu.build_snapshot());
+        match key.encode(&modes) {
+            TerminalInputPayload::Single(byte) => vec![byte],
+            TerminalInputPayload::Many(bytes) => bytes.to_vec(),
+            TerminalInputPayload::Owned(bytes) => bytes,
+        }
+    }
 
-        emu.write(&TerminalInput::Ascii(b'A')).unwrap();
-
-        match rx.try_recv() {
-            Ok(PtyWrite::Write(bytes)) => {
-                assert_eq!(bytes, b"A");
-            }
-            other => panic!("expected PtyWrite::Write with 'A', got: {other:?}"),
+    fn plain_press(key: crate::input::FunctionalKey) -> crate::input::KeyEvent {
+        crate::input::KeyEvent {
+            key: crate::input::KeyId::Functional(key),
+            mods: KeyModifiers::NONE,
+            event: crate::input::KeyEventType::Press,
+            text: None,
         }
     }
 
     #[test]
-    fn write_enter_sends_carriage_return() {
-        let (emu, rx) = TerminalEmulator::new_headless(None);
-        while rx.try_recv().is_ok() {}
+    fn cursor_key_encoding_follows_decckm_and_s8c1t_set_through_the_stream() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let up = plain_press(crate::input::FunctionalKey::Up);
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x1b[A");
 
-        emu.write(&TerminalInput::Enter).unwrap();
+        emu.handle_incoming_data(b"\x1b G");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x9bA");
 
-        match rx.try_recv() {
-            Ok(PtyWrite::Write(bytes)) => {
-                assert!(!bytes.is_empty(), "Enter should produce non-empty bytes");
-            }
-            other => panic!("expected PtyWrite::Write for Enter, got: {other:?}"),
-        }
+        emu.handle_incoming_data(b"\x1b[?1h");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x8fA");
+
+        emu.handle_incoming_data(b"\x1b F");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x1bOA");
+    }
+
+    #[test]
+    fn enter_encoding_follows_lnm_set_through_the_stream() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let enter = plain_press(crate::input::FunctionalKey::Enter);
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r");
+
+        emu.handle_incoming_data(b"\x1b[20h");
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r\n");
+
+        emu.handle_incoming_data(b"\x1b[20l");
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r");
     }
 
     // ── echo_off_atomic ────────────────────────────────────────────────────────

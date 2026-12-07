@@ -40,7 +40,7 @@ use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
-    Modes, Outcome, Subject, Vector, Vt52Mode,
+    Modes, Outcome, Vector, Vt52Mode,
 };
 use freminal_windowing::{KeyRecord, RawKeyEvent, SideModifiers};
 
@@ -187,13 +187,8 @@ fn run_raw(event: RawKeyEvent, snap: &TerminalSnapshot) -> Vec<u8> {
 }
 
 /// What the GUI sends for `vector`.
-///
-/// A vector that calls the encoder directly has no GUI path and is reported as
-/// unrepresentable; the encoder's own harness runs those.
 pub(super) fn run(vector: &Vector) -> Outcome {
-    let Subject::Key(event) = &vector.subject else {
-        return Outcome::Unrepresentable("the vector calls the encoder directly");
-    };
+    let event = &vector.event;
     let snap = snapshot_for(&vector.modes);
     let bytes = match deliver(event) {
         Delivery::Unrepresentable(reason) => return Outcome::Unrepresentable(reason),
