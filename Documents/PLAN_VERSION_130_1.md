@@ -5735,6 +5735,16 @@ OSC 11 override too; the base fill is drawn only under default-background cells 
 grid, so nothing composites twice. The B9 characterisation test is rewritten to the corrected value.
 Verification adds `cargo xtask check-gl-pixel`; `instanced_bg*` within the 5% gate.
 
+**Done.** A cell whose effective background (after SGR 7 and DECSCNM) is the pane's default
+background stays translucent; every other background is opaque at any opacity, under DECSCNM and
+an OSC 11 override too (the sign of the instance alpha marks the translucent ones; no extra draw
+or allocation). The base fill is unchanged (an opaque cell over it reads back its own colour).
+Review fix: the double-reversed cell under DECSCNM below full opacity is drawn opaque (it is not
+the pane's default while DECSCNM is set); the skip rule became its own
+`skipped_background_color`. B9 characterisation test rewritten to the corrected value; 43 pixel
+tests pass. Follow-ups: 136.C15; `DESIGN_DECISIONS.md` still describes opacity as one uniform on
+every background (136.21).
+
 #### 136.17 — Feature-query table re-audit
 
 Scope: `freminal-common/src/buffer_states/kitty_graphics.rs` (`feature_query_value`),
@@ -5745,7 +5755,7 @@ against the delivered behaviour (135.14 ruling) and record the table here.
 
 #### 136.18 — Cleanup entries
 
-Scope: per entry (136.C5, 136.C7, 136.C11, 136.C13, 136.C14).
+Scope: per entry (136.C5, 136.C7, 136.C11, 136.C13, 136.C14, 136.C15).
 
 #### 136.19 — Fuzz coverage
 
@@ -5778,7 +5788,7 @@ too.
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"
 section emptied or rewritten as differences, the feature-query table, as-built rules),
-`Documents/ESCAPE_SEQUENCE_COVERAGE.md` (APC `_G` row, summary row), `Documents/ESCAPE_SEQUENCE_GAPS.md`
+`Documents/ESCAPE_SEQUENCE_COVERAGE.md` (APC `_G` row, summary row), `Documents/DESIGN_DECISIONS.md` (the background-opacity paragraph, from 136.16), `Documents/ESCAPE_SEQUENCE_GAPS.md`
 (the "Kitty graphics placement model and z-layers" row closed or reduced, header date),
 `test-scripts/kitty_graphics.py` (cases for z layers, text over images, relative follow,
 placeholders after CR LF), `config_example.toml` only if a cap became configurable (it does
@@ -5901,6 +5911,16 @@ Verification: `cargo xtask lint-markdown`.
   together with 136.C7's `Arc<InlineImage>`.
 - **Verification:** `bench_kitty_place` improves or holds; placement tests unchanged.
 - **Scheduling:** 136.18 (with 136.C7).
+
+#### 136.C15 — `pane_base_color`'s DECSCNM exception may now be redundant
+
+- **Surfaced:** 136.16 report. Below full opacity under DECSCNM the base fill stays the
+  normal-video colour and the reversed default cells are drawn as translucent instances; with the
+  136.16 rule the exception in `pane_base_color` may no longer be needed.
+- **Approach:** check whether dropping it gives pixel-identical output in every
+  `translucent_base_fill_pixel_tests` case; drop it if so, otherwise record why it stays.
+- **Verification:** the pixel harness; `instanced_bg*` hold.
+- **Scheduling:** 136.18.
 
 ### Size
 

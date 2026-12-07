@@ -934,10 +934,10 @@ mod wasted_work_tests {
 /// what `HeadlessRenderer` drives. There is consequently no "clear
 /// happened" vs "clear was skipped" distinction this harness can even
 /// pose, let alone assert on. Confirming that would require instrumenting
-/// `freminal-windowing`, which is out of scope here. Separately,
-/// `HeadlessRenderer::draw_frame` (`headless.rs`) hardcodes `bg_opacity` to
-/// `1.0` and exposes no way to vary it from `SyntheticFrame` -- the knob
-/// the reproduction needs is therefore not available either.
+/// `freminal-windowing`, which is out of scope here. (The opacity knob the
+/// reproduction needs does exist: `SyntheticFrame::with_opacity_percent`
+/// sets the pane's `background_opacity`, and the translucent-fill tests
+/// use it. The missing half is the clear.)
 #[cfg(test)]
 mod present_region_scissor_tests {
     use super::super::headless::{CursorPresence, SyntheticFrame};
@@ -1065,7 +1065,7 @@ mod present_region_scissor_tests {
 ///
 /// Read the module doc above `present_region_scissor_tests` before reading
 /// this: this harness drives [`HeadlessRenderer`] directly and issues no
-/// `glClear` anywhere, and `bg_opacity` is hardcoded to `1.0`. That is why
+/// `glClear` anywhere. That is why
 /// the test below is built the way it is, rather than actually invoking
 /// two different `PaneFrameDamage` variants (there is nothing in this
 /// renderer that reads that type at all -- it lives in `widget.rs` and
@@ -1828,19 +1828,17 @@ mod decscnm_pixel_tests {
     }
 }
 
-/// With `background_opacity < 1` a cell
-/// background must blend with the window behind the pane exactly once.
+/// With `background_opacity < 1` only default-background cells follow the
+/// pane's opacity; every other cell background is drawn opaque.
 ///
-/// * Normal video draws no base fill, so explicit backgrounds are the colour at
-///   the pane's opacity.
-/// * DECSCNM below full opacity draws no foreground base fill either (it would
-///   sit under every translucent cell and composite with it twice): the cells
-///   draw their own backgrounds over the panel, and the sub-cell remainder is
-///   not reversed. At full opacity the fill is kept.
-/// * **Characterisation:** an OSC 11 override still draws its base fill, so an
-///   explicit background over it is composited twice. That is a known limitation
-///   (fixing it needs blend/stencil control in `gl_facade` or a per-cell base
-///   fill); its test pins today's values so a fix cannot land silently.
+/// * Normal video draws no base fill. A default cell shows what lies beneath
+///   the pane; an explicit background is the colour itself, alpha 1.
+/// * DECSCNM below full opacity draws no foreground base fill: a default cell
+///   draws the reversed default background at the opacity, an explicit
+///   background is opaque, and the sub-cell remainder is not reversed. At
+///   full opacity the fill is kept.
+/// * An OSC 11 override draws its base fill at the opacity; an explicit
+///   background over it replaces it (it is not composited a second time).
 #[cfg(test)]
 mod translucent_base_fill_pixel_tests {
     use super::super::headless::{CursorPresence, EXPLICIT_BACKGROUND, SyntheticFrame};
@@ -1878,14 +1876,18 @@ mod translucent_base_fill_pixel_tests {
 
     /// The premultiplied RGBA8 a colour drawn at `OPACITY_PERCENT` over a
     /// transparent framebuffer reads back as.
-    fn translucent((r, g, b): (u8, u8, u8)) -> [u8; 4] {
-        let scale =
-            |c: u8| u8::try_from((u32::from(c) * u32::from(OPACITY_PERCENT) + 50) / 100).unwrap();
+    fn translucent(rgb: (u8, u8, u8)) -> [u8; 4] {
+        translucent_at(OPACITY_PERCENT, rgb)
+    }
+
+    /// [`translucent`] at an explicit opacity percentage.
+    fn translucent_at(percent: u8, (r, g, b): (u8, u8, u8)) -> [u8; 4] {
+        let scale = |c: u8| u8::try_from((u32::from(c) * u32::from(percent) + 50) / 100).unwrap();
         [
             scale(r),
             scale(g),
             scale(b),
-            u8::try_from((255 * u32::from(OPACITY_PERCENT) + 50) / 100).unwrap(),
+            u8::try_from((255 * u32::from(percent) + 50) / 100).unwrap(),
         ]
     }
 
@@ -1921,29 +1923,36 @@ mod translucent_base_fill_pixel_tests {
         assert!(close, "{what}: expected {expected:?} (+-1), got {actual:?}");
     }
 
+    /// The colour `explicit_rgb` as the opaque pixel it must read back as.
+    fn opaque_explicit() -> [u8; 4] {
+        let (r, g, b) = explicit_rgb();
+        [r, g, b, 255]
+    }
+
     /// The reference: in normal video there is no base fill, the explicit
-    /// cell is the colour at the pane's opacity, and a default cell is
-    /// untouched.
+    /// cell is the colour itself, fully opaque despite the pane's opacity,
+    /// and a default cell is untouched.
     #[test]
-    fn an_explicit_background_in_normal_video_is_the_colour_at_the_panes_opacity() {
+    fn an_explicit_background_in_normal_video_is_opaque() {
         let f = frame().with_explicit_background_cell(CELL.0, CELL.1);
         let Some(captured) = super::tests::capture_or_skip(&f, "translucent-normal") else {
             return;
         };
 
-        assert_close(
+        assert_eq!(
             pixel_at(&captured, CELL),
-            translucent(explicit_rgb()),
-            "explicit cell",
+            opaque_explicit(),
+            "explicit cell"
         );
         assert_eq!(pixel_at(&captured, (0, 0)), [0, 0, 0, 0], "default cell");
     }
 
     /// Under DECSCNM every cell swaps its colours, so an SGR 7 cell over an
     /// explicit background shows that background (the double reversal). Below
-    /// full opacity each cell blends with the panel alone.
+    /// full opacity the explicit cell is opaque and a default cell is the
+    /// reversed default background at the pane's opacity.
     #[test]
-    fn an_explicit_background_under_decscnm_blends_with_the_panel_only() {
+    fn an_explicit_background_under_decscnm_is_opaque() {
         let f = decscnm_frame()
             .with_reversed_cell(CELL.0, CELL.1)
             .with_explicit_background_cell(CELL.0, CELL.1);
@@ -1958,7 +1967,7 @@ mod translucent_base_fill_pixel_tests {
     /// cursor-only arm must produce the cells and the (absent) base fill
     /// exactly as the full draw does.
     #[test]
-    fn a_decscnm_cursor_only_redraw_blends_with_the_panel_only() {
+    fn a_decscnm_cursor_only_redraw_draws_the_same_cells() {
         let f = decscnm_frame()
             .with_reversed_cell(CELL.0, CELL.1)
             .with_explicit_background_cell(CELL.0, CELL.1);
@@ -1979,18 +1988,19 @@ mod translucent_base_fill_pixel_tests {
     }
 
     /// The pixels of [`decscnm_frame`] with an SGR 7 cell and an explicit
-    /// background cell at [`CELL`]: every cell is the translucent colour it
-    /// draws, nothing is composited twice, and the remainder is not reversed.
+    /// background cell at [`CELL`]: a default cell is the translucent
+    /// reversed default background, the explicit cell is its colour at full
+    /// alpha, and the remainder is not reversed.
     fn assert_decscnm_cells(captured: &PixelFrame) {
         assert_close(
             pixel_at(captured, (0, 0)),
             translucent(CATPPUCCIN_MOCHA.foreground),
             "a default cell is the reversed default background at the opacity",
         );
-        assert_close(
+        assert_eq!(
             pixel_at(captured, CELL),
-            translucent(explicit_rgb()),
-            "the explicit background blends with the panel only",
+            opaque_explicit(),
+            "the explicit background is opaque"
         );
         assert_eq!(
             captured.pixel(captured.width - 1, captured.height - 1),
@@ -1999,10 +2009,11 @@ mod translucent_base_fill_pixel_tests {
         );
     }
 
-    /// SGR 7 under DECSCNM draws the default background, which is what lies
-    /// beneath the pane below full opacity, so the cell shows the panel.
+    /// SGR 7 under DECSCNM resolves to the normal-video default background,
+    /// which is not the pane's default while DECSCNM is set, so below full
+    /// opacity the cell is drawn opaque (not translucent, not the panel).
     #[test]
-    fn a_double_reversed_cell_shows_the_panel_below_full_opacity() {
+    fn a_double_reversed_cell_is_the_opaque_default_background_below_full_opacity() {
         let f = frame()
             .with_screen_inversion(ScreenInversion::Reversed)
             .with_reversed_cell(CELL.0, CELL.1);
@@ -2011,7 +2022,8 @@ mod translucent_base_fill_pixel_tests {
             return;
         };
 
-        assert_eq!(pixel_at(&captured, CELL), [0, 0, 0, 0]);
+        let (r, g, b) = CATPPUCCIN_MOCHA.background;
+        assert_eq!(pixel_at(&captured, CELL), [r, g, b, 255]);
         assert_close(
             pixel_at(&captured, (0, 0)),
             translucent(CATPPUCCIN_MOCHA.foreground),
@@ -2040,8 +2052,8 @@ mod translucent_base_fill_pixel_tests {
 
     /// R17: the blend state follows each drawn frame. An opaque first frame
     /// (an OSC 11 fill) and a translucent second frame inside a scissor: the
-    /// second frame's cell composites over the first frame's pixels, and
-    /// nothing outside the scissor changes.
+    /// second frame's translucent default cell composites over the first
+    /// frame's pixels, and nothing outside the scissor changes.
     #[test]
     fn a_translucent_second_frame_blends_over_an_opaque_first_frame() {
         const SCISSOR_CELL: (usize, usize) = (14, 2);
@@ -2049,7 +2061,9 @@ mod translucent_base_fill_pixel_tests {
         let first = SyntheticFrame::new(COLS, ROWS)
             .with_cursor(CursorPresence::Hidden)
             .with_base_fill(Some(FILL));
-        let second = frame().with_explicit_background_cell(SCISSOR_CELL.0, SCISSOR_CELL.1);
+        // Under DECSCNM below full opacity a default cell draws the reversed
+        // default background at the pane's opacity, so it is translucent.
+        let second = frame().with_screen_inversion(ScreenInversion::Reversed);
         let Some(probe) = super::tests::capture_or_skip(&first, "translucent-second-frame") else {
             return;
         };
@@ -2065,7 +2079,7 @@ mod translucent_base_fill_pixel_tests {
         assert_eq!(pixel_at(&before, SCISSOR_CELL), fill, "premise");
         assert_close(
             pixel_at(&after, SCISSOR_CELL),
-            over(translucent(explicit_rgb()), fill),
+            over(translucent(CATPPUCCIN_MOCHA.foreground), fill),
             "inside the scissor the translucent cell blends with the first frame",
         );
         let ix0 = u32::try_from(sx).unwrap();
@@ -2081,9 +2095,11 @@ mod translucent_base_fill_pixel_tests {
     }
 
     /// The same through the OSC 11 override: an explicit background over an
-    /// overridden default background.
+    /// overridden default background replaces it (exactly the explicit
+    /// colour at full alpha, no tint from the fill) while a default cell
+    /// shows the override at the pane's opacity.
     #[test]
-    fn an_explicit_background_over_an_osc_11_override_is_composited_over_it() {
+    fn an_explicit_background_over_an_osc_11_override_replaces_it() {
         let f = frame()
             .with_base_fill(Some([10, 200, 30]))
             .with_explicit_background_cell(CELL.0, CELL.1);
@@ -2097,11 +2113,44 @@ mod translucent_base_fill_pixel_tests {
             fill,
             "a default cell shows the override at the opacity",
         );
-        assert_close(
+        assert_eq!(
             pixel_at(&captured, CELL),
-            over(translucent(explicit_rgb()), fill),
-            "B9: today the explicit background also blends with the OSC 11 fill",
+            opaque_explicit(),
+            "the explicit background is opaque over the OSC 11 fill"
         );
+    }
+
+    /// Several opacities leave an explicit background exactly the same
+    /// pixel, and a default cell follows the opacity, under every kind of
+    /// pane default (none, an OSC 11 override).
+    #[test]
+    fn an_explicit_background_does_not_depend_on_the_opacity() {
+        for opacity_percent in [10_u8, 50, 99] {
+            for fill in [None, Some([10_u8, 200, 30])] {
+                let f = frame()
+                    .with_opacity_percent(opacity_percent)
+                    .with_base_fill(fill)
+                    .with_explicit_background_cell(CELL.0, CELL.1);
+                let Some(captured) =
+                    super::tests::capture_or_skip(&f, "translucent-opacity-independent")
+                else {
+                    return;
+                };
+                assert_eq!(
+                    pixel_at(&captured, CELL),
+                    opaque_explicit(),
+                    "explicit cell at {opacity_percent}% over {fill:?}"
+                );
+                let expected_default = fill.map_or([0, 0, 0, 0], |rgb| {
+                    translucent_at(opacity_percent, rgb.into())
+                });
+                assert_close(
+                    pixel_at(&captured, (0, 0)),
+                    expected_default,
+                    "a default cell follows the opacity",
+                );
+            }
+        }
     }
 
     /// Opaque panes are unaffected: with opacity 1 an explicit cell covers
@@ -2314,6 +2363,30 @@ mod image_layer_pixel_tests {
                 "the glyph pixel ({x}, {y}) is drawn over the image"
             );
         }
+    }
+
+    /// Below full opacity the same holds: an explicit background is opaque, so
+    /// it hides an image under the backgrounds completely (the image does not
+    /// show through it), while a default background still shows the image.
+    #[test]
+    fn an_image_below_the_backgrounds_is_hidden_by_an_opaque_explicit_background() {
+        let frame = base()
+            .with_opacity_percent(50)
+            .with_image(over_both_cells(BELOW_BACKGROUND, RED));
+        let Some(with) = super::tests::capture_or_skip(&frame, "image-below-background-50") else {
+            return;
+        };
+
+        assert_eq!(
+            corner_pixel(&with, EXPLICIT_CELL),
+            explicit_background(),
+            "the opaque explicit background hides the image"
+        );
+        assert_eq!(
+            corner_pixel(&with, DEFAULT_CELL),
+            RED,
+            "a default background shows the image"
+        );
     }
 
     /// Images of all three layers stack in order where they overlap: over the

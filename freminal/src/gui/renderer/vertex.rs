@@ -114,27 +114,17 @@ pub(super) const fn effective_fg(
     }
 }
 
-/// The cell-background colour that is the pane's own default background
-/// under `screen_inversion` at `opacity`, and therefore already lies beneath
-/// the cell.
+/// The colour the pane's base fill paints (and, with no fill needed, the
+/// colour the panel beneath the pane already shows) under `screen_inversion`
+/// at `opacity`. Normal video: the default *background*. DECSCNM at full
+/// opacity: the default *foreground*, because the base fill is the reversed
+/// default background.
 ///
-/// A cell whose effective background is this colour emits no instance: the
-/// pane's base fill (or, when no fill is needed, the panel the pane sits on)
-/// already shows that colour, and drawing it again would only add overdraw
-/// (and double-blend at `background_opacity < 1.0`). Normal video: the
-/// default *background*. DECSCNM at full opacity: the default *foreground*,
-/// because the pane's base fill is the reversed default background.
-///
-/// DECSCNM below full opacity keeps the normal-video base. A foreground fill
-/// would sit under every translucent cell background and composite with it
-/// twice, so the cells draw their own backgrounds over the panel instead (a
-/// default cell is then drawn as the foreground colour) and the sub-cell
-/// remainder is not reversed.
-///
-/// A cell whose effective background is anything else, including the colour
-/// that is the base under the *other* inversion state (SGR 7 under DECSCNM
-/// resolves to `DefaultBackground`), differs from what lies beneath and must
-/// be drawn.
+/// DECSCNM below full opacity keeps the normal-video base: the cells draw
+/// their own backgrounds over the panel instead (a default cell is then drawn
+/// as the foreground colour, translucent) and the sub-cell remainder is not
+/// reversed. Which cell backgrounds that makes redundant is
+/// [`skipped_background_color`].
 #[inline]
 pub(super) const fn pane_base_color(
     screen_inversion: ScreenInversion,
@@ -150,8 +140,64 @@ pub(super) const fn pane_base_color(
     }
 }
 
-/// Whether `color` is `base` (a [`pane_base_color`]): the cell-background
-/// skip test, written as a pattern match rather than `==` so it stays a
+/// The cell-background colour that emits no instance, or `None` when every
+/// cell background is drawn.
+///
+/// A cell whose effective background is this colour is what the base already
+/// shows, so drawing it would only add overdraw. It is [`pane_base_color`]
+/// wherever the base fill paints the pane's default background (normal video,
+/// and DECSCNM at full opacity). DECSCNM below full opacity paints no
+/// reversed fill, so nothing is redundant: the reversed default is drawn as a
+/// translucent default-background cell, and the colour that is the default
+/// background in normal video (SGR 7 under DECSCNM) is not the pane's default
+/// while DECSCNM is set, so it is drawn opaque.
+#[inline]
+const fn skipped_background_color(
+    screen_inversion: ScreenInversion,
+    opacity: f32,
+) -> Option<freminal_common::colors::TerminalColor> {
+    match screen_inversion {
+        ScreenInversion::Reversed if opacity < 1.0 => None,
+        ScreenInversion::Reversed | ScreenInversion::Normal => {
+            Some(pane_base_color(screen_inversion, opacity))
+        }
+    }
+}
+
+/// The cell-background colour that *is* the pane's default background under
+/// `screen_inversion`, at any opacity: the default *background* in normal
+/// video, the default *foreground* under DECSCNM (which swaps the two).
+///
+/// This decides which cell backgrounds follow `background_opacity`: a cell
+/// whose effective background is this colour is a default-background cell
+/// and is translucent; every other background is opaque (see
+/// [`pane_opacity_alpha`]). It differs from [`pane_base_color`] only for
+/// DECSCNM below full opacity, where the base fill is still the normal one
+/// although the pane's default is the reversed one.
+#[inline]
+const fn effective_default_background(
+    screen_inversion: ScreenInversion,
+) -> freminal_common::colors::TerminalColor {
+    match screen_inversion {
+        ScreenInversion::Reversed => freminal_common::colors::TerminalColor::Default,
+        ScreenInversion::Normal => freminal_common::colors::TerminalColor::DefaultBackground,
+    }
+}
+
+/// The alpha a background instance stores to say "scale me by the pane's
+/// opacity".
+///
+/// An instance alpha is never negative otherwise, so the sign carries the
+/// flag and the instance stays [`BG_INSTANCE_FLOATS`] floats wide: a
+/// non-negative alpha is final and opaque to `background_opacity`, a negative
+/// one is its magnitude scaled by `u_bg_opacity` (`bg_inst.frag`).
+#[inline]
+const fn pane_opacity_alpha(alpha: f32) -> f32 {
+    -alpha
+}
+
+/// Whether `color` is `base` (a [`skipped_background_color`] or
+/// [`effective_default_background`]): the cell-background class test, written as a pattern match rather than `==` so it stays a
 /// discriminant test in the per-run hot loop of [`build_background_instances`].
 #[inline]
 const fn is_pane_base_color(
@@ -203,6 +249,10 @@ pub(crate) const VERTS_PER_QUAD: usize = 6;
 pub const CURSOR_QUAD_FLOATS: usize = VERTS_PER_QUAD * DECO_VERTEX_FLOATS;
 
 /// Per-instance data: `col, row, r, g, b, a` — 6 floats per cell instance.
+///
+/// A negative `a` marks a default-background cell: its magnitude is scaled
+/// by the pane's background opacity. A non-negative `a` is final, so every
+/// other background stays opaque at any `background_opacity`.
 pub(crate) const BG_INSTANCE_FLOATS: usize = 6;
 
 // ---------------------------------------------------------------------------
@@ -479,7 +529,8 @@ pub struct BackgroundFrame<'a> {
     pub screen_inversion: ScreenInversion,
     /// The pane's background opacity in `0.0..=1.0`. Selects the pane base
     /// (see `pane_base_color`), which decides which cell backgrounds are
-    /// skipped; it is not applied to colours here.
+    /// skipped; it is not applied to colours here (the instance shader
+    /// applies it, to default-background cells only).
     pub opacity: f32,
 }
 
@@ -487,9 +538,12 @@ pub struct BackgroundFrame<'a> {
 ///
 /// Returns `(bg_instances, deco_verts)`:
 /// - `bg_instances`: flat `Vec<f32>` with `BG_INSTANCE_FLOATS` (6) floats per
-///   cell that has a non-default background.  Each instance is
-///   `(col, row, r, g, b, a)`.  Uploaded to the instance VBO and drawn with
-///   `draw_arrays_instanced`.
+///   cell that has a background the pane does not already show.  Each
+///   instance is `(col, row, r, g, b, a)`.  Uploaded to the instance VBO and
+///   drawn with `draw_arrays_instanced`.  `a` is final (opaque at any
+///   `background_opacity`) except on a default-background cell that is still
+///   drawn (DECSCNM below full opacity), where it is negated to mark "scale by
+///   the pane opacity" (the shader, `bg_inst.frag`, reads the sign).
 /// - `deco_verts`: flat `Vec<f32>` with `DECO_VERTEX_FLOATS` (6) floats per
 ///   vertex.  Contains underline, strikethrough, selection highlight, and
 ///   cursor quads.  Uploaded to the decoration VBO and drawn with a plain
@@ -531,7 +585,8 @@ pub fn build_background_instances(
     let term_width_cols = frame.term_width_cols;
     let colors = frame.colors;
     let screen_inversion = frame.screen_inversion;
-    let base_color = pane_base_color(screen_inversion, frame.opacity);
+    let skipped_color = skipped_background_color(screen_inversion, frame.opacity);
+    let default_background = effective_default_background(screen_inversion);
     // Reuse existing heap allocations — clear but keep capacity.
     instances.clear();
     deco.clear();
@@ -557,8 +612,10 @@ pub fn build_background_instances(
             // already shows it. That is the default background in normal
             // video and the default foreground under opaque DECSCNM; the
             // other one (SGR 7 under DECSCNM) differs from the base and is
-            // drawn.
-            if is_pane_base_color(bg_color_raw, base_color) {
+            // drawn. Below full opacity DECSCNM skips nothing.
+            if let Some(skipped) = skipped_color
+                && is_pane_base_color(bg_color_raw, skipped)
+            {
                 continue;
             }
 
@@ -571,7 +628,13 @@ pub fn build_background_instances(
             let rgba = match last_bg {
                 Some((color, faint, rgba)) if color == bg_color_raw && faint == is_faint => rgba,
                 _ => {
-                    let rgba = internal_color_to_gl_core(bg_color_raw, is_faint, colors);
+                    let mut rgba = internal_color_to_gl_core(bg_color_raw, is_faint, colors);
+                    // Only a default-background cell follows the pane's
+                    // opacity; any other background is opaque. The class is
+                    // a function of the colour, so it rides in the memo.
+                    if is_pane_base_color(bg_color_raw, default_background) {
+                        rgba[3] = pane_opacity_alpha(rgba[3]);
+                    }
                     last_bg = Some((bg_color_raw, is_faint, rgba));
                     rgba
                 }
@@ -2952,24 +3015,137 @@ mod tests {
     #[test]
     fn bg_decscnm_below_full_opacity_draws_the_default_cell_over_the_panel() {
         // Below full opacity there is no foreground base fill, so a default
-        // cell under DECSCNM draws its own (foreground-coloured) background
-        // and blends with the panel once.
+        // cell under DECSCNM draws its own (foreground-coloured) background.
+        // It is a default-background cell, so it follows the pane's opacity
+        // (negative alpha).
         let line = make_line(1, 8.0, default_colors(), FontDecorationFlags::empty());
         let colors = overridden_colors(&[], &[(DynamicColorSlot::Foreground, (7, 8, 9))]);
         let (bg, _) = bg_with_colors_at(&[line], &colors, None, ScreenInversion::Reversed, 0.5);
         assert_eq!(bg.len(), BG_INSTANCE_FLOATS);
-        assert_eq!(&bg[2..6], rgba((7, 8, 9)).as_slice());
+        let [r, g, b, _] = rgba((7, 8, 9));
+        assert_same_rgba(
+            [bg[2], bg[3], bg[4], bg[5]],
+            [r, g, b, -1.0],
+            "a default-background cell carries the pane-opacity marker",
+        );
+    }
+
+    /// The alpha of the single instance `bg_with_colors_at` builds for a
+    /// one-cell line with `cell_colors`.
+    fn only_instance_alpha(
+        cell_colors: StateColors,
+        decorations: FontDecorationFlags,
+        screen_inversion: ScreenInversion,
+        opacity: f32,
+    ) -> f32 {
+        let line = make_line(1, 8.0, cell_colors, decorations);
+        let colors = overridden_colors(&[], &[]);
+        let (bg, _) = bg_with_colors_at(&[line], &colors, None, screen_inversion, opacity);
+        assert_eq!(bg.len(), BG_INSTANCE_FLOATS, "one cell instance");
+        bg[5]
     }
 
     #[test]
-    fn bg_decscnm_below_full_opacity_skips_the_double_reversed_cell() {
-        // SGR 7 under DECSCNM resolves to the default background, which is
-        // what lies beneath the pane when no foreground fill is drawn.
+    fn bg_explicit_backgrounds_are_final_opaque_alpha_at_any_opacity() {
+        // Every non-default background -- named, palette, truecolour, and the
+        // SGR 7 reverse of a default-foreground cell -- stores a plain
+        // non-negative alpha, which the shader leaves untouched.
+        let explicit = [
+            default_colors().with_background_color(TerminalColor::Red),
+            default_colors().with_background_color(TerminalColor::PaletteIndex(200)),
+            default_colors().with_background_color(TerminalColor::Custom(1, 2, 3)),
+            default_colors().with_reverse_video(ReverseVideo::On),
+        ];
+        for colors in explicit {
+            for opacity in [0.0, 0.5, 1.0] {
+                let alpha = only_instance_alpha(
+                    colors,
+                    FontDecorationFlags::empty(),
+                    ScreenInversion::Normal,
+                    opacity,
+                );
+                assert_eq!(
+                    alpha.to_bits(),
+                    1.0_f32.to_bits(),
+                    "{colors:?} at {opacity}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bg_a_faint_explicit_background_keeps_its_faint_alpha_and_is_not_opacity_scaled() {
+        let mut flags = FontDecorationFlags::empty();
+        flags.insert(FontDecorations::Faint);
+        let alpha = only_instance_alpha(
+            default_colors().with_background_color(TerminalColor::Red),
+            flags,
+            ScreenInversion::Normal,
+            0.5,
+        );
+        assert_eq!(alpha.to_bits(), 0.5_f32.to_bits());
+    }
+
+    #[test]
+    fn bg_decscnm_explicit_backgrounds_are_opaque_and_the_reversed_default_is_not() {
+        // Under DECSCNM the effective background is the cell's foreground: a
+        // Red foreground is an explicit (opaque) background, and the default
+        // foreground is the reversed default background (opacity-scaled).
+        let opaque = only_instance_alpha(
+            default_colors().with_color(TerminalColor::Red),
+            FontDecorationFlags::empty(),
+            ScreenInversion::Reversed,
+            0.5,
+        );
+        assert_eq!(opaque.to_bits(), 1.0_f32.to_bits());
+        let reversed_default = only_instance_alpha(
+            default_colors(),
+            FontDecorationFlags::empty(),
+            ScreenInversion::Reversed,
+            0.5,
+        );
+        assert_eq!(reversed_default.to_bits(), (-1.0_f32).to_bits());
+    }
+
+    #[test]
+    fn effective_default_background_is_the_swapped_default_under_decscnm() {
+        assert_eq!(
+            effective_default_background(ScreenInversion::Normal),
+            TerminalColor::DefaultBackground
+        );
+        assert_eq!(
+            effective_default_background(ScreenInversion::Reversed),
+            TerminalColor::Default
+        );
+    }
+
+    #[test]
+    fn pane_opacity_alpha_marks_with_the_sign_and_keeps_the_magnitude() {
+        assert_eq!(pane_opacity_alpha(1.0).to_bits(), (-1.0_f32).to_bits());
+        assert_eq!(pane_opacity_alpha(0.5).to_bits(), (-0.5_f32).to_bits());
+    }
+
+    #[test]
+    fn bg_decscnm_below_full_opacity_draws_the_double_reversed_cell_opaque() {
+        // SGR 7 under DECSCNM resolves to the normal-video default
+        // background, which is not the pane's default while DECSCNM is set
+        // (that is the foreground), so the cell is drawn, opaque.
         let reversed = default_colors().with_reverse_video(ReverseVideo::On);
         let line = make_line(1, 8.0, reversed, FontDecorationFlags::empty());
-        let colors = overridden_colors(&[], &[]);
+        let colors = overridden_colors(&[], &[(DynamicColorSlot::Background, (1, 2, 3))]);
         let (bg, _) = bg_with_colors_at(&[line], &colors, None, ScreenInversion::Reversed, 0.5);
-        assert!(bg.is_empty(), "the panel already shows this colour");
+        assert_eq!(bg.len(), BG_INSTANCE_FLOATS);
+        assert_eq!(&bg[2..6], rgba((1, 2, 3)).as_slice());
+    }
+
+    #[test]
+    fn bg_decscnm_at_full_opacity_still_draws_the_double_reversed_cell() {
+        let reversed = default_colors().with_reverse_video(ReverseVideo::On);
+        let line = make_line(1, 8.0, reversed, FontDecorationFlags::empty());
+        let colors = overridden_colors(&[], &[(DynamicColorSlot::Background, (1, 2, 3))]);
+        let (bg, _) = bg_with_colors_at(&[line], &colors, None, ScreenInversion::Reversed, 1.0);
+        assert_eq!(bg.len(), BG_INSTANCE_FLOATS);
+        assert_eq!(&bg[2..6], rgba((1, 2, 3)).as_slice());
     }
 
     #[test]
@@ -2987,7 +3163,7 @@ mod tests {
     }
 
     #[test]
-    fn the_skip_test_agrees_with_pane_base_color_for_every_colour() {
+    fn the_skip_test_agrees_with_skipped_background_color_for_every_colour() {
         let colors = [
             TerminalColor::Default,
             TerminalColor::DefaultBackground,
@@ -3001,15 +3177,37 @@ mod tests {
         ];
         for inversion in [ScreenInversion::Normal, ScreenInversion::Reversed] {
             for opacity in [0.0, 0.5, 1.0] {
-                let base = pane_base_color(inversion, opacity);
+                let skipped = skipped_background_color(inversion, opacity);
                 for color in colors {
                     assert_eq!(
-                        is_pane_base_color(color, base),
-                        color == base,
+                        skipped.is_some_and(|base| is_pane_base_color(color, base)),
+                        skipped == Some(color),
                         "{color:?} under {inversion:?} at {opacity}"
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn skipped_background_color_is_the_base_except_below_full_opacity_decscnm() {
+        for opacity in [0.0, 0.5, 0.99, 1.0] {
+            assert_eq!(
+                skipped_background_color(ScreenInversion::Normal, opacity),
+                Some(TerminalColor::DefaultBackground),
+                "normal video at {opacity}"
+            );
+        }
+        assert_eq!(
+            skipped_background_color(ScreenInversion::Reversed, 1.0),
+            Some(TerminalColor::Default)
+        );
+        for opacity in [0.0, 0.5, 0.99] {
+            assert_eq!(
+                skipped_background_color(ScreenInversion::Reversed, opacity),
+                None,
+                "DECSCNM at {opacity} skips nothing"
+            );
         }
     }
 
