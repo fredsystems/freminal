@@ -330,7 +330,17 @@ fn push_curly_underline(deco: &mut Vec<f32>, p: &UnderlineParams, y: f32, thick:
         // once and shared with the next strip.  Edge 0 is `cx` exactly.
         let mut sx = cx;
         for (k, &(y_min, y_max)) in bands.iter().enumerate() {
-            let ex = p.cell_width.mul_add(gl_f32(k + 1) / segs, cx);
+            // The last strip ends at `k + 1 == CURLY_SEGMENTS`, where the
+            // fraction is exactly 1.0 (`segs` is the exactly representable
+            // 8.0) and `fma(w, 1.0, cx)` rounds `w + cx` once, so a plain add
+            // gives the same bits.  Naming it lets the unrolled loop drop one
+            // fused multiply-add (a library call on targets without a
+            // baseline FMA instruction) per cell.
+            let ex = if k + 1 == CURLY_SEGMENTS {
+                p.cell_width + cx
+            } else {
+                p.cell_width.mul_add(gl_f32(k + 1) / segs, cx)
+            };
             push_quad(deco, sx, y_min, ex, y_max, p.color);
             sx = ex;
         }
@@ -1276,6 +1286,48 @@ mod decoration_geometry {
                         pair[1].x0.to_bits(),
                         "strip gap in cell {cell} at width {cell_width}"
                     );
+                }
+            }
+        }
+    }
+
+    /// The strip edges of a curly underline are `cx + cw * (k + 1) / 8` as one
+    /// fused multiply-add, where `cx` is the cell origin.  The final edge of a
+    /// cell is computed as a plain add; it must still be bit-identical to the
+    /// fused form for fractional cell widths and offsets.
+    #[test]
+    fn curly_strip_edges_are_bit_identical_to_the_fused_formula() {
+        for cell_width in [7.3_f32, 9.75, 13.0] {
+            for x0 in [0.0_f32, 5.5, 123.25] {
+                let cells = 3;
+                let params = UnderlineParams {
+                    x0,
+                    x1: cell_width.mul_add(gl_f32(cells), x0),
+                    top: 0.0,
+                    cell_height: 16.0,
+                    cell_width,
+                    raw_y: 13.0,
+                    stroke: 1.0,
+                    color: [1.0, 0.0, 0.0, 1.0],
+                };
+                let mut deco = Vec::new();
+                push_curly_underline(&mut deco, &params, 13.0, 1.0);
+                let quads = decode_quads(&deco);
+                assert_eq!(quads.len(), cells * CURLY_SEGMENTS);
+
+                for cell in 0..cells {
+                    let cx = cell_width.mul_add(gl_f32(cell), x0);
+                    let mut start = cx;
+                    for k in 0..CURLY_SEGMENTS {
+                        let end = cell_width.mul_add(gl_f32(k + 1) / 8.0, cx);
+                        let q = quads[cell * CURLY_SEGMENTS + k];
+                        assert_eq!(
+                            (q.x0.to_bits(), q.x1.to_bits()),
+                            (start.to_bits(), end.to_bits()),
+                            "cell {cell} strip {k} at width {cell_width}, x0 {x0}"
+                        );
+                        start = end;
+                    }
                 }
             }
         }
