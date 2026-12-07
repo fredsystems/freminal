@@ -5436,6 +5436,17 @@ placeholders do not inherit; split-chunk diacritic; the 135.C9 verification; pid
 virtual placement; SGR 31 id; an unknown mark in the row slot; a placeholder before its virtual
 placement exists shows once it is registered.
 
+**Done.** The handler's placeholder routing, `handle_placeholder_char`,
+`resolve_placeholder_diacritics`, `prev_placeholder` and the common crate's unused helpers are
+deleted; U+10EEEE clusters take the ordinary text path; the virtual-parent cell-scan fallback is
+gone (origins come from runs only); `freminal/src/gui/shaping.rs` shapes a placeholder cell as a
+space of its width (background kept). A parent key with placement id 0 now follows the image's
+newest virtual placement (the store's rule), so a placeholder naming an unregistered placement id
+contributes nothing (one test rewritten for that). `set_image_cell_at` has no production caller
+left; it goes with `Cell::image` in 136.15. `d=a` still removes virtual placements until 136.13.
+136.C3, 136.C8 (for `d=z`) and 134.C9 closed. Shaping changed: 136.20 adds `shaping_ligatures`
+and `shaping_crossframe`, measured against the base worktree.
+
 #### 136.13 — The delete family on the store (Task 135 part B)
 
 Scope: `GK` (`handle_kitty_delete*`, `free_image_if_unreferenced`, cascade helpers),
@@ -5532,6 +5543,9 @@ capture" and waits for the orchestrator's go); table with means and 95% CIs, ver
 Every image-bearing snapshot comparison here uses the same method on both sides: the
 `before_136` numbers for those groups are re-measured from a base worktree (`2eb2e1da`) carrying
 the same bench code as HEAD, not taken from the 136.2 table.
+Groups absent from `before_136` whose code changed in this task (`shaping_ligatures`,
+`shaping_crossframe`, from 136.12b's placeholder shaping) are measured against that base worktree
+too.
 
 #### 136.21 — Documentation
 
@@ -5564,7 +5578,7 @@ Verification: `cargo xtask lint-markdown`.
   fold-extra rows is gated out of the snapshot.
 - **Scheduling:** 136.8 (the gate is replaced by the generation-cached list; a test pins it).
 
-#### 136.C3 — `prev_placeholder` doc claims a reset on newline and cursor motion
+#### 136.C3 — `prev_placeholder` doc claims a reset on newline and cursor motion (closed in 136.12b)
 
 - **Surfaced:** recon (`MOD` 424-427). Wrong doc on state that 136.12 deletes.
 - **Scheduling:** 136.12 (closed by deletion).

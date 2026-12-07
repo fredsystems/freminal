@@ -129,7 +129,6 @@ impl TerminalHandler {
             progress_updated_at,
             multipart_state,
             kitty_transfer,
-            prev_placeholder,
             cell_pixel_width: _, // font metrics, not terminal state: survives both
             cell_pixel_height: _, // font metrics, not terminal state: survives both
             cell_size_knowledge: _, // describes the font metrics above: survives both
@@ -189,7 +188,6 @@ impl TerminalHandler {
                 *kitty_transfer = KittyTransfer::Idle;
                 // Both screens' placement stores (relative and virtual
                 // placements included) are emptied by `buffer.full_reset()`.
-                *prev_placeholder = None;
                 *application_escape_key = ApplicationEscapeKey::Reset;
                 *in_band_resize_enabled = InBandResizeMode::Reset;
                 *sixel_display_mode = Decsdm::ScrollingMode;

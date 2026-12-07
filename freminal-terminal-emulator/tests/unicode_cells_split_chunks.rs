@@ -553,30 +553,68 @@ fn a_discarded_mark_does_not_change_what_rep_repeats() {
     assert_eq!(row_cells(&state, 1), cells(&[("a", Narrow), ("a", Narrow)]));
 }
 
+/// The colour that names image 1 (24-bit, blue byte 1), then a placeholder.
+const PLACEHOLDER_PREFIX: &str = "a\x1b[38;2;0;0;1m";
+
 #[test]
-fn a_mark_dropped_by_an_image_cell_does_not_change_what_rep_repeats() {
-    // A Unicode-placeholder cell is an image cell; a mark arriving after it
-    // attaches to it and is dropped, so nothing was drawn for REP to repeat.
+fn a_late_mark_on_a_placeholder_attaches_to_its_cell_however_the_text_is_split() {
+    // A Unicode placeholder is ordinary text: a mark arriving after it joins
+    // its cell, in one chunk, in two, or with an SGR between them.
+    assert_split_outcome(
+        WIDTH,
+        PLACEHOLDER_PREFIX,
+        "\u{10EEEE}\u{0305}",
+        "\u{030D}",
+        &[&[("a", Narrow), ("\u{10EEEE}\u{0305}\u{030D}", Narrow)]],
+        (2, 0),
+    );
+}
+
+#[test]
+fn a_late_mark_changes_the_tile_a_placeholder_shows() {
     let (mut state, _rx) = make_state(WIDTH);
     state.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,i=1,U=1,c=4,r=4,q=2;AAAA\x1b\\");
-    state.handle_incoming_data(b"a\x1b[38;2;0;0;1m");
+    state.handle_incoming_data(PLACEHOLDER_PREFIX.as_bytes());
     state.handle_incoming_data("\u{10EEEE}\u{0305}".as_bytes());
-    let buffer = state.handler.buffer();
-    assert!(
-        buffer.rows()[0].cells()[1].image_placement().is_some(),
-        "the placeholder is an image cell"
-    );
-    let before = row_cells(&state, 0);
 
+    // Cell (0, 1): the row mark names row 0 and, with nothing to its left to
+    // continue from, column 0.
+    let tile = |state: &TerminalState| {
+        state.handler.visible_image_placements(0)[1]
+            .as_ref()
+            .map(|p| (p.image_id, p.row_in_image, p.col_in_image))
+    };
+    assert_eq!(tile(&state), Some((1, 0, 0)));
+
+    // The next chunk is only the column mark (table index 1): it attaches to
+    // the same cell, which now names column 1.
     state.handle_incoming_data("\u{030D}".as_bytes());
-    assert_eq!(row_cells(&state, 0), before, "the mark drew nothing");
-    state.handle_incoming_data(b"\x1b[2b");
 
-    // The image cell reads as a blank here; the repeats follow it.
+    assert_eq!(tile(&state), Some((1, 0, 1)));
     assert_eq!(
         row_cells(&state, 0),
-        cells(&[("a", Narrow), (" ", Narrow), ("a", Narrow), ("a", Narrow)]),
-        "REP repeats the last drawn character, not the dropped mark"
+        cells(&[("a", Narrow), ("\u{10EEEE}\u{0305}\u{030D}", Narrow)])
+    );
+}
+
+#[test]
+fn rep_after_a_late_mark_on_a_placeholder_repeats_the_placeholder_with_its_marks() {
+    let (mut state, _rx) = make_state(WIDTH);
+    state.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,i=1,U=1,c=4,r=4,q=2;AAAA\x1b\\");
+    state.handle_incoming_data(PLACEHOLDER_PREFIX.as_bytes());
+    state.handle_incoming_data("\u{10EEEE}\u{0305}".as_bytes());
+    state.handle_incoming_data("\u{030D}".as_bytes());
+    state.handle_incoming_data(b"\x1b[2b");
+
+    assert_eq!(
+        row_cells(&state, 0),
+        cells(&[
+            ("a", Narrow),
+            ("\u{10EEEE}\u{0305}\u{030D}", Narrow),
+            ("\u{10EEEE}\u{0305}\u{030D}", Narrow),
+            ("\u{10EEEE}\u{0305}\u{030D}", Narrow),
+        ]),
+        "REP repeats the cell as it now is, mark included"
     );
 }
 

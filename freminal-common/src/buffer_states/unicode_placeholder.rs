@@ -70,94 +70,6 @@ pub(crate) fn diacritic_to_index(codepoint: u32) -> Option<u16> {
         .and_then(|i| u16::try_from(i).ok())
 }
 
-/// Parsed data from a Kitty Unicode placeholder grapheme.
-///
-/// Extracted from a single grapheme cluster beginning with U+10EEEE followed
-/// by 0–3 combining diacritics encoding row, column, and optional image ID
-/// MSB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlaceholderDiacritics {
-    /// Row index within the image (from the 1st diacritic, or 0 if absent).
-    pub row: u16,
-    /// Column index within the image (from the 2nd diacritic, or 0 if absent).
-    pub col: u16,
-    /// Most-significant byte of the image ID (from the 3rd diacritic, or 0).
-    pub id_msb: u16,
-    /// How many diacritics were present (0, 1, 2, or 3).
-    pub diacritic_count: u8,
-}
-
-/// Parse the combining diacritics that follow U+10EEEE in a grapheme cluster.
-///
-/// `bytes` is the full UTF-8 byte sequence of the grapheme cluster (including
-/// the leading U+10EEEE bytes). Returns `None` if the bytes don't start with
-/// the placeholder character.
-#[must_use]
-pub fn parse_placeholder_diacritics(bytes: &[u8]) -> Option<PlaceholderDiacritics> {
-    // Must start with U+10EEEE (4 bytes: F4 8E BB AE).
-    if bytes.len() < 4 || bytes[..4] != PLACEHOLDER_UTF8 {
-        return None;
-    }
-
-    let remaining = &bytes[4..];
-    // The remaining bytes are combining diacritics encoded as UTF-8 chars.
-    let s = std::str::from_utf8(remaining).ok()?;
-
-    let mut row: u16 = 0;
-    let mut col: u16 = 0;
-    let mut id_msb: u16 = 0;
-    let mut count: u8 = 0;
-
-    for ch in s.chars() {
-        let idx = diacritic_to_index(u32::from(ch))?;
-        match count {
-            0 => row = idx,
-            1 => col = idx,
-            2 => id_msb = idx,
-            _ => break, // Ignore any further diacritics.
-        }
-        count += 1;
-    }
-
-    Some(PlaceholderDiacritics {
-        row,
-        col,
-        id_msb,
-        diacritic_count: count,
-    })
-}
-
-/// Extract a 24-bit image ID from a `TerminalColor` foreground value.
-///
-/// - `Custom(r, g, b)` → `(r << 16) | (g << 8) | b`
-/// - `PaletteIndex(n)` → `n` (8-bit ID)
-/// - Named colors / defaults → 0 (no image)
-#[must_use]
-pub fn color_to_image_id(color: &TerminalColor) -> u32 {
-    match color {
-        TerminalColor::Custom(r, g, b) => {
-            (u32::from(*r) << 16) | (u32::from(*g) << 8) | u32::from(*b)
-        }
-        TerminalColor::PaletteIndex(n) => u32::from(*n),
-        _ => 0,
-    }
-}
-
-/// Extract a placement ID from a `TerminalColor` underline color value.
-///
-/// Same encoding as `color_to_image_id` but for the underline color field.
-#[must_use]
-pub fn color_to_placement_id(color: &TerminalColor) -> u32 {
-    match color {
-        TerminalColor::Custom(r, g, b) => {
-            (u32::from(*r) << 16) | (u32::from(*g) << 8) | u32::from(*b)
-        }
-        TerminalColor::PaletteIndex(n) => u32::from(*n),
-        // DefaultUnderlineColor means placement_id = 0 (any virtual placement).
-        _ => 0,
-    }
-}
-
 /// Returns `true` if the given UTF-8 byte slice starts with the Kitty
 /// placeholder character U+10EEEE.
 #[must_use]
@@ -408,62 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_placeholder_no_diacritics() {
-        let result = parse_placeholder_diacritics(&PLACEHOLDER_UTF8);
-        assert_eq!(
-            result,
-            Some(PlaceholderDiacritics {
-                row: 0,
-                col: 0,
-                id_msb: 0,
-                diacritic_count: 0,
-            })
-        );
-    }
-
-    #[test]
-    fn test_parse_placeholder_one_diacritic() {
-        // U+10EEEE followed by U+030E (index 2 = row 2)
-        let mut bytes = PLACEHOLDER_UTF8.to_vec();
-        bytes.extend_from_slice("\u{030E}".as_bytes());
-        let result = parse_placeholder_diacritics(&bytes).unwrap();
-        assert_eq!(result.row, 2);
-        assert_eq!(result.col, 0);
-        assert_eq!(result.id_msb, 0);
-        assert_eq!(result.diacritic_count, 1);
-    }
-
-    #[test]
-    fn test_parse_placeholder_two_diacritics() {
-        // row=1 (U+030D), col=2 (U+030E)
-        let mut bytes = PLACEHOLDER_UTF8.to_vec();
-        bytes.extend_from_slice("\u{030D}\u{030E}".as_bytes());
-        let result = parse_placeholder_diacritics(&bytes).unwrap();
-        assert_eq!(result.row, 1);
-        assert_eq!(result.col, 2);
-        assert_eq!(result.id_msb, 0);
-        assert_eq!(result.diacritic_count, 2);
-    }
-
-    #[test]
-    fn test_parse_placeholder_three_diacritics() {
-        // row=0 (U+0305), col=1 (U+030D), msb=2 (U+030E)
-        let mut bytes = PLACEHOLDER_UTF8.to_vec();
-        bytes.extend_from_slice("\u{0305}\u{030D}\u{030E}".as_bytes());
-        let result = parse_placeholder_diacritics(&bytes).unwrap();
-        assert_eq!(result.row, 0);
-        assert_eq!(result.col, 1);
-        assert_eq!(result.id_msb, 2);
-        assert_eq!(result.diacritic_count, 3);
-    }
-
-    #[test]
-    fn test_parse_placeholder_not_placeholder() {
-        assert_eq!(parse_placeholder_diacritics(b"hello"), None);
-        assert_eq!(parse_placeholder_diacritics(&[0xF4, 0x8E, 0xBB]), None);
-    }
-
-    #[test]
     fn test_is_placeholder() {
         assert!(is_placeholder(&PLACEHOLDER_UTF8));
         let mut with_diacritics = PLACEHOLDER_UTF8.to_vec();
@@ -471,33 +327,6 @@ mod tests {
         assert!(is_placeholder(&with_diacritics));
         assert!(!is_placeholder(b"hello"));
         assert!(!is_placeholder(&[0xF4, 0x8E]));
-    }
-
-    #[test]
-    fn test_color_to_image_id_custom() {
-        assert_eq!(
-            color_to_image_id(&TerminalColor::Custom(0x12, 0x34, 0x56)),
-            0x0012_3456
-        );
-    }
-
-    #[test]
-    fn test_color_to_image_id_palette() {
-        assert_eq!(color_to_image_id(&TerminalColor::PaletteIndex(42)), 42);
-    }
-
-    #[test]
-    fn test_color_to_image_id_default() {
-        assert_eq!(color_to_image_id(&TerminalColor::Default), 0);
-    }
-
-    #[test]
-    fn test_color_to_placement_id() {
-        assert_eq!(color_to_placement_id(&TerminalColor::Custom(0, 0, 5)), 5);
-        assert_eq!(
-            color_to_placement_id(&TerminalColor::DefaultUnderlineColor),
-            0
-        );
     }
 
     #[test]
@@ -515,35 +344,6 @@ mod tests {
     #[test]
     fn test_diacritics_table_length() {
         assert_eq!(DIACRITICS.len(), 297);
-    }
-
-    // --- color_to_placement_id with PaletteIndex ---
-
-    #[test]
-    fn test_color_to_placement_id_palette_index() {
-        // Exercises the `PaletteIndex(n) => u32::from(*n)` arm (line 173).
-        assert_eq!(color_to_placement_id(&TerminalColor::PaletteIndex(7)), 7);
-        assert_eq!(
-            color_to_placement_id(&TerminalColor::PaletteIndex(255)),
-            255
-        );
-    }
-
-    // --- parse_placeholder_diacritics: 4+ diacritics triggers `_ => break` ---
-
-    #[test]
-    fn test_parse_placeholder_four_diacritics_break() {
-        // Four diacritics: after the first three the loop hits `_ => break` (line 117).
-        // The 4th diacritic must be silently ignored and diacritic_count stays 3.
-        let mut bytes = PLACEHOLDER_UTF8.to_vec();
-        // U+0305 (idx 0), U+030D (idx 1), U+030E (idx 2), U+0310 (idx 3)
-        // U+0310 is at DIACRITICS index 3 per the spec.
-        bytes.extend_from_slice("\u{0305}\u{030D}\u{030E}\u{0310}".as_bytes());
-        let result = parse_placeholder_diacritics(&bytes).unwrap();
-        assert_eq!(result.diacritic_count, 3, "4th diacritic must be ignored");
-        assert_eq!(result.row, 0);
-        assert_eq!(result.col, 1);
-        assert_eq!(result.id_msb, 2);
     }
 
     // --- resolve_placeholder_row ---

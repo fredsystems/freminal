@@ -592,8 +592,10 @@ fn a_child_above_its_parent_is_bumped_though_its_rows_precede_the_edit() {
 }
 
 #[test]
-fn a_parent_with_no_run_still_falls_back_to_stamped_cells() {
+fn a_parent_with_no_run_is_not_positioned_from_image_cells() {
     let mut buf = screen(12, 8);
+    // A cell carrying the parent's image id and placement id, but no
+    // placeholder text: only text positions a virtual parent.
     buf.set_image_cell_at(
         3,
         6,
@@ -613,5 +615,5 @@ fn a_parent_with_no_run_still_falls_back_to_stamped_cells() {
     );
     let child = store_child(&mut buf, (0, 1), 1);
 
-    assert_eq!(origin_of(&buf, child), Some((RowNumber::new(4), 6)));
+    assert_eq!(origin_of(&buf, child), None);
 }

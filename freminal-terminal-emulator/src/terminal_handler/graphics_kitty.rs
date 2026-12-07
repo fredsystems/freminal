@@ -4790,7 +4790,7 @@ mod tests {
         Placement, PlacementAnchor, PlacementInstance, PlacementKey, PlacementSize,
         PlacementsGeneration, RowClip,
     };
-    use freminal_buffer::placement_store::ResolvedPlacement;
+    use freminal_buffer::placement_store::{PlaceholderRun, ResolvedPlacement};
     use freminal_common::buffer_states::buffer_type::BufferType;
     use freminal_common::buffer_states::kitty_graphics::KittyDeleteTarget;
     use freminal_common::buffer_states::kitty_graphics::{KittyFormat, KittyTransmission};
@@ -5942,6 +5942,65 @@ mod tests {
     /// Index 0 = U+0305, index 1 = U+030D, index 2 = U+030E, etc.
     const DIACRITICS_FOR_TESTS: &[u32] = &[0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D];
 
+    /// The placeholder runs of the visible window.
+    fn placeholder_runs(handler: &TerminalHandler) -> std::sync::Arc<[PlaceholderRun]> {
+        handler.buffer().placeholder_runs_in_window(0, 0)
+    }
+
+    /// `(origin row, origin col, len, tile row, tile col)` of each run.
+    fn run_shapes(handler: &TerminalHandler) -> Vec<(u64, u32, u32, u32, u32)> {
+        placeholder_runs(handler)
+            .iter()
+            .map(|run| {
+                (
+                    run.origin_row.get(),
+                    run.origin_col,
+                    run.len,
+                    run.tile_row,
+                    run.tile_col,
+                )
+            })
+            .collect()
+    }
+
+    /// The placement the rasterized per-cell vector holds for the cell at
+    /// `(row, col)` of the visible window: what a placeholder cell shows.
+    fn placeholder_cell(
+        handler: &TerminalHandler,
+        (row, col): (usize, usize),
+    ) -> Option<freminal_buffer::image_store::ImagePlacement> {
+        let width = handler.win_size().0;
+        handler
+            .visible_image_placements(0)
+            .get(row * width + col)
+            .cloned()
+            .flatten()
+    }
+
+    /// Merge the visible window and read its row epochs, as a snapshot does.
+    fn row_epochs(handler: &mut TerminalHandler) -> std::sync::Arc<[u64]> {
+        let _ = handler
+            .buffer_mut()
+            .visible_as_tchars_and_tags_extended_arc(0, 0);
+        handler.buffer_mut().visible_row_epochs(0, 0)
+    }
+
+    /// The text of the cell at `(row, col)`, marks included.
+    fn cell_text(handler: &TerminalHandler, (row, col): (usize, usize)) -> String {
+        handler.buffer().rows()[row].cells()[col].into_utf8(handler.buffer().clusters())
+    }
+
+    /// The text of a placeholder with `marks` after it.
+    fn placeholder_text(marks: &[usize]) -> String {
+        std::iter::once('\u{10EEEE}')
+            .chain(
+                marks
+                    .iter()
+                    .map(|&idx| char::from_u32(DIACRITICS_FOR_TESTS[idx]).expect("a code point")),
+            )
+            .collect()
+    }
+
     #[test]
     fn kitty_virtual_placement_stores_but_does_not_place_cells() {
         let (mut handler, _rx) = kitty_handler();
@@ -5978,16 +6037,14 @@ mod tests {
     }
 
     #[test]
-    fn kitty_placeholder_chars_create_image_cells() {
+    fn kitty_placeholder_chars_show_their_image_through_runs() {
         let (mut handler, _rx) = kitty_handler();
 
         // Step 1: Create a virtual placement with U=1.
-        let cmd = kitty_virtual_2x2_cmd();
-        handler.handle_kitty_graphics(cmd);
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
 
         // Step 2: Set foreground to encode image_id=42, underline to placement_id=0.
-        let fmt = format_for_placeholder(42, 0);
-        handler.set_format(fmt);
+        handler.set_format(format_for_placeholder(42, 0));
 
         // Step 3: Send two placeholder chars (row=0, col=0) and (row=0, col=1)
         // with explicit row+col diacritics.
@@ -5995,113 +6052,116 @@ mod tests {
         data.extend_from_slice(&placeholder_with_row_col(0, 1));
         handler.handle_data(&data);
 
-        // Step 4: Verify image cells were placed.
+        // The cells are text, not image cells.
         let row0 = &handler.buffer().rows()[0];
-        assert!(
-            row0.cells()[0].has_image(),
-            "Cell (0,0) should have an image placement"
-        );
-        assert!(
-            row0.cells()[1].has_image(),
-            "Cell (0,1) should have an image placement"
-        );
+        assert!(!row0.cells()[0].has_image());
+        assert!(!row0.cells()[1].has_image());
+        assert_eq!(cell_text(&handler, (0, 0)), placeholder_text(&[0, 0]));
+        assert_eq!(cell_text(&handler, (0, 1)), placeholder_text(&[0, 1]));
 
-        // Verify the image placements reference the correct image and positions.
-        let p0 = row0.cells()[0].image_placement().unwrap();
+        // The two cells are one run of image 42 starting at tile (0, 0), and
+        // the per-cell vector holds the tiles the run stands for.
+        assert_eq!(run_shapes(&handler), vec![(0, 0, 2, 0, 0)]);
+        let p0 = placeholder_cell(&handler, (0, 0)).expect("cell (0,0) shows an image");
         assert_eq!(p0.image_id, 42, "Cell (0,0) should reference image_id=42");
-        assert_eq!(p0.row_in_image, 0);
-        assert_eq!(p0.col_in_image, 0);
-
-        let p1 = row0.cells()[1].image_placement().unwrap();
+        assert_eq!((p0.row_in_image, p0.col_in_image), (0, 0));
+        let p1 = placeholder_cell(&handler, (0, 1)).expect("cell (0,1) shows an image");
         assert_eq!(p1.image_id, 42, "Cell (0,1) should reference image_id=42");
-        assert_eq!(p1.row_in_image, 0);
-        assert_eq!(p1.col_in_image, 1);
+        assert_eq!((p1.row_in_image, p1.col_in_image), (0, 1));
+    }
+
+    /// A placeholder is text with the current SGR attributes: the foreground
+    /// colour that names the image is stored on the cell, and the cell takes
+    /// one column.
+    #[test]
+    fn kitty_placeholder_cell_keeps_its_sgr_colours() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
+
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+
+        let tag = handler.buffer().rows()[0].cells()[0].tag();
+        assert_eq!(tag.colors.color, TerminalColor::Custom(0, 0, 42));
+        assert_eq!(handler.buffer().cursor().pos.x, 1);
     }
 
     /// Two INDEPENDENT `a=p,U=1` registrations of the SAME image with
-    /// `p=0`/unspecified must stamp their respective
-    /// placeholder cells with DISTINCT `placement_instance` ids — even
-    /// though both registrations share the same `(image_id, placement_id)`
-    /// key (an unnamed virtual placement never replaces an earlier one), the
-    /// placeholder cells stamped from EACH registration keep whichever
-    /// instance id was live at the moment they were processed, so the two sets
-    /// of cells coexist as distinct renderer buckets instead of collapsing
-    /// into one.
+    /// `p=0`/unspecified coexist in the store, but a placeholder with no
+    /// underline colour names the NEWEST of them whenever the row is
+    /// resolved, so cells written before the second registration follow it.
     #[test]
-    fn kitty_two_p_zero_virtual_registrations_stamp_distinct_instances() {
+    fn kitty_p_zero_placeholders_resolve_to_the_newest_virtual_placement() {
         let (mut handler, _rx) = kitty_handler();
 
         // First registration of the virtual placement (image=42, p=0).
         handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        let first_instance = handler
+            .buffer()
+            .virtual_placement_for(42, 0)
+            .expect("registered")
+            .instance
+            .get();
 
         let fmt = format_for_placeholder(42, 0);
         handler.set_format(fmt.clone());
-
-        // Stamp a placeholder cell resolving against the FIRST registration.
-        let first = placeholder_with_row_col(0, 0);
-        handler.handle_data(&first);
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+        assert_eq!(
+            placeholder_cell(&handler, (0, 0))
+                .expect("shows an image")
+                .placement_instance,
+            first_instance
+        );
 
         // Second, independent registration of the SAME (image_id,
-        // placement_id) key — adds a second virtual placement with a fresh
-        // instance, which is now the newest. It is a put of the stored
-        // image: transmitting image 42 again would replace the image and
-        // clear the first registration's placeholder cells.
+        // placement_id) key: a put of the stored image (transmitting image 42
+        // again would replace the image and drop the first registration).
         handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
             image_id: Some(42),
             placement_id: Some(0),
             unicode_placeholder: true,
             ..KittyControlData::default()
         }));
+        let second_instance = handler
+            .buffer()
+            .virtual_placement_for(42, 0)
+            .expect("registered")
+            .instance
+            .get();
+        assert_ne!(first_instance, second_instance);
         handler.set_format(fmt);
+        handler.handle_data(&placeholder_with_row_col(0, 1));
 
-        // Stamp a second placeholder cell — this one resolves against the
-        // SECOND (fresh) registration.
-        let second = placeholder_with_row_col(0, 1);
-        handler.handle_data(&second);
-
-        let row0 = &handler.buffer().rows()[0];
-        let first_instance = row0.cells()[0]
-            .image_placement()
-            .expect("first placeholder cell should have an image")
-            .placement_instance;
-        let second_instance = row0.cells()[1]
-            .image_placement()
-            .expect("second placeholder cell should have an image")
-            .placement_instance;
-
-        assert_ne!(
-            first_instance, second_instance,
-            "two independent p=0 virtual-placement registrations must stamp \
-             distinct placement_instance ids so their placeholder cells \
-             coexist as separate renderer buckets"
+        for col in 0..2 {
+            assert_eq!(
+                placeholder_cell(&handler, (0, col))
+                    .expect("shows an image")
+                    .placement_instance,
+                second_instance,
+                "cell {col} names the newest virtual placement"
+            );
+        }
+        assert_eq!(
+            run_shapes(&handler),
+            vec![(0, 0, 2, 0, 0)],
+            "so both cells are one run"
         );
     }
 
     #[test]
     fn kitty_placeholder_inheritance_no_diacritics() {
         let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
 
-        // Create virtual placement.
-        let cmd = kitty_virtual_2x2_cmd();
-        handler.handle_kitty_graphics(cmd);
-
-        // Set foreground = image_id=42, underline = placement_id=0.
-        let fmt = format_for_placeholder(42, 0);
-        handler.set_format(fmt);
-
-        // Send first placeholder with explicit row=0, col=0.
-        let first = placeholder_with_row_col(0, 0);
-        handler.handle_data(&first);
-
-        // Send second placeholder with NO diacritics — should inherit row=0, col=1.
+        // First placeholder with explicit row=0, col=0, then one with NO
+        // diacritics: it inherits row 0 and column 1 from its left neighbour.
+        handler.handle_data(&placeholder_with_row_col(0, 0));
         handler.handle_data(PLACEHOLDER_BYTES);
 
-        let row0 = &handler.buffer().rows()[0];
-        let p0 = row0.cells()[0].image_placement().unwrap();
-        assert_eq!(p0.row_in_image, 0);
-        assert_eq!(p0.col_in_image, 0);
-
-        let p1 = row0.cells()[1].image_placement().unwrap();
+        let p0 = placeholder_cell(&handler, (0, 0)).expect("first shows an image");
+        assert_eq!((p0.row_in_image, p0.col_in_image), (0, 0));
+        let p1 = placeholder_cell(&handler, (0, 1)).expect("second shows an image");
         assert_eq!(p1.row_in_image, 0);
         assert_eq!(p1.col_in_image, 1, "Inherited col should be prev_col + 1");
     }
@@ -6109,80 +6169,311 @@ mod tests {
     #[test]
     fn kitty_placeholder_inheritance_row_only_diacritic() {
         let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
 
-        // Create virtual placement.
-        let cmd = kitty_virtual_2x2_cmd();
-        handler.handle_kitty_graphics(cmd);
+        // First cell: row=0, col=0 (explicit). Second cell: row=0 only, so
+        // it inherits col=1 from its left neighbour.
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+        handler.handle_data(&placeholder_with_row(0));
 
-        let fmt = format_for_placeholder(42, 0);
-        handler.set_format(fmt);
-
-        // First cell: row=0, col=0 (explicit).
-        let first = placeholder_with_row_col(0, 0);
-        handler.handle_data(&first);
-
-        // Second cell: row=0 only (one diacritic) — should inherit col=1 from prev.
-        let second = placeholder_with_row(0);
-        handler.handle_data(&second);
-
-        let row0 = &handler.buffer().rows()[0];
-        let p1 = row0.cells()[1].image_placement().unwrap();
+        let p1 = placeholder_cell(&handler, (0, 1)).expect("second shows an image");
         assert_eq!(p1.row_in_image, 0);
         assert_eq!(p1.col_in_image, 1, "Should inherit col+1 from previous");
     }
 
+    /// A new line starts with no left neighbour: a row-only placeholder on it
+    /// is column 0 of its own row, however the cursor got there.
     #[test]
     fn kitty_placeholder_new_row_resets_col() {
         let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
 
-        // Create virtual placement.
-        let cmd = kitty_virtual_2x2_cmd();
-        handler.handle_kitty_graphics(cmd);
-
-        let fmt = format_for_placeholder(42, 0);
-        handler.set_format(fmt);
-
-        // Row 0, col 0 (explicit).
         handler.handle_data(&placeholder_with_row_col(0, 0));
-
-        // Row 0, col 1 (inherited via bare placeholder).
         handler.handle_data(PLACEHOLDER_BYTES);
-
-        // Now move to next line (simulate \r\n or newline).
         handler.handle_newline();
         handler.handle_carriage_return();
 
-        // Row 1, col 0 with row-only diacritic — different row, so col resets to 0.
+        // Row 1 with a row-only diacritic: nothing to its left, so column 0.
         handler.handle_data(&placeholder_with_row(1));
 
-        let row1 = &handler.buffer().rows()[1];
-        let p = row1.cells()[0].image_placement().unwrap();
+        let p = placeholder_cell(&handler, (1, 0)).expect("the new row shows an image");
         assert_eq!(p.row_in_image, 1, "Should be row 1");
         assert_eq!(p.col_in_image, 0, "New row should start at col 0");
     }
 
+    /// CR LF between placeholders: a bare placeholder on the new line does not
+    /// inherit from the line above; it is tile (0, 0).
     #[test]
-    fn kitty_placeholder_no_virtual_placement_inserts_space() {
+    fn kitty_bare_placeholder_after_cr_lf_does_not_inherit_from_the_row_above() {
         let (mut handler, _rx) = kitty_handler();
-        // Do NOT create any virtual placement.
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
 
-        // Set foreground to encode image_id=99.
-        let fmt = format_for_placeholder(99, 0);
-        handler.set_format(fmt);
+        handler.handle_data(&placeholder_with_row_col(1, 1));
+        handler.handle_carriage_return();
+        handler.handle_newline();
+        handler.handle_data(PLACEHOLDER_BYTES);
 
-        // Send a placeholder char with row=0, col=0.
-        let data = placeholder_with_row_col(0, 0);
+        let above = placeholder_cell(&handler, (0, 0)).expect("the first shows an image");
+        assert_eq!((above.row_in_image, above.col_in_image), (1, 1));
+        let below = placeholder_cell(&handler, (1, 0)).expect("the second shows an image");
+        assert_eq!(
+            (below.row_in_image, below.col_in_image),
+            (0, 0),
+            "nothing to its left on the new line: it starts at the image's origin"
+        );
+    }
 
-        // But wait — the fast path skips placeholder processing when
-        // there are no virtual placements. The char goes through as normal text.
+    /// CUP to an unrelated cell between placeholders: a bare placeholder there
+    /// has no placeholder to its left, so it does not inherit from the one
+    /// written before the move.
+    #[test]
+    fn kitty_bare_placeholder_after_cup_does_not_inherit() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
+
+        handler.handle_data(&placeholder_with_row_col(1, 1));
+        // CUP to row 5, column 10 (1-based 6;11), far from the first cell.
+        handler.handle_cursor_pos(Some(11), Some(6));
+        handler.handle_data(PLACEHOLDER_BYTES);
+
+        let moved = placeholder_cell(&handler, (5, 10)).expect("the moved cell shows an image");
+        assert_eq!((moved.row_in_image, moved.col_in_image), (0, 0));
+        assert_eq!(
+            run_shapes(&handler),
+            vec![(0, 0, 1, 1, 1), (5, 10, 1, 0, 0)],
+            "two runs, not one continued run"
+        );
+    }
+
+    /// A placeholder that lands directly right of another one after a cursor
+    /// move still continues from it: the rule is about the cell on the left, not
+    /// about what was written last.
+    #[test]
+    fn kitty_bare_placeholder_after_a_move_to_a_placeholders_right_continues() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
+
+        handler.handle_data(&placeholder_with_row_col(1, 0));
+        handler.handle_cursor_pos(Some(10), Some(10));
+        handler.handle_cursor_pos(Some(2), Some(1));
+        handler.handle_data(PLACEHOLDER_BYTES);
+
+        let continued = placeholder_cell(&handler, (0, 1)).expect("the cell shows an image");
+        assert_eq!((continued.row_in_image, continued.col_in_image), (1, 1));
+    }
+
+    /// A diacritic arriving in a later chunk attaches to the placeholder cell
+    /// and changes its tile: the cell text grows by the mark.
+    #[test]
+    fn kitty_split_chunk_diacritic_attaches_and_changes_the_tile() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
+
+        handler.handle_data(&placeholder_with_row(0));
+        let before = placeholder_cell(&handler, (0, 0)).expect("shows an image");
+        assert_eq!((before.row_in_image, before.col_in_image), (0, 0));
+
+        // The column mark arrives alone, in the next chunk.
+        handler.handle_data("\u{030D}".as_bytes());
+
+        assert_eq!(handler.buffer().rows()[0].cells().len(), 1);
+        assert_eq!(cell_text(&handler, (0, 0)), placeholder_text(&[0, 1]));
+        let after = placeholder_cell(&handler, (0, 0)).expect("shows an image");
+        assert_eq!((after.row_in_image, after.col_in_image), (0, 1));
+        assert_eq!(handler.buffer().cursor().pos.x, 1);
+    }
+
+    /// With autowrap on, placeholders fill a row like text and continue on the
+    /// next. The first cell of the new row has no left neighbour, so a bare
+    /// placeholder there starts at the image's origin instead of continuing
+    /// the tile columns of the row above.
+    #[test]
+    fn kitty_placeholders_wrap_at_the_right_margin_like_text() {
+        let mut handler = TerminalHandler::new(4, 4);
+        let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
+
+        // Five placeholders in a 4-column screen: the first carries its row
+        // and column, the rest continue.
+        let mut data = placeholder_with_row_col(0, 0);
+        for _ in 0..4 {
+            data.extend_from_slice(PLACEHOLDER_BYTES);
+        }
         handler.handle_data(&data);
 
-        // The cell should NOT have an image placement.
-        let row0 = &handler.buffer().rows()[0];
-        assert!(
-            !row0.cells()[0].has_image(),
-            "Without virtual placements, placeholder should not create image cells"
+        assert_eq!(handler.buffer().rows().len(), 2, "the fifth wrapped");
+        assert_eq!(
+            run_shapes(&handler),
+            vec![(0, 0, 4, 0, 0), (1, 0, 1, 0, 0)],
+            "the wrapped cell is a run of its own at tile (0, 0): its left \
+             neighbour on the new row is none"
         );
+        assert_eq!(cell_text(&handler, (1, 0)), placeholder_text(&[]));
+    }
+
+    /// A mark that is not in the diacritic table leaves only its own slot
+    /// unknown. In the row slot it continues the row from the placeholder on
+    /// the left, and is row 0 when there is none; the column mark after it is
+    /// still read.
+    #[test]
+    fn kitty_unknown_row_mark_follows_the_continuation_rule() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
+
+        // U+0300 is a combining mark outside the table.
+        let unknown_row_then_col_1 = "\u{10EEEE}\u{0300}\u{030D}";
+
+        // With a left neighbour at (row 1, col 0): the row continues as 1.
+        handler.handle_data(&placeholder_with_row_col(1, 0));
+        handler.handle_data(unknown_row_then_col_1.as_bytes());
+        let continued = placeholder_cell(&handler, (0, 1)).expect("shows an image");
+        assert_eq!((continued.row_in_image, continued.col_in_image), (1, 1));
+
+        // With nothing to its left: the unknown row is 0.
+        handler.handle_cursor_pos(Some(11), Some(4));
+        handler.handle_data(unknown_row_then_col_1.as_bytes());
+        let alone = placeholder_cell(&handler, (3, 10)).expect("shows an image");
+        assert_eq!((alone.row_in_image, alone.col_in_image), (0, 1));
+    }
+
+    #[test]
+    fn kitty_placeholder_no_virtual_placement_is_stored_as_text() {
+        let (mut handler, _rx) = kitty_handler();
+        // Do NOT create any virtual placement.
+        handler.set_format(format_for_placeholder(99, 0));
+
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+
+        // The cell holds the placeholder text, is no image cell, and draws
+        // no image.
+        let row0 = &handler.buffer().rows()[0];
+        assert!(!row0.cells()[0].has_image());
+        assert_eq!(cell_text(&handler, (0, 0)), placeholder_text(&[0, 0]));
+        assert!(placeholder_runs(&handler).is_empty());
+        assert!(placeholder_cell(&handler, (0, 0)).is_none());
+    }
+
+    /// A placeholder written before its virtual placement exists shows once
+    /// the placement is registered: the runs appear and the row is redrawn.
+    #[test]
+    fn kitty_placeholder_written_before_its_virtual_placement_shows_once_registered() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.set_format(format_for_placeholder(42, 0));
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+        assert!(placeholder_runs(&handler).is_empty());
+        let before = row_epochs(&mut handler);
+
+        // The image and its virtual placement arrive afterwards.
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+
+        assert_eq!(run_shapes(&handler), vec![(0, 0, 1, 0, 0)]);
+        let shown = placeholder_cell(&handler, (0, 0)).expect("now shows an image");
+        assert_eq!(shown.image_id, 42);
+        assert_eq!(cell_text(&handler, (0, 0)), placeholder_text(&[0, 0]));
+        assert_ne!(
+            row_epochs(&mut handler)[0],
+            before[0],
+            "the row of the new run is bumped so it is redrawn"
+        );
+    }
+
+    /// Re-transmitting an image removes its virtual placements and leaves the
+    /// placeholder text; a new `a=p,U=1` shows the same cells again.
+    #[test]
+    fn kitty_retransmit_leaves_placeholder_text_and_a_new_virtual_placement_shows_it() {
+        let (mut handler, _rx) = kitty_handler();
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+        handler.handle_data(PLACEHOLDER_BYTES);
+        assert_eq!(run_shapes(&handler), vec![(0, 0, 2, 0, 0)]);
+        let texts = [cell_text(&handler, (0, 0)), cell_text(&handler, (0, 1))];
+
+        // Re-transmit the same image id as a plain transmit (a=t): the
+        // image's virtual placements go.
+        let mut retransmit = kitty_rgba_2x2_cmd(KittyAction::Transmit);
+        retransmit.control.image_id = Some(42);
+        handler.handle_kitty_graphics(retransmit);
+
+        assert!(
+            handler.buffer().virtual_placement_for(42, 0).is_none(),
+            "the virtual placement went with the old image"
+        );
+        assert!(placeholder_runs(&handler).is_empty(), "nothing to draw");
+        assert_eq!(
+            [cell_text(&handler, (0, 0)), cell_text(&handler, (0, 1))],
+            texts,
+            "the placeholder text is untouched"
+        );
+
+        // A new virtual placement of the same image shows the cells again.
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(42),
+            placement_id: Some(0),
+            unicode_placeholder: true,
+            ..KittyControlData::default()
+        }));
+        assert_eq!(run_shapes(&handler), vec![(0, 0, 2, 0, 0)]);
+        assert!(placeholder_cell(&handler, (0, 1)).is_some());
+    }
+
+    /// Writes two placeholders on row 0 and returns what the cells hold.
+    fn two_placeholders_with_runs(handler: &mut TerminalHandler) -> [String; 2] {
+        handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+        handler.set_format(format_for_placeholder(42, 0));
+        handler.handle_data(&placeholder_with_row_col(0, 0));
+        handler.handle_data(PLACEHOLDER_BYTES);
+        assert_eq!(run_shapes(handler), vec![(0, 0, 2, 0, 0)]);
+        [cell_text(handler, (0, 0)), cell_text(handler, (0, 1))]
+    }
+
+    /// `d=z,z=0` takes image placements by z-index: it leaves placeholder
+    /// text and its runs alone, though placeholders draw at z 0 too.
+    #[test]
+    fn kitty_delete_by_z_index_leaves_placeholder_text_and_runs() {
+        let (mut handler, _rx) = kitty_handler();
+        let texts = two_placeholders_with_runs(&mut handler);
+
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control: KittyControlData {
+                action: Some(KittyAction::Delete),
+                delete_target: Some(KittyDeleteTarget::AtZIndex),
+                z_index: Some(0),
+                ..KittyControlData::default()
+            },
+            payload: Vec::new(),
+        });
+
+        assert_eq!(
+            [cell_text(&handler, (0, 0)), cell_text(&handler, (0, 1))],
+            texts
+        );
+        assert_eq!(run_shapes(&handler), vec![(0, 0, 2, 0, 0)]);
+    }
+
+    /// `d=a` never erases placeholder text. (It still removes the image's
+    /// virtual placements, so the cells draw nothing until a new one exists.)
+    #[test]
+    fn kitty_delete_all_leaves_placeholder_text() {
+        let (mut handler, _rx) = kitty_handler();
+        let texts = two_placeholders_with_runs(&mut handler);
+
+        handler.handle_kitty_graphics(delete_all_cmd());
+
+        assert_eq!(
+            [cell_text(&handler, (0, 0)), cell_text(&handler, (0, 1))],
+            texts
+        );
+        assert!(placeholder_cell(&handler, (0, 0)).is_none());
     }
 
     #[test]
@@ -6243,9 +6534,8 @@ mod tests {
     }
 
     #[test]
-    fn kitty_placeholder_fast_path_with_no_virtual_placements() {
+    fn text_with_no_virtual_placements_advances_the_cursor() {
         let (mut handler, _rx) = kitty_handler();
-        // No virtual placements — fast path should just insert text normally.
 
         handler.handle_data(b"Hello World");
 
@@ -6276,11 +6566,10 @@ mod tests {
         }));
     }
 
-    /// The instance stamped on the first cell of row 0, if it shows an image.
+    /// The virtual placement instance the first cell of row 0 shows, if it
+    /// shows an image.
     fn first_cell_instance(handler: &TerminalHandler) -> Option<u64> {
-        handler.buffer().rows()[0].cells()[0]
-            .image_placement()
-            .map(|p| p.placement_instance)
+        placeholder_cell(handler, (0, 0)).map(|p| p.placement_instance)
     }
 
     /// A placeholder whose underline colour encodes placement id 0 resolves
@@ -6305,7 +6594,7 @@ mod tests {
 
     /// A non-zero placement id on a placeholder names exactly that virtual
     /// placement: with only `(id, 0)` registered there is nothing to match,
-    /// so the placeholder becomes a plain space.
+    /// so the placeholder draws nothing.
     #[test]
     fn a_placeholder_with_a_non_zero_placement_id_does_not_fall_back_to_the_unnamed_one() {
         let (mut handler, _rx) = kitty_handler();
@@ -6315,13 +6604,18 @@ mod tests {
         handler.handle_data(&placeholder_with_row_col(0, 0));
 
         assert!(
-            !handler.buffer().rows()[0].cells()[0].has_image(),
-            "no virtual placement 7 exists, so no image cell"
+            placeholder_cell(&handler, (0, 0)).is_none(),
+            "no virtual placement 7 exists, so nothing is drawn"
+        );
+        assert_eq!(
+            cell_text(&handler, (0, 0)),
+            placeholder_text(&[0, 0]),
+            "the placeholder is still text"
         );
         assert_eq!(
             handler.buffer().cursor().pos.x,
             1,
-            "the space still advances the cursor"
+            "the cell still advances the cursor"
         );
     }
 
@@ -6378,8 +6672,7 @@ mod tests {
         // keeps its instance, so it does not become the newest created.
         put_virtual_42(&mut handler, 5);
         handler.handle_data(&placeholder_with_row_col(0, 1));
-        let second = handler.buffer().rows()[0].cells()[1]
-            .image_placement()
+        let second = placeholder_cell(&handler, (0, 1))
             .expect("second placeholder resolves")
             .placement_instance;
         assert_eq!(second, unnamed);
@@ -7463,9 +7756,14 @@ mod tests {
 
         assert!(!handler.buffer().has_virtual_placements());
         handler.handle_data(&placeholder_with_row_col(0, 0));
+        assert_eq!(
+            cell_text(&handler, (0, 0)),
+            placeholder_text(&[0, 0]),
+            "a placeholder stays text"
+        );
         assert!(
-            !handler.buffer().rows()[0].cells()[0].has_image(),
-            "the primary has no virtual placement, so a placeholder stays text"
+            placeholder_cell(&handler, (0, 0)).is_none(),
+            "the primary has no virtual placement, so nothing is drawn"
         );
         assert!(!visible_shows_image(&handler, 42));
 
@@ -7473,7 +7771,7 @@ mod tests {
         handler.buffer_mut().set_cursor_pos(Some(0), Some(0));
         handler.handle_data(&placeholder_with_row_col(0, 0));
         assert!(
-            handler.buffer().rows()[0].cells()[0].has_image(),
+            placeholder_cell(&handler, (0, 0)).is_some(),
             "the alternate screen's own virtual placement resolves"
         );
     }
@@ -8132,12 +8430,13 @@ mod tests {
     #[test]
     fn virtual_parent_partly_out_of_the_window_resolves_from_the_visible_placeholders() {
         let (mut handler, _rx) = kitty_handler();
-        // 24-row screen; 30 rows retained, so rows 0..=5 are scrollback.
-        grow_buffer_rows(&mut handler, 30);
         register_virtual(&mut handler, 42, 0);
-        // A 2x2 placeholder block whose first row (5) is above the window and
-        // whose second row (6) is the window's first.
+        // A 2x2 placeholder block at rows 5 and 6, then enough rows below it
+        // (30 retained on a 24-row screen) that row 5 is scrollback and
+        // row 6 is the window's first.
+        grow_buffer_rows(&mut handler, 7);
         stamp_parent_placeholder_block(&mut handler, 42, 0, 5, 3, 2, 2);
+        extend_buffer_rows(&mut handler, 30);
         store_virtual_child(&mut handler, 99, (42, 0), (1, 1));
 
         let in_window = handler.buffer().placements_in_window(0, 0);
@@ -8159,10 +8458,18 @@ mod tests {
             .find(|p| p.image_id == 99)
             .expect("the extended window holds the whole block");
         assert_eq!(resolved_origin(child), (RowNumber::new(6), 4));
+    }
 
-        // The same placeholders, all in scrollback: nothing positions the child.
-        handler.buffer_mut().clear_image_placements_by_id(42);
+    /// The same placeholders, all in scrollback: nothing positions the child.
+    #[test]
+    fn virtual_parent_wholly_in_scrollback_does_not_list_its_child() {
+        let (mut handler, _rx) = kitty_handler();
+        register_virtual(&mut handler, 42, 0);
+        grow_buffer_rows(&mut handler, 3);
         stamp_parent_placeholder_block(&mut handler, 42, 0, 1, 3, 2, 2);
+        extend_buffer_rows(&mut handler, 30);
+        store_virtual_child(&mut handler, 99, (42, 0), (1, 1));
+
         assert!(
             handler
                 .buffer()
@@ -8367,11 +8674,15 @@ mod tests {
         }
     }
 
-    /// Directly stamp a `rows x cols` block of placeholder cells for
-    /// `(image_id, placement_id)` at `(start_row, start_col)`, bypassing the
-    /// APC/placeholder-text path. Used to simulate a virtual placement's
-    /// placeholder cells sitting at a known position (or having moved, to
-    /// simulate scroll/reflow) without driving the full text pipeline.
+    /// Write a `rows x cols` block of placeholder text for
+    /// `(image_id, placement_id)` with its top-left cell at retained row
+    /// `start_row`, column `start_col`: each cell carries its own row and
+    /// column mark, written through the ordinary text path. Used to put a
+    /// virtual placement's placeholders at a known position (or to move them,
+    /// to simulate scroll and reflow) without driving a full program.
+    ///
+    /// The cursor addresses the screen, so every row of the block must be on
+    /// it when this is called: write the block, then grow the buffer past it.
     fn stamp_parent_placeholder_block(
         handler: &mut TerminalHandler,
         image_id: u64,
@@ -8381,27 +8692,34 @@ mod tests {
         rows: usize,
         cols: usize,
     ) {
+        let first_screen_row = handler
+            .buffer()
+            .rows()
+            .len()
+            .saturating_sub(handler.win_size().1);
+        handler.set_format(format_for_placeholder(
+            u32::try_from(image_id).expect("a small image id"),
+            placement_id,
+        ));
         for row_in_image in 0..rows {
             for col_in_image in 0..cols {
-                let placement = freminal_buffer::image_store::ImagePlacement {
-                    image_id,
-                    col_in_image,
-                    row_in_image,
-                    protocol: freminal_buffer::image_store::ImageProtocol::Kitty,
-                    image_number: None,
-                    placement_id: Some(placement_id),
-                    z_index: 0,
-                    source_crop: None,
-                    placement_instance: 1,
-                    subcell_offset: None,
-                };
-                handler.buffer_mut().set_image_cell_at(
-                    start_row + row_in_image,
-                    start_col + col_in_image,
-                    placement,
-                    FormatTag::default(),
-                );
+                let screen_row = (start_row + row_in_image)
+                    .checked_sub(first_screen_row)
+                    .expect("the block's rows are on the screen");
+                handler
+                    .buffer_mut()
+                    .set_cursor_pos(Some(start_col + col_in_image), Some(screen_row));
+                handler.handle_data(&placeholder_with_row_col(row_in_image, col_in_image));
             }
+        }
+        handler.set_format(FormatTag::default());
+    }
+
+    /// Grow the buffer to `rows` rows with line feeds from wherever the cursor
+    /// is, leaving what is already in it where it is.
+    fn extend_buffer_rows(handler: &mut TerminalHandler, rows: usize) {
+        while handler.buffer().rows().len() < rows {
+            handler.buffer_mut().handle_lf();
         }
     }
 
@@ -8608,9 +8926,10 @@ mod tests {
         );
 
         // Simulate scroll/reflow moving the parent's placeholder cell to a
-        // different position (7, 1) — clear the old cell first so it isn't
-        // also picked up as a (stale) parent cell.
-        handler.buffer_mut().clear_image_placements_by_id(42);
+        // different position (7, 1) — write text over the old cell first so
+        // it isn't also picked up as a (stale) parent cell.
+        handler.buffer_mut().set_cursor_pos(Some(5), Some(2));
+        handler.handle_data(b"x");
         stamp_parent_placeholder_block(&mut handler, 42, 0, 7, 1, 1, 1);
 
         let placements_after = handler.visible_image_placements_extended(0, 0);

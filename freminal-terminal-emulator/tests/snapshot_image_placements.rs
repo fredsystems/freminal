@@ -394,11 +394,32 @@ fn deleting_a_parent_removes_its_child_whatever_the_case_of_the_delete() {
     }
 }
 
+/// A 4x4 virtual placement of image 42 and the foreground colour that names
+/// it. Placeholders written after it resolve through the placement.
+const VIRTUAL_42: &[u8] = b"\x1b_Ga=T,f=24,s=1,v=1,c=4,r=4,i=42,U=1,q=2;AAAA\x1b\\\x1b[38;5;42m";
+
+/// `(origin row, origin col, len, tile row, tile col)` of each run, the row
+/// counted from the snapshot's first retained row.
+fn run_shapes(snap: &TerminalSnapshot) -> Vec<(u64, u32, u32, u32, u32)> {
+    snap.image_placeholder_runs
+        .iter()
+        .map(|run| {
+            (
+                run.origin_row.get() - snap.row_base.get(),
+                run.origin_col,
+                run.len,
+                run.tile_row,
+                run.tile_col,
+            )
+        })
+        .collect()
+}
+
 #[test]
-fn placeholders_written_as_bytes_are_still_cells_and_make_no_runs() {
+fn placeholders_written_as_bytes_are_text_and_make_runs() {
     let (mut emu, _rx) = emulator();
     // Image 42, a 2x1 virtual placement of it, then two placeholder cells in
-    // its foreground colour.
+    // its foreground colour; the second names nothing and continues.
     emu.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,i=42,U=1,q=2;AAAA\x1b\\");
     emu.handle_incoming_data(
         "\x1b[2;1H\x1b[38;5;42m\u{10EEEE}\u{0305}\u{10EEEE}\x1b[39m".as_bytes(),
@@ -406,10 +427,89 @@ fn placeholders_written_as_bytes_are_still_cells_and_make_no_runs() {
 
     let snap = emu.build_snapshot();
 
-    assert!(
-        snap.image_placeholder_runs.is_empty(),
-        "the cells carry no placeholder text for a run to resolve from"
+    assert_eq!(
+        run_shapes(&snap),
+        vec![(1, 0, 2, 0, 0)],
+        "the two cells are one run of the image's first tile row"
     );
-    assert_eq!(cell_placement_count(&snap), 2, "the stamped cells draw");
+    assert_eq!(
+        cell_placement_count(&snap),
+        2,
+        "the per-cell vector draws them"
+    );
     assert_eq!(image_map_ids(&snap), vec![42]);
+}
+
+#[test]
+fn a_bare_placeholder_after_cr_lf_or_cup_does_not_continue_from_another_row() {
+    let (mut emu, _rx) = emulator();
+    emu.handle_incoming_data(VIRTUAL_42);
+    // Tile (1, 1), a line break, a bare placeholder; then a CUP to an
+    // unrelated cell and another bare placeholder.
+    emu.handle_incoming_data("\u{10EEEE}\u{030D}\u{030D}\r\n\u{10EEEE}".as_bytes());
+    emu.handle_incoming_data("\x1b[4;10H\u{10EEEE}".as_bytes());
+
+    let snap = emu.build_snapshot();
+
+    assert_eq!(
+        run_shapes(&snap),
+        vec![(0, 0, 1, 1, 1), (1, 0, 1, 0, 0), (3, 9, 1, 0, 0)],
+        "the bare cells start at the image's origin: nothing is to their left"
+    );
+}
+
+#[test]
+fn retransmitting_an_image_leaves_placeholder_text_and_a_new_virtual_placement_shows_it() {
+    let (mut emu, _rx) = emulator();
+    emu.handle_incoming_data(VIRTUAL_42);
+    emu.handle_incoming_data("\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}".as_bytes());
+    let before = emu.build_snapshot();
+    assert_eq!(run_shapes(&before), vec![(0, 0, 2, 0, 0)]);
+
+    // Transmitting the id again replaces the image and its virtual
+    // placements; the cells keep their text.
+    emu.handle_incoming_data(b"\x1b_Ga=t,f=24,s=1,v=1,i=42,q=2;AAAA\x1b\\");
+    let after = emu.build_snapshot();
+    assert!(after.image_placeholder_runs.is_empty());
+    assert_eq!(after.visible_chars, before.visible_chars, "the text stays");
+
+    // A new virtual placement of the same image brings the cells back.
+    emu.handle_incoming_data(b"\x1b_Ga=p,i=42,U=1,c=4,r=4,q=2\x1b\\");
+    let shown = emu.build_snapshot();
+    assert_eq!(run_shapes(&shown), vec![(0, 0, 2, 0, 0)]);
+    assert_eq!(shown.visible_chars, before.visible_chars);
+}
+
+#[test]
+fn deleting_by_z_index_leaves_placeholder_text_and_runs() {
+    let (mut emu, _rx) = emulator();
+    emu.handle_incoming_data(VIRTUAL_42);
+    emu.handle_incoming_data("\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}".as_bytes());
+    let before = emu.build_snapshot();
+
+    emu.handle_incoming_data(b"\x1b_Ga=d,d=z,z=0\x1b\\");
+    let after = emu.build_snapshot();
+
+    assert_eq!(after.visible_chars, before.visible_chars);
+    assert_eq!(run_shapes(&after), run_shapes(&before));
+}
+
+#[test]
+fn a_placeholder_written_before_its_virtual_placement_shows_once_it_exists() {
+    let (mut emu, _rx) = emulator();
+    emu.handle_incoming_data("\x1b[38;5;42m\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}".as_bytes());
+    let before = emu.build_snapshot();
+    assert!(before.image_placeholder_runs.is_empty());
+    assert_eq!(cell_placement_count(&before), 0);
+
+    emu.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,c=4,r=4,i=42,U=1,q=2;AAAA\x1b\\");
+    let after = emu.build_snapshot();
+
+    assert_eq!(run_shapes(&after), vec![(0, 0, 2, 0, 0)]);
+    assert_eq!(cell_placement_count(&after), 2);
+    assert_eq!(after.visible_chars, before.visible_chars);
+    assert_ne!(
+        after.row_epochs[0], before.row_epochs[0],
+        "the row is redrawn when the placement appears"
+    );
 }

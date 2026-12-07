@@ -333,9 +333,8 @@ impl Buffer {
     /// answer can.
     #[must_use]
     pub fn resolved_placements(&self) -> Arc<[ResolvedPlacement]> {
-        let window = 0..self.rows.len();
-        let runs = self.placeholder_runs_for(window.clone());
-        self.resolve_placements(window, &runs).into()
+        let runs = self.placeholder_runs_for(0..self.rows.len());
+        self.resolve_placements(&runs).into()
     }
 
     /// Follow the anchors of every placement of the active screen to an
@@ -344,23 +343,17 @@ impl Buffer {
     ///
     /// The one resolution the snapshot's placement list and the per-row damage
     /// basis both use, so they cannot disagree about where a placement is.
-    /// `runs` are the placeholder runs of `window`, the span of retained row
-    /// indices the caller resolves for: a placement relative to a virtual
-    /// placement is positioned from the runs that name that virtual placement,
-    /// at the minimum row and the minimum column among them (for a parent with
-    /// placement id 0, the runs of the image's most recently created virtual
-    /// placement, the one a placeholder with no underline colour names).
+    /// `runs` are the placeholder runs of the span of retained rows the caller
+    /// resolves for: a placement relative to a virtual placement is positioned
+    /// from the runs that name that virtual placement, at the minimum row and
+    /// the minimum column among them (for a parent with placement id 0, the
+    /// runs of the image's most recently created virtual placement, the one a
+    /// placeholder with no underline colour names).
     ///
-    /// While placeholders are still stamped as image cells, a parent no run
-    /// names is positioned from the image cells of `window` that carry its
-    /// image id (and its placement id when that is non-zero) instead. That
-    /// fallback goes away once placeholders are only ever text.
-    ///
-    /// When none of its placeholders lie in `window`, the placement is left
-    /// out.
+    /// When no run names its parent (none of its placeholders lie in that
+    /// span), the placement is left out.
     pub(in crate::buffer) fn resolve_placements(
         &self,
-        window: Range<usize>,
         runs: &[PlaceholderRun],
     ) -> Vec<ResolvedPlacement> {
         let mut parents: Vec<StorePlacementKey> = Vec::new();
@@ -374,7 +367,7 @@ impl Buffer {
         if parents.is_empty() {
             return self.placements.resolve_all(|_| None);
         }
-        let origins = self.virtual_parent_origins(&parents, window, runs);
+        let origins = self.virtual_parent_origins(&parents, runs);
         self.placements.resolve_all(|key| {
             origins
                 .iter()
@@ -385,33 +378,16 @@ impl Buffer {
 
     /// The origin of each of the virtual placements `parents`: the minimum
     /// row and minimum column of the placeholder runs that name it, or `None`
-    /// when none does and no image cell of `window` does either.
+    /// when none does.
     fn virtual_parent_origins(
         &self,
         parents: &[StorePlacementKey],
-        window: Range<usize>,
         runs: &[PlaceholderRun],
     ) -> Vec<(StorePlacementKey, Option<(RowNumber, i64)>)> {
-        let mut origins: Vec<(StorePlacementKey, Option<(RowNumber, i64)>)> = parents
+        parents
             .iter()
             .map(|parent| (*parent, self.origin_from_runs(*parent, runs)))
-            .collect();
-        let unnamed: Vec<StorePlacementKey> = origins
-            .iter()
-            .filter(|(_, origin)| origin.is_none())
-            .map(|(parent, _)| *parent)
-            .collect();
-        if !unnamed.is_empty() {
-            let from_cells = self.virtual_parent_origins_from_cells(&unnamed, window);
-            for (parent, origin) in &mut origins {
-                if origin.is_none()
-                    && let Some((_, found)) = from_cells.iter().find(|(p, _)| p == parent)
-                {
-                    *origin = *found;
-                }
-            }
-        }
-        origins
+            .collect()
     }
 
     /// The origin of virtual placement `parent` as its placeholder runs give
@@ -432,53 +408,6 @@ impl Buffer {
             (row.min(run.origin_row), col.min(run.origin_col))
         });
         Some((row, i64::from(col)))
-    }
-
-    /// The origin of each of the virtual placements `parents`: the minimum
-    /// row and minimum column of the image cells in `window` that name it, or
-    /// `None` when no cell of `window` does.
-    fn virtual_parent_origins_from_cells(
-        &self,
-        parents: &[StorePlacementKey],
-        window: Range<usize>,
-    ) -> Vec<(StorePlacementKey, Option<(RowNumber, i64)>)> {
-        let mut minimums: Vec<Option<(usize, usize)>> = vec![None; parents.len()];
-        if self.image_cell_count > 0 {
-            for row_idx in window.start..window.end.min(self.rows.len()) {
-                let cells = self.rows[row_idx].cells_for_image_scan();
-                for (col, cell) in cells.iter().enumerate() {
-                    let Some(stamped) = cell.image_placement() else {
-                        continue;
-                    };
-                    for (minimum, parent) in minimums.iter_mut().zip(parents) {
-                        // A parent named with placement id 0 matches a
-                        // placeholder of any placement id of that image.
-                        let names_parent = stamped.image_id == parent.image_id
-                            && (parent.placement_id == 0
-                                || stamped.placement_id == Some(parent.placement_id));
-                        if names_parent {
-                            *minimum = Some(match *minimum {
-                                None => (row_idx, col),
-                                Some((row, column)) => (row.min(row_idx), column.min(col)),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        parents
-            .iter()
-            .zip(minimums)
-            .map(|(parent, minimum)| {
-                let origin = minimum.map(|(row, col)| {
-                    (
-                        self.rows.number_of(row),
-                        i64::value_from(col).unwrap_or(i64::MAX),
-                    )
-                });
-                (*parent, origin)
-            })
-            .collect()
     }
 
     /// The resolved placeholder cells of the row at retained index `index`.
@@ -622,7 +551,7 @@ impl Buffer {
         let window_last = window_start.saturating_add(window_rows - 1);
         let (first_index, end_index) = self.visible_window_bounds(scroll_offset, extra_rows);
         let runs = self.placeholder_runs_for(first_index..end_index);
-        self.resolve_placements(first_index..end_index, &runs)
+        self.resolve_placements(&runs)
             .into_iter()
             .filter(|placement| {
                 resolved_touched_rows(placement).is_some_and(|(first, last)| {
@@ -1101,22 +1030,10 @@ impl Buffer {
         }
     }
 
-    /// Advance the cursor by one column, wrapping to the next line if needed.
-    ///
-    /// Used after inserting a placeholder image cell that occupies one column.
-    pub const fn advance_cursor_one(&mut self) {
-        if self.cursor.pos.x + 1 < self.width {
-            self.cursor.pos.x += 1;
-        }
-        // If at the rightmost column, don't wrap automatically — let the
-        // next character insertion handle wrap/scroll as normal.
-    }
-
     /// Set an image cell at a specific (row, col) position in the buffer.
     ///
     /// Also invalidates the corresponding row cache entry, and raises the
-    /// image's stamp horizon to this row. Used by
-    /// `TerminalHandler` for Kitty Unicode placeholder cells.
+    /// image's stamp horizon to this row.
     pub fn set_image_cell_at(
         &mut self,
         row_idx: usize,

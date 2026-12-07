@@ -23,6 +23,7 @@ use freminal_common::buffer_states::{
     format_tag::FormatTag,
     tchar::TChar,
     unicode_cells::{CodepointWidth, codepoint_width},
+    unicode_placeholder::is_placeholder,
 };
 use freminal_terminal_emulator::LineWidth;
 
@@ -897,14 +898,29 @@ fn segment_line(
     runs
 }
 
+/// Whether `tch` is a kitty Unicode placeholder cell: a cluster that starts
+/// with U+10EEEE.
+///
+/// The cell holds that text so its marks and colours can name an image, but it
+/// has no glyph of its own: no font has one, and the image is drawn in its own
+/// pass. Shaping therefore sees such a cell as a space of the same width.
+fn is_placeholder_cell(tch: &TChar, clusters: &impl ClusterLookup) -> bool {
+    matches!(tch, TChar::Utf8(..) | TChar::Cluster(_))
+        && is_placeholder(tch.as_bytes_with(clusters))
+}
+
 /// Convert a `TChar` to a `char`: the cell's first code point, which picks the
-/// font face for the whole cell.
+/// font face for the whole cell. A Unicode placeholder cell is a space (see
+/// [`is_placeholder_cell`]).
 fn tchar_to_char(tch: &TChar, clusters: &impl ClusterLookup) -> char {
     match tch {
         TChar::Ascii(b) => char::from(*b),
         TChar::Space => ' ',
         TChar::NewLine => '\n',
         TChar::Utf8(..) | TChar::Cluster(_) => {
+            if is_placeholder_cell(tch, clusters) {
+                return ' ';
+            }
             std::str::from_utf8(tch.as_bytes_with(clusters))
                 .ok()
                 .and_then(|s| s.chars().next())
@@ -919,6 +935,8 @@ fn tchar_to_char(tch: &TChar, clusters: &impl ClusterLookup) -> char {
 /// further one, so the widths still sum to the cell's columns and the shaper
 /// sees the base together with its marks. A cell whose bytes are not valid
 /// UTF-8 (or are empty) contributes one U+FFFD, as [`tchar_to_char`] reports.
+/// A Unicode placeholder cell contributes one space, however many marks it
+/// holds, so it takes its columns and draws no glyph.
 #[inline]
 fn push_cell_to_run(
     text: &mut String,
@@ -932,7 +950,10 @@ fn push_cell_to_run(
             let cell = std::str::from_utf8(tch.as_bytes_with(clusters))
                 .ok()
                 .filter(|s| !s.is_empty());
-            if let Some(cell) = cell {
+            if is_placeholder_cell(tch, clusters) {
+                text.push(' ');
+                widths.push(width);
+            } else if let Some(cell) = cell {
                 text.push_str(cell);
                 widths.push(width);
                 widths.extend(cell.chars().skip(1).map(|_| 0));
@@ -3157,6 +3178,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A Unicode placeholder cell, with or without marks and whether its text
+    /// is inline or in the cluster table, shapes as a space of its own width:
+    /// the neighbours keep their columns and no glyph is drawn for it.
+    #[test]
+    fn a_placeholder_cell_shapes_as_a_blank_of_the_same_width() {
+        let mut fm = test_font_manager();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let mut table = ClusterTable::new();
+        let tags = vec![make_tag(0, 3)];
+        let widths: Vec<u8> = vec![1, 1, 1];
+
+        let shape = |middle: TChar, table: &ClusterTable, fm: &mut FontManager| {
+            let chars = vec![TChar::Ascii(b'a'), middle, TChar::Ascii(b'b')];
+            let mut cache = ShapingCache::new();
+            let lines = cache.shape_visible(
+                &chars,
+                &widths,
+                &tags,
+                table,
+                80,
+                fm,
+                cell_w,
+                LigatureShaping::Disabled,
+                &[],
+            );
+            lines[0]
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|g| (g.glyph_id, g.x_px.to_bits(), g.cell_width, g.face_id))
+                .collect::<Vec<_>>()
+        };
+
+        let blank = shape(TChar::Space, &table, &mut fm);
+        assert_eq!(blank.len(), 3, "the blank keeps its own glyph slot");
+
+        // Inline: the placeholder alone, then with two marks (10 bytes).
+        for text in ["\u{10EEEE}", "\u{10EEEE}\u{0305}\u{030D}"] {
+            let cell = TChar::from_cluster(text, &mut table);
+            assert!(is_placeholder_cell(&cell, &table));
+            assert_eq!(
+                shape(cell, &table, &mut fm),
+                blank,
+                "{text:?} must shape like a blank"
+            );
+        }
+
+        // In the cluster table: three four-byte marks make 16 bytes.
+        let long = TChar::from_cluster("\u{10EEEE}\u{1D242}\u{1D243}\u{1D244}", &mut table);
+        assert!(matches!(long, TChar::Cluster(_)));
+        assert!(is_placeholder_cell(&long, &table));
+        assert_eq!(shape(long, &table, &mut fm), blank);
+    }
+
+    /// Only a cluster that starts with U+10EEEE is a placeholder: the same
+    /// private-use character after a base is part of that base's text, and
+    /// other text is untouched.
+    #[test]
+    fn only_a_cluster_starting_with_the_placeholder_character_is_blank() {
+        let mut table = ClusterTable::new();
+        let after_base = TChar::from_cluster("a\u{10EEEE}", &mut table);
+        let other = TChar::from_cluster("\u{00E9}", &mut table);
+        assert!(!is_placeholder_cell(&after_base, &table));
+        assert!(!is_placeholder_cell(&other, &table));
+        assert!(!is_placeholder_cell(&TChar::Ascii(b'a'), &table));
+        assert!(!is_placeholder_cell(&TChar::Space, &table));
+        assert_eq!(tchar_to_char(&other, &table), '\u{00E9}');
     }
 
     /// A grapheme of more than 14 bytes is a `Cluster`; shaping must see its

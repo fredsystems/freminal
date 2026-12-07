@@ -1060,7 +1060,7 @@ impl Buffer {
             };
         }
         let runs = self.placeholder_runs_for(start..end);
-        let resolved = self.resolve_placements(start..end, &runs);
+        let resolved = self.resolve_placements(&runs);
         PlacementBasis {
             generation,
             marks: placement_marks(
