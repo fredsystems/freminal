@@ -6568,6 +6568,51 @@ The full table is in `target/bench136/after4/summary.tsv`. Notable improvements:
 gate or faster. Per the orchestrator's condition, the shaping rows (and the one-pass
 `instanced_bg_decorated` row) are attributed before they go to the maintainer.
 
+**Attribution of the over-gate rows (136.20h-style pass, 2026-12-07; data in `h3/`/`b3/`).** None
+comes from a source change on the measured path, apart from the branch's placeholder check in shaping.
+Type sizes and `Cargo.lock` are identical on both sides.
+
+- `instanced_bg_decorated/80x24`: LLVM stopped unrolling the curly segment loop
+  (`push_curly_underline` is 0xe84 bytes on base and 0x77f on HEAD); the unrolled base had folded the
+  last `fmaf` into an add. Fix: **136.20k**.
+- `shape_visible_partial_dirty_200x50`: +6.6% instructions per iteration. About 1% of the row is the
+  placeholder check enlarging `tchar_to_char` and `push_cell_to_run`; the rest is codegen in
+  unchanged functions. Fix: **136.20l** (the branch's share), plus 136.C37.
+- `shape_visible_cache_hit`: the layout of an unchanged hot loop. The frame-pointer build of the same
+  source closes the gap; instructions are +0.6%; branch mispredicts are +36%, sitting in
+  byte-identical blocks. Fix: **136.20m**, speculative. Kept only if both re-capture passes show it
+  helps; otherwise it is reverted and the row's residual goes to the maintainer as code layout, with
+  this evidence.
+- `image_store_teardown_full` (accepted cost): base's two runs were 60.6 µs [56.4, 62.6] and then
+  32.6 µs [25.9, 36.8]. The capture log shows no timestamp gap beyond each bench's own length (the
+  largest is 61 s, the `instanced_` group). The journal for 13:50–14:25 holds no suspend, sleep or
+  resume entry, so no run overlapped a suspend. The swing is the row's own variance: 10 samples, and
+  a wide CI on the second run.
+
+**136.20k done (`66d1b0fe`).** The last curly strip ends at `cell_width + cx`. That is exact, because
+`gl_f32(8)/8.0 == 1.0` and `fma(w, 1.0, cx) == w + cx`, and a bit-identical test pins it. The loop
+is still not unrolled (0x7bf bytes); the saving is one software fma per cell.
+
+**136.20l done (`1356c25b`).** `tchar_to_char` and `push_cell_to_run` keep `Ascii`/`Space`/`NewLine`
+inline, and the `Utf8`/`Cluster` arms (including the placeholder test) are `#[inline(never)]` helpers.
+Not `#[cold]`, because non-ASCII text is ordinary output. Both now inline into `shape_visible`.
+
+**136.20m (speculative).** `split_into_lines` is `#[inline(never)]` (its own 645-byte symbol) and is
+pre-sized from the previous call's line count. It is kept only if the re-capture shows it helps on
+both passes.
+
+#### 136.C37 — `FontManager`'s glyph cache hashes with SipHash
+
+- **Surfaced:** the post-cleanup attribution. `glyph_cache: HashMap<(char, GlyphStyle), (FaceId,
+  u16)>` (`freminal/src/gui/font_manager.rs:460`) spends about 20k of
+  `shape_visible_partial_dirty_200x50`'s 91k cycles per iteration (about 21%) in `sip::write` and
+  `hash_one`. This predates the branch.
+- **Approach:** an unkeyed fast hasher (`FxHasher`; `rustc_hash` is already a dependency), expected
+  to recover 15–20% of the row. The trade-off is HashDoS resistance: the keys come from terminal
+  output, though the cache is bounded by distinct glyphs.
+- **Scheduled (maintainer ruling, 2026-12-07):** Task 156 Phase 2, together with its structural
+  "skip hashing and splitting unchanged rows" work.
+
 #### Follow-up review findings (2026-12-07)
 
 The reviewer's second pass over `3b9026b8..HEAD` confirmed R1–R5 and R7–R15 fixed (C27 and C31

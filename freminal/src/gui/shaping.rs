@@ -399,7 +399,9 @@ impl ShapingCache {
         ligatures: LigatureShaping,
         visible_line_widths: &[LineWidth],
     ) -> Vec<Arc<ShapedLine>> {
-        let lines = split_into_lines(visible_chars, visible_widths);
+        // The cache holds one entry per line of the previous call, which is
+        // the right size whenever the screen height has not changed.
+        let lines = split_into_lines(visible_chars, visible_widths, self.entries.len());
         let line_count = lines.len();
 
         // Resize cache to match line count.
@@ -582,14 +584,24 @@ type LineSlices<'a> = (&'a [TChar], &'a [u8]);
 /// a caller bug (debug assertion); in release the affected lines get a short
 /// or empty span slice and the run builder falls back to one column per
 /// missing entry.
-#[inline]
-fn split_into_lines<'a>(chars: &'a [TChar], widths: &'a [u8]) -> Vec<LineSlices<'a>> {
+///
+/// `expected_lines` is only the capacity the result is allocated with, so
+/// that a screen of the same height as last time is split without growing
+/// the vector; a wrong value never changes the lines returned.  Kept out of
+/// line so the loop over the flat array is compiled on its own rather than
+/// inside the much larger `shape_visible`.
+#[inline(never)]
+fn split_into_lines<'a>(
+    chars: &'a [TChar],
+    widths: &'a [u8],
+    expected_lines: usize,
+) -> Vec<LineSlices<'a>> {
     debug_assert_eq!(
         chars.len(),
         widths.len(),
         "visible_widths must be parallel to visible_chars"
     );
-    let mut lines = Vec::new();
+    let mut lines = Vec::with_capacity(expected_lines);
     let mut start = 0;
 
     for (i, ch) in chars.iter().enumerate() {
@@ -1299,7 +1311,7 @@ mod tests {
     fn split_empty() {
         let chars: Vec<TChar> = vec![];
         let widths = natural_widths(&chars);
-        let lines = split_into_lines(&chars, &widths);
+        let lines = split_into_lines(&chars, &widths, 0);
         assert_eq!(lines.len(), 1); // One empty trailing line.
         assert_eq!(lines[0].0, [] as [TChar; 0]);
         assert_eq!(lines[0].1, [] as [u8; 0]);
@@ -1309,7 +1321,7 @@ mod tests {
     fn split_single_line() {
         let chars = vec![TChar::Ascii(b'A'), TChar::Ascii(b'B')];
         let widths = natural_widths(&chars);
-        let lines = split_into_lines(&chars, &widths);
+        let lines = split_into_lines(&chars, &widths, 0);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].0.len(), 2);
     }
@@ -1318,7 +1330,7 @@ mod tests {
     fn split_two_lines() {
         let chars = vec![TChar::Ascii(b'A'), TChar::NewLine, TChar::Ascii(b'B')];
         let widths = natural_widths(&chars);
-        let lines = split_into_lines(&chars, &widths);
+        let lines = split_into_lines(&chars, &widths, 0);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].0.len(), 1);
         assert_eq!(lines[1].0.len(), 1);
@@ -1334,7 +1346,7 @@ mod tests {
             TChar::Ascii(b'b'),
         ];
         let widths: Vec<u8> = vec![1, 2, 0, 0, 1];
-        let lines = split_into_lines(&chars, &widths);
+        let lines = split_into_lines(&chars, &widths, 0);
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0].1, [1, 2]);
         assert!(lines[1].0.is_empty() && lines[1].1.is_empty());
@@ -1342,6 +1354,28 @@ mod tests {
         for (line_chars, line_widths) in &lines {
             assert_eq!(line_chars.len(), line_widths.len());
         }
+    }
+
+    /// The expected line count only sets the allocation: a too-small, exact or
+    /// too-large hint returns the same lines, and an exact one never grows.
+    #[test]
+    fn split_lines_do_not_depend_on_the_expected_line_count() {
+        let chars = vec![
+            TChar::Ascii(b'a'),
+            TChar::NewLine,
+            TChar::from('中'),
+            TChar::NewLine,
+            TChar::Ascii(b'b'),
+        ];
+        let widths: Vec<u8> = vec![1, 0, 2, 0, 1];
+        let reference = split_into_lines(&chars, &widths, 0);
+        assert_eq!(reference.len(), 3);
+        for hint in [1, 3, 50] {
+            let lines = split_into_lines(&chars, &widths, hint);
+            assert_eq!(lines, reference, "hint {hint}");
+            assert!(lines.capacity() >= hint, "hint {hint}");
+        }
+        assert_eq!(split_into_lines(&chars, &widths, 3).capacity(), 3);
     }
 
     // -- Run segmentation --
@@ -2242,7 +2276,7 @@ mod tests {
         // "-\n>" — the '-' and '>' are on different lines so they cannot ligate.
         let chars = vec![TChar::Ascii(b'-'), TChar::NewLine, TChar::Ascii(b'>')];
         let widths = natural_widths(&chars);
-        let lines = split_into_lines(&chars, &widths);
+        let lines = split_into_lines(&chars, &widths, 0);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].0.len(), 1, "first line has just '-'");
         assert_eq!(lines[1].0.len(), 1, "second line has just '>'");
