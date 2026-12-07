@@ -5992,6 +5992,12 @@ slice's data pointer). Bench literals follow the type (`buffer_row_bench.rs:1465
 `render_loop_bench.rs:1997`, `:2006`, `:2068`: `Arc::new(vec![..])` to `Arc::from(vec![..])`;
 setup only). `fuzz-replay` passes.
 
+**136.20f done.** `Row::insert_clusters_with_limit` sums the clusters' stored widths (stopping at the
+limit) and reserves `min(limit, start_col + columns) - len` once before the loop; cell writing is
+unchanged. Tests pin unchanged cells for every case; two capacity tests assert the exact reserved
+capacity, which relies on `Vec::reserve` from an empty vector allocating exactly the request (true
+of std today; they would need loosening if std's growth strategy changed).
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"

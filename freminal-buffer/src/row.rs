@@ -848,6 +848,26 @@ impl Row {
         self.dirty = true;
 
         // ---------------------------------------------------------------
+        // Reserve the destination once, so the per-cluster growth below
+        // does not reallocate cell by cell. The reserve is bounded by the
+        // row's limit: the column count stops accumulating as soon as it
+        // covers the room left, so the length of `text` (which the sender
+        // controls) never drives the allocation beyond `limit` cells.
+        // ---------------------------------------------------------------
+        let room = limit - col;
+        let mut columns = 0_usize;
+        for cluster in text {
+            columns += cluster.width.columns();
+            if columns >= room {
+                break;
+            }
+        }
+        let want = (col + columns).min(limit);
+        let cells = self.cells_vec_mut();
+        let additional = want.saturating_sub(cells.len());
+        cells.reserve(additional);
+
+        // ---------------------------------------------------------------
         // Walk each character and try to insert it.
         // ---------------------------------------------------------------
         for (i, cluster) in text.iter().enumerate() {
@@ -1374,8 +1394,10 @@ mod tests {
         tchar::TChar,
     };
 
+    use freminal_common::buffer_states::unicode_cells::Cluster;
+
     use crate::{
-        cell::{Cell, CellRole},
+        cell::{Cell, CellRole, natural_cluster},
         response::InsertResponse,
     };
 
@@ -3027,5 +3049,190 @@ mod tests {
         assert_eq!(row.cells(), []);
         // `clear()` always produces `Live` storage (see its doc comment).
         assert!(!row.is_compact());
+    }
+
+    // ── insert_clusters_with_limit: one reserve before the cluster loop ──
+
+    fn narrow_clusters(text: &[u8]) -> Vec<Cluster> {
+        text.iter()
+            .map(|&b| natural_cluster(TChar::Ascii(b)))
+            .collect()
+    }
+
+    fn head_cell(ch: u8) -> Cell {
+        Cell::new(
+            TChar::Ascii(ch),
+            FormatTag::default(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        )
+    }
+
+    fn live_capacity(row: &mut Row) -> usize {
+        row.cells_vec_mut().capacity()
+    }
+
+    #[test]
+    fn insert_clusters_into_empty_row_writes_exactly_the_text() {
+        let mut row = Row::new(10);
+        let resp =
+            row.insert_clusters_with_limit(0, &narrow_clusters(b"abc"), &FormatTag::default(), 10);
+        assert!(matches!(resp, InsertResponse::Consumed(3)));
+        assert_eq!(
+            row.cells(),
+            [head_cell(b'a'), head_cell(b'b'), head_cell(b'c')]
+        );
+    }
+
+    #[test]
+    fn insert_clusters_into_partially_filled_row_overwrites_and_extends() {
+        let mut row = Row::new(10);
+        let tag = FormatTag::default();
+        row.insert_clusters_with_limit(0, &narrow_clusters(b"abcd"), &tag, 10);
+        let resp = row.insert_clusters_with_limit(2, &narrow_clusters(b"XYZ"), &tag, 10);
+        assert!(matches!(resp, InsertResponse::Consumed(5)));
+        assert_eq!(
+            row.cells(),
+            [
+                head_cell(b'a'),
+                head_cell(b'b'),
+                head_cell(b'X'),
+                head_cell(b'Y'),
+                head_cell(b'Z'),
+            ]
+        );
+    }
+
+    #[test]
+    fn insert_clusters_past_the_end_pads_the_gap_with_default_blanks() {
+        let mut row = Row::new(10);
+        let resp =
+            row.insert_clusters_with_limit(3, &narrow_clusters(b"ab"), &FormatTag::default(), 10);
+        assert!(matches!(resp, InsertResponse::Consumed(5)));
+        let blank = Cell::blank_with_tag(FormatTag::default());
+        assert_eq!(
+            row.cells(),
+            [
+                blank.clone(),
+                blank.clone(),
+                blank,
+                head_cell(b'a'),
+                head_cell(b'b'),
+            ]
+        );
+    }
+
+    #[test]
+    fn insert_clusters_with_wide_clusters_writes_head_and_continuation() {
+        let mut row = Row::new(10);
+        let clusters = [
+            natural_cluster(wide_tchar()),
+            natural_cluster(TChar::Ascii(b'a')),
+            natural_cluster(wide_tchar()),
+        ];
+        let resp = row.insert_clusters_with_limit(0, &clusters, &FormatTag::default(), 10);
+        assert!(matches!(resp, InsertResponse::Consumed(5)));
+        let wide_head = Cell::new(
+            wide_tchar(),
+            FormatTag::default(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        );
+        assert_eq!(
+            row.cells(),
+            [
+                wide_head.clone(),
+                Cell::wide_continuation(),
+                head_cell(b'a'),
+                wide_head,
+                Cell::wide_continuation(),
+            ]
+        );
+        assert!(live_capacity(&mut row) >= 5);
+    }
+
+    #[test]
+    fn insert_clusters_ending_exactly_at_the_limit_is_consumed() {
+        let mut row = Row::new(10);
+        let resp =
+            row.insert_clusters_with_limit(0, &narrow_clusters(b"abcd"), &FormatTag::default(), 4);
+        assert!(matches!(resp, InsertResponse::Consumed(4)));
+        assert_eq!(row.cells().len(), 4);
+    }
+
+    #[test]
+    fn insert_clusters_past_the_limit_leaves_the_rest_and_stores_only_up_to_limit() {
+        let mut row = Row::new(10);
+        let resp = row.insert_clusters_with_limit(
+            0,
+            &narrow_clusters(b"abcdef"),
+            &FormatTag::default(),
+            4,
+        );
+        assert!(matches!(
+            resp,
+            InsertResponse::Leftover {
+                leftover_start: 4,
+                final_col: 4
+            }
+        ));
+        assert_eq!(
+            row.cells(),
+            [
+                head_cell(b'a'),
+                head_cell(b'b'),
+                head_cell(b'c'),
+                head_cell(b'd')
+            ]
+        );
+    }
+
+    #[test]
+    fn insert_clusters_wide_cluster_that_straddles_the_limit_is_left_over() {
+        let mut row = Row::new(10);
+        let clusters = [
+            natural_cluster(TChar::Ascii(b'a')),
+            natural_cluster(wide_tchar()),
+        ];
+        let resp = row.insert_clusters_with_limit(0, &clusters, &FormatTag::default(), 2);
+        assert!(matches!(
+            resp,
+            InsertResponse::Leftover {
+                leftover_start: 1,
+                final_col: 1
+            }
+        ));
+        assert_eq!(row.cells(), [head_cell(b'a')]);
+    }
+
+    #[test]
+    fn insert_clusters_reserves_the_cells_it_can_write_in_one_step() {
+        let mut row = Row::new(80);
+        let text = vec![b'x'; 50];
+        row.insert_clusters_with_limit(0, &narrow_clusters(&text), &FormatTag::default(), 80);
+        let cap = live_capacity(&mut row);
+        // A single reserve from an empty vector allocates exactly what was asked
+        // for; per-cell growth would have rounded up to 64.
+        assert_eq!(cap, 50, "one reserve must cover the 50 cells written");
+    }
+
+    #[test]
+    fn insert_clusters_reserve_is_bounded_by_the_limit_not_the_text_length() {
+        let mut row = Row::new(80);
+        let text = vec![b'x'; 100_000];
+        row.insert_clusters_with_limit(0, &narrow_clusters(&text), &FormatTag::default(), 40);
+        let cap = live_capacity(&mut row);
+        // The reserve stops at the limit (40), however long the text is.
+        assert_eq!(cap, 40, "reserve must be bounded by the limit");
+        assert_eq!(row.cells().len(), 40);
+    }
+
+    #[test]
+    fn insert_clusters_reserve_for_wide_clusters_counts_two_columns_each() {
+        let mut row = Row::new(80);
+        let clusters = vec![natural_cluster(wide_tchar()); 10];
+        row.insert_clusters_with_limit(0, &clusters, &FormatTag::default(), 80);
+        assert_eq!(row.cells().len(), 20);
+        assert!(live_capacity(&mut row) >= 20);
     }
 }
