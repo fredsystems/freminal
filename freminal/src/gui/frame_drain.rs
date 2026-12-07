@@ -551,9 +551,8 @@ mod tests {
         Osc99Request, PaneKeyboardFocus, PaneVisibility, TabActivity, WindowMinimized,
     };
     use crate::gui::panes::{Pane, PaneId, PaneIdGenerator};
-    use crate::gui::pty::{CommandFinishedEvent, WindowCommandBudget};
+    use crate::gui::pty::CommandFinishedEvent;
     use crate::gui::tabs::{Tab, TabId, TabManager};
-    use crate::gui::title_stack::TitleStack;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::osc99_notification::{
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
@@ -564,10 +563,7 @@ mod tests {
     use freminal_common::config::{BellConfig, Config, NotificationsConfig, TabTitleConfig};
     use freminal_notify::PlainSink;
     use freminal_terminal_emulator::io::WindowCommand;
-    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
     use freminal_windowing::WindowId;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
     use std::time::{Duration, SystemTime};
 
     // ── WindowFocus / DeadPaneOutcome ───────────────────────
@@ -612,49 +608,19 @@ mod tests {
     /// Shared by [`test_pane`] and [`test_window_manip_pane`], which each
     /// supply the receiver their tests actually push events into and
     /// manufacture a throwaway sender/receiver pair for the other channel.
-    /// Mirrors `panes::mod`'s private `dummy_pane` test helper, but keeps
-    /// the caller-supplied channel's sender alive by taking it as a
-    /// receiver built by the caller (that helper drops its sender
-    /// immediately, which is fine for its own pane-data-model tests but
-    /// unusable here, where tests need to push events in).
+    /// Starts from the shared detached pane and swaps in the caller's two
+    /// receivers, so the caller keeps the matching senders and can push
+    /// events in.
     fn test_pane_with(
         id: PaneId,
         command_event_rx: crossbeam_channel::Receiver<CommandFinishedEvent>,
         window_cmd_rx: crossbeam_channel::Receiver<WindowCommand>,
     ) -> Pane {
-        let arc_swap = Arc::new(arc_swap::ArcSwap::from_pointee(TerminalSnapshot::empty()));
-        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
-        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
-        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded(1);
-        let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
-        Pane {
-            id,
-            arc_swap,
-            reply_tx: Arc::new(input_tx.clone()),
-            input_tx,
-            window_cmd_rx,
-            clipboard_rx,
-            search_buffer_rx,
-            pty_dead_rx,
-            life: crate::gui::panes::PaneLife::Running,
-            title: String::new(),
-            bell_active: false,
-            title_stack: TitleStack::new(),
-            view_state: crate::gui::view_state::ViewState::new(),
-            echo_off: Arc::new(AtomicBool::new(false)),
-            window_cmd_budget: WindowCommandBudget::default(),
-            child_pid: None,
-            render_state: crate::gui::terminal::new_render_state(Arc::new(std::sync::Mutex::new(
-                crate::gui::renderer::WindowPostRenderer::new(),
-            ))),
-            render_cache: crate::gui::terminal::PaneRenderCache::new(),
-            command_event_rx,
-            recent_commands: std::collections::VecDeque::new(),
-            history_seed: crate::gui::shell_history::new_seeded_history(),
-            shell_program: None,
-            shell_histfile_last_seen: None,
-            command_texts: std::collections::HashMap::new(),
-        }
+        let (mut pane, _input_rx) = crate::gui::app_impl::window_bench::detached_pane(id);
+        pane.title = String::new();
+        pane.window_cmd_rx = window_cmd_rx;
+        pane.command_event_rx = command_event_rx;
+        pane
     }
 
     /// Build a `Pane` with real, connected channels for

@@ -265,7 +265,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | Complete    | None                          |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | `PLAN_VERSION_130_1.md` (Task 156)            | Planned     | None                          |
 | 157 | Replies While a Window Is Hidden            | `PLAN_VERSION_130_1.md` (Task 157)            | Planned     | Task 155                      |
-| 158 | Hidden-Tab Sizing (first-switch flash)      | `PLAN_VERSION_130_1.md` (Task 158)            | In progress | Task 154 (shared files)       |
+| 158 | Hidden-Tab Sizing (first-switch flash)      | `PLAN_VERSION_130_1.md` (Task 158)            | Complete    | Task 154 (shared files)       |
 | 159 | GUI Anchors Through Reflow                  | `PLAN_VERSION_130_1.md` (Task 159)            | Planned     | Task 158 (same lane)          |
 
 ---
@@ -883,7 +883,7 @@ Update this section as tasks complete:
 | 152  | 2026-12-06 | 2026-12-06 | 152.1-152.4, C1-C2; merged into v0.13.1-conformance; macOS run deferred (152.C2)   |
 | 136  | 2026-12-06 |            | On task-136/placement-model (with 135 part B; decisions D1-D6 ruled)               |
 | 154  | 2026-12-06 | 2026-12-06 | 154.1-154.3 (+1b), C1; merged into v0.13.1-conformance (C2 to Task 158)            |
-| 158  | 2026-12-06 |            | On task-158/hidden-tab-sizing (integration branch v0.13.1-conformance)             |
+| 158  | 2026-12-06 | 2026-12-07 | 158.1-158.9b, C1-C9 (C3/C8 to 156, C7/C9 to 159); merged into v0.13.1-conformance  |
 
 ---
 

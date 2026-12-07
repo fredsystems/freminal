@@ -612,6 +612,28 @@ impl TerminalHandler {
         self
     }
 
+    /// Return a new handler that already knows its cell pixel size, as if a
+    /// resize carrying that size had already arrived.  Builder-style chaining
+    /// method.
+    ///
+    /// The size is recorded only when both axes are non-zero (a resize marks
+    /// the cell size known under the same condition); otherwise the handler
+    /// keeps its placeholder size and continues to tell the child the cell
+    /// size is unknown.
+    #[must_use]
+    pub const fn with_reported_cell_size(
+        mut self,
+        cell_pixel_width: u32,
+        cell_pixel_height: u32,
+    ) -> Self {
+        if cell_pixel_width > 0 && cell_pixel_height > 0 {
+            self.cell_pixel_width = cell_pixel_width;
+            self.cell_pixel_height = cell_pixel_height;
+            self.cell_size_knowledge = scroll_ops::CellSizeKnowledge::Reported;
+        }
+        self
+    }
+
     /// Get the active theme palette.
     #[must_use]
     pub const fn theme(&self) -> &'static ThemePalette {

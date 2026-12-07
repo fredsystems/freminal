@@ -30,7 +30,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Complete    | None                           |
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Planned     | 155 (windowing scheduler)      |
-| 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | In progress | 154 (shared files)             |
+| 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | Complete    | 154 (shared files)             |
 | 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | Planned     | 158 (same lane)                |
 
 ## Activation record (2026-11-21)
@@ -7280,6 +7280,9 @@ What: a ranked list of causes with measured shares, laptop results included, and
 Phase 2 fix list with estimated gains and risks. Stop: the maintainer rules on the fix list,
 then Phase 2 is decomposed.
 
+Carried into Phase 2 from Task 158 (include when Phase 2 is decomposed): 158.C3 (hidden tabs with
+their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates per frame).
+
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
 **Goal.** A program waiting for a reply from freminal (a terminal query answer, or anything
@@ -7347,22 +7350,591 @@ flashes, and no tab is ever at a stale size when it is shown. Added to v0.13.1 o
 
 ### Subtasks (Task 158)
 
-Decomposed when it starts (Lane C, after Task 154 merges; it shares `app_impl.rs`,
-`layout_ops.rs` and `pty.rs` with 154.2), against the code then. Planned shape:
+Decomposed 2026-12-06 on `task-158/hidden-tab-sizing` (cut from `v0.13.1-conformance` at
+`3ae7bca8`), against the code then. The original planned shape (items 1–6) maps onto 158.1–158.8
+below: item 1 is 158.1 (plus 158.1b if a regression is found), item 2 is 158.2, items 3 and 4 are
+158.3–158.5, item 5 is 158.6, item 6's tests live with the subtask whose behaviour they pin, and
+its measurement is 158.7. Strictly sequential, one implementer at a time, one commit per subtask.
 
-1. READ-ONLY: what on this branch made the flash visible (compare the startup and first-show
-   paths, frame presentation and damage between `main` and the integration branch); fix it in this
-   task if it is a regression.
-2. The model starts at the spawn size.
-3. Startup sizes every tab's panes from the real layout (chrome, split rects, gutter inset).
-4. The settle-then-batch resize queue for hidden panes, with MRU ordering and switch priority.
-5. Absorbs 154.C2: while these spawn paths are reworked, add per-site tests that each spawn site
-   passes the right spawn site and program (the 137.5 `ShowHarness` or a spawn seam if a real
-   PTY spawn is not viable).
-6. Tests: hidden tabs have their real size before first show; after a resize settles, hidden panes
-   match; during a drag hidden panes receive at most one resize; at most K resizes are in flight;
-   switching to a queued tab resizes it first; switching to a sized tab sends no resize. Measure a
-   simulated drag with many hidden panes (`freminal-bench-table` / `performance-benchmarks`).
+Seams found (all `freminal/src/gui/` unless stated):
+
+- Pane grid maths lives inline in the active-tab pane loop of `app_impl.rs` (`central_body`,
+  "Multi-pane rendering loop"): `pane_rect` → border-shrunk `content_rect` → gutter inset →
+  `floor(width / logical_char_w)` × `max(1, floor(height / logical_char_h))`, then
+  `InputEvent::Resize` when it differs from `view_state.last_sent_size`. Hidden tabs have no
+  equivalent. The central rect is published each frame (`published.cached_central_rect()`).
+- Startup: `layout_ops.rs` `build_window_from_pending_layout` → `build_tabs_for_window` →
+  `build_tab_from_resolved` → `tab_spawning.rs` `spawn_pane_from_leaf` → `pty::spawn_pty_tab` →
+  `TerminalEmulator::new` (`freminal-terminal-emulator/src/interface.rs`), which spawns the PTY at
+  `initial_size` but builds `TerminalState::new` at `DEFAULT_WIDTH`×`DEFAULT_HEIGHT`.
+- Tab switches go through `TabManager` (`tabs.rs`), but `frame_drain.rs` also switches tabs
+  temporarily and restores; recency is therefore recorded where a tab is actually _shown_ (the
+  `active_pane_key` change in `central_body`), not in `TabManager`.
+- Font zoom is per tab (`view_state.zoom_delta`); the font manager holds one size at a time.
+- The 137.5 `ShowHarness` is not on this branch (Task 137 Phase 2), so 158.6 uses a spawn seam.
+- `app_impl/window_bench.rs` builds a real `PerWindowState` without a PTY or GL; 158.5's tests
+  and 158.7's benchmark reuse it.
+
+#### 158.1 — READ-ONLY: what made the flash visible on this branch
+
+Scope: read-only; `git diff main...HEAD` over the startup, first-show, presentation and damage
+paths (`app_impl.rs`, `layout_ops.rs`, `tab_spawning.rs`, `gui/pty.rs`, `window.rs`,
+`terminal/widget.rs`, `terminal/frame_dirty.rs`, `frame_damage.rs`, `chrome_damage.rs`,
+`follow_up_frame.rs`, `published_frame_state.rs`, `freminal-windowing/src/*`,
+`freminal-terminal-emulator/src/{interface.rs,io/pty.rs,state/internal.rs}`). What: identify the
+change(s) that made the latent first-switch flash visible, with commits and mechanism; classify as
+regression or intended change. Deliverable: findings recorded here. Prohibitions: no edits, no
+fix. Stop: report to the orchestrator before any subtask that depends on it. If it is a
+regression, the fix is 158.1b, decomposed from the finding.
+
+**Done (2026-12-06, static read, no build).** No change between `main` (`9d6a2c18`) and
+`3ae7bca8` makes the flash visible: the 100×100 starting model, the whole-window spawn grid
+(`compute_initial_size`; only its pixel fields changed, now grid × cell size), the active-tab-only
+`Resize` loop (byte-identical), tab switching (no `Resize` on either side), first-show damage (a
+newly shown pane is `NeverBuilt` and the frame is `Full` on both sides via `tab_set_changed`),
+the grid-change rebuild on frame N+1, the PTY thread's 16 ms publish wake, and lazy GL pass
+creation are all the same. 155.2a's `RepaintSchedule` and 155.2b's `FollowUpFrame` neither add
+nor remove the stale frame. Conclusion: the flash is the Task 67-era latent bug, present on both
+sides; no 158.1b. Remaining unverified explanations: the maintainer's daily `main` build or start
+source differs (154.1b changed which start source a session or `--layout` start uses), or a
+dynamic effect the diff cannot show (a `--recording-path` comparison with `sequence_decoder.py`
+would settle it). Side findings: 158.C1 and 158.C2.
+
+**Session-restore re-check (2026-12-07, static read).** The maintainer starts by session restore,
+and the report predates Task 154, so the comparison was `main` (`9d6a2c18`, equal to `main`'s tip)
+against the integration branch before 154 (`534ce8af`). The restore path is the same on both:
+the session format, `resolve_startup_layout_or_session`, `build_window_from_pending_layout` →
+`build_tabs_for_window` → `build_tab_from_resolved` → `spawn_pane_from_leaf` (every tab spawned
+eagerly, in saved order, at the pre-geometry `compute_initial_size` grid; the active index from the
+saved flag), the frame-1 `pending_geometry` resize (only the active tab follows it), the single
+`Resize` send site (active tab only) and the hidden-tab drain. No commit of Tasks 134, 135, 152,
+153 or 155 touches the session, layout, args, shell-integration or `res/` files. The only
+spawn-visible difference is the PTY's pixel fields (window pixels on `main`, grid × cell on the
+branch), which matters only to a shell that reads pixel size. **The trigger remains unexplained
+by code reading**; the candidates left are the maintainer's binary or saved geometry, or a dynamic
+effect, which a `--recording-path` capture on both builds would settle.
+
+#### 158.2 — The emulator model starts at the spawn size
+
+Scope: `freminal-terminal-emulator/src/state/internal.rs`, `freminal-terminal-emulator/src/interface.rs`,
+`freminal-terminal-emulator/src/terminal_handler/mod.rs` (only if a cell-pixel setter is needed).
+What: add `TerminalState::with_size(write_tx, scrollback_limit, initial_size: &FreminalTerminalSize)`
+that builds the handler at `initial_size.width`×`initial_size.height` (an axis of `0` falls back to
+`DEFAULT_WIDTH`/`DEFAULT_HEIGHT`) and records the cell pixel size `pixel_width / width`,
+`pixel_height / height` as `Reported` cell-size knowledge (158.C1; left `Unknown` at the handler
+default when the pixel size is `0`); `TerminalState::new`
+delegates to it with the defaults (no behaviour change for headless/test callers).
+`TerminalEmulator::new` builds its state with `with_size(&initial_size)`. No other caller changes.
+Deliverable: the constructor plus tests: `with_size` yields `win_size() == (w, h)` and the cell pixel
+size; zero axes fall back; `TerminalEmulator::new`'s state matches `initial_size` (a test through
+the real constructor if a PTY spawn is viable in tests, otherwise through `with_size` plus a test
+pinning that `new` uses it); the first snapshot after spawn reports the spawn grid, not 100×100.
+Verification: `cargo xtask test`, `cargo clippy --all-targets --all-features -- -D warnings`.
+Prohibitions: no change to resize semantics, `handle_resize`, `new_headless`, or the GUI.
+
+**Done (2026-12-07).** `TerminalState::with_size` plus `TerminalHandler::with_reported_cell_size`;
+`TerminalEmulator::new` builds its model at the spawn size (real-PTY test at 132×43); 158.C1 folded
+in (spawn cell size answers `CSI 14/16/18 t` before any resize).
+
+#### 158.3 — One pane-grid function for active and hidden panes (no behaviour change)
+
+Scope: new `freminal/src/gui/pane_grid.rs`, `freminal/src/gui/mod.rs` (module declaration),
+`freminal/src/gui/app_impl.rs` (the active pane layout and pane loop only). What: move the layout
+and grid maths out of `central_body` into pure, egui-free functions over
+`freminal_common::geometry::Rect`:
+
+- `PANE_BORDER_WIDTH: f32 = 1.0`; `PaneMultiplicity::{Single, Multiple}` (from the tree's pane
+  count, no bool).
+- `TabPaneLayout { panes: Vec<(PaneId, Rect)>, border_width: f32, multiplicity: PaneMultiplicity }`
+  and `fn tab_pane_layout(tab: &Tab, central_rect: Rect) -> TabPaneLayout`: the zoomed pane alone
+  at `central_rect` with border width 0, otherwise `pane_tree.layout(central_rect)` with
+  `PANE_BORDER_WIDTH` when multiple (0 when single), exactly as `central_body` does today.
+- `fn pane_content_rect(pane_rect, central_rect, multiplicity, border_width) -> Rect`: the
+  interior-edge half-border shrink.
+- `PaneGridMetrics { logical_char_w, logical_char_h, gutter_inset_logical }`, `PaneGrid { cols,
+  rows }` (named struct, not a tuple), `fn pane_grid(content_rect, &PaneGridMetrics) -> PaneGrid`
+  with today's exact arithmetic and error fallbacks (gutter removed from width and clamped at 0;
+  `floor`; a failed conversion logs and uses 10; `rows >= 1`).
+- `fn tab_pane_grids(tab, central_rect, &PaneGridMetrics) -> Vec<(PaneId, PaneGrid)>` composing
+  the three.
+
+`central_body` builds its `pane_layout` from `tab_pane_layout` (converted once through
+`geometry_interop`) and computes each pane's grid with `pane_content_rect` + `pane_grid`;
+`last_sent_size`, `has_multiple_panes`' other uses and every other line stay as they are.
+Deliverable: the module, `central_body` rewired, unit tests for each function (single pane,
+splits, interior-edge shrink, zoomed pane, gutter inset, zero/negative/degenerate widths and zero
+cell size fallbacks, `rows >= 1`) and a test that `tab_pane_grids` agrees with the per-pane
+`pane_content_rect` + `pane_grid` path for a split tab. Verification: as 158.2. Prohibitions: no
+behaviour change; do not touch hidden tabs, startup, the toast-stack layout copy or the resize
+overlay.
+
+**Done (2026-12-07).** `gui/pane_grid.rs` (23 tests); `central_body` uses `tab_pane_layout`,
+`pane_content_rect` and `pane_grid` with the arithmetic and fallbacks unchanged. `tab_pane_grids`
+carries a `TODO(158.5)` dead-code expectation until 158.5 calls it. Review: test pane helper
+triplicated, 158.C4.
+
+#### 158.4 — The hidden-pane resize scheduler (pure type, not wired)
+
+Scope: new `freminal/src/gui/hidden_resize.rs`, `freminal/src/gui/mod.rs` (module declaration).
+What: a GUI-side, egui-free, clock-injected scheduler (every time-dependent method takes
+`now: Instant`; no `Instant::now()` inside), using `pane_grid::PaneGrid`:
+
+- `TabRecency` — most-recently-shown order of `TabId`s: `shown(tab)` moves it to the front,
+  `retain(|TabId| -> bool)`, `rank(tab) -> Option<usize>` (0 = most recent).
+- `HiddenPaneTarget { tab: TabId, pane: PaneId, target: PaneGrid, last_sent: Option<PaneGrid> }`
+  (`last_sent` is the pane's `view_state.last_sent_size`, `None` when never sent).
+- `batch_limit_for(cores: usize) -> usize` = `(cores / 2).clamp(1, 8)`; `batch_limit()` applies it
+  to `std::thread::available_parallelism()` (1 on error).
+- `HiddenResizeScheduler::new(k: usize)` (`k` clamped to at least 1).
+- `retarget(now, targets: Vec<HiddenPaneTarget>, urgency: RetargetUrgency)` with
+  `RetargetUrgency::{Settle, Immediate}`. The waiting set is replaced by the new targets (a pane
+  absent from `targets` stops waiting; a waiting pane is resized once, to its latest target).
+  A target equal to `last_sent` is not queued. A pane already in flight keeps its slot; if its new
+  target differs from the grid in flight it is re-queued with the new target once it completes,
+  otherwise nothing more is queued for it. `Settle` sets the eligibility deadline to
+  `now + SETTLE_DELAY` (150 ms) and restarts it on every call; `Immediate` makes the queue
+  eligible at once. Once eligible the queue stays eligible until the next `Settle` retarget.
+- `promote(tab)` — removes that tab's panes from the waiting set and from flight (the active
+  pane loop resizes them live on the same frame), freeing their slots.
+- `forget(pane)` — drops the pane wherever it is.
+- `poll(now, observed: impl Fn(PaneId) -> Option<PaneGrid>, recency: &TabRecency) -> SchedulerStep`:
+  first completes in-flight panes whose observed grid equals the grid sent, or whose dispatch is
+  at least `IN_FLIGHT_TIMEOUT` (1 s) old (a program in DECCOLM or a dead PTY never reports the
+  target); `None` from `observed` means the pane is gone and it is forgotten. Then, if the queue
+  is eligible, dispatches waiting panes until `k` are in flight: tabs by `recency.rank` (shown tabs
+  first, most recent first), never-shown tabs after them in the order their targets were given,
+  and panes within a tab in the order given. `SchedulerStep { dispatch: Vec<(PaneId, PaneGrid)>,
+  next_wake: Option<Instant> }`: `next_wake` is the settle deadline while panes wait on it, and the
+  earliest in-flight timeout otherwise (snapshot publishes already wake the window for normal
+  completion); `None` when idle.
+- Read-only accessors for tests and wiring: `in_flight_len()`, `waiting_len()`,
+  `is_pending(pane)` (waiting or in flight).
+
+Deliverable: the module with unit tests: one dispatch per pane across a simulated drag (many
+`Settle` retargets inside `SETTLE_DELAY`, then the deadline passes); nothing dispatched before the
+deadline; `Immediate` dispatches on the first poll; never more than `k` in flight; the next pane is
+dispatched only after an observed completion; dispatch follows recency then given order; a
+promoted tab leaves the queue and frees its slots; retarget while in flight re-queues once with the
+latest target and not when unchanged; a target equal to `last_sent` is skipped; timeout completes a
+stuck pane; `observed` returning `None` forgets a pane; `next_wake` values; `batch_limit_for`
+clamping (0, 1, 2, 3, 16, 64 cores); `TabRecency` ordering and `retain`. Verification: as 158.2.
+Prohibitions: no wiring into `PerWindowState`/`app_impl`; no egui types; no `bool` parameters or
+fields (`freminal-state-representation`); no threads or timers.
+
+**Done (2026-12-07).** `gui/hidden_resize.rs` (24 tests). Review: `next_wake` returned only the
+settle deadline while panes waited on it, so a stuck in-flight pane could be noticed late during a
+drag; now the earlier of the deadline and the earliest in-flight timeout.
+
+#### 158.5a — A pane's last-sent size starts at its spawn grid
+
+Scope: `freminal/src/gui/pty.rs` (`TabChannels`, `spawn_pty_tab`), `freminal/src/gui/panes/mod.rs`
+(`Pane::from_channels`), and the `TabChannels` literals in `panes/mod.rs` and `panes/pane_life.rs`
+tests and `freminal/benches/pane_resolution_bench.rs`. What: since 158.2 the PTY and the model both
+start at the spawn grid, so that grid has in effect been sent. `TabChannels` (public API) gains
+`pub spawn_grid: (usize, usize)` (columns, rows from `initial_size.width`/`height`; the same shape
+as `last_sent_size`, because `PaneGrid` is crate-private), and `Pane::from_channels` sets
+`view_state.last_sent_size` to it. Effect: the first frame of a pane already at its real size sends
+no `Resize` (no redundant `SIGWINCH`), and a hidden pane spawned at its real size is neither queued
+by the scheduler nor resized on first show. Paths that reset `last_sent_size` to `(0, 0)` to force
+a resend are unchanged. Deliverable: the field, the initialisation, and tests: a pane built by
+`from_channels` starts with `last_sent_size` equal to the spawn grid; the existing spawn and resize
+tests still pass. Verification: as 158.2. Prohibitions: no change to the active pane loop, the
+scheduler, or any `(0, 0)` reset site.
+
+**Done (2026-12-07).** `TabChannels::spawn_grid` seeds `last_sent_size` in `from_channels`. Review
+note: the first attempt stopped because `PaneGrid` is crate-private and `TabChannels` is public API
+(and the bench builds one); ruled to a `(usize, usize)` field with the bench literal in scope. An
+audit of every `last_sent_size` reader found none relying on a fresh pane starting at `(0, 0)`; new
+tab and split sizing (`tab_spawning.rs`) now start from the real spawn grid instead of the default.
+
+#### 158.5b — Wire the scheduler: settle-then-batch, switch priority, startup sizing
+
+Scope: new `freminal/src/gui/hidden_sizing.rs`, `freminal/src/gui/mod.rs` (module declaration),
+`freminal/src/gui/window.rs` (`PerWindowState` field), `freminal/src/gui/app_impl.rs`
+(`central_body`: one call, plus folding its wake into the frame's repaint delay),
+`freminal/src/gui/layout_ops.rs` and `freminal/src/gui/app_impl/window_bench.rs` (field
+initialisers), `freminal/src/gui/hidden_resize.rs` and `freminal/src/gui/pane_grid.rs` (removing
+their `TODO(158.5)` dead-code expectations only). What: a GUI-side glue type, egui-free, that
+`PerWindowState` owns:
+
+- `HiddenSizing { scheduler: HiddenResizeScheduler, recency: TabRecency, laid_out:
+  HiddenLayoutState }`, `HiddenLayoutState::{NeverLaidOut, Targeted(Vec<(TabId, PaneId, PaneGrid)>)}`;
+  `HiddenSizing::new()` uses `batch_limit()`.
+- `fn frame(&mut self, tabs: &mut TabManager, now: Instant, central_rect: Rect, metrics:
+  &PaneGridMetrics, cell_px: (usize, usize), fonts: FontSizes) -> Option<Instant>` with
+  `FontSizes { base: f32, active: f32 }`, called once per frame from `central_body` after the
+  active pane loop (when `win.tabs` is no longer borrowed), with the frame's central rect, the
+  `grid_metrics`, `(font_width, font_height)` and `(config.font.size, effective)`. Each call:
+  1. `recency.shown(active tab id)` and `scheduler.promote(active tab id)`.
+  2. Targets: for every non-active tab, `tab_pane_grids(tab, central_rect, metrics)`, skipping a
+     pane whose `view_state.effective_font_size(base)` differs from `active` (decision D2,
+     158.C3); `last_sent` is `last_sent_size`, `None` when `(0, 0)`.
+  3. Key = the `(tab, pane, target)` list. `NeverLaidOut` → `retarget(Immediate)` (startup sizing,
+     D1); key differs from the stored one → `retarget(Settle)`; equal → no retarget. Store the
+     key; on each retarget also `recency.retain` the live tabs.
+  4. `poll(now, observed, &recency)` where `observed(pane)` is the pane's published snapshot
+     `(term_width, term_height)` as a `PaneGrid`, `None` when the pane no longer exists in `tabs`.
+  5. For each dispatch: send `InputEvent::Resize(cols, rows, cell_px.0, cell_px.1)` on the pane's
+     `input_tx` and set its `last_sent_size` (only when the send succeeds; log otherwise).
+  6. Return `next_wake`; `central_body` folds `next_wake - now` into the frame's shortest repaint
+     delay.
+- Closed panes and tabs need no extra calls: a changed tab set changes the key (the waiting set is
+  replaced), and an in-flight pane that disappears is forgotten by `observed`.
+
+Deliverable: the module and wiring, with tests on `HiddenSizing::frame` over a `TabManager` of
+PTY-less panes with input receivers (the `test_support` pattern): the first frame sizes every
+hidden pane (`Immediate`, K-batched; completions simulated by storing a snapshot with the new
+grid), so hidden tabs have their real grid before first show; after a resize settles every hidden
+pane matches; during a simulated drag (many frames with changing `central_rect` inside the settle
+window) each hidden pane receives at most one `Resize`; at most `k` are in flight; switching to a
+queued tab removes it from the queue on that frame (the active loop then sends its resize);
+switching to an already-sized tab: the active loop's grid equals `last_sent_size`, so no `Resize`;
+a zoomed-font hidden pane is not targeted; a closed tab's panes leave the scheduler; `next_wake`
+is returned. Verification: as 158.2. Prohibitions: PTY thread and emulator unchanged; no new
+damage triggers (a hidden pane's snapshot publish already wakes the window; nothing hidden is
+drawn); no change to the active-tab live path; no egui types in `hidden_sizing.rs`; no `bool`
+fields or parameters.
+
+**Done (2026-12-07).** `gui/hidden_sizing.rs` (18 tests), called once per frame after the active
+pane loop; its wake is folded into the frame's repaint delay. Accepted deviations: a failed send
+also `forget`s the pane (frees its slot rather than waiting for the timeout); `is_pending` is
+`cfg(test)`. Review: a tab switch changed the key and restarted the settle wait for still-queued
+panes (including startup sizing); fixed with `RetargetUrgency::KeepEligibility`, used when the
+geometry (central rect, cell metrics, font sizes) is unchanged and only the set of hidden panes
+changed. Flaky test seen during the run: 158.C6.
+
+#### 158.6 — Absorbs 154.C2: each spawn site passes the right site (and 158.C5)
+
+Scope: `freminal/src/gui/pty.rs` (a `cfg(test)` spawn recorder in `spawn_pty_tab`, and the
+158.C5 test), `freminal/src/gui/pane_spawn_site.rs`, `freminal/src/gui/tab_spawning.rs`,
+`freminal/src/gui/layout_ops.rs`, `freminal/src/gui/app_impl.rs` (spawn call sites only),
+`freminal/src/gui/test_support.rs` (a test-only `FreminalGui` / window builder if needed). What:
+
+- Seam: under `cfg(test)`, `spawn_pty_tab` records each call's spawn choice (program as an owned
+  test enum: shell or the command's argv; the exit policy) in a thread-local recorder that tests
+  drain. Production code is unchanged.
+- One test per entry point, driving the real entry point and asserting the recorded choice:
+  `NewWindow` and `Startup` (`app_impl.rs`), `NewTab` (`spawn_new_tab`), `Split`, the layout leaf
+  (`spawn_pane_from_leaf` through `build_tab_from_resolved`: first pane of a startup layout →
+  `StartupLayoutFirstPane`, every other leaf and a layout loaded at runtime → `LayoutPane`), with
+  `Args` that make the sites distinguishable (`freminal --hold btop`: only `Startup` runs `btop`
+  and is held; only `StartupLayoutFirstPane` is held with a shell; every other site is a shell and
+  closes). Real PTY children are allowed (as in 158.2's emulator test). Where an entry point cannot
+  be driven without a GL context or event loop, the site choice is extracted into a named function
+  in that file that the call site uses, and the test pins that function instead; each such case is
+  listed in the commit message.
+- 158.C5: a test calls `spawn_pty_tab` with a known `initial_size` (e.g. 132×43) and a trivial
+  child, and asserts `TabChannels::spawn_grid == (132, 43)`.
+
+Deliverable: the seam, the tests, and a one-off hand check (recorded in the commit message) that
+each site test fails when its call site's constant is changed. Verification: as 158.2.
+Prohibitions: no change to which site any entry point passes; no production behaviour change.
+
+**Done (2026-12-07).** A `cfg(test)` per-thread recorder in `spawn_pty_tab`; tests drive the real
+`NewTab`, `Split`, layout-leaf, `build_tab_from_resolved`, `build_tabs_for_window` and runtime
+layout paths (the runtime path through `apply_layout_to_window`, the first-window half of
+`apply_layout` moved out unchanged). `NewWindow` and `Startup` spawn inside the window-creation
+callback (needs a live event loop), so they use the fallback: `new_window_spawn_choice` /
+`startup_spawn_choice`, pinned by tests. All 11 constants hand-mutated once; every test failed.
+158.C5's test is `spawn_pty_tab_reports_the_spawn_grid_as_columns_then_rows`. Gap: 158.C7.
+
+#### 158.7 — Measure a simulated drag with many hidden panes
+
+Scope: `freminal/src/gui/app_impl/window_bench.rs` (a `#[doc(hidden)]` seam for `HiddenSizing`,
+in the existing seam's style), new `freminal/benches/hidden_sizing_bench.rs`, `freminal/Cargo.toml`
+(`[[bench]]`), `.opencode/skills/freminal-bench-table/SKILL.md` (catalog rows). What: a seam
+(`HiddenSizingFixture`) that builds a `TabManager` of `T` tabs × `P` PTY-less panes (split
+trees) plus a `HiddenSizing`, and exposes three timed operations that call the real
+`HiddenSizing::frame` with an injected clock: one steady frame (nothing changed: the every-frame
+cost), a whole simulated drag (120 frames, each with a different central rect, then the settle,
+then every dispatched pane's completion simulated by publishing a snapshot at its target, frame by
+frame, until the queue is empty), and the active-loop grid computation for one tab
+(`tab_pane_layout` + `pane_content_rect` + `pane_grid` per pane). Bench group `hidden_sizing`
+with IDs `steady/1x1`, `steady/16x4`, `drag/16x4`, `active_grid/4`. Capture (quiet slot, after
+the orchestrator's GO): the new group on the branch (two clean runs), and the existing per-frame
+window groups `chrome_frame_record` and `chrome` before (branch base `3ae7bca8`) and after, 5%
+gate, two clean runs; record all numbers here and state the steady-frame cost as a share of a
+16.7 ms frame. Deliverable: the seam, the bench, the catalog rows, then the recorded numbers.
+Prohibitions: no tolerance loosening; a confirmed regression is a stop; no production change.
+
+**Bench code done (2026-12-07).** `HiddenSizingFixture` in `window_bench.rs` (with tests that the
+drag resizes every hidden pane exactly once to the final grid), `benches/hidden_sizing_bench.rs`,
+catalog rows. K on the capture machine is 8 (32 cores).
+
+**Captured (2026-12-07 07:52–07:55, quiet slot, two interleaved rounds; load 5–9 on 32 cores, no
+other cargo or rustc running before or after any run).** Base is `3ae7bca8` (exported with
+`git archive`, own target dir); branch is `a63ceb1f`. Criterion mean, round 1 / round 2:
+
+| Group / ID                                  | Base               | Branch             | Delta         |
+| ------------------------------------------- | ------------------ | ------------------ | ------------- |
+| `chrome_frame_record/run_ui_and_tessellate` | 17.354 / 17.585 µs | 17.303 / 17.103 µs | −0.3% / −2.7% |
+| `chrome/construct_4tabs_3borders`           | 11.255 / 11.057 µs | 11.233 / 11.085 µs | −0.2% / +0.3% |
+| `chrome/tessellate`                         | 4.207 / 4.255 µs   | 4.221 / 4.207 µs   | +0.3% / −1.1% |
+
+No regression past the 5% gate on either run. New group, branch only (no base counterpart):
+
+| ID                            | Round 1  | Round 2  |
+| ----------------------------- | -------- | -------- |
+| `hidden_sizing/steady/1x1`    | 10.86 ns | 10.93 ns |
+| `hidden_sizing/steady/16x4`   | 1.346 µs | 1.349 µs |
+| `hidden_sizing/drag/16x4`     | 296.9 µs | 298.8 µs |
+| `hidden_sizing/active_grid/4` | 57.42 ns | 57.53 ns |
+
+The every-frame cost with 16 tabs × 4 panes open is about 1.35 µs, 0.008% of a 16.7 ms frame; a
+whole 120-frame drag plus the settle and all 60 hidden resizes costs about 0.3 ms of GUI time in
+total (the reflows themselves run on the panes' PTY threads, K at a time).
+
+#### 158.8 — Cleanup entries assigned to this task
+
+Every `158.CN` scheduled to Task 158 is executed here before the final review.
+
+**Done (2026-12-07).** 158.C2 (`34f2625c`) and 158.C4 (`d34927ae`); C1, C5 and C6 were fixed in
+158.2, 158.6 and right after 158.5b. C3 and C8 go to Task 156 Phase 2, C7 and C9 to Task 159.
+
+#### 158.9 — Final-review fixes
+
+The final adversarial review of `3ae7bca8..b0192435` (2026-12-07) reported R1–R18; dispositions:
+
+| Finding                                        | Disposition                               |
+| ---------------------------------------------- | ----------------------------------------- |
+| R1 hidden panes checked against their own zoom | fixed in 158.9a                           |
+| R2 K is per window, not app-wide               | fixed in 158.9a                           |
+| R3 first frame's central rect may not be final | fixed in 158.9a                           |
+| R4 rescheduled entries missing in target tasks | Task 156 pointer added; Task 159 at merge |
+| R5 branch `MASTER_PLAN.md` stale               | orchestrator's merge step                 |
+| R6 158.6 commit message lacks the hand check   | accepted deviation, details in 158.6 note |
+| R7 key ignores a reset `last_sent`             | fixed in 158.9a                           |
+| R8 `spawn_grid` disagrees on a zero axis       | fixed in 158.9b                           |
+| R9 three comments on `(0, 0)` resets are stale | fixed in 158.9a                           |
+| R10 runtime layout keeps old sizing state      | fixed in 158.9a                           |
+| R11 per-frame allocation                       | 158.C8, Task 156 Phase 2                  |
+| R12 fallback error log repeats per hidden pane | fixed in 158.9a                           |
+| R13 no test of the `central_body` call site    | 158.C9, Task 159                          |
+| R14 `Args` built field by field in a test      | fixed in 158.9b                           |
+| R15 plan layout                                | fixed (entries reordered, 158.8 note)     |
+| R16 a non-answering pane holds a slot for 1 s  | contract behaviour; documented in 158.9a  |
+| R17 dead channel logs an error per resize      | fixed in 158.9a                           |
+| R18 font and ppp changes wait out the settle   | maintainer-specified; no change           |
+
+##### 158.9a — Hidden sizing review fixes (R1, R2, R3, R7, R9, R10, R12, R16, R17)
+
+Scope: `freminal/src/gui/hidden_sizing.rs`, `freminal/src/gui/hidden_resize.rs`,
+`freminal/src/gui/app_impl.rs` (the `frame` call and the R9 comment), `freminal/src/gui/window.rs`
+(R9 comments), `freminal/src/gui/layout_ops.rs` (R10), `freminal/src/gui/app_impl/window_bench.rs`
+(seam updates for the new signature). What:
+
+- R1: a hidden tab is measured at its active pane's effective font size (as `central_body` measures
+  a shown tab); the whole tab is skipped when that differs from `fonts.active` (158.C3 still
+  applies to such tabs). Tests: a two-pane hidden tab whose active pane is zoomed is not targeted
+  at all; one whose active pane is unzoomed and sibling zoomed is fully targeted.
+- R2: the batch is app-wide. `HiddenResizeScheduler::poll` takes the number of free slots from
+  the caller (`free_slots: usize`, replacing the internal `k - in_flight` computation) and
+  exposes `in_flight_len`; `HiddenSizing::frame` takes `other_windows_in_flight: usize` and passes
+  `batch_limit - (own in flight + other windows')`, saturating. `central_body` sums
+  `hidden_sizing.in_flight_len()` over `self.windows` (the current window is removed from the map
+  while it draws). Tests: two `HiddenSizing`s sharing a budget of K never exceed K together.
+- R3: startup sizing waits for a stable layout: `HiddenLayoutState::NeverLaidOut` →
+  `FirstSeen { geometry, since: Instant }` on the first frame (no retarget); a later frame
+  retargets `Immediate` when its geometry equals the stored one, and otherwise stores the new
+  geometry (keeping `since`). Bound (orchestrator ruling 2026-12-07): once `SETTLE_DELAY` has
+  passed since `since` without two equal frames, the frame retargets `Settle` instead, so a window
+  whose layout never stabilises is still sized by the ordinary settle path. Tests: a frame-1
+  geometry that changes on frame 2 (pending window geometry) dispatches only at the frame-2 grid,
+  once; a geometry that changes every frame still gets every hidden pane sized once, after the
+  settle, at the final grid.
+- R7: the key includes each target's `last_sent`, so a reset to `(0, 0)` re-queues the pane.
+  Test: resetting a hidden pane's `last_sent_size` with an unchanged target re-sends it once.
+- R9: correct the comments at `window.rs` (the `resize_is_genuine` doc and the overlay comment)
+  and `app_impl.rs` (resize overlay) that say new tabs and splits reset `last_sent_size`.
+- R10: `apply_layout_to_window` resets `win.hidden_sizing` to `HiddenSizing::new()` when it
+  replaces the tabs.
+- R12: `frame` returns early (no targets, no retarget, still polls) when `logical_char_w` or
+  `logical_char_h` is not finite and positive.
+- R16: document in `hidden_resize.rs` that a pane that never reports its grid (DECCOLM, a held
+  synchronized update) holds its slot for `IN_FLIGHT_TIMEOUT`, per the design.
+- R17: a send that fails because the channel is disconnected logs at `debug` (the pane is dead and
+  is reaped by the dead-pane drain); other failures stay at `error`.
+
+Verification: as 158.2, plus `cargo bench --no-run -p freminal`. Prohibitions: no change outside
+scope; no damage triggers; no `bool` fields or parameters.
+
+**Done (2026-12-07).** All bullets with their tests (16 new). Accepted implementer choices:
+`frame` takes the existing `HiddenGeometry` (central rect, metrics, fonts) to stay within seven
+arguments; while startup sizing waits for its confirming frame with hidden panes to size, `frame`
+asks for an immediate wake, so a window that goes idle after frame 1 still sizes its hidden tabs
+(bounded by the `SETTLE_DELAY` fallback); the batch limit moved from the scheduler to
+`HiddenSizing` (`with_batch_limit` for tests); `frame` completes finished resizes before counting
+free slots. Tests that assumed sizing on frame 1 now take one leading frame. The `hidden_sizing`
+group's code changed after the 158.7 capture (a completion pass before counting slots, a wider
+key); its recorded numbers predate this commit.
+
+**Re-capture on the final tip (2026-12-07 09:08–09:09, `c2d2594c`, quiet slot granted by the
+orchestrator: no other cargo, rustc or perf; 1-minute load 7–9 on 32 cores).** Change is the
+mean of the two final rounds against the 158.7 numbers:
+
+| ID                            | 158.7 (`a63ceb1f`) | Final round 1 | Final round 2 | Change |
+| ----------------------------- | ------------------ | ------------- | ------------- | ------ |
+| `hidden_sizing/steady/1x1`    | 10.86 ns           | 12.87 ns      | 12.76 ns      | +17.5% |
+| `hidden_sizing/steady/16x4`   | 1.346 µs           | 1.381 µs      | 1.397 µs      | +3.2%  |
+| `hidden_sizing/drag/16x4`     | 296.9 µs           | 311.2 µs      | 310.4 µs      | +4.7%  |
+| `hidden_sizing/active_grid/4` | 57.42 ns           | 57.58 ns      | 56.85 ns      | −0.4%  |
+
+`steady/1x1` is confirmed above 5% on both runs (+2 ns per frame, 0.00001% of a 16.7 ms frame):
+the single-tab frame now also runs the cell-metrics check, the in-flight completion pass and the
+free-slot count that the R2 and R12 fixes added. `steady/16x4` and `drag/16x4` are under 5%.
+Both comparisons are within the branch; the code did not exist on the base, and the gated
+existing groups (`chrome_frame_record`, `chrome`) do not run it. Raised to the orchestrator for a
+ruling.
+
+##### 158.9b — Spawn-grid fallback and `Args::default` (R8, R14)
+
+Scope: `freminal/src/gui/pty.rs`, `freminal-common/src/args.rs`,
+`freminal-terminal-emulator/src/interface.rs` (test helper). What: R8: `spawn_grid` is `(0, 0)`
+when either axis of `initial_size` is 0 (the model then starts at the default grid, so nothing
+matching has been sent); test. R14: `Args` derives (or implements) `Default` with every field at
+its no-flag value, with a test that `Args::default()` equals parsing `["freminal"]` (in
+`freminal-common`, where clap is available); `interface.rs`'s `empty_args()` becomes
+`Args::default()`. Verification: as 158.2. Prohibitions: no CLI behaviour change.
+
+**Done (2026-12-07).** `reported_spawn_grid` (extracted to keep `spawn_pty_tab` under the line
+limit) returns `(0, 0)` on a zero axis, with a real-PTY test; `Args` derives `Default`, `PartialEq`
+and `Eq`, pinned equal to parsing a bare `freminal`; the emulator test uses `Args::default()`.
+
+#### 158.C1 — A pane reports no cell size until it is first shown
+
+Surface: 158.1 audit. Impact: `cell_size_knowledge` starts `Unknown`
+(`terminal_handler/mod.rs`) and becomes `Reported` only on the first GUI resize, so a hidden
+pane answers `CSI 14 t` / `CSI 16 t` with 0, fails the `XTSMGRAPHICS` read and reports 0 pixels
+in an in-band resize, while the kernel's window size already holds real pixels; `CSI 18 t`
+reports 100×100 against the PTY's grid. Scope of fix: the starting-model constructor. Approach:
+158.2's `with_size` records the spawn cell size as `Reported` when the pixel size is non-zero.
+Verification: a pane built at a known size answers `CSI 14 t`, `CSI 16 t` and `CSI 18 t` with
+the spawn values before any resize. Scheduled: folded into 158.2. **Fixed in 158.2.**
+
+#### 158.C2 — Loading a layout at runtime spawns every pane at 100×100
+
+Surface: 158.1 audit. Impact: `apply_layout` (`layout_ops.rs`) spawns at the default grid
+regardless of the window, so even the visible tab reflows and the shell gets a `SIGWINCH` on
+first show (both `main` and this branch). Scope of fix: `layout_ops.rs` `apply_layout`. Approach:
+size the spawn from the window's published central rect (or the window inner size when none is
+published yet) with the 158.3 grid function, as the startup sites do; hidden tabs it creates then
+go through the 158.5 scheduler like any other. Verification: a test that a runtime layout load
+spawns at the window grid, not 100×100. Scheduled: 158.8, after 158.5.
+
+**Fixed (2026-12-07, 158.8).** `runtime_layout_spawn_size`: the published central rect's grid
+(cell size over the scale factor the frame published for the active pane, gutter as the frame
+computes it), else `compute_initial_size` over the last known inner size, else the default; five
+tests.
+
+#### 158.C3 — Hidden panes with their own font zoom are not pre-sized
+
+Surface: decision D2 (2026-12-07). Impact: a hidden pane whose effective font size
+(`view_state.effective_font_size`) differs from the active tab's keeps today's behaviour: its
+first show draws the stale grid for one frame and then reflows (the flash, for zoomed tabs only).
+Scope of fix: the 158.5 scheduler's target computation, `FontManager` (cell metrics for a size
+other than the current one, without rebuilding the atlas). Approach: measure the cell size for
+each distinct effective font size among hidden panes and compute their grids with it. Verification:
+a hidden tab zoomed to a different size has its real grid before first show. Scheduled: Task 156
+Phase 2 (maintainer ruling 2026-12-07).
+
+#### 158.C4 — Copies of the detached test pane constructor
+
+Surface: 158.3 review; re-counted at 158.8. Impact: PTY-less `Pane`s are built field by field in
+`pane_grid.rs` tests, `panes/mod.rs` tests (`dummy_pane`), `test_support.rs` (`tab_with_input_rx`),
+`actions.rs` tests (`tab_with_input_rx`), `frame_drain.rs` tests, `app_impl/window_bench.rs`
+(`make_pane_with_input`) and `benches/pane_resolution_bench.rs` (`make_bench_pane`), so a new
+`Pane` field must be added in every one. Scope of fix: those files only. Approach: one constructor,
+`window_bench::detached_pane(id) -> (Pane, Receiver<InputEvent>)` (the seam is compiled without
+`cfg(test)` and is reachable from the bench crate), used by every site; a site that needs a
+non-default field (title, snapshot, life, channel ends) calls it and then sets that field, or keeps
+its own construction only where it must own a channel end the shared constructor drops (listed in
+the commit). Verification: a grep for `Pane {` struct literals outside `panes/mod.rs` production
+code and the shared constructor finds none (or only the listed exceptions); `cargo xtask test`,
+clippy, bench compile. Scheduled: 158.8 (after 158.5b's tests, which use `test_support`).
+
+**Fixed (2026-12-07, 158.8).** `window_bench::detached_pane` is the one PTY-less constructor;
+`test_support`, the `pane_grid`, `panes`, `actions` (duplicate `tab_with_input_rx` deleted),
+`frame_drain` and `tabs` tests and the bench use it. Kept on purpose: `pane_from_channels_with_spawn_grid`
+(it tests `Pane::from_channels`).
+
+#### 158.C5 — `spawn_pty_tab`'s `spawn_grid` capture is untested
+
+Surface: 158.5a review. Impact: `spawn_pty_tab` copies `initial_size.width`/`height` into
+`TabChannels::spawn_grid`; the tests cover only `Pane::from_channels`, so a capture of the wrong
+fields (or a swapped pair) would go unnoticed and every pane would get a redundant or missing first
+resize. Scope of fix: the 158.6 spawn seam. Approach: 158.6's seam observes what each spawn entry
+point hands to the PTY spawn; extend it (or a `spawn_pty_tab` test with a real PTY child, as
+158.2's emulator test does) to assert `spawn_grid == (initial_size.width, initial_size.height)`.
+Verification: the test fails when the two fields are swapped. Scheduled: folded into 158.6.
+**Fixed in 158.6.**
+
+#### 158.C6 — Flaky toast expiry test (pre-existing)
+
+Surface: 158.5b full-suite run (2026-12-07): `gui::toast::tests::kind_default_keyed_toast_expires_like_an_unkeyed_one`
+failed once under load and passed on rerun. Cause: the test pushes two toasts, each stamped with
+its own `Instant::now()`, then checks both against the first entry's `created` with a 1 ms margin;
+when more than 1 ms passes between the two pushes, the other toast's expiry falls outside the
+margin. Impact: a red suite at random (`flaky-tests-are-bugs`). Scope of fix:
+`freminal/src/gui/toast/mod.rs` (that test only). Approach: check each toast against its own
+`created`, and sweep at the latest `created` plus the lifetime plus the margin. Verification: the
+test holds with an artificial delay between the two pushes (checked once by hand), and passes in a
+loop of full-suite runs. Scheduled: next, right after 158.5b commits (before 158.6).
+
+**Fixed (2026-12-07).** Each toast is checked against its own `created`; the sweep runs at the
+latest `created`. Passes with a forced 5 ms gap between the pushes and 200 consecutive runs. The
+one look-alike, `keyed_fixed_toast_expiry_records_closed_on_sweep`, was checked: whichever entry
+is first, the keyed toast is at least 2001 ms old at the sweep and the unkeyed one has a 6 s life,
+so it cannot flake.
+
+#### 158.C7 — The startup-layout window passes its first-pane site untested
+
+Surface: 158.6. Impact: `build_window_from_pending_layout` computes `layout_first_pane_site` and
+passes it to `build_tabs_for_window`; both halves are tested, but the hand-off itself is not,
+because the function needs a `WindowHandle` (a live event loop). A call site passing a constant
+instead would make a restored session's first pane miss `--hold` (or hold every first pane of
+later layout windows) with no failing test. Scope of fix: a test that drives
+`build_window_from_pending_layout` (or `on_window_created`) for the first and a later window and
+reads the 158.6 spawn recorder. Approach: a harness that builds windows without a real event loop
+(137.5's `ShowHarness`, or a window-creation seam). Verification: the test fails when the hand-off is replaced by
+either constant. Scheduled: Task 159 — use 137.5's ShowHarness if Task 137 has merged by then,
+otherwise a window-creation seam.
+
+#### 158.C8 — Hidden-tab sizing allocates every frame
+
+Surface: final review R11. Impact: with more than one tab open each frame allocates the target
+list, a layout and grid vector per hidden tab, and the key; measured at 1.35 µs per frame for 16
+tabs × 4 panes (0.008% of a frame), so no user-visible cost. Scope of fix: `hidden_sizing.rs`.
+Approach: a zero-allocation fast path (compare geometry and a walk of `(tab, pane)` ids against
+the stored key before building targets). Verification: `hidden_sizing/steady/16x4` drops and
+behaviour tests still pass. Scheduled: Task 156 Phase 2 (steady-load CPU), as an input to its fix
+list; dropping it needs that task's measured reason.
+
+#### 158.C9 — No test of the `central_body` call site of hidden sizing
+
+Surface: final review R13. Impact: the hidden-sizing tests drive a copy of the active pane loop;
+nothing tests that `central_body` calls `HiddenSizing::frame` after that loop with the same
+central rect, metrics and font sizes. Scope of fix: a frame-level test. Approach: the same
+window harness as 158.C7 (137.5's `ShowHarness` if Task 137 has merged, otherwise a
+window-creation seam), running two frames with a hidden tab and asserting its resize. Verification:
+the test fails if the call moves before the loop or is given another rect. Scheduled: Task 159,
+with 158.C7.
+
+Decisions (raised at decomposition 2026-12-06, ruled by the maintainer 2026-12-07):
+
+- **D1 (startup sizing), ruled.** The chrome heights (menu bar, tab bar) are known only after the
+  first frame, so a pre-frame spawn cannot use the real central rect. Hidden tabs are sized on the
+  first laid-out frame (`Immediate` retarget, no settle delay, K-batched, before any switch is
+  possible); the PTY keeps spawning at the whole-window grid (the shell sees one early `SIGWINCH`,
+  as the active tab already does). The spawn-time split-rect alternative was not taken.
+  Refined in 158.9a (final review R3, orchestrator ruling 2026-12-07): sizing runs on the first
+  frame whose layout equals the previous frame's (normally frame 2), because frame 1 can lay out
+  before a restored window geometry or a tiling window manager's resize applies; a layout that
+  never stabilises falls back to the settle path after `SETTLE_DELAY`.
+- **D2 (per-tab zoom), ruled.** A hidden pane with its own font zoom has a different cell size,
+  and the font manager measures one size at a time. Such panes are not pre-sized and keep
+  resizing on first show; recorded as 158.C3, scheduled to Task 156 Phase 2. (158.9a, R1: a tab is drawn at its
+  active pane's zoom, so the test is per tab: a hidden tab whose active pane's effective size
+  differs from the shown tab's is skipped whole.)
 
 ## Task 159 — GUI anchors follow a reflow (from 136.C16)
 
@@ -7386,3 +7958,8 @@ apply (the GUI reads snapshots; nothing new is shared).
 a selection, a last click and a context-menu target each survive a width change at the right
 cells, in both directions, including anchors held in a hidden tab's pane (Task 158 reflows hidden
 panes in the background, so they hit this more often than before).
+
+**Carried in from Task 158.** 158.C7: `build_window_from_pending_layout` hands its first-pane spawn
+site to `build_tabs_for_window` untested (needs a live event loop); use 137.5's `ShowHarness` if
+Task 137 has merged by then, otherwise a window-creation seam. 158.C9: no test pins where
+`central_body` calls hidden-pane sizing (after the active pane loop).
