@@ -45,7 +45,8 @@ use freminal_common::buffer_states::{
     row_number::RowNumber,
     tchar::TChar,
     unicode_placeholder::{
-        PlaceholderCellInput, ResolvedPlaceholder, is_placeholder, resolve_placeholder_row,
+        PLACEHOLDER_LEAD_BYTE, PlaceholderCellInput, ResolvedPlaceholder, is_placeholder,
+        resolve_placeholder_row,
     },
     url::Url,
 };
@@ -372,8 +373,20 @@ impl RowGraphics {
 type PlaceholderCell<'a> = (usize, TChar, &'a FormatTag);
 
 /// Whether `text` is a cell whose cluster starts with U+10EEEE.
+///
+/// U+10EEEE is four UTF-8 bytes, so only an inline `Utf8` cell or a `Cluster`
+/// can hold it: every other variant answers without looking at its bytes, and
+/// an inline cell whose first byte is not `0xF4` answers without building a
+/// slice. This runs once per cell of every re-flattened row.
+#[inline]
 fn is_placeholder_cell(text: &TChar, clusters: &ClusterTable) -> bool {
-    is_placeholder(text.as_bytes_with(clusters))
+    match text {
+        TChar::Utf8(buf, len) => {
+            buf[0] == PLACEHOLDER_LEAD_BYTE && is_placeholder(&buf[..usize::from(*len)])
+        }
+        TChar::Cluster(_) => is_placeholder(text.as_bytes_with(clusters)),
+        TChar::Ascii(_) | TChar::Space | TChar::NewLine => false,
+    }
 }
 
 /// Resolve the placeholder cells of one row, left to right.
@@ -5772,5 +5785,74 @@ mod widths_tests {
         let second = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
         assert!(Arc::ptr_eq(&first.0, &second.0));
         assert!(Arc::ptr_eq(&first.4, &second.4));
+    }
+}
+
+/// The per-cell U+10EEEE test `flatten_row` runs on every cell it flattens.
+#[cfg(test)]
+mod placeholder_cell_tests {
+    use super::*;
+
+    /// The cell for `s`, interned in `table` when it is too long to be inline.
+    fn cell(s: &str, table: &mut ClusterTable) -> TChar {
+        TChar::from_cluster(s, table)
+    }
+
+    /// U+10EEEE followed by `marks` U+0305 combining marks.
+    fn placeholder_with_marks(marks: usize) -> String {
+        let mut s = String::from('\u{10EEEE}');
+        s.extend(std::iter::repeat_n('\u{0305}', marks));
+        s
+    }
+
+    #[test]
+    fn variants_that_cannot_hold_the_placeholder_are_not_placeholders() {
+        let table = ClusterTable::new();
+        assert!(!is_placeholder_cell(&TChar::Ascii(b'a'), &table));
+        assert!(!is_placeholder_cell(&TChar::Space, &table));
+        assert!(!is_placeholder_cell(&TChar::NewLine, &table));
+    }
+
+    #[test]
+    fn short_and_non_placeholder_utf8_cells_are_not_placeholders() {
+        let mut table = ClusterTable::new();
+        for s in ["é", "中", "😀", "\u{10FFFF}"] {
+            let tc = cell(s, &mut table);
+            assert!(matches!(tc, TChar::Utf8(..)), "{s:?} is stored inline");
+            assert!(!is_placeholder_cell(&tc, &table), "{s:?}");
+        }
+        // Only the lead byte of U+10EEEE, as a cell that is four bytes long.
+        let lead_only = TChar::Utf8([0xF4, 0x8F, 0xBF, 0xBF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4);
+        assert!(!is_placeholder_cell(&lead_only, &table));
+        let empty = TChar::Utf8([0; 14], 0);
+        assert!(!is_placeholder_cell(&empty, &table));
+    }
+
+    #[test]
+    fn the_placeholder_alone_or_with_inline_marks_is_a_placeholder() {
+        let mut table = ClusterTable::new();
+        for marks in 0..=5 {
+            let tc = cell(&placeholder_with_marks(marks), &mut table);
+            assert!(matches!(tc, TChar::Utf8(..)), "{marks} marks fit inline");
+            assert!(is_placeholder_cell(&tc, &table), "{marks} marks");
+        }
+    }
+
+    #[test]
+    fn the_placeholder_with_marks_in_the_cluster_table_is_a_placeholder() {
+        let mut table = ClusterTable::new();
+        let tc = cell(&placeholder_with_marks(6), &mut table);
+        assert!(matches!(tc, TChar::Cluster(_)), "six marks overflow inline");
+        assert!(is_placeholder_cell(&tc, &table));
+    }
+
+    #[test]
+    fn a_long_cluster_that_does_not_start_with_the_placeholder_is_not_one() {
+        let mut table = ClusterTable::new();
+        // A placeholder in the middle of a cluster is not a placeholder cell.
+        let s = format!("a{}", placeholder_with_marks(6));
+        let tc = cell(&s, &mut table);
+        assert!(matches!(tc, TChar::Cluster(_)));
+        assert!(!is_placeholder_cell(&tc, &table));
     }
 }

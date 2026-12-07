@@ -70,11 +70,21 @@ pub(crate) fn diacritic_to_index(codepoint: u32) -> Option<u16> {
         .and_then(|i| u16::try_from(i).ok())
 }
 
+/// The first UTF-8 byte of U+10EEEE. A caller that holds a cell's bytes
+/// inline can compare it before building the slice [`is_placeholder`] takes.
+pub const PLACEHOLDER_LEAD_BYTE: u8 = PLACEHOLDER_UTF8[0];
+
 /// Returns `true` if the given UTF-8 byte slice starts with the Kitty
 /// placeholder character U+10EEEE.
+///
+/// Checks the first byte before the four-byte compare: nearly every cell a
+/// caller asks about is not a placeholder, and most of them differ at byte 0.
 #[must_use]
+#[inline]
 pub fn is_placeholder(bytes: &[u8]) -> bool {
-    bytes.len() >= 4 && bytes[..4] == PLACEHOLDER_UTF8
+    bytes.first() == Some(&PLACEHOLDER_LEAD_BYTE)
+        && bytes.len() >= 4
+        && bytes[..4] == PLACEHOLDER_UTF8
 }
 
 /// The Unicode code point of the placeholder character.
@@ -327,6 +337,31 @@ mod tests {
         assert!(is_placeholder(&with_diacritics));
         assert!(!is_placeholder(b"hello"));
         assert!(!is_placeholder(&[0xF4, 0x8E]));
+    }
+
+    #[test]
+    fn is_placeholder_rejects_text_that_differs_from_the_placeholder() {
+        assert!(!is_placeholder(b""));
+        assert!(!is_placeholder(b"a"));
+        assert!(!is_placeholder(b" "));
+        assert!(!is_placeholder("é".as_bytes()), "two bytes");
+        assert!(!is_placeholder("中".as_bytes()), "three bytes");
+        assert!(
+            !is_placeholder("😀".as_bytes()),
+            "four bytes, first byte 0xF0"
+        );
+        // Right first byte, wrong continuation bytes: another plane-16 code point.
+        assert!(!is_placeholder("\u{10FFFF}".as_bytes()));
+        assert!(!is_placeholder(&[0xF4]), "lead byte alone");
+        assert!(!is_placeholder(&[0xF4, 0x8E, 0xBB]), "one byte short");
+    }
+
+    #[test]
+    fn placeholder_lead_byte_is_the_first_byte_of_the_placeholder() {
+        let mut buf = [0u8; 4];
+        let s = PLACEHOLDER_CHAR.encode_utf8(&mut buf);
+        assert_eq!(s.as_bytes()[0], PLACEHOLDER_LEAD_BYTE);
+        assert_eq!(PLACEHOLDER_LEAD_BYTE, 0xF4);
     }
 
     #[test]

@@ -5963,6 +5963,18 @@ Fix subtasks, one commit each, no behaviour change, tests unchanged or added:
 - **136.20f:** `Row::insert_clusters_with_limit` reserves the destination length once before its
   cluster loop.
 
+Condition on the "noise" rows (orchestrator, 2026-12-07): `shape_visible_cache_hit` and
+`identical_redraw` were over the gate on both passes with tight CIs. If the re-capture confirms them
+again they are attributed before they reach the user (codegen, inlining or layout changed on the
+shaping path by this branch, a struct or enum size change there, or a changed dependency), not
+reported as noise; `partial_dirty` likewise if it confirms.
+
+**136.20b done.** `flatten.rs`'s `is_placeholder_cell` matches the `TChar` first (`Ascii`/`Space`/
+`NewLine` false; inline `Utf8` tests its first byte against the new
+`unicode_placeholder::PLACEHOLDER_LEAD_BYTE` before any slice; only `Cluster` reads the table);
+`is_placeholder` is `#[inline]` and checks the lead byte first. Results unchanged (tests for each
+storage form).
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"
