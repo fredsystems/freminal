@@ -316,13 +316,15 @@ fn main() {
         }
     }
 
-    // Warn if both a positional command and --shell are specified.
-    // The positional command takes precedence (handled in TerminalEmulator::new).
+    // Warn if both a command-line command and --shell are specified.  The
+    // command runs in the first pane (which never starts a shell); --shell
+    // applies to the panes opened later.  `--layout` positionals are not a
+    // command, so they do not warn.
     let mut args = args;
-    if !args.command.is_empty() && args.shell.is_some() {
+    if args.startup_command().is_some() && args.shell.is_some() {
         warn!(
-            "Both --shell and a positional command were specified; \
-             the positional command takes precedence and --shell is ignored"
+            "Both --shell and a command were specified; the command runs in the \
+             first pane and --shell applies to the panes opened later"
         );
     }
 

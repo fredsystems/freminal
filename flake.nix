@@ -117,11 +117,14 @@
             };
 
             # xdg-terminal-exec spec: the flags launchers opening Terminal=true
-            # entries use for the command and the start directory (vicinae,
-            # xdg-terminal-exec, GLib). Keep in sync with assets/freminal.desktop.
+            # entries use for the command, the start directory, the window
+            # app id and keeping the terminal open (vicinae, xdg-terminal-exec,
+            # GLib). Keep in sync with assets/freminal.desktop.
             extraConfig = {
               "X-TerminalArgExec" = "-e";
               "X-TerminalArgDir" = "--working-directory";
+              "X-TerminalArgAppId" = "--app-id";
+              "X-TerminalArgHold" = "--hold";
             };
           };
 
@@ -352,7 +355,7 @@
                       targets = [ "x86_64-pc-windows-gnu" ];
                     }
                   );
-                  cc = pkgs.pkgsCross.mingwW64.stdenv.cc;
+                  cc = pkgs.pkgsCross.mingw-msvcrt-x86_64.stdenv.cc;
                 in
                 {
                   inherit toolchain cc;

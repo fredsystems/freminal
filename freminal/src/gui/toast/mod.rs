@@ -98,6 +98,14 @@ const MIN_FIXED_LIFETIME: Duration = ANIM_IN.saturating_add(ANIM_OUT);
 /// small makes the toast start fading promptly once the pointer leaves.
 const HOVER_HOLD: Duration = Duration::from_millis(200);
 
+/// Longest a stack whose toasts are all settled sleeps between frames: the
+/// ceiling on the wake-up delay, lowered to the next fade or hold boundary
+/// when that is sooner (see [`ToastStack::settled_repaint_delay`]).
+const SETTLED_POLL: Duration = Duration::from_millis(250);
+
+/// Repaint cadence while any toast is animating (about 60 fps).
+const ANIMATING_REPAINT: Duration = Duration::from_millis(16);
+
 /// Severity of a toast.  Drives color and default duration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToastKind {
@@ -432,6 +440,38 @@ impl Toast {
             .is_some_and(|hover| now.saturating_duration_since(hover) < HOVER_HOLD)
     }
 
+    /// How long from `now` until this toast next leaves a settled state, or
+    /// `None` when nothing about it will change on its own.
+    ///
+    /// The boundaries are the ones [`Self::anim`] and [`Self::is_expired`]
+    /// switch on: the end of an active hover hold, the start of the exit fade
+    /// (`ANIM_OUT` before the nominal end of life), the end of a post-hover
+    /// fade, and the end of a close fade. A toast already inside a fade
+    /// reports `Duration::ZERO`; the caller is animating it on its own
+    /// cadence then.
+    fn time_to_next_boundary(&self, now: Instant) -> Option<Duration> {
+        if let Some(start) = self.closing {
+            return Some(ANIM_OUT.saturating_sub(now.saturating_duration_since(start)));
+        }
+        let total = self.total_lifetime()?;
+        if let Some(hover) = self.last_hovered
+            && self.hovered_recently(now)
+        {
+            return Some(HOVER_HOLD.saturating_sub(now.saturating_duration_since(hover)));
+        }
+        let age = now.saturating_duration_since(self.life_start);
+        if age <= total {
+            return Some(total.saturating_sub(ANIM_OUT).saturating_sub(age));
+        }
+        // Past nominal life: only a hover-extended toast is still here, fading
+        // out until `HOVER_HOLD + ANIM_OUT` after the last hover.
+        self.last_hovered.map(|hover| {
+            HOVER_HOLD
+                .saturating_add(ANIM_OUT)
+                .saturating_sub(now.saturating_duration_since(hover))
+        })
+    }
+
     /// Compute this toast's animation phase at `now`.
     ///
     /// Phases, in order:
@@ -632,6 +672,50 @@ impl ToastPlacement {
     }
 }
 
+/// Whether the toast stack was changed by a producer since the end of the last
+/// `update()` took the record ([`ToastStack::take_change`]).
+///
+/// The stack is one shared object, but each terminal window draws it in its own
+/// frame, and a producer can run where no window draws it: the Settings
+/// window's test buttons, or a window that is not the one being updated. The
+/// stack records that a producer changed what it shows so the end of
+/// `update()` can wake the windows that display it. Expiry, fades and clicks
+/// are not recorded: each window's own `show` delay already schedules those.
+///
+/// A change wakes every displaying window whatever the toast's placement,
+/// because every placement is drawn by every window. A top-right stack and a
+/// window-centered toast are window-agnostic. A pane-centered toast is
+/// centered in its origin pane in the origin window, but any other window lays
+/// it out window-centered instead of leaving it out (see
+/// `layout::resolve_anchor`), so a toast anchored to one window's pane still
+/// appears in all of them. No placement is displayed by a single window, so
+/// there is no narrower set to wake without hiding a toast somewhere it is
+/// drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ToastChange {
+    /// No producer has changed the stack since it was last taken.
+    #[default]
+    Unchanged,
+    /// A producer pushed, replaced or started closing a toast, so every window
+    /// that displays toasts needs a frame to show it.
+    Changed,
+}
+
+impl ToastChange {
+    /// The windows to wake for this change, out of `displaying` (every window
+    /// that draws the toast stack): all of them when a producer changed the
+    /// stack, none otherwise.
+    pub(super) fn windows_to_wake(
+        self,
+        displaying: impl IntoIterator<Item = WindowId>,
+    ) -> Vec<WindowId> {
+        match self {
+            Self::Unchanged => Vec::new(),
+            Self::Changed => displaying.into_iter().collect(),
+        }
+    }
+}
+
 /// Ordered stack of active toasts, rendered top-to-bottom from the most
 /// recent.  Capped at [`MAX_TOASTS`] entries; older entries are evicted
 /// when the cap is exceeded.
@@ -659,6 +743,11 @@ pub(super) struct ToastStack {
     /// release lands on the same part. `None` when no press is in progress, or
     /// the press began outside every toast.
     press: Option<ToastTarget>,
+    /// Whether a producer changed the stack since [`Self::take_change`] last
+    /// ran. Set by [`Self::push_entry`], a content-changing
+    /// [`Self::replace_keyed`] and [`Self::close_keyed`]; never by
+    /// [`Self::show`] or [`Self::sweep_expired`].
+    change: ToastChange,
 }
 
 /// Maximum simultaneous toasts.  Older ones are evicted (see
@@ -908,6 +997,7 @@ impl ToastStack {
             // opacity; neither is visible to the pointer-motion repaint gate
             // until the next `show`, so re-arm it now (as `push_entry` does).
             self.cached_is_animating = true;
+            self.change = ToastChange::Changed;
         }
     }
 
@@ -939,6 +1029,7 @@ impl ToastStack {
             // The fade is an animation the pointer-motion repaint gate must
             // see before the next `show` recomputes the flag.
             self.cached_is_animating = true;
+            self.change = ToastChange::Changed;
         }
     }
 
@@ -950,6 +1041,12 @@ impl ToastStack {
     #[cfg(test)]
     pub(super) fn finish_closing_fades(&mut self) {
         self.sweep_expired(Instant::now() + ANIM_OUT);
+    }
+
+    /// Take the record of producer changes since the last call, leaving
+    /// [`ToastChange::Unchanged`] behind so a change is delivered once.
+    pub(super) const fn take_change(&mut self) -> ToastChange {
+        std::mem::replace(&mut self.change, ToastChange::Unchanged)
     }
 
     /// Drain the events recorded by keyed toasts since the last call.
@@ -1057,6 +1154,7 @@ impl ToastStack {
         // the stack had been empty -- and wrongly suppress a repaint the
         // entry animation's first frames need.
         self.cached_is_animating = true;
+        self.change = ToastChange::Changed;
     }
 
     /// Font size (physical pixels, pre-`pixels_per_point` scaling) the toast
@@ -1096,8 +1194,9 @@ impl ToastStack {
     ///
     /// Returns a [`ToastShowOutcome`] bundling the repaint delay this call
     /// needs to keep expiry/animation going without further input (`Some(16ms)` while any toast is
-    /// animating, `Some(250ms)` if the stack is non-empty but settled, `None`
-    /// when empty) and the laid-out pill hit-rects (logical points, window
+    /// animating, `Some(delay)` if the stack is non-empty but settled where
+    /// `delay` is the time to the next fade or hover-hold boundary capped at
+    /// 250ms (see [`Self::settled_repaint_delay`]), `None` when empty) and the laid-out pill hit-rects (logical points, window
     /// space — same rects [`Self::interact`] hit-tests against). THE CALLER MUST
     /// SCHEDULE THE RETURNED DELAY AND CACHE THE RETURNED RECTS — this
     /// method deliberately does NOT call `ctx.request_repaint_after()`
@@ -1218,8 +1317,8 @@ impl ToastStack {
 
         // Report the delay needed so expiry/animation happens even without
         // input: a fast (16ms, ~60fps) cadence while any toast is animating
-        // (entry/exit fade+slide+scale), otherwise a slow (250ms) cadence
-        // just to catch expiry. The caller schedules this —
+        // (entry/exit fade+slide+scale), otherwise a wake at the next fade or
+        // hold boundary (at most 250ms away). The caller schedules this —
         // see this method's doc comment for why.
         //
         // Also caches `is_animating` from the SAME
@@ -1233,15 +1332,34 @@ impl ToastStack {
             None
         } else if any_animating {
             self.cached_is_animating = true;
-            Some(Duration::from_millis(16))
+            Some(ANIMATING_REPAINT)
         } else {
             self.cached_is_animating = pointer_over == PointerOver::Toast;
-            Some(Duration::from_millis(250))
+            Some(self.settled_repaint_delay(Instant::now()))
         };
         ToastShowOutcome {
             repaint_delay,
             rects,
         }
+    }
+
+    /// The delay before the next frame while every toast is settled: the time
+    /// to the earliest upcoming state boundary among the entries (a hover hold
+    /// ending, an exit fade starting), never more than [`SETTLED_POLL`].
+    ///
+    /// Waking at the boundary rather than on a fixed poll means an exit fade
+    /// starts at full opacity instead of being picked up partway through. The
+    /// worst case is [`SETTLED_POLL`], so a settled stack wakes no more
+    /// often than the fixed poll it replaces unless a boundary is sooner;
+    /// each such wake is followed by the animating cadence for at most
+    /// [`ANIM_OUT`].
+    fn settled_repaint_delay(&self, now: Instant) -> Duration {
+        self.entries
+            .iter()
+            .filter_map(|toast| toast.time_to_next_boundary(now))
+            .fold(SETTLED_POLL, Duration::min)
+            // Never ask for an immediate repaint: zero would be read as "now".
+            .max(Duration::from_millis(1))
     }
 
     /// Register the single `PaintCallback` that draws every toast pill,
@@ -1502,6 +1620,150 @@ mod tests {
             placement: ToastPlacement::TOP_RIGHT,
         };
         assert!(!toast.is_expired(later));
+    }
+
+    /// A toast living `lifetime`, created at `created`, hovered at
+    /// `last_hovered`.
+    fn timed_toast(
+        created: Instant,
+        lifetime: ToastLifetime,
+        last_hovered: Option<Instant>,
+    ) -> Toast {
+        Toast {
+            kind: ToastKind::Info,
+            title: "t".to_owned(),
+            detail: None,
+            buttons: Vec::new(),
+            icon: None,
+            id: 0,
+            created,
+            life_start: created,
+            lifetime,
+            key: None,
+            last_hovered,
+            closing: None,
+            placement: ToastPlacement::TOP_RIGHT,
+        }
+    }
+
+    fn stack_of(toasts: Vec<Toast>) -> ToastStack {
+        ToastStack {
+            entries: toasts,
+            ..ToastStack::default()
+        }
+    }
+
+    const FIVE_SECONDS: ToastLifetime = ToastLifetime::Fixed(Duration::from_secs(5));
+
+    #[test]
+    fn settled_stack_far_from_any_boundary_sleeps_the_poll_ceiling() {
+        let t0 = Instant::now();
+        let stack = stack_of(vec![timed_toast(t0, FIVE_SECONDS, None)]);
+
+        // 1 s into a 5 s life: the fade is 3.6 s away.
+        assert_eq!(
+            stack.settled_repaint_delay(t0 + Duration::from_secs(1)),
+            SETTLED_POLL
+        );
+        assert_eq!(
+            ToastStack::default().settled_repaint_delay(t0),
+            SETTLED_POLL,
+            "an empty stack never asks for less than the ceiling"
+        );
+    }
+
+    #[test]
+    fn settled_stack_wakes_at_the_exit_fade_start() {
+        let t0 = Instant::now();
+        let stack = stack_of(vec![timed_toast(t0, FIVE_SECONDS, None)]);
+
+        // The fade starts ANIM_OUT before the end of life, at 4.6 s.
+        let fade_start = Duration::from_secs(5).saturating_sub(ANIM_OUT);
+        let before = fade_start.saturating_sub(Duration::from_millis(100));
+        assert_eq!(
+            stack.settled_repaint_delay(t0 + before),
+            Duration::from_millis(100),
+            "wakes exactly when the fade begins, not on the next 250 ms poll"
+        );
+
+        // Exactly at the boundary the delay is floored, never zero.
+        assert_eq!(
+            stack.settled_repaint_delay(t0 + fade_start),
+            Duration::from_millis(1)
+        );
+    }
+
+    #[test]
+    fn settled_stack_wakes_at_the_end_of_a_hover_hold() {
+        let t0 = Instant::now();
+        let now = t0 + Duration::from_secs(1);
+        let hovered = now.checked_sub(Duration::from_millis(50)).unwrap_or(now);
+        let stack = stack_of(vec![timed_toast(t0, FIVE_SECONDS, Some(hovered))]);
+
+        // 50 ms into a 200 ms hold: 150 ms left.
+        assert_eq!(
+            stack.settled_repaint_delay(now),
+            HOVER_HOLD.saturating_sub(Duration::from_millis(50))
+        );
+    }
+
+    #[test]
+    fn settled_stack_uses_the_earliest_boundary_among_entries() {
+        let t0 = Instant::now();
+        let near = Duration::from_secs(5)
+            .saturating_sub(ANIM_OUT)
+            .saturating_sub(Duration::from_millis(80));
+        let stack = stack_of(vec![
+            timed_toast(t0, ToastLifetime::UntilDismissed, None),
+            timed_toast(t0, ToastLifetime::Fixed(Duration::from_secs(60)), None),
+            timed_toast(t0, FIVE_SECONDS, None),
+        ]);
+
+        assert_eq!(
+            stack.settled_repaint_delay(t0 + near),
+            Duration::from_millis(80)
+        );
+    }
+
+    #[test]
+    fn settled_delay_never_exceeds_the_poll_ceiling() {
+        let t0 = Instant::now();
+        let stack = stack_of(vec![
+            timed_toast(t0, ToastLifetime::UntilDismissed, None),
+            timed_toast(t0, FIVE_SECONDS, None),
+        ]);
+        for ms in (0..6_000_u64).step_by(37) {
+            let delay = stack.settled_repaint_delay(t0 + Duration::from_millis(ms));
+            assert!(
+                delay <= SETTLED_POLL && delay >= Duration::from_millis(1),
+                "{ms} ms: {delay:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn time_to_next_boundary_covers_closing_and_post_hover_fades() {
+        let t0 = Instant::now();
+
+        let mut closing = timed_toast(t0, ToastLifetime::UntilDismissed, None);
+        closing.closing = Some(t0);
+        assert_eq!(
+            closing.time_to_next_boundary(t0 + Duration::from_millis(100)),
+            Some(ANIM_OUT.saturating_sub(Duration::from_millis(100)))
+        );
+
+        // Hovered past nominal life, hold over: fading until HOVER_HOLD +
+        // ANIM_OUT after the last hover.
+        let hover = t0 + Duration::from_secs(5);
+        let after = hover + HOVER_HOLD + Duration::from_millis(100);
+        let extended = timed_toast(t0, FIVE_SECONDS, Some(hover));
+        assert_eq!(
+            extended.time_to_next_boundary(after),
+            Some(ANIM_OUT.saturating_sub(Duration::from_millis(100)))
+        );
+
+        let dismissible = timed_toast(t0, ToastLifetime::UntilDismissed, None);
+        assert_eq!(dismissible.time_to_next_boundary(after), None);
     }
 
     #[test]
@@ -2531,5 +2793,138 @@ mod tests {
             "no re-entry animation and no leftover fade"
         );
         assert!(toast.is_expired(fading + Duration::from_millis(10_001)));
+    }
+
+    // ---- producer-change record (what wakes the displaying windows) ----
+
+    #[test]
+    fn a_new_stack_records_no_change() {
+        let mut s = ToastStack::default();
+        assert_eq!(s.take_change(), ToastChange::Unchanged);
+    }
+
+    #[test]
+    fn every_push_path_records_a_change_and_take_clears_it() {
+        let mut s = ToastStack::default();
+        s.info("a", None);
+        assert_eq!(s.take_change(), ToastChange::Changed, "info");
+        assert_eq!(s.take_change(), ToastChange::Unchanged, "taken once");
+
+        s.error("b", None);
+        assert_eq!(s.take_change(), ToastChange::Changed, "error");
+
+        s.push_positioned(
+            ToastKind::Warning,
+            "c",
+            None,
+            ToastPlacement::WINDOW_CENTERED,
+        );
+        assert_eq!(s.take_change(), ToastChange::Changed, "positioned");
+
+        push_keyed_info(&mut s, 1, ToastLifetime::KindDefault);
+        assert_eq!(s.take_change(), ToastChange::Changed, "keyed");
+    }
+
+    #[test]
+    fn sweeping_an_expired_toast_records_no_change() {
+        let mut s = ToastStack::default();
+        s.info("a", None);
+        let _ = s.take_change();
+        s.sweep_expired(Instant::now() + Duration::from_secs(3600));
+        assert!(s.is_empty(), "the toast expired");
+        assert_eq!(
+            s.take_change(),
+            ToastChange::Unchanged,
+            "expiry is scheduled by each window's own delay, not by a wake"
+        );
+    }
+
+    #[test]
+    fn a_click_records_no_change() {
+        let mut s = ToastStack::default();
+        s.info("a", None);
+        let id = s.entries[0].id;
+        let _ = s.take_change();
+        s.apply_click(id, ToastClickPart::Body);
+        assert_eq!(s.take_change(), ToastChange::Unchanged);
+    }
+
+    #[test]
+    fn closing_a_keyed_toast_records_a_change_but_closing_an_absent_key_does_not() {
+        let mut s = ToastStack::default();
+        push_keyed_info(&mut s, 1, ToastLifetime::UntilDismissed);
+        let _ = s.take_change();
+
+        s.close_keyed(ToastKey(2));
+        assert_eq!(s.take_change(), ToastChange::Unchanged, "absent key");
+
+        s.close_keyed(ToastKey(1));
+        assert_eq!(s.take_change(), ToastChange::Changed, "fade started");
+    }
+
+    #[test]
+    fn replacing_with_identical_content_records_no_change() {
+        let mut s = ToastStack::default();
+        push_keyed_info(&mut s, 1, ToastLifetime::UntilDismissed);
+        let _ = s.take_change();
+
+        s.replace_keyed(
+            ToastKey(1),
+            ToastKey(1),
+            info_content("toast 1"),
+            ToastLifetime::UntilDismissed,
+        );
+        assert_eq!(
+            s.take_change(),
+            ToastChange::Unchanged,
+            "nothing displayed differs, so no window needs a frame"
+        );
+
+        s.replace_keyed(
+            ToastKey(1),
+            ToastKey(1),
+            info_content("different"),
+            ToastLifetime::UntilDismissed,
+        );
+        assert_eq!(s.take_change(), ToastChange::Changed, "new text");
+    }
+
+    #[test]
+    fn an_unchanged_stack_wakes_no_window() {
+        let windows = [WindowId::for_test(1), WindowId::for_test(2)];
+        assert_eq!(
+            ToastChange::Unchanged.windows_to_wake(windows),
+            Vec::<WindowId>::new()
+        );
+    }
+
+    #[test]
+    fn a_pane_anchored_toast_still_wakes_every_displaying_window() {
+        // A pane-centered toast is laid out window-centered by every window
+        // other than its origin, so each of them draws it and needs the frame.
+        let windows = [WindowId::for_test(1), WindowId::for_test(2)];
+        let mut s = ToastStack::default();
+        s.push_positioned(
+            ToastKind::Info,
+            "Copied",
+            None,
+            ToastPlacement::pane_centered(windows[0], PaneId::first()),
+        );
+
+        assert_eq!(s.take_change().windows_to_wake(windows), windows.to_vec());
+    }
+
+    #[test]
+    fn a_changed_stack_wakes_every_displaying_window() {
+        let windows = [WindowId::for_test(1), WindowId::for_test(2)];
+        assert_eq!(
+            ToastChange::Changed.windows_to_wake(windows),
+            windows.to_vec()
+        );
+        assert_eq!(
+            ToastChange::Changed.windows_to_wake(std::iter::empty()),
+            Vec::<WindowId>::new(),
+            "no terminal window displays toasts: nothing to wake"
+        );
     }
 }

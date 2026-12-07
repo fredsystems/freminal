@@ -45,6 +45,7 @@ use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
 use freminal_windowing::{KeyRecord, RawKeyEvent, SideModifiers};
 
 use super::emission::{Delivery, deliver};
+use crate::gui::panes::PaneLife;
 use crate::gui::terminal::alt_text::HostPlatform;
 use crate::gui::terminal::input::{
     InputCarryState, PaneFocus, WriteInputParams, drain_pending_raw_keys, write_input_to_terminal,
@@ -132,6 +133,7 @@ fn frame(
     input_state.modifiers = modifiers;
     let binding_map = BindingMap::empty();
     let _ = write_input_to_terminal(WriteInputParams {
+        pane_life: &mut PaneLife::Running,
         input: &input_state,
         snap,
         input_tx: &input_tx,
@@ -182,7 +184,14 @@ pub(super) fn bytes_and_pending_paste(
 fn run_raw(event: RawKeyEvent, snap: &TerminalSnapshot) -> Vec<u8> {
     let (input_tx, input_rx) = crossbeam_channel::unbounded();
     let mut pending = vec![event];
-    drain_pending_raw_keys(&mut pending, &input_tx, snap, &[], MacosOptionAsAlt::None);
+    drain_pending_raw_keys(
+        &mut pending,
+        &input_tx,
+        snap,
+        &[],
+        MacosOptionAsAlt::None,
+        &mut PaneLife::Running,
+    );
     sent_bytes(&input_rx)
 }
 

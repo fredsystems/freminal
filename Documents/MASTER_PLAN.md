@@ -25,7 +25,7 @@ and plan document maintenance rules.
 | v0.11.1 | Correctness Fixes                        | (retired — see DESIGN_DECISIONS.md)                                   | 115–117                   | Complete    |
 | v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                   | Complete    |
 | v0.13.0 | Kitty: Foundations & Safety              | `PLAN_VERSION_130_0.md`, `PLAN_VERSION_130_0_b.md`                    | 126–132, 138–140, 147–151 | Complete    |
-| v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–157          | In progress |
+| v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–159          | In progress |
 | v0.13.2 | Kitty: Small & Medium New Protocols      | `PLAN_VERSION_130_2.md`                                               | 103, 141–145              | Planned     |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102, 104, 133, 146        | Planned     |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105                       | Planned     |
@@ -243,7 +243,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 133 | Shared Consent Prompt                       | `PLAN_VERSION_130_3.md` (Task 133)            | Planned     | None                          |
 | 134 | Unicode Width & Segmentation Conformance    | `PLAN_VERSION_130_1.md` (Task 134)            | Complete    | None                          |
 | 135 | Graphics Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 135)            | In progress | Tasks 126, 129–131            |
-| 136 | Graphics Placement Model & Z-Layers         | `PLAN_VERSION_130_1.md` (Task 136)            | Planned     | Tasks 134, 135 (part A)       |
+| 136 | Graphics Placement Model & Z-Layers         | `PLAN_VERSION_130_1.md` (Task 136)            | In progress | Tasks 134, 135 (part A)       |
 | 137 | Keyboard Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 137)            | In progress | Tasks 128, 131; option (b)    |
 | 138 | Desktop Notifications (OSC 99) Conformance  | `PLAN_VERSION_130_0_b.md` (Task 138)          | Complete    | Tasks 129, 130                |
 | 139 | Pointer Shapes (OSC 22) Completion          | `PLAN_VERSION_130_0_b.md` (Task 139)          | Complete    | Tasks 129–131                 |
@@ -261,10 +261,12 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 151 | Own TERM & Terminfo Distribution            | `PLAN_VERSION_130_0_b.md` (Task 151)          | Complete    | Task 140                      |
 | 152 | macOS Option as Alt & Per-Side Alt          | `PLAN_VERSION_130_1.md` (Task 152)            | Complete    | Task 147; Tasks 137.3–137.4   |
 | 153 | Cursor-Trail Damage (#592)                  | `PLAN_VERSION_130_1.md` (Task 153)            | Complete    | Task 134 (merge order)        |
-| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | `PLAN_VERSION_130_1.md` (Task 154)            | Planned     | `main` merged (#594, #595)    |
-| 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | In progress | None                          |
+| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | `PLAN_VERSION_130_1.md` (Task 154)            | Complete    | `main` merged (#594, #595)    |
+| 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | Complete    | None                          |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | `PLAN_VERSION_130_1.md` (Task 156)            | Planned     | None                          |
 | 157 | Replies While a Window Is Hidden            | `PLAN_VERSION_130_1.md` (Task 157)            | Planned     | Task 155                      |
+| 158 | Hidden-Tab Sizing (first-switch flash)      | `PLAN_VERSION_130_1.md` (Task 158)            | In progress | Task 154 (shared files)       |
+| 159 | GUI Anchors Through Reflow                  | `PLAN_VERSION_130_1.md` (Task 159)            | Planned     | Task 158 (same lane)          |
 
 ---
 
@@ -876,9 +878,12 @@ Update this section as tasks complete:
 | 134  | 2026-11-21 | 2026-12-06 | All subtasks + C1-C37; merged into v0.13.1-conformance (not yet on main)           |
 | 135  | 2026-11-21 |            | Part A merged into v0.13.1-conformance 2026-11-23; part B ships with Task 136      |
 | 137  | 2026-11-23 |            | Phase 1 (137.1-137.4) merged into v0.13.1-conformance 2026-12-05; K2-K14 remain    |
-| 155  | 2026-12-06 |            | On task-155/repaint-audit (integration branch v0.13.1-conformance)                 |
+| 155  | 2026-12-06 | 2026-12-06 | 155.1-155.2m, C1-C15, 16 review findings; merged into v0.13.1-conformance          |
 | 153  | 2026-12-06 | 2026-12-06 | 153.1-153.5, C1; merged into v0.13.1-conformance (C2 to Task 137 Phase 2)          |
 | 152  | 2026-12-06 | 2026-12-06 | 152.1-152.4, C1-C2; merged into v0.13.1-conformance; macOS run deferred (152.C2)   |
+| 136  | 2026-12-06 |            | On task-136/placement-model (with 135 part B; decisions D1-D6 ruled)               |
+| 154  | 2026-12-06 | 2026-12-06 | 154.1-154.3 (+1b), C1; merged into v0.13.1-conformance (C2 to Task 158)            |
+| 158  | 2026-12-06 |            | On task-158/hidden-tab-sizing (integration branch v0.13.1-conformance)             |
 
 ---
 
@@ -893,7 +898,7 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130.md` — v0.13.x "Kitty: Full Protocol Compliance" overview (audit, milestones, cross-milestone decisions)
 - `Documents/PLAN_VERSION_130_0.md` — v0.13.0 foundation tasks (126–132; complete)
 - `Documents/PLAN_VERSION_130_0_b.md` — v0.13.0 tasks 138–140, 147–151 (complete)
-- `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–157)
+- `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
 - `Documents/PLAN_VERSION_130_2.md` — v0.13.2 stubs (103, 141–145)
 - `Documents/PLAN_VERSION_130_3.md` — v0.13.3 stubs (102, 104, 133, 146)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stub (105)

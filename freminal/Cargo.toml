@@ -190,7 +190,9 @@ freminal-common = { path = "../freminal-common", features = ["test-utils"] }
 freminal-notify = { path = "../freminal-notify", features = ["test-utils"] }
 # `test-utils` exposes the keyboard golden vectors and their ratchet
 # (`freminal_terminal_emulator::test_support`), which the GUI runs through its
-# real key path; production builds never enable it.
+# real key path, and `TerminalEmulator::backdate_time_driven_clocks`, so the PTY
+# wake-path tests can expire the `?2026` and progress clocks without sleeping;
+# production builds never enable it.
 freminal-terminal-emulator = { path = "../freminal-terminal-emulator", features = ["test-utils"] }
 # `test-utils` exposes `WindowId::for_test`, so unit tests can construct a
 # `WindowId` (it wraps a winit handle and has no production constructor).

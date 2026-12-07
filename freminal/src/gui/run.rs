@@ -62,7 +62,7 @@ pub fn run(
         position: initial_position,
         transparent: true,
         icon: Some(icon.clone()),
-        app_id: Some("freminal".into()),
+        app_id: Some(args.window_app_id().to_owned()),
         option_as_alt: option_as_alt_for(config.keyboard.macos_option_as_alt),
     };
 

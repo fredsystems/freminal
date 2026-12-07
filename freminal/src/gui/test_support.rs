@@ -37,6 +37,26 @@ use super::title_stack::TitleStack;
 use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
 
+/// A [`RepaintSink`](super::follow_up_frame::RepaintSink) that records the
+/// repaint requests made to it, in order, instead of waking an event loop.
+#[derive(Debug, Default)]
+pub(super) struct RecordingSink {
+    requests: std::cell::RefCell<Vec<WindowId>>,
+}
+
+impl RecordingSink {
+    /// The windows asked to repaint so far, in request order.
+    pub(super) fn requests(&self) -> Vec<WindowId> {
+        self.requests.borrow().clone()
+    }
+}
+
+impl super::follow_up_frame::RepaintSink for RecordingSink {
+    fn request_repaint(&self, window_id: WindowId) {
+        self.requests.borrow_mut().push(window_id);
+    }
+}
+
 /// The natural column spans for `chars`, as the snapshot's `visible_widths`
 /// would carry them for plain content: 0 at `NewLine`, otherwise the
 /// character's own width (2 for wide characters, 1 for the rest).
@@ -95,6 +115,7 @@ pub(super) fn pane_with_input_rx(
         clipboard_rx,
         search_buffer_rx,
         pty_dead_rx,
+        life: crate::gui::panes::PaneLife::Running,
         command_event_rx,
         recent_commands: std::collections::VecDeque::new(),
         history_seed: crate::gui::shell_history::new_seeded_history(),
@@ -103,7 +124,6 @@ pub(super) fn pane_with_input_rx(
         command_texts: std::collections::HashMap::new(),
         title: format!("pane-{pane_id}"),
         bell_active: false,
-        pending_copy: false,
         title_stack: TitleStack::new(),
         view_state: ViewState::new(),
         echo_off: Arc::new(AtomicBool::new(false)),
@@ -233,7 +253,6 @@ pub(super) struct ShowHarness {
     /// Receives what the pane's input path sends to the PTY.
     pub(super) input_rx: Receiver<InputEvent>,
     input_tx: crossbeam_channel::Sender<InputEvent>,
-    clipboard_rx: Receiver<String>,
     search_buffer_rx: Receiver<SearchCorpus>,
     present_region: Arc<Mutex<freminal_windowing::PresentRegion>>,
     binding_map: freminal_common::keybindings::BindingMap,
@@ -277,7 +296,6 @@ impl ShowHarness {
         );
 
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
-        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
         let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded(1);
         let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
 
@@ -289,7 +307,6 @@ impl ShowHarness {
             view_state: ViewState::new(),
             input_rx,
             input_tx,
-            clipboard_rx,
             search_buffer_rx,
             present_region: Arc::new(Mutex::new(freminal_windowing::PresentRegion::Full)),
             binding_map: freminal_common::keybindings::BindingMap::default(),
@@ -346,7 +363,7 @@ impl ShowHarness {
         let border_drag_active = false;
         let is_echo_off = false;
         let is_active_pane = matches!(pane_focus, PaneFocus::Active);
-        let mut pending_copy = false;
+        let mut pane_life = super::panes::PaneLife::Running;
         let output = self.ctx.run_ui(raw_input, |ui| {
             let _ = self.widget.show(
                 ui,
@@ -355,7 +372,6 @@ impl ShowHarness {
                 &self.render_state,
                 &mut self.cache,
                 &self.input_tx,
-                &self.clipboard_rx,
                 &self.search_buffer_rx,
                 ui_overlay_open,
                 border_drag_active,
@@ -370,10 +386,10 @@ impl ShowHarness {
                 super::frame_drain::WindowFocus::Focused,
                 PaneId::first(),
                 None,
-                &mut pending_copy,
                 &[],
                 &self.present_region,
                 super::terminal::SplitBorderHover::Clear,
+                &mut pane_life,
             );
         });
         // No painter consumes this pass, so the texture deltas it carries must

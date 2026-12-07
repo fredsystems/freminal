@@ -66,9 +66,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
+use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{debug, trace, warn};
 
 use super::history_file_reader::{HistoryReadError, SymlinkPolicy, read_history_file};
@@ -472,6 +473,22 @@ pub fn load_for_program(program: &Path, get_env: &dyn Fn(&str) -> Option<String>
     entries
 }
 
+/// A wake for the history loaders: asks the window that owns the pane to
+/// repaint, so the palette it may have open shows what the loader published.
+///
+/// `handle` is the window's repaint handle, which is filled in by its first
+/// frame. A loader that finishes before then has nothing to wake: that first
+/// frame reads the slot itself.
+pub fn repaint_wake(
+    handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
+) -> impl FnOnce() + Send + 'static {
+    move || {
+        if let Some((proxy, window_id)) = handle.get() {
+            proxy.request_repaint(*window_id);
+        }
+    }
+}
+
 /// Spawn a background thread that loads the shell history and publishes the
 /// result into `slot` under [`SEED_SEQ_ENV`].
 ///
@@ -480,6 +497,11 @@ pub fn load_for_program(program: &Path, get_env: &dyn Fn(&str) -> Option<String>
 /// resolve the path; supersede via [`spawn_loader_with_path`] when the
 /// shell-integration scripts emit `OSC 1338`.
 ///
+/// `wake` runs on the loader thread right after the publication, so a window
+/// that is open on the palette (which reads the slot without owning a frame
+/// trigger of its own) gets a frame to show the loaded entries; see
+/// [`repaint_wake`].
+///
 /// Cost: one thread per pane spawn, exits within milliseconds for typical
 /// history-file sizes.  Loader does not hold any GUI-side locks; the only
 /// shared state is the `ArcSwap` slot.
@@ -487,11 +509,13 @@ pub fn spawn_loader<S: ::std::hash::BuildHasher + Send + 'static>(
     program: PathBuf,
     env_snapshot: HashMap<String, String, S>,
     slot: SharedSeededHistory,
+    wake: impl FnOnce() + Send + 'static,
 ) {
     let builder = std::thread::Builder::new().name("freminal-history-loader".to_string());
     if let Err(e) = builder.spawn(move || {
         let entries = load_for_program(&program, &|key| env_snapshot.get(key).cloned());
         publish_seeded(&slot, SEED_SEQ_ENV, entries);
+        wake();
     }) {
         warn!("shell_history: failed to spawn loader thread: {e}");
     }
@@ -511,11 +535,19 @@ pub fn spawn_loader<S: ::std::hash::BuildHasher + Send + 'static>(
 /// Sequence-tagged CAS guarantees an `spawn_loader_with_path` publication
 /// always wins over a concurrent [`spawn_loader`] publication on the same
 /// slot, regardless of arrival order.
-pub fn spawn_loader_with_path(program: PathBuf, path: PathBuf, slot: SharedSeededHistory) {
+///
+/// `wake` runs right after the publication, as for [`spawn_loader`].
+pub fn spawn_loader_with_path(
+    program: PathBuf,
+    path: PathBuf,
+    slot: SharedSeededHistory,
+    wake: impl FnOnce() + Send + 'static,
+) {
     let builder = std::thread::Builder::new().name("freminal-history-loader-osc".to_string());
     if let Err(e) = builder.spawn(move || {
         let entries = load_from_path(&program, &path);
         publish_seeded(&slot, SEED_SEQ_OSC, entries);
+        wake();
     }) {
         warn!("shell_history: failed to spawn OSC-driven loader thread: {e}");
     }
@@ -1113,7 +1145,12 @@ mod tests {
         ))
         .collect();
         let slot: SharedSeededHistory = new_seeded_history();
-        spawn_loader(PathBuf::from("/bin/bash"), env_snapshot, Arc::clone(&slot));
+        spawn_loader(
+            PathBuf::from("/bin/bash"),
+            env_snapshot,
+            Arc::clone(&slot),
+            || {},
+        );
         let loaded = wait_for_first_publication(&slot);
         assert_eq!(loaded.seq, SEED_SEQ_ENV);
         assert_eq!(
@@ -1130,6 +1167,7 @@ mod tests {
             PathBuf::from("/usr/bin/python"),
             env_snapshot,
             Arc::clone(&slot),
+            || {},
         );
         // Loader still publishes (empty) at seq=0; poll until the seq is
         // observed at the published value.  We can't distinguish
@@ -1144,6 +1182,87 @@ mod tests {
         assert!(loaded.entries.is_empty());
     }
 
+    // ---------- wake after publication ----------
+
+    /// The wake must run after the slot holds the loaded entries: a window
+    /// woken before the publication would redraw the palette still empty and
+    /// then have nothing to make it draw again.
+    #[test]
+    fn spawn_loader_wakes_after_publishing() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        std::fs::write(tmp.path().join(".bash_history"), "alpha\n").expect("write");
+        let env_snapshot: HashMap<String, String> = std::iter::once((
+            "HOME".to_owned(),
+            tmp.path().to_str().expect("utf8").to_owned(),
+        ))
+        .collect();
+        let slot: SharedSeededHistory = new_seeded_history();
+        let seen_by_wake = Arc::clone(&slot);
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_loader(
+            PathBuf::from("/bin/bash"),
+            env_snapshot,
+            Arc::clone(&slot),
+            move || {
+                let _ = tx.send(seen_by_wake.load_full());
+            },
+        );
+        let at_wake = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the loader must call its wake");
+        assert_eq!(at_wake.entries.as_ref(), &vec!["alpha".to_owned()]);
+    }
+
+    #[test]
+    fn spawn_loader_wakes_even_when_it_loads_nothing() {
+        // A shell with no history still publishes (empty) and wakes: the
+        // palette may have been opened while the load was in flight.
+        let slot: SharedSeededHistory = new_seeded_history();
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_loader(
+            PathBuf::from("/usr/bin/python"),
+            HashMap::<String, String>::new(),
+            slot,
+            move || {
+                let _ = tx.send(());
+            },
+        );
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the loader must call its wake");
+    }
+
+    #[test]
+    fn spawn_loader_with_path_wakes_after_publishing() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let hist = tmp.path().join(".bash_history");
+        std::fs::write(&hist, "from-osc\n").expect("write");
+        let slot: SharedSeededHistory = new_seeded_history();
+        let seen_by_wake = Arc::clone(&slot);
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_loader_with_path(
+            PathBuf::from("/bin/bash"),
+            hist,
+            Arc::clone(&slot),
+            move || {
+                let _ = tx.send(seen_by_wake.load_full());
+            },
+        );
+        let at_wake = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the loader must call its wake");
+        assert_eq!(at_wake.seq, SEED_SEQ_OSC);
+        assert_eq!(at_wake.entries.as_ref(), &vec!["from-osc".to_owned()]);
+    }
+
+    /// A loader that finishes before the window's first frame has no proxy to
+    /// wake; it must neither panic nor block (the first frame reads the slot).
+    #[test]
+    fn repaint_wake_without_a_proxy_is_a_no_op() {
+        let handle = Arc::new(std::sync::OnceLock::new());
+        let wake = repaint_wake(handle);
+        wake();
+    }
+
     // ---------- spawn_loader_with_path (OSC 1338-driven) ----------
 
     #[test]
@@ -1152,7 +1271,7 @@ mod tests {
         let hist = tmp.path().join(".bash_history");
         std::fs::write(&hist, "from-osc-only\n").expect("write");
         let slot: SharedSeededHistory = new_seeded_history();
-        spawn_loader_with_path(PathBuf::from("/bin/bash"), hist, Arc::clone(&slot));
+        spawn_loader_with_path(PathBuf::from("/bin/bash"), hist, Arc::clone(&slot), || {});
         let loaded = wait_for_seed(&slot, SEED_SEQ_OSC);
         assert_eq!(loaded.seq, SEED_SEQ_OSC);
         assert_eq!(loaded.entries.as_ref(), &vec!["from-osc-only".to_owned()]);
@@ -1178,11 +1297,21 @@ mod tests {
             tmp.path().to_str().expect("utf8").to_owned(),
         ))
         .collect();
-        spawn_loader(PathBuf::from("/bin/bash"), env_snapshot, Arc::clone(&slot));
+        spawn_loader(
+            PathBuf::from("/bin/bash"),
+            env_snapshot,
+            Arc::clone(&slot),
+            || {},
+        );
         let _ = wait_for_first_publication(&slot);
 
         // OSC load second.
-        spawn_loader_with_path(PathBuf::from("/bin/bash"), osc_hist, Arc::clone(&slot));
+        spawn_loader_with_path(
+            PathBuf::from("/bin/bash"),
+            osc_hist,
+            Arc::clone(&slot),
+            || {},
+        );
         let loaded = wait_for_seed(&slot, SEED_SEQ_OSC);
         assert_eq!(loaded.seq, SEED_SEQ_OSC);
         assert_eq!(loaded.entries.as_ref(), &vec!["osc-entry".to_owned()]);
@@ -1260,7 +1389,7 @@ mod tests {
         let hist = tmp.path().join(".zsh_history");
         std::fs::write(&hist, ": 1700000000:0;ls\n").expect("write");
         let slot: SharedSeededHistory = new_seeded_history();
-        spawn_loader_with_path(PathBuf::from("/bin/sh"), hist, Arc::clone(&slot));
+        spawn_loader_with_path(PathBuf::from("/bin/sh"), hist, Arc::clone(&slot), || {});
         let loaded = wait_for_seed(&slot, SEED_SEQ_OSC);
         assert_eq!(loaded.entries.as_ref(), &vec!["ls".to_owned()]);
     }

@@ -130,6 +130,9 @@ actual group IDs — corrected below).
 | Shaping across frames with a persistent cache: identical redraw, one-line scroll, half-screen rewrite (Task 124 run cache) | `shaping_crossframe` (IDs `shape_visible_identical_redraw`, `shape_visible_scroll_by_one_line`, `shape_visible_persistent_fm_cache`) | `bench_shaping_crossframe`         |
 | Damage decision, pane level, no GL: `build_bounded_damage` / `cursor_only_damage` via the hidden `damage_bench` seam       | `damage_decision` (IDs `cursor_only_steady_glide`, `bounded_row_and_cursor_move`, `bounded_scattered_rows`)                          | `bench_damage_decision`            |
 | Damage decision, terminal-wide aggregation over four panes, no GL: `decide_frame_damage` via the same seam                 | `damage_decision` (IDs `unchanged_frame`, `aggregate_mixed_panes`)                                                                   | `bench_damage_decision`            |
+| Dirty decision for one pane, no GL: `evaluate_frame_dirty_state` via the hidden `dirty_bench` seam                         | `damage_decision` (IDs `evaluate_dirty_steady_frame`, `evaluate_dirty_image_style_change`)                                           | `bench_damage_decision`            |
+| Chrome-damage staging for a steady frame (samples, snapshot diff, buffer recycling) via the hidden `window_bench` seam     | `damage_decision` (ID `stage_chrome_steady_frame`)                                                                                   | `bench_damage_decision`            |
+| Pointer-motion repaint gate for one `CursorMoved` (incl. the hover-target term) via the same `window_bench` seam           | `damage_decision` (IDs `pointer_gate_move_within_content`, `pointer_gate_move_into_fold_placeholder`)                                | `bench_damage_decision`            |
 
 ## freminal/benches/chrome_cost_bench.rs and pane_resolution_bench.rs
 

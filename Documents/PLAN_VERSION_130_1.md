@@ -22,14 +22,16 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | --- | ---------------------------------------- | --------- | ----- | ----------- | ------------------------------ |
 | 134 | Unicode Width & Segmentation Conformance | v0.13.1   | XL    | Complete    | None                           |
 | 135 | Graphics Protocol Conformance            | v0.13.1   | L     | In progress | 126.2, 129, 130, 131           |
-| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | Planned     | 134, 135 part A                |
+| 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | In progress | 134, 135 part A                |
 | 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | In progress | 128, 131; option (b) (decided) |
 | 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Complete    | 147; 137.3–137.4 (the seam)    |
 | 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Complete    | 134 (merge order only)         |
-| 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Planned     | `main` merged (#594, #595)     |
-| 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | In progress | None                           |
+| 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Complete    | `main` merged (#594, #595)     |
+| 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Complete    | None                           |
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Planned     | 155 (windowing scheduler)      |
+| 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | In progress | 154 (shared files)             |
+| 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | Planned     | 158 (same lane)                |
 
 ## Activation record (2026-11-21)
 
@@ -78,7 +80,7 @@ Lane B: 135 part A ─► 137.1–137.4 ─► 152 ─► 137 K2–K14 ───
                                       └──► 153 ─► 136 + 135 part B (after 134 merges)
 Lane C: 155 ─► 154 (after `main` is merged in)
 Quiet slots: 156 Phase 1 ─► 156 Phase 2 (decomposed from its findings)
-After 155 merges: 157
+After 155 merges: 157; after 154: 158; after 158: 159
 ```
 
 Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
@@ -114,6 +116,8 @@ Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
 | `task-155/repaint-audit`         | 155                          |
 | `task-156/steady-load-cpu`       | 156                          |
 | `task-157/hidden-window-replies` | 157 (after 155 merges)       |
+| `task-158/hidden-tab-sizing`     | 158 (after 154)              |
+| `task-159/gui-reflow-anchors`    | 159 (after 158)              |
 
 ---
 
@@ -5903,6 +5907,32 @@ The other findings:
   behaviour can be observed; a change, if ruled, ships in the same post-v0.13.1 follow-up PR as
   any 152.C2 fix.
 
+#### 137.C18 — Broadcast input reaches a held pane's ended program
+
+- **Surface:** merge of `v0.13.1-conformance` (Task 154's `--hold`) into the Task 137 branch,
+  2026-12-07; raised by the orchestrator.
+- **Impact:** with broadcast on, a key typed or a paste made in a running pane is also sent to
+  every other leaf pane of the tab. A held destination (its program has exited and `--hold`
+  keeps it open with the exit status) is not gated: the bytes go to a PTY whose child is gone, so
+  they are discarded, and the held pane stays open. Typing into the held pane directly closes it.
+  The merge keeps this behaviour unchanged: it is what the integration side did (its
+  `broadcast_key_bytes` wrote to every target sender without a gate), and the Task 137 per-pane
+  encoding and paste fan-out preserve it.
+- **Scope of fix:** `freminal/src/gui/terminal/key_input.rs` (`KeySender`, the broadcast
+  targets), `freminal/src/gui/actions.rs` (`paste_destinations`, `send_paste_from`), and the
+  broadcast target list built in `widget.rs` / `app_impl.rs`, with the close follow-up frame.
+- **Options (a maintainer ruling is needed):**
+  1. Close the held destination, as typing into it would: a broadcast key or paste that would
+     send bytes to a held pane marks it `CloseRequested` and requests the close frame. Consistent
+     with the direct-input rule; one broadcast keystroke can close several held panes at once.
+  2. Skip held destinations: they are left out of the broadcast target list, receive nothing and
+     stay open showing their exit status. Nothing is discarded silently into a dead PTY, and a
+     held pane closes only by input aimed at it.
+- **Verification:** tests that a broadcast key and a broadcast paste with a held destination
+  follow the ruled option, with the running destinations unaffected, and that a held source
+  still closes and sends nothing.
+- **Scheduling:** Task 159 (v0.13.1), after the ruling; the orchestrator is obtaining it.
+
 ### Phase 2: activation (2026-12-06)
 
 Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
@@ -8087,6 +8117,29 @@ lands in the **same commit** as its flag. A key without its flag makes every lau
 - Whether `--app-id` applies to every window the process opens, or only the first.
   Decided: every window of that process, since a launcher-opened app is one window group.
 
+**Rulings at task start (2026-12-06; A and scope by the orchestrator, B–D by the maintainer).**
+
+- A. The Settings window keeps the app ID `freminal-settings` whatever `--app-id` says; it is
+  not a terminal window, and compositor rules written for it keep working.
+- B. A held pane closes on any key or paste that would be sent to the program. freminal's own
+  bindings (copy, scroll, search, new tab, ...) keep working on a held pane.
+- C. `--hold` applies only to the pane(s) running the command given on the command line; with
+  no command, the first shell pane is held. Later tabs and panes behave normally.
+- D. The line reads `[process exited with status N]`; a signal death reads
+  `[process exited with signal SIGTERM]` (the signal's name); Windows shows the exit code;
+  `[process exited]` when the status is unknown. It is dimmed with ordinary SGR written into
+  the emulator's input stream on the PTY thread. It is local output: nothing is sent to the
+  PTY.
+- Desktop keys: `X-TerminalArgAppId=--app-id` and `X-TerminalArgHold=--hold`. A key value not
+  ending in `=` takes its value as a separate argument (xdg-terminal-exec spec), and launchers
+  place options before `-e`; parse tests cover `--app-id <id>`, `--app-id=<id>` and that order.
+- Scope additions. 154.1 also covers every terminal-window creation site
+  (`freminal/src/gui/tab_spawning.rs`, `layout_ops.rs`, `app_impl.rs`), with one function
+  supplying the app ID (fallback `freminal`) and no config field. 154.2 also covers
+  `freminal-terminal-emulator/src/io/pty.rs` (carrying the exit status), the pane-death signal
+  (a named enum, not a bool) and the GUI key and paste dispatch files named in its contract.
+  `freminal-architecture` holds: the PTY thread owns the emulator, the GUI decides closing.
+
 ### Subtasks (Task 154)
 
 Verification, prohibitions and stop condition are as for Task 134's subtasks. Branch
@@ -8101,14 +8154,240 @@ What: the flag sets the Wayland `app_id` / X11 `WM_CLASS` (no-op on other platfo
 `WindowConfig::app_id`; the desktop key lands in the same commit. Parse tests, including the
 xdg-terminal-exec argument order.
 
+Done (2026-12-06): `Args::app_id` / `window_app_id()` (fallback `DEFAULT_APP_ID`, also for an
+empty value) feeds every terminal-window `WindowConfig`; Settings keeps `freminal-settings`.
+`desktop-file-validate` is not in the dev shell, so the entry was not machine-validated.
+
+#### 154.1b — Only the startup pane runs the command-line command
+
+Added 2026-12-06 (maintainer, option 2), before 154.2. Recon for 154.2 found that
+`TerminalEmulator::new` (`freminal-terminal-emulator/src/interface.rs`) reads `args.command`
+on **every** spawn, and every spawn site passes `&self.args`: after `freminal btop`, a new tab,
+a split, New Window and every layout leaf run `btop` again, ignoring `--shell`, the config
+shell and a layout leaf's `shell`. kitty and Alacritty open the normal shell there. Ruling C
+(`--hold` holds only the command's pane) is not well-defined until this is fixed.
+
+Scope:
+
+- `freminal-terminal-emulator/src/io/pane_spawn_env.rs` (the new type lives beside
+  `PaneSpawnEnv`, whose doc it changes) and `freminal-terminal-emulator/src/interface.rs`
+  (`TerminalEmulator::new` and its tests).
+- `freminal/src/gui/pty.rs` (`PtyTabConfig`, `spawn_pty_tab`), `freminal/src/gui/tab_spawning.rs`
+  (`spawn_new_tab`, `spawn_split_pane`, `spawn_pane_from_leaf`), `freminal/src/gui/layout_ops.rs`,
+  `freminal/src/gui/app_impl.rs` (the subsequent-window spawn and
+  `create_first_window_with_default_pty`, `resolve_startup_layout_or_session`),
+  `freminal/src/gui/session.rs` (`will_layout_or_restore_apply`).
+- Every other caller of `TerminalEmulator::new` / `spawn_pty_tab` that must compile (tests,
+  benches, fuzz targets), changed mechanically.
+- `README.md` ("Command line"), and tests.
+
+What:
+
+- A named enum `PaneProgram<'a>` (`Shell` / `Command(&'a [String])`) is a field of
+  `PaneSpawnEnv`. `TerminalEmulator::new` runs the command only for `Command`; for `Shell` it
+  uses the pane's shell override, then `--shell`, then the default, exactly as a no-command
+  launch does today. `args.command` is no longer read by `TerminalEmulator::new`.
+- `PtyTabConfig` carries the `PaneProgram`. `create_first_window_with_default_pty` passes
+  `Command(&args.command)` when the command line gave one; every other spawn site passes
+  `Shell`: new tab, split, New Window (the subsequent-window spawn), a layout loaded from the
+  menu, and session restore.
+- Startup `--layout` leaves follow rule (a) below (ruled). If the startup layout fails to
+  resolve and the default first pane is spawned instead, that pane is `Shell` when `--layout`
+  was given (its trailing arguments are layout positionals, not a command).
+- README: one sentence under "Command line" that a command runs only in the first pane; new
+  tabs, splits and windows open your shell; and the `--layout` positionals. The user-visible
+  changes go in "Release-notes material (Task 154)" below.
+
+Tests: `TerminalEmulator::new` (or the helper that derives the program) picks the command for
+`Command` and the shell chain for `Shell`, including a shell override and `--shell` with a
+command line present; each GUI spawn path passes the expected `PaneProgram` (asserted on the
+value handed to `spawn_pty_tab`, through a pure helper per path if the spawn itself needs a
+real PTY: the helpers must be the code the spawn path calls, not a test-only copy).
+
+Done (2026-12-06): `PaneProgram` in `PaneSpawnEnv`; `Args::startup_command` /
+`layout_positionals` are the one answer to "is there a command" (startup pane program,
+`startup_source`, auto-save, initial cwd, the `--shell` warning in `main.rs`, added to scope at
+review); `StartupSource` decides layout / restore / default pane; 154.C1 fixed.
+
+**Layout positionals (154.1b; ruled (a) by the maintainer, 2026-12-06).** The positional arguments after
+`--layout` are documented as layout positionals `$1`, `$2` (`Documents/LAYOUT_FORMAT.md`,
+"Substitution Forms", and the `--layout` doc in `freminal-common/src/args.rs`). The code does
+not do that: clap puts them in `args.command`, so `freminal --layout dev ~/proj` runs
+`~/proj` as the program in every leaf, and `$1` is built only from `--var` values without `=`
+(`resolve_startup_layout_or_session`, `freminal/src/gui/app_impl.rs`). That is 154.C1.
+
+- Rule (a), ruled: with `--layout`, the startup leaves never get the command-line command.
+  Each leaf runs its own `shell` (or the shell chain) and its `command` is typed into it, as
+  `LAYOUT_FORMAT.md` defines; the trailing positionals become `$1`, `$2` (fixing 154.C1 in
+  this subtask, `app_impl.rs`, with the `args.rs` doc kept accurate). This aligns the code with
+  `LAYOUT_FORMAT.md` and the `--layout` help text. `--layout` with `-e` is a parse error with a
+  clear message (a parse test), since a layout has no single command pane.
+- Rule (b), not taken: keep today's code semantics for startup leaves.
+
+Under (a), 154.2's "first shell pane" with `--layout` is the first pane of the first tab of
+the first window.
+
+**A command with only `[startup] layout` configured (ruled by the maintainer, 2026-12-06).**
+Today `will_layout_or_restore_apply` (`freminal/src/gui/session.rs`) applies a configured
+`startup.layout` even when a command is given, and every leaf runs the command. Ruled: a
+command-line command skips the configured `startup.layout`, exactly as it already skips session
+restore, so `freminal -e btop` opens btop alone in the default first pane; an explicit
+`--layout` keeps rule (a). `session.rs` (`will_layout_or_restore_apply`) and
+`resolve_startup_layout_or_session` (`app_impl.rs`) implement it, with tests for: command plus
+config layout (layout skipped, command pane), `--layout` plus positionals (layout applied,
+positionals as `$1`), and no command (config layout applied). The fallback addition above (a
+failed startup `--layout` opens the default pane with the shell) was accepted the same day.
+
+**Release-notes material (Task 154).** Collected for the final PR description (there is no
+release-notes file; GitHub generates release notes from pull-request titles).
+
+- `--app-id <ID>` sets the Wayland `app_id` / X11 `WM_CLASS` of every terminal window (the
+  Settings window keeps `freminal-settings`); the desktop entry declares
+  `X-TerminalArgAppId=--app-id` for xdg-terminal-exec launchers.
+- A command given on the command line (`freminal btop`, `freminal -e btop`) now runs only in
+  the first pane. New tabs, splits and windows open your shell (honouring `--shell` and the
+  config) instead of running the command again.
+- `--layout <name> a b` now passes `a`, `b` to the layout as `$1`, `$2`, as documented, instead
+  of running `a` as the program in every pane. `--layout` together with `-e` is an error.
+- A command on the command line skips a configured `[startup] layout`, as it already skipped
+  session restore: `freminal -e btop` opens btop alone instead of running btop in every pane of
+  the configured layout.
+- `--hold` keeps the first pane open after its program exits (the command, or the shell or
+  the first layout pane when there is no command), with its output and a dim
+  `[process exited with status N]` line; any key or paste that would go to the program closes
+  it, while freminal's shortcuts, selection and scrollback keep working. The desktop entry
+  declares `X-TerminalArgHold=--hold`.
+- `--layout <name> a b` now auto-saves the session like `--layout <name>` (the trailing
+  arguments used to be mistaken for a command, which skipped auto-save).
+- A `--var` value without `=` is ignored; it no longer becomes the layout's `$1` (that path was
+  undocumented; use trailing arguments after `--layout`).
+
 #### 154.2 — `--hold` with `X-TerminalArgHold`
 
-Scope: `args.rs`, the pane-death path (`freminal/src/gui/pty.rs` and the GUI code that closes
-a dead pane), the desktop file and flake, the README, and tests.
+Scope (widened by the rulings above):
 
-What: with `--hold`, a pane whose child exits stays open with its output, as decided above;
-the desktop key lands in the same commit. Tests: a held pane survives child exit and closes on
-the decided key; without `--hold`, behaviour is unchanged.
+- `freminal-common/src/args.rs` and `freminal-common/tests/arg_tests.rs` (`--hold`).
+- `portable-pty/src/lib.rs` (`ExitStatus::signal_number`, with tests) and
+  `freminal-terminal-emulator/Cargo.toml` (nix `signal` feature, `cfg(unix)` table).
+- `freminal-terminal-emulator/src/io/pty.rs`: the child watcher sends portable-pty's
+  `ExitStatus` instead of `()`; `RunTerminalResult`, `FreminalPtyInputOutput` and
+  `TerminalEmulator::child_exit_rx` (`interface.rs`) carry it; their tests (`SpawnedChild`,
+  `kill_and_reap`, the headless test) follow.
+- `freminal/src/gui/pty.rs`: `PtyTabConfig` gains the hold choice; `spawn_pty_consumer_thread`
+  child-exit and read-closed arms; the `pty_dead` channel carries a named enum.
+- `freminal/src/gui/panes/mod.rs` (`Pane`, `from_channels`) and every `Pane { .. }` fixture
+  (`panes/mod.rs` tests, `tabs.rs`, `test_support.rs`, `app_impl/window_bench.rs`,
+  `frame_drain.rs`, `actions.rs`, `freminal/benches/pane_resolution_bench.rs`).
+- `freminal/src/gui/frame_drain.rs` (`process_dead_panes`).
+- Send paths that close a held pane instead of sending: `freminal/src/gui/input.rs` (typed key
+  sends, the raw-key drain, the kitty key-release send, `send_mouse_report`),
+  `freminal/src/gui/actions.rs` (`send_paste_to_pane_ref`), `freminal/src/gui/terminal/widget.rs`
+  (`handle_file_drop`), `freminal/src/gui/command_history.rs`, and the dispatch in
+  `freminal/src/gui/app_impl.rs` that applies the close.
+- `freminal/src/gui/app_impl.rs` / `tab_spawning.rs` only to pass the hold choice to the startup
+  pane (the same sites 154.1b changes).
+- `assets/freminal.desktop`, `flake.nix` (`X-TerminalArgHold=--hold`, same commit), `README.md`.
+
+What:
+
+- `--hold` (bool flag in `Args`; clap bool is the TOML/CLI-toggle exception) maps to a named
+  enum `PaneExitPolicy` (`Close` / `Hold`) passed to the startup pane(s) only (ruling C): the
+  pane running the command-line command, or with no command the first shell pane. Every other
+  spawn passes `Close`.
+- Child exit on a `Hold` pane: the PTY thread drains output as today (200 ms), then feeds the
+  emulator, locally (never the PTY), `\r\n` + SGR 2 + the line from ruling D + SGR 0. The
+  status comes from the watcher's `ExitStatus`: `[process exited with status N]` for an exit
+  code; `[process exited with signal NAME]` for a signal; `[process exited]` when unknown.
+  The vendored portable-pty keeps only the `strsignal` description ("Terminated"), not the
+  number, and its Unix child hides the raw `std::process::ExitStatus`. The contract therefore
+  adds (approved 2026-12-06; minimal and tested) `ExitStatus::signal_number() -> Option<i32>`
+  to `portable-pty/src/lib.rs` (set in the Unix `From` impl, `None` elsewhere) and resolves
+  the name with `nix::sys::signal::Signal::try_from(n).as_str()` ("SIGTERM"), adding nix's
+  `signal` feature to the `cfg(unix)` target dependency table of
+  `freminal-terminal-emulator/Cargo.toml` (Windows must not pull nix; `cargo machete` and
+  `cargo xtask check-windows` verify). A number nix does not name prints as `signal N`.
+  When the read
+  channel closes before the child-exit message, the thread waits a bounded time for the status
+  (falling back to "unknown"). It posts a snapshot, signals the GUI `PaneDeath::Held`, replaces
+  the two exhausted receivers with `crossbeam_channel::never()` and keeps serving `input_rx`
+  (resize, scroll, theme, search, selection) until the input channel closes. `Close` panes
+  behave exactly as today (`PaneDeath::Closed`).
+- GUI: `process_dead_panes` closes on `Closed`; on `Held` it marks the pane held (a named enum
+  on `Pane`) and leaves it open. On a held pane, any key, text or paste that would be sent to
+  the program closes the pane instead of being sent; freminal's bindings (copy, scroll, search,
+  new tab, ...) are matched first and keep working. Mouse reports and focus events for a held
+  pane are dropped without closing it. Closing reuses the existing pane-close path (last pane
+  closes the tab, last tab closes the window).
+- Desktop key and README row land in the same commit.
+
+Tests: the status-line formatter (code, signal, unknown); a consumer-thread test with a
+`Hold` policy and a fake child-exit status shows the line in the snapshot, the thread still
+answers a resize afterwards, and `PaneDeath::Held` is signalled; with `Close` the old sequence
+is unchanged; the GUI gate closes a held pane on a typed key and a paste, keeps a bound action
+working, and drops a mouse report without closing; `--hold` parse tests including the
+xdg-terminal-exec order; without `--hold` behaviour is unchanged.
+
+Done (2026-12-06): `ChildExitStatus` (watcher -> consumer thread, `signal_number` in
+portable-pty, nix `signal` unix-only), `PaneExitPolicy` / `PaneDeath` / `PaneLife` with one
+gate (`PaneLife::gate_input`); the held pane is the first pane of the first tab of the startup
+window whatever the startup source. Review fixes: close requests a follow-up frame; the status
+line resets SGR and charset (CAN, SGR 0, `ESC ( B`, SI) before SGR 2; a held pane's mouse
+tracking is treated as off (local selection works); alternate-screen wheel arrows are dropped
+on a held pane without closing it. A program that exits on the alternate screen leaves it
+shown: that is the final output the maintainer decision keeps.
+Benchmarks (orchestrator ruling, 2026-12-06): no capture. The changed code runs per user
+input event (keys and pastes on the GUI side, one match guard per input event on the PTY
+thread) and once per child exit, not per byte or per frame, and no `freminal-bench-table` id
+exercises it; neighbouring ids would only measure unchanged code.
+
+#### 154.3 — Final-review fixes
+
+The branch review (2026-12-06) found no blocking defects and 14 should-fix items and nits,
+all fixed here:
+
+- R1/R2: a held pane's keyboard protocol is treated as legacy (kitty flags 0), as its mouse
+  tracking is treated as off, so key releases and modifier-only presses produce no bytes and
+  cannot close it before a shortcut completes.
+- R3: a held pane's reaped `child_pid` is cleared, so new tabs, splits and session saves never
+  read `/proc/<pid>/cwd` of a reused PID.
+- R4: each spawn path takes its program and exit policy from one pure function keyed by a
+  spawn-site enum, tested per site.
+- R5: a write to a PTY whose child has ended (in-band resize, theme reports) does not log at
+  error level on every write.
+- R6–R8: comments and tests: recording logs the gesture; broadcast into a held pane is dropped
+  without closing it; file drop, history submit and the immediate motion report are tested.
+- R9, R13, R14: documented limits (the read-closed-first test's timing; a failed first layout
+  tab holds nothing; a child that closes its PTY but keeps running shows `[process exited]`).
+- R10, R11: `[COMMAND]` help mentions `--hold`; release-notes material corrected.
+- R12: the exit types and helpers move from `gui/pty.rs` to `gui/pane_exit.rs`.
+
+Re-review of 154.3 (2026-12-06): no blocking or should-fix findings; nits N1 (spawn-site items
+`pub(crate)`), N2 (spawn-site half split into `gui/pane_spawn_site.rs`), N4 (`process_pty_write`
+tested with a failing writer; the held pane's single error line documented) and N5 (no bare
+`bool` test-helper parameters) fixed in a follow-up commit; N3 is 154.C2.
+
+#### 154.C2 — No test that each spawn site passes the right site
+
+Surface: 154.3 re-review (N3). Impact: `pane_spawn_choice` is tested per `PaneSpawnSite`, but a
+call site passing the wrong constant (for example `Startup` where `NewTab` belongs) would make a
+new tab run the command-line command or be held, and no test would catch it. Every site was
+checked by hand at review (`NewWindow` app_impl, `Startup` app_impl, `NewTab` / `Split` / leaf
+tab_spawning, `LayoutPane` layout_ops, `StartupLayoutFirstPane` via `layout_first_pane_site`).
+Scope of fix: the GUI spawn entry points. Approach: per-site tests that each entry point hands
+`spawn_pty_tab` the right site and program. Verification: each test fails when its site's
+constant is changed. Scheduled: Task 158, which reworks these same spawn paths (startup sizing
+of every tab's panes): add the per-site tests while those paths are being reworked; use the
+137.5 `ShowHarness` or a spawn seam if a real PTY spawn is not viable.
+
+#### 154.C1 — `--layout` positionals become the command (pre-existing)
+
+Surface: 154.2 recon (2026-12-06). Impact: `freminal --layout dev ~/proj` runs `~/proj` as the
+program in every layout leaf and leaves `$1` empty, contrary to `LAYOUT_FORMAT.md` and the
+`--layout` help text. Scope of fix: `freminal/src/gui/app_impl.rs`
+(`resolve_startup_layout_or_session` positionals), `freminal-common/src/args.rs`. Approach:
+with `--layout`, trailing positionals feed `apply_variables` and are not a command.
+Verification: a test that `--layout x a b` yields positionals `[a, b]` and no command, and that
+the layout's `$1` resolves to `a`. Scheduling: fixed in 154.1b (rule (a) ruled).
 
 ## Task 155 — Every display change repaints promptly (issue #570 and audit)
 
@@ -8154,6 +8433,101 @@ today, gap yes/no, worst-case delay) and, if the gaps share a cause, a proposed 
 frame) in place of per-call-site patches. `freminal-extend-or-extract` applies to that choice.
 Stop: report the table and the proposal to the orchestrator before any fix.
 
+**Findings (2026-12-06, five read-only audits; the lead re-checked the rows marked †).**
+File references are to `46a0c1b7`. `EL` = `freminal-windowing/src/event_loop.rs`,
+`AI` = `freminal/src/gui/app_impl.rs`, `SD` = `freminal/src/gui/settings_dispatch.rs`,
+`W` = `freminal/src/gui/terminal/widget.rs`.
+
+How frames get scheduled today:
+
+- Each window has one deadline slot, `repaint_at` (EL). `RedrawRequested` clears it, then
+  sets egui's delay (floored to 16 ms), then runs the queued `WindowHandle` ops: a
+  `request_repaint_after` is min-merged into that slot. A later deadline is lost whenever
+  an earlier frame runs first.
+- A frame that consumed egui input gets two follow-up frames from egui: the input frame
+  reports zero delay and so does the next one. †Confirmed against egui 0.37.0 with a
+  standalone probe (key frame `0`, next `0`, then `MAX`). Every key and menu action is
+  dispatched after the terminal and chrome are drawn and damage is staged (deferred
+  actions at AI:3793), so these actions are shown only by that implicit follow-up. No
+  freminal code requests it.
+- `effective_repaint_delay` (EL:149) replaces egui's zero with the app's own delay (the
+  500 ms cursor blink), or a 500 ms fallback, when `suppressed_pointer_since_last_frame`
+  is set. †EL:853 _assigns_ that flag (`= !schedule_repaint`) on every pointer event, so a
+  suppressed `CursorMoved` arriving after a key press and before its frame re-sets it,
+  and the key's follow-up frame becomes 500 ms. This is the only code path found that
+  gives the "up to half a second" of #570.
+- The cursor-blink wake exists only for a visible blinking cursor in the active pane of a
+  focused window (AI:3153-3210). Every "until the next unrelated frame" below is
+  therefore unbounded for an unfocused window, a hidden cursor or blink off.
+
+| ID  | Path                                                                                                                                                                       | What changes on screen                  | How a frame is scheduled today                                                                                                                                          | Gap               | Worst-case delay                                       |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------ |
+| R1  | Zoom keys (Ctrl `+` / `-` / `0`): `apply_zoom` (`actions.rs:145`) †                                                                                                        | Font size; then PTY resize              | Applied post-draw at AI:3793; no request. Relies on egui's follow-up, which R2 can turn into 500 ms. The follow-up frame does present it (`ChangedRows::All`)           | yes               | 16 ms normally; 500 ms under R2                        |
+| R2  | Suppression-flag overwrite (EL:853) †                                                                                                                                      | Anything shown by an input follow-up    | Any key/click follow-up is replaced by the app delay or 500 ms fallback                                                                                                 | yes               | 500 ms                                                 |
+| R3  | Every other deferred key action (tabs, panes, broadcast, search open, palette, settings)                                                                                   | Tab bar, layout, overlays               | Same as R1: post-draw at AI:3793, implicit follow-up only                                                                                                               | yes (via R2)      | 16 ms; 500 ms under R2                                 |
+| R4  | Post-draw drains: paste dialog (AI:3801), close pane (3817), focus move (3823), click-to-focus (3090-3114), layout load (4285)                                             | Dialog, pane set, active border         | Implicit follow-up only                                                                                                                                                 | yes (via R2)      | 16 ms; 500 ms under R2                                 |
+| R5  | Debounced font / background-image / shader preview (SD:879, 1044, 1140) †                                                                                                  | Font, image, shader in terminal windows | `request_repaint_after(settings window, 200 ms)` is min-merged away by the 16 ms follow-up, then lost (one slot). `tick_visual_preview_debounces` only polls            | yes               | Until another event reaches the Settings window        |
+| R6  | Toast pushed outside the window that shows it (Settings "Test Notification", "Test Paste" info/error toasts at SD:1267/1287/1308; a toast pushed in window A for window B) | Toast                                   | Shared `ToastStack`; `push_*` wakes no window                                                                                                                           | yes               | Unbounded                                              |
+| R7  | OSC 0/2 title on the tab label; bell dot on a background tab †                                                                                                             | Tab bar                                 | Window-command drain (AI:2101) runs after the tab bar is drawn (AI:1956). `tab_title_changed` makes that frame Full but stale; the next frame has no chrome signal      | yes + damage      | Unbounded (even a later frame may not present the bar) |
+| R8  | DEC ?2026 sync-update 200 ms timeout †                                                                                                                                     | Frozen display resumes                  | Checked only inside `build_snapshot` (`interface.rs:896`, `1162`); the PTY loop has no timer for it                                                                     | yes               | Unbounded while idle                                   |
+| R9  | `build_snapshot` time effects on a `NoRepaint` input (`pty.rs:1491-1507`)                                                                                                  | Sync resume (R8), progress expiry       | The snapshot is published with `request_repaint = false`                                                                                                                | yes               | Next unrelated frame                                   |
+| R10 | Shader hot-reload (AI:1759-1792); compile error from the paint callback (AI:1604)                                                                                          | Shader, error toast                     | mtime polled only on frames; other windows get `pending_shader` with no wake; the error is drained next frame with no wake                                              | yes               | Unbounded                                              |
+| R11 | Fold-placeholder hover †, gutter strip with no blocks, OSC 22 shape across panes                                                                                           | Hand cursor / pointer icon              | `pointer_motion_needs_repaint` (AI:1216, `pointer_motion.rs`) has no term for these, so the motion is suppressed                                                        | yes               | Unbounded (500 ms with blink)                          |
+| R12 | Search corpus refresh throttle (`view_state.rs:832-845`)                                                                                                                   | Matches for the last output             | A throttled request (< 250 ms) has no trailing wake                                                                                                                     | yes               | Unbounded while idle                                   |
+| R13 | Command-history seed loader thread (`shell_history.rs:486-520`)                                                                                                            | Palette entries                         | Publishes into an `ArcSwap` with no wake                                                                                                                                | yes (minor)       | Next keystroke                                         |
+| R14 | ReloadConfig while Settings is open (SD:462)                                                                                                                               | Settings draft                          | No request for the Settings window                                                                                                                                      | yes (minor)       | Next event on Settings                                 |
+| R15 | `ctx.request_repaint()` at AI:4026, AI:2505, W:3273, `osc99/glue.rs:743`                                                                                                   | GL retirement, OSC 99 work, scroll      | Zero delay, so substituted by 500 ms under R2's flag                                                                                                                    | yes (minor)       | 500 ms                                                 |
+| D1  | Background image opacity / fit mode (preview, Apply, Reload) †                                                                                                             | Image opacity, fit                      | Repaint requested, but `RenderState` copies them only inside a full rebuild (W:4035); not in `content_changed`; the pending path is consumed only in the paint callback | damage            | Until the pane's next full rebuild                     |
+| D2  | Layout-only config: tab bar Top/Bottom, `hide_menu_bar`, gutter on/off, `show_single_tab`, duration labels                                                                 | Chrome and terminal origin              | Repaint requested; no chrome signal for moved chrome rects; `dims_changed` needs a row/column change                                                                    | damage            | Until the next Full frame                              |
+| D3  | Closing the context menu, history palette, menu-bar dropdowns, tab rename editor                                                                                           | Popup disappears                        | Scheduled by the click; "overlay open" is a level, not a transition, and these are not in `DismissiblePresence`                                                         | damage (inferred) | Until the next Full frame                              |
+| D4  | REC indicator with the recording toast disabled; keyboard pane resize border; bell clear frame                                                                             | Menu bar dot, divider, last flash tint  | No chrome signal                                                                                                                                                        | damage (inferred) | Until the next Full frame                              |
+
+No gap (sample; all traced to code): focus in/out, resize, scale factor, occlusion and OS
+theme events (egui-winit reports `repaint: true`, EL:982; focus read live at AI:1801 †);
+scroll keys, clear scrollback, search next/prev, prev/next command (PTY `Repaint` events
+wake the GUI); folds, copy, Select All from the menu (applied before the draw); menu-bar
+zoom-pane, split and recording toggles (inside the menu closure); New Window / Quit All
+(drained at the end of the same frame); settings Apply / Cancel / Reload and every
+non-debounced preview (explicit `request_repaint_all_windows`); toasts pushed in the
+window's own frame (†`stack.show` returns 16 / 250 ms, AI:3975); OSC 99 expiry; progress
+expiry on an idle pane (†`pty.rs:1393-1465` re-arms for the exact deadline); PTY output,
+pointer shape, OSC 52, kitty images and animation, PTY death; cursor blink, text blink,
+bell flash, cursor trail, resize overlay, renderer retirement.
+
+**Plan premises the code contradicts.** There is no Ctrl + wheel zoom (the wheel handler
+ignores Ctrl, `terminal/input.rs:2754-2833`; the comment at W:5215 is stale) and no menu
+entry for font zoom (`menu.rs:539-560` is pane zoom). 155.2's "zoom from every entry point"
+test list names both.
+
+**Shared causes and proposed structural fix (`freminal-extend-or-extract`).** The gaps
+come from four causes, not from scattered call sites:
+
+1. _A change lands after the frame has drawn, and nothing requests the next frame_ (R1,
+   R3, R4, R10's error, R7). Proposal: give the post-draw stage of `update()` one owner of
+   "this frame changed displayable state after drawing". A small per-window
+   `FollowUpFrame` request (a named type, not a bool) set by the deferred-action dispatch
+   and the post-draw drains, turned into one explicit `WindowHandle::request_repaint` at
+   the end of `update()`. For R7, move the window-command drain ahead of the menu and tab
+   bar draw, so the frame that sees a new title draws it and signals it.
+2. _The windowing scheduler loses requests_ (R2, R5, R15). Proposal, in `freminal-windowing`:
+   replace the assigned flag with a per-window input classification that only moves toward
+   "real input" until the frame consumes it, and keep requested future deadlines across
+   earlier frames (a small schedule type that drops only deadlines at or before the frame
+   that ran) instead of one min-merged slot.
+3. _A producer writes shared state outside the frame that displays it_ (R6, R10's other
+   windows, R13, R14). Proposal: the shared toast stack and the other shared producers
+   record "changed since last drained", and the end of every `update()` (terminal or
+   Settings window) wakes the windows that display it; worker threads use the existing
+   `RepaintProxy`.
+4. _Hand-maintained lists drift from what is drawn_ (R11, D2, D3, D4). Proposal for R11:
+   derive the pointer-motion gate from the same hover resolution the cursor icon uses.
+   The D rows are damage-signal omissions, not scheduling. They are listed for the
+   orchestrator's ruling on whether 155.2 takes them (D1 and D2 are confirmed in code; D3
+   and D4 need a pixel-harness check).
+
+R8 and R9 need a deadline the PTY loop can arm (time until the sync-update timeout), which
+needs an accessor in `freminal-terminal-emulator`, outside 155.2's scope as written.
+
 #### 155.2 — Fix the gaps, pin them
 
 Scope: the GUI files the audit names, and tests. A gap whose fix lies outside the GUI crate
@@ -8165,6 +8539,478 @@ next frame shows the change; zoom from every entry point (keys, Ctrl + wheel, th
 settings font size), with the PTY resize that follows still going through the normal resize
 path. A repaint that is not needed must not be added: idle frame count stays unchanged
 (`freminal-bench-table` / the frame-count measurements from Task 156.1 where available).
+
+**Rulings on 155.1 (orchestrator and maintainer, 2026-12-06).**
+
+- Proposals 1–4 accepted. The windowing scheduler change carries windowing-level unit tests
+  for both halves and an idle frame-count measurement before and after (idle and with a
+  blinking cursor; counts, not a benchmark slot).
+- D1–D4 are in 155.2: a display change that never reaches the screen is the same bug.
+  `freminal-damage-model` applies (each trigger classified; no `Full` without it). D3 and D4
+  are confirmed with the pixel harness first; unconfirmed ones become cleanup entries saying
+  so.
+- R8/R9: 155.2 is widened to a read-only "time until the sync-update timeout" accessor in
+  `freminal-terminal-emulator` and the PTY-thread wake that uses it. The PTY thread still owns
+  the emulator; the GUI still only reads snapshots.
+- Zoom entry points (maintainer rulings): menu entries Zoom In, Zoom Out and Reset Zoom are
+  added, dispatching the same `KeyAction`s as the keys, showing the `BindingMap` shortcut,
+  applying to the active pane exactly as the keys do. Ctrl + wheel zoom is added: wheel up
+  zooms in, down zooms out, one step per notch (smooth and pixel deltas accumulate into
+  notches, so a trackpad does not zoom per pixel); the event is consumed, never sent to the
+  application (even with mouse reporting on) and never scrolls; it dispatches the same zoom
+  `KeyAction`s. Ctrl+Shift and Ctrl+Alt + wheel keep their current behaviour. The stale
+  comment at W:5215 is fixed.
+
+155.2 runs as the subtasks below, in order, one implementer at a time.
+
+#### 155.2a — Windowing scheduler keeps every request (R2, R5, R15)
+
+Scope: `freminal-windowing/src/event_loop.rs` (and a new module there if the schedule type
+needs a home), tests. What: (1) replace the assigned `suppressed_pointer_since_last_frame`
+with a per-window classification of input since the last frame that only moves toward "real
+input" until the frame consumes it; (2) keep requested future deadlines across an earlier
+frame (drop only those at or before the frame that ran) instead of one min-merged slot; this
+also makes the dead write at EL:1171 and the 50 ms follow-ups at SD:146-149 / SD:575-580
+real. Unit tests for both. Idle and blinking-cursor frame counts before and after.
+
+Done: `InputSinceFrame` and `RepaintSchedule` (next-frame requests vs at-or-after deadlines,
+collapsed within 16 ms, capped at 8). Accepted trade-off (orchestrator): each keystroke in
+a debounced Settings field (font, background image path, shader path) sets its own deadline,
+so typing can cost up to one extra Settings-window frame per keystroke, bounded by the cap;
+idle frames are unaffected. Frame counts, release build, Xvfb, focused window,
+120 s after warm-up: blinking cursor 239 before / 240 after (2.0 fps); steady cursor 2 / 2.
+
+#### 155.2b — One owner for post-draw follow-up frames (R1, R3, R4, R7, R10 error, R15)
+
+Scope: `freminal/src/gui/app_impl.rs`, `actions.rs`, `window.rs`, a new GUI module for the
+request type if needed, tests. What: a named per-window follow-up request set by deferred-
+action dispatch and every post-draw step, turned into one `WindowHandle::request_repaint` at
+the end of `update()`; the bare `ctx.request_repaint()` sites route through it; the
+window-command drain moves ahead of the menu and tab bar draw (R7); the stale W:5215 comment.
+Amended (orchestrator ruling): the drain stays where it is, because the window-size reports it
+answers read the central panel's geometry, which does not exist before the menu and tab bar are
+laid out. Instead the chrome-damage tab snapshot records the tab bar as drawn, and a drain that
+changes tab-visible state requests a follow-up frame. The W:5215 comment moves to 155.2c, which
+makes Ctrl + wheel zoom real.
+
+Done: `FollowUpFrame` (`gui/follow_up_frame.rs`) on `PerWindowState`, raised by deferred-action
+dispatch (only when an action changed something), tab-bar/menu actions, paste, close pane,
+pane focus switches (one `focus_pane_in_active_tab`), forced close, GL retirement, the OSC 99
+wake, the shader hand-off and layout application; flushed once at the end of `update()`.
+`TabBarSample` records the tab bar as drawn. Covered only indirectly: the flush itself (no
+`WindowHandle` outside an event loop) and the inline `update()` call sites.
+Tests: zoom keys and the settings font size request a frame and the next frame presents it;
+each post-draw path requests a frame.
+
+#### 155.2c — Zoom menu entries and Ctrl + wheel zoom
+
+Scope: `freminal/src/gui/menu.rs`, the wheel handling in `terminal/input.rs`,
+`config_example.toml` and the user docs that describe the zoom keys, tests. What: Zoom In,
+Zoom Out, Reset Zoom in the existing menu that fits (a View menu if one exists), each
+dispatching its `KeyAction` through the same path as the keys, with the shortcut label from
+the `BindingMap`; Ctrl + wheel zoom as ruled above. Tests: each menu entry dispatches its
+action and requests a frame; Ctrl + wheel up/down zooms the active pane and requests a frame;
+with mouse reporting on, no wheel report reaches the PTY; plain wheel is unchanged.
+
+Done: Window menu gets Zoom In / Zoom Out / Reset Zoom via `menu_button_for` and
+`pending_menu_actions`. Ctrl alone + wheel defers `ZoomIn`/`ZoomOut` through
+`dispatch_binding_action` (one per notch, `ZoomWheelAccumulator` on `ViewState`, points
+converted by egui's `line_scroll_speed`), consumed, also while the search box is open
+(maintainer ruling). Wheel input is still not read while a modal, context menu, history palette
+or scrollbar drag holds it, so Ctrl + wheel does nothing there, as plain wheel.
+
+#### 155.2d — Shared producers wake their displays (R5 check, R6, R10, R12, R13, R14)
+
+Scope: `freminal/src/gui/toast/**`, `mod.rs`, `app_impl.rs`, `settings_dispatch.rs`,
+`shell_history.rs`, `view_state.rs`, tests. What: the shared toast stack records "changed
+since drained" and the end of every `update()` (terminal or Settings window) wakes the
+windows that display it; shader hot-reload wakes the windows it hands a shader to; the
+history loader wakes through `RepaintProxy`; Reload Config wakes the Settings window; the
+search corpus throttle schedules its trailing request; confirm the debounce wake fires after
+155.2a.
+
+Done: `ToastChange` on the stack (set by pushes, keyed replaces that change content, fades
+started by `close_keyed`; never by sweep or show) and `wake_toast_displays` at every `update()`
+return, waking every terminal window once per change; shader hot-reload wakes the windows it
+hands a shader to and, while a hot-reload shader is configured but not running, re-arms a 1 s
+frame-derived poll (one frame per second in that error state only); both history loaders take a
+`repaint_wake`; Reload Config wakes the Settings window; `CorpusRequest::RetryAfter` schedules
+the throttled request. The debounce wake needed no change (at-or-after deadlines). Covered only
+indirectly: the `WindowHandle` / `RepaintProxy` calls themselves.
+
+#### 155.2e — Pointer-motion gate follows the hover resolver (R11)
+
+Scope: `freminal/src/gui/pointer_motion.rs`, `app_impl.rs` (`pointer_motion_needs_repaint`),
+the hover/cursor-icon resolution in `terminal/widget.rs`, tests. What: the gate answers from
+the same hover sources that set the cursor icon, so fold placeholders, the gutter strip
+without blocks and per-pane OSC 22 shapes are covered by construction.
+
+Done: the widget publishes `PaneHoverTargets` (gutter strip, fold placeholder rects, OSC 22
+shape) next to its pointer-report inputs; the gate samples it with the widget's own
+`PointerHover::resolve` / `cursor_icon_for` at both endpoints and forces on a difference
+(`hover_target_forced`, its own frame-profiling counter). Per-motion cost: one map lookup and a
+few rect tests per endpoint, no allocation. No benchmark covers the gate (the
+`pane_resolution` benches measure pane-tree functions this does not change), so no capture.
+
+#### 155.2f — Sync-update timeout wake (R8, R9)
+
+Scope: a read-only accessor in `freminal-terminal-emulator/src/interface.rs`,
+`freminal/src/gui/pty.rs`, tests. What: the PTY loop arms its idle deadline for the time
+until the ?2026 timeout as it does for progress, and a snapshot published for a `NoRepaint`
+input whose build changed time-based state (sync resume, progress expiry) wakes the GUI.
+
+Done: read-only `TerminalEmulator::time_until_sync_updates_timeout`; the PTY loop arms its
+deadline for the earliest of the compaction cadence (only with a backlog), the progress
+deadline and the sync deadline (`idle_wake_delay`), re-armed after each snapshot so the ?2026
+clock is armed as it starts; `publish_snapshot` upgrades a `NoRepaint` publish to a wake when
+the sync mode or progress report changed in the build. No integration test of the real
+resume-on-`NoRepaint` path (the emulator's clock is private and the accessor is read-only);
+the decision is covered by pure-helper tests. `build_snapshot` and the per-read path are
+unchanged; the PTY thread adds two small reads per publish, so no capture.
+
+#### 155.2g — Damage gaps (D1–D4)
+
+Scope: `freminal/src/gui/terminal/{widget.rs,frame_dirty.rs}`, `chrome_damage.rs`,
+`app_impl.rs`, the `gl-pixel` harness, tests. What: classify and fix D1 (background image
+opacity/fit) and D2 (moved chrome); confirm D3 (popup close) and D4 (REC dot, pane-resize
+border, bell clear frame) with the pixel harness, then fix or record them.
+
+Done: D1 (`BackgroundImageStyle` and a queued `pending_bg_image` in `content_changed`,
+BOUNDABLE-NOW: the pane rect) and D2 (`ChromeLayoutSample` of the drawn menu/tab bar and
+central rects folded into `pane_layout_changed`, GLOBAL; gutter on/off and duration labels via
+`CommandBlockOverlayStyle`, BOUNDABLE-NOW: the pane rect). D3/D4 could not be reached by either
+pixel harness (neither drives `FreminalTerminalWidget::show`, the menu bar or `update()`);
+decision-level characterisation tests (`popup_and_geometry_damage_tests`) confirm five of them
+decide `FrameDamage::None` on the frame that should erase them: 155.C10–155.C13. No benchmark
+covers the damage decision; the per-frame additions are a few comparisons, so no capture.
+
+#### 155.2h — GUI cleanup entries 155.C1–155.C4
+
+Scope: the files each entry names, tests.
+
+Done: C1 (`resolve_frame_action`: an edit in the same frame as a Delete Layout / Test click is
+previewed first and the click delivered next frame), C2 (`os_prefers_dark` reads egui's
+system theme via `ctx.theme()`, never `Visuals::dark_mode`), C3 for `SelectAll` (one
+`select_all_in_active_pane` shared with the menu) and `ToggleMenuBar` (live toggle of
+`ui.hide_menu_bar` plus the preview baseline; session-only, not written to `config.toml`:
+maintainer decision 2026-12-06),
+C4 (`settled_repaint_delay`: the next hover-hold or fade boundary, capped at 250 ms). C3's
+`LoadLayout` is 155.C14.
+
+#### 155.2i — Size 155.C5–155.C7 (READ-ONLY), then fix or schedule
+
+Done: sizing recorded in the entries below.
+
+#### 155.2j — Asynchronous copy (155.C7)
+
+Scope and fix as in 155.C7. Tests: a slow reply completes on a later frame without blocking;
+a late reply is not applied to the next copy; the selection is cleared only if unchanged; a
+timeout shows a toast; `ExtractSelection` wakes the GUI.
+
+Deviation (orchestrator ruling): instead of draining stale replies before a request with a
+bounded channel that replaces or drops, the GUI counts outstanding `ExtractSelection` requests
+and a reply completes the in-flight copy only when it is the last one outstanding. Replies
+carry no request id, so draining cannot tell an older reply from a newer one and breaks when
+two requests go out before a receive; an id would change `InputEvent` in
+`freminal-terminal-emulator`. Keeping the count right means a reply is never dropped, so the
+reply channel is unbounded and the PTY-side send never blocks; it is bounded in practice by
+user-initiated copies.
+
+Done: `CopyTracker` (`panes/copy_request.rs`) on `ViewState`; `show()` polls with `try_recv`
+and wakes for the 2 s deadline; `CopyNotice` drives the "Copied" toast or a "Copy failed"
+warning in the clipboard category; a new selection made while a copy is in flight is kept;
+`ExtractSelection` wakes the GUI. Not unit-tested: `show()` and the toast routing in
+`app_impl` (no harness calls `show()`); the tracker covers the decisions.
+
+#### 155.2k — `echo_off` stored before the read is announced (155.C5a)
+
+Scope: `freminal-terminal-emulator/src/io/pty.rs`, tests. What: the reader reads termios and
+stores `echo_off` before `send_tx.send`, so the consumer (and the GUI frame it wakes) never
+sees new bytes with the old echo state. Test: the flag is already updated when the `PtyRead`
+arrives.
+
+Done: termios read and `swap` moved ahead of the send (the channel gives the happens-before
+edge, `Relaxed` kept); `echo_off_is_stored_before_the_read_is_announced` repeats a real-PTY
+burst 30 times and failed 5/5 against the old order.
+
+#### 155.2l — Test seam for the sync-update clock (155.C9)
+
+Scope and fix as in 155.C9.
+
+Done: `test-utils` feature on `freminal-terminal-emulator` exposing
+`TerminalEmulator::backdate_time_driven_clocks` (cfg `test` or the feature; enabled only from
+`freminal`'s dev-dependencies). Four `pty.rs` tests drive the real paths: a `NoRepaint` publish
+after the sync timeout and after progress staleness each wake the GUI; the idle deadline equals
+the remaining sync time and fires at once when expired. Release clippy without the feature and
+`cargo machete` are clean.
+
+#### 155.2m — Popup close, divider, bell clear and REC dot damage (155.C10–155.C13)
+
+Scope: the GUI files those entries name, tests. What: the fixes they describe; the
+`popup_and_geometry_damage_tests` characterisation tests are inverted to "the frame
+presents", not deleted.
+
+Done: `ChromeSignals` gains `popup_presence_changed` (C10, GLOBAL: the open-popup set as drawn,
+diffed frame to frame), `bell_flash_cleared` (C12, BOUNDABLE-WITH-WORK presenting in full: the
+in-flash frames are already full and the pane geometry lives only in `show()`) and
+`recording_dot_changed` (C13, sampled as the menu bar drew it via the one `recording_dot()`);
+`ChromeLayoutSample` records pane rects (C11, BOUNDABLE-WITH-WORK presenting in full: chrome
+damage has no bounded form). The characterisation tests are inverted (the frame presents; the
+next idle frame is `None`). Frame-profiling counters widened to eighteen.
+
+**Benchmark gate (orchestrator ruling).** No bench covers the damage decision; Task 153 adds
+one shared damage-decision group to `freminal/benches/render_loop_bench.rs` (no second bench
+here). Before this branch merges, report "ready for capture" with that group (and any bench
+that applies to the pointer-motion gate), with a base worktree mirroring the bench uncommitted
+at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
+
+**Why Task 153's `damage_decision` ids do not gate 155 (2026-12-06).** The group's seam
+(`terminal/widget/damage_bench.rs`) times `build_bounded_damage`, `cursor_only_damage` and
+`decide_frame_damage`. Task 155 changed none of them (`frame_damage.rs` is untouched; no 155
+hunk falls inside `build_bounded_damage`; `cursor_only_damage` arrived with Task 153), so a
+`46a0c1b7`-vs-head capture of those ids would measure Task 153's change, not 155's. 155's
+per-frame decision work is elsewhere: `evaluate_frame_dirty_state` (background-image style,
+D1), chrome staging (tab-bar / layout / popup / bell / REC samples, the snapshot diff and buffer
+recycling: D2, C10–C13, R10) and the pointer-motion gate's hover term (155.2e). Orchestrator
+ruling: add ids for those paths to the same `damage_decision` group through a hidden seam, and
+mirror them in the base worktree against `46a0c1b7`'s real functions. The base has no layout,
+popup, bell or REC samples, no buffer recycling and no hover term, so its mirror runs only what
+it ran; that asymmetry is inherent, since those samples are the fixes.
+
+**Capture (2026-12-06, 22:04:55Z–22:06:51Z).** Base mirror (`46a0c1b7` + uncommitted seam in
+`freminal-155-base`) vs head `16b0287b`, same toolchain (head dev shell, Rust 1.100.1),
+prebuilt binaries, interleaved base/head/base/head, `damage_decision` filter. Every side was
+preceded by a quiet check (PSI `some avg10` 0.00, vmstat idle 93.8–97.0%); uptime, PSI and
+vmstat logged before and after each side. Criterion mean, run 1 / run 2:
+
+| ID                                        | Base (ns)     | Head (ns)       | Delta run 1 | Delta run 2 |
+| ----------------------------------------- | ------------- | --------------- | ----------- | ----------- |
+| `evaluate_dirty_steady_frame`             | 62.87 / 63.05 | 66.48 / 67.58   | +5.7%       | +7.2%       |
+| `evaluate_dirty_image_style_change`       | 62.84 / 63.34 | 65.47 / 65.86   | +4.2%       | +4.0%       |
+| `stage_chrome_steady_frame`               | 59.57 / 59.90 | 68.02 / 66.58   | +14.2%      | +11.1%      |
+| `pointer_gate_move_within_content`        | 87.74 / 87.85 | 101.13 / 101.26 | +15.3%      | +15.3%      |
+| `pointer_gate_move_into_fold_placeholder` | 88.77 / 87.87 | 100.61 / 100.80 | +13.3%      | +14.7%      |
+
+Four of five gated ids exceed the 5% gate on both clean runs: a confirmed regression, so the
+task stopped for the orchestrator's ruling. The head side of `evaluate_dirty_*` also contains
+Task 153's `frame_dirty.rs` changes (merged at `dd0974ac`); the chrome and pointer ids are 155's
+own (the fix samples and the hover term).
+
+**Gate ruling and remediation (maintainer, 2026-12-06): options 2 and 3.** Option 2, three
+shortcuts with no visible behaviour change:
+
+- (a) `PaneHoverTargets` carries a `HoverSampling` flag set by `refresh`; a pane with no gutter
+  strip, no fold placeholders and the default OSC 22 shape returns the plain-content sample
+  without resolving (proved equal to the resolver).
+- (b) Deviation (accepted): exact in-place comparison instead of change counters. The sampled
+  fields are written from a dozen places, so counters could not be proven complete and a missed
+  writer would under-report damage. `TabBarSample::still_shows` and `chrome_snapshot_unchanged`
+  compare every live value against the previous snapshot without sampling or copying; a
+  mismatch takes the old full path; the comparison destructures the snapshot without `..`, so a
+  new field fails to compile until compared.
+- (c) The background-image style is compared only when `BackgroundImagePresence::Configured`
+  (set by `set_pending_bg_image`, its only writer). Deviation (accepted): a no-image pane whose
+  configured style differs from the recorded one now reports unchanged; nothing on screen
+  depends on it, and a test pins it.
+
+The dirty seam's `DirtyFrameScenario` gained an explicit `image` input: the steady id measures
+a pane without an image (the common case, and the only kind either base has), the style-change
+id a configured image. Option 3: a second base mirror at `2b39f783` (the integration tip with
+Task 153, in `freminal-155-base153`) carries the two `evaluate_dirty_*` ids, so the dirty
+decision is also compared against a base that already has Task 153.
+
+**Re-capture after the shortcuts (2026-12-06, 22:46:18Z–22:49:13Z).** Same method (head dev
+shell, prebuilt binaries, interleaved base / base153 / head twice; quiet check before every side:
+PSI `some avg10` 0.00–0.70, vmstat idle 96.0–96.4%; logs before and after each side). Head
+`33962c17`. Criterion mean, run 1 / run 2:
+
+| ID                                        | Base 46a0 (ns) | Base153 (ns)  | Head (ns)     | vs 46a0         | vs base153    |
+| ----------------------------------------- | -------------- | ------------- | ------------- | --------------- | ------------- |
+| `evaluate_dirty_steady_frame`             | 62.46 / 62.32  | 63.20 / 62.57 | 66.40 / 66.21 | +6.3% / +6.2%   | +5.1% / +5.8% |
+| `evaluate_dirty_image_style_change`       | 62.62 / 63.13  | 62.93 / 62.91 | 64.97 / 64.48 | +3.8% / +2.1%   | +3.2% / +2.5% |
+| `stage_chrome_steady_frame`               | 61.46 / 59.68  | —             | 32.90 / 33.58 | −46.5% / −43.7% | —             |
+| `pointer_gate_move_within_content`        | 87.13 / 90.12  | —             | 99.01 / 99.19 | +13.6% / +10.1% | —             |
+| `pointer_gate_move_into_fold_placeholder` | 88.14 / 90.41  | —             | 99.94 / 98.98 | +13.4% / +9.5%  | —             |
+
+Chrome staging is now 44–47% faster than the base. Still over the gate on both runs for 155's
+own reasons: `evaluate_dirty_steady_frame` against base153 (+5.1% / +5.8%; Task 153's own share is
+the base153-vs-46a0 difference, about +1%) and both pointer-gate ids (+10–14%). The
+within-content move runs before any placeholder is published, so the hover-sampling shortcut
+applies there; the remaining cost is outside the sampling (the per-endpoint hover-target lookup
+and the larger observation). The task stopped again for the orchestrator's ruling.
+
+**Second trim (maintainer ruling: option 2, then re-measure).** Pointer check: one published
+`pane_pointer` map holds each pane's report inputs and hover targets, so each endpoint does one
+lookup instead of two (`PointerObservation` stays 64 bytes; its hover field was already a
+2-byte `HoverSample`). Dirty decision: `BackgroundImagePresence` gains `Clearing` (a queued
+clear is never `Absent`; `take_pending_bg_image` settles it after the paint callback consumes
+it), so an `Absent` pane reads no pending flag and compares no style; a cache-based "presence
+changed" rule was rejected because a skipped-draw frame can apply a load unobserved and leave a
+later clear undetected. One existing test (`configuring_and_clearing_an_image_are_each_detected_
+through_the_real_writer`) changed to follow the new `Clearing` state and consumption path; on
+screen nothing changes.
+Both accepted by the orchestrator (the three-state presence as more correct than a cache rule,
+and that test's update as following the new state).
+
+**Third capture, after the second trim (2026-12-06, 23:04:10Z–23:07:05Z).** Same method (quiet
+check before every side: PSI `some avg10` 0.00, vmstat idle 94.2–96.2%). Head `107a92ac`.
+Criterion mean, run 1 / run 2:
+
+| ID                                        | Base 46a0 (ns) | Base153 (ns)  | Head (ns)     | vs 46a0         | vs base153      |
+| ----------------------------------------- | -------------- | ------------- | ------------- | --------------- | --------------- |
+| `evaluate_dirty_steady_frame`             | 62.79 / 62.25  | 62.54 / 62.58 | 71.43 / 71.73 | +13.8% / +15.2% | +14.2% / +14.6% |
+| `evaluate_dirty_image_style_change`       | 62.68 / 62.17  | 62.19 / 62.15 | 70.30 / 70.79 | +12.2% / +13.9% | +13.0% / +13.9% |
+| `stage_chrome_steady_frame`               | 58.94 / 59.48  | —             | 32.92 / 32.68 | −44.1% / −45.1% | —               |
+| `pointer_gate_move_within_content`        | 90.52 / 91.91  | —             | 93.53 / 95.59 | +3.3% / +4.0%   | —               |
+| `pointer_gate_move_into_fold_placeholder` | 90.77 / 91.61  | —             | 94.38 / 95.82 | +4.0% / +4.6%   | —               |
+
+The pointer check is now inside the gate and chrome staging stays 44–45% faster. The dirty
+decision got worse with the second trim (steady +5–6% before it, +14–15% now, both against
+base153, whose numbers did not move), so the three-state presence change costs about 5 ns more
+on every frame than the version it replaced. The task stopped again for the orchestrator's
+ruling.
+
+**Profile and hot-path restore (orchestrator ruling: option 1).** `perf stat` / `perf record`
+of `evaluate_dirty_steady_frame` at `33962c17` vs `107a92ac` (same toolchain): about 12% more
+retired instructions per iteration at similar IPC, with 25% of cycles in an out-of-line
+`HashMap<u64, usize>::from_iter` called from `build_image_pixel_ptrs` via `image_pixels_changed`.
+At `33962c17` that construction was inlined; the slightly larger function after the three-state
+match lost the inlining, and the per-frame map build (a `HashMap` and `RandomState` even for an
+empty image store, pre-existing code) became a real call. The tri-state logic itself is a few
+instructions. Fix: `image_pixels_changed` compares the live images against the recorded map in
+place (equal length, then every pointer equal), sharing one `selected_pixel_ptr` helper with
+`build_image_pixel_ptrs`; the three-state presence and the skipped-draw clear fix stay. Note for
+reading the next capture: this also removes a pre-existing per-frame allocation the bases still
+pay.
+
+**Fourth capture, dirty ids only (2026-12-06, 23:16:30Z–23:18:03Z).** Same method (quiet check
+before every side: PSI `some avg10` 0.00–0.88, vmstat idle 95.8–96.6%; the one-minute load
+average was 23.6 at the start and fell to 7.2). Head `f3da7eb1`. Criterion mean, run 1 / run 2:
+
+| ID                                  | Base 46a0 (ns) | Base153 (ns)  | Head (ns)     | vs 46a0       | vs base153    |
+| ----------------------------------- | -------------- | ------------- | ------------- | ------------- | ------------- |
+| `evaluate_dirty_steady_frame`       | 61.50 / 62.22  | 62.96 / 61.76 | 64.35 / 63.73 | +4.6% / +2.4% | +2.2% / +3.2% |
+| `evaluate_dirty_image_style_change` | 62.41 / 62.45  | 62.82 / 62.04 | 63.12 / 62.93 | +1.1% / +0.8% | +0.5% / +1.4% |
+
+With the third capture's pointer-check (+3–5%) and chrome-staging (−44–45%) results, every
+gated id is now inside the 5% gate. The benchmark gate is closed.
+
+**Cleanup entries (Task 155).**
+
+- **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,
+  Test Notification or Test Paste click returns early from `show_standalone`
+  (`settings.rs:625-635`), that frame's draft change is never previewed (`preview_before` is
+  recomputed next frame). Fix: compute and return the preview diff on every path. Verify: a
+  test where an edit and one of those clicks land in the same frame previews the edit.
+  Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`).
+- **155.C2** — OS theme detection reads `visuals.dark_mode` (AI:1704), which freminal itself
+  overwrites from the palette (`chrome_style.rs:276`). Fix: read the OS theme from egui's
+  system-theme input, not from visuals freminal wrote. Verify: a unit test that a palette-set
+  `dark_mode` does not register as an OS change. Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`).
+- **155.C3** — User-bound `SelectAll`, `ToggleMenuBar` and `LoadLayout` keys fall into the
+  "unexpected deferred" no-op arm (`actions.rs:714-727`). Fix: dispatch them as their menu
+  entries do. Verify: each bound key changes state. Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`) for `SelectAll` and `ToggleMenuBar`; `LoadLayout` is 155.C14.
+- **155.C4** — Toast settled poll (250 ms, `toast/mod.rs:1237`) is slower than the 400 ms exit
+  fade and 200 ms hover hold, so a fade can start in a step. Fix: wake at the next fade or
+  hold boundary instead of a fixed poll. Verify: a test of the returned delay at a fade
+  boundary; idle frame count unchanged. Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`).
+- **155.C5** — `echo_off` atomic stored by the PTY reader after `send_tx.send`
+  (`freminal-terminal-emulator/src/io/pty.rs:1064`, `1103`). Sized in 155.2i: (a) the store
+  comes after the send, so a frame can see new bytes with the old echo state; fix by reading
+  termios and storing before the send (S, `io/pty.rs` only, emulator crate); (b) a
+  `tcsetattr` with no following output (sudo/ssh restoring echo before a silent command) is
+  not seen until the next read, leaving the lock icon and hidden cursor; detecting it needs a
+  timed poll in the reader while echo is off (M, `io/pty.rs`, vendored `portable-pty`,
+  `gui/pty.rs`, Unix only). Scheduled (orchestrator ruling): (a) 155.2k; (b)
+  `FUTURE_PLANS.md` B.18, triggered by a user report of a wrong echo state that persists
+  until the next output. (a) fixed in 155.2k (`15e41cea`).
+- **155.C6** — GUI-frame-only drains stall when the platform withholds `RedrawRequested`.
+  Sized in 155.2i: confirmed on Wayland only (winit 0.30 withholds `RedrawRequested` while a
+  frame callback is outstanding, and compositors send none to hidden surfaces; X11 and macOS
+  do not withhold; Windows unverified). Casualties: XTWINOPS/title/OSC 52/OSC 99 replies,
+  command-finished notifications and dead-pane closing in a minimized window. Fix: a
+  windowing watchdog calling a new `App` hook that runs the frame-independent part of the
+  drain outside a frame (L: `freminal-windowing` `event_loop.rs` and `App` trait,
+  `frame_drain.rs`, `rendering.rs`, `app_impl.rs`). Scheduled: Task 157 (v0.13.1).
+- **155.C7** — The GUI blocks up to 100 ms on `clipboard_rx.recv_timeout` (W:1176, 1222,
+  3349). Sized in 155.2i: on timeout the copy fails silently and the late reply stays in the
+  channel, so the next copy pastes the previous selection's text; two requests without a
+  receive also block the PTY thread in `clipboard_tx.send`. Fix: asynchronous copy (one in
+  flight, completed on a later frame by `try_recv`, stale replies drained before a request,
+  timeout toast, `ExtractSelection` waking the GUI, non-blocking PTY-side send). Contained in
+  the GUI crate (W, `panes/mod.rs`, `actions.rs`, `terminal/input.rs`, `gui/pty.rs`).
+  Scheduled: 155.2j. Fixed in 155.2j (`aad920a2`).
+- **155.C8** — PTY output in a background tab wakes the GUI and runs a frame that presents
+  nothing (`FrameDamage::None`). Scheduled: Task 156 (input to 156.3 / 156.4).
+- **155.C9** — No test drives the real sync-resume wake path. Surface: 155.2f (`0a460a2c`).
+  The ?2026 clock (`dont_draw_entered_at`) is private to `TerminalEmulator`, so the `pty.rs`
+  tests cover the wake decision only through pure helpers (`effective_repaint_request`,
+  `idle_wake_delay`). Impact: a regression in how `publish_snapshot` / the idle arm call those
+  helpers would go unnoticed. Fix: a `test-utils` feature on `freminal-terminal-emulator`
+  exposing a test-only method that backdates the sync-update clock (and the progress clock),
+  enabled only from `freminal`'s dev-dependencies; production builds and the GUI keep their
+  read-only access. Then `pty.rs` tests: a `NoRepaint` publish after the backdated timeout
+  returns `Requested` and stores a snapshot with drawing resumed; the idle deadline chosen for
+  a running ?2026 equals the remaining time. Files: `freminal-terminal-emulator/Cargo.toml`,
+  `interface.rs`, `freminal/Cargo.toml` (dev-dependency feature), `freminal/src/gui/pty.rs`
+  tests. Scheduled (orchestrator ruling): 155.2l, after 155.2g, following the `test-utils`
+  precedent in `freminal-common` / `freminal-notify`. Fixed in 155.2l.
+- **155.C10** — Closing a popup is not damaged. Surface: 155.2g (`popup_and_geometry_damage_tests`).
+  Closing the terminal context menu, the command-history palette, a menu-bar dropdown or the
+  tab rename editor leaves the next frame at `FrameDamage::None`, because "overlay open" is
+  read as a level after the close and these are not in `DismissiblePresence`. Confirmed at the
+  decision level, not by pixels (the pixel harnesses cannot drive egui chrome from `update()`).
+  Fix: a closed-popup transition (the overlays' presence sampled before and after, like
+  `DismissiblePresence`), GLOBAL as chrome overlays are today. Verify: invert the
+  characterisation tests to "the closing frame presents". Scheduled (orchestrator ruling): 155.2m. Fixed in 155.2m.
+- **155.C11** — A pane divider moved by keyboard resize is not damaged when the PTY grid does
+  not change (same pane ids, zoom and bars). Decision-level confirmed. Fix: pane rects in
+  `ChromeLayoutSample`. Verify: inverted characterisation test. Scheduled (orchestrator ruling): 155.2m. Fixed in 155.2m.
+- **155.C12** — The bell flash's clear frame is not forced to present: `bell_since` is cleared
+  before `stage_frame_damage` reads it, so a tint of at most about 6/255 can remain.
+  Decision-level confirmed. Fix: a "bell cleared this frame" damage edge. Verify: inverted
+  characterisation test. Scheduled (orchestrator ruling): 155.2m. Fixed in 155.2m.
+- **155.C13** — The menu-bar REC dot has no chrome signal, so a keyboard toggle with the
+  recording toast disabled can leave it stale. Code-read only (no test: recording state is not
+  a chrome-signal input and a recording handle cannot be built in a unit test). Fix: recording
+  state as a chrome-signal input. Verify: a chrome-signal test with the new input. Scheduled
+  (orchestrator ruling): 155.2m. Fixed in 155.2m.
+- **155.C14** — A user-bound `load_layout` key does nothing. Surface: 155.2h. `KeyAction::LoadLayout`
+  is documented as opening a Load Layout dialog that does not exist; the Layouts menu loads a
+  named layout from `discovered_layouts`, so a bare key has no defined meaning. Scheduled
+  (orchestrator ruling): the layout picker, Task 83 (Command Palette, v0.14.0; recorded in
+  `PLAN_VERSION_140.md`). In this task `config_example.toml` and the action's doc comment say
+  the key currently has no effect. `ToggleMenuBar` is session-only (not written to
+  `config.toml`; maintainer decision 2026-12-06), as its doc comment and `config_example.toml`
+  say; the final review (R2) found Settings Apply could still save it, fixed with a session
+  override outside `Config` (`menu_bar_visibility.rs`).
+- **155.C15** — Settings Apply lost when a Delete Layout / Test Notification / Test Paste click
+  lands in the same frame. Pre-existing at `46a0c1b7` (`show` / `show_standalone` drained the
+  clicks before the Apply handling, so the frame returned the click and the running app never
+  adopted the saved config). Surface: final review, run 3. Fixed in the review fixes:
+  `Applied` wins; the click is delivered next frame when the session stays open and dropped
+  explicitly when OK closes it.
+
+**Final review (adversarial, whole branch `5c8c491b..4427ed40`) and dispositions.**
+
+| ID  | Severity   | Finding                                                                                   | Disposition                                                                                                                                   |
+| --- | ---------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1  | blocking   | `cargo xtask check-docs` failed: private intra-doc links on `show`                        | Fixed (`9655bb01`)                                                                                                                            |
+| R2  | should-fix | Settings Apply saved the session-only `ToggleMenuBar` value to `config.toml`              | Fixed: session override outside `Config` (run 3)                                                                                              |
+| R3  | should-fix | `RepaintSchedule` merged chains of close deadlines, delaying the first without bound      | Fixed: groups anchored on their first member (`bd774f1c`)                                                                                     |
+| R4  | should-fix | Shader hot-reload hand-off made every other window compile twice                          | Fixed: the receiving window's mtime is recorded (`bd774f1c`)                                                                                  |
+| R5  | should-fix | Repaint delivery (`flush_follow_up_frame`, `wake_toast_displays`) untested                | Fixed: `RepaintSink` with a recorder; the `update()` call sites themselves need a frame harness (not built)                                   |
+| R6  | nit        | Two copy outcomes in one frame raised only "Copy failed"                                  | Fixed: per-pane outcomes, one toast each (`9655bb01`)                                                                                         |
+| R7  | nit        | Edit-menu Copy compared against the selection read when the pane was next shown           | Fixed: selection recorded at send time (`9655bb01`)                                                                                           |
+| R8  | nit        | Copies polled only when their pane was drawn                                              | Fixed: every pane polled each frame; a fully hidden window is Task 157's boundary (`9655bb01`)                                                |
+| R9  | nit        | Every toast change wakes every window                                                     | Not a defect: every window draws every toast (a pane-anchored one falls back to window-centred); documented and pinned by a test (`bd774f1c`) |
+| R10 | nit        | New per-frame `String`/`Vec` allocations in the chrome samples                            | Fixed: in-place comparison and recycled snapshot buffers (`bd774f1c`, `24109279`)                                                             |
+| R11 | nit        | No cap on Ctrl + wheel zoom steps                                                         | Fixed: 10 steps per event (`9655bb01`)                                                                                                        |
+| R12 | nit        | A held-back Settings click could be lost silently on close                                | Fixed: dropped explicitly on close (run 3)                                                                                                    |
+| R13 | nit        | `request_at_or_after` allocated per call; `InputSinceFrame` extra-frame case undocumented | Fixed: in-place merge; doc sentence (`bd774f1c`)                                                                                              |
+| R14 | nit        | Plan bookkeeping (Fixed-in notes, C13 schedule text, benchmark gate)                      | Fixed here; benchmark gate open until the capture                                                                                             |
+| R15 | nit        | `config_example.toml` omitted where Ctrl + wheel does nothing                             | Fixed (`9655bb01`)                                                                                                                            |
+| R16 | nit        | `echo_off` tests left `sleep` children running                                            | Fixed: every child-spawning test kills, reaps and checks the pid is gone (`bd774f1c`, `24109279`)                                             |
 
 ## Task 156 — Steady-load CPU: diagnose, then fix
 
@@ -8245,6 +9091,10 @@ cleared and drawn on the GPU, against the cells that actually changed; the cost 
 bounding-box collapse; an estimate (prototype on a throwaway branch only) of multi-rect
 present.
 
+Input from Task 155 (155.C8): PTY output in a background tab wakes the GUI at 16 ms and runs
+a whole frame whose damage is `FrameDamage::None`. Count these wakes and their cost in 156.3
+and include them in 156.4's frames-versus-changed-cells account.
+
 #### 156.5 — Findings and fix proposal
 
 Scope: this plan document.
@@ -8275,3 +9125,87 @@ grow GUI policy), and so do `freminal-reply-path` (reply ordering, the bounded q
 builds on. Lane C, after 154. Decomposed when it starts, against the code 155 leaves. Needs a
 Wayland reproduction first (this machine runs Hyprland); the first subtask writes it as a test
 where the windowing layer allows, and as a recorded manual procedure otherwise.
+
+## Task 158 — Hidden tabs are kept at their real size (first tab-switch flash)
+
+**Goal.** With several tabs open at startup, switching to a tab for the first time no longer
+flashes, and no tab is ever at a stale size when it is shown. Added to v0.13.1 on 2026-12-06
+(maintainer report and decision).
+
+**Diagnosis (2026-12-06, read-only, against `9a39cc4c`).**
+
+- Startup (`create_first_window_from_layout_or_restore` → `build_tabs_for_window` →
+  `spawn_pane_from_leaf`) spawns every pane of every tab at once, at one window-derived grid
+  (`compute_initial_size`, `layout_ops.rs`): the whole inner window, chrome and split halves
+  ignored.
+- The emulator model starts at 100×100 (`TerminalState::new`, `DEFAULT_WIDTH`/`DEFAULT_HEIGHT`);
+  the spawn size reaches only the OS PTY, so the shell lays out for one width and the buffer
+  records another.
+- Only the active tab is laid out and sent `InputEvent::Resize` (`app_impl.rs`, the multi-pane
+  loop over `active_tab()`); hidden tabs get no size until first shown, after a window resize
+  too.
+- First switch: frame N draws the stale 100-column snapshot in the real pane rect while sending
+  the resize; frame N+1 shows the reflow and the shell's SIGWINCH redraw. That jump is the flash.
+- Secondary: each pane's GL programs and glyph atlas are built lazily on first show (slow frame,
+  not blank).
+- The root cause predates v0.13.1 (Task 67 sized the PTY at spawn but never the model), but the
+  maintainer has not seen the flash in a year of daily use, so something on this branch made it
+  visible. Finding that is the first subtask.
+
+**Design (maintainer decisions, 2026-12-06).**
+
+- Every tab's panes are sized at startup, before first show.
+- Each pane's emulator model is created at the size its PTY is spawned with (no 100×100 reflow).
+- On a window resize (and any cell-size change: font size, zoom applied to all panes), the active
+  tab follows live as today; hidden tabs are resized once the resize settles (about 100–200 ms
+  with no further change), so a hidden pane reflows once per resize, however long a drag lasts.
+- Hidden-pane resizes are batched: at most K panes reflow at once, K = half the available cores,
+  at least 1, capped at 8. A pane is done when its published snapshot reports the new grid; the
+  next queued pane is then sent its resize. The GUI is woken by the snapshot, so no polling.
+- Queue order: most recently used tabs first. Switching to a tab whose panes are still queued moves
+  them to the front and resizes them immediately. A further size change retargets the queue;
+  waiting panes are never resized twice.
+- GUI-side scheduling only; PTY threads and the emulator are unchanged apart from the starting
+  model size (`freminal-architecture`: PTY thread owns the emulator, GUI reads snapshots).
+
+### Subtasks (Task 158)
+
+Decomposed when it starts (Lane C, after Task 154 merges; it shares `app_impl.rs`,
+`layout_ops.rs` and `pty.rs` with 154.2), against the code then. Planned shape:
+
+1. READ-ONLY: what on this branch made the flash visible (compare the startup and first-show
+   paths, frame presentation and damage between `main` and the integration branch); fix it in this
+   task if it is a regression.
+2. The model starts at the spawn size.
+3. Startup sizes every tab's panes from the real layout (chrome, split rects, gutter inset).
+4. The settle-then-batch resize queue for hidden panes, with MRU ordering and switch priority.
+5. Absorbs 154.C2: while these spawn paths are reworked, add per-site tests that each spawn site
+   passes the right spawn site and program (the 137.5 `ShowHarness` or a spawn seam if a real
+   PTY spawn is not viable).
+6. Tests: hidden tabs have their real size before first show; after a resize settles, hidden panes
+   match; during a drag hidden panes receive at most one resize; at most K resizes are in flight;
+   switching to a queued tab resizes it first; switching to a sized tab sends no resize. Measure a
+   simulated drag with many hidden panes (`freminal-bench-table` / `performance-benchmarks`).
+
+## Task 159 — GUI anchors follow a reflow (from 136.C16)
+
+**Goal.** When a width change reflows the buffer, the GUI's row anchors move with the text: the
+selection, the last click and the context-menu target. Added to v0.13.1 on 2026-12-07
+(maintainer decision), from the Task 136 audit entry 136.C16.
+
+**Finding (136.C16, see that entry for file:line evidence).** The buffer translates its own anchors
+through `ReflowRemap` at reflow time (prompt marks, command blocks, placements, the saved cursor).
+The GUI's selection, last click and context-menu cell hold row numbers but never receive a remap:
+after a width change their numbers fall below the new `row_base`, `SelectionState::reconcile`
+clears or clamps the selection, and the other two have no reconcile step. This predates v0.13.1 and
+contradicts `freminal-row-addressing` and `DESIGN_DECISIONS.md`.
+
+**Approach (decided at decomposition).** Carry the remap from the buffer to the GUI with the
+snapshot (the handler's take/pending path stays for this, per the 136.C11 withdrawal), and apply it
+to every GUI-side logical anchor before use. `freminal-row-addressing` and `freminal-architecture`
+apply (the GUI reads snapshots; nothing new is shared).
+
+**Placement.** Lane C, after Task 158 (same resize area). Decomposed when it starts. Tests:
+a selection, a last click and a context-menu target each survive a width change at the right
+cells, in both directions, including anchors held in a hidden tab's pane (Task 158 reflows hidden
+panes in the background, so they hit this more often than before).

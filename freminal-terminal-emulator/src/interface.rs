@@ -50,6 +50,7 @@ pub use crate::input::{KeyModifiers, TerminalInputPayload};
 use conv2::ValueFrom;
 
 use crate::error::InterfaceError;
+use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
 use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite};
 use crate::snapshot::TerminalSnapshot;
@@ -388,10 +389,13 @@ impl TerminalEmulator {
     /// `scrollback_limit` overrides the default scrollback history size when
     /// `Some(n)` is provided.  `None` keeps the compiled-in default (10000).
     ///
-    /// `spawn_env` carries the pane's own spawn settings (working directory,
-    /// extra environment, shell override, shell integration, resolved `TERM`);
-    /// see [`PaneSpawnEnv`].  Its `term` is set on the child's environment and
-    /// reported by XTGETTCAP `TN`, so the two cannot disagree.
+    /// `spawn_env` carries the pane's own spawn settings (what to run, working
+    /// directory, extra environment, shell override, shell integration,
+    /// resolved `TERM`); see [`PaneSpawnEnv`].  `args` supplies only `--shell`:
+    /// the command line's positional command is not read here, so a command
+    /// runs only in the panes whose `program` is a command.  The spawn
+    /// environment's `term` is set on the child's environment and reported by
+    /// XTGETTCAP `TN`, so the two cannot disagree.
     ///
     /// # Errors
     ///
@@ -403,6 +407,7 @@ impl TerminalEmulator {
         spawn_env: PaneSpawnEnv<'_>,
     ) -> Result<(Self, Receiver<PtyRead>), InterfaceError> {
         let PaneSpawnEnv {
+            program,
             cwd,
             extra_env,
             shell_override,
@@ -425,26 +430,11 @@ impl TerminalEmulator {
         let pending_resize = Arc::new(arc_swap::ArcSwapOption::const_empty());
         let (pty_tx, pty_rx) = unbounded();
 
-        // Derive the command tuple from the positional `command` arg.
-        // If `command` is non-empty, it takes precedence over `--shell`.
-        let command = if args.command.is_empty() {
-            None
-        } else {
-            let mut iter = args.command.iter().cloned();
-            // SAFETY: we just checked `is_empty()` above; first element exists.
-            let prog = iter.next().unwrap_or_default();
-            Some((prog, iter.collect()))
-        };
-
-        // When a positional command is specified, shell is ignored.
-        // A layout-level shell_override takes precedence over args.shell.
-        let shell = if command.is_some() {
-            None
-        } else {
-            shell_override
-                .map(ToOwned::to_owned)
-                .or_else(|| args.shell.clone())
-        };
+        // A command runs only when the caller's `program` is one; the shell
+        // chain (pane override, then `--shell`) applies otherwise.  The
+        // command line's own positional command is the caller's concern.
+        let ResolvedProgram { command, shell } =
+            program.resolve(shell_override, args.shell.as_deref());
 
         let io = FreminalPtyInputOutput::new(
             read_rx,
@@ -506,14 +496,14 @@ impl TerminalEmulator {
 
     /// Return the child-exit receiver from the PTY I/O layer.
     ///
-    /// Returns `Some(Receiver<()>)` in normal mode (where a real PTY child
+    /// Returns `Some(Receiver<ChildExitStatus>)` in normal mode (where a real PTY child
     /// process exists) or `None` in headless/benchmark/playback mode.
     ///
     /// Used by `main.rs` to add a third arm to the `select!` loop so the
     /// consumer thread can detect child exit on platforms (Windows) where the
     /// PTY read pipe does not close when the child exits.
     #[must_use]
-    pub fn child_exit_rx(&self) -> Option<crossbeam_channel::Receiver<()>> {
+    pub fn child_exit_rx(&self) -> Option<crossbeam_channel::Receiver<crate::io::ChildExitStatus>> {
         self.pty_io.as_ref().map(|io| io.child_exit_rx.clone())
     }
 
@@ -1157,6 +1147,43 @@ impl TerminalEmulator {
         }
     }
 
+    /// Time remaining until the `?2026` auto-resume timeout fires, so the PTY
+    /// consumer thread can arm its idle deadline for exactly that instant.
+    ///
+    /// The timeout itself is applied only inside [`Self::build_snapshot`]; this
+    /// accessor is read-only and never starts, advances or clears the clock.
+    ///
+    /// Returns `None` when synchronized updates are not suppressing drawing, or
+    /// when the clock has not started yet (it starts in the first snapshot built
+    /// while `DontDraw` is active). Returns `Some(Duration::ZERO)` once the
+    /// timeout has elapsed but the snapshot that applies it has not been built.
+    #[must_use]
+    pub fn time_until_sync_updates_timeout(&self) -> Option<Duration> {
+        if !self.internal.skip_draw_always() {
+            return None;
+        }
+        let entered_at = self.dont_draw_entered_at?;
+        Some(Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS).saturating_sub(entered_at.elapsed()))
+    }
+
+    /// Test support: age both time-driven clocks by `by`, so the `?2026`
+    /// auto-resume and OSC 9;4 progress-staleness paths can be driven without
+    /// sleeping.
+    ///
+    /// Each clock moves only if it has started: the sync-update clock starts in
+    /// the first snapshot built while `DontDraw` is active, and the progress
+    /// clock when an OSC 9;4 report is received. A clock that has not started,
+    /// or that the platform cannot represent `by` earlier, is left untouched.
+    /// Compiled only for this crate's tests and the `test-utils` feature, which
+    /// production builds never enable.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn backdate_time_driven_clocks(&mut self, by: Duration) {
+        self.dont_draw_entered_at = self
+            .dont_draw_entered_at
+            .and_then(|entered_at| entered_at.checked_sub(by));
+        self.internal.handler.backdate_progress_clock(by);
+    }
+
     /// Enforce the 200 ms auto-resume timeout for `SynchronizedUpdates::DontDraw`.
     ///
     /// DEC ?2026 lets programs suppress rendering while composing a frame.  A
@@ -1484,6 +1511,111 @@ mod tests {
 
         emu.handle_incoming_data(b"\x1b<");
         assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
+    }
+
+    // ── time_until_sync_updates_timeout ───────────────────────────────────────
+
+    /// Pretend `DontDraw` was first observed `age` ago, instead of sleeping.
+    fn backdate_sync_clock(emu: &mut TerminalEmulator, age: Duration) {
+        emu.dont_draw_entered_at = Some(
+            Instant::now()
+                .checked_sub(age)
+                .expect("backdated instant must not underflow"),
+        );
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_none_outside_dont_draw() {
+        let mut emu = make_headless();
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+
+        // A snapshot built in the default Draw mode starts no clock.
+        let _ = emu.build_snapshot();
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_none_until_the_first_snapshot_starts_the_clock() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+
+        // DontDraw is set but no snapshot has been built, so the timeout has no
+        // start instant yet and the accessor must not invent one.
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+
+        let _ = emu.build_snapshot();
+        let remaining = emu
+            .time_until_sync_updates_timeout()
+            .expect("the first DontDraw snapshot starts the clock");
+        assert!(
+            remaining <= Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS),
+            "remaining time must not exceed the full timeout"
+        );
+        assert!(
+            remaining > Duration::ZERO,
+            "a fresh clock must not already be expired"
+        );
+    }
+
+    #[test]
+    fn sync_timeout_accessor_reports_the_time_left_inside_dont_draw() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+
+        backdate_sync_clock(&mut emu, Duration::from_millis(120));
+        let remaining = emu
+            .time_until_sync_updates_timeout()
+            .expect("DontDraw with a running clock has a remaining time");
+        // At least 120 ms have elapsed, so at most 80 ms remain.
+        assert!(
+            remaining <= Duration::from_millis(80),
+            "remaining time must shrink as the clock ages, got {remaining:?}"
+        );
+        assert!(
+            remaining > Duration::ZERO,
+            "120 ms is inside the 200 ms window"
+        );
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_zero_once_expired_and_none_after_the_reset() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        assert!(
+            emu.build_snapshot().skip_draw,
+            "DontDraw suppresses drawing"
+        );
+
+        backdate_sync_clock(
+            &mut emu,
+            Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS) + Duration::from_secs(1),
+        );
+        assert_eq!(
+            emu.time_until_sync_updates_timeout(),
+            Some(Duration::ZERO),
+            "an elapsed deadline saturates to ZERO until a snapshot applies it"
+        );
+
+        // The accessor is read-only: asking did not apply the timeout.
+        assert!(emu.internal.skip_draw_always());
+
+        let snap = emu.build_snapshot();
+        assert!(!snap.skip_draw, "the snapshot applies the timeout");
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_none_after_the_program_resets_the_mode() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+        assert!(emu.time_until_sync_updates_timeout().is_some());
+
+        // The mode flips back before the next snapshot clears the clock; the
+        // stale start instant must not be reported as a pending deadline.
+        emu.handle_incoming_data(b"\x1b[?2026l");
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
     }
 
     // ── build_snapshot: cache invalidation ────────────────────────────────────

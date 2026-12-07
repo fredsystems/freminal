@@ -36,7 +36,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["fs", "hostname", "mman", "term", "user"] }
+nix = { workspace = true, features = ["fs", "hostname", "mman", "signal", "term", "user"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { workspace = true, features = ["fileapi", "handleapi", "memoryapi", "minwinbase", "winbase", "winnt"] }
@@ -61,9 +61,11 @@ vergen.workspace = true
 
 [features]
 default = []
-# Exposes `test_support`, the keyboard golden vectors and their ratchet, to the
-# integration tests here and to the GUI crate's unit tests. Production builds
-# never enable it, and it adds no dependency.
+# `test-utils` exposes `test_support` (the keyboard golden vectors and their
+# ratchet), which the integration tests here and the GUI crate's unit tests run,
+# and `TerminalEmulator::backdate_time_driven_clocks`, which ages the `?2026`
+# and OSC 9;4 clocks so wake-path tests need not sleep. Production builds never
+# enable it, and it adds no dependency.
 test-utils = []
 
 [lints]

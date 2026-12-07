@@ -761,6 +761,19 @@ impl TerminalHandler {
         Some(Self::PROGRESS_STALE_TIMEOUT.saturating_sub(updated_at.elapsed()))
     }
 
+    /// Test support: pretend the current progress report was last updated `by`
+    /// earlier, so staleness can be exercised without sleeping.
+    ///
+    /// Does nothing when no progress report has been stamped, or when the
+    /// platform's monotonic clock cannot represent an instant that far back.
+    /// Compiled only for this crate's tests and the `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(crate) fn backdate_progress_clock(&mut self, by: std::time::Duration) {
+        self.progress_updated_at = self
+            .progress_updated_at
+            .and_then(|updated_at| updated_at.checked_sub(by));
+    }
+
     /// Set the configured cursor shape / blink style, and apply it.
     ///
     /// Used to seed the style from `config.cursor` when a pane is spawned and

@@ -227,7 +227,7 @@ pub(super) fn drain_command_finished_events(
 }
 
 /// Poll every pane in `win` for a PTY-death signal and close the dead
-/// panes.
+/// panes (and the held panes the user asked to close).
 ///
 /// Dead `(tab_index, pane_id)` pairs are collected first, then processed
 /// in reverse order so closing one does not shift the tab indices of the
@@ -247,10 +247,14 @@ pub(super) fn process_dead_panes(
     // Collect (tab_index, pane_id) pairs for dead panes, then process them
     // in reverse order to avoid index shifting issues.
     let mut dead_panes: Vec<(usize, panes::PaneId)> = Vec::new();
-    for (tab_idx, tab) in win.tabs.iter().enumerate() {
-        if let Ok(panes) = tab.pane_tree.iter_panes() {
+    for (tab_idx, tab) in win.tabs.iter_mut().enumerate() {
+        if let Ok(panes) = tab.pane_tree.iter_panes_mut() {
             for pane in panes {
-                if pane.pty_dead_rx.try_recv().is_ok() {
+                // `Closed` deaths close; a `Held` death keeps the pane open
+                // and marks it, and a held pane the user asked to close (by
+                // sending it input) closes here too, so there is one close
+                // path for both.
+                if pane.poll_exit() == panes::PaneExit::Close {
                     dead_panes.push((tab_idx, pane.id));
                 }
             }
@@ -632,9 +636,9 @@ mod tests {
             clipboard_rx,
             search_buffer_rx,
             pty_dead_rx,
+            life: crate::gui::panes::PaneLife::Running,
             title: String::new(),
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: crate::gui::view_state::ViewState::new(),
             echo_off: Arc::new(AtomicBool::new(false)),

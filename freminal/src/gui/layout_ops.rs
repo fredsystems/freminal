@@ -10,6 +10,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{debug, error};
 
+use super::pane_spawn_site::PaneSpawnSite;
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
 use super::{FreminalGui, chrome_damage, panes, renderer, rendering, tabs, terminal};
@@ -22,6 +23,27 @@ pub(super) type FirstWindowPrealloc = (
     Arc<OnceLock<(RepaintProxy, WindowId)>>,
     Arc<Mutex<renderer::WindowPostRenderer>>,
 );
+
+/// Which tab a layout builds and the spawn site of its first pane.  Only the
+/// startup window's first tab names its first pane
+/// [`PaneSpawnSite::StartupLayoutFirstPane`], the pane `--hold` can hold.
+pub(super) struct NewTabSpec {
+    pub(super) id: tabs::TabId,
+    pub(super) first_pane_site: PaneSpawnSite,
+}
+
+/// The spawn site of the first pane of a layout window's first tab.
+///
+/// Only the startup window, the one built from the pre-allocated handles, has
+/// the startup first pane; every other window built from a layout has ordinary
+/// layout panes.
+const fn layout_first_pane_site(prealloc: Option<&FirstWindowPrealloc>) -> PaneSpawnSite {
+    if prealloc.is_some() {
+        PaneSpawnSite::StartupLayoutFirstPane
+    } else {
+        PaneSpawnSite::LayoutPane
+    }
+}
 
 // ── Layout helpers ────────────────────────────────────────────────────────────
 
@@ -104,6 +126,7 @@ impl FreminalGui {
                     repaint_handle,
                     window_post,
                     initial_size.clone(),
+                    PaneSpawnSite::LayoutPane,
                 )?;
                 let id = pane.id;
                 if leaf.active {
@@ -172,7 +195,7 @@ impl FreminalGui {
     pub(super) fn build_tab_from_resolved(
         &self,
         resolved_tab: &freminal_common::layout::ResolvedTab,
-        tab_id: tabs::TabId,
+        spec: &NewTabSpec,
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
         initial_size: &freminal_common::pty_write::FreminalTerminalSize,
@@ -188,6 +211,7 @@ impl FreminalGui {
             repaint_handle,
             window_post,
             initial_size.clone(),
+            spec.first_pane_site,
         )?;
 
         let root_id = root_spawned.id;
@@ -206,7 +230,7 @@ impl FreminalGui {
         );
 
         // Build the tab with the root pane.
-        let mut tab = tabs::Tab::new(tab_id, root_spawned);
+        let mut tab = tabs::Tab::new(spec.id, root_spawned);
         if let Some(title) = resolved_tab.title.as_deref() {
             // `title` is an author seed for the OSC (shell-asserted) title; it
             // is overridden once the PTY asserts a real title.
@@ -538,6 +562,7 @@ impl FreminalGui {
                 &repaint_handle,
                 &window_post,
                 &initial_size,
+                PaneSpawnSite::LayoutPane,
             );
             all_commands.extend(cmds);
 
@@ -562,7 +587,7 @@ impl FreminalGui {
                 position: extra_window.position.map(<[i32; 2]>::into),
                 transparent: true,
                 icon: self.icon.clone(),
-                app_id: Some("freminal".into()),
+                app_id: Some(self.args.window_app_id().to_owned()),
                 option_as_alt: option_as_alt_for(self.config.keyboard.macos_option_as_alt),
             });
         }
@@ -580,6 +605,7 @@ impl FreminalGui {
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
         initial_size: &freminal_common::pty_write::FreminalTerminalSize,
+        first_pane_site: PaneSpawnSite,
     ) -> (Option<tabs::TabManager>, Vec<(panes::PaneId, String)>) {
         let mut commands: Vec<(panes::PaneId, String)> = Vec::new();
 
@@ -596,9 +622,20 @@ impl FreminalGui {
             } else {
                 tabs::TabId::offset(u64::try_from(i).unwrap_or(u64::MAX))
             };
+            // Only the first pane of the first tab has the startup site. If
+            // that tab fails to build (every pane spawn failed), the later tabs
+            // are ordinary layout panes and nothing is held.
+            let spec = NewTabSpec {
+                id: tab_id,
+                first_pane_site: if i == 0 {
+                    first_pane_site
+                } else {
+                    PaneSpawnSite::LayoutPane
+                },
+            };
             if let Some((mut tab, active_pane)) = self.build_tab_from_resolved(
                 resolved_tab,
-                tab_id,
+                &spec,
                 repaint_handle,
                 window_post,
                 initial_size,
@@ -663,6 +700,7 @@ impl FreminalGui {
         );
 
         let is_first_window = prealloc.is_some();
+        let first_pane_site = layout_first_pane_site(prealloc.as_ref());
         let (repaint_handle, window_post) = if let Some((rh, wp)) = prealloc {
             // First window: the repaint handle was allocated before the
             // event loop started and has not yet been populated.  Install
@@ -696,6 +734,7 @@ impl FreminalGui {
             &repaint_handle,
             &window_post,
             &initial_size,
+            first_pane_site,
         );
         let tab_mgr = tab_mgr_opt?;
 
@@ -756,9 +795,11 @@ impl FreminalGui {
             chrome_settle_pending: false,
             prev_dismissible_presence: chrome_damage::DismissiblePresence::default(),
             prev_chrome_tab_snapshot: chrome_damage::ChromeTabSnapshot::default(),
+            chrome_snapshot_spare: chrome_damage::ChromeTabSnapshot::default(),
             prev_window_focused: false,
             chrome_frames_rendered: 0,
             pending_terminal_requested_delay: None,
+            follow_up: super::follow_up_frame::FollowUpFrame::default(),
             frame_stats: super::window::FrameStats::default(),
         };
         self.insert_terminal_window(window_id, win);
@@ -794,11 +835,34 @@ impl FreminalGui {
 
 #[cfg(test)]
 mod tests {
-    use super::{FreminalGui, send_startup_command};
+    use super::{FirstWindowPrealloc, FreminalGui, layout_first_pane_site, send_startup_command};
+    use crate::gui::pane_spawn_site::PaneSpawnSite;
     use crate::gui::panes::PaneId;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::config::Config;
     use freminal_terminal_emulator::io::InputEvent;
+
+    fn startup_window_handles() -> FirstWindowPrealloc {
+        (
+            std::sync::Arc::new(std::sync::OnceLock::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                crate::gui::renderer::WindowPostRenderer::new(),
+            )),
+        )
+    }
+
+    /// Only the startup window (built from the pre-allocated handles) has the
+    /// startup first pane; a later layout window's panes are ordinary ones, so
+    /// they can never be held.
+    #[test]
+    fn only_the_startup_layout_window_has_the_startup_first_pane() {
+        let handles = startup_window_handles();
+        assert_eq!(
+            layout_first_pane_site(Some(&handles)),
+            PaneSpawnSite::StartupLayoutFirstPane
+        );
+        assert_eq!(layout_first_pane_site(None), PaneSpawnSite::LayoutPane);
+    }
 
     /// A startup command reaches the pane's input channel as a single
     /// `InputEvent::Key` carrying the exact bytes plus a trailing newline.

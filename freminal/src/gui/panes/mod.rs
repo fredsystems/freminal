@@ -18,6 +18,11 @@
 //! the tree structure — they just own their `TerminalEmulator` and publish
 //! snapshots via `ArcSwap`.
 
+pub(crate) mod copy_request;
+mod pane_life;
+
+pub use pane_life::{PaneExit, PaneInputGate, PaneLife};
+
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -31,6 +36,7 @@ use freminal_common::geometry::{Point, Rect, point};
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
+use super::pane_exit::PaneDeath;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
 use super::terminal::RenderState;
@@ -162,10 +168,15 @@ pub struct Pane {
 
     /// Signals that this pane's PTY process has exited.
     ///
-    /// The PTY consumer thread sends `()` when the child exits or the PTY read
-    /// channel closes. The GUI polls this to close the pane (or the whole
-    /// tab when it is the last remaining pane).
-    pub pty_dead_rx: Receiver<()>,
+    /// The PTY consumer thread sends a [`PaneDeath`] when the child exits or
+    /// the PTY read channel closes. The GUI polls this (through
+    /// [`Pane::poll_exit`]) to close the pane (or the whole tab when it is the
+    /// last remaining pane), or to keep it open when it is held.
+    pub pty_dead_rx: Receiver<PaneDeath>,
+
+    /// Whether the pane's child is running, ended with the pane held open, or
+    /// the user asked to close a held pane.  See [`PaneLife`].
+    pub life: PaneLife,
 
     /// Pane title, set by OSC 0/2 escape sequences.
     ///
@@ -175,14 +186,6 @@ pub struct Pane {
 
     /// Whether a bell has fired in this pane and not yet been cleared.
     pub bell_active: bool,
-
-    /// Pending "Copy to clipboard" request triggered outside the widget
-    /// (e.g. from the Edit menu).  The widget drains this flag on its next
-    /// `show()` call: if set, it waits briefly for the PTY thread to reply
-    /// on `clipboard_rx` with the extracted selection text, then copies to
-    /// the system clipboard.  This is the menu-side analogue of the
-    /// `clipboard_pending` flag used by the in-widget keybinding path.
-    pub pending_copy: bool,
 
     /// Per-pane title stack for `SaveWindowTitleToStack` /
     /// `RestoreWindowTitleFromStack` (CSI 22/23 t). Each pane maintains its
@@ -331,9 +334,9 @@ impl Pane {
             clipboard_rx: channels.clipboard_rx,
             search_buffer_rx: channels.search_buffer_rx,
             pty_dead_rx: channels.pty_dead_rx,
+            life: PaneLife::Running,
             title,
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: super::view_state::ViewState::new(),
             echo_off: channels.echo_off,
@@ -1761,9 +1764,9 @@ mod tests {
             clipboard_rx,
             search_buffer_rx,
             pty_dead_rx,
+            life: PaneLife::Running,
             title: title.to_owned(),
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: ViewState::new(),
             echo_off: Arc::new(AtomicBool::new(false)),

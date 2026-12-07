@@ -10,6 +10,8 @@ use crate::gui::{
     fonts::{FontConfig, setup_font_files},
     icons::ChromeIcon,
     mouse::PreviousMouseState,
+    panes::copy_request::{CopyNotice, SelectionAfterCopy},
+    pointer_motion::PaneHoverTargets,
     published_frame_state::PanePointerReportInputs,
     shaping::ShapedLine,
     view_state::{LogicalCell, ViewState},
@@ -58,8 +60,9 @@ use super::{
     cursor_appearance::{CursorAppearance, CursorFocus, CursorVisibility, EchoState},
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
     frame_dirty::{
-        CursorFrame, CursorFrameInputs, CursorQuadRect, DrawnCursor, FrameDirtyContext,
-        FrameDirtyGeometry, FrameDirtyObservations, VertexRebuild, evaluate_frame_dirty_state,
+        BackgroundImagePresence, BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame,
+        CursorFrameInputs, CursorQuadRect, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry,
+        FrameDirtyObservations, VertexRebuild, evaluate_frame_dirty_state,
     },
     input::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
@@ -939,7 +942,6 @@ fn render_context_menu(
     snap: &TerminalSnapshot,
     view_state: &mut ViewState,
     input_tx: &Sender<InputEvent>,
-    clipboard_rx: &Receiver<String>,
     deferred_actions: &mut Vec<freminal_common::keybindings::KeyAction>,
     copied: &mut bool,
 ) {
@@ -980,7 +982,6 @@ fn render_context_menu(
         view_state,
         snap,
         input_tx,
-        clipboard_rx,
         deferred_actions,
         copied,
     );
@@ -1149,7 +1150,7 @@ fn truncate_url(url: &str, max_len: usize) -> String {
 /// Actions that require full GUI state (e.g. `NewTerminal`) are pushed onto
 /// `deferred_actions` rather than executed directly, because this function
 /// does not have access to `FreminalGui` or `TabManager`.
-// All eight parameters are cohesive context-menu-dispatch state (mirrors the
+// The seven parameters are cohesive context-menu-dispatch state (mirrors the
 // existing `too_many_arguments` allowance on `compute_command_block_hover_rows`
 // above); splitting them into a struct would not meaningfully improve clarity.
 #[allow(clippy::too_many_arguments)]
@@ -1159,7 +1160,6 @@ fn dispatch_context_menu_action(
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
     input_tx: &Sender<InputEvent>,
-    clipboard_rx: &Receiver<String>,
     deferred_actions: &mut Vec<freminal_common::keybindings::KeyAction>,
     copied: &mut bool,
 ) {
@@ -1177,13 +1177,12 @@ fn dispatch_context_menu_action(
                 is_block: view_state.selection.is_block,
             }) {
                 error!("Context menu: failed to send ExtractSelection: {e}");
-            } else if let Ok(text) =
-                clipboard_rx.recv_timeout(std::time::Duration::from_millis(100))
-                && !text.is_empty()
-            {
-                ui.ctx().copy_text(text);
-                view_state.selection.clear();
-                *copied = true;
+            } else {
+                // Completed by a later frame's non-blocking receive.
+                view_state.copy_request.begin(
+                    SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
+                    std::time::Instant::now(),
+                );
             }
         }
         ContextMenuAction::Copy => {}
@@ -1223,12 +1222,12 @@ fn dispatch_context_menu_action(
                 is_block: false,
             }) {
                 error!("Context menu Copy Command Output: failed to send ExtractSelection: {e}");
-            } else if let Ok(text) =
-                clipboard_rx.recv_timeout(std::time::Duration::from_millis(100))
-                && !text.is_empty()
-            {
-                ui.ctx().copy_text(text);
-                *copied = true;
+            } else {
+                // Completed by a later frame's non-blocking receive; the
+                // selection is not part of this copy and is left alone.
+                view_state
+                    .copy_request
+                    .begin(SelectionAfterCopy::Keep, std::time::Instant::now());
             }
         }
     }
@@ -1353,6 +1352,12 @@ pub struct RenderState {
     /// `Some(PendingGpuOp::Clear)` → clear the current image.
     /// `None` → no pending change this frame.
     pub(super) pending_bg_image: Option<PendingGpuOp<std::path::PathBuf>>,
+    /// Whether this pane has a background image to draw, which is what makes
+    /// its opacity and fit mode matter, or has an image operation queued.
+    /// Written only by [`Self::set_pending_bg_image`] and
+    /// [`Self::take_pending_bg_image`]; read by the dirty decision, which skips
+    /// all image bookkeeping for a [`BackgroundImagePresence::Absent`] pane.
+    pub(super) bg_image_presence: BackgroundImagePresence,
     /// Live, feature-gated render-work profile for this pane (`show()` and this pane's
     /// `PaintCallback` both feed it). Both need to reach the SAME instance --
     /// `show()` computes the raw/resolved classification and starts a
@@ -1399,8 +1404,35 @@ impl RenderState {
     ///
     /// `path = Some(p)` → load the image at `p`.
     /// `path = None` → clear the current image.
+    ///
+    /// Also records the pane's image presence (`bg_image_presence`): a load is
+    /// `Configured`, a clear is `Clearing` until `take_pending_bg_image`
+    /// applies it. A queued clear is never `Absent`, because the texture it
+    /// removes may still be on screen.
     pub fn set_pending_bg_image(&mut self, path: Option<std::path::PathBuf>) {
+        self.bg_image_presence = if path.is_some() {
+            BackgroundImagePresence::Configured
+        } else {
+            BackgroundImagePresence::Clearing
+        };
         self.pending_bg_image = Some(path.map_or(PendingGpuOp::Clear, PendingGpuOp::Load));
+    }
+
+    /// Consume the queued background image operation, as the paint callback
+    /// does just before it applies it to the renderer.
+    ///
+    /// Taking a clear settles the pane to [`BackgroundImagePresence::Absent`]:
+    /// from here no texture exists and nothing is queued. A pane that is not
+    /// `Clearing` is left as it is (a load, or a clear that a later load already
+    /// replaced).
+    pub(super) fn take_pending_bg_image(&mut self) -> Option<PendingGpuOp<std::path::PathBuf>> {
+        let pending = self.pending_bg_image.take();
+        if matches!(pending, Some(PendingGpuOp::Clear))
+            && self.bg_image_presence == BackgroundImagePresence::Clearing
+        {
+            self.bg_image_presence = BackgroundImagePresence::Absent;
+        }
+        pending
     }
 }
 
@@ -1440,6 +1472,7 @@ pub fn new_render_state(window_post: Arc<Mutex<WindowPostRenderer>>) -> Arc<Mute
         bg_image_mode: freminal_common::config::BackgroundImageMode::Cover,
         window_post,
         pending_bg_image: None,
+        bg_image_presence: BackgroundImagePresence::Absent,
         #[cfg(feature = "frame-profiling")]
         live_profile: LiveRenderProfile::new(),
         retire_queue,
@@ -1607,6 +1640,19 @@ pub struct PaneRenderCache {
     /// stale and a full rebuild is required.  `None` before the first rebuild
     /// or after [`Self::invalidate_theme_cache`].
     pub(super) previous_bg_opacity: Option<f32>,
+    /// The background image's opacity and fit mode from the last full vertex
+    /// rebuild -- the values [`RenderState::bg_image_opacity`] and
+    /// [`RenderState::bg_image_mode`] currently hold, which only a rebuild
+    /// refreshes. A difference means the renderer is drawing a stale style, so
+    /// the pane must rebuild (and repaint) even when nothing else changed.
+    /// `None` before the first rebuild.
+    pub(super) previous_bg_image: Option<BackgroundImageStyle>,
+    /// What the command-block gutter strip and duration labels were drawn with
+    /// on the last frame this pane ran `show`. They are painted by the plain
+    /// egui painter outside the vertex buffers, so a config change to either
+    /// is invisible to every content signal; a difference here damages the
+    /// pane's own rect. `None` before the first frame.
+    pub(super) previous_command_block_overlay_style: Option<CommandBlockOverlayStyle>,
     /// The normalised selection from the last full vertex rebuild, used to
     /// detect selection changes that require a full rebuild. Logical row
     /// numbers, so it is stable across eviction and scrolling.
@@ -1836,6 +1882,12 @@ pub struct PaneRenderCache {
     /// must go through the published type's own per-frame rebuild
     /// discipline rather than this field directly.
     pub(in crate::gui) pointer_report_inputs: PanePointerReportInputs,
+    /// The hover-sensitive targets this pane's cursor-icon resolution used
+    /// this frame (gutter strip, fold placeholder rows, OSC 22 shape),
+    /// refreshed in `show()` next to `pointer_report_inputs` and lifted by
+    /// `app_impl` into `PublishedFrameState` for the out-of-frame
+    /// pointer-motion gate.
+    pub(in crate::gui) hover_targets: PaneHoverTargets,
     /// Cross-frame search-overlay damage state: the
     /// highlight rows and popup paint bounds the search overlay actually
     /// drew, so a bounded rebuild can union the old/new extents into its
@@ -1846,7 +1898,7 @@ pub struct PaneRenderCache {
     /// most recently rendered frame, or `None` when the bar was not drawn
     /// (progress inactive, or `progress_enabled` off). Compared against the current frame's fingerprint in `show()` to
     /// decide whether the bar's fixed-geometry damage rect needs merging
-    /// into [`Self::last_frame_cursor_damage`]; see `merge_progress_damage`.
+    /// into [`Self::last_frame_cursor_damage`]; see `merge_region_damage`.
     pub(super) previous_progress: Option<(ProgressState, u8)>,
 }
 
@@ -1869,6 +1921,8 @@ impl PaneRenderCache {
             previous_resolved_colors: None,
             previous_screen_inversion: None,
             previous_bg_opacity: None,
+            previous_bg_image: None,
+            previous_command_block_overlay_style: None,
             previous_selection: None,
             previous_screen_selection: None,
             previous_selection_screen_rows: None,
@@ -1896,6 +1950,7 @@ impl PaneRenderCache {
             last_frame_cursor_damage: crate::gui::renderer::PaneFrameDamage::Unchanged,
             pending_repaint_delay: None,
             pointer_report_inputs: PanePointerReportInputs::default(),
+            hover_targets: PaneHoverTargets::default(),
             search_damage: super::search_damage::SearchDamageState::new(),
             previous_progress: None,
         }
@@ -2029,29 +2084,47 @@ fn build_image_pixel_ptrs(
 ) -> std::collections::HashMap<u64, usize> {
     images
         .iter()
-        .map(|(id, img)| {
-            let px = if img.is_animated() {
-                img.frame_pixels(selected(*id)).unwrap_or(&img.pixels)
-            } else {
-                &img.pixels
-            };
-            (*id, Arc::as_ptr(px).addr())
-        })
+        .map(|(id, img)| (*id, selected_pixel_ptr(*id, img, &selected)))
         .collect()
+}
+
+/// The address of the pixel buffer `img` is drawn from: the single definition
+/// of "which pixels, and which pointer" shared by [`build_image_pixel_ptrs`]
+/// (which records it) and [`image_pixels_changed`] (which compares it), so the
+/// two cannot drift.
+///
+/// For an animated image it is the frame `selected` names for `id`, falling
+/// back to the root `pixels` if that frame no longer exists; for a still image
+/// it is the root `pixels`.
+fn selected_pixel_ptr(id: u64, img: &InlineImage, selected: &impl Fn(u64) -> u32) -> usize {
+    let px = if img.is_animated() {
+        img.frame_pixels(selected(id)).unwrap_or(&img.pixels)
+    } else {
+        &img.pixels
+    };
+    Arc::as_ptr(px).addr()
 }
 
 /// Returns `true` if the selected-frame pixel `Arc` pointer for any image in
 /// `images` differs from what is recorded in `prev` (including images that
 /// appeared or disappeared since `prev` was captured).
 ///
-/// See [`build_image_pixel_ptrs`] for exactly which pixel buffer is compared
-/// per image.
+/// Equal to `build_image_pixel_ptrs(images, selected) != *prev`, but compares
+/// in place and allocates nothing: this runs every frame, usually over an empty
+/// image store. The two maps are equal exactly when they have the same number
+/// of entries and every image's pointer equals the recorded one for its id.
+///
+/// See [`selected_pixel_ptr`] for exactly which pixel buffer is compared per
+/// image.
 pub(super) fn image_pixels_changed(
     images: &std::collections::HashMap<u64, InlineImage>,
     selected: impl Fn(u64) -> u32,
     prev: &std::collections::HashMap<u64, usize>,
 ) -> bool {
-    build_image_pixel_ptrs(images, selected) != *prev
+    images.len() != prev.len()
+        || images
+            .iter()
+            .any(|(id, img)| prev.get(id) != Some(&selected_pixel_ptr(*id, img, &selected)))
 }
 
 /// Pixel geometry shared by every row-range rect a [`build_bounded_damage`]
@@ -2243,10 +2316,13 @@ fn progress_fill_rect(track_rect: egui::Rect, percent: u8) -> egui::Rect {
     )
 }
 
-/// Merge the OSC 9;4 progress bar's damage into this frame's already-decided
-/// `PaneFrameDamage`. Called only when the bar's
-/// active/state/percent fingerprint changed since the last frame -- see the
-/// call site in `show()`.
+/// Merge one rect of plain-painter damage into this frame's already-decided
+/// `PaneFrameDamage`. Called for the OSC 9;4 progress bar (when its
+/// active/state/percent fingerprint changed since the last frame) and for the
+/// command-block overlay style (when the gutter or duration-label config
+/// changed) -- see the call sites in `show()`. The doc below describes the
+/// progress bar; the overlay-style rect is the pane's own rect, whose extent
+/// is likewise complete (see `show()`).
 ///
 /// **Classification (`freminal-damage-model` skill, section 1):
 /// BOUNDABLE-NOW.** Unlike terminal content, the bar's rect is a FIXED,
@@ -2277,7 +2353,7 @@ fn progress_fill_rect(track_rect: egui::Rect, percent: u8) -> egui::Rect {
 /// unprovable-bound case, not a "nothing to report" one, so it escalates
 /// to `Full` rather than silently reporting no damage for a bar that DID
 /// change.
-fn merge_progress_damage(
+fn merge_region_damage(
     damage: crate::gui::renderer::PaneFrameDamage,
     bar_rect: Option<crate::gui::renderer::PaneDamageRect>,
 ) -> crate::gui::renderer::PaneFrameDamage {
@@ -2293,6 +2369,28 @@ fn merge_progress_damage(
             rects.push(bar_rect);
             PaneFrameDamage::Region(rects)
         }
+    }
+}
+
+/// Merge the pane's own rect into `damage` when the command-block overlay
+/// style (gutter inset, duration-label setting) differs from the one the pane
+/// last drew with, and leave `damage` untouched when it does not.
+///
+/// A named decision so the "change presents, steady state adds nothing" pair
+/// is tested without a live egui `Ui`. `pane_rect` is a closure so the
+/// viewport geometry is only computed on the rare frame that needs it.
+/// `previous` is `None` on a pane's first frame, which counts as a change: the
+/// first frame is a full rebuild anyway, so this over-reports nothing real.
+fn merge_overlay_style_damage(
+    damage: crate::gui::renderer::PaneFrameDamage,
+    previous: Option<CommandBlockOverlayStyle>,
+    current: CommandBlockOverlayStyle,
+    pane_rect: impl FnOnce() -> Option<crate::gui::renderer::PaneDamageRect>,
+) -> crate::gui::renderer::PaneFrameDamage {
+    if previous == Some(current) {
+        damage
+    } else {
+        merge_region_damage(damage, pane_rect())
     }
 }
 
@@ -3041,7 +3139,6 @@ impl FreminalTerminalWidget {
     /// - `render_state` — per-pane GPU resources (renderer, atlas, vertex buffers).
     /// - `cache` — per-pane dirty-tracking cache for incremental rendering.
     /// - `input_tx` — channel to send keyboard/resize/focus events to the PTY.
-    /// - `clipboard_rx` — receives clipboard content from the PTY write-back.
     /// - `search_buffer_rx` — receives full-buffer search content from the PTY thread.
     /// - `ui_overlay_open` — suppresses terminal input while a modal or menu dropdown is visible.
     /// - `border_drag_active` — suppresses terminal input and clears any
@@ -3060,10 +3157,16 @@ impl FreminalTerminalWidget {
     /// - `key_broadcast_targets` — the other panes that receive keyboard input
     ///   when broadcast mode is active, each encoded under its own modes; empty
     ///   when broadcast is off or this is not the active pane.
+    /// - `pane_life` — the pane's life state. Input meant for the child (keys,
+    ///   text, dropped files) goes through its `gate_input`, so a held pane
+    ///   (child ended) is marked to close instead of being sent anything.
     ///
-    /// Returns `(left_mouse_button_pressed, copied_to_clipboard, deferred_actions)`.
-    /// The second `bool`, `copied_to_clipboard`, is `true` iff a non-empty
-    /// local selection was copied to the system clipboard this frame.
+    /// Returns `(left_mouse_button_pressed, copy_notice, deferred_actions)`.
+    /// `copy_notice` is `CopyNotice::Copied` iff a link was copied to the
+    /// system clipboard from the context menu this frame, and `CopyNotice::None`
+    /// otherwise. Selection copies are asynchronous and are completed (and
+    /// their toasts raised) by the window's per-frame poll of every pane,
+    /// not by this method.
     // Inherently large: the main per-frame terminal widget handler — processes input, handles
     // blink/scroll/mouse, and orchestrates layout. Each section is tightly coupled.
     #[allow(clippy::too_many_lines)]
@@ -3083,7 +3186,6 @@ impl FreminalTerminalWidget {
         render_state: &Arc<Mutex<RenderState>>,
         cache: &mut PaneRenderCache,
         input_tx: &Sender<InputEvent>,
-        clipboard_rx: &Receiver<String>,
         search_buffer_rx: &Receiver<SearchCorpus>,
         ui_overlay_open: bool,
         border_drag_active: bool,
@@ -3098,11 +3200,15 @@ impl FreminalTerminalWidget {
         window_focus: WindowFocus,
         pane_id: crate::gui::panes::PaneId,
         recording_ctx: Option<&freminal_terminal_emulator::recording::RecordingContext<'_>>,
-        pending_copy: &mut bool,
         key_broadcast_targets: &[super::key_input::BroadcastTarget],
         present_region: &Arc<Mutex<freminal_windowing::PresentRegion>>,
         split_border_hover: SplitBorderHover,
-    ) -> (bool, bool, Vec<freminal_common::keybindings::KeyAction>) {
+        pane_life: &mut crate::gui::panes::PaneLife,
+    ) -> (
+        bool,
+        CopyNotice,
+        Vec<freminal_common::keybindings::KeyAction>,
+    ) {
         // `sync_pixels_per_point()` has already been called by
         // `FreminalGui::ui()` before this method, so font metrics are
         // up-to-date.  We just read `ppp` for logical-pixel conversions.
@@ -3227,11 +3333,13 @@ impl FreminalTerminalWidget {
         // We also force one repaint on the frame the pointer leaves so the
         // clearing frame is guaranteed.
         let mut gutter_hovered = false;
+        let mut gutter_strip: Option<Rect> = None;
         if gutter_inset > 0.0 && command_blocks_config.enabled && !snap.is_alternate_screen {
             let gutter_hit_rect = egui::Rect::from_min_max(
                 pane_rect.min,
                 egui::pos2(terminal_rect.min.x, pane_rect.max.y),
             );
+            gutter_strip = Some(gutter_hit_rect);
             let gutter_response = ui.interact(
                 gutter_hit_rect,
                 ui.scope_id().with(("command_block_gutter", pane_id)),
@@ -3357,9 +3465,14 @@ impl FreminalTerminalWidget {
         // A gutter click never reaches `write_input_to_terminal` (it is outside
         // `terminal_rect`), so its click-to-focus intent is carried here.
         let mut left_mouse_button_pressed = left_mouse_button_pressed_gutter;
-        // Set to `true` below iff a non-empty local selection is actually
-        // copied to the system clipboard this frame.
+        // Set to `true` iff a link is copied to the system clipboard from the
+        // context menu this frame (selection copies complete elsewhere).
         let mut copied_to_clipboard = false;
+
+        // A copy requested here registers itself on `view_state.copy_request`
+        // when it sends its request and is completed by the window's frame
+        // (`poll_all_panes`), which polls every pane whether or not it is
+        // drawn.
         let pane_focus_now = if is_active_pane {
             PaneFocus::Active
         } else {
@@ -3394,18 +3507,28 @@ impl FreminalTerminalWidget {
                         view_state,
                         logical_cell_h,
                         cache.previous_scroll_amount,
+                        &self.key_identities,
                     )
                 });
                 cache.previous_scroll_amount = result.carry;
+                // Ctrl + wheel zooms even with the search overlay open.
+                deferred_actions.extend(result.deferred_actions);
                 result.scrolled
             } else {
                 cache.previous_scroll_amount = 0.0;
+                // Wheel events are not read while suppressed, so a zoom
+                // gesture cannot continue across the gap.
+                view_state.zoom_wheel.reset();
                 false
             };
-            // Must be outside the `ui.input` closure above, which holds a read
-            // lock on the egui context.
+            // Must be outside the `ui.input` closure above. Routed through the
+            // cache's in-frame repaint aggregate rather than a bare egui
+            // request: `update()` folds it into the frame's requested delay,
+            // which the windowing layer honours even while it substitutes its
+            // own delay for pointer motion. The 16ms is the frame budget
+            // every delayed repaint is floored to anyway.
             if request_scroll_repaint {
-                ui.ctx().request_repaint();
+                cache.request_repaint_after(std::time::Duration::from_millis(16));
             }
 
             // A key held through a suppressed frame is forgotten with the
@@ -3440,13 +3563,13 @@ impl FreminalTerminalWidget {
             }
         } else {
             let repeat_characters = snap.repeat_keys;
-            let ctx = ui.ctx().clone();
             let result = ui.input(|input_state| {
                 write_input_to_terminal(WriteInputParams {
                     input: input_state,
                     snap,
                     input_tx,
                     view_state,
+                    pane_life,
                     character_size_x: logical_cell_w,
                     character_size_y: logical_cell_h,
                     pixels_per_point: ppp,
@@ -3471,31 +3594,7 @@ impl FreminalTerminalWidget {
             cache.previous_mouse_state = result.carry.last_reported_mouse_pos;
             cache.previous_scroll_amount = result.carry.scroll_amount;
             self.bound_keys = result.carry.bound_keys;
-            let clipboard_pending = result.clipboard_pending;
             deferred_actions = result.deferred_actions;
-
-            // Perform the clipboard copy OUTSIDE the ui.input() closure.
-            // copy_text() calls ctx.output_mut() which needs a write lock on
-            // the Context, but ui.input() holds a read lock — calling
-            // copy_text() inside the closure would deadlock.
-            //
-            // If we sent an ExtractSelection request, wait briefly for the
-            // PTY thread to respond with the extracted text.  Either the
-            // in-widget keybinding path (`clipboard_pending`) or an external
-            // trigger such as the Edit menu (`pending_copy`) can request
-            // this round-trip.
-            let copy_requested = clipboard_pending || *pending_copy;
-            *pending_copy = false;
-            if copy_requested
-                && let Ok(text) = clipboard_rx.recv_timeout(std::time::Duration::from_millis(100))
-                && !text.is_empty()
-            {
-                ctx.copy_text(text);
-                copied_to_clipboard = true;
-                // Clear the selection highlight now that the text has been
-                // copied to the clipboard.
-                view_state.selection.clear();
-            }
         }
 
         // Blink state must be computed here — cannot call `ui.input` inside
@@ -3546,14 +3645,23 @@ impl FreminalTerminalWidget {
             // evicted row, so a reply that must equal the live extent is never
             // accepted.
             let reply = search_buffer_rx.try_iter().last();
-            if view_state
+            match view_state
                 .search_state
                 .step_corpus(reply, snap.extent(), time)
-                == crate::gui::view_state::CorpusRequest::Send
-                && let Err(e) = input_tx.send(InputEvent::RequestSearchBuffer)
             {
-                error!("Failed to request search buffer from PTY: {e}");
-                view_state.search_state.corpus_request_failed();
+                crate::gui::view_state::CorpusRequest::Send => {
+                    if let Err(e) = input_tx.send(InputEvent::RequestSearchBuffer) {
+                        error!("Failed to request search buffer from PTY: {e}");
+                        view_state.search_state.corpus_request_failed();
+                    }
+                }
+                // The corpus is stale but the throttle holds the request back.
+                // Nothing else wakes an idle window, so ask for the frame that
+                // makes the trailing request.
+                crate::gui::view_state::CorpusRequest::RetryAfter(remaining) => {
+                    cache.request_repaint_after(remaining);
+                }
+                crate::gui::view_state::CorpusRequest::NotNeeded => {}
             }
 
             // Run search if query/mode changed or we just got a new buffer.
@@ -3679,6 +3787,10 @@ impl FreminalTerminalWidget {
         // once at the end of `show()`. `Skipped` on a `skip_draw` frame, where
         // no dirty evaluation (and no draw) ran and so every cursor baseline is
         // left describing the last frame that did draw.
+        let bg_image_style = BackgroundImageStyle {
+            opacity: bg_image_opacity,
+            mode: bg_image_mode,
+        };
         let cursor_frame = if snap.skip_draw {
             CursorFrame::Skipped
         } else {
@@ -3696,6 +3808,7 @@ impl FreminalTerminalWidget {
                     fold_epoch,
                     command_blocks_config,
                     bg_opacity,
+                    bg_image: bg_image_style,
                 },
                 view_state,
                 FrameDirtyGeometry {
@@ -4164,6 +4277,7 @@ impl FreminalTerminalWidget {
                     rs_ref.bg_image_opacity = bg_image_opacity;
                     rs_ref.bg_image_mode = bg_image_mode;
                     drop(rs);
+                    cache.previous_bg_image = Some(bg_image_style);
 
                     // Remember what we just rendered: `visible_chars` for the
                     // selection auto-clear's chars-only confirmation comparison
@@ -4374,7 +4488,7 @@ impl FreminalTerminalWidget {
 
                 // Apply any pending background image changes that arrived from
                 // the config-apply path (these need a GL context).
-                if let Some(pending) = rs.pending_bg_image.take() {
+                if let Some(pending) = rs.take_pending_bg_image() {
                     match pending {
                         PendingGpuOp::Load(ref path)
                             if let Err(e) = rs.renderer.update_background_image(gl, path) =>
@@ -4684,6 +4798,22 @@ impl FreminalTerminalWidget {
         // four non-scrollbar suppressors) is unchanged by anything between
         // the old and new publish sites, so moving this later changes
         // nothing about them.
+        // Publish the hover-sensitive targets the cursor-icon resolution
+        // below resolves against, from the same sources it reads: the gutter
+        // strip rect registered for gutter hover, the fold placeholder hit
+        // rects, and the snapshot's OSC 22 shape. The out-of-frame gate asks
+        // this description whether the target under the pointer changed, so a
+        // target the resolver knows about is covered without a second list.
+        // Describes the targets only; the icon is still written once, below.
+        cache.hover_targets.refresh(
+            gutter_strip.map(crate::gui::geometry_interop::rect_from_egui),
+            cache
+                .placeholder_hit_rects
+                .iter()
+                .map(|(rect, _)| crate::gui::geometry_interop::rect_from_egui(*rect)),
+            snap.pointer_shape,
+        );
+
         cache.pointer_report_inputs = PanePointerReportInputs {
             terminal_rect,
             cell_size: egui::vec2(logical_cell_w, logical_cell_h),
@@ -4929,7 +5059,7 @@ impl FreminalTerminalWidget {
                 // Indeterminate: paint a full-width bar with NO marching/
                 // marquee animation. A real animated sweep would need a
                 // continuously re-armed repaint request and its own
-                // moving-extent damage handling -- `merge_progress_damage`
+                // moving-extent damage handling -- `merge_region_damage`
                 // below relies on the bar's rect being fixed across frames,
                 // which a moving sweep would break. Deliberately not
                 // supported.
@@ -4946,7 +5076,7 @@ impl FreminalTerminalWidget {
         }
 
         // Damage (BOUNDABLE-NOW, see
-        // `merge_progress_damage`'s doc): only touch
+        // `merge_region_damage`'s doc): only touch
         // `cache.last_frame_cursor_damage` when the bar's active/state/
         // percent fingerprint actually changed since the last frame. An
         // unchanged fingerprint means the previously-presented frame
@@ -4970,9 +5100,40 @@ impl FreminalTerminalWidget {
                 fb_height_px,
             );
             let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
-            cache.last_frame_cursor_damage = merge_progress_damage(damage, bar_damage_rect);
+            cache.last_frame_cursor_damage = merge_region_damage(damage, bar_damage_rect);
         }
         cache.previous_progress = current_progress_fingerprint;
+
+        // Damage (BOUNDABLE-NOW): the command-block gutter strip and duration
+        // labels are painted by the plain egui painter every frame, outside the
+        // vertex buffers, and the gutter inset also shifts `terminal_rect`
+        // (where the cell grid is drawn). A change to either -- gutter on/off
+        // or a label setting -- that does not also change the column count
+        // trips no content signal, so the pane would stay `Unchanged` and the
+        // new layout would never be presented. Both old and new pixels lie
+        // inside this pane's own `pane_rect` (the strip and labels are within
+        // it, and the cell grid is drawn within it before and after), so that
+        // rect is the complete bound; siblings and chrome are unaffected.
+        let overlay_style = CommandBlockOverlayStyle::of(gutter_inset, command_blocks_config);
+        let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
+        cache.last_frame_cursor_damage = merge_overlay_style_damage(
+            damage,
+            cache.previous_command_block_overlay_style,
+            overlay_style,
+            || {
+                let (vp_left_px, vp_top_px, fb_height_px) =
+                    viewport_framebuffer_geometry(ui, terminal_rect, ppp);
+                full_pane_rebuild_damage_rect(
+                    pane_rect,
+                    terminal_rect,
+                    ppp,
+                    vp_left_px,
+                    vp_top_px,
+                    fb_height_px,
+                )
+            },
+        );
+        cache.previous_command_block_overlay_style = Some(overlay_style);
 
         // ── Search overlay ───────────────────────────────────────────
         // Run search refresh when query changed (outside the !snap.skip_draw block
@@ -5203,7 +5364,7 @@ impl FreminalTerminalWidget {
         }
 
         // ── Drag-and-drop ────────────────────────────────────────────
-        handle_file_drop(ui, terminal_rect, input_tx);
+        handle_file_drop(ui, terminal_rect, input_tx, pane_life);
 
         // ── Right-click context menu ─────────────────────────────────
         render_context_menu(
@@ -5211,16 +5372,17 @@ impl FreminalTerminalWidget {
             snap,
             view_state,
             input_tx,
-            clipboard_rx,
             &mut deferred_actions,
             &mut copied_to_clipboard,
         );
 
-        (
-            left_mouse_button_pressed,
-            copied_to_clipboard,
-            deferred_actions,
-        )
+        let copy_notice = if copied_to_clipboard {
+            CopyNotice::Copied
+        } else {
+            CopyNotice::None
+        };
+
+        (left_mouse_button_pressed, copy_notice, deferred_actions)
     }
 
     /// Apply config changes that can be hot-reloaded at runtime.
@@ -5345,8 +5507,9 @@ impl FreminalTerminalWidget {
     ///
     /// Callers reserve this for changes that actually touch family or line
     /// height -- a size-only change should go through the cheaper
-    /// [`Self::apply_font_zoom`] instead, exactly as it does for Ctrl+Scroll
-    /// zoom. `FontManager::rebuild` reads only `config.font.family` /
+    /// [`Self::apply_font_zoom`] instead, exactly as the zoom actions do (the
+    /// zoom keys, the Window menu entries and Ctrl + wheel all dispatch the
+    /// same zoom `KeyAction`s). `FontManager::rebuild` reads only `config.font.family` /
     /// `config.font.size` / `config.font.line_height`, so it is safe to
     /// build a throwaway [`Config`] carrying just those three values rather
     /// than threading the caller's real (uncommitted) config through here.
@@ -5604,7 +5767,7 @@ pub enum SplitBorderHover {
 /// Variants are listed in **descending precedence**: when several apply at
 /// once, the earliest wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PointerTarget {
+pub(in crate::gui) enum PointerTarget {
     /// The command-block gutter strip down the left edge of the pane. A
     /// clickable chrome affordance that sits outside the terminal grid, so it
     /// outranks anything the application asks for.
@@ -5626,18 +5789,18 @@ pub(super) enum PointerTarget {
 /// the right representation. The *precedence* between them, which is the part
 /// that was previously implicit and wrong, lives in [`Self::resolve`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct PointerHover {
+pub(in crate::gui) struct PointerHover {
     /// Pointer is over the command-block gutter strip.
-    pub(super) command_block_gutter: bool,
+    pub(in crate::gui) command_block_gutter: bool,
     /// Pointer is over a collapsed fold placeholder row.
-    pub(super) fold_placeholder: bool,
+    pub(in crate::gui) fold_placeholder: bool,
     /// Pointer is over a hyperlink.
-    pub(super) url: bool,
+    pub(in crate::gui) url: bool,
 }
 
 impl PointerHover {
     /// Reduce the active sources to the single highest-precedence target.
-    pub(super) const fn resolve(self) -> PointerTarget {
+    pub(in crate::gui) const fn resolve(self) -> PointerTarget {
         if self.command_block_gutter {
             PointerTarget::CommandBlockGutter
         } else if self.fold_placeholder {
@@ -5654,7 +5817,10 @@ impl PointerHover {
 ///
 /// Chrome affordances all use the pointing hand; only ordinary terminal
 /// content defers to the application's OSC 22 shape.
-const fn cursor_icon_for(target: PointerTarget, osc22_shape: PointerShape) -> CursorIcon {
+pub(in crate::gui) const fn cursor_icon_for(
+    target: PointerTarget,
+    osc22_shape: PointerShape,
+) -> CursorIcon {
     match target {
         PointerTarget::CommandBlockGutter | PointerTarget::FoldPlaceholder | PointerTarget::Url => {
             CursorIcon::PointingHand
@@ -5739,10 +5905,11 @@ fn shell_escape_path(path: &std::path::Path) -> String {
 /// entry would shell-escape to a literal `''` and inject an empty argument into
 /// the user's command line.
 ///
-/// Split out of [`handle_file_drop`] because that function needs a live
-/// `egui::Ui` and so cannot be called from a test, while this assembly step
-/// carries all the behaviour worth pinning (escaping, separator placement, the
-/// trailing space, and the empty-path skip).
+/// Split out of [`handle_file_drop`] so the assembly step that carries the
+/// behaviour worth pinning (escaping, separator placement, the trailing space,
+/// and the empty-path skip) is testable on plain paths; the gate that decides
+/// whether the payload is sent at all is tested through `handle_file_drop`
+/// itself, run on an `egui::Context` with a dropped file.
 fn dropped_files_payload<'a>(paths: impl IntoIterator<Item = &'a std::path::Path>) -> String {
     let mut payload = String::new();
     for path in paths {
@@ -5772,7 +5939,12 @@ fn dropped_files_payload<'a>(paths: impl IntoIterator<Item = &'a std::path::Path
 ///
 /// **Hover:** Draws a semi-transparent overlay with a "Drop files here" label
 /// while files are being dragged over the terminal area.
-fn handle_file_drop(ui: &Ui, terminal_rect: Rect, input_tx: &Sender<InputEvent>) {
+fn handle_file_drop(
+    ui: &Ui,
+    terminal_rect: Rect,
+    input_tx: &Sender<InputEvent>,
+    pane_life: &mut crate::gui::panes::PaneLife,
+) {
     // Only handle drops/hovers when the pointer is over the terminal area.
     // `raw.dropped_files` / `raw.hovered_files` are window-global, so without
     // this gate a drop on the menu bar or settings modal would inject paths.
@@ -5786,7 +5958,9 @@ fn handle_file_drop(ui: &Ui, terminal_rect: Rect, input_tx: &Sender<InputEvent>)
     let dropped_files = ui.ctx().input(|i| i.raw.dropped_files.clone());
     if pointer_over_terminal && !dropped_files.is_empty() {
         let payload = dropped_files_payload(dropped_files.iter().map(|file| file.path()));
-        if !payload.is_empty() {
+        // Dropped paths are input meant for the program: a held pane closes
+        // instead of receiving them.
+        if !payload.is_empty() && pane_life.gate_input() == crate::gui::panes::PaneInputGate::Send {
             send_or_log!(
                 input_tx,
                 InputEvent::Key(payload.into_bytes()),
@@ -6527,6 +6701,7 @@ mod render_state_tests {
             bg_image_mode: freminal_common::config::BackgroundImageMode::Cover,
             window_post: Arc::new(Mutex::new(WindowPostRenderer::new())),
             pending_bg_image: None,
+            bg_image_presence: BackgroundImagePresence::Absent,
             #[cfg(feature = "frame-profiling")]
             live_profile: LiveRenderProfile::new(),
             retire_queue: GlRetireQueue::new(),
@@ -6962,6 +7137,69 @@ mod image_pixels_changed_tests {
         assert!(
             !image_pixels_changed(&images, |_| 1, &prev),
             "a mutation to a frame that isn't currently selected must not force a rebuild"
+        );
+    }
+
+    /// The in-place comparison equals building the pointer map and comparing
+    /// it, for every shape of difference between two frames' image stores.
+    #[test]
+    fn the_allocation_free_check_agrees_with_building_the_map() {
+        type Images = std::collections::HashMap<u64, InlineImage>;
+        let store =
+            |ids: &[u64]| -> Images { ids.iter().map(|id| (*id, still_image(*id))).collect() };
+        let agrees = |what: &str,
+                      images: &Images,
+                      selected: u32,
+                      prev: &std::collections::HashMap<u64, usize>,
+                      expected: bool| {
+            let full = build_image_pixel_ptrs(images, |_| selected) != *prev;
+            let direct = image_pixels_changed(images, |_| selected, prev);
+            assert_eq!(direct, full, "{what}: direct vs full");
+            assert_eq!(direct, expected, "{what}: expected verdict");
+        };
+
+        let empty = store(&[]);
+        let empty_prev = build_image_pixel_ptrs(&empty, |_| 1);
+        agrees("empty/empty", &empty, 1, &empty_prev, false);
+
+        let two = store(&[1, 2]);
+        let two_prev = build_image_pixel_ptrs(&two, |_| 1);
+        agrees("same set", &two, 1, &two_prev, false);
+
+        let mut changed_pointer = store(&[1, 2]);
+        changed_pointer.insert(2, still_image(2));
+        agrees("changed pointer", &changed_pointer, 1, &two_prev, true);
+
+        agrees("added image", &store(&[1, 2, 3]), 1, &two_prev, true);
+        agrees("added to empty", &two, 1, &empty_prev, true);
+        agrees("removed image", &store(&[1]), 1, &two_prev, true);
+        agrees("removed to empty", &empty, 1, &two_prev, true);
+
+        // Same size, different id: the pointers cannot be matched by id.
+        let mut swapped: Images = std::collections::HashMap::new();
+        swapped.insert(1, two[&1].clone());
+        swapped.insert(3, two[&2].clone());
+        agrees("same size, different id", &swapped, 1, &two_prev, true);
+
+        // An animated image whose selected frame changes: same store, same
+        // id, but the pointer follows the playback cursor.
+        let mut animated: Images = std::collections::HashMap::new();
+        animated.insert(1, animated_image(1));
+        let animated_prev = build_image_pixel_ptrs(&animated, |_| 1);
+        agrees("animated, same frame", &animated, 1, &animated_prev, false);
+        agrees(
+            "animated, frame advanced",
+            &animated,
+            2,
+            &animated_prev,
+            true,
+        );
+        agrees(
+            "animated, missing frame falls back",
+            &animated,
+            9,
+            &animated_prev,
+            false,
         );
     }
 
@@ -8254,7 +8492,7 @@ mod full_rebuild_decision_tests {
 #[cfg(test)]
 mod progress_bar_geometry_tests {
     //! [`progress_bar_track_rect`], [`progress_fill_rect`],
-    //! and [`merge_progress_damage`] exercised directly at the pure-function
+    //! and [`merge_region_damage`] exercised directly at the pure-function
     //! level, mirroring `full_pane_rebuild_damage_rect_tests` above.
     use super::*;
     use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
@@ -8342,7 +8580,7 @@ mod progress_bar_geometry_tests {
         assert!((fill.max.x - track.max.x).abs() < f32::EPSILON);
     }
 
-    // ── merge_progress_damage ────────────────────────────────────────────
+    // ── merge_region_damage ────────────────────────────────────────────
 
     fn dr(x: i32) -> PaneDamageRect {
         PaneDamageRect {
@@ -8358,7 +8596,7 @@ mod progress_bar_geometry_tests {
     /// exactly the bar's rect.
     #[test]
     fn merge_into_unchanged_yields_region_with_only_the_bar_rect() {
-        let result = merge_progress_damage(PaneFrameDamage::Unchanged, Some(dr(1)));
+        let result = merge_region_damage(PaneFrameDamage::Unchanged, Some(dr(1)));
         assert_eq!(result, PaneFrameDamage::Region(vec![dr(1)]));
     }
 
@@ -8367,7 +8605,7 @@ mod progress_bar_geometry_tests {
     /// order -- neither is dropped.
     #[test]
     fn merge_into_cursor_only_preserves_both_rects() {
-        let result = merge_progress_damage(PaneFrameDamage::CursorOnly(Some(dr(5))), Some(dr(1)));
+        let result = merge_region_damage(PaneFrameDamage::CursorOnly(Some(dr(5))), Some(dr(1)));
         assert_eq!(result, PaneFrameDamage::Region(vec![dr(5), dr(1)]));
     }
 
@@ -8376,8 +8614,7 @@ mod progress_bar_geometry_tests {
     /// replacing the existing ones.
     #[test]
     fn merge_into_region_appends_the_bar_rect() {
-        let result =
-            merge_progress_damage(PaneFrameDamage::Region(vec![dr(3), dr(7)]), Some(dr(1)));
+        let result = merge_region_damage(PaneFrameDamage::Region(vec![dr(3), dr(7)]), Some(dr(1)));
         assert_eq!(result, PaneFrameDamage::Region(vec![dr(3), dr(7), dr(1)]));
     }
 
@@ -8386,7 +8623,7 @@ mod progress_bar_geometry_tests {
     /// optimization.
     #[test]
     fn merge_into_full_stays_full() {
-        let result = merge_progress_damage(PaneFrameDamage::Full, Some(dr(1)));
+        let result = merge_region_damage(PaneFrameDamage::Full, Some(dr(1)));
         assert_eq!(result, PaneFrameDamage::Full);
     }
 
@@ -8396,7 +8633,7 @@ mod progress_bar_geometry_tests {
     /// regardless of what this function does with it.
     #[test]
     fn merge_into_cursor_only_none_is_left_unchanged() {
-        let result = merge_progress_damage(PaneFrameDamage::CursorOnly(None), Some(dr(1)));
+        let result = merge_region_damage(PaneFrameDamage::CursorOnly(None), Some(dr(1)));
         assert_eq!(result, PaneFrameDamage::CursorOnly(None));
     }
 
@@ -8408,12 +8645,201 @@ mod progress_bar_geometry_tests {
     #[test]
     fn merge_with_no_bar_rect_escalates_to_full() {
         assert_eq!(
-            merge_progress_damage(PaneFrameDamage::Unchanged, None),
+            merge_region_damage(PaneFrameDamage::Unchanged, None),
             PaneFrameDamage::Full
         );
         assert_eq!(
-            merge_progress_damage(PaneFrameDamage::Region(vec![dr(3)]), None),
+            merge_region_damage(PaneFrameDamage::Region(vec![dr(3)]), None),
             PaneFrameDamage::Full
+        );
+    }
+}
+
+#[cfg(test)]
+mod command_block_overlay_damage_tests {
+    //! The command-block gutter strip and duration labels are painted by the
+    //! plain egui painter outside the vertex buffers, so a config change to
+    //! either trips no content signal. [`CommandBlockOverlayStyle`] and
+    //! [`merge_overlay_style_damage`] are what make that change reach a
+    //! presented frame, and what keep an unchanged frame quiet.
+    use super::*;
+    use crate::gui::frame_damage::{PaneDamageInput, decide_frame_damage};
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+    use freminal_common::config::CommandBlocksConfig;
+    use std::cell::Cell;
+
+    /// A gutter inset of the order the default `Left` gutter produces.
+    const INSET: f32 = 6.0;
+
+    fn pane_rect() -> PaneDamageRect {
+        PaneDamageRect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 300,
+        }
+    }
+
+    fn config(show_duration: bool, threshold: f32) -> CommandBlocksConfig {
+        CommandBlocksConfig {
+            show_duration,
+            duration_threshold_secs: threshold,
+            ..CommandBlocksConfig::default()
+        }
+    }
+
+    #[test]
+    fn identical_inputs_give_the_same_style() {
+        assert_eq!(
+            CommandBlockOverlayStyle::of(INSET, &config(true, 2.0)),
+            CommandBlockOverlayStyle::of(INSET, &config(true, 2.0))
+        );
+    }
+
+    #[test]
+    fn the_gutter_being_on_or_off_is_part_of_the_style() {
+        assert_ne!(
+            CommandBlockOverlayStyle::of(INSET, &config(true, 2.0)),
+            CommandBlockOverlayStyle::of(0.0, &config(true, 2.0))
+        );
+    }
+
+    #[test]
+    fn showing_duration_labels_is_part_of_the_style() {
+        assert_ne!(
+            CommandBlockOverlayStyle::of(INSET, &config(true, 2.0)),
+            CommandBlockOverlayStyle::of(INSET, &config(false, 2.0))
+        );
+    }
+
+    #[test]
+    fn the_duration_threshold_is_part_of_the_style_while_labels_are_shown() {
+        assert_ne!(
+            CommandBlockOverlayStyle::of(INSET, &config(true, 2.0)),
+            CommandBlockOverlayStyle::of(INSET, &config(true, 5.0))
+        );
+    }
+
+    /// With labels off no label can be drawn, so editing the threshold
+    /// changes no pixel and must not damage the pane.
+    #[test]
+    fn the_threshold_is_irrelevant_while_labels_are_hidden() {
+        assert_eq!(
+            CommandBlockOverlayStyle::of(INSET, &config(false, 2.0)),
+            CommandBlockOverlayStyle::of(INSET, &config(false, 5.0))
+        );
+    }
+
+    /// Labels need command blocks: with the master switch off none is drawn
+    /// whatever the label settings say.
+    #[test]
+    fn labels_are_not_drawn_while_command_blocks_are_disabled() {
+        let disabled = |show_duration, threshold| CommandBlocksConfig {
+            enabled: false,
+            ..config(show_duration, threshold)
+        };
+        assert_eq!(
+            CommandBlockOverlayStyle::of(0.0, &disabled(true, 2.0)),
+            CommandBlockOverlayStyle::of(0.0, &disabled(false, 9.0))
+        );
+    }
+
+    #[test]
+    fn a_changed_style_merges_the_panes_own_rect_into_an_unchanged_pane() {
+        let previous = CommandBlockOverlayStyle::of(0.0, &config(true, 2.0));
+        let current = CommandBlockOverlayStyle::of(INSET, &config(true, 2.0));
+
+        let merged =
+            merge_overlay_style_damage(PaneFrameDamage::Unchanged, Some(previous), current, || {
+                Some(pane_rect())
+            });
+
+        assert_eq!(merged, PaneFrameDamage::Region(vec![pane_rect()]));
+    }
+
+    #[test]
+    fn an_unchanged_style_adds_no_damage_and_computes_no_geometry() {
+        let style = CommandBlockOverlayStyle::of(INSET, &config(true, 2.0));
+        let geometry_requested = Cell::new(false);
+
+        let merged =
+            merge_overlay_style_damage(PaneFrameDamage::Unchanged, Some(style), style, || {
+                geometry_requested.set(true);
+                Some(pane_rect())
+            });
+
+        assert_eq!(merged, PaneFrameDamage::Unchanged);
+        assert!(
+            !geometry_requested.get(),
+            "a steady-state frame must not pay for the pane geometry"
+        );
+    }
+
+    #[test]
+    fn a_change_never_downgrades_damage_the_pane_already_reported() {
+        let previous = CommandBlockOverlayStyle::of(0.0, &config(true, 2.0));
+        let current = CommandBlockOverlayStyle::of(INSET, &config(true, 2.0));
+
+        assert_eq!(
+            merge_overlay_style_damage(PaneFrameDamage::Full, Some(previous), current, || Some(
+                pane_rect()
+            )),
+            PaneFrameDamage::Full
+        );
+    }
+
+    #[test]
+    fn a_degenerate_pane_rect_escalates_to_full() {
+        let previous = CommandBlockOverlayStyle::of(0.0, &config(true, 2.0));
+        let current = CommandBlockOverlayStyle::of(INSET, &config(true, 2.0));
+
+        assert_eq!(
+            merge_overlay_style_damage(PaneFrameDamage::Unchanged, Some(previous), current, || {
+                None
+            }),
+            PaneFrameDamage::Full
+        );
+    }
+
+    /// The whole frame, as the terminal-wide decision sees it: an idle pane
+    /// whose gutter was just toggled presents exactly that pane's rect, and
+    /// the next idle frame presents nothing.
+    #[test]
+    fn a_gutter_toggle_in_an_idle_pane_presents_the_pane_then_goes_quiet() {
+        let off = CommandBlockOverlayStyle::of(0.0, &config(true, 2.0));
+        let on = CommandBlockOverlayStyle::of(INSET, &config(true, 2.0));
+        let frame = |damage| {
+            decide_frame_damage(
+                false,
+                false,
+                &[PaneDamageInput {
+                    bell_active: false,
+                    cursor_damage: damage,
+                    search_overlay_rects: Vec::new(),
+                }],
+            )
+        };
+
+        let toggled = frame(merge_overlay_style_damage(
+            PaneFrameDamage::Unchanged,
+            Some(off),
+            on,
+            || Some(pane_rect()),
+        ));
+        assert!(
+            matches!(&toggled, freminal_windowing::FrameDamage::Partial(rects) if rects.len() == 1),
+            "the toggle frame must present the pane's rect, got {toggled:?}"
+        );
+
+        let steady = frame(merge_overlay_style_damage(
+            PaneFrameDamage::Unchanged,
+            Some(on),
+            on,
+            || Some(pane_rect()),
+        ));
+        assert!(
+            matches!(steady, freminal_windowing::FrameDamage::None),
+            "the next idle frame must present nothing, got {steady:?}"
         );
     }
 }
@@ -10152,5 +10578,70 @@ mod show_frame_tests {
         // arrow is described from egui alone.
         harness.show_frame(&snap, arrow_up_events());
         assert_eq!(sent_keys(&harness), vec![b"\x1b[A".to_vec()]);
+    }
+}
+
+/// A file dropped on a pane is input meant for the program: it is typed into a
+/// running pane and closes a held one, which receives nothing.
+#[cfg(test)]
+mod file_drop_gate_tests {
+    use super::*;
+    use crate::gui::panes::PaneLife;
+
+    /// A dropped file that only has a path, as a native integration reports one.
+    #[derive(Debug)]
+    struct DroppedPath(std::path::PathBuf);
+
+    impl egui::DroppedFile for DroppedPath {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err(String::from("not readable in tests"))
+        }
+    }
+
+    /// Drop one file on a terminal area under the pointer and run
+    /// `handle_file_drop` for a pane in `life`; return what the pane's PTY
+    /// thread was sent and the pane's life afterwards.
+    fn drop_file_on_pane(life: PaneLife) -> (Vec<InputEvent>, PaneLife) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut life = life;
+        let terminal_rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+
+        let mut input = egui::RawInput::default();
+        input
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(50.0, 50.0)));
+        input
+            .dropped_files
+            .push(std::sync::Arc::new(DroppedPath(std::path::PathBuf::from(
+                "/tmp/a file.txt",
+            ))));
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(input, |ui| {
+            handle_file_drop(ui, terminal_rect, &tx, &mut life);
+        });
+        output.drop_without_applying_deltas();
+
+        (rx.try_iter().collect(), life)
+    }
+
+    #[test]
+    fn a_dropped_file_is_typed_into_a_running_pane() {
+        let (sent, life) = drop_file_on_pane(PaneLife::Running);
+        assert!(
+            matches!(sent.as_slice(), [InputEvent::Key(b)] if !b.is_empty()),
+            "the escaped path is sent: {sent:?}"
+        );
+        assert_eq!(life, PaneLife::Running);
+    }
+
+    #[test]
+    fn a_dropped_file_closes_a_held_pane_and_sends_nothing() {
+        let (sent, life) = drop_file_on_pane(PaneLife::Held);
+        assert!(sent.is_empty(), "nothing is sent: {sent:?}");
+        assert_eq!(life, PaneLife::CloseRequested);
     }
 }

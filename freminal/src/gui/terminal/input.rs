@@ -32,6 +32,7 @@ use freminal_terminal_emulator::{
     snapshot::TerminalSnapshot,
 };
 use freminal_windowing::{KeyOrigin, KeyTransition, SideModifiers};
+use std::time::Instant;
 use winit::keyboard::PhysicalKey;
 
 use super::alt_text::HostPlatform;
@@ -41,10 +42,12 @@ use super::coords::{
 use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
 pub use super::key_input::BroadcastTarget;
-use super::key_input::{KeyInput, KeyOutcome, KeySender};
+use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
+use crate::gui::panes::PaneLife;
+use crate::gui::panes::copy_request::SelectionAfterCopy;
 
 /// Build an [`InputEvent::ScrollOffset`] for a target raw scroll offset,
 /// computing the fold-aware `extra_rows` the renderer needs at that offset.
@@ -222,22 +225,31 @@ pub(super) fn resend_scroll_window(
 /// is active, encoded under that target's own modes and gated by that target's
 /// DECARM, as other genuine keyboard input is fanned out elsewhere in this
 /// module.
+///
+/// ## Held panes
+///
+/// A held pane's child has ended. Its keys are encoded under
+/// [`encode_modes_for_pane`], so a release or a bare modifier press produces no
+/// bytes; a key press that a plain terminal would type instead marks the pane
+/// to close through `pane_life`, and is neither sent nor broadcast.
 pub fn drain_pending_raw_keys(
     pending: &mut Vec<freminal_windowing::RawKeyEvent>,
     input_tx: &Sender<InputEvent>,
     snap: &TerminalSnapshot,
     key_broadcast_targets: &[BroadcastTarget],
     option_policy: MacosOptionAsAlt,
+    pane_life: &mut PaneLife,
 ) {
     if pending.is_empty() {
         return;
     }
-    let sender = KeySender {
-        modes: EncodeModes::from_snapshot(snap),
+    let mut sender = KeySender {
+        modes: encode_modes_for_pane(snap, *pane_life),
         input_tx,
         broadcast_targets: key_broadcast_targets,
         recording_ctx: None,
         repeat_characters: snap.repeat_keys,
+        pane_life,
     };
     for event in pending.drain(..) {
         let record = event.record;
@@ -508,14 +520,18 @@ pub(super) fn find_block_containing_row(
 /// clamps per-row to actual cell length, so trailing empty columns
 /// don't produce spurious whitespace.
 ///
-/// Returns `true` if the send succeeded. Failure is logged at error
-/// level and the caller should leave `clipboard_pending` untouched.
-fn send_extract_output_range(
+/// On success the copy is registered as in flight on
+/// `view_state.copy_request`; the reply is received by a later frame. The
+/// selection is cleared when the copy completes only if it is still the one
+/// that was current when the copy was requested. Failure to send is logged
+/// at error level and nothing is registered.
+fn request_output_range_copy(
+    view_state: &mut ViewState,
     input_tx: &Sender<InputEvent>,
     snap: &TerminalSnapshot,
     start_row: usize,
     end_row: usize,
-) -> bool {
+) {
     let end_col = snap.term_width.saturating_sub(1);
     // `start_row` / `end_row` are retained indices of `snap`; the event
     // carries stable row numbers so the PTY thread extracts the same rows even
@@ -527,11 +543,11 @@ fn send_extract_output_range(
         end_col,
         is_block: false,
     }) {
-        Ok(()) => true,
-        Err(e) => {
-            error!("Failed to send ExtractSelection (command output): {e}");
-            false
-        }
+        Ok(()) => view_state.copy_request.begin(
+            SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
+            Instant::now(),
+        ),
+        Err(e) => error!("Failed to send ExtractSelection (command output): {e}"),
     }
 }
 
@@ -558,7 +574,6 @@ pub(super) fn dispatch_binding_action(
     view_state: &mut ViewState,
     input_tx: &Sender<InputEvent>,
     snap: &TerminalSnapshot,
-    clipboard_pending: &mut bool,
     deferred_actions: &mut Vec<KeyAction>,
 ) {
     match action {
@@ -577,7 +592,10 @@ pub(super) fn dispatch_binding_action(
             }) {
                 error!("Failed to send ExtractSelection to PTY consumer: {e}");
             } else {
-                *clipboard_pending = true;
+                view_state.copy_request.begin(
+                    SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
+                    Instant::now(),
+                );
             }
         }
         KeyAction::ScrollPageUp => {
@@ -697,17 +715,15 @@ pub(super) fn dispatch_binding_action(
         KeyAction::CopyLastCommandOutput => {
             if let Some(block) = find_last_copyable_block(snap)
                 && let Some((start_row, end_row)) = block_output_range(block, snap.row_base)
-                && send_extract_output_range(input_tx, snap, start_row, end_row)
             {
-                *clipboard_pending = true;
+                request_output_range_copy(view_state, input_tx, snap, start_row, end_row);
             }
         }
         KeyAction::CopyCommandOutputAtCursor => {
             if let Some(block) = find_block_at_cursor(snap)
                 && let Some((start_row, end_row)) = block_output_range(block, snap.row_base)
-                && send_extract_output_range(input_tx, snap, start_row, end_row)
             {
-                *clipboard_pending = true;
+                request_output_range_copy(view_state, input_tx, snap, start_row, end_row);
             }
         }
         // All other actions (zoom, settings, tabs, etc.) require GUI state
@@ -834,6 +850,9 @@ pub(super) struct ScrollPassthrough {
     pub(super) carry: f32,
     /// Whether the pane's scroll offset actually moved.
     pub(super) scrolled: bool,
+    /// Zoom actions from Ctrl + wheel, for the caller to hand to the GUI
+    /// layer exactly like the deferred actions of the normal input path.
+    pub(super) deferred_actions: Vec<KeyAction>,
 }
 
 /// Apply mouse-wheel scrolling to the pane's scrollback while an overlay is
@@ -857,6 +876,13 @@ pub(super) struct ScrollPassthrough {
 /// - Nothing is reported to the terminal's mouse-tracking protocol, for the
 ///   same reason.
 ///
+/// The one exception is Ctrl + wheel (see [`is_zoom_wheel`]), which zooms and
+/// never scrolls, as it does without the overlay: the zoom keys are
+/// suppressed here because they are typing input, but the wheel is not. Those
+/// events are turned into zoom actions returned in
+/// [`ScrollPassthrough::deferred_actions`], and nothing is written to the PTY
+/// for them.
+///
 /// Returns the carry remainder to store back on the pane cache, and whether
 /// the view moved (so the caller can request a repaint -- do that *outside*
 /// the `ui.input` closure, which holds a read lock on the egui context).
@@ -867,11 +893,37 @@ pub(super) fn scroll_overlay_passthrough(
     view_state: &mut ViewState,
     character_size_y: f32,
     carry: f32,
+    key_identities: &KeyIdentityTable,
 ) -> ScrollPassthrough {
     let mut scroll_amount = carry;
+    let mut deferred_actions: Vec<KeyAction> = Vec::new();
 
-    for event in &input.events {
-        if let Event::MouseWheel { delta, unit, .. } = event {
+    // Releasing Ctrl ends a zoom gesture even on a frame with no wheel event.
+    if !input.modifiers.ctrl {
+        view_state.zoom_wheel.reset();
+    }
+
+    for (event_index, event) in input.raw.events.iter().enumerate() {
+        if let Event::MouseWheel {
+            delta,
+            modifiers,
+            unit,
+            ..
+        } = event
+        {
+            let super_pressed = key_identities.sides_at(event_index).super_key.is_held();
+            if is_zoom_wheel(*modifiers, super_pressed) {
+                dispatch_wheel_zoom(
+                    view_state,
+                    input_tx,
+                    snap,
+                    *unit,
+                    delta.y,
+                    &mut deferred_actions,
+                );
+                continue;
+            }
+            view_state.zoom_wheel.reset();
             match unit {
                 egui::MouseWheelUnit::Point => scroll_amount += delta.y,
                 egui::MouseWheelUnit::Line => {
@@ -889,6 +941,7 @@ pub(super) fn scroll_overlay_passthrough(
         return ScrollPassthrough {
             carry: scroll_amount,
             scrolled: false,
+            deferred_actions,
         };
     }
 
@@ -901,6 +954,7 @@ pub(super) fn scroll_overlay_passthrough(
         return ScrollPassthrough {
             carry: scroll_amount,
             scrolled: false,
+            deferred_actions,
         };
     }
 
@@ -916,6 +970,7 @@ pub(super) fn scroll_overlay_passthrough(
     ScrollPassthrough {
         carry: scroll_amount,
         scrolled: view_state.scroll_offset != before,
+        deferred_actions,
     }
 }
 
@@ -988,6 +1043,11 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     pub(super) snap: &'a TerminalSnapshot,
     pub(super) input_tx: &'a Sender<InputEvent>,
     pub(super) view_state: &'a mut ViewState,
+    /// The pane's life state. Every key, text or dropped input this call would
+    /// send to the child goes through [`PaneLife::gate_input`] first; a held
+    /// pane (child ended) is marked to close instead and nothing is sent, and
+    /// mouse reports and focus events are dropped for it.
+    pub(super) pane_life: &'a mut PaneLife,
     pub(super) character_size_x: f32,
     pub(super) character_size_y: f32,
     /// `ctx.pixels_per_point()` for this frame. Needed to
@@ -1024,20 +1084,17 @@ pub(super) struct WriteInputParams<'a, 'rec> {
 /// fields, updated by this call, that the caller folds back onto the
 /// matching `PaneRenderCache` fields for the next frame.
 ///
-/// `left_mouse_button_pressed` and `clipboard_pending` stay bare `bool`s
-/// rather than becoming an enum — by maintainer decision. They are
-/// independent, simultaneously-observable per-frame flags that the caller
-/// composes with other frame-local state it already holds
-/// (`left_mouse_button_pressed |= inner`, `clipboard_pending || *pending_copy`),
-/// not two states of one concept — the "independent simultaneous signals"
-/// exemption in `freminal-state-representation`. Naming them as struct
-/// fields (rather than tuple positions) already removes the
-/// positional-transport hazard that skill exists to prevent; do not "fix"
-/// these into an enum.
+/// `left_mouse_button_pressed` stays a bare `bool` rather than becoming an
+/// enum — by maintainer decision. It is an independent per-frame signal that
+/// the caller composes with other frame-local state it already holds
+/// (`left_mouse_button_pressed |= inner`), not two states of one concept —
+/// the "independent simultaneous signals" exemption in
+/// `freminal-state-representation`. Naming it as a struct field (rather than
+/// a tuple position) already removes the positional-transport hazard that
+/// skill exists to prevent; do not "fix" it into an enum.
 pub(super) struct WriteInputResult {
     pub(super) carry: InputCarryState,
     pub(super) left_mouse_button_pressed: bool,
-    pub(super) clipboard_pending: bool,
     pub(super) deferred_actions: Vec<KeyAction>,
 }
 
@@ -1110,6 +1167,80 @@ fn finalize_selection_drag(
     }
 }
 
+/// Whether a wheel event made with `modifiers` is a zoom gesture: Ctrl held
+/// and no other modifier.
+///
+/// egui's `Modifiers::ctrl` is the physical Control key on every platform
+/// (on macOS it is distinct from `mac_cmd`, the Command key; `command` is the
+/// one that aliases Ctrl off macOS and Command on it, and is deliberately not
+/// used). Shift, Alt and Super/Command each leave the event to the ordinary
+/// wheel path, which reports it or scrolls with the modifier bits it always
+/// had. `super_pressed` is the physical Super key from the window's key
+/// records, because egui has no modifier bit for Super off macOS.
+const fn is_zoom_wheel(modifiers: Modifiers, super_pressed: bool) -> bool {
+    modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.mac_cmd && !super_pressed
+}
+
+/// The most zoom steps one wheel event may queue.
+///
+/// A wheel event's delta is not bounded by the hardware's usual one notch: a
+/// driver, remote-desktop client or synthetic source can report a `Line` or
+/// `Page` delta in the thousands, and each whole notch would queue one deferred
+/// zoom action (each a font rebuild) for a single event. Real wheels and
+/// trackpads stay far below this per event, so the cap never shortens a
+/// genuine gesture, and the font-size range is far narrower than it anyway.
+/// The notches beyond the cap are dropped, not carried to the next event.
+const MAX_WHEEL_ZOOM_STEPS_PER_EVENT: usize = 10;
+
+/// Turn one zoom-gesture wheel event into zoom actions: feed the pane's
+/// [`ZoomWheelAccumulator`](crate::gui::view_state::ZoomWheelAccumulator) and
+/// send one `ZoomIn` (wheel up) or `ZoomOut` (wheel down) per whole notch
+/// through [`dispatch_binding_action`], the path the zoom keys take, so they
+/// land in `deferred_actions` and reach `apply_deferred_action`.
+///
+/// Shared by the normal input path and the search-overlay wheel passthrough,
+/// so Ctrl + wheel behaves identically whether or not the overlay is open.
+/// Returns the number of zoom actions dispatched, at most
+/// [`MAX_WHEEL_ZOOM_STEPS_PER_EVENT`]; whole notches beyond the cap are
+/// discarded, not carried over to the next event.
+fn dispatch_wheel_zoom(
+    view_state: &mut ViewState,
+    input_tx: &Sender<InputEvent>,
+    snap: &TerminalSnapshot,
+    unit: egui::MouseWheelUnit,
+    delta_y: f32,
+    deferred_actions: &mut Vec<KeyAction>,
+) -> usize {
+    let steps = view_state
+        .zoom_wheel
+        .push(wheel_zoom_notches(unit, delta_y));
+    let action = if steps > 0 {
+        KeyAction::ZoomIn
+    } else {
+        KeyAction::ZoomOut
+    };
+    let count = usize::try_from(steps.unsigned_abs())
+        .unwrap_or(0)
+        .min(MAX_WHEEL_ZOOM_STEPS_PER_EVENT);
+    for _ in 0..count {
+        dispatch_binding_action(action, view_state, input_tx, snap, deferred_actions);
+    }
+    count
+}
+
+/// Convert a wheel delta to a fractional notch count for zoom.
+///
+/// A `Line` unit is one notch per `1.0` and a `Page` unit one notch per
+/// page. A `Point` (pixel) delta is divided by egui's own pixels-per-line
+/// factor, `InputOptions::line_scroll_speed` (40 on native), which is how
+/// egui itself turns a notch into points and is never overridden here.
+fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
+    match unit {
+        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta_y,
+        egui::MouseWheelUnit::Point => delta_y / egui::InputOptions::default().line_scroll_speed,
+    }
+}
+
 #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 /// Translate egui input events into terminal input and send them to the PTY.
 ///
@@ -1126,6 +1257,7 @@ fn finalize_selection_drag(
 /// | `Key`, `Text`, `Copy`, `Cut` | One key event per key record, bound or encoded by the keyboard path (see `key_input`). |
 /// | `PointerButton`      | Translated to X10/X11/SGR mouse report bytes when mouse tracking is active. |
 /// | `PointerMoved`       | Mouse-move report when button-motion or any-event tracking is active; updates text selection when tracking is off. |
+/// | `MouseWheel` (Ctrl alone) | Zoom: wheel up defers `ZoomIn`, down `ZoomOut`, one per notch. Consumed: never reported to the application, never scrolls. |
 /// | `Scroll`             | Alternate screen: unconditionally converted to arrow-key bytes (matching kitty/Alacritty/WezTerm). Primary screen: updates `ViewState::scroll_offset` and sends `InputEvent::ScrollOffset`. |
 /// | `WindowFocused`      | Sends `InputEvent::FocusChange`; clears mouse position on unfocus. |
 /// | `Paste`              | Bracketed-paste wrapped if `RlBracket::Bracketed` is set. |
@@ -1145,7 +1277,6 @@ fn finalize_selection_drag(
 /// - `carry.scroll_amount` — accumulated fractional scroll pixels not yet converted to full line units.
 /// - `carry.bound_keys` — the keys whose press was a binding and whose release has not arrived.
 /// - `left_mouse_button_pressed` — true if a primary left-click was pressed inside this pane's rect this frame (used for click-to-focus by the caller).
-/// - `clipboard_pending` — true if a selection-copy was queued; the caller reads the clipboard channel.
 /// - `deferred_actions` — [`KeyAction`]s dispatched by the binding map this frame that the caller must still apply (e.g. actions that need state outside this function's scope).
 ///
 /// ## Active-pane gating
@@ -1174,6 +1305,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         snap,
         input_tx,
         view_state,
+        pane_life,
         character_size_x,
         character_size_y,
         pixels_per_point,
@@ -1195,6 +1327,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             },
     } = params;
 
+    // Releasing Ctrl ends a zoom gesture even on a frame with no wheel event.
+    if !input.modifiers.ctrl {
+        view_state.zoom_wheel.reset();
+    }
+
     // A key with no egui event (Hyper, Meta) leaves a frame with no events
     // that still has keyboard input to send.
     if input.raw.events.is_empty() && !key_identities.has_unemitted() {
@@ -1205,7 +1342,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 bound_keys,
             },
             left_mouse_button_pressed: false,
-            clipboard_pending: false,
             deferred_actions: Vec::new(),
         };
     }
@@ -1214,13 +1350,16 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     let mut last_reported_mouse_pos = last_reported_mouse_pos;
     let mut left_mouse_button_pressed = false;
     let mut scroll_amount = scroll_amount;
-    let mut clipboard_pending = false;
     let mut deferred_actions: Vec<KeyAction> = Vec::new();
+    // Whether the pane's child can still read what is reported to it. Only a
+    // running pane can, and a pane that stops running never runs again, so this
+    // holds for the whole call even though a key may close a held pane.
+    let child_reads_reports = pane_life.accepts_reports();
     // The keyboard path: one key event per key record, bound or sent.
     let mut keys = KeyInput {
         events: &input.raw.events,
         identities: key_identities,
-        modes: EncodeModes::from_snapshot(snap),
+        modes: encode_modes_for_pane(snap, *pane_life),
         binding_map,
         input_tx,
         broadcast_targets: key_broadcast_targets,
@@ -1229,6 +1368,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         repeat_characters,
         platform: host_platform,
         option_policy: macos_option_as_alt,
+        pane_life,
         bound_keys,
     };
 
@@ -1241,7 +1381,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     // to the PTY — the visible content is historical, not the live terminal
     // output the PTY application expects mouse coordinates to refer to.
     // Standard terminal emulator behavior (xterm, kitty, WezTerm, etc.).
-    let effective_mouse_tracking = if view_state.scroll_offset > 0 {
+    //
+    // A held pane's program has ended, so whatever tracking mode it left on
+    // has no listener: the pane is treated as having none, which leaves clicks,
+    // drags and selection to the terminal and reports nothing.
+    let effective_mouse_tracking = if view_state.scroll_offset > 0 || !child_reads_reports {
         &MouseTrack::NoTracking
     } else {
         &snap.mouse_tracking
@@ -1280,18 +1424,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         match keys.handle(event_index) {
             KeyOutcome::NotKeyboard => {}
             KeyOutcome::Bound(action) => {
-                dispatch_binding_action(
-                    action,
-                    view_state,
-                    input_tx,
-                    snap,
-                    &mut clipboard_pending,
-                    &mut deferred_actions,
-                );
+                dispatch_binding_action(action, view_state, input_tx, snap, &mut deferred_actions);
                 state_changed = true;
                 continue;
             }
-            KeyOutcome::Sent => {
+            KeyOutcome::Sent | KeyOutcome::ClosesHeldPane => {
                 state_changed = true;
                 continue;
             }
@@ -1327,12 +1464,15 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             }
             Event::WindowFocused(focused) => {
                 // Forward focus change to the PTY consumer thread so it can
-                // send the focus-reporting escape sequence if enabled.
-                send_or_log!(
-                    input_tx,
-                    InputEvent::FocusChange(*focused),
-                    "Failed to send focus change event"
-                );
+                // send the focus-reporting escape sequence if enabled. A held
+                // pane's child has ended, so there is nobody to tell.
+                if child_reads_reports {
+                    send_or_log!(
+                        input_tx,
+                        InputEvent::FocusChange(*focused),
+                        "Failed to send focus change event"
+                    );
+                }
 
                 if !*focused {
                     view_state.mouse_position = None;
@@ -1723,6 +1863,30 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 unit,
                 ..
             } => {
+                // Ctrl + wheel zooms and is consumed here: no wheel report
+                // reaches the application (mouse tracking on or off), nothing
+                // scrolls, and nothing is recorded, like any other bound key.
+                // The zoom goes through the same binding dispatch as the zoom
+                // keys, so it reaches `apply_deferred_action` and its
+                // follow-up frame request.
+                let super_pressed = key_identities.sides_at(event_index).super_key.is_held();
+                if is_zoom_wheel(*modifiers, super_pressed) {
+                    let steps = dispatch_wheel_zoom(
+                        view_state,
+                        input_tx,
+                        snap,
+                        *unit,
+                        delta.y,
+                        &mut deferred_actions,
+                    );
+                    if steps > 0 {
+                        state_changed = true;
+                    }
+                    continue;
+                }
+                // Any other wheel event ends a zoom gesture.
+                view_state.zoom_wheel.reset();
+
                 match unit {
                     egui::MouseWheelUnit::Point => {
                         scroll_amount += delta.y;
@@ -1837,7 +2001,13 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 }
 
                 // Mouse tracking is off or no mouse position tracked — handle
-                // scroll ourselves.
+                // scroll ourselves. On the alternate screen that means turning
+                // the wheel into arrow keys for the program, which a held pane
+                // no longer has: the wheel is dropped there without closing
+                // the pane (the primary screen still scrolls its scrollback).
+                if snap.is_alternate_screen && !child_reads_reports {
+                    continue;
+                }
                 handle_scroll_fallback(
                     scroll_amount_to_do,
                     character_size_y,
@@ -1890,7 +2060,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             bound_keys: keys.into_bound_keys(),
         },
         left_mouse_button_pressed,
-        clipboard_pending,
         deferred_actions,
     }
 }
@@ -2407,6 +2576,7 @@ mod mouse_report_scope_tests {
         let binding_map = BindingMap::default();
 
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap: &snap,
             input_tx: &input_tx,
@@ -2648,7 +2818,14 @@ mod input_modes_s8c1t_tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut pending = vec![numlock_on_key(KeyCode::Numpad1, "1")];
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, &[], MacosOptionAsAlt::None);
+        drain_pending_raw_keys(
+            &mut pending,
+            &tx,
+            &snap,
+            &[],
+            MacosOptionAsAlt::None,
+            &mut PaneLife::Running,
+        );
 
         let Ok(InputEvent::Key(bytes)) = rx.try_recv() else {
             panic!("expected one key report");
@@ -2760,7 +2937,14 @@ mod raw_key_tests {
     ) -> Vec<Vec<u8>> {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut pending = events;
-        drain_pending_raw_keys(&mut pending, &tx, snap, &[], MacosOptionAsAlt::None);
+        drain_pending_raw_keys(
+            &mut pending,
+            &tx,
+            snap,
+            &[],
+            MacosOptionAsAlt::None,
+            &mut PaneLife::Running,
+        );
         assert!(pending.is_empty(), "the drain empties the queue");
         rx.try_iter()
             .filter_map(|event| match event {
@@ -2965,6 +3149,7 @@ mod raw_key_tests {
             &snap_with_kkp_flags(0),
             &[plain, reporting, no_repeat],
             MacosOptionAsAlt::None,
+            &mut PaneLife::Running,
         );
 
         let sent = |rx: &crossbeam_channel::Receiver<InputEvent>| -> Vec<Vec<u8>> {
@@ -3068,7 +3253,14 @@ mod application_keypad_tests {
     fn press(snap: &TerminalSnapshot, key: RawKeyEvent) -> Vec<u8> {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut pending = vec![key];
-        drain_pending_raw_keys(&mut pending, &tx, snap, &[], MacosOptionAsAlt::None);
+        drain_pending_raw_keys(
+            &mut pending,
+            &tx,
+            snap,
+            &[],
+            MacosOptionAsAlt::None,
+            &mut PaneLife::Running,
+        );
         let mut sent = Vec::new();
         while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
             sent.extend(bytes);
@@ -3423,6 +3615,7 @@ mod pointer_moved_frame_path_tests {
         let binding_map = BindingMap::default();
 
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap,
             input_tx: &input_tx,
@@ -3492,6 +3685,7 @@ mod pointer_moved_frame_path_tests {
         let binding_map = BindingMap::default();
 
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap: &snap,
             input_tx: &input_tx,
@@ -3552,6 +3746,7 @@ mod pointer_moved_frame_path_tests {
             .events
             .push(Event::PointerMoved(egui::pos2(10.0, 10.0)));
         let result = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap: &snap,
             input_tx: &input_tx,
@@ -3591,6 +3786,7 @@ mod pointer_moved_frame_path_tests {
             .push(Event::PointerMoved(egui::pos2(11.0, 10.0)));
 
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap: &snap,
             input_tx: &input_tx,
@@ -3798,6 +3994,7 @@ mod alt_text_tests {
         input_state.raw.events.extend(events);
         input_state.modifiers = final_mods;
         let result = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap,
             input_tx: &input_tx,
@@ -4581,6 +4778,7 @@ mod mouse_report_raw_path_tests {
         input_state.raw.events.extend(events);
         let binding_map = BindingMap::default();
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap,
             input_tx: &input_tx,
@@ -4767,6 +4965,7 @@ mod logical_row_seam_tests {
         input_state.raw.events.extend(events);
         let binding_map = BindingMap::default();
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap,
             input_tx: &input_tx,
@@ -4897,7 +5096,6 @@ mod logical_row_seam_tests {
         vs.selection.anchor = Some(logical(1, 105));
         vs.selection.end = Some(logical(6, 107));
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = false;
         let mut deferred = Vec::new();
 
         // Whatever the snapshot's base, the request is the stored numbers.
@@ -4907,7 +5105,6 @@ mod logical_row_seam_tests {
                 &mut vs,
                 &tx,
                 &snapshot_at_base(base),
-                &mut pending,
                 &mut deferred,
             );
             let sent: Vec<InputEvent> = rx.try_iter().collect();
@@ -4925,7 +5122,8 @@ mod logical_row_seam_tests {
                 "base {base}: unexpected request {sent:?}"
             );
         }
-        assert!(pending);
+        // The request is registered as in flight; nothing waited for a reply.
+        assert!(vs.copy_request.is_in_flight());
     }
 
     /// `CopyLastCommandOutput` resolves the block's boundary rows against the
@@ -4948,7 +5146,6 @@ mod logical_row_seam_tests {
         }]);
         let mut vs = ViewState::new();
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = false;
         let mut deferred = Vec::new();
 
         dispatch_binding_action(
@@ -4956,7 +5153,6 @@ mod logical_row_seam_tests {
             &mut vs,
             &tx,
             &snap,
-            &mut pending,
             &mut deferred,
         );
 
@@ -4969,7 +5165,7 @@ mod logical_row_seam_tests {
             ),
             "unexpected request {sent:?}"
         );
-        assert!(pending);
+        assert!(vs.copy_request.is_in_flight());
     }
 }
 
@@ -5080,6 +5276,7 @@ mod super_hold_state_tests {
         input_state.raw.events.extend(events);
         let binding_map = BindingMap::default();
         let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
             input: &input_state,
             snap: &snap,
             input_tx: &input_tx,
@@ -5405,5 +5602,1138 @@ mod super_hold_state_tests {
         let sent = pass(Vec::new(), Vec::new(), &mut window, PaneFocus::Active);
         assert_eq!(sent, Vec::<Vec<u8>>::new());
         assert_eq!(window, sides_with_super(ModifierSide::Left));
+    }
+}
+
+/// Ctrl + wheel zooms: one `ZoomIn` / `ZoomOut` per notch, deferred like the
+/// zoom keys, consumed (never reported to the application, never scrolling),
+/// and with any other modifier combination left on the ordinary wheel path.
+#[cfg(test)]
+mod zoom_wheel_tests {
+    use super::*;
+    use crate::gui::mouse::FreminalMousePosition;
+    use freminal_common::buffer_states::modes::mouse::MouseEncoding;
+    use freminal_windowing::ModifierSide;
+
+    const CTRL: Modifiers = Modifiers {
+        ctrl: true,
+        ..Modifiers::NONE
+    };
+
+    /// A primary-screen snapshot with scrollback to scroll through and the
+    /// given mouse-tracking mode.
+    fn snapshot(tracking: MouseTrack) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = tracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 124;
+        snap.max_scroll_offset = 100;
+        snap
+    }
+
+    fn wheel(unit: egui::MouseWheelUnit, y: f32, modifiers: Modifiers) -> Event {
+        Event::MouseWheel {
+            unit,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers,
+        }
+    }
+
+    fn line(y: f32, modifiers: Modifiers) -> Event {
+        wheel(egui::MouseWheelUnit::Line, y, modifiers)
+    }
+
+    /// 10 points is a quarter notch: exactly representable, so four of them
+    /// are exactly one notch.
+    fn quarter_notch(sign: f32, modifiers: Modifiers) -> Event {
+        wheel(egui::MouseWheelUnit::Point, 10.0 * sign, modifiers)
+    }
+
+    fn tracked_mouse() -> PreviousMouseState {
+        PreviousMouseState::new(
+            PointerButton::Primary,
+            false,
+            FreminalMousePosition::new(4, 2),
+            Modifiers::default(),
+        )
+    }
+
+    struct Outcome {
+        sent: Vec<InputEvent>,
+        deferred: Vec<KeyAction>,
+        carry_scroll: f32,
+    }
+
+    /// One frame through the real input path. `held` is the window's
+    /// modifier state at the end of the frame (what `InputState::modifiers`
+    /// reports); `sides` the physical Super state.
+    fn frame(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        held: Modifiers,
+        sides: SideModifiers,
+        events: Vec<Event>,
+    ) -> Outcome {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut input_state = InputState::default();
+        input_state.modifiers = held;
+        let mut sides = sides;
+        let table = KeyIdentityTable::resolve_pass(&events, &mut Vec::new(), &mut sides);
+        input_state.raw.events.extend(events);
+        let binding_map = BindingMap::default();
+        let result = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
+            input: &input_state,
+            snap,
+            input_tx: &input_tx,
+            view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: PaneFocus::Active,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &table,
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            carry: InputCarryState {
+                last_reported_mouse_pos: Some(tracked_mouse()),
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
+        Outcome {
+            sent: input_rx.try_iter().collect(),
+            deferred: result.deferred_actions,
+            carry_scroll: result.carry.scroll_amount,
+        }
+    }
+
+    fn ctrl_frame(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        events: Vec<Event>,
+    ) -> Outcome {
+        frame(snap, view_state, CTRL, SideModifiers::default(), events)
+    }
+
+    #[test]
+    fn ctrl_wheel_defers_one_zoom_step_per_line_notch() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        let up = ctrl_frame(&snap, &mut view_state, vec![line(1.0, CTRL)]);
+        assert_eq!(up.deferred, vec![KeyAction::ZoomIn]);
+        let down = ctrl_frame(&snap, &mut view_state, vec![line(-1.0, CTRL)]);
+        assert_eq!(down.deferred, vec![KeyAction::ZoomOut]);
+        let three = ctrl_frame(&snap, &mut view_state, vec![line(3.0, CTRL)]);
+        assert_eq!(three.deferred, vec![KeyAction::ZoomIn; 3]);
+        let page = ctrl_frame(
+            &snap,
+            &mut view_state,
+            vec![wheel(egui::MouseWheelUnit::Page, -1.0, CTRL)],
+        );
+        assert_eq!(
+            page.deferred,
+            vec![KeyAction::ZoomOut],
+            "one notch per page"
+        );
+    }
+
+    #[test]
+    fn one_huge_wheel_event_queues_at_most_the_step_cap() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        let up = ctrl_frame(&snap, &mut view_state, vec![line(1.0e6, CTRL)]);
+        assert_eq!(
+            up.deferred,
+            vec![KeyAction::ZoomIn; MAX_WHEEL_ZOOM_STEPS_PER_EVENT]
+        );
+        let down = ctrl_frame(
+            &snap,
+            &mut view_state,
+            vec![wheel(egui::MouseWheelUnit::Page, -500.0, CTRL)],
+        );
+        assert_eq!(
+            down.deferred,
+            vec![KeyAction::ZoomOut; MAX_WHEEL_ZOOM_STEPS_PER_EVENT]
+        );
+
+        // The notches over the cap were dropped, not carried: the next
+        // ordinary notch is exactly one step.
+        let next = ctrl_frame(&snap, &mut view_state, vec![line(-1.0, CTRL)]);
+        assert_eq!(next.deferred, vec![KeyAction::ZoomOut]);
+    }
+
+    #[test]
+    fn ctrl_point_wheel_accumulates_below_a_notch_then_zooms_once() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        for _ in 0..3 {
+            let out = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(1.0, CTRL)]);
+            assert!(out.deferred.is_empty(), "under one notch zooms nothing");
+        }
+        let fourth = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(1.0, CTRL)]);
+        assert_eq!(fourth.deferred, vec![KeyAction::ZoomIn]);
+        let fifth = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(1.0, CTRL)]);
+        assert!(
+            fifth.deferred.is_empty(),
+            "the remainder starts over at zero"
+        );
+
+        // Several small deltas in one frame add up the same way.
+        let batch = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(-1.0, CTRL); 4]);
+        assert_eq!(batch.deferred, vec![KeyAction::ZoomOut]);
+    }
+
+    #[test]
+    fn reversing_the_wheel_drops_the_remainder() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        // +0.5 notch up, then -0.75 down: the half notch up must not eat
+        // into the downward gesture, so nothing is due yet...
+        let first = ctrl_frame(
+            &snap,
+            &mut view_state,
+            vec![quarter_notch(1.0, CTRL), quarter_notch(1.0, CTRL)],
+        );
+        assert_eq!(first.deferred, Vec::new());
+        let down = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(-1.0, CTRL); 3]);
+        assert_eq!(down.deferred, Vec::new());
+        // ...and one more quarter notch down completes a full notch (it
+        // would be only -0.5 had the upward remainder been kept).
+        let done = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(-1.0, CTRL)]);
+        assert_eq!(done.deferred, vec![KeyAction::ZoomOut]);
+    }
+
+    #[test]
+    fn releasing_ctrl_drops_the_remainder() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        let held = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(1.0, CTRL); 3]);
+        assert_eq!(held.deferred, Vec::new());
+        // A frame with Ctrl up and no events at all.
+        let released = frame(
+            &snap,
+            &mut view_state,
+            Modifiers::NONE,
+            SideModifiers::default(),
+            Vec::new(),
+        );
+        assert_eq!(released.deferred, Vec::new());
+        // Three quarters were pending; without the reset this would zoom.
+        let again = ctrl_frame(&snap, &mut view_state, vec![quarter_notch(1.0, CTRL)]);
+        assert_eq!(again.deferred, Vec::new());
+    }
+
+    #[test]
+    fn a_plain_wheel_event_between_ctrl_events_drops_the_remainder() {
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+
+        let out = ctrl_frame(
+            &snap,
+            &mut view_state,
+            vec![
+                quarter_notch(1.0, CTRL),
+                quarter_notch(1.0, CTRL),
+                quarter_notch(1.0, CTRL),
+                line(0.0, Modifiers::NONE),
+                quarter_notch(1.0, CTRL),
+            ],
+        );
+        assert_eq!(out.deferred, Vec::new());
+    }
+
+    #[test]
+    fn ctrl_wheel_is_never_reported_and_never_scrolls_under_mouse_tracking() {
+        for tracking in [
+            MouseTrack::XtMsex10,
+            MouseTrack::XtMseX11,
+            MouseTrack::XtMseBtn,
+            MouseTrack::XtMseAny,
+        ] {
+            let snap = snapshot(tracking.clone());
+            let mut view_state = ViewState::new();
+            let out = ctrl_frame(&snap, &mut view_state, vec![line(1.0, CTRL)]);
+            assert_eq!(out.deferred, vec![KeyAction::ZoomIn], "{tracking:?}");
+            assert!(
+                out.sent.is_empty(),
+                "{tracking:?}: no wheel report may reach the PTY, got {:?}",
+                out.sent
+            );
+            assert_eq!(view_state.scroll_offset, 0, "{tracking:?}");
+            assert!(out.carry_scroll.abs() < f32::EPSILON, "{tracking:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_wheel_never_scrolls_the_alternate_screen_or_the_scrollback() {
+        let mut snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+        let primary = ctrl_frame(&snap, &mut view_state, vec![line(1.0, CTRL)]);
+        assert_eq!(primary.deferred, vec![KeyAction::ZoomIn]);
+        assert!(primary.sent.is_empty(), "no scroll offset sent");
+        assert_eq!(view_state.scroll_offset, 0);
+
+        snap.is_alternate_screen = true;
+        let alternate = ctrl_frame(&snap, &mut view_state, vec![line(1.0, CTRL)]);
+        assert_eq!(alternate.deferred, vec![KeyAction::ZoomIn]);
+        assert!(alternate.sent.is_empty(), "no arrow keys sent");
+    }
+
+    #[test]
+    fn plain_wheel_is_unchanged() {
+        // Mouse tracking on: a wheel report, no zoom.
+        let snap = snapshot(MouseTrack::XtMseAny);
+        let mut view_state = ViewState::new();
+        let reported = frame(
+            &snap,
+            &mut view_state,
+            Modifiers::NONE,
+            SideModifiers::default(),
+            vec![line(1.0, Modifiers::NONE)],
+        );
+        assert_eq!(reported.deferred, Vec::new());
+        assert_eq!(reported.sent.len(), 1, "one wheel report");
+        assert!(
+            matches!(&reported.sent[0], InputEvent::Key(bytes) if bytes == b"\x1b[<64;5;3M"),
+            "{:?}",
+            reported.sent
+        );
+
+        // Mouse tracking off: scrolls the scrollback, no zoom.
+        let snap = snapshot(MouseTrack::NoTracking);
+        let mut view_state = ViewState::new();
+        let scrolled = frame(
+            &snap,
+            &mut view_state,
+            Modifiers::NONE,
+            SideModifiers::default(),
+            vec![line(1.0, Modifiers::NONE)],
+        );
+        assert_eq!(scrolled.deferred, Vec::new());
+        assert_eq!(view_state.scroll_offset, 3, "three lines per notch");
+    }
+
+    #[test]
+    fn other_modifier_combinations_keep_the_ordinary_wheel_behaviour() {
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::NONE
+        };
+        let ctrl_mac_cmd = Modifiers {
+            ctrl: true,
+            mac_cmd: true,
+            ..Modifiers::NONE
+        };
+        let super_held = SideModifiers {
+            super_key: ModifierSide::Left,
+            ..SideModifiers::default()
+        };
+
+        for (name, modifiers, sides) in [
+            ("Ctrl+Shift", ctrl_shift, SideModifiers::default()),
+            ("Ctrl+Alt", ctrl_alt, SideModifiers::default()),
+            ("Ctrl+Cmd", ctrl_mac_cmd, SideModifiers::default()),
+            ("Ctrl+Super", CTRL, super_held),
+        ] {
+            // Tracking on: still reported, never zoomed.
+            let snap = snapshot(MouseTrack::XtMseAny);
+            let mut view_state = ViewState::new();
+            let out = frame(
+                &snap,
+                &mut view_state,
+                modifiers,
+                sides,
+                vec![line(1.0, modifiers)],
+            );
+            assert!(out.deferred.is_empty(), "{name}: no zoom");
+            assert_eq!(out.sent.len(), 1, "{name}: still reported");
+
+            // Tracking off: still scrolls.
+            let snap = snapshot(MouseTrack::NoTracking);
+            let mut view_state = ViewState::new();
+            let out = frame(
+                &snap,
+                &mut view_state,
+                modifiers,
+                sides,
+                vec![line(1.0, modifiers)],
+            );
+            assert!(out.deferred.is_empty(), "{name}: no zoom");
+            assert_eq!(view_state.scroll_offset, 3, "{name}: still scrolls");
+        }
+    }
+
+    #[test]
+    fn deferred_wheel_zoom_zooms_the_active_pane_and_requests_a_frame() {
+        use crate::gui::follow_up_frame::FollowUpFrame;
+        use crate::gui::test_support::gui_with_windows;
+        use freminal_common::config::Config;
+        use freminal_windowing::WindowId;
+
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let window_id = WindowId::for_test(1);
+        let mut win = gui.windows.remove(&window_id).expect("window 1 exists");
+        let base = gui.config.font.size;
+        let snap = snapshot(MouseTrack::XtMseAny);
+        let mut input_view = ViewState::new();
+
+        for (events, expected_size) in [
+            (vec![line(1.0, CTRL)], base + 1.0),
+            (vec![line(-1.0, CTRL)], base),
+            (vec![line(2.0, CTRL)], base + 2.0),
+        ] {
+            let out = ctrl_frame(&snap, &mut input_view, events);
+            assert_eq!(win.follow_up, FollowUpFrame::NotNeeded, "setup: idle");
+            for action in out.deferred {
+                gui.apply_deferred_action(action, &mut win, window_id);
+            }
+            assert_eq!(win.follow_up.take(), FollowUpFrame::Needed);
+            let effective = win
+                .tabs
+                .active_tab()
+                .active_pane()
+                .map(|pane| pane.view_state.effective_font_size(base));
+            assert_eq!(effective, Some(expected_size));
+        }
+    }
+
+    /// The search overlay suppresses typing, and with it the zoom keys, but
+    /// the wheel is not typing: Ctrl + wheel still zooms there and still
+    /// scrolls nothing, while the plain wheel keeps scrolling the scrollback.
+    mod search_overlay_open {
+        use super::*;
+
+        fn passthrough(
+            snap: &TerminalSnapshot,
+            view_state: &mut ViewState,
+            held: Modifiers,
+            events: Vec<Event>,
+        ) -> (ScrollPassthrough, Vec<InputEvent>) {
+            let (input_tx, input_rx) = crossbeam_channel::unbounded();
+            let mut input_state = InputState::default();
+            input_state.modifiers = held;
+            let table = KeyIdentityTable::resolve_pass(
+                &events,
+                &mut Vec::new(),
+                &mut SideModifiers::default(),
+            );
+            input_state.raw.events.extend(events);
+            let result = scroll_overlay_passthrough(
+                &input_state,
+                snap,
+                &input_tx,
+                view_state,
+                16.0,
+                0.0,
+                &table,
+            );
+            (result, input_rx.try_iter().collect())
+        }
+
+        #[test]
+        fn ctrl_wheel_zooms_and_writes_and_scrolls_nothing() {
+            for tracking in [MouseTrack::NoTracking, MouseTrack::XtMseAny] {
+                let snap = snapshot(tracking.clone());
+                let mut view_state = ViewState::new();
+                view_state.search_state.is_open = true;
+
+                let (up, sent) = passthrough(&snap, &mut view_state, CTRL, vec![line(1.0, CTRL)]);
+                assert_eq!(up.deferred_actions, vec![KeyAction::ZoomIn], "{tracking:?}");
+                assert!(!up.scrolled, "{tracking:?}");
+                assert!(sent.is_empty(), "{tracking:?}: nothing written to the PTY");
+                assert_eq!(view_state.scroll_offset, 0, "{tracking:?}");
+                assert!(up.carry.abs() < f32::EPSILON, "{tracking:?}");
+
+                let (down, sent) =
+                    passthrough(&snap, &mut view_state, CTRL, vec![line(-2.0, CTRL)]);
+                assert_eq!(
+                    down.deferred_actions,
+                    vec![KeyAction::ZoomOut; 2],
+                    "{tracking:?}"
+                );
+                assert!(sent.is_empty(), "{tracking:?}");
+                assert_eq!(view_state.scroll_offset, 0, "{tracking:?}");
+            }
+        }
+
+        #[test]
+        fn ctrl_point_wheel_accumulates_notches_across_frames() {
+            let snap = snapshot(MouseTrack::NoTracking);
+            let mut view_state = ViewState::new();
+            for _ in 0..3 {
+                let (out, _) =
+                    passthrough(&snap, &mut view_state, CTRL, vec![quarter_notch(1.0, CTRL)]);
+                assert_eq!(out.deferred_actions, Vec::new());
+            }
+            let (out, _) =
+                passthrough(&snap, &mut view_state, CTRL, vec![quarter_notch(1.0, CTRL)]);
+            assert_eq!(out.deferred_actions, vec![KeyAction::ZoomIn]);
+
+            // Ctrl released: the remainder is dropped.
+            passthrough(&snap, &mut view_state, CTRL, vec![quarter_notch(1.0, CTRL)]);
+            passthrough(&snap, &mut view_state, Modifiers::NONE, Vec::new());
+            let (out, _) =
+                passthrough(&snap, &mut view_state, CTRL, vec![quarter_notch(1.0, CTRL)]);
+            assert_eq!(out.deferred_actions, Vec::new());
+        }
+
+        #[test]
+        fn other_wheel_events_still_scroll_the_scrollback() {
+            let snap = snapshot(MouseTrack::NoTracking);
+            for modifiers in [
+                Modifiers::NONE,
+                Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Modifiers::NONE
+                },
+            ] {
+                let mut view_state = ViewState::new();
+                let (out, sent) = passthrough(
+                    &snap,
+                    &mut view_state,
+                    modifiers,
+                    vec![line(1.0, modifiers)],
+                );
+                assert!(out.deferred_actions.is_empty(), "{modifiers:?}");
+                assert!(out.scrolled, "{modifiers:?}");
+                assert_eq!(view_state.scroll_offset, 3, "{modifiers:?}");
+                assert_eq!(sent.len(), 1, "{modifiers:?}: the scroll offset update");
+            }
+        }
+    }
+}
+
+/// A held pane (its child has ended) takes no input: a key or typed text
+/// closes it and sends nothing; its mouse tracking counts as off, so nothing is
+/// reported and selection works locally; the wheel never becomes arrow keys;
+/// freminal's bound actions still run.
+#[cfg(test)]
+mod held_pane_input_tests {
+    use super::raw_key_fixtures::{numlock_on_key, released, system_key};
+    use super::*;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+    use freminal_windowing::{EmittedEvents, EventIndex, KeyRecord, KeyRepeat, ModifierSide};
+    use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, NamedKey, SmolStr};
+
+    fn snapshot(tracking: MouseTrack) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = tracking;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap
+    }
+
+    /// What one `write_input_to_terminal` pass did.
+    struct Driven {
+        sent: Vec<InputEvent>,
+        deferred: Vec<KeyAction>,
+        view_state: ViewState,
+    }
+
+    /// Run `write_input_to_terminal` over `events` for a pane in `life`, with
+    /// no key records: the events are described from egui alone.
+    fn drive_on(snap: &TerminalSnapshot, events: Vec<Event>, life: &mut PaneLife) -> Driven {
+        drive_records_on(snap, events, Vec::new(), life)
+    }
+
+    /// Run `write_input_to_terminal` over `events` and the window's key
+    /// `records`, the way real input carries them, for a pane in `life`.
+    fn drive_records_on(
+        snap: &TerminalSnapshot,
+        events: Vec<Event>,
+        records: Vec<KeyRecord>,
+        life: &mut PaneLife,
+    ) -> Driven {
+        let table = KeyIdentityTable::build(&events, SideModifiers::default(), records);
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut view_state = ViewState::new();
+        let mut input_state = InputState::default();
+        input_state.raw.events = events;
+        let binding_map = BindingMap::default();
+
+        let result = write_input_to_terminal(WriteInputParams {
+            pane_life: life,
+            input: &input_state,
+            snap,
+            input_tx: &input_tx,
+            view_state: &mut view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: PaneFocus::Active,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[],
+            key_identities: &table,
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
+
+        Driven {
+            sent: input_rx.try_iter().collect(),
+            deferred: result.deferred_actions,
+            view_state,
+        }
+    }
+
+    /// As [`drive_on`] with mouse tracking on, the usual case for these tests.
+    fn drive(events: Vec<Event>, life: &mut PaneLife) -> (Vec<InputEvent>, Vec<KeyAction>) {
+        let driven = drive_on(&snapshot(MouseTrack::XtMseBtn), events, life);
+        (driven.sent, driven.deferred)
+    }
+
+    fn typed(text: &str) -> Event {
+        Event::Text(text.to_owned())
+    }
+
+    const CTRL_SIDES: SideModifiers = SideModifiers {
+        shift: ModifierSide::None,
+        control: ModifierSide::Left,
+        alt: ModifierSide::None,
+        super_key: ModifierSide::None,
+        hyper: ModifierSide::None,
+        meta: ModifierSide::None,
+    };
+
+    const CTRL_SHIFT_SIDES: SideModifiers = SideModifiers {
+        shift: ModifierSide::Left,
+        ..CTRL_SIDES
+    };
+
+    /// The record the window builds for a press of `code` whose layout
+    /// meaning is `logical`, with `sides` held. It produced no egui event and
+    /// no text; callers set `emitted`, `text` or `transition` as the key does.
+    fn key_record(code: KeyCode, logical: WinitKey, sides: SideModifiers) -> KeyRecord {
+        KeyRecord {
+            physical_key: PhysicalKey::Code(code),
+            location: KeyLocation::Standard,
+            key_without_modifiers: logical.clone(),
+            logical_key: logical,
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides,
+            emitted: EmittedEvents::default(),
+            queued_at: EventIndex::new(0),
+        }
+    }
+
+    /// `record` as the release of its key, queued at `queued_at`.
+    fn as_release(mut record: KeyRecord, queued_at: usize) -> KeyRecord {
+        record.transition = KeyTransition::Release;
+        record.text = None;
+        record.text_with_all_modifiers = None;
+        record.queued_at = EventIndex::new(queued_at);
+        record
+    }
+
+    /// `record` as the producer of the egui event at `key_index`.
+    fn emitting_key(mut record: KeyRecord, key_index: usize) -> KeyRecord {
+        record.emitted.key = Some(EventIndex::new(key_index));
+        record
+    }
+
+    /// A bare Control press: egui has no event for it, so it is a record only.
+    fn control_press() -> KeyRecord {
+        key_record(
+            KeyCode::ControlLeft,
+            WinitKey::Named(NamedKey::Control),
+            CTRL_SIDES,
+        )
+    }
+
+    /// A bare Shift press with Control already held.
+    fn shift_press() -> KeyRecord {
+        key_record(
+            KeyCode::ShiftLeft,
+            WinitKey::Named(NamedKey::Shift),
+            CTRL_SHIFT_SIDES,
+        )
+    }
+
+    /// One press of the letter `letter` that types `letter`: the key event at
+    /// index 0 and the text event at index 1, both claimed by one record.
+    fn typed_letter(letter: &str, code: KeyCode, key: Key) -> (Vec<Event>, Vec<KeyRecord>) {
+        let mut record = emitting_key(
+            key_record(
+                code,
+                WinitKey::Character(SmolStr::new(letter)),
+                SideModifiers::default(),
+            ),
+            0,
+        );
+        record.text = Some(SmolStr::new(letter));
+        record.text_with_all_modifiers = Some(SmolStr::new(letter));
+        record.emitted.text = Some(EventIndex::new(1));
+        (
+            vec![press(key, Modifiers::NONE), typed(letter)],
+            vec![record],
+        )
+    }
+
+    fn press_at(x: f32) -> Event {
+        Event::PointerButton {
+            pos: egui::pos2(x, 40.0),
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    fn release_at(x: f32) -> Event {
+        Event::PointerButton {
+            pos: egui::pos2(x, 40.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    fn click() -> Event {
+        press_at(36.0)
+    }
+
+    /// A press, a drag to the right and the release: the gesture that selects
+    /// text when no mouse tracking is in force.
+    fn click_and_drag() -> Vec<Event> {
+        vec![
+            press_at(36.0),
+            Event::PointerMoved(egui::pos2(100.0, 40.0)),
+            release_at(100.0),
+        ]
+    }
+
+    fn wheel_up() -> Event {
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 16.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    #[test]
+    fn typed_text_is_sent_to_a_running_pane() {
+        let (events, records) = typed_letter("x", KeyCode::KeyX, Key::X);
+        let mut life = PaneLife::Running;
+        let driven = drive_records_on(&snapshot(MouseTrack::XtMseBtn), events, records, &mut life);
+        assert!(matches!(driven.sent.as_slice(), [InputEvent::Key(b)] if b == b"x"));
+        assert_eq!(life, PaneLife::Running);
+    }
+
+    #[test]
+    fn typed_text_closes_a_held_pane_and_sends_nothing() {
+        let (events, records) = typed_letter("x", KeyCode::KeyX, Key::X);
+        let mut life = PaneLife::Held;
+        let driven = drive_records_on(&snapshot(MouseTrack::XtMseBtn), events, records, &mut life);
+        assert!(
+            driven.sent.is_empty(),
+            "nothing reaches the PTY: {:?}",
+            driven.sent
+        );
+        assert_eq!(life, PaneLife::CloseRequested);
+    }
+
+    /// Text that arrives with no key record at all (a fixture or a source with
+    /// none) is held to the same rule.
+    #[test]
+    fn text_with_no_record_closes_a_held_pane_and_sends_nothing() {
+        let mut life = PaneLife::Held;
+        let (sent, _) = drive(vec![typed("x")], &mut life);
+        assert!(sent.is_empty(), "nothing reaches the PTY: {sent:?}");
+        assert_eq!(life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn a_key_press_closes_a_held_pane_and_sends_nothing() {
+        let record = emitting_key(
+            key_record(
+                KeyCode::Enter,
+                WinitKey::Named(NamedKey::Enter),
+                SideModifiers::default(),
+            ),
+            0,
+        );
+        for (life, expected_sent, expected_life) in [
+            (PaneLife::Running, 1, PaneLife::Running),
+            (PaneLife::Held, 0, PaneLife::CloseRequested),
+        ] {
+            let mut life = life;
+            let driven = drive_records_on(
+                &snapshot(MouseTrack::XtMseBtn),
+                vec![press(Key::Enter, Modifiers::NONE)],
+                vec![record.clone()],
+                &mut life,
+            );
+            assert_eq!(driven.sent.len(), expected_sent, "{:?}", driven.sent);
+            assert_eq!(life, expected_life);
+        }
+    }
+
+    #[test]
+    fn a_mouse_click_is_reported_to_a_running_pane() {
+        let mut life = PaneLife::Running;
+        let (sent, _) = drive(vec![click()], &mut life);
+        assert_eq!(sent.len(), 1, "the click is reported: {sent:?}");
+    }
+
+    #[test]
+    fn a_running_pane_with_tracking_reports_a_drag_and_selects_nothing() {
+        let mut life = PaneLife::Running;
+        let driven = drive_on(&snapshot(MouseTrack::XtMseBtn), click_and_drag(), &mut life);
+        assert!(!driven.sent.is_empty(), "the gesture is reported");
+        assert!(!driven.view_state.selection.has_selection());
+    }
+
+    #[test]
+    fn a_held_pane_selects_locally_whatever_tracking_it_left_on() {
+        let mut life = PaneLife::Held;
+        let driven = drive_on(&snapshot(MouseTrack::XtMseBtn), click_and_drag(), &mut life);
+        assert!(
+            driven.sent.is_empty(),
+            "nothing is reported: {:?}",
+            driven.sent
+        );
+        assert!(
+            driven.view_state.selection.has_selection(),
+            "the drag selects text as on a pane without tracking"
+        );
+        assert_eq!(life, PaneLife::Held, "selecting does not close the pane");
+    }
+
+    #[test]
+    fn a_focus_event_is_dropped_for_a_held_pane_without_closing_it() {
+        let mut life = PaneLife::Held;
+        let (sent, _) = drive(vec![Event::WindowFocused(true)], &mut life);
+        assert!(sent.is_empty(), "no focus event is sent: {sent:?}");
+        assert_eq!(life, PaneLife::Held);
+
+        let mut life = PaneLife::Running;
+        let (sent, _) = drive(vec![Event::WindowFocused(true)], &mut life);
+        assert!(matches!(sent.as_slice(), [InputEvent::FocusChange(true)]));
+    }
+
+    /// The alternate-screen wheel becomes arrow keys for a running program.
+    #[test]
+    fn the_alternate_screen_wheel_sends_arrow_keys_to_a_running_pane() {
+        let mut snap = snapshot(MouseTrack::NoTracking);
+        snap.is_alternate_screen = true;
+        let mut life = PaneLife::Running;
+        let driven = drive_on(&snap, vec![wheel_up()], &mut life);
+        assert!(
+            driven.sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            "arrow keys are sent: {:?}",
+            driven.sent
+        );
+    }
+
+    /// There is no program left to receive them: the wheel is dropped on a held
+    /// pane's alternate screen, and does not close the pane.
+    #[test]
+    fn the_alternate_screen_wheel_is_dropped_for_a_held_pane() {
+        let mut snap = snapshot(MouseTrack::XtMseBtn);
+        snap.is_alternate_screen = true;
+        let mut life = PaneLife::Held;
+        let driven = drive_on(&snap, vec![wheel_up()], &mut life);
+        assert!(driven.sent.is_empty(), "nothing is sent: {:?}", driven.sent);
+        assert_eq!(life, PaneLife::Held);
+    }
+
+    /// Scrollback is the pane's own, so the wheel still scrolls it when held.
+    #[test]
+    fn the_primary_screen_wheel_still_scrolls_a_held_pane() {
+        let mut snap = snapshot(MouseTrack::XtMseBtn);
+        snap.max_scroll_offset = 100;
+        let mut life = PaneLife::Held;
+        let driven = drive_on(&snap, vec![wheel_up()], &mut life);
+        assert!(
+            driven
+                .sent
+                .iter()
+                .any(|e| matches!(e, InputEvent::ScrollOffset { offset, .. } if *offset > 0)),
+            "the scroll window is moved up: {:?}",
+            driven.sent
+        );
+        assert!(driven.view_state.scroll_offset > 0);
+        assert_eq!(life, PaneLife::Held);
+    }
+
+    #[test]
+    fn a_bound_action_still_dispatches_on_a_held_pane() {
+        let record = emitting_key(chord_t(), 0);
+        let mut life = PaneLife::Held;
+        let driven = drive_records_on(
+            &snapshot(MouseTrack::XtMseBtn),
+            vec![press(Key::T, Modifiers::CTRL | Modifiers::SHIFT)],
+            vec![record],
+            &mut life,
+        );
+        assert!(
+            driven.sent.is_empty(),
+            "a bound action sends no key: {:?}",
+            driven.sent
+        );
+        assert_eq!(
+            driven.deferred,
+            vec![KeyAction::NewTab],
+            "the binding still dispatches"
+        );
+        assert_eq!(life, PaneLife::Held, "and does not close the pane");
+    }
+
+    /// The `T` of Ctrl+Shift+T, the key the default bindings give `NewTab`.
+    fn chord_t() -> KeyRecord {
+        key_record(
+            KeyCode::KeyT,
+            WinitKey::Character(SmolStr::new("T")),
+            CTRL_SHIFT_SIDES,
+        )
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn release(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn with_kitty_flags(flags: u32) -> TerminalSnapshot {
+        let mut snap = snapshot(MouseTrack::NoTracking);
+        snap.kitty_keyboard_flags = flags;
+        snap
+    }
+
+    /// The bytes of each message sent to the PTY.
+    fn key_bytes(sent: &[InputEvent]) -> Vec<Vec<u8>> {
+        sent.iter()
+            .filter_map(|event| match event {
+                InputEvent::Key(bytes) => Some(bytes.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A running program that asked for key releases gets them; the control
+    /// for the held-pane test below. The release arrives as a record, as real
+    /// input delivers it.
+    #[test]
+    fn a_running_pane_with_release_reporting_is_sent_the_release() {
+        let release_record = as_release(
+            emitting_key(
+                key_record(
+                    KeyCode::KeyA,
+                    WinitKey::Character(SmolStr::new("a")),
+                    SideModifiers::default(),
+                ),
+                0,
+            ),
+            0,
+        );
+        let mut life = PaneLife::Running;
+        let driven = drive_records_on(
+            &with_kitty_flags(0b11),
+            vec![release(Key::A, Modifiers::NONE)],
+            vec![release_record],
+            &mut life,
+        );
+        assert_eq!(key_bytes(&driven.sent), vec![b"\x1b[97;1:3u".to_vec()]);
+    }
+
+    /// The frame of Ctrl+Shift+T as real input carries it: Control and Shift
+    /// are records with no egui event, then the `T` key event, then the
+    /// releases in reverse order. `T` is bound to `NewTab`.
+    fn chord_frame() -> (Vec<Event>, Vec<KeyRecord>) {
+        let chord = Modifiers::CTRL | Modifiers::SHIFT;
+        let events = vec![press(Key::T, chord), release(Key::T, chord)];
+        let records = vec![
+            control_press(),
+            shift_press(),
+            emitting_key(chord_t(), 0),
+            as_release(emitting_key(chord_t(), 1), 2),
+            as_release(shift_press(), 2),
+            as_release(control_press(), 2),
+        ];
+        (events, records)
+    }
+
+    /// The program that asked for key releases and report-all-keys is gone:
+    /// the keys of a shortcut that ran, pressed and then released, must not
+    /// close the pane. A running pane is sent the modifier keys, so the frame
+    /// does exercise the encoder.
+    #[test]
+    fn a_shortcut_chord_does_not_close_a_held_pane() {
+        let (events, records) = chord_frame();
+        let mut running = PaneLife::Running;
+        let driven = drive_records_on(
+            &with_kitty_flags(0b1011),
+            events.clone(),
+            records.clone(),
+            &mut running,
+        );
+        assert_eq!(
+            key_bytes(&driven.sent),
+            vec![
+                b"\x1b[57442;5u".to_vec(),
+                b"\x1b[57441;6u".to_vec(),
+                b"\x1b[57441;6:3u".to_vec(),
+                b"\x1b[57442;5:3u".to_vec(),
+            ],
+            "a running pane is sent both modifiers' presses and releases, and the bound `T` in between is not sent"
+        );
+        assert_eq!(driven.deferred, vec![KeyAction::NewTab]);
+
+        let mut held = PaneLife::Held;
+        let driven = drive_records_on(&with_kitty_flags(0b1011), events, records, &mut held);
+        assert!(driven.sent.is_empty(), "nothing is sent: {:?}", driven.sent);
+        assert_eq!(driven.deferred, vec![KeyAction::NewTab]);
+        assert_eq!(held, PaneLife::Held);
+    }
+
+    /// With report-all-keys a bare Ctrl or Shift press would encode as a key
+    /// of its own; for a held pane they encode nothing, so the chord that
+    /// follows still runs and the pane stays open.
+    #[test]
+    fn modifier_presses_before_a_chord_do_not_close_a_held_pane() {
+        let events = vec![press(Key::T, Modifiers::CTRL | Modifiers::SHIFT)];
+        let records = vec![control_press(), shift_press(), emitting_key(chord_t(), 0)];
+        let mut life = PaneLife::Held;
+        let driven = drive_records_on(&with_kitty_flags(8), events, records, &mut life);
+        assert!(driven.sent.is_empty(), "nothing is sent: {:?}", driven.sent);
+        assert_eq!(driven.deferred, vec![KeyAction::NewTab]);
+        assert_eq!(life, PaneLife::Held);
+    }
+
+    /// The same bare modifier press is a key for a running program that asked
+    /// for it. egui has no event for a modifier key, so it arrives as a record.
+    #[test]
+    fn a_running_pane_with_report_all_keys_is_sent_a_bare_modifier() {
+        let mut life = PaneLife::Running;
+        let driven = drive_records_on(
+            &with_kitty_flags(8),
+            Vec::new(),
+            vec![control_press()],
+            &mut life,
+        );
+        assert_eq!(key_bytes(&driven.sent), vec![b"\x1b[57442;5u".to_vec()]);
+    }
+
+    /// A key that a plain terminal would type still closes the held pane, the
+    /// kitty flags the dead program left notwithstanding.
+    #[test]
+    fn a_printable_key_still_closes_a_held_pane_whatever_flags_it_left() {
+        for flags in [0b11, 8] {
+            let (events, records) = typed_letter("x", KeyCode::KeyX, Key::X);
+            let mut life = PaneLife::Held;
+            let driven = drive_records_on(&with_kitty_flags(flags), events, records, &mut life);
+            assert!(driven.sent.is_empty(), "flags {flags}: {:?}", driven.sent);
+            assert_eq!(life, PaneLife::CloseRequested, "flags {flags}");
+        }
+    }
+
+    /// Queue `events` on a pane in `life` and drain them the way the frame's
+    /// raw-key drain does; return what was sent to the PTY.
+    fn drain_raw_on(
+        snap: &TerminalSnapshot,
+        events: Vec<freminal_windowing::RawKeyEvent>,
+        life: &mut PaneLife,
+    ) -> Vec<InputEvent> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut pending = events;
+        drain_pending_raw_keys(&mut pending, &tx, snap, &[], MacosOptionAsAlt::None, life);
+        rx.try_iter().collect()
+    }
+
+    /// The raw-key path (keys egui never sees) has the same rule: a release
+    /// and a modifier press close nothing; a key press does.
+    #[test]
+    fn raw_key_releases_and_modifier_presses_do_not_close_a_held_pane() {
+        let snap = with_kitty_flags(0b1011);
+        let events = || {
+            vec![
+                released(numlock_on_key(KeyCode::Numpad1, "1")),
+                system_key(KeyCode::ShiftLeft, NamedKey::Shift),
+            ]
+        };
+        let mut running = PaneLife::Running;
+        let sent = drain_raw_on(&snap, events(), &mut running);
+        assert_eq!(
+            key_bytes(&sent),
+            vec![b"\x1b[57400;1:3u".to_vec(), b"\x1b[57441u".to_vec()],
+            "a running pane is sent both, so the held case below tests the gate"
+        );
+
+        let mut life = PaneLife::Held;
+        let sent = drain_raw_on(&snap, events(), &mut life);
+        assert!(sent.is_empty(), "nothing is sent: {sent:?}");
+        assert_eq!(life, PaneLife::Held);
+
+        let sent = drain_raw_on(
+            &snap,
+            vec![numlock_on_key(KeyCode::Numpad1, "1")],
+            &mut life,
+        );
+        assert!(sent.is_empty(), "nothing is sent: {sent:?}");
+        assert_eq!(life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn a_raw_key_closes_a_held_pane_and_sends_nothing() {
+        let snap = snapshot(MouseTrack::XtMseBtn);
+        let mut life = PaneLife::Held;
+        let sent = drain_raw_on(
+            &snap,
+            vec![numlock_on_key(KeyCode::Numpad1, "1")],
+            &mut life,
+        );
+        assert!(sent.is_empty(), "nothing reaches the PTY: {sent:?}");
+        assert_eq!(life, PaneLife::CloseRequested);
     }
 }

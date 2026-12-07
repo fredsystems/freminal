@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{collections::HashMap, io::Write, path::Path, path::PathBuf};
 
+use super::child_exit_status::ChildExitStatus;
 use super::shell_features::{SudoTerminfo, apply_shell_features_env};
 use super::term_program_env::TermProgramEnv;
 use super::{PtyRead, PtyWrite};
@@ -78,9 +79,9 @@ pub struct FreminalPtyInputOutput {
     /// drops the `PtyRead` sender, which is sufficient.  On Windows the `ConPTY`
     /// keeps the read pipe open after the child exits, so the reader thread
     /// blocks indefinitely.  A dedicated watcher thread calls `child.wait()`
-    /// and sends `()` here when the child exits, giving the consumer thread a
-    /// reliable cross-platform shutdown signal.
-    pub child_exit_rx: Receiver<()>,
+    /// and sends the child's [`ChildExitStatus`] here when it exits, giving the consumer thread a
+    /// reliable cross-platform shutdown signal, carrying how the child ended.
+    pub child_exit_rx: Receiver<ChildExitStatus>,
     /// Shared atomic flag reflecting whether the PTY slave currently has
     /// `ECHO` disabled (i.e. a password prompt is active).
     ///
@@ -360,8 +361,8 @@ pub enum PtyInitError {
 /// The result of [`run_terminal`], bundling all values that the caller
 /// needs after the PTY threads are launched.
 pub struct RunTerminalResult {
-    /// Receives `()` when the child process exits.
-    pub child_exit_rx: Receiver<()>,
+    /// Receives how the child ended when the child process exits.
+    pub child_exit_rx: Receiver<ChildExitStatus>,
     /// Shared atomic flag reflecting whether the PTY slave currently has
     /// `ECHO` disabled.
     ///
@@ -559,19 +560,60 @@ fn apply_and_release(
     }
 }
 
+/// How loudly a failed PTY write is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteFailureReport {
+    /// The first failure of a run: an error, because something is wrong.
+    First,
+    /// A further failure in the same run: debug only. A pane whose child has
+    /// ended still has terminal-generated writes (in-band resize reports,
+    /// colour-scheme reports) that nobody can read, and one error per write
+    /// would flood the log.
+    Repeat,
+}
+
+/// Counts consecutive failed PTY writes so a PTY nobody reads is reported
+/// once, not once per write. A successful write starts a new run.
+#[derive(Debug, Default)]
+struct WriteFailures {
+    consecutive: u32,
+}
+
+impl WriteFailures {
+    /// Record one failed write and say how to report it.
+    const fn record(&mut self) -> WriteFailureReport {
+        self.consecutive = self.consecutive.saturating_add(1);
+        if self.consecutive == 1 {
+            WriteFailureReport::First
+        } else {
+            WriteFailureReport::Repeat
+        }
+    }
+
+    /// Record a successful write.
+    const fn record_success(&mut self) {
+        self.consecutive = 0;
+    }
+}
+
 /// Process a single `PtyWrite` message: either write data or resize the PTY.
 fn process_pty_write(
     writer: &mut Box<dyn std::io::Write + Send>,
     master: &dyn MasterPty,
     msg: &PtyWrite,
+    failures: &mut WriteFailures,
 ) {
     match msg {
-        PtyWrite::Write(data) if let Err(e) = writer.write_all(data) => {
-            error!("Failed to write to pty: {e}");
-        }
+        PtyWrite::Write(data) => match writer.write_all(data) {
+            Ok(()) => failures.record_success(),
+            Err(e) => match failures.record() {
+                WriteFailureReport::First => error!("Failed to write to pty: {e}"),
+                WriteFailureReport::Repeat => debug!("Failed to write to pty: {e}"),
+            },
+        },
         // `ApplyPendingResize` is resolved into a `Resize` by
         // `apply_and_release` before this runs, so there is nothing to do.
-        PtyWrite::Write(_) | PtyWrite::ApplyPendingResize => {}
+        PtyWrite::ApplyPendingResize => {}
         PtyWrite::Resize(size) => {
             let size: PtySize = match pty_size_from_terminal_size(size) {
                 Ok(size) => size,
@@ -983,20 +1025,22 @@ pub fn run_terminal(
     // ConPTY keeps the read pipe open after the child exits so the
     // reader blocks indefinitely.  This watcher provides a reliable
     // cross-platform "child exited" signal.
-    let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<()>(1);
+    let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<ChildExitStatus>(1);
     std::thread::Builder::new()
         .name(format!("freminal-child-watcher-{pane_id}"))
         .spawn(move || {
             // `child.wait()` blocks until the child process exits.
-            match child.wait() {
+            let exit = match child.wait() {
                 Ok(status) => {
                     info!("Child process exited with status: {status:?}");
+                    ChildExitStatus::from_exit_status(&status)
                 }
                 Err(e) => {
                     error!("Failed to wait on child process: {e}");
+                    ChildExitStatus::Unknown
                 }
-            }
-            let _ = child_exit_tx.send(());
+            };
+            let _ = child_exit_tx.send(exit);
         })
         .map_err(|e| PtyInitError::Spawn(format!("spawn child-watcher thread: {e}")))?;
 
@@ -1059,30 +1103,15 @@ pub fn run_terminal(
                     info!("PTY closed (read returned 0 bytes); reader thread exiting");
                     return;
                 }
-                let data = buf[..amount_read].to_vec();
-
-                if let Err(e) = send_tx.send(PtyRead {
-                    buf: data,
-                    read_amount: amount_read,
-                }) {
-                    let signalled =
-                        reader_shutdown_thread.load(std::sync::atomic::Ordering::Acquire);
-                    match classify_reader_send_failure(signalled) {
-                        ReaderSendFailure::ExpectedShutdown => {
-                            debug!(
-                                "PTY read channel closed during shutdown; reader thread exiting"
-                            );
-                        }
-                        ReaderSendFailure::Anomalous => {
-                            error!("Failed to send data to terminal: {e}");
-                        }
-                    }
-                    return;
-                }
 
                 // Event-driven echo-off (password-prompt) detection.
                 //
-                // Runs once per read burst, on the reader thread that already
+                // Runs once per read burst, *before* the burst is announced on
+                // the channel below. The consumer, and the GUI frame it wakes,
+                // therefore never observes new bytes alongside the previous
+                // echo state: the channel send/recv is a happens-before edge
+                // for this store, so a `Relaxed` store and load are sufficient.
+                // It runs on the reader thread that already
                 // owns the termios-capable reader clone. Password prompts
                 // (sudo, ssh, getpass) disable `ECHO` but keep `ICANON`
                 // (canonical/line-buffered mode). Shell line editors (zsh ZLE,
@@ -1104,6 +1133,27 @@ pub fn run_terminal(
                     if old != is_off {
                         debug!("echo_off changed: {old} -> {is_off}");
                     }
+                }
+
+                let data = buf[..amount_read].to_vec();
+
+                if let Err(e) = send_tx.send(PtyRead {
+                    buf: data,
+                    read_amount: amount_read,
+                }) {
+                    let signalled =
+                        reader_shutdown_thread.load(std::sync::atomic::Ordering::Acquire);
+                    match classify_reader_send_failure(signalled) {
+                        ReaderSendFailure::ExpectedShutdown => {
+                            debug!(
+                                "PTY read channel closed during shutdown; reader thread exiting"
+                            );
+                        }
+                        ReaderSendFailure::Anomalous => {
+                            error!("Failed to send data to terminal: {e}");
+                        }
+                    }
+                    return;
                 }
             }
         })
@@ -1141,8 +1191,13 @@ pub fn run_terminal(
                 // an idle pane reach a true 0% CPU floor. Resize (`PtyWrite::Resize`)
                 // stays on this thread because it owns `pair.master`, keeping
                 // resize latency unaffected.
+                // A held pane (its child has ended) logs one error-level line
+                // at the first terminal-generated write after that (an in-band
+                // resize report, a colour-scheme report): expected, and every
+                // later failed write in the run goes to debug.
+                let mut failures = WriteFailures::default();
                 run_writer_loop(&write_rx, &replies, |msg| {
-                    process_pty_write(&mut writer, &*pair.master, msg);
+                    process_pty_write(&mut writer, &*pair.master, msg, &mut failures);
                 });
             })
             .map_err(|e| PtyInitError::Spawn(format!("spawn pty-write thread: {e}")))?;
@@ -1261,6 +1316,129 @@ fn normalize_locale(raw: &str) -> String {
             || format!("{normalised}.UTF-8"),
             |m| format!("{normalised}.UTF-8@{m}"),
         )
+    }
+}
+
+#[cfg(test)]
+mod write_failure_tests {
+    use super::{WriteFailureReport, WriteFailures};
+
+    /// The first failed write is an error; the rest of the run are debug, so
+    /// a PTY whose child has ended does not log an error per generated write.
+    #[test]
+    fn only_the_first_failure_of_a_run_is_reported_loudly() {
+        let mut failures = WriteFailures::default();
+        assert_eq!(failures.record(), WriteFailureReport::First);
+        for _ in 0..100 {
+            assert_eq!(failures.record(), WriteFailureReport::Repeat);
+        }
+    }
+
+    /// A write that succeeds ends the run, so a new failure is loud again.
+    #[test]
+    fn a_successful_write_starts_a_new_run() {
+        let mut failures = WriteFailures::default();
+        assert_eq!(failures.record(), WriteFailureReport::First);
+        assert_eq!(failures.record(), WriteFailureReport::Repeat);
+        failures.record_success();
+        assert_eq!(failures.record(), WriteFailureReport::First);
+    }
+
+    #[test]
+    fn the_failure_count_saturates() {
+        let mut failures = WriteFailures {
+            consecutive: u32::MAX,
+        };
+        assert_eq!(failures.record(), WriteFailureReport::Repeat);
+        assert_eq!(failures.consecutive, u32::MAX);
+    }
+}
+
+/// `process_pty_write` against a real PTY master and a writer that fails.
+///
+/// Unix only, like the other tests that open a real PTY.
+#[cfg(all(test, unix))]
+mod process_pty_write_tests {
+    use super::{PtyWrite, WriteFailures, process_pty_write};
+    use portable_pty::{MasterPty, PtySize, native_pty_system};
+    use tracing::Level;
+
+    /// A writer whose first `failures_left` writes fail, as a PTY nobody
+    /// reads from does, and which succeeds afterwards.
+    struct FailingWriter {
+        failures_left: u32,
+    }
+
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.failures_left > 0 {
+                self.failures_left -= 1;
+                return Err(std::io::Error::other("pty closed"));
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Run `process_pty_write` for each of `writes` against a writer that
+    /// fails its first `failing` writes, on a real PTY master; return the
+    /// levels it logged and the failure run it left behind.
+    fn write_through(failing: u32, writes: usize) -> (Vec<Level>, WriteFailures) {
+        let Ok(pair) = native_pty_system().openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        }) else {
+            panic!("a pty pair must open to provide a master");
+        };
+        let master: &dyn MasterPty = &*pair.master;
+        let mut sink: Box<dyn std::io::Write + Send> = Box::new(FailingWriter {
+            failures_left: failing,
+        });
+        let mut failures = WriteFailures::default();
+
+        let events = crate::log_capture::capture(|| {
+            for _ in 0..writes {
+                process_pty_write(
+                    &mut sink,
+                    master,
+                    &PtyWrite::Write(b"report".to_vec()),
+                    &mut failures,
+                );
+            }
+        });
+        (
+            events.into_iter().map(|(level, _)| level).collect(),
+            failures,
+        )
+    }
+
+    /// `process_pty_write` itself reports a run of failed writes once at error
+    /// level and the rest at debug, and a write that succeeds ends the run.
+    #[test]
+    fn process_pty_write_logs_the_first_failure_loudly_and_the_rest_quietly() {
+        let (levels, failures) = write_through(3, 3);
+        assert_eq!(levels, vec![Level::ERROR, Level::DEBUG, Level::DEBUG]);
+        assert_eq!(failures.consecutive, 3);
+    }
+
+    #[test]
+    fn process_pty_write_starts_a_new_run_after_a_successful_write() {
+        // Two failures, then a success: the run counter is back at zero.
+        let (levels, failures) = write_through(2, 3);
+        assert_eq!(levels, vec![Level::ERROR, Level::DEBUG]);
+        assert_eq!(failures.consecutive, 0);
+    }
+
+    #[test]
+    fn process_pty_write_logs_nothing_for_writes_that_succeed() {
+        let (levels, failures) = write_through(0, 5);
+        assert!(levels.is_empty(), "{levels:?}");
+        assert_eq!(failures.consecutive, 0);
     }
 }
 
@@ -2044,9 +2222,12 @@ mod shell_integration_injection_tests {
 /// and that resize still reaches the child after the re-architecture.
 #[cfg(all(test, unix))]
 mod echo_off_event_driven_tests {
-    use super::{PtySpawnConfig, PtyWrite, ReplyQueue, run_terminal};
-    use crate::io::{PtyRead, SudoTerminfo, TermProgramEnv};
+    use super::{PtySpawnConfig, PtyWrite, ReplyQueue, RunTerminalResult, run_terminal};
+    use crate::io::{ChildExitStatus, PtyRead, SudoTerminfo, TermProgramEnv};
     use freminal_common::{pty_write::FreminalTerminalSize, term_name::TermName};
+    use nix::errno::Errno;
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
@@ -2058,6 +2239,70 @@ mod echo_off_event_driven_tests {
             height: 24,
             pixel_width: 0,
             pixel_height: 0,
+        }
+    }
+
+    // The PTY child a test spawned, killed and reaped before the test returns.
+    //
+    // Dropping a `run_terminal` result does not stop the child, so a test that
+    // leaves it running leaves a process behind until the whole test run
+    // exits. `kill_and_reap` ends the child and then proves it is gone; the
+    // `Drop` impl covers a test that panics first, so a failed assertion does
+    // not leak the child either.
+    //
+    // The child must be the process `run_terminal` spawned, not a grandchild
+    // of it: the commands the tests use end in `exec sleep`, so the shell is
+    // replaced by the sleeper and the pid this signals is the sleeper's.
+    struct SpawnedChild {
+        pid: Pid,
+        exit_rx: crossbeam_channel::Receiver<ChildExitStatus>,
+        reaped: bool,
+    }
+
+    impl SpawnedChild {
+        fn of(result: &RunTerminalResult) -> Self {
+            let Some(raw) = result.child_pid else {
+                panic!("run_terminal must report the child pid");
+            };
+            let Ok(raw) = i32::try_from(raw) else {
+                panic!("pid {raw} does not fit an i32");
+            };
+            Self {
+                pid: Pid::from_raw(raw),
+                exit_rx: result.child_exit_rx.clone(),
+                reaped: false,
+            }
+        }
+
+        // SIGKILL the child, wait for the watcher thread's `child.wait()` to
+        // reap it (it signals `child_exit_rx` once `wait` returns), then check
+        // the pid no longer names a process: signal 0 to a reaped pid fails
+        // with `ESRCH`. The wait is an upper bound, not a pause.
+        fn kill_and_reap(mut self) {
+            self.reaped = true;
+            match kill(self.pid, Signal::SIGKILL) {
+                Ok(()) | Err(Errno::ESRCH) => {}
+                Err(e) => panic!("failed to signal the child: {e}"),
+            }
+            assert!(
+                self.exit_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+                "the child must be reaped after SIGKILL"
+            );
+            assert_eq!(
+                kill(self.pid, None),
+                Err(Errno::ESRCH),
+                "no process may remain at the child's pid"
+            );
+        }
+    }
+
+    impl Drop for SpawnedChild {
+        fn drop(&mut self) {
+            if !self.reaped {
+                // Best effort on the panic path: ending the child is what
+                // matters, and the watcher thread reaps it.
+                let _ = kill(self.pid, Signal::SIGKILL);
+            }
         }
     }
 
@@ -2094,13 +2339,14 @@ mod echo_off_event_driven_tests {
 
         // `stty -echo icanon` sets the password-prompt shape (!ECHO && ICANON),
         // then `printf x` produces a read burst that triggers the reader
-        // thread's termios check, then `sleep` holds the pty open.
+        // thread's termios check, then `exec sleep` holds the pty open (`exec`
+        // so the sleeper is the spawned process itself, see `SpawnedChild`).
         let spawn_cfg = PtySpawnConfig {
             command: Some((
                 String::from("/bin/sh"),
                 vec![
                     String::from("-c"),
-                    String::from("stty -echo icanon 2>/dev/null; printf x; sleep 30"),
+                    String::from("stty -echo icanon 2>/dev/null; printf x; exec sleep 30"),
                 ],
             )),
             shell: None,
@@ -2126,13 +2372,105 @@ mod echo_off_event_driven_tests {
         )
         .expect("run_terminal");
 
+        let child = SpawnedChild::of(&result);
         let deadline = Instant::now() + Duration::from_secs(10);
         let observed = wait_for_echo_off(&send_rx, &result.echo_off, true, deadline);
+        child.kill_and_reap();
         assert!(
             observed,
             "echo_off should flip to true after the child disables ECHO and \
              produces output (event-driven reader-thread check)"
         );
+    }
+
+    // One spawn of a child that sets the password-prompt shape *before*
+    // printing a marker byte, so every burst carrying the marker is produced
+    // under `!ECHO && ICANON`. Samples the flag the instant that burst reaches
+    // the consumer and returns it.
+    //
+    // The receiver spins on `try_recv` rather than parking in `recv`: a parked
+    // receiver wakes microseconds after the send, long enough for a reader
+    // that stores *after* announcing to win the race and hide the defect. The
+    // deadline is a generous upper bound only.
+    fn echo_off_when_marker_burst_arrives() -> bool {
+        let (_write_tx, write_rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        let (_reply_tx, reply_rx) = crossbeam_channel::bounded::<PtyWrite>(1);
+        let (send_tx, send_rx) = crossbeam_channel::unbounded::<PtyRead>();
+
+        let spawn_cfg = PtySpawnConfig {
+            command: Some((
+                String::from("/bin/sh"),
+                vec![
+                    String::from("-c"),
+                    // `exec` makes the sleeper the spawned process itself, so
+                    // killing the pid ends it (see `SpawnedChild`). The marker
+                    // is printed at once; the test kills the child as soon as
+                    // it has been read, and the sleep is only a backstop.
+                    String::from("stty -echo icanon 2>/dev/null; printf x; exec sleep 30"),
+                ],
+            )),
+            shell: None,
+            cwd: None,
+            extra_env: None,
+            term: &TermName::default(),
+            term_program: TermProgramEnv::Omit,
+            sudo_terminfo: SudoTerminfo::Unchanged,
+        };
+
+        let Ok(result) = run_terminal(
+            write_rx,
+            ReplyQueue {
+                rx: reply_rx,
+                queued_bytes: Arc::new(AtomicUsize::new(0)),
+                pending_resize: Arc::new(arc_swap::ArcSwapOption::const_empty()),
+            },
+            send_tx,
+            spawn_cfg,
+            None,
+            &small_size(),
+            0,
+        ) else {
+            panic!("run_terminal failed to spawn the child");
+        };
+
+        let child = SpawnedChild::of(&result);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let echo_off = loop {
+            match send_rx.try_recv() {
+                Ok(read) if read.buf.contains(&b'x') => {
+                    break result.echo_off.load(Ordering::Relaxed);
+                }
+                Ok(_) | Err(crossbeam_channel::TryRecvError::Empty) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the marker burst must arrive before the deadline"
+                    );
+                    std::hint::spin_loop();
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    panic!("the read channel closed before the marker burst arrived");
+                }
+            }
+        };
+        child.kill_and_reap();
+        echo_off
+    }
+
+    // The flag must already reflect the termios read for a burst by the time
+    // that burst's `PtyRead` reaches the consumer. With the store ordered
+    // before the send this holds on every run; a reader that announced first
+    // loses the race only some of the time, so the scenario is repeated to
+    // make that regression show up reliably.
+    #[test]
+    fn echo_off_is_stored_before_the_read_is_announced() {
+        const ATTEMPTS: usize = 30;
+        for attempt in 0..ATTEMPTS {
+            assert!(
+                echo_off_when_marker_burst_arrives(),
+                "attempt {attempt}: echo_off must already be true when the \
+                 burst produced under !ECHO && ICANON is delivered"
+            );
+        }
     }
 
     #[test]
@@ -2148,7 +2486,9 @@ mod echo_off_event_driven_tests {
                 String::from("/bin/sh"),
                 vec![
                     String::from("-c"),
-                    String::from("printf 'hello\\n'; sleep 30"),
+                    // `exec` so the sleeper is the spawned process itself and
+                    // killing the pid ends it (see `SpawnedChild`).
+                    String::from("printf 'hello\\n'; exec sleep 30"),
                 ],
             )),
             shell: None,
@@ -2174,9 +2514,12 @@ mod echo_off_event_driven_tests {
         )
         .expect("run_terminal");
 
+        let child = SpawnedChild::of(&result);
+
         // Give the reader thread ample time / bursts to (not) set the flag.
         let deadline = Instant::now() + Duration::from_secs(2);
         let observed = wait_for_echo_off(&send_rx, &result.echo_off, true, deadline);
+        child.kill_and_reap();
         assert!(
             !observed,
             "echo_off must stay false in normal cooked mode (ECHO + ICANON set)"
@@ -2208,9 +2551,10 @@ mod echo_off_event_driven_tests {
             sudo_terminfo: SudoTerminfo::Unchanged,
         };
 
-        // Keep the result bound (`_result`) so its channels/handles live for
-        // the whole test; the writer/reader threads must stay alive.
-        let _result = run_terminal(
+        // Keep the result bound so its channels/handles live for the whole
+        // test; the writer/reader threads must stay alive. `cat` is the
+        // spawned process itself (`exec`), so the guard signals it directly.
+        let result = run_terminal(
             write_rx,
             ReplyQueue {
                 rx: reply_rx,
@@ -2224,6 +2568,7 @@ mod echo_off_event_driven_tests {
             0,
         )
         .expect("run_terminal");
+        let child = SpawnedChild::of(&result);
 
         // Interleave a resize (must be accepted by the writer's drain loop)
         // followed by a write that `cat` will echo back.
@@ -2254,6 +2599,7 @@ mod echo_off_event_driven_tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        child.kill_and_reap();
         assert!(
             saw_echo,
             "a write following a resize must still round-trip through the \

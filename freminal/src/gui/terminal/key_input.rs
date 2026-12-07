@@ -38,6 +38,14 @@
 //! Every other kind of event is left to the caller.
 //!
 //! A repeat is dropped while DECARM is not set, whatever key it is.
+//!
+//! A pane whose child has ended (a held pane) has nobody to read a key. Every
+//! key that would be sent to it, from any of the paths above, goes through
+//! [`PaneLife::gate_input`] instead: the pane is marked to close, nothing is
+//! sent to it, and nothing is broadcast. The pane's modes are those of
+//! [`encode_modes_for_pane`], which count its keyboard protocol as legacy, so a
+//! release or a modifier press, which a plain terminal would not send either,
+//! produces no bytes and does not close the pane.
 
 use std::sync::Arc;
 
@@ -55,6 +63,8 @@ use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::{KeyOrigin, KeyRecord, KeyTransition, SideModifiers};
 use winit::keyboard::{Key, PhysicalKey};
 
+use crate::gui::panes::{PaneInputGate, PaneLife};
+
 use super::alt_text::HostPlatform;
 use super::input::{egui_key_to_binding_key, egui_mods_to_binding_mods, payload_bytes};
 use super::key_event_builder::{build_key_event, build_key_event_from_egui, build_pure_text_event};
@@ -70,6 +80,10 @@ pub(super) enum KeyOutcome {
     Bound(KeyAction),
     /// Bytes were sent to the PTY.
     Sent,
+    /// The pane is held (its child has ended) and the key would have been
+    /// typed into it: nothing was sent or broadcast, and the pane is marked to
+    /// close.
+    ClosesHeldPane,
     /// The event produced no bytes: it was consumed with its record's first
     /// event, a bound key's release, a dropped repeat, or a key the encoder
     /// has nothing to say about.
@@ -97,6 +111,9 @@ pub(super) struct KeyInput<'a> {
     pub(super) repeat_characters: Decarm,
     pub(super) platform: HostPlatform,
     pub(super) option_policy: MacosOptionAsAlt,
+    /// The pane's life: a key meant for a held pane's ended child closes the
+    /// pane instead of being sent.
+    pub(super) pane_life: &'a mut PaneLife,
     /// The keys whose press was a binding and whose release has not arrived.
     pub(super) bound_keys: Vec<PhysicalKey>,
 }
@@ -175,13 +192,21 @@ impl KeyInput<'_> {
     /// of events), each sent in the order it arrived.
     ///
     /// [`KeyOutcome::Sent`] when any of them sent bytes, otherwise
-    /// [`KeyOutcome::Dropped`].
+    /// [`KeyOutcome::ClosesHeldPane`] when any of them was meant for a held
+    /// pane's ended child, otherwise [`KeyOutcome::Dropped`].
     pub(super) fn handle_unemitted(&mut self, position: usize) -> KeyOutcome {
         let identities = self.identities;
         let mut outcome = KeyOutcome::Dropped;
         for record in identities.unemitted_at(position) {
-            if self.handle_unemitted_record(record) == KeyOutcome::Sent {
-                outcome = KeyOutcome::Sent;
+            match self.handle_unemitted_record(record) {
+                KeyOutcome::Sent => outcome = KeyOutcome::Sent,
+                KeyOutcome::ClosesHeldPane if outcome == KeyOutcome::Dropped => {
+                    outcome = KeyOutcome::ClosesHeldPane;
+                }
+                KeyOutcome::NotKeyboard
+                | KeyOutcome::Bound(_)
+                | KeyOutcome::ClosesHeldPane
+                | KeyOutcome::Dropped => {}
             }
         }
         outcome
@@ -218,7 +243,7 @@ impl KeyInput<'_> {
     /// Describe `record` as a key event under `sides`, falling back to its text
     /// when the key has no identity in the protocol, and send it.
     fn encode_and_send(
-        &self,
+        &mut self,
         record: &KeyRecord,
         sides: SideModifiers,
         name: KeyName<'_>,
@@ -231,7 +256,7 @@ impl KeyInput<'_> {
     }
 
     /// An event with no record: bound, or described from egui's own data.
-    fn handle_unrecorded(&self, index: usize, event: &Event) -> KeyOutcome {
+    fn handle_unrecorded(&mut self, index: usize, event: &Event) -> KeyOutcome {
         if let Some(action) = self.bound_action(event) {
             return KeyOutcome::Bound(action);
         }
@@ -270,18 +295,19 @@ impl KeyInput<'_> {
     }
 
     /// Encode `key_event` under the pane's modes and send the bytes.
-    fn send(&self, key_event: &KeyEvent, source: &Event) -> KeyOutcome {
+    fn send(&mut self, key_event: &KeyEvent, source: &Event) -> KeyOutcome {
         self.sender().send(key_event, Some(source))
     }
 
     /// The sender for this pane's modes and targets.
-    const fn sender(&self) -> KeySender<'_> {
+    const fn sender(&mut self) -> KeySender<'_> {
         KeySender {
             modes: self.modes,
             input_tx: self.input_tx,
             broadcast_targets: self.broadcast_targets,
             recording_ctx: self.recording_ctx,
             repeat_characters: self.repeat_characters,
+            pane_life: &mut *self.pane_life,
         }
     }
 }
@@ -311,6 +337,26 @@ pub(super) struct KeySender<'a> {
     pub(super) recording_ctx: Option<&'a RecordingContext<'a>>,
     /// DECARM: whether a key that is held repeats.
     pub(super) repeat_characters: Decarm,
+    /// The pane's life: a key meant for a held pane's ended child closes the
+    /// pane instead of being sent or broadcast.
+    pub(super) pane_life: &'a mut PaneLife,
+}
+
+/// The modes a pane's keys are encoded under, given its life.
+///
+/// A held pane's program has ended, so the kitty keyboard flags it left set
+/// have no listener: its keyboard protocol counts as legacy (flags 0), as its
+/// mouse tracking counts as off. Key releases and modifier-only presses then
+/// produce no bytes, so they cannot close the pane before a shortcut such as
+/// Ctrl+Shift+C completes; only a key that would be typed in a plain terminal
+/// does.
+#[must_use]
+pub(super) const fn encode_modes_for_pane(snap: &TerminalSnapshot, life: PaneLife) -> EncodeModes {
+    let mut modes = EncodeModes::from_snapshot(snap);
+    if !life.accepts_reports() {
+        modes.kitty_keyboard_flags = 0;
+    }
+    modes
 }
 
 impl KeySender<'_> {
@@ -318,13 +364,18 @@ impl KeySender<'_> {
     ///
     /// `source` is the egui event the key came from, which names it in the
     /// recording. A key with no egui event (a raw key) is not recorded.
-    pub(super) fn send(&self, key_event: &KeyEvent, source: Option<&Event>) -> KeyOutcome {
+    pub(super) fn send(&mut self, key_event: &KeyEvent, source: Option<&Event>) -> KeyOutcome {
         self.send_named(key_event, source.map(KeyName::Event))
     }
 
     /// [`Self::send`], naming the key in the recording from `name`.
-    fn send_named(&self, key_event: &KeyEvent, name: Option<KeyName<'_>>) -> KeyOutcome {
+    fn send_named(&mut self, key_event: &KeyEvent, name: Option<KeyName<'_>>) -> KeyOutcome {
         let outcome = self.send_to_pane(key_event, name);
+        // A key that closes a held pane is the user's answer to its ended
+        // program, not input for the other panes of the tab.
+        if outcome == KeyOutcome::ClosesHeldPane {
+            return outcome;
+        }
         // Every target decides for itself: its DECARM, its modes and its
         // encoding. A key this pane drops (a repeat under DECARM reset, a
         // release under no kitty flag 2) can still be sent to a target
@@ -336,8 +387,8 @@ impl KeySender<'_> {
     }
 
     /// Encode `key_event` under this pane's modes, record it and send it to
-    /// this pane's PTY.
-    fn send_to_pane(&self, key_event: &KeyEvent, name: Option<KeyName<'_>>) -> KeyOutcome {
+    /// this pane's PTY, unless the pane is held: then it is marked to close.
+    fn send_to_pane(&mut self, key_event: &KeyEvent, name: Option<KeyName<'_>>) -> KeyOutcome {
         if key_event.event == KeyEventType::Repeat && self.repeat_characters != Decarm::RepeatKey {
             return KeyOutcome::Dropped;
         }
@@ -352,6 +403,11 @@ impl KeySender<'_> {
         }
         if bytes.is_empty() {
             return KeyOutcome::Dropped;
+        }
+        // The recording above logs the user's gesture, which for a held pane
+        // closed it, not what reached the program.
+        if self.pane_life.gate_input() == PaneInputGate::CloseHeldPane {
+            return KeyOutcome::ClosesHeldPane;
         }
         send_or_log!(
             self.input_tx,
@@ -643,6 +699,7 @@ mod tests {
         repeat_characters: Decarm,
         frame_modifiers: Modifiers,
         bound_keys: Vec<PhysicalKey>,
+        life: PaneLife,
     }
 
     impl Harness {
@@ -656,11 +713,22 @@ mod tests {
                 repeat_characters: Decarm::RepeatKey,
                 frame_modifiers: Modifiers::NONE,
                 bound_keys: Vec::new(),
+                life: PaneLife::Running,
             }
         }
 
         fn flags(mut self, flags: u32) -> Self {
             self.modes.kitty_keyboard_flags = flags;
+            self
+        }
+
+        /// The pane is held, its ended program having left `flags` set: the
+        /// modes are the ones a held pane is encoded under.
+        fn held_after(mut self, flags: u32) -> Self {
+            let mut snap = TerminalSnapshot::empty();
+            snap.kitty_keyboard_flags = flags;
+            self.modes = encode_modes_for_pane(&snap, PaneLife::Held);
+            self.life = PaneLife::Held;
             self
         }
 
@@ -673,6 +741,7 @@ mod tests {
         /// bound keys left at the end of the frame.
         fn run(&mut self) -> (Vec<KeyOutcome>, Vec<Vec<u8>>) {
             let (tx, rx) = crossbeam_channel::unbounded();
+            let mut life = self.life;
             let mut input = KeyInput {
                 events: &self.events,
                 identities: &self.table,
@@ -685,10 +754,12 @@ mod tests {
                 repeat_characters: self.repeat_characters,
                 platform: HostPlatform::Other,
                 option_policy: MacosOptionAsAlt::None,
+                pane_life: &mut life,
                 bound_keys: std::mem::take(&mut self.bound_keys),
             };
             let outcomes = run_frame(&mut input, self.events.len());
             self.bound_keys = input.into_bound_keys();
+            self.life = life;
             let sent = rx
                 .try_iter()
                 .filter_map(|event| match event {
@@ -1209,6 +1280,7 @@ mod tests {
             repeat_characters: Decarm::RepeatKey,
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
+            pane_life: &mut PaneLife::Running,
             bound_keys: std::mem::take(&mut harness.bound_keys),
         };
         input.forget_bound_keys();
@@ -1318,6 +1390,7 @@ mod tests {
             repeat_characters: Decarm::RepeatKey,
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
+            pane_life: &mut PaneLife::Running,
             bound_keys: Vec::new(),
         };
         let _ = input.handle(0);
@@ -1405,6 +1478,7 @@ mod tests {
             repeat_characters: harness.repeat_characters,
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
+            pane_life: &mut PaneLife::Running,
             bound_keys: Vec::new(),
         };
         let _ = run_frame(&mut input, harness.events.len());
@@ -1747,6 +1821,7 @@ mod tests {
                 repeat_characters: Decarm::RepeatKey,
                 platform: HostPlatform::Other,
                 option_policy: MacosOptionAsAlt::None,
+                pane_life: &mut PaneLife::Running,
                 bound_keys: Vec::new(),
             };
             assert_eq!(
@@ -1776,6 +1851,7 @@ mod tests {
             repeat_characters: Decarm::RepeatKey,
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
+            pane_life: &mut PaneLife::Running,
             bound_keys: Vec::new(),
         };
         let _ = input.handle_unemitted(0);
@@ -1844,12 +1920,13 @@ mod tests {
             .into_iter()
             .map(BroadcastTarget::with_snapshot)
             .unzip();
-        let sender = KeySender {
+        let mut sender = KeySender {
             modes: pane,
             input_tx: &tx,
             broadcast_targets: &targets,
             recording_ctx: None,
             repeat_characters,
+            pane_life: &mut PaneLife::Running,
         };
         let _ = sender.send(event, None);
         let bytes_of = |rx: &crossbeam_channel::Receiver<InputEvent>| {
@@ -1982,14 +2059,231 @@ mod tests {
         let (live, live_rx) = BroadcastTarget::with_snapshot(TerminalSnapshot::empty());
         let (tx, _rx) = crossbeam_channel::unbounded();
         let targets = [dead, live];
-        let sender = KeySender {
+        let mut sender = KeySender {
             modes: ansi_modes(),
             input_tx: &tx,
             broadcast_targets: &targets,
             recording_ctx: None,
             repeat_characters: Decarm::RepeatKey,
+            pane_life: &mut PaneLife::Running,
         };
         let _ = sender.send(&up(KeyEventType::Press), None);
         assert!(matches!(live_rx.try_recv(), Ok(InputEvent::Key(bytes)) if bytes == b"\x1b[A"));
+    }
+
+    /// Held-pane tests: a pane whose child has ended has nobody to read a key,
+    /// so a key that a plain terminal would type closes it instead.
+    #[test]
+    fn a_text_key_for_a_held_pane_closes_it_and_sends_nothing() {
+        let mut harness = Harness::new(
+            vec![
+                key_event(egui::Key::A, true, Modifiers::NONE),
+                Event::Text("a".into()),
+            ],
+            vec![a_record(SideModifiers::default(), 0, 1)],
+        )
+        .held_after(0);
+        let (outcomes, sent) = harness.run();
+        assert_eq!(
+            outcomes,
+            vec![KeyOutcome::ClosesHeldPane, KeyOutcome::Dropped]
+        );
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+        assert_eq!(harness.life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn a_running_pane_is_sent_the_same_key() {
+        let mut harness = Harness::new(
+            vec![
+                key_event(egui::Key::A, true, Modifiers::NONE),
+                Event::Text("a".into()),
+            ],
+            vec![a_record(SideModifiers::default(), 0, 1)],
+        );
+        let (outcomes, sent) = harness.run();
+        assert_eq!(outcomes, vec![KeyOutcome::Sent, KeyOutcome::Dropped]);
+        assert_eq!(sent, vec![b"a".to_vec()]);
+        assert_eq!(harness.life, PaneLife::Running);
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_closes_a_held_pane_from_its_record() {
+        let mut typed = unidentified(Some("é"));
+        typed.emitted = EmittedEvents::default();
+        let mut harness = Harness::new(vec![], vec![typed]).held_after(0);
+        let (_, sent) = harness.run();
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+        assert_eq!(harness.life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn handling_the_keys_with_no_egui_event_reports_a_held_pane_closing() {
+        let mut typed = unidentified(Some("é"));
+        typed.emitted = EmittedEvents::default();
+        let table = KeyIdentityTable::build(&[], SideModifiers::default(), vec![typed]);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let map = BindingMap::empty();
+        let mut life = PaneLife::Held;
+        let mut input = KeyInput {
+            events: &[],
+            identities: &table,
+            modes: encode_modes_for_pane(&TerminalSnapshot::empty(), PaneLife::Held),
+            binding_map: &map,
+            input_tx: &tx,
+            broadcast_targets: &[],
+            recording_ctx: None,
+            frame_modifiers: Modifiers::NONE,
+            repeat_characters: Decarm::RepeatKey,
+            platform: HostPlatform::Other,
+            option_policy: MacosOptionAsAlt::None,
+            pane_life: &mut life,
+            bound_keys: Vec::new(),
+        };
+        assert_eq!(input.handle_unemitted(0), KeyOutcome::ClosesHeldPane);
+        drop(input);
+        assert_eq!(life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn a_lone_ctrl_v_for_a_held_pane_closes_it_and_the_appended_paste_adds_nothing() {
+        let mut harness = ctrl_v_with_paste().held_after(0);
+        let (outcomes, sent) = harness.run();
+        assert_eq!(
+            outcomes,
+            vec![KeyOutcome::ClosesHeldPane, KeyOutcome::Dropped]
+        );
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+        assert_eq!(harness.life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn a_key_bound_to_an_action_does_not_close_a_held_pane() {
+        let mut harness = Harness::new(
+            vec![key_event(egui::Key::A, true, ALT), Event::Text("a".into())],
+            vec![a_record(ALT_SIDES, 0, 1)],
+        )
+        .bound(bind(alt_a(), KeyAction::NextTab))
+        .held_after(0);
+        let (outcomes, sent) = harness.run();
+        assert_eq!(
+            outcomes,
+            vec![KeyOutcome::Bound(KeyAction::NextTab), KeyOutcome::Dropped]
+        );
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+        assert_eq!(harness.life, PaneLife::Held);
+    }
+
+    /// The program that asked for key releases is gone: the release of a key
+    /// of a shortcut that ran must not close the pane.
+    #[test]
+    fn a_release_for_a_held_pane_closes_nothing_whatever_flags_the_program_left() {
+        let mut release = a_record(SideModifiers::default(), 0, 1);
+        release.transition = KeyTransition::Release;
+        release.emitted.text = None;
+        for flags in [0b11, 0b1011] {
+            let mut running = Harness::new(
+                vec![key_event(egui::Key::A, false, Modifiers::NONE)],
+                vec![release.clone()],
+            )
+            .flags(flags);
+            assert_eq!(
+                running.run().1.len(),
+                1,
+                "flags {flags}: a running pane is sent the release"
+            );
+
+            let mut held = Harness::new(
+                vec![key_event(egui::Key::A, false, Modifiers::NONE)],
+                vec![release.clone()],
+            )
+            .held_after(flags);
+            assert_eq!(held.run().1, Vec::<Vec<u8>>::new(), "flags {flags}");
+            assert_eq!(held.life, PaneLife::Held, "flags {flags}");
+        }
+    }
+
+    /// With report-all-keys a bare modifier press is a key of its own for a
+    /// running program; for a held pane it encodes nothing, so the chord that
+    /// follows still runs and the pane stays open.
+    #[test]
+    fn a_bare_modifier_press_for_a_held_pane_closes_nothing() {
+        let mut running = Harness::new(vec![], vec![hyper_press(0)]).flags(8);
+        assert_eq!(running.run().1.len(), 1, "a running pane is sent the key");
+
+        let mut held = Harness::new(vec![], vec![hyper_press(0)]).held_after(8);
+        assert_eq!(held.run().1, Vec::<Vec<u8>>::new());
+        assert_eq!(held.life, PaneLife::Held);
+    }
+
+    #[test]
+    fn a_key_that_closes_a_held_pane_is_not_broadcast() {
+        let (target, other_rx) = BroadcastTarget::with_snapshot(TerminalSnapshot::empty());
+        let targets = [target];
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut life = PaneLife::Held;
+        let mut sender = KeySender {
+            modes: encode_modes_for_pane(&TerminalSnapshot::empty(), PaneLife::Held),
+            input_tx: &tx,
+            broadcast_targets: &targets,
+            recording_ctx: None,
+            repeat_characters: Decarm::RepeatKey,
+            pane_life: &mut life,
+        };
+        assert_eq!(
+            sender.send(&up(KeyEventType::Press), None),
+            KeyOutcome::ClosesHeldPane
+        );
+        assert!(rx.try_recv().is_err(), "nothing reaches the held pane");
+        assert!(other_rx.try_recv().is_err(), "nothing is broadcast");
+        assert_eq!(life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn a_key_a_held_pane_drops_is_still_broadcast_to_a_running_target() {
+        // A release the held pane's legacy modes do not report encodes to
+        // nothing for it, but a target whose own modes ask for releases still
+        // receives it: every target decides for itself.
+        let mut snapshot = TerminalSnapshot::empty();
+        snapshot.kitty_keyboard_flags = 0b1011;
+        let (target, other_rx) = BroadcastTarget::with_snapshot(snapshot);
+        let targets = [target];
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut life = PaneLife::Held;
+        let mut sender = KeySender {
+            modes: encode_modes_for_pane(&TerminalSnapshot::empty(), PaneLife::Held),
+            input_tx: &tx,
+            broadcast_targets: &targets,
+            recording_ctx: None,
+            repeat_characters: Decarm::RepeatKey,
+            pane_life: &mut life,
+        };
+        assert_eq!(
+            sender.send(&up(KeyEventType::Release), None),
+            KeyOutcome::Dropped
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(
+            other_rx.try_recv().is_ok(),
+            "the target is sent the release"
+        );
+        assert_eq!(life, PaneLife::Held);
+    }
+
+    #[test]
+    fn the_modes_of_a_held_pane_count_its_keyboard_protocol_as_legacy() {
+        let mut snap = TerminalSnapshot::empty();
+        snap.kitty_keyboard_flags = 0b1011;
+        assert_eq!(
+            encode_modes_for_pane(&snap, PaneLife::Running).kitty_keyboard_flags,
+            0b1011
+        );
+        for life in [PaneLife::Held, PaneLife::CloseRequested] {
+            assert_eq!(
+                encode_modes_for_pane(&snap, life).kitty_keyboard_flags,
+                0,
+                "{life:?}"
+            );
+        }
     }
 }

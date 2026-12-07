@@ -31,6 +31,7 @@ use freminal_terminal_emulator::{
 };
 
 use super::mouse::ImmediateMouseReportState;
+use super::panes::copy_request::CopyTracker;
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -692,8 +693,13 @@ pub enum BufferRequestState {
 /// What [`SearchState::step_corpus`] wants the caller to do this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorpusRequest {
-    /// Nothing to send.
+    /// Nothing to send, and nothing owed later.
     NotNeeded,
+    /// The corpus is stale but the last request is inside the throttle, so
+    /// nothing is sent this frame. The caller must arrange a frame after the
+    /// contained duration: with no further input or output the search would
+    /// otherwise never get the trailing request that catches it up.
+    RetryAfter(std::time::Duration),
     /// Send an `InputEvent::RequestSearchBuffer` to the PTY thread. The state
     /// already records the request as in flight; report a failed send with
     /// [`SearchState::corpus_request_failed`].
@@ -832,7 +838,8 @@ impl SearchState {
     /// no reply ever matched.) A new request is made only when the live extent
     /// has moved past the accepted one *and* the last request is at least
     /// [`Self::CORPUS_REFRESH_INTERVAL_SECONDS`] old; the very first request is
-    /// not delayed.
+    /// not delayed. A request that is due but held back by the throttle is
+    /// reported as [`CorpusRequest::RetryAfter`] with the time still to run.
     #[must_use]
     pub fn step_corpus(
         &mut self,
@@ -847,18 +854,23 @@ impl SearchState {
             self.last_known_extent = Some(reply.extent);
             self.buffer_request_state = BufferRequestState::Idle;
         }
-        let due = self
-            .last_corpus_request_at
-            .is_none_or(|at| now - at >= Self::CORPUS_REFRESH_INTERVAL_SECONDS);
-        if self.buffer_request_state == BufferRequestState::Idle
-            && self.corpus_is_stale(live)
-            && due
-        {
-            self.buffer_request_state = BufferRequestState::Pending;
-            self.last_corpus_request_at = Some(now);
-            CorpusRequest::Send
-        } else {
-            CorpusRequest::NotNeeded
+        if self.buffer_request_state != BufferRequestState::Idle || !self.corpus_is_stale(live) {
+            return CorpusRequest::NotNeeded;
+        }
+        let elapsed = self.last_corpus_request_at.map(|at| now - at);
+        match elapsed {
+            Some(elapsed) if elapsed < Self::CORPUS_REFRESH_INTERVAL_SECONDS => {
+                let remaining = Self::CORPUS_REFRESH_INTERVAL_SECONDS - elapsed;
+                CorpusRequest::RetryAfter(
+                    std::time::Duration::try_from_secs_f64(remaining)
+                        .unwrap_or(std::time::Duration::ZERO),
+                )
+            }
+            _ => {
+                self.buffer_request_state = BufferRequestState::Pending;
+                self.last_corpus_request_at = Some(now);
+                CorpusRequest::Send
+            }
         }
     }
 
@@ -1027,6 +1039,51 @@ impl CommandHistoryState {
     }
 }
 
+/// Whole-notch accumulator for Ctrl + wheel zoom.
+///
+/// A wheel notch is one `Line` unit of `1.0`. Smooth wheels and trackpads
+/// report many small pixel deltas instead, so each delta is converted to a
+/// fractional notch count and added to `pending`; only whole notches leave
+/// the accumulator, and the fractional remainder stays for the next event.
+/// Without it a trackpad would zoom once per reported pixel.
+///
+/// The accumulator is dropped ([`Self::reset`]) when the gesture that fed it
+/// ends: when Ctrl is released or any other modifier joins it, and when the
+/// wheel reverses direction, so a leftover fraction of an upward scroll can
+/// never cancel or complete the first notch of a downward one.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ZoomWheelAccumulator {
+    /// Fractional notches not yet reported; positive is wheel up.
+    pending: f32,
+}
+
+impl ZoomWheelAccumulator {
+    /// Add `notches` (positive = wheel up) and return the whole notches now
+    /// due, with the same sign. The sub-notch remainder is kept.
+    ///
+    /// A non-finite input is ignored: it would otherwise poison `pending`
+    /// permanently.
+    pub fn push(&mut self, notches: f32) -> i32 {
+        if !notches.is_finite() {
+            return 0;
+        }
+        if self.pending * notches < 0.0 {
+            // Direction reversed: the remainder belonged to the old gesture.
+            self.pending = 0.0;
+        }
+        self.pending += notches;
+        // `trunc` rounds toward zero so the remainder keeps its sign.
+        let whole = self.pending.trunc();
+        self.pending -= whole;
+        whole.approx_as::<i32>().unwrap_or(0)
+    }
+
+    /// Drop any pending fraction.
+    pub const fn reset(&mut self) {
+        self.pending = 0.0;
+    }
+}
+
 /// Whether the smart paste guard runs on a paste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PasteGuardMode {
@@ -1170,6 +1227,12 @@ pub struct ViewState {
     /// Accumulated scroll delta (in fractional lines) carried over between
     /// frames so sub-line scroll events are not lost.
     pub previous_scroll_amount: f32,
+
+    /// Whole-notch accumulator for Ctrl + wheel zoom. Kept apart from
+    /// `previous_scroll_amount`: that one counts scrollback pixels and is
+    /// carried through `InputCarryState`, while a zoom gesture never scrolls
+    /// and has its own reset rule (see [`ZoomWheelAccumulator`]).
+    pub zoom_wheel: ZoomWheelAccumulator,
 
     /// GUI-owned, per-pane state for the out-of-frame immediate PTY
     /// motion-report path. Read and written by
@@ -1385,6 +1448,13 @@ pub struct ViewState {
     /// This is distinct from `selection.is_selecting`,
     /// which is already `false` by the time the release branch runs.
     pub selection_committed_this_frame: bool,
+
+    /// The clipboard copy waiting for the PTY thread's reply, if any.
+    ///
+    /// Registered where an `ExtractSelection` request is sent and completed by
+    /// a later frame's non-blocking receive, so the GUI thread never waits for
+    /// the reply.
+    pub copy_request: CopyTracker,
 }
 
 impl Default for ViewState {
@@ -1395,6 +1465,7 @@ impl Default for ViewState {
             last_sent_size: (0, 0),
             previous_key: None,
             previous_scroll_amount: 0.0,
+            zoom_wheel: ZoomWheelAccumulator::default(),
             immediate_mouse_report: ImmediateMouseReportState::default(),
             selection: SelectionState::default(),
             pending_paste: None,
@@ -1421,6 +1492,7 @@ impl Default for ViewState {
             command_history: CommandHistoryState::default(),
             image_anim_clocks: HashMap::new(),
             selection_committed_this_frame: false,
+            copy_request: CopyTracker::default(),
         }
     }
 }
@@ -2038,6 +2110,40 @@ mod tests {
     use freminal_common::buffer_states::cluster_table::ClusterTable;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::row_number::RowNumber;
+
+    #[test]
+    fn zoom_wheel_returns_whole_notches_and_keeps_the_remainder() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(0.5), 0);
+        assert_eq!(acc.push(0.75), 1, "1.25 notches: one now, 0.25 kept");
+        assert_eq!(acc.push(0.75), 1, "1.0 notches exactly");
+        assert_eq!(acc.push(-2.5), -2, "downward: sign preserved");
+        assert_eq!(
+            acc.push(-0.5),
+            -1,
+            "the downward remainder of -0.5 is kept and completes a notch"
+        );
+    }
+
+    #[test]
+    fn zoom_wheel_reversal_and_reset_drop_the_remainder() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(0.75), 0);
+        assert_eq!(acc.push(-0.5), 0, "reversed: starts again at -0.5");
+        assert_eq!(acc.push(-0.5), -1);
+
+        assert_eq!(acc.push(0.75), 0);
+        acc.reset();
+        assert_eq!(acc.push(0.25), 0, "reset: 0.25, not 1.0");
+    }
+
+    #[test]
+    fn zoom_wheel_ignores_non_finite_input() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(f32::NAN), 0);
+        assert_eq!(acc.push(f32::INFINITY), 0);
+        assert_eq!(acc.push(1.0), 1, "the accumulator is not poisoned");
+    }
 
     // ── Command-block folding ──────────────────────────────────────────
 
@@ -3941,20 +4047,78 @@ mod tests {
         let mut st = SearchState::default();
         let _ = st.step_corpus(None, extent(100, 1000), 0.0);
         // Reply accepted at once, but the live extent has already moved on.
-        assert_eq!(
-            st.step_corpus(Some(corpus(extent(100, 1000))), extent(101, 1000), 0.016),
-            CorpusRequest::NotNeeded,
+        assert!(
+            matches!(
+                st.step_corpus(Some(corpus(extent(100, 1000))), extent(101, 1000), 0.016),
+                CorpusRequest::RetryAfter(_)
+            ),
             "rate-limited: the last request was 16 ms ago"
         );
         let due = SearchState::CORPUS_REFRESH_INTERVAL_SECONDS;
-        assert_eq!(
+        assert!(matches!(
             st.step_corpus(None, extent(120, 1000), due - 0.001),
-            CorpusRequest::NotNeeded
-        );
+            CorpusRequest::RetryAfter(_)
+        ));
         assert_eq!(
             st.step_corpus(None, extent(120, 1000), due),
             CorpusRequest::Send,
             "the interval has elapsed and the extent advanced"
+        );
+    }
+
+    /// A stale corpus held back by the throttle owes a trailing request: the
+    /// state reports how long until it is due, so the caller can schedule the
+    /// frame that makes it. Without that frame an idle window would never
+    /// catch the search up.
+    #[test]
+    fn a_throttled_request_reports_the_time_remaining() {
+        let mut st = SearchState::default();
+        assert_eq!(
+            st.step_corpus(None, extent(100, 1000), 1.0),
+            CorpusRequest::Send
+        );
+        let _ = st.step_corpus(Some(corpus(extent(100, 1000))), extent(100, 1000), 1.01);
+
+        let CorpusRequest::RetryAfter(remaining) = st.step_corpus(None, extent(105, 1000), 1.1)
+        else {
+            panic!("a stale corpus inside the throttle must report the wait");
+        };
+        let expected = SearchState::CORPUS_REFRESH_INTERVAL_SECONDS - 0.1;
+        assert!(
+            (remaining.as_secs_f64() - expected).abs() < 1e-6,
+            "remaining {remaining:?} should be the throttle left after 0.1 s"
+        );
+
+        // Once that time has passed the request is made, not deferred again.
+        assert_eq!(
+            st.step_corpus(
+                None,
+                extent(105, 1000),
+                1.0 + SearchState::CORPUS_REFRESH_INTERVAL_SECONDS
+            ),
+            CorpusRequest::Send
+        );
+    }
+
+    /// Nothing is owed while a request is in flight or when the corpus is
+    /// current, so an idle search schedules no wake.
+    #[test]
+    fn no_wake_is_owed_when_nothing_is_stale_or_a_request_is_in_flight() {
+        let mut st = SearchState::default();
+        assert_eq!(
+            st.step_corpus(None, extent(0, 50), 0.0),
+            CorpusRequest::Send
+        );
+        assert_eq!(
+            st.step_corpus(None, extent(9, 50), 0.01),
+            CorpusRequest::NotNeeded,
+            "in flight: the reply is what wakes the window"
+        );
+        let _ = st.step_corpus(Some(corpus(extent(9, 50))), extent(9, 50), 0.02);
+        assert_eq!(
+            st.step_corpus(None, extent(9, 50), 0.03),
+            CorpusRequest::NotNeeded,
+            "current corpus: nothing to catch up"
         );
     }
 
@@ -4012,10 +4176,10 @@ mod tests {
         st.corpus_request_failed();
         assert_eq!(st.buffer_request_state, BufferRequestState::Idle);
         // The failed attempt still counts against the rate limit.
-        assert_eq!(
+        assert!(matches!(
             st.step_corpus(None, extent(0, 5), 0.01),
-            CorpusRequest::NotNeeded
-        );
+            CorpusRequest::RetryAfter(_)
+        ));
         assert_eq!(st.step_corpus(None, extent(0, 5), 1.0), CorpusRequest::Send);
     }
 

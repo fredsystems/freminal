@@ -25,7 +25,7 @@ span milestones. Each milestone's tasks live in their own document:
 | Milestone | Codename                                   | Tasks                        | Plan document                                         | Status      |
 | --------- | ------------------------------------------ | ---------------------------- | ----------------------------------------------------- | ----------- |
 | v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151    | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
-| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–157             | `PLAN_VERSION_130_1.md`                               | In progress |
+| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159             | `PLAN_VERSION_130_1.md`                               | In progress |
 | v0.13.2   | New Protocols: Small & Medium              | 103, 141, 142, 143, 144, 145 | `PLAN_VERSION_130_2.md`                               | Planned     |
 | v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 133, 104, 102, 146           | `PLAN_VERSION_130_3.md`                               | Planned     |
 | v0.13.4   | Drag & Drop                                | 105                          | `PLAN_VERSION_130_4.md`                               | Planned     |
@@ -61,14 +61,16 @@ re-decomposed at activation.
 | 151 | Own TERM & Terminfo Distribution            | v0.13.0   | M     | Complete    | 140                                |
 | 134 | Unicode Width & Segmentation Conformance    | v0.13.1   | XL    | Complete    | None                               |
 | 135 | Graphics Protocol Conformance               | v0.13.1   | L     | In progress | 126.2, 129, 130, 131               |
-| 136 | Graphics Placement Model & Z-Layers         | v0.13.1   | XL    | Planned     | 134, 135 part A                    |
+| 136 | Graphics Placement Model & Z-Layers         | v0.13.1   | XL    | In progress | 134, 135 part A                    |
 | 137 | Keyboard Protocol Conformance               | v0.13.1   | XL    | In progress | 128, 131; option (b) decided       |
 | 152 | macOS Option as Alt & Per-Side Alt          | v0.13.1   | M     | Complete    | 147; 137.3–137.4                   |
 | 153 | Cursor-Trail Damage (#592)                  | v0.13.1   | M     | Complete    | 134 (merge order)                  |
-| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | v0.13.1   | S     | Planned     | `main` merged (#594, #595)         |
-| 155 | Missing-Repaint Audit & Fixes (#570)        | v0.13.1   | M     | In progress | None                               |
+| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | v0.13.1   | S     | Complete    | `main` merged (#594, #595)         |
+| 155 | Missing-Repaint Audit & Fixes (#570)        | v0.13.1   | M     | Complete    | None                               |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | v0.13.1   | L     | Planned     | None                               |
 | 157 | Replies While a Window Is Hidden            | v0.13.1   | L     | Planned     | 155                                |
+| 158 | Hidden-Tab Sizing (first-switch flash)      | v0.13.1   | M     | In progress | 154 (shared files)                 |
+| 159 | GUI Anchors Through Reflow                  | v0.13.1   | S     | Planned     | 158                                |
 | 103 | Multiple Cursors                            | v0.13.2   | L     | Planned     | 127, 128, 131, 132, 141            |
 | 141 | Misc Protocol Extensions                    | v0.13.2   | M     | Planned     | 128, 131                           |
 | 142 | Unscroll (`CSI Ps + T`)                     | v0.13.2   | M     | Planned     | 128                                |

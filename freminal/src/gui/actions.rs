@@ -8,7 +8,8 @@ use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
-use super::panes::{Pane, PaneId};
+use super::panes::copy_request::SelectionAfterCopy;
+use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tabs::{Tab, TabManager};
 use super::view_state::{PasteGuardMode, PasteRequest};
 use super::window::PerWindowState;
@@ -87,7 +88,29 @@ pub(super) fn focus_pane_in_tabs(tabs: &mut TabManager, pane: PaneId) -> PaneFoc
     PaneFocusOutcome::Focused
 }
 
+/// What [`PerWindowState::select_all_in_active_pane`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectAllOutcome {
+    /// The active pane's whole visible window is now selected.
+    Selected,
+    /// The active tab has no active pane. Nothing was changed.
+    NoActivePane,
+}
+
 impl PerWindowState {
+    /// Select the visible window of the active pane.
+    ///
+    /// The one definition of Select All, shared by the menu entry and the
+    /// `SelectAll` key binding.
+    pub(super) fn select_all_in_active_pane(&mut self) -> SelectAllOutcome {
+        let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() else {
+            return SelectAllOutcome::NoActivePane;
+        };
+        let snap = pane.arc_swap.load();
+        pane.view_state.selection.select_all(&snap);
+        SelectAllOutcome::Selected
+    }
+
     pub(super) fn close_tab(&mut self, index: usize) {
         // If the tab being closed is the one currently being renamed,
         // clear the rename state so the inline editor doesn't linger on
@@ -168,6 +191,86 @@ impl PerWindowState {
         self.terminal_widget.apply_font_zoom(effective);
         self.invalidate_all_pane_atlases();
     }
+
+    /// Make `pane` the active pane of the active tab.
+    ///
+    /// Sends the usual `FocusChange(false)` to the pane that loses focus and
+    /// `FocusChange(true)` to the pane that gains it. A pane that is already
+    /// active changes nothing and requests nothing.
+    ///
+    /// Every caller runs after the active-pane border and cursor were drawn
+    /// (a click or hover over an inactive pane, the end of a divider drag, a
+    /// directional focus key), so a real switch requests a follow-up frame.
+    pub(super) fn focus_pane_in_active_tab(&mut self, pane: PaneId) {
+        let tab = self.tabs.active_tab_mut();
+        let old_active = tab.active_pane;
+        if old_active == pane {
+            return;
+        }
+        if let Some(old_pane) = tab.pane_tree.find(old_active)
+            && let Err(e) = old_pane.input_tx.send(InputEvent::FocusChange(false))
+        {
+            error!("Failed to send FocusChange(false) to pane {old_active}: {e}");
+        }
+        tab.active_pane = pane;
+        if let Some(new_pane) = tab.pane_tree.find(pane)
+            && let Err(e) = new_pane.input_tx.send(InputEvent::FocusChange(true))
+        {
+            error!("Failed to send FocusChange(true) to pane {pane}: {e}");
+        }
+        self.follow_up.request();
+    }
+
+    /// Take the paste the windowing layer injected for the active pane, if
+    /// any. A taken paste opens the confirm dialog or reaches the PTY after
+    /// the dialog was drawn, so it requests a follow-up frame; no paste
+    /// requests nothing.
+    pub(super) fn take_pending_paste(&mut self) -> Option<super::view_state::PendingPaste> {
+        let pending = self
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .and_then(|pane| pane.view_state.pending_paste.take());
+        if pending.is_some() {
+            self.follow_up.request();
+        }
+        pending
+    }
+
+    /// Take the close-pane request set by the menu or the key binding, and
+    /// say whether one was pending. A pending close changes the pane set
+    /// after it was drawn, so it requests a follow-up frame.
+    pub(super) fn take_pending_close_pane(&mut self) -> PendingClosePane {
+        if std::mem::take(&mut self.pending_close_pane) {
+            self.follow_up.request();
+            PendingClosePane::Pending
+        } else {
+            PendingClosePane::NotPending
+        }
+    }
+
+    /// Take the directional focus request set by a key binding, if any. A
+    /// pending request moves focus after the active border was drawn, so it
+    /// requests a follow-up frame.
+    pub(super) const fn take_pending_focus_direction(
+        &mut self,
+    ) -> Option<freminal_common::keybindings::KeyAction> {
+        let direction = self.pending_focus_direction.take();
+        if direction.is_some() {
+            self.follow_up.request();
+        }
+        direction
+    }
+}
+
+/// Whether a close-pane request was pending when
+/// [`PerWindowState::take_pending_close_pane`] ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingClosePane {
+    /// A close-pane request was pending and is now consumed.
+    Pending,
+    /// No close-pane request was pending.
+    NotPending,
 }
 
 impl super::FreminalGui {
@@ -278,23 +381,7 @@ impl super::FreminalGui {
             });
 
         if let Some((new_id, _)) = best {
-            let new_id = *new_id;
-            let tab = win.tabs.active_tab_mut();
-            let old_id = tab.active_pane;
-
-            if let Some(old_pane) = tab.pane_tree.find(old_id)
-                && let Err(e) = old_pane.input_tx.send(InputEvent::FocusChange(false))
-            {
-                error!("Failed to send FocusChange(false) to pane {old_id}: {e}");
-            }
-
-            tab.active_pane = new_id;
-
-            if let Some(new_pane) = tab.pane_tree.find(new_id)
-                && let Err(e) = new_pane.input_tx.send(InputEvent::FocusChange(true))
-            {
-                error!("Failed to send FocusChange(true) to pane {new_id}: {e}");
-            }
+            win.focus_pane_in_active_tab(*new_id);
         }
     }
 
@@ -303,6 +390,12 @@ impl super::FreminalGui {
         action: super::TabBarAction,
         win: &mut PerWindowState,
     ) {
+        // The menu and tab bar were drawn before this action applies, so any
+        // real action leaves them showing the old state until the next frame.
+        if !matches!(action, super::TabBarAction::None) {
+            win.follow_up.request();
+        }
+
         match action {
             super::TabBarAction::NewTab => self.spawn_new_tab(win),
             super::TabBarAction::SwitchTo(i) => {
@@ -407,7 +500,14 @@ impl super::FreminalGui {
                 }) {
                     error!("Menu Copy: failed to send ExtractSelection to PTY: {e}");
                 } else {
-                    pane.pending_copy = true;
+                    // Register the copy now, with the selection as it is at
+                    // this send: the pane may not be drawn for several frames
+                    // (background tab, hidden by a zoom), and a selection made
+                    // meanwhile must not be mistaken for the one copied.
+                    pane.view_state.copy_request.begin(
+                        SelectionAfterCopy::ClearIfUnchanged(pane.view_state.selection.clone()),
+                        std::time::Instant::now(),
+                    );
                 }
             }
             KeyAction::Paste => {
@@ -418,12 +518,9 @@ impl super::FreminalGui {
                 all_deferred_actions.push(KeyAction::Paste);
             }
             KeyAction::SelectAll => {
-                let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() else {
+                if win.select_all_in_active_pane() == SelectAllOutcome::NoActivePane {
                     warn!("Menu SelectAll: active tab has no active pane");
-                    return;
-                };
-                let snap = pane.arc_swap.load();
-                pane.view_state.selection.select_all(&snap);
+                }
             }
             // Everything else (OpenSearch, SaveLayout, etc.) needs full GUI
             // state — route through the existing deferred-action pipeline.
@@ -431,13 +528,82 @@ impl super::FreminalGui {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// Dispatch a key action that could not run at the input layer.
+    ///
+    /// Every action is applied after the frame's menu bar, tab bar and panes
+    /// were drawn, so [`Self::apply_deferred_action`] requests a follow-up
+    /// frame for each one that changed anything. `ReloadConfig` (which
+    /// schedules a wake for the theme's PTY round trip) and the paste
+    /// actions (which ask the windowing layer for the clipboard) need the
+    /// window handle, so they are handled here and every other action is
+    /// delegated.
     pub(super) fn dispatch_deferred_action(
         &mut self,
         action: freminal_common::keybindings::KeyAction,
         win: &mut PerWindowState,
         window_id: super::WindowId,
         handle: &freminal_windowing::WindowHandle<'_>,
+    ) {
+        if matches!(
+            action,
+            freminal_common::keybindings::KeyAction::ReloadConfig
+        ) {
+            // Re-read config.toml from disk and broadcast every derived
+            // state change to every pane in every window.  Toast-reports
+            // success or failure; leaves the live config unchanged on
+            // parse error.  See `reload_config_from_disk` for details.
+            //
+            // `win` is out of `self.windows` for this frame, so it is
+            // passed through; the map alone would miss the window the
+            // user triggered the reload from. The same goes for the OS
+            // window's Option-as-Alt setting, set below.
+            self.reload_config_from_disk(handle, Some(&mut *win));
+            // A failed reload leaves `self.config` unchanged, so
+            // re-applying the policy already in effect is harmless.
+            handle.set_option_as_alt(
+                window_id,
+                super::settings_dispatch::option_as_alt_for(
+                    self.config.keyboard.macos_option_as_alt,
+                ),
+            );
+            // The theme reaches this window's chrome via the PTY
+            // round-trip; `apply_new_config`'s follow-up repaint covers
+            // only the windows in the map.
+            handle.request_repaint_after(window_id, std::time::Duration::from_millis(50));
+            win.follow_up.request();
+            return;
+        }
+        if let Some(mode) = paste_mode_requested_by(action) {
+            // The paste itself lands in a later frame, injected by the
+            // windowing layer, which schedules that frame.
+            Self::request_paste(win, window_id, handle, mode);
+            return;
+        }
+        self.apply_deferred_action(action, win, window_id);
+        if action == freminal_common::keybindings::KeyAction::ToggleMenuBar {
+            // `win` is out of the map; every other window re-lays out around
+            // the bar too.
+            for &other in self.windows.keys() {
+                handle.request_repaint(other);
+            }
+        }
+    }
+
+    /// Apply a deferred key action to `win`, requesting a follow-up frame
+    /// when it changed anything.
+    ///
+    /// The request is made after the match so the arms that change nothing
+    /// (an action the input layer already handled, or one with no active
+    /// pane to act on) return early without it: a key press that does nothing
+    /// must not cost a frame. `KeyAction::ReloadConfig` is handled by
+    /// [`Self::dispatch_deferred_action`], which owns the window handle it
+    /// needs, and so are the paste actions.
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn apply_deferred_action(
+        &mut self,
+        action: freminal_common::keybindings::KeyAction,
+        win: &mut PerWindowState,
+        window_id: super::WindowId,
     ) {
         use freminal_common::keybindings::KeyAction;
 
@@ -480,7 +646,7 @@ impl super::FreminalGui {
             | KeyAction::FoldAll
             | KeyAction::UnfoldAll
             | KeyAction::CopyLastCommandOutput
-            | KeyAction::CopyCommandOutputAtCursor => {}
+            | KeyAction::CopyCommandOutputAtCursor => return,
             KeyAction::NextTab => {
                 win.tabs.next_tab();
                 if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
@@ -725,13 +891,21 @@ impl super::FreminalGui {
                 }
             }
             KeyAction::Paste | KeyAction::PasteUnsafe => {
-                if let Some(mode) = paste_mode_requested_by(action) {
-                    Self::request_paste(win, window_id, handle, mode);
+                trace!(
+                    "{action:?} reached apply_deferred_action (it is handled by \
+                     dispatch_deferred_action, which owns the window handle)"
+                );
+                return;
+            }
+            KeyAction::SelectAll => {
+                if win.select_all_in_active_pane() == SelectAllOutcome::NoActivePane {
+                    return;
                 }
             }
+            // Session-only: see `menu_bar_visibility` for why the toggle is
+            // kept out of the config.
+            KeyAction::ToggleMenuBar => self.toggle_menu_bar(),
             KeyAction::Copy
-            | KeyAction::SelectAll
-            | KeyAction::ToggleMenuBar
             | KeyAction::ScrollPageUp
             | KeyAction::ScrollPageDown
             | KeyAction::ScrollToTop
@@ -742,6 +916,7 @@ impl super::FreminalGui {
                 trace!(
                     "Unexpected deferred key action (should be handled at input layer): {action:?}"
                 );
+                return;
             }
             KeyAction::SaveLayout => {
                 // The name is provided by the inline prompt in the Layouts menu
@@ -813,30 +988,15 @@ impl super::FreminalGui {
                 }
             }
             KeyAction::ReloadConfig => {
-                // Re-read config.toml from disk and broadcast every derived
-                // state change to every pane in every window.  Toast-reports
-                // success or failure; leaves the live config unchanged on
-                // parse error.  See `reload_config_from_disk` for details.
-                //
-                // `win` is out of `self.windows` for this frame, so it is
-                // passed through; the map alone would miss the window the
-                // user triggered the reload from. The same goes for the OS
-                // window's Option-as-Alt setting, set below.
-                self.reload_config_from_disk(handle, Some(&mut *win));
-                // A failed reload leaves `self.config` unchanged, so
-                // re-applying the policy already in effect is harmless.
-                handle.set_option_as_alt(
-                    window_id,
-                    super::settings_dispatch::option_as_alt_for(
-                        self.config.keyboard.macos_option_as_alt,
-                    ),
+                trace!(
+                    "ReloadConfig reached apply_deferred_action (it is handled by \
+                     dispatch_deferred_action, which owns the window handle)"
                 );
-                // The theme reaches this window's chrome via the PTY
-                // round-trip; `apply_new_config`'s follow-up repaint covers
-                // only the windows in the map.
-                handle.request_repaint_after(window_id, std::time::Duration::from_millis(50));
+                return;
             }
         }
+
+        win.follow_up.request();
     }
 
     /// Ask the windowing layer for a paste into `window_id`, remembering how
@@ -896,14 +1056,19 @@ impl super::FreminalGui {
     /// snapshot. Used both for the `Safe` fast path and when the user confirms
     /// a flagged paste via the dialog. A send failure (dead PTY) is logged, not
     /// fatal.
-    pub(super) fn send_paste_to_active_pane(win: &PerWindowState, payload: String) {
-        let tab = win.tabs.active_tab();
-        let destinations = paste_destinations(tab, tab.active_pane);
-        if destinations.is_empty() {
+    ///
+    /// A paste for a held pane's ended program is not sent: it marks the pane
+    /// to close, and the next frame closes it.
+    pub(super) fn send_paste_to_active_pane(win: &mut PerWindowState, payload: String) {
+        let tab = win.tabs.active_tab_mut();
+        let source = tab.active_pane;
+        let Some(life) = Self::send_paste_from(tab, source, payload) else {
             warn!("Paste: active tab has no active pane");
             return;
-        }
-        Self::send_paste_to_panes(&destinations, payload);
+        };
+        // The close is performed by the next frame's dead-pane poll, so make
+        // sure that frame runs.
+        win.follow_up.request_for_held_close(life);
     }
 
     /// Send `payload` to the specific pane identified by `target`, regardless
@@ -916,20 +1081,41 @@ impl super::FreminalGui {
     /// the wrong pane. If the target pane no longer exists (it
     /// was closed while the dialog was open) the paste is dropped with a log.
     pub(super) fn send_paste_to_target(
-        win: &PerWindowState,
+        win: &mut PerWindowState,
         target: super::paste_guard::PasteTarget,
         payload: String,
     ) {
-        let Some(tab) = win.tabs.iter().find(|t| t.id == target.tab_id) else {
+        let Some(tab) = win.tabs.iter_mut().find(|t| t.id == target.tab_id) else {
             warn!("Paste: target tab no longer exists; dropping paste");
             return;
         };
-        let destinations = paste_destinations(tab, target.pane_id);
-        if destinations.is_empty() {
+        let Some(life) = Self::send_paste_from(tab, target.pane_id, payload) else {
             warn!("Paste: target pane no longer exists; dropping paste");
             return;
+        };
+        win.follow_up.request_for_held_close(life);
+    }
+
+    /// Deliver a paste the user made on pane `source` of `tab`: to `source`
+    /// and, when the tab has broadcast input on, to every other pane of the
+    /// tab.
+    ///
+    /// The held-pane gate applies to `source` only, the pane the user pasted
+    /// into: a paste for a held pane sends nothing to any pane and marks the
+    /// pane to close. A broadcast destination that is held is not gated; the
+    /// PTY thread drops what it is sent.
+    ///
+    /// Returns `None` when `source` is not a pane of `tab`, otherwise the life
+    /// of `source` after the gate.
+    fn send_paste_from(tab: &mut Tab, source: PaneId, payload: String) -> Option<PaneLife> {
+        let pane = tab.pane_tree.find_mut(source)?;
+        if pane.gate_input() == PaneInputGate::CloseHeldPane {
+            return Some(pane.life);
         }
+        let life = pane.life;
+        let destinations = paste_destinations(tab, source);
         Self::send_paste_to_panes(&destinations, payload);
+        Some(life)
     }
 
     /// Send `payload` to each of `panes`, every one wrapped for bracketed paste
@@ -1079,6 +1265,7 @@ mod tests {
             clipboard_rx,
             search_buffer_rx,
             pty_dead_rx,
+            life: crate::gui::panes::PaneLife::Running,
             command_event_rx,
             recent_commands: std::collections::VecDeque::new(),
             history_seed: crate::gui::shell_history::new_seeded_history(),
@@ -1087,7 +1274,6 @@ mod tests {
             command_texts: std::collections::HashMap::new(),
             title: format!("pane-{pane_id}"),
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
             view_state: ViewState::new(),
             echo_off: Arc::new(AtomicBool::new(false)),
@@ -1519,12 +1705,83 @@ mod tests {
             assert_eq!(received(&f.other_tab.1), Vec::<Vec<u8>>::new());
         }
 
+        /// Force the life state of tab 0's pane `pane_id`.
+        fn set_life(f: &mut Fixture, pane_id: PaneId, life: crate::gui::panes::PaneLife) {
+            if let Some(pane) = f.win.tabs.active_tab_mut().pane_tree.find_mut(pane_id) {
+                pane.life = life;
+            }
+        }
+
+        fn life_of(f: &Fixture, pane_id: PaneId) -> Option<crate::gui::panes::PaneLife> {
+            f.win
+                .tabs
+                .active_tab()
+                .pane_tree
+                .find(pane_id)
+                .map(|pane| pane.life)
+        }
+
+        #[test]
+        fn a_paste_into_a_held_source_pane_sends_nothing_to_any_broadcast_pane() {
+            use crate::gui::panes::PaneLife;
+            let mut f = Fixture::new();
+            f.set_broadcast(0);
+            let source = f.active.0;
+            set_life(&mut f, source, PaneLife::Held);
+
+            FreminalGui::send_paste_to_active_pane(&mut f.win, SAFE.to_owned());
+
+            assert_eq!(f.tab_received(), nothing_received());
+            assert_eq!(life_of(&f, source), Some(PaneLife::CloseRequested));
+            assert_eq!(
+                f.win.follow_up,
+                crate::gui::follow_up_frame::FollowUpFrame::Needed,
+                "the frame that closes the pane is requested"
+            );
+        }
+
+        #[test]
+        fn a_held_broadcast_destination_is_not_gated_by_a_paste_into_another_pane() {
+            use crate::gui::panes::PaneLife;
+            let mut f = Fixture::new();
+            f.set_broadcast(0);
+            let held = f.plain.0;
+            set_life(&mut f, held, PaneLife::Held);
+
+            FreminalGui::send_paste_to_active_pane(&mut f.win, SAFE.to_owned());
+
+            assert_eq!(f.tab_received(), ls_per_pane());
+            assert_eq!(
+                life_of(&f, held),
+                Some(PaneLife::Held),
+                "the held destination is not asked to close"
+            );
+            assert_eq!(
+                f.win.follow_up,
+                crate::gui::follow_up_frame::FollowUpFrame::NotNeeded
+            );
+        }
+
+        #[test]
+        fn a_confirmed_paste_for_a_held_target_closes_it_and_sends_nothing() {
+            use crate::gui::panes::PaneLife;
+            let mut f = Fixture::new();
+            let target = f.target_in_tab(0, f.raw.0);
+            let held = f.raw.0;
+            set_life(&mut f, held, PaneLife::Held);
+
+            FreminalGui::send_paste_to_target(&mut f.win, target, SAFE.to_owned());
+
+            assert_eq!(f.tab_received(), nothing_received());
+            assert_eq!(life_of(&f, held), Some(PaneLife::CloseRequested));
+        }
+
         #[test]
         fn a_bypassed_paste_fans_out_without_the_guard() {
             let mut f = Fixture::new();
             f.set_broadcast(0);
 
-            FreminalGui::send_paste_to_active_pane(&f.win, FLAGGED.to_owned());
+            FreminalGui::send_paste_to_active_pane(&mut f.win, FLAGGED.to_owned());
 
             let [active, plain, raw, eight_bit] = f.tab_received();
             assert_eq!(active, vec![b"\x1b[200~echo a\necho b\n\x1b[201~".to_vec()]);
@@ -1561,7 +1818,7 @@ mod tests {
             // was open.
             let target = f.target_in_tab(0, f.raw.0);
 
-            FreminalGui::send_paste_to_target(&f.win, target, SAFE.to_owned());
+            FreminalGui::send_paste_to_target(&mut f.win, target, SAFE.to_owned());
 
             assert_eq!(f.tab_received(), ls_per_pane());
             assert_eq!(received(&f.other_tab.1), Vec::<Vec<u8>>::new());
@@ -1569,10 +1826,10 @@ mod tests {
 
         #[test]
         fn a_confirmed_paste_uses_the_broadcast_state_at_send_time() {
-            let f = Fixture::new();
+            let mut f = Fixture::new();
             let target = f.target_in_tab(0, f.raw.0);
 
-            FreminalGui::send_paste_to_target(&f.win, target, SAFE.to_owned());
+            FreminalGui::send_paste_to_target(&mut f.win, target, SAFE.to_owned());
 
             let [active, plain, raw, eight_bit] = f.tab_received();
             assert_eq!(raw, vec![b"ls".to_vec()]);
@@ -1586,7 +1843,7 @@ mod tests {
             f.set_broadcast(0);
             let target = f.target_in_tab(1, f.other_tab.0);
 
-            FreminalGui::send_paste_to_target(&f.win, target, SAFE.to_owned());
+            FreminalGui::send_paste_to_target(&mut f.win, target, SAFE.to_owned());
 
             assert_eq!(f.tab_received(), nothing_received());
             assert_eq!(
@@ -1603,7 +1860,7 @@ mod tests {
             let gone = PaneIdGenerator::new(900).next_id();
             let target = f.target_in_tab(0, gone);
 
-            FreminalGui::send_paste_to_target(&f.win, target, SAFE.to_owned());
+            FreminalGui::send_paste_to_target(&mut f.win, target, SAFE.to_owned());
 
             assert_eq!(f.tab_received(), nothing_received());
         }
@@ -1624,5 +1881,523 @@ mod tests {
             assert!(!ids.contains(&f.other_tab.0));
             assert!(paste_destinations(tab, f.other_tab.0).is_empty());
         }
+    }
+}
+
+/// The follow-up frame each post-draw step owes. Every test drives the real
+/// production method on a real window built by the shared fixture; the window
+/// handle cannot be built outside an event loop, so the final conversion of
+/// the request into a repaint (`flush_follow_up_frame`) is covered only by
+/// its `take()` contract in `follow_up_frame`.
+#[cfg(test)]
+mod follow_up_tests {
+    use freminal_common::config::Config;
+    use freminal_common::keybindings::KeyAction;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_windowing::WindowId;
+
+    use super::PendingClosePane;
+    use crate::gui::follow_up_frame::FollowUpFrame;
+    use crate::gui::panes::PaneIdGenerator;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::view_state::PendingPaste;
+    use crate::gui::window::PerWindowState;
+    use crate::gui::{FreminalGui, TabBarAction};
+
+    fn window_id() -> WindowId {
+        WindowId::for_test(1)
+    }
+
+    /// An app with one window of `tabs` tabs, and that window taken out of the
+    /// app's map the way `update()` holds it for the frame.
+    fn app_with_window(tabs: u64) -> (FreminalGui, PerWindowState) {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[tabs]);
+        let win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        (gui, win)
+    }
+
+    /// The follow-up state after `action`, leaving the window with none owed.
+    fn follow_up_after(
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        action: KeyAction,
+    ) -> FollowUpFrame {
+        assert_eq!(
+            win.follow_up,
+            FollowUpFrame::NotNeeded,
+            "setup: idle window"
+        );
+        gui.apply_deferred_action(action, win, window_id());
+        win.follow_up.take()
+    }
+
+    #[test]
+    fn zoom_keys_apply_the_zoom_and_request_the_frame_that_shows_it() {
+        let (mut gui, mut win) = app_with_window(1);
+        let base = gui.config.font.size;
+
+        for (action, expected_size) in [
+            (KeyAction::ZoomIn, base + 1.0),
+            (KeyAction::ZoomOut, base),
+            (KeyAction::ZoomIn, base + 1.0),
+            (KeyAction::ZoomReset, base),
+        ] {
+            assert_eq!(
+                follow_up_after(&mut gui, &mut win, action),
+                FollowUpFrame::Needed,
+                "{action:?} changes the font size after the panes were drawn"
+            );
+            let effective = win
+                .tabs
+                .active_tab()
+                .active_pane()
+                .map(|pane| pane.view_state.effective_font_size(base));
+            assert_eq!(effective, Some(expected_size), "{action:?}");
+            // The widget already runs at the new size, so the next frame's
+            // own zoom sync reports no change: the repaint of the rebuilt
+            // content depends on this dispatch having invalidated it.
+            assert!(
+                !win.terminal_widget.apply_font_zoom(expected_size),
+                "{action:?}: the widget is already at the new size"
+            );
+        }
+    }
+
+    #[test]
+    fn deferred_actions_that_change_displayed_state_each_request_a_frame() {
+        let (mut gui, mut win) = app_with_window(2);
+
+        for action in [
+            KeyAction::OpenSettings,
+            KeyAction::ForceClose,
+            KeyAction::CloseTab,
+            KeyAction::NextTab,
+            KeyAction::PrevTab,
+            KeyAction::SwitchToTab1,
+            KeyAction::SwitchToTab2,
+            KeyAction::MoveTabLeft,
+            KeyAction::MoveTabRight,
+            KeyAction::OpenSearch,
+            KeyAction::ShowCommandHistory,
+            KeyAction::SearchNext,
+            KeyAction::SearchPrev,
+            KeyAction::NewWindow,
+            KeyAction::QuitAll,
+            KeyAction::RenameTab,
+            KeyAction::ClosePane,
+            KeyAction::FocusPaneLeft,
+            KeyAction::ResizePaneLeft,
+            KeyAction::ResizePaneRight,
+            KeyAction::ResizePaneUp,
+            KeyAction::ResizePaneDown,
+            KeyAction::ZoomPane,
+            KeyAction::ToggleBroadcastInput,
+            KeyAction::SelectAll,
+            KeyAction::ToggleMenuBar,
+        ] {
+            assert_eq!(
+                follow_up_after(&mut gui, &mut win, action),
+                FollowUpFrame::Needed,
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bound_select_all_selects_the_active_pane_like_the_menu() {
+        let (mut gui, mut win) = app_with_window(1);
+        let has_selection = |win: &PerWindowState| {
+            win.tabs.active_tab().active_pane().is_some_and(|pane| {
+                let selection = &pane.view_state.selection;
+                selection.anchor.is_some() && selection.end.is_some()
+            })
+        };
+        assert!(!has_selection(&win), "setup: nothing selected");
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::SelectAll),
+            FollowUpFrame::Needed
+        );
+        assert!(has_selection(&win), "the bound key selects everything");
+
+        // The menu entry reaches the same helper and ends in the same state.
+        if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
+            pane.view_state.selection.clear();
+        }
+        assert!(!has_selection(&win));
+        let mut deferred = Vec::new();
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::SelectAll, &mut deferred);
+        assert!(has_selection(&win));
+        assert!(deferred.is_empty(), "Select All is applied directly");
+    }
+
+    #[test]
+    fn bound_toggle_menu_bar_flips_the_session_state_and_not_the_config() {
+        use crate::gui::menu_bar_visibility::MenuBarVisibility;
+
+        let (mut gui, mut win) = app_with_window(1);
+        let configured = gui.config.ui.hide_menu_bar;
+        let baseline = gui.applied_preview.clone();
+        assert_eq!(gui.menu_bar_visibility(), MenuBarVisibility::Shown);
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::ToggleMenuBar),
+            FollowUpFrame::Needed
+        );
+        assert_eq!(gui.menu_bar_visibility(), MenuBarVisibility::Hidden);
+        assert_eq!(gui.config.ui.hide_menu_bar, configured, "never in config");
+        assert_eq!(gui.applied_preview, baseline, "preview baseline untouched");
+
+        follow_up_after(&mut gui, &mut win, KeyAction::ToggleMenuBar);
+        assert_eq!(gui.menu_bar_visibility(), MenuBarVisibility::Shown);
+        assert_eq!(gui.config.ui.hide_menu_bar, configured);
+    }
+
+    #[test]
+    fn deferred_actions_the_input_layer_already_handled_request_nothing() {
+        let (mut gui, mut win) = app_with_window(1);
+
+        for action in [
+            KeyAction::ClearScrollback,
+            KeyAction::FoldPreviousCommand,
+            KeyAction::FoldAll,
+            KeyAction::UnfoldAll,
+            KeyAction::CopyLastCommandOutput,
+            KeyAction::CopyCommandOutputAtCursor,
+            // A copy with no selection and a scroll with nothing to scroll
+            // are returned to the deferred queue by the input layer; they
+            // change nothing and must not cost a frame.
+            KeyAction::Copy,
+            KeyAction::ScrollPageUp,
+            KeyAction::ScrollPageDown,
+            KeyAction::ScrollToTop,
+            KeyAction::ScrollToBottom,
+            KeyAction::ScrollLineUp,
+            KeyAction::ScrollLineDown,
+            KeyAction::LoadLayout,
+        ] {
+            assert_eq!(
+                follow_up_after(&mut gui, &mut win, action),
+                FollowUpFrame::NotNeeded,
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_window_owes_no_frame() {
+        let (_gui, win) = app_with_window(1);
+        assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
+    }
+
+    #[test]
+    fn every_tab_bar_action_requests_a_frame_and_none_does_not() {
+        let (gui, mut win) = app_with_window(2);
+
+        gui.dispatch_tab_bar_action(TabBarAction::None, &mut win);
+        assert_eq!(
+            win.follow_up,
+            FollowUpFrame::NotNeeded,
+            "an idle tab bar costs no frame"
+        );
+
+        let actions: [(&str, TabBarAction); 6] = [
+            ("SwitchTo", TabBarAction::SwitchTo(1)),
+            ("BeginRename", TabBarAction::BeginRename(0)),
+            (
+                "CommitRename",
+                TabBarAction::CommitRename(0, "renamed".to_owned()),
+            ),
+            ("CancelRename", TabBarAction::CancelRename),
+            ("ClearCustomName", TabBarAction::ClearCustomName(0)),
+            ("Reorder", TabBarAction::Reorder { from: 0, to: 1 }),
+        ];
+        for (name, action) in actions {
+            gui.dispatch_tab_bar_action(action, &mut win);
+            assert_eq!(win.follow_up.take(), FollowUpFrame::Needed, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_pending_paste_is_taken_with_a_frame_and_an_empty_queue_requests_none() {
+        let (_gui, mut win) = app_with_window(1);
+
+        assert!(win.take_pending_paste().is_none());
+        assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
+
+        if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
+            pane.view_state.pending_paste = Some(PendingPaste {
+                text: "ls".to_owned(),
+                origin_guard_mode: crate::gui::view_state::PasteGuardMode::Enforced,
+            });
+        }
+        let taken = win.take_pending_paste();
+
+        assert_eq!(taken.map(|paste| paste.text), Some("ls".to_owned()));
+        assert_eq!(win.follow_up, FollowUpFrame::Needed);
+        assert!(win.take_pending_paste().is_none(), "taken exactly once");
+    }
+
+    #[test]
+    fn a_pending_close_pane_is_taken_with_a_frame_and_none_requests_none() {
+        let (_gui, mut win) = app_with_window(1);
+
+        assert_eq!(win.take_pending_close_pane(), PendingClosePane::NotPending);
+        assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
+
+        win.pending_close_pane = true;
+        assert_eq!(win.take_pending_close_pane(), PendingClosePane::Pending);
+        assert_eq!(win.follow_up, FollowUpFrame::Needed);
+        assert_eq!(
+            win.take_pending_close_pane(),
+            PendingClosePane::NotPending,
+            "taken exactly once"
+        );
+    }
+
+    #[test]
+    fn a_pending_focus_direction_is_taken_with_a_frame_and_none_requests_none() {
+        let (_gui, mut win) = app_with_window(1);
+
+        assert!(win.take_pending_focus_direction().is_none());
+        assert_eq!(win.follow_up, FollowUpFrame::NotNeeded);
+
+        win.pending_focus_direction = Some(KeyAction::FocusPaneRight);
+        assert_eq!(
+            win.take_pending_focus_direction(),
+            Some(KeyAction::FocusPaneRight)
+        );
+        assert_eq!(win.follow_up, FollowUpFrame::Needed);
+        assert!(win.take_pending_focus_direction().is_none());
+    }
+
+    #[test]
+    fn switching_the_active_pane_requests_a_frame_and_the_same_pane_does_not() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        let (current, rx) = &panes[0][0];
+
+        win.focus_pane_in_active_tab(*current);
+        assert_eq!(
+            win.follow_up,
+            FollowUpFrame::NotNeeded,
+            "the pane is already active"
+        );
+        assert!(rx.try_recv().is_err(), "no focus event for no change");
+
+        // A split cannot be built headlessly, so the pane being focused is
+        // one the tree does not hold: the bookkeeping still switches and the
+        // pane that loses focus is told.
+        let other = PaneIdGenerator::new(300).next_id();
+        win.focus_pane_in_active_tab(other);
+
+        assert_eq!(win.follow_up, FollowUpFrame::Needed);
+        assert_eq!(win.tabs.active_tab().active_pane, other);
+        match rx.try_recv() {
+            Ok(InputEvent::FocusChange(false)) => {}
+            other => panic!("expected FocusChange(false), got {other:?}"),
+        }
+    }
+}
+
+/// The Edit menu's Copy registers its copy with the selection as it was when
+/// the request was sent, however long the pane then goes undrawn.
+#[cfg(test)]
+mod menu_copy_tests {
+    use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_common::config::Config;
+    use freminal_common::keybindings::KeyAction;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_windowing::WindowId;
+
+    use crate::gui::FreminalGui;
+    use crate::gui::panes::copy_request::{CopyPoll, PaneCopyOutcome, poll_all_panes};
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::view_state::{LogicalCell, SelectionState};
+    use crate::gui::window::PerWindowState;
+
+    fn selection(anchor_row: u64, end_row: u64) -> SelectionState {
+        SelectionState {
+            anchor: Some(LogicalCell {
+                col: 0,
+                row: RowNumber::new(anchor_row),
+            }),
+            end: Some(LogicalCell {
+                col: 4,
+                row: RowNumber::new(end_row),
+            }),
+            ..SelectionState::default()
+        }
+    }
+
+    #[test]
+    fn menu_copy_compares_against_the_selection_at_send_time() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (pane_id, input_rx) = &panes[0][0];
+        let (reply_tx, reply_rx) = crossbeam_channel::unbounded::<String>();
+        {
+            let pane = win
+                .tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("active pane");
+            pane.clipboard_rx = reply_rx;
+            pane.view_state.selection = selection(1, 2);
+        }
+
+        let mut deferred = Vec::new();
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::Copy, &mut deferred);
+
+        assert!(deferred.is_empty(), "Copy is applied directly");
+        assert!(
+            matches!(input_rx.try_recv(), Ok(InputEvent::ExtractSelection { .. })),
+            "the request is sent"
+        );
+        // The copy is in flight from the moment of the send, with no frame
+        // having drawn the pane in between.
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane");
+        assert!(pane.view_state.copy_request.is_in_flight());
+
+        // The user selects something else before the pane is next drawn,
+        // and the reply then arrives.
+        pane.view_state.selection = selection(7, 9);
+        reply_tx.send("copied text".to_owned()).unwrap();
+
+        let outcomes = poll_all_panes(&mut win.tabs, std::time::Instant::now());
+
+        assert_eq!(
+            outcomes,
+            vec![PaneCopyOutcome {
+                pane_id: *pane_id,
+                poll: CopyPoll::Copied("copied text".to_owned()),
+            }]
+        );
+        let pane = win.tabs.active_tab().active_pane().expect("active pane");
+        assert_eq!(
+            pane.view_state.selection.anchor.map(|cell| cell.row),
+            Some(RowNumber::new(7)),
+            "the newer selection survives the copy of the older one"
+        );
+    }
+
+    #[test]
+    fn menu_copy_clears_the_selection_it_copied() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_pane_id, _input_rx) = &panes[0][0];
+        let (reply_tx, reply_rx) = crossbeam_channel::unbounded::<String>();
+        {
+            let pane = win
+                .tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("active pane");
+            pane.clipboard_rx = reply_rx;
+            pane.view_state.selection = selection(1, 2);
+        }
+
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::Copy, &mut Vec::new());
+        reply_tx.send("copied text".to_owned()).unwrap();
+        poll_all_panes(&mut win.tabs, std::time::Instant::now());
+
+        let pane = win.tabs.active_tab().active_pane().expect("active pane");
+        assert!(!pane.view_state.selection.has_selection());
+    }
+
+    /// The window's only pane, with its life state forced to `life`.
+    fn set_active_pane_life(win: &mut PerWindowState, life: crate::gui::panes::PaneLife) {
+        win.tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane")
+            .life = life;
+    }
+
+    #[test]
+    fn paste_to_a_running_pane_is_sent() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_pane_id, input_rx) = &panes[0][0];
+
+        FreminalGui::send_paste_to_active_pane(&mut win, "ls".to_owned());
+
+        assert!(matches!(
+            input_rx.try_recv(),
+            Ok(InputEvent::Key(bytes)) if bytes == b"ls"
+        ));
+        assert_eq!(
+            win.follow_up,
+            crate::gui::follow_up_frame::FollowUpFrame::NotNeeded,
+            "a delivered paste owes no extra frame"
+        );
+    }
+
+    #[test]
+    fn paste_to_a_held_pane_closes_it_and_sends_nothing() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_pane_id, input_rx) = &panes[0][0];
+        set_active_pane_life(&mut win, crate::gui::panes::PaneLife::Held);
+
+        FreminalGui::send_paste_to_active_pane(&mut win, "ls".to_owned());
+
+        assert!(input_rx.try_recv().is_err(), "nothing reaches the PTY");
+        let pane = win.tabs.active_tab().active_pane().expect("active pane");
+        assert_eq!(pane.life, crate::gui::panes::PaneLife::CloseRequested);
+        assert_eq!(
+            win.follow_up,
+            crate::gui::follow_up_frame::FollowUpFrame::Needed,
+            "the frame that closes the pane is requested"
+        );
+    }
+
+    #[test]
+    fn a_bound_action_still_dispatches_on_a_held_pane() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_pane_id, input_rx) = &panes[0][0];
+        set_active_pane_life(&mut win, crate::gui::panes::PaneLife::Held);
+        win.tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane")
+            .view_state
+            .selection = selection(1, 2);
+
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::Copy, &mut Vec::new());
+
+        let events: Vec<InputEvent> = input_rx.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, InputEvent::ExtractSelection { .. })),
+            "copy still asks the PTY thread for the selection: {events:?}"
+        );
+        let pane = win.tabs.active_tab().active_pane().expect("active pane");
+        assert_eq!(
+            pane.life,
+            crate::gui::panes::PaneLife::Held,
+            "a bound action does not close the pane"
+        );
     }
 }
