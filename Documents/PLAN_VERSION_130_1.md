@@ -7384,4 +7384,5 @@ apply (the GUI reads snapshots; nothing new is shared).
 
 **Placement.** Lane C, after Task 158 (same resize area). Decomposed when it starts. Tests:
 a selection, a last click and a context-menu target each survive a width change at the right
-cells, in both directions.
+cells, in both directions, including anchors held in a hidden tab's pane (Task 158 reflows hidden
+panes in the background, so they hit this more often than before).
