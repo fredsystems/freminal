@@ -6132,9 +6132,6 @@ User-visible keyboard changes, collected for the v0.13.1 release notes as each l
   `paste` under `[keybindings]`).
 - (137.21) Ctrl+Shift+V no longer pastes into freminal's own text fields (settings, rename,
   search); Ctrl+V does there. In the terminal, Ctrl+Shift+V pastes as before.
-- (137.21) Ctrl+Shift+V paste on Wayland child windows now reads the clipboard the same way
-  the old Ctrl+V shortcut did, so it works there (it previously relied on a path that is
-  unreliable on Wayland).
 - (137.18) With NumLock on, the numeric keypad types digits even when an application enables
   the application keypad (`smkx`), matching xterm's default. The keypad `.` (NumLock on) types
   `.` there too, instead of `ESC O n`.
