@@ -2948,9 +2948,7 @@ impl TerminalHandler {
             },
         };
 
-        self.buffer
-            .image_store_mut()
-            .insert_protocol_retained(inline_image.clone());
+        self.buffer.insert_image(inline_image.clone());
 
         // `I=` always creates a new image (already given a fresh id above,
         // since a bare `I=<n>` has no `i=`) — record it as the newest image
@@ -5896,10 +5894,7 @@ mod tests {
         data.extend_from_slice(&placeholder_with_row_col(0, 1));
         handler.handle_data(&data);
 
-        // The cells are text, not image cells.
-        let row0 = &handler.buffer().rows()[0];
-        assert!(!row0.cells()[0].has_image());
-        assert!(!row0.cells()[1].has_image());
+        // The cells are text.
         assert_eq!(cell_text(&handler, (0, 0)), placeholder_text(&[0, 0]));
         assert_eq!(cell_text(&handler, (0, 1)), placeholder_text(&[0, 1]));
 
@@ -6197,10 +6192,7 @@ mod tests {
 
         handler.handle_data(&placeholder_with_row_col(0, 0));
 
-        // The cell holds the placeholder text, is no image cell, and draws
-        // no image.
-        let row0 = &handler.buffer().rows()[0];
-        assert!(!row0.cells()[0].has_image());
+        // The cell holds the placeholder text and draws no image.
         assert_eq!(cell_text(&handler, (0, 0)), placeholder_text(&[0, 0]));
         assert!(placeholder_runs(&handler).is_empty());
         assert!(placeholder_cell(&handler, (0, 0)).is_none());
@@ -6615,9 +6607,7 @@ mod tests {
         })
     }
 
-    /// Whether the active screen's store holds any placement. A kitty
-    /// placement stamps no cell, so this is the question `has_any_image_cell`
-    /// used to answer.
+    /// Whether the active screen's store holds any placement.
     fn has_any_placement(handler: &TerminalHandler) -> bool {
         !handler.buffer().placements().is_empty()
     }
@@ -6831,9 +6821,6 @@ mod tests {
             resolved_origin(&child),
             (parent_row.offset(1), parent_col + 2)
         );
-
-        // A kitty placement stamps no cell: the store is the only record.
-        assert!(!handler.buffer().has_any_image_cell());
     }
 
     /// Regression test: the stored placement's origin must be the TRUE
@@ -13651,10 +13638,7 @@ mod tests {
         for &(fill, gap_ms) in extra_frames {
             image.push_frame(std::sync::Arc::new(vec![fill; 16]), gap_ms);
         }
-        handler
-            .buffer_mut()
-            .image_store_mut()
-            .insert_protocol_retained(image);
+        handler.buffer_mut().insert_image(image);
         while rx.try_recv().is_ok() {}
         (handler, rx)
     }
@@ -13708,10 +13692,7 @@ mod tests {
             .expect("image 42 is stored")
             .clone();
         edit(&mut image);
-        handler
-            .buffer_mut()
-            .image_store_mut()
-            .insert_protocol_retained(image);
+        handler.buffer_mut().insert_image(image);
     }
 
     #[test]
@@ -14059,10 +14040,7 @@ mod tests {
             .clone();
         image.push_frame(std::sync::Arc::new(vec![10; 16]), 0);
         image.push_frame(std::sync::Arc::new(vec![20; 16]), 0);
-        handler
-            .buffer_mut()
-            .image_store_mut()
-            .insert_protocol_retained(image);
+        handler.buffer_mut().insert_image(image);
         while rx.try_recv().is_ok() {}
 
         handler.handle_kitty_graphics(delete_frames_cmd(
@@ -15602,10 +15580,7 @@ mod tests {
         let mut copy = stored_42(handler).clone();
         copy.id = id;
         copy.frames.clear();
-        handler
-            .buffer_mut()
-            .image_store_mut()
-            .insert_protocol_retained(copy);
+        handler.buffer_mut().insert_image(copy);
     }
 
     // ------------------------------------------------------------------
@@ -17792,10 +17767,7 @@ mod tests {
             .expect("image 5 stored")
             .clone();
         with_frame.push_frame(std::sync::Arc::new(vec![0; 16]), 40);
-        handler
-            .buffer_mut()
-            .image_store_mut()
-            .insert_protocol_retained(with_frame);
+        handler.buffer_mut().insert_image(with_frame);
         assert!(placements_showing_image(&handler, 5) > 0);
         assert!(stored_placement(&handler, 5).is_some());
         assert!(handler.buffer().virtual_placement_for(5, 3).is_some());
@@ -19511,7 +19483,6 @@ mod placement_size_tests {
             .map(|p| (p.size.cols, p.size.rows))
             .collect();
         assert_eq!(footprints, [(8, 2)]);
-        assert!(!handler.buffer().has_any_image_cell());
         // The cursor is on the row below the footprint.
         assert_eq!(handler.cursor_pos().y, 2);
     }

@@ -65,8 +65,6 @@ mod flatten;
 #[cfg(test)]
 mod image_alt_screen_tests;
 #[cfg(test)]
-mod image_cell_trim_tests;
-#[cfg(test)]
 mod image_clip_tests;
 #[cfg(test)]
 mod image_cursor_rule_tests;
@@ -455,13 +453,6 @@ pub struct Buffer {
     /// with the screen exactly as [`Self::image_store`] is.
     pub(in crate::buffer) placements: PlacementStore,
 
-    /// Total number of cells across all rows that carry an image placement.
-    ///
-    /// Maintained incrementally so the row scans that look for image cells can
-    /// short-circuit in O(1) when no images are present (the overwhelmingly
-    /// common case).
-    pub(in crate::buffer) image_cell_count: usize,
-
     /// Logical row numbers where OSC 133 `PromptStart` markers fired.
     ///
     /// Stable [`RowNumber`]s: eviction never rewrites them. Marks are appended
@@ -564,8 +555,6 @@ pub struct ParkedScreen {
     pub(in crate::buffer) image_store: ImageStore,
     /// The screen's image placements.
     pub(in crate::buffer) placements: PlacementStore,
-    /// The screen's image cell count.
-    pub(in crate::buffer) image_cell_count: usize,
     /// The screen's compressed scrollback blocks. Always empty for
     /// the alternate screen.
     pub(in crate::buffer) blocks: HashMap<BlockId, BlockSlot>,
@@ -955,11 +944,6 @@ impl Buffer {
     /// `CSI 122 C`, then the final character, and relies on autowrap alone to
     /// step to the next row. With the clear, every such row lost every cell
     /// except the two it explicitly wrote.
-    ///
-    /// `image_cell_count` is therefore left alone as well: no cells are
-    /// discarded here, so nothing has left the grid to account for. Image
-    /// cells that the wrapping text does overwrite are debited by the normal
-    /// write path.
     fn reuse_row_as_softwrap(&mut self, row_idx: usize) {
         let row = &mut self.rows[row_idx];
         row.origin = RowOrigin::SoftWrap;
@@ -4262,9 +4246,8 @@ mod scrollback_limit_tests {
 mod image_tests {
     use super::images::native_size;
     use super::*;
-    use crate::image_store::{ImagePlacement, ImageProtocol, InlineImage, next_image_id};
+    use crate::image_store::{ImageProtocol, InlineImage, next_image_id};
     use crate::placement_store::{PlacementAnchor, PlacementSelector, VirtualPolicy};
-    use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
     use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
     use std::sync::Arc;
 
@@ -4339,7 +4322,6 @@ mod image_tests {
         );
         assert_eq!((placement.size.cols, placement.size.rows), (3, 2));
         assert_eq!(placement.protocol, ImageProtocol::Sixel);
-        assert_eq!(buf.image_cell_count, 0, "no cell carries an image");
         assert!(buf.image_store().contains(img_id));
     }
 
@@ -4396,9 +4378,7 @@ mod image_tests {
             },
         );
 
-        // Both placements exist, and a kitty placement stamps no cell.
         assert_eq!(buf.placements().len(), 2);
-        assert_eq!(count_image_cells(&buf, img_id), 0);
 
         // Remove the z=0 placement at its cell (row 0, col 0).
         let removed = buf.remove_placements_matching(
@@ -4476,7 +4456,6 @@ mod image_tests {
                 VirtualPolicy::Keep,
             );
             assert_eq!(removed.image_ids(), vec![id]);
-            assert_eq!(count_image_cells(&buf, id), 0);
             assert!(buf.image_store().contains(id), "data is the caller's");
         }
         assert_eq!(
@@ -4569,7 +4548,6 @@ mod image_tests {
         let mut expected = vec![sixel_id, kitty_id];
         expected.sort_unstable();
         assert_eq!(ids, expected);
-        assert_eq!(buf.image_cell_count, 0);
         assert!(buf.image_store().contains(sixel_id));
         assert!(buf.image_store().contains(kitty_id));
         buf.debug_assert_invariants();
@@ -5113,108 +5091,6 @@ mod image_tests {
         assert_eq!(is_placed(&buf, id2), buf.image_store().contains(id2));
     }
 
-    // ── Row::set_image_cell ──────────────────────────────────────────
-
-    #[test]
-    fn set_image_cell_extends_row_if_needed() {
-        let mut row = Row::new(10);
-        assert_eq!(row.cells(), []);
-
-        let placement = ImagePlacement {
-            image_id: 42,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        row.set_image_cell(5, placement.clone(), FormatTag::default());
-
-        // Row should have been extended to at least 6 cells.
-        assert!(row.cells().len() >= 6);
-        let cell = &row.cells()[5];
-        assert!(cell.has_image());
-        assert_eq!(cell.image_placement().unwrap(), &placement);
-    }
-
-    #[test]
-    fn set_image_cell_beyond_width_is_noop() {
-        let mut row = Row::new(5);
-        let placement = ImagePlacement {
-            image_id: 42,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        // Column 10 is beyond width 5 — should be a no-op.
-        row.set_image_cell(10, placement, FormatTag::default());
-        assert_eq!(row.cells(), []);
-    }
-
-    // ── Cell image accessors ─────────────────────────────────────────
-
-    #[test]
-    fn cell_image_accessors() {
-        // Normal cell has no image.
-        let cell = Cell::new(
-            TChar::Ascii(b'A'),
-            FormatTag::default(),
-            CellWidth::Single,
-            WidthSource::Natural,
-        );
-        assert!(!cell.has_image());
-        assert!(cell.image_placement().is_none());
-
-        // Image cell has a placement.
-        let placement = ImagePlacement {
-            image_id: 99,
-            col_in_image: 1,
-            row_in_image: 2,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let img_cell = Cell::image_cell(placement.clone(), FormatTag::default());
-        assert!(img_cell.has_image());
-        assert_eq!(img_cell.image_placement().unwrap(), &placement);
-    }
-
-    #[test]
-    fn cell_clear_image() {
-        let placement = ImagePlacement {
-            image_id: 99,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let mut cell = Cell::image_cell(placement, FormatTag::default());
-        assert!(cell.has_image());
-
-        cell.clear_image();
-        assert!(!cell.has_image());
-        assert!(cell.image_placement().is_none());
-    }
-
     // ── place_image pre-clear: replacing a larger image with a smaller one ──
 
     #[test]
@@ -5239,23 +5115,36 @@ mod image_tests {
         assert_eq!(buf.placements().len(), 1);
     }
 
-    // ── Atomic image invalidation on text overwrite ─────────────────
+    #[test]
+    fn resize_height_alt_shrink_removes_the_placements_of_drained_rows() {
+        let mut buf = Buffer::new(10, 4);
+        buf.enter_fresh_alternate();
 
-    /// Helper: count cells referencing a given image id across the buffer.
-    fn count_image_cells(buf: &Buffer, image_id: u64) -> usize {
-        let mut count = 0;
-        for row in &buf.rows {
-            for cell in row.cells() {
-                if cell
-                    .image_placement()
-                    .is_some_and(|p| p.image_id == image_id)
-                {
-                    count += 1;
-                }
-            }
-        }
-        count
+        // A one-row sixel on row 0 (drained by the shrink) and one on row 2
+        // (kept, and moved up to row 0).
+        let drained = place_sixel(&mut buf, 2, 1);
+        buf.cursor.pos.y = 2;
+        buf.cursor.pos.x = 0;
+        let kept = place_sixel(&mut buf, 2, 1);
+        assert!(is_placed(&buf, drained) && is_placed(&buf, kept));
+
+        // Shrink from 4 to 2: rows 0 and 1 are drained.
+        let _ = buf.set_size(10, 2, 0);
+
+        assert_eq!(buf.rows.len(), 2);
+        assert!(!is_placed(&buf, drained), "its row is gone");
+        assert!(
+            !buf.image_store().contains(drained),
+            "and its data is freed"
+        );
+        assert!(
+            is_placed(&buf, kept),
+            "a placement on a surviving row stays"
+        );
+        buf.debug_assert_invariants();
     }
+
+    // ── Atomic image invalidation on text overwrite ─────────────────
 
     #[test]
     fn insert_text_over_image_deletes_the_whole_placement() {
@@ -8481,7 +8370,6 @@ mod column_scroll_and_misc_tests {
 #[cfg(test)]
 mod resize_and_insert_tests {
     use super::*;
-    use crate::image_store::{ImagePlacement, ImageProtocol};
     use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
     use freminal_common::buffer_states::{
         buffer_type::BufferType, format_tag::FormatTag, modes::decawm::Decawm, tchar::TChar,
@@ -8493,21 +8381,6 @@ mod resize_and_insert_tests {
 
     fn cell_char(buf: &Buffer, row: usize, col: usize) -> TChar {
         *buf.rows[row].resolve_cell(col).tchar()
-    }
-
-    fn make_placement(image_id: u64) -> ImagePlacement {
-        ImagePlacement {
-            image_id,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        }
     }
 
     // ── `resize_height`: alternate buffer shrink ──
@@ -8535,23 +8408,6 @@ mod resize_and_insert_tests {
         // Cursor Y adjusted from 2 to 0
         assert_eq!(buf.cursor.pos.y, 0);
         assert_eq!(offset, 0);
-    }
-
-    #[test]
-    fn resize_height_alt_shrink_adjusts_image_count() {
-        let mut buf = Buffer::new(10, 4);
-        buf.enter_fresh_alternate();
-
-        // Place image cells in rows 0 and 1 (which will be drained on shrink).
-        buf.set_image_cell_at(0, 0, make_placement(1), FormatTag::default());
-        buf.set_image_cell_at(0, 1, make_placement(1), FormatTag::default());
-        buf.set_image_cell_at(1, 0, make_placement(2), FormatTag::default());
-        assert_eq!(buf.image_cell_count, 3);
-
-        // Shrink from 4 to 2 — drains rows 0 and 1 (3 image cells).
-        let _ = buf.resize_height(2, 0);
-        assert_eq!(buf.image_cell_count, 0);
-        assert_eq!(buf.rows.len(), 2);
     }
 
     // ── `preserve_scrollback_anchor` ──
@@ -8942,17 +8798,6 @@ mod resize_and_insert_tests {
         assert_eq!(buf.cursor.pos.y, 0);
     }
 
-    // ── `set_image_cell_at` out-of-bounds ──
-
-    #[test]
-    fn set_image_cell_at_out_of_bounds_is_noop() {
-        let mut buf = Buffer::new(10, 5);
-        assert_eq!(buf.image_cell_count, 0);
-        // Row 10 doesn't exist (only 0-4).
-        buf.set_image_cell_at(10, 0, make_placement(1), FormatTag::default());
-        assert_eq!(buf.image_cell_count, 0);
-    }
-
     #[test]
     fn kind_reports_the_active_screen() {
         let mut buf = Buffer::new(10, 5);
@@ -9057,75 +8902,6 @@ mod resize_and_insert_tests {
     }
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// image_clearing_tests — the cell-driven clear shared with the sixel/iTerm2 sweep
-// ════════════════════════════════════════════════════════════════════════════
-
-#[cfg(test)]
-mod image_clearing_tests {
-    use super::*;
-    use crate::image_store::{ImagePlacement, ImageProtocol};
-    use freminal_common::buffer_states::format_tag::FormatTag;
-
-    fn make_placement(image_id: u64, image_number: Option<u32>, z_index: i32) -> ImagePlacement {
-        ImagePlacement {
-            image_id,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number,
-            placement_id: None,
-            z_index,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        }
-    }
-
-    fn place(buf: &mut Buffer, row: usize, col: usize, id: u64) {
-        buf.set_image_cell_at(row, col, make_placement(id, None, 0), FormatTag::default());
-    }
-
-    /// Create an alternate buffer with exactly `height` rows — guaranteed row access.
-    fn alt_buf(width: usize, height: usize) -> Buffer {
-        let mut buf = Buffer::new(width, height);
-        buf.enter_fresh_alternate();
-        buf
-    }
-
-    // ── `has_any_image_cell` ──
-
-    #[test]
-    fn has_any_image_cell_empty() {
-        let buf = alt_buf(10, 5);
-        assert!(!buf.has_any_image_cell());
-    }
-
-    #[test]
-    fn has_any_image_cell_with_images() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 0, 0, 1);
-        assert!(buf.has_any_image_cell());
-    }
-
-    // ── `clear_image_placements_by_id` ──
-
-    #[test]
-    fn clear_by_id_only_clears_matching() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 0, 0, 1);
-        place(&mut buf, 0, 1, 1);
-        place(&mut buf, 1, 0, 2);
-        assert_eq!(buf.image_cell_count, 3);
-
-        buf.clear_image_placements_by_id(1);
-        assert_eq!(buf.image_cell_count, 1);
-        assert!(!buf.rows[0].cells()[0].has_image());
-        assert!(!buf.rows[0].cells()[1].has_image());
-        assert!(buf.rows[1].cells()[0].has_image());
-    }
-}
-
 #[cfg(test)]
 mod coverage_gap_tests {
     use super::images::native_size;
@@ -9136,25 +8912,6 @@ mod coverage_gap_tests {
         let mut buf = Buffer::new(width, height);
         buf.enter_fresh_alternate();
         buf
-    }
-
-    /// Helper to place an image cell at (row, col) with a given fake `image_id`
-    fn place_image(buf: &mut Buffer, row: usize, col: usize, id: u64) {
-        use crate::image_store::{ImagePlacement, ImageProtocol};
-        let placement = ImagePlacement {
-            image_id: id,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        buf.rows[row].set_image_cell(col, placement, FormatTag::default());
-        buf.image_cell_count += 1;
     }
 
     /// Record a sixel placement of `cols` x `rows` cells with its top-left cell
@@ -9296,12 +9053,13 @@ mod coverage_gap_tests {
         // Place an image in a scrollback row
         let visible_start = buf.rows.len().saturating_sub(3);
         if visible_start > 0 {
-            place_image(&mut buf, 0, 0, 1);
-            let count_before = buf.image_cell_count;
-            assert_eq!(count_before, 1);
+            let id = sixel_at(&mut buf, 0, 0, (1, 1));
+            assert_eq!(buf.placements().len(), 1);
 
             buf.erase_scrollback();
-            assert_eq!(buf.image_cell_count, 0);
+
+            assert!(buf.placements().is_empty());
+            assert!(!buf.image_store().contains(id));
         }
     }
 
@@ -9769,8 +9527,10 @@ mod coverage_gap_tests {
                 size: native_size(3, 1),
             },
         );
-        // Should have placed at most 1 cell (col 4; cols 5+ out of bounds)
-        assert!(buf.image_cell_count <= 1);
+        // One placement, recorded at col 4: it is clipped to the screen only
+        // when drawn.
+        assert_eq!(buf.placements().len(), 1);
+        buf.debug_assert_invariants();
     }
 
     // ── visible_as_tchars_and_tags: NewLine tag path ───────────────────
@@ -9898,44 +9658,6 @@ mod coverage_gap_tests {
         // Cursor should be valid
         let cy = buf.cursor.pos.y;
         assert!(cy < buf.rows.len(), "Cursor should be within buffer");
-    }
-
-    // ── DECLRMM column scroll with images ───────────────────────────────
-
-    #[test]
-    fn column_scroll_up_with_images_adjusts_count() {
-        // scroll_slice_up_columns in a DECLRMM region with image cells should
-        // adjust image_cell_count (lines 2336-2384).
-        let mut buf = alt_buf(10, 5);
-        buf.set_declrmm(Declrmm::Enabled);
-        buf.set_left_right_margins(2, 8); // 1-based → left=1, right=7 (0-based)
-
-        // Place image cells in the DECLRMM region
-        place_image(&mut buf, 1, 3, 100);
-        place_image(&mut buf, 2, 3, 101);
-        let images_before = buf.image_cell_count;
-        assert!(images_before >= 2);
-
-        // Trigger scroll_slice_up_columns: scroll within the left/right margins
-        buf.scroll_slice_up_columns(1, 3, 1, 7);
-
-        // Image cell count should be adjusted (some may be lost in the scroll)
-        assert!(buf.image_cell_count <= images_before);
-    }
-
-    #[test]
-    fn column_scroll_down_with_images_adjusts_count() {
-        let mut buf = alt_buf(10, 5);
-        buf.set_declrmm(Declrmm::Enabled);
-        buf.set_left_right_margins(2, 8);
-
-        place_image(&mut buf, 1, 3, 200);
-        place_image(&mut buf, 2, 3, 201);
-        let images_before = buf.image_cell_count;
-        assert!(images_before >= 2);
-
-        buf.scroll_slice_down_columns(1, 3, 1, 7);
-        assert!(buf.image_cell_count <= images_before);
     }
 
     // ── scroll_slice_up_columns boundary validation ─────────────────────

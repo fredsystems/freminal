@@ -203,7 +203,6 @@ fn clear_alternate_screen_gives_blank_rows_with_fresh_higher_numbers() {
         numbers.windows(2).all(|pair| pair[0] < pair[1]),
         "row numbers are unique and ascending: {numbers:?}"
     );
-    assert_eq!(buf.image_cell_count, 0);
     assert!(!buf.image_store().contains(id), "alt image store emptied");
     buf.debug_assert_invariants();
 }
@@ -250,7 +249,6 @@ fn a_cleared_re_entry_renumbers_past_the_parked_store() {
     for i in 0..4 {
         assert_eq!(row_text(&buf, i), "", "row {i} is blank");
     }
-    assert_eq!(buf.image_cell_count, 0);
     assert!(!buf.image_store().contains(id), "alt image store emptied");
     buf.debug_assert_invariants();
 }
@@ -749,7 +747,6 @@ fn a_parked_row_in_the_wrong_namespace_trips_the_invariant_check() {
     let parked = buf.parked_alternate.as_mut().unwrap();
     parked.rows =
         crate::buffer::RowStore::from_rows_at(RowNumber::ZERO, (0..4).map(|_| Row::new(20)));
-    parked.image_cell_count = 0;
 
     buf.debug_assert_invariants();
 }
@@ -811,7 +808,6 @@ fn resizing_the_primary_clips_the_parked_alternate_width() {
     let parked = buf.parked_alternate.as_ref().unwrap();
     assert_eq!(parked.rows.len(), 4);
     assert!(parked.rows.iter().all(|row| row.max_width() == 6));
-    assert_eq!(parked.image_cell_count, 0, "the clipped image cells went");
     buf.debug_assert_invariants();
 
     buf.switch_to_alternate();
@@ -831,7 +827,6 @@ fn resizing_the_primary_shrinks_the_parked_alternate_height() {
 
     let parked = buf.parked_alternate.as_ref().unwrap();
     assert_eq!(parked.rows.len(), 2);
-    assert_eq!(parked.image_cell_count, 0, "the image row was trimmed");
     buf.debug_assert_invariants();
 
     // An alternate screen keeps its bottom rows on a shrink.

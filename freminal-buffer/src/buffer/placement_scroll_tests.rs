@@ -79,8 +79,7 @@ fn put_image(
     (row, col): (usize, usize),
     (cols, rows): (usize, usize),
 ) {
-    buf.image_store_mut()
-        .insert_protocol_retained(image(id, cols, rows));
+    buf.insert_image(image(id, cols, rows));
     buf.place_image_at(
         id,
         row,
@@ -382,8 +381,7 @@ fn a_clip_that_reaches_the_height_removes_the_placement() {
 fn a_fully_clipped_placement_is_never_stored() {
     let mut buf = screen(10, 4);
     let id = next_image_id();
-    buf.image_store_mut()
-        .insert_protocol_retained(image(id, 2, 2));
+    buf.insert_image(image(id, 2, 2));
 
     buf.record_placement(Placement {
         key: PlacementKey {

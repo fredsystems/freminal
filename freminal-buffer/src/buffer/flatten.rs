@@ -50,7 +50,6 @@ use freminal_common::buffer_states::{
     url::Url,
 };
 
-use crate::image_store::ImagePlacement;
 use crate::placement_store::{
     PlaceholderRun, PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement,
     RowClip,
@@ -83,26 +82,6 @@ pub struct AutoUrlRange {
     /// group of rows needs the group-level URL redetection in
     /// `Buffer::refresh_row_cache_and_refine_wrapped_urls`.
     pub touches_row_end: bool,
-}
-
-/// One image-placement annotation captured at flatten time for a single
-/// cell within a row's flat character stream.
-///
-/// `char_index` is a post-continuation-skip index — aligned with the
-/// enclosing [`RowCacheEntry::chars`], not the row's raw column index — so
-/// it can be compared directly against another flatten's `RowImageCell`s
-/// without re-deriving the alignment. `placement` is the cell's full
-/// [`ImagePlacement`], compared field-for-field rather than reduced to
-/// `image_id`, so a change to any field (including `z_index`, which does
-/// not affect which pixels are sourced but does affect layering) is
-/// visible to the epoch comparison.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RowImageCell {
-    /// Character index into the row's `chars` (post-continuation-skip)
-    /// that this image placement occupies.
-    pub char_index: usize,
-    /// The full image placement stamped on that cell.
-    pub placement: ImagePlacement,
 }
 
 /// Per-row flatten cache entry.
@@ -165,42 +144,19 @@ pub struct RowCacheEntry {
     /// `set_cursor_line_width` marks the row dirty, so this is always
     /// refreshed in the same pass that rebuilds the rest of the entry.
     pub line_width: LineWidth,
-    /// What the row holds for images, or `None` for the nearly-all rows that
+    /// What the row holds for graphics, or `None` for the nearly-all rows that
     /// hold none. See [`RowGraphics`].
     ///
-    /// Behind one pointer so the per-row cost of an image-free row is a single
+    /// Behind one pointer so the per-row cost of a row without graphics is a single
     /// word: the cache holds an entry for every retained row, so its size is a
     /// hot-path cost (see the size test).
     graphics: Option<Box<RowGraphics>>,
 }
 
-/// The image-related parts of a [`RowCacheEntry`], present only for a row that
-/// has an image cell or a Unicode placeholder cell.
+/// The graphics-related parts of a [`RowCacheEntry`], present only for a row
+/// that has a Unicode placeholder cell.
 #[derive(Debug, Clone)]
 pub struct RowGraphics {
-    /// The row's image placements, one entry per cell that carries
-    /// [`crate::cell::Cell::image_placement`], as of the flatten that built
-    /// this entry.
-    ///
-    /// Like `line_width` above, this contributes *nothing* to
-    /// the merged `chars`/`tags` output — [`Cell::image_cell`] stamps a
-    /// cell's *value* as `TChar::Space` under whatever tag is passed, so an
-    /// image placed over cells that already hold literal spaces under an
-    /// identical tag leaves `chars`/`tags` byte-identical. It is captured
-    /// purely so the per-row content epoch comparison at the merge output
-    /// can see an image-placement change, which alters what the row renders
-    /// as without altering a single character or tag. Without it the epoch
-    /// would under-report an image placed over (or cleared from)
-    /// already-blank cells — exactly the defect the image-placement
-    /// epoch tests pin.
-    ///
-    /// Every `set_image_cell_at` / `place_image` / `place_image_at` /
-    /// `clear_image_placements_*` site in `images.rs` sets `row.dirty` and
-    /// clears the row's cache entry, so this is always refreshed in the same pass
-    /// that rebuilds the rest of the entry.
-    ///
-    /// [`Cell::image_cell`]: crate::cell::Cell::image_cell
-    pub images: Box<[RowImageCell]>,
     /// The row's Unicode placeholder cells with their omitted values
     /// inherited, as of the flatten that built this entry.
     ///
@@ -210,8 +166,8 @@ pub struct RowGraphics {
     /// entry. Which virtual placement each cell names is *not* part of it: that
     /// depends on the placement store and is looked up when runs are built.
     ///
-    /// A boxed slice for the same reason as `wide_heads`; it is empty (and
-    /// allocation-free) for every row without a placeholder.
+    /// A boxed slice for the same reason as `wide_heads`; it is never empty
+    /// (a row without a placeholder has no `RowGraphics` at all).
     pub placeholders: Box<[ResolvedPlaceholder]>,
 }
 
@@ -230,13 +186,6 @@ impl RowCacheEntry {
             line_width: LineWidth::Normal,
             graphics: None,
         }
-    }
-
-    /// The row's image cells (see `RowGraphics::images`); empty for a row
-    /// without any.
-    #[must_use]
-    pub fn images(&self) -> &[RowImageCell] {
-        self.graphics.as_ref().map_or(&[], |g| &g.images)
     }
 
     /// The row's resolved placeholder cells (see
@@ -412,18 +361,10 @@ fn placement_marks(
 }
 
 impl RowGraphics {
-    /// The graphics of a row with these image cells and placeholders, or
-    /// `None` when it has neither.
-    fn of(
-        images: Vec<RowImageCell>,
-        placeholders: Box<[ResolvedPlaceholder]>,
-    ) -> Option<Box<Self>> {
-        (!images.is_empty() || !placeholders.is_empty()).then(|| {
-            Box::new(Self {
-                images: images.into_boxed_slice(),
-                placeholders,
-            })
-        })
+    /// The graphics of a row with these placeholders, or `None` when it has
+    /// none.
+    fn of(placeholders: Box<[ResolvedPlaceholder]>) -> Option<Box<Self>> {
+        (!placeholders.is_empty()).then(|| Box::new(Self { placeholders }))
     }
 }
 
@@ -634,23 +575,12 @@ pub(in crate::buffer) struct MergeCache {
     /// to compare the new one against. Never handed out, so unlike the four
     /// result vectors it needs no `Arc`.
     row_line_widths: Vec<LineWidth>,
-    /// The image placements each row in this merge was rendered with, one
-    /// entry per entry in `row_offsets`.
-    ///
-    /// The image-placement counterpart to `row_line_widths` above: retained
-    /// solely as the previous-frame half of the epoch comparison. An image
-    /// placement changes what a row renders as without appearing in
-    /// `chars`/`tags` at all (`Cell::image_cell` stamps the cell's value as
-    /// plain `TChar::Space`), so without keeping the old value there is
-    /// nothing to compare the new one against. Plain `Vec`, not `Arc` —
-    /// like `row_line_widths` it is never handed out.
-    row_images: Vec<Vec<RowImageCell>>,
     /// The placement marks each row in this merge was rendered with, one entry
     /// per entry in `row_offsets` (or no entries at all when no placement
     /// touched the window).
     ///
-    /// The placement-store counterpart to `row_images`: the previous-frame half
-    /// of the epoch comparison, derived per merge from the resolved placement
+    /// The placement-store counterpart to `row_line_widths`: the previous-frame
+    /// half of the epoch comparison, derived per merge from the resolved placement
     /// list and deliberately not part of the per-row cache entries, because a
     /// placement change dirties no row.
     row_placements: RowPlacementMarks,
@@ -776,20 +706,16 @@ impl<'a> MergedWindow<'a> {
 }
 
 /// The full comparison basis for one window row: its rendered characters,
-/// its rendered tags, its [`LineWidth`], its image cells, and the placements
-/// that cover it.
+/// its rendered tags, its [`LineWidth`], and the placements that cover it.
 ///
-/// `line_width`, `images` and `placements` are carried separately because they
-/// are the parts of "what this row renders as" that never appear in
-/// `chars`/`tags` — `Cell::image_cell` stamps an image cell's *value* as plain
-/// `TChar::Space`, so an image placement change is invisible to `chars` and
-/// `tags` alike, and a placement held only by the placement store is invisible
-/// to the cells too.
+/// `line_width` and `placements` are carried separately because they are the
+/// parts of "what this row renders as" that never appear in `chars`/`tags`: a
+/// placement is held only by the placement store, so a change to it is
+/// invisible to the cells.
 #[derive(Clone, Copy)]
 struct RowRenderBasis<'a> {
     window: MergedWindow<'a>,
     line_widths: &'a [LineWidth],
-    images: &'a [Vec<RowImageCell>],
     placements: &'a [Vec<PlacementMark>],
 }
 
@@ -814,10 +740,6 @@ impl RowRenderBasis<'_> {
         };
 
         if self.line_widths.get(row) != other.line_widths.get(row) {
-            return false;
-        }
-
-        if self.images.get(row) != other.images.get(row) {
             return false;
         }
 
@@ -1180,8 +1102,8 @@ impl Buffer {
     /// position `r` changed since the previous flatten of the same window —
     /// where "rendered content" means the merged characters, the merged
     /// format tags (compared row-relative, so a length change earlier in the
-    /// window does not alias), the row's [`LineWidth`], and the row's image
-    /// placements (an image placement can change what a row
+    /// window does not alias), the row's [`LineWidth`], and the row's
+    /// placements (a placement can change what a row
     /// renders as without appearing in the merged characters or tags at
     /// all). A row that was *written to* with identical bytes does **not**
     /// change its epoch; that distinction is the entire point, because
@@ -1259,21 +1181,6 @@ impl Buffer {
             .iter()
             .flatten()
             .map(|entry| entry.line_width)
-            .collect()
-    }
-
-    /// The image placements of each populated row cache entry, in window
-    /// order.
-    ///
-    /// Aligned with `row_offsets`: [`Self::merge_rows_range`] pushes a
-    /// `row_offsets` entry only for `Some` cache entries, and this skips
-    /// `None` entries for the same reason, so index `r` refers to the same
-    /// row in both.
-    fn collect_row_images(cache: &[Option<RowCacheEntry>]) -> Vec<Vec<RowImageCell>> {
-        cache
-            .iter()
-            .flatten()
-            .map(|entry| entry.images().to_vec())
             .collect()
     }
 
@@ -1628,7 +1535,6 @@ impl Buffer {
         });
 
         let row_line_widths = Self::collect_row_line_widths(cache);
-        let row_images = Self::collect_row_images(cache);
         let next_basis = RowRenderBasis {
             window: MergedWindow {
                 chars: &chars,
@@ -1637,7 +1543,6 @@ impl Buffer {
                 row_offsets: &row_offsets,
             },
             line_widths: &row_line_widths,
-            images: &row_images,
             placements: &placements.marks,
         };
         let previous_basis = merge_cache.as_ref().map(|cached| {
@@ -1645,7 +1550,6 @@ impl Buffer {
                 RowRenderBasis {
                     window: MergedWindow::from_cache(cached),
                     line_widths: &cached.row_line_widths,
-                    images: &cached.row_images,
                     placements: &cached.row_placements,
                 },
                 &cached.row_epochs[..],
@@ -1670,7 +1574,6 @@ impl Buffer {
             url_tag_indices: Arc::clone(&url_tag_indices),
             row_epochs: Arc::from(row_epochs),
             row_line_widths,
-            row_images,
             placements_generation: placements.generation,
             row_placements: placements.marks,
         });
@@ -2375,7 +2278,6 @@ impl Buffer {
         let mirror_capacity = if auto_detect { cell_count } else { 0 };
         let mut bytes: Vec<u8> = Vec::with_capacity(mirror_capacity);
         let mut byte_to_char: Vec<u32> = Vec::with_capacity(mirror_capacity);
-        let mut images: Vec<RowImageCell> = Vec::new();
         let mut placeholder_cells: Vec<PlaceholderCell<'_>> = Vec::new();
 
         for (col, cell) in row.characters().iter().enumerate() {
@@ -2392,17 +2294,6 @@ impl Buffer {
             }
             if cell.is_head() {
                 wide_heads.push(char_idx);
-            }
-
-            // `Cell::image_cell` always constructs with
-            // `CellRole::Narrow`, so an image cell is never
-            // skipped by the `continue` above — `char_idx` here is exactly
-            // the index this placement occupies in `chars`.
-            if let Some(placement) = cell.image_placement() {
-                images.push(RowImageCell {
-                    char_index: char_idx,
-                    placement: placement.clone(),
-                });
             }
 
             // Build the byte mirror in the same pass when auto-detect is on.
@@ -2478,10 +2369,7 @@ impl Buffer {
             auto_urls,
             tail_could_be_wrapped_scheme,
             line_width: row.line_width,
-            graphics: RowGraphics::of(
-                images,
-                resolve_placeholder_cells(&placeholder_cells, clusters),
-            ),
+            graphics: RowGraphics::of(resolve_placeholder_cells(&placeholder_cells, clusters)),
         }
     }
 
@@ -3191,9 +3079,8 @@ mod extended_window_tests {
 #[cfg(test)]
 mod scrollback_eviction_tests {
     use crate::buffer::Buffer;
-    use crate::image_store::{ImagePlacement, ImageProtocol};
     use crate::row::Row;
-    use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+    use freminal_common::buffer_states::tchar::TChar;
 
     fn text(s: &str) -> Vec<TChar> {
         s.chars().map(TChar::from).collect()
@@ -3334,57 +3221,6 @@ mod scrollback_eviction_tests {
             tags1, tags2,
             "re-detected URL tags must match the original detection exactly"
         );
-    }
-
-    #[test]
-    fn image_opt_out_row_is_not_evicted_by_scrollback_flatten() {
-        let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
-
-        // Stamp an image cell into row 0 before it scrolls into history —
-        // image rows opt out of compaction (`CompactRow::from_row`), so this
-        // row must stay `Live` all the way through.
-        let placement = ImagePlacement {
-            image_id: 1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        buf.set_image_cell_at(0, 0, placement, FormatTag::default());
-        buf.handle_lf();
-        buf.handle_cr();
-        push_numbered_lines(&mut buf, 20);
-
-        let visible_start = buf.visible_window_start(0);
-        assert!(visible_start > 0, "test needs the image row in scrollback");
-        assert!(
-            !buf.rows[0].is_compact(),
-            "an image row must never be compacted, even in scrollback"
-        );
-
-        let _ = buf.scrollback_as_tchars_and_tags(0);
-
-        // Eviction only targets `is_compact()` rows; a Live (opt-out) row's
-        // cache is left untouched.
-        assert!(
-            buf.rows.cache()[0].is_some(),
-            "a non-compact (image) scrollback row's cache must not be evicted"
-        );
-        assert!(!buf.rows[0].is_compact());
-        assert!(
-            buf.rows[0].cells().iter().any(crate::cell::Cell::has_image),
-            "image cell data must survive the scrollback flatten"
-        );
-
-        // A second flatten must still work without panicking and keep
-        // reporting the image row intact.
-        let _ = buf.scrollback_as_tchars_and_tags(0);
-        assert!(buf.rows[0].cells().iter().any(crate::cell::Cell::has_image));
     }
 }
 
@@ -4791,9 +4627,13 @@ mod incremental_merge_tests {
 /// degenerate.
 #[cfg(test)]
 mod row_epoch_tests {
-    use crate::buffer::Buffer;
-    use crate::image_store::{ImagePlacement, ImageProtocol};
+    use crate::buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, images::native_size};
+    use crate::image_store::{
+        AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id,
+        next_placement_instance_id,
+    };
     use crate::row::{LineWidth, RowJoin};
+    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
     use freminal_common::buffer_states::{fonts::FontWeight, format_tag::FormatTag, tchar::TChar};
     use std::collections::HashSet;
 
@@ -5229,44 +5069,58 @@ mod row_epoch_tests {
     }
 
     // ────────────────────────────────────────────────────────────────
-    // 11 – 16 — image placements are part of a row's render
-    //     basis. `Cell::image_cell` stamps a cell's *value* as plain
-    //     `TChar::Space`, so an image placement change is invisible to
-    //     `chars`/`tags` and must be covered by a dedicated comparison
-    //     term. Every "does bump" case below is paired with a "does not
-    //     bump" degenerate-guard control, matching this module's stated
-    //     convention.
+    // 11 – 16 — placements are part of a row's render basis. A placement
+    //     is held only by the placement store, so a change to it leaves
+    //     `chars`/`tags` byte-identical and must be covered by a
+    //     dedicated comparison term. Every "does bump" case below is
+    //     paired with a "does not bump" degenerate-guard control,
+    //     matching this module's stated convention.
     // ────────────────────────────────────────────────────────────────
 
-    /// Minimal `ImagePlacement` for these tests. Duplicated from
-    /// `row.rs`'s private `make_image_placement` test helper rather than
-    /// made visible across the module boundary, matching this module's
-    /// stated convention of staying self-contained.
-    fn make_test_image_placement(image_id: u64) -> ImagePlacement {
-        ImagePlacement {
-            image_id,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        }
+    /// Store a 1x1 image `image_id` for the tests below.
+    fn store_one_cell_image(buf: &mut Buffer, image_id: u64) {
+        buf.insert_image(InlineImage {
+            id: image_id,
+            pixels: std::sync::Arc::new(vec![0u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: 8,
+            height_px: 16,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        });
     }
 
-    /// A kitty placement owns no cell, so it never enters the row basis: the
-    /// rows' image cells stay empty while it is on screen, text written over
-    /// it changes only the text component, and the placement itself is
-    /// unchanged.
-    #[test]
-    fn a_kitty_placement_adds_no_image_cell_to_the_row_basis() {
-        use crate::buffer::{ImagePlacementMode, PlaceImageRequest, images::native_size};
-        use crate::image_store::{AnimationControl, ImagePixelFormat, InlineImage, next_image_id};
-        use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
+    /// Record a one-cell kitty placement of the stored image `image_id` at
+    /// retained row `row`, column `col`. A named `placement_id` is replaced in
+    /// place by a later put under the same name.
+    fn put_one_cell_placement(
+        buf: &mut Buffer,
+        image_id: u64,
+        (row, col): (usize, usize),
+        (placement_id, z_index): (Option<u32>, i32),
+    ) {
+        buf.place_image_at(
+            image_id,
+            row,
+            col,
+            native_size(1, 1),
+            ImageProtocol::Kitty,
+            None,
+            placement_id,
+            z_index,
+            None,
+            next_placement_instance_id(),
+            None,
+        );
+    }
 
+    /// A kitty placement owns no cell: the rows' text is unchanged by it, text
+    /// written over it changes only the text component, and the placement
+    /// itself is unchanged.
+    #[test]
+    fn text_over_a_kitty_placement_leaves_the_placement_alone() {
         let mut buf = build_plain_buffer(20, 6);
         buf.set_cursor_pos(Some(5), Some(2));
         let _ = buf.place_image(
@@ -5295,14 +5149,6 @@ mod row_epoch_tests {
             },
         );
         let _ = buf.visible_as_tchars_and_tags(0);
-        assert!(
-            buf.rows
-                .cache()
-                .iter()
-                .flatten()
-                .all(|e| e.images().is_empty()),
-            "no row carries an image cell"
-        );
         let placements = buf.resolved_placements();
         assert_eq!(placements.len(), 1);
 
@@ -5313,41 +5159,14 @@ mod row_epoch_tests {
         let (start, end) = row_char_span(&offsets, chars.len(), 2);
         assert_eq!(chars[start + 5], TChar::Ascii(b'x'), "the text is drawn");
         assert!(end > start);
-        assert!(
-            buf.rows
-                .cache()
-                .iter()
-                .flatten()
-                .all(|e| e.images().is_empty()),
-            "still no image cell"
-        );
         assert_eq!(buf.resolved_placements(), placements, "the placement stays");
-    }
-
-    /// Whether the cell at `(row, col)` of the buffer's row store carries an
-    /// image placement.
-    fn has_image_cell(buf: &Buffer, row: usize, col: usize) -> bool {
-        buf.rows[row]
-            .cells()
-            .get(col)
-            .is_some_and(|c| c.image_placement().is_some())
     }
 
     /// Build the same 20x6 plain buffer as [`build_plain_buffer`], then
     /// explicitly materialize columns `5..=target_col` of `target_row` as
     /// literal, already-written space cells under the buffer's current
-    /// (default) tag.
-    ///
-    /// This gap-filling step matters: `Buffer::set_image_cell_at` pads any
-    /// column gap that does not yet exist in the row's stored `Vec<Cell>`
-    /// with `Cell::blank_with_tag(FormatTag::default())`, which would grow
-    /// the row's merged `chars` from 5 entries (just `"rowNN"`) to however
-    /// many are needed to reach `target_col` — bumping the epoch for an
-    /// unrelated, mundane reason (a length change) rather than the
-    /// image-placement blind spot under test. Writing the spaces explicitly first, under
-    /// the same default tag `set_image_cell_at` would otherwise pad with,
-    /// means the image placement below changes only the `image` field of a
-    /// cell that already exists — the one thing the image-placement comparison is about.
+    /// (default) tag, so the row holds the cell a placement or a text write
+    /// is then aimed at.
     fn buffer_with_materialized_gap(target_row: usize, target_col: usize) -> Buffer {
         let mut buf = build_plain_buffer(20, 6);
         buf.set_cursor_pos(Some(5), Some(target_row));
@@ -5355,47 +5174,22 @@ mod row_epoch_tests {
         buf
     }
 
-    /// [`buffer_with_materialized_gap`], but materializes the same gap on
-    /// every row in `target_rows` within one buffer — needed by tests that
-    /// compare an image placement's effect across two distinct rows whose
-    /// target cell must independently be a literal, already-written space
-    /// under the buffer's default tag before the test's own mutation.
-    fn buffer_with_materialized_gaps(target_rows: &[usize], target_col: usize) -> Buffer {
-        let mut buf = build_plain_buffer(20, 6);
-        for &row in target_rows {
-            buf.set_cursor_pos(Some(5), Some(row));
-            buf.insert_text(&text(&" ".repeat(target_col - 5 + 1)));
-        }
-        buf
-    }
-
-    /// Spec: placing an inline image over cells that already render as
-    /// identical spaces under an identical tag must still bump the
-    /// affected row's content epoch.
+    /// Spec: placing an image over cells that already render as identical
+    /// spaces under an identical tag must still bump the affected row's
+    /// content epoch.
     ///
-    /// `Cell::image_cell` stamps the cell's *value* as `TChar::Space` under
-    /// whatever `FormatTag` is passed, so the row's merged `chars` and
-    /// `tags` are byte-identical before and after the placement — an image
-    /// placement changes what a row renders as without appearing in either
-    /// of those two vectors at all. `RowCacheEntry::images` /
-    /// `RowRenderBasis::images` exist precisely to give the
-    /// epoch comparison a way to see this.
-    ///
-    /// This was a pinned defect: until the `images` comparison term
-    /// was added, this row's epoch was carried forward while its rendered
-    /// pixels changed — an image would silently cover cells the GUI
-    /// believed were unchanged and would not repaint. See the paired
-    /// control `writing_text_over_those_same_cells_does_bump_the_row_epoch`
-    /// below, which proves ordinary text over the same cells was never
-    /// affected — this is (was) an image-specific blind spot, not a frozen
-    /// stamp or a broken fixture.
+    /// The row's merged `chars` and `tags` are byte-identical before and
+    /// after the placement: a placement changes what a row renders as without
+    /// appearing in either of those two vectors at all, which is why the
+    /// render basis carries the placement marks of each row.
     #[test]
     fn placing_an_image_over_identical_spaces_bumps_the_row_epoch() {
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
-        let tag = buf.current_tag.clone();
+        let image_id = next_image_id();
+        store_one_cell_image(&mut buf, image_id);
 
         let (chars_before, _tags_before, row_offsets_before, _) = buf.visible_as_tchars_and_tags(0);
         let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
@@ -5409,19 +5203,11 @@ mod row_epoch_tests {
              before the image is placed over it"
         );
 
-        assert!(
-            !has_image_cell(&buf, TARGET_ROW, TARGET_COL),
-            "test setup: the target cell must not already carry an image"
-        );
-
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
-
-        // Evidence the placement really landed: without this, the test
-        // could pass by accident if the image was silently never placed.
-        assert!(
-            has_image_cell(&buf, TARGET_ROW, TARGET_COL),
-            "test setup did not actually place an image over the target cell; \
-             this test would prove nothing"
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (None, 0));
+        assert_eq!(
+            buf.placements().len(),
+            1,
+            "test setup did not actually place the image; this test would prove nothing"
         );
 
         let (chars_after, _tags_after, row_offsets_after, _) = buf.visible_as_tchars_and_tags(0);
@@ -5434,19 +5220,18 @@ mod row_epoch_tests {
         // Evidence the merged `chars` really are byte-identical: without
         // this, the test could pass for the wrong reason — an unrelated
         // change (e.g. a length shift) bumping the epoch instead of the
-        // image placement itself.
+        // placement itself.
         assert_eq!(
             row_chars_before, row_chars_after,
             "test setup: row {TARGET_ROW}'s merged chars must be byte-identical \
-             before and after placing the image, isolating the image-only signal"
+             before and after placing the image, isolating the placement-only signal"
         );
 
         let mut expected = before_epochs.clone();
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
         assert_eq!(
             after_epochs, expected,
-            "only row {TARGET_ROW}'s epoch may differ when only its target \
-             cell's image placement changes"
+            "only row {TARGET_ROW}'s epoch may differ when only a placement over it changes"
         );
         assert_ne!(
             before_epochs[TARGET_ROW], after_epochs[TARGET_ROW],
@@ -5457,12 +5242,11 @@ mod row_epoch_tests {
 
     #[test]
     fn writing_text_over_those_same_cells_does_bump_the_row_epoch() {
-        // Paired control for the defect above: identical setup, but
-        // writing ordinary (non-image) text over the same
-        // already-materialized cell does bump the row's epoch. This
-        // proves the defect test above pins an image-specific blind spot
-        // in the comparison basis, not a frozen/degenerate stamp or a
-        // broken fixture that happens to leave everything unchanged.
+        // Paired control for the test above: identical setup, but writing
+        // ordinary text over the same already-materialized cell does bump the
+        // row's epoch. This proves the placement test pins a placement-specific
+        // signal, not a frozen/degenerate stamp or a broken fixture that
+        // happens to leave everything unchanged.
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
 
@@ -5487,24 +5271,23 @@ mod row_epoch_tests {
         assert_ne!(
             before_epochs[TARGET_ROW], after_epochs[TARGET_ROW],
             "writing ordinary text over the same already-materialized cell \
-             must bump the row's epoch — proving the defect test pins an \
-             image-specific blind spot, not a frozen stamp"
+             must bump the row's epoch"
         );
     }
 
     /// Degenerate-guard control for the placement test above: a row
-    /// holding an image placement, rebuilt with nothing actually changed,
-    /// must NOT bump its epoch. Without this, a comparison that always
-    /// reports "different" (e.g. one that mishandles `Vec::new()` vs. an
-    /// absent entry) would pass every other test in this section.
+    /// covered by a placement, rebuilt with nothing actually changed, must
+    /// NOT bump its epoch. Without this, a comparison that always reports
+    /// "different" would pass every other test in this section.
     #[test]
     fn a_row_holding_an_unchanged_image_keeps_its_epoch() {
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
-        let tag = buf.current_tag.clone();
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
+        let image_id = next_image_id();
+        store_one_cell_image(&mut buf, image_id);
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (None, 0));
 
         let _ = buf.visible_as_tchars_and_tags(0);
         let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
@@ -5518,34 +5301,34 @@ mod row_epoch_tests {
 
         assert_eq!(
             before_epochs, after_epochs,
-            "rebuilding a row holding an unchanged image placement must \
+            "rebuilding a row covered by an unchanged placement must \
              not bump any row's epoch"
         );
     }
 
-    /// Mirror of the placement case: clearing an image from an
-    /// otherwise-identical cell is a genuinely distinct code path
-    /// (`Cell::clear_image` vs. `Cell::image_cell`) and must independently
-    /// bump the row's epoch.
+    /// Mirror of the placement case: removing a placement from otherwise
+    /// identical cells is a genuinely distinct code path and must
+    /// independently bump the row's epoch.
     #[test]
     fn clearing_an_image_from_otherwise_identical_cells_bumps_the_row_epoch() {
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
-        let tag = buf.current_tag.clone();
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
+        let image_id = next_image_id();
+        store_one_cell_image(&mut buf, image_id);
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (None, 0));
 
         let _ = buf.visible_as_tchars_and_tags(0);
         let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
-        buf.clear_image_placements_by_id(1);
+        buf.remove_placements_of_image(image_id);
 
-        // Evidence the clear really landed: without this, the test could
-        // pass by accident if the image was silently never cleared.
+        // Evidence the removal really landed: without this, the test could
+        // pass by accident if the placement was silently never removed.
         assert!(
-            !has_image_cell(&buf, TARGET_ROW, TARGET_COL),
-            "test setup did not actually clear the image; this test would \
+            buf.placements().is_empty(),
+            "test setup did not actually remove the placement; this test would \
              prove nothing"
         );
 
@@ -5556,41 +5339,40 @@ mod row_epoch_tests {
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
         assert_eq!(
             after_epochs, expected,
-            "only row {TARGET_ROW}'s epoch may differ when only its image \
-             placement is cleared"
+            "only row {TARGET_ROW}'s epoch may differ when only its \
+             placement is removed"
         );
         assert_ne!(
             before_epochs[TARGET_ROW], after_epochs[TARGET_ROW],
-            "clearing an image placement from an otherwise-identical cell \
+            "removing a placement from otherwise-identical cells \
              must bump the row's epoch"
         );
     }
 
-    /// The sub-case not caught by any other
-    /// signal: an image whose `image_id` is already known (placed
-    /// elsewhere first, so a hypothetical comparison keyed on "did the set
-    /// of known image ids change" would see no difference) placed onto a
-    /// different, content-identical cell. The per-row content comparison
-    /// must still bump the target row's epoch because it compares each
-    /// row's own `RowImageCell`s directly, not a global id set.
+    /// The sub-case not caught by any other signal: an image whose
+    /// `image_id` is already known (placed elsewhere first, so a hypothetical
+    /// comparison keyed on "did the set of known image ids change" would see
+    /// no difference) placed onto a different, content-identical row. The
+    /// per-row comparison must still bump the target row's epoch because it
+    /// compares each row's own placement marks directly, not a global id set.
     #[test]
     fn moving_a_known_image_onto_content_identical_cells_bumps_the_row_epoch() {
         const SOURCE_ROW: usize = 2;
         const TARGET_ROW: usize = 3;
         const TARGET_COL: usize = 10;
 
-        let mut buf = buffer_with_materialized_gaps(&[SOURCE_ROW, TARGET_ROW], TARGET_COL);
-        let tag = buf.current_tag.clone();
+        let mut buf = build_plain_buffer(20, 6);
+        for row in [SOURCE_ROW, TARGET_ROW] {
+            buf.set_cursor_pos(Some(5), Some(row));
+            buf.insert_text(&text(&" ".repeat(TARGET_COL - 5 + 1)));
+        }
+        let image_id = next_image_id();
+        store_one_cell_image(&mut buf, image_id);
 
-        // Place the image on the source row first, so `image_id = 1` is
-        // already "known" (present somewhere in the buffer) by the time it
-        // is placed on the target row.
-        buf.set_image_cell_at(
-            SOURCE_ROW,
-            TARGET_COL,
-            make_test_image_placement(1),
-            tag.clone(),
-        );
+        // Place the image on the source row first, so it is already "known"
+        // (present somewhere in the buffer) by the time it is placed on the
+        // target row.
+        put_one_cell_placement(&mut buf, image_id, (SOURCE_ROW, TARGET_COL), (None, 0));
 
         let (chars_before, _tags_before, row_offsets_before, _) = buf.visible_as_tchars_and_tags(0);
         let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
@@ -5603,13 +5385,11 @@ mod row_epoch_tests {
              space before the already-known image is placed onto it"
         );
 
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
-
-        // Evidence the placement really landed on the target row.
-        assert!(
-            has_image_cell(&buf, TARGET_ROW, TARGET_COL),
-            "test setup did not actually place the image onto the target \
-             row's target cell; this test would prove nothing"
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (None, 0));
+        assert_eq!(
+            buf.placements().len(),
+            2,
+            "test setup did not actually place the image onto the target row"
         );
 
         let _ = buf.visible_as_tchars_and_tags(0);
@@ -5619,37 +5399,36 @@ mod row_epoch_tests {
         expected[TARGET_ROW] = after_epochs[TARGET_ROW];
         assert_eq!(
             after_epochs, expected,
-            "only row {TARGET_ROW}'s epoch may differ when only its \
-             target cell's image placement changes"
+            "only row {TARGET_ROW}'s epoch may differ when only a placement \
+             over it is added"
         );
         assert_ne!(
             before_epochs[TARGET_ROW], after_epochs[TARGET_ROW],
             "placing an already-known image id onto a different, \
-             content-identical cell must bump that row's epoch"
+             content-identical row must bump that row's epoch"
         );
     }
 
-    /// Pins that the *whole* placement is compared, not just `image_id`:
-    /// two placements identical in every field except `z_index` must
-    /// still bump the row's epoch. Over-reporting on a field that might
-    /// not affect rendering is the safe direction and is deliberate — see
-    /// `RowRenderBasis::row_renders_identically`'s doc comment.
+    /// Pins that the *whole* placement is compared, not just `image_id`: two
+    /// placements identical in every field except `z_index` must still bump
+    /// the row's epoch. Over-reporting on a field that might not affect
+    /// rendering is the safe direction and is deliberate.
     #[test]
     fn a_z_index_only_placement_change_bumps_the_row_epoch() {
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
-        let tag = buf.current_tag.clone();
-
-        let mut placement = make_test_image_placement(1);
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, placement.clone(), tag.clone());
+        let image_id = next_image_id();
+        store_one_cell_image(&mut buf, image_id);
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (Some(1), 0));
 
         let _ = buf.visible_as_tchars_and_tags(0);
         let before_epochs = buf.visible_row_epochs(0, 0).to_vec();
 
-        placement.z_index = 5;
-        buf.set_image_cell_at(TARGET_ROW, TARGET_COL, placement, tag);
+        // The same named placement again, in the same place, at another z.
+        put_one_cell_placement(&mut buf, image_id, (TARGET_ROW, TARGET_COL), (Some(1), 5));
+        assert_eq!(buf.placements().len(), 1, "replaced in place");
 
         let _ = buf.visible_as_tchars_and_tags(0);
         let after_epochs = buf.visible_row_epochs(0, 0).to_vec();
@@ -5659,7 +5438,7 @@ mod row_epoch_tests {
         assert_eq!(
             after_epochs, expected,
             "only row {TARGET_ROW}'s epoch may differ when only its \
-             target cell's placement z_index changes"
+             placement's z_index changes"
         );
         assert_ne!(
             before_epochs[TARGET_ROW], after_epochs[TARGET_ROW],

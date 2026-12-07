@@ -109,7 +109,6 @@ fn fixed_origin_anchors_at_screen_top_left_and_leaves_cursor_alone() {
         }
     );
     assert_eq!((placement.size.cols, placement.size.rows), (4, 2));
-    assert_eq!(buf.image_cell_count, 0, "no cell carries an image");
     buf.debug_assert_invariants();
 }
 
@@ -332,9 +331,8 @@ fn fixed_origin_records_the_requested_size() {
         },
     );
 
-    // No cell is stamped; the placement keeps the size that was asked for
-    // (clipped only when drawn), and its mode.
-    assert_eq!(buf.image_cell_count, 0);
+    // The placement keeps the size that was asked for (clipped only when
+    // drawn), and its mode.
     let recorded = buf.placements().iter().next().unwrap().size;
     assert_eq!(
         recorded,

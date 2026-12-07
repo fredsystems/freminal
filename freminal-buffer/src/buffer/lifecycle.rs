@@ -79,7 +79,6 @@ impl Buffer {
             decom_enabled: Decom::NormalCursor,
             image_store: ImageStore::new(),
             placements: PlacementStore::new(),
-            image_cell_count: 0,
             prompt_rows: Vec::new(),
             command_blocks: CommandBlockLog::new(),
             blocks: HashMap::new(),
@@ -176,7 +175,6 @@ impl Buffer {
         // Both screens' placements go with their image stores: the active
         // store is cleared here and the parked one was dropped above.
         self.placements.clear();
-        self.image_cell_count = 0;
         self.prompt_rows.clear();
         self.command_blocks.clear();
         self.pending_reflow_remap = None;
@@ -651,15 +649,6 @@ impl Buffer {
             self.rows.len()
         );
 
-        // Image cell count must match the actual number of image cells across
-        // all rows.  This is O(rows × cols) but only runs in debug builds.
-        let actual_image_cells: usize = self.rows.iter().map(Row::count_image_cells).sum();
-        debug_assert_eq!(
-            self.image_cell_count, actual_image_cells,
-            "image_cell_count {} != actual image cells {}",
-            self.image_cell_count, actual_image_cells
-        );
-
         self.debug_assert_block_live_rows();
     }
 
@@ -667,8 +656,7 @@ impl Buffer {
     /// internally consistent and the size of the screen it will become.
     ///
     /// Checked per parked screen: the flatten cache and block map are
-    /// index-parallel to the rows, `image_cell_count` matches the image cells
-    /// actually present, every row has the buffer's width, every row number
+    /// index-parallel to the rows, every row has the buffer's width, every row number
     /// is in the screen's own namespace, the `reflow_anchor` names an existing
     /// row and a column within the width, the compressed blocks' `live_rows`
     /// agree with the block map, and the alternate store holds exactly
@@ -708,11 +696,6 @@ impl Buffer {
                 parked.rows.block_map().len(),
                 parked.rows.len(),
                 "parked {name} row block map length != rows length"
-            );
-            let actual_image_cells: usize = parked.rows.iter().map(Row::count_image_cells).sum();
-            debug_assert_eq!(
-                parked.image_cell_count, actual_image_cells,
-                "parked {name} image_cell_count != actual image cells"
             );
 
             // A parked screen is resized with the active one, so its rows are

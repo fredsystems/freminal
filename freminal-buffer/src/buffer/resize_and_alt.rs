@@ -387,7 +387,6 @@ impl Buffer {
             decom_enabled: Decom::NormalCursor,
             image_store: parked.image_store,
             placements: parked.placements,
-            image_cell_count: parked.image_cell_count,
             prompt_rows: Vec::new(),
             command_blocks: CommandBlockLog::new(),
             // Carried through so a resize while the other screen is
@@ -413,7 +412,6 @@ impl Buffer {
             saved_cursor: tmp.saved_cursor,
             image_store: tmp.image_store,
             placements: tmp.placements,
-            image_cell_count: tmp.image_cell_count,
             blocks: tmp.blocks,
             next_block_id: tmp.next_block_id,
         };
@@ -988,10 +986,9 @@ impl Buffer {
             // Safe: loop guard guarantees rows.len() >= 2 here.
             let Some(last) = self.rows.last() else { break };
             if last.origin == RowOrigin::ScrollFill && last.characters().is_empty() {
-                // A pristine ScrollFill row has no cells, so it holds no image
-                // cells; image_cell_count needs no adjustment.  The store pops
-                // the cache entry and block reference (always `None` here,
-                // these rows are never compressed) in lockstep with the row.
+                // The store pops the cache entry and block reference (always
+                // `None` here, these rows are never compressed) in lockstep
+                // with the row.
                 self.rows.pop();
                 popped = true;
             } else {
@@ -1103,7 +1100,7 @@ impl Buffer {
         // --- Drop the oldest rows (and their cache entries) ---
         //
         // `evict_front_rows` settles everything keyed on the dropped rows --
-        // the image-cell counter, the compressed blocks' live-row counts (a
+        // the compressed blocks' live-row counts (a
         // block whose every row was drained is freed), the images
         // whose last row went and the marks that
         // pointed at them -- in time proportional to the rows dropped, not the
@@ -1312,7 +1309,6 @@ impl Buffer {
                 saved_cursor: None,
                 image_store: ImageStore::new(),
                 placements: PlacementStore::new(),
-                image_cell_count: 0,
                 blocks: std::collections::HashMap::new(),
                 next_block_id: self.next_block_id,
             }
@@ -1414,7 +1410,6 @@ impl Buffer {
         );
         self.image_store.clear();
         self.placements.clear();
-        self.image_cell_count = 0;
         self.drop_alternate_marks();
         self.merge_cache = None;
 
@@ -1454,10 +1449,6 @@ impl Buffer {
             saved_cursor: std::mem::replace(&mut self.saved_cursor, incoming.saved_cursor),
             image_store: std::mem::replace(&mut self.image_store, incoming.image_store),
             placements: std::mem::replace(&mut self.placements, incoming.placements),
-            image_cell_count: std::mem::replace(
-                &mut self.image_cell_count,
-                incoming.image_cell_count,
-            ),
             blocks: std::mem::replace(&mut self.blocks, incoming.blocks),
             next_block_id: std::mem::replace(&mut self.next_block_id, incoming.next_block_id),
         }

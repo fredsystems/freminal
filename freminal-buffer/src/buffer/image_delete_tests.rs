@@ -24,7 +24,6 @@ use crate::{
         PlacementSize, PlacementsGeneration, RemovalCause, RemovedPlacement, RemovedPlacements,
         RowClip, VirtualPolicy,
     },
-    row::Row,
 };
 use freminal_common::buffer_states::{
     kitty_graphics::ImageUsageHint, row_number::RowNumber, tchar::TChar,
@@ -75,13 +74,7 @@ fn place(
     );
 }
 
-fn actual_image_cells(buf: &Buffer) -> usize {
-    buf.rows.iter().map(Row::count_image_cells).sum()
-}
-
-fn assert_counted(buf: &Buffer, expected: usize) {
-    assert_eq!(actual_image_cells(buf), expected, "real image cell count");
-    assert_eq!(buf.image_cell_count, expected, "image_cell_count counter");
+fn assert_consistent(buf: &Buffer) {
     buf.debug_assert_invariants();
 }
 
@@ -232,7 +225,7 @@ fn a_sixel_placement_is_removed_like_any_other_and_its_data_is_left() {
 
     assert_eq!(removed.image_ids(), vec![21]);
     assert_eq!(instances(&buf), vec![2]);
-    assert_counted(&buf, 0);
+    assert_consistent(&buf);
     assert!(
         buf.image_store().contains(21),
         "freeing image data is the caller's decision"
@@ -461,7 +454,7 @@ fn removing_a_parent_reports_its_children_as_cascaded() {
     // An instance the mint cannot hand out to the child.
     place(&mut buf, ImageProtocol::Kitty, 7, 1_000_000, (0, 0), (2, 2));
     let parent = PlacementInstance::from_raw(1_000_000);
-    buf.image_store_mut().insert_protocol_retained(InlineImage {
+    buf.insert_image(InlineImage {
         id: 8,
         pixels: Arc::new(vec![0u8; 4]),
         pixel_format: ImagePixelFormat::Rgba8,
@@ -510,7 +503,7 @@ fn removing_a_parent_reports_its_children_as_cascaded() {
     assert!(removed.cascaded_image_ids().contains(&8));
     assert!(!removed.cascaded_image_ids().contains(&7));
     assert!(buf.placements().get(child).is_none());
-    assert_counted(&buf, 0);
+    assert_consistent(&buf);
 }
 
 // ----- identity --------------------------------------------------------------

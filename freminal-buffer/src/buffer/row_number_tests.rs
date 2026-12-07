@@ -831,7 +831,6 @@ fn reflow_of_a_wrapped_line_with_a_sixel_rewraps_it_and_the_placement_follows_it
     );
     assert_eq!(buf.prompt_rows().len(), 3);
     assert_eq!(buf.placements().len(), 1, "fixture holds a sixel");
-    assert_eq!(buf.image_cell_count, 0, "and no cell carries an image");
     let old_marks = buf.prompt_rows().to_vec();
     let old_base = buf.row_base();
     assert!(old_marks.iter().all(|&m| m.rows_after(old_base).is_some()));

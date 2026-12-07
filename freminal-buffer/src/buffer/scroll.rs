@@ -370,11 +370,6 @@ impl Buffer {
             return;
         }
 
-        // The shift overwrites rows[first] with a copy of rows[first + 1], so
-        // any image cells it held are lost: deduct them before they are gone.
-        if self.image_cell_count > 0 {
-            self.image_cell_count -= self.rows[first].count_image_cells();
-        }
         for row_idx in first..last {
             let next = self.rows[row_idx + 1].clone();
             self.rows[row_idx] = next;
@@ -387,8 +382,7 @@ impl Buffer {
         // The original rows[last] was not shifted (the loop only copies
         // rows[row_idx+1] into rows[row_idx] for row_idx in first..last), so
         // its content now exists twice: once moved into rows[last - 1] and
-        // once still here. Blanking it removes the duplicate, which the image
-        // counter never counted, so no deduction is due here.
+        // once still here. Blanking it removes the duplicate.
         let new_row = Row::new(self.width);
         // Scroll-created blank rows use default background (no BCE).
         // See `push_row` comment for rationale.
@@ -419,11 +413,6 @@ impl Buffer {
             return;
         }
 
-        // The shift overwrites rows[last] with a copy of rows[last - 1], so
-        // any image cells it held are lost: deduct them before they are gone.
-        if self.image_cell_count > 0 {
-            self.image_cell_count -= self.rows[last].count_image_cells();
-        }
         for row_idx in (first + 1..=last).rev() {
             let prev = self.rows[row_idx - 1].clone();
             self.rows[row_idx] = prev;
@@ -435,8 +424,7 @@ impl Buffer {
         // The original rows[first] was not shifted (the loop only copies
         // rows[row_idx-1] into rows[row_idx] for row_idx in first+1..=last),
         // so its content now exists twice: once moved into rows[first + 1] and
-        // once still here. Blanking it removes the duplicate, which the image
-        // counter never counted, so no deduction is due here.
+        // once still here. Blanking it removes the duplicate.
         let new_row = Row::new(self.width);
         // Scroll-created blank rows use default background (no BCE).
         // See `push_row` comment for rationale.
@@ -614,8 +602,8 @@ impl Buffer {
     /// In the primary buffer the cursor row index is also decremented to follow the visible window.
     pub fn scroll_up(&mut self) {
         // Remove the topmost row (and its cache entry and block reference).
-        // The eviction deducts the row's image cells and releases anything
-        // that only it kept alive: a compressed block, an image.
+        // The eviction releases anything that only the row kept alive: a
+        // compressed block, a placement and its image.
         let _ = self.evict_front_rows(1);
 
         // add a new empty row at the bottom, using default background (no BCE).
@@ -677,90 +665,5 @@ impl Buffer {
             // removes all rows before the visible window so the caller should
             // reset their scroll_offset to 0 after calling this method.
         }
-    }
-}
-
-#[cfg(test)]
-mod image_count_tests {
-    //! The row shifts keep `image_cell_count` exact for the image cells they
-    //! move or overwrite. No production path stamps image cells, so the cells
-    //! here are placed by hand.
-
-    use crate::{
-        image_store::{ImagePlacement, ImageProtocol},
-        row::Row,
-    };
-    use freminal_common::buffer_states::format_tag::FormatTag;
-
-    use super::*;
-
-    /// A 5-row, 10-column buffer with one hand-stamped image cell on
-    /// `image_row`.
-    fn buffer_with_image_on(image_row: usize) -> Buffer {
-        let mut buf = Buffer::new(10, 5);
-        while buf.rows.len() < 5 {
-            buf.rows.push(Row::new(10));
-        }
-        buf.set_image_cell_at(
-            image_row,
-            0,
-            ImagePlacement {
-                image_id: 1,
-                col_in_image: 0,
-                row_in_image: 0,
-                protocol: ImageProtocol::Kitty,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-            },
-            FormatTag::default(),
-        );
-        assert_eq!(buf.image_cell_count, 1);
-        buf
-    }
-
-    fn actual_image_cells(buf: &Buffer) -> usize {
-        buf.rows.iter().map(Row::count_image_cells).sum()
-    }
-
-    /// A shifted image cell is moved, not lost: the counter must not drop.
-    #[test]
-    fn scroll_slice_down_does_not_deduct_a_cell_that_only_moved() {
-        let mut buf = buffer_with_image_on(1);
-        buf.scroll_slice_down_confined(1, 3);
-        assert_eq!(actual_image_cells(&buf), 1);
-        assert_eq!(buf.image_cell_count, 1);
-        buf.debug_assert_invariants();
-    }
-
-    #[test]
-    fn scroll_slice_up_does_not_deduct_a_cell_that_only_moved() {
-        let mut buf = buffer_with_image_on(3);
-        buf.scroll_slice_up(1, 3);
-        assert_eq!(actual_image_cells(&buf), 1);
-        assert_eq!(buf.image_cell_count, 1);
-        buf.debug_assert_invariants();
-    }
-
-    /// The row pushed off the far end of the slice loses its cells.
-    #[test]
-    fn scroll_slice_down_deducts_a_cell_pushed_off_the_bottom() {
-        let mut buf = buffer_with_image_on(3);
-        buf.scroll_slice_down_confined(1, 3);
-        assert_eq!(actual_image_cells(&buf), 0);
-        assert_eq!(buf.image_cell_count, 0);
-        buf.debug_assert_invariants();
-    }
-
-    #[test]
-    fn scroll_slice_up_deducts_a_cell_pushed_off_the_top() {
-        let mut buf = buffer_with_image_on(1);
-        buf.scroll_slice_up(1, 3);
-        assert_eq!(actual_image_cells(&buf), 0);
-        assert_eq!(buf.image_cell_count, 0);
-        buf.debug_assert_invariants();
     }
 }

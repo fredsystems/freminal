@@ -113,7 +113,7 @@ fn put_at(
 ) {
     let image = image(cols, rows);
     let id = image.id;
-    buf.image_store_mut().insert_protocol_retained(image);
+    buf.insert_image(image);
     buf.place_image_at(
         id,
         row,
@@ -191,12 +191,6 @@ fn image_rows(buf: &Buffer) -> Vec<usize> {
 }
 
 fn assert_consistent(buf: &Buffer) {
-    let real: usize = buf
-        .rows
-        .iter()
-        .map(crate::row::Row::count_image_cells)
-        .sum();
-    assert_eq!(buf.image_cell_count, real, "image_cell_count counter");
     buf.debug_assert_invariants();
 }
 
@@ -451,7 +445,6 @@ fn unmoved_makes_no_room_on_the_primary_screen() {
     assert_eq!(origin_of(&buf, 1), (3, 2), "recorded at the cursor's row");
     assert_eq!(rows_of(&buf, 1), 6, "with its full size");
     assert_eq!(image_rows(&buf), vec![3, 4], "shown down to the last row");
-    assert_eq!(buf.image_cell_count, 0, "a kitty placement stamps no cell");
     assert_eq!(
         letter(&buf, 0),
         Some(TChar::Ascii(b'A')),

@@ -619,55 +619,6 @@ pub struct SubCellOffset {
     pub y: u32,
 }
 
-/// A reference to a portion of an image within a single cell.
-///
-/// Each cell in the image's rectangular footprint carries one of these,
-/// identifying which image it belongs to and which cell-sized tile within
-/// that image it represents.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImagePlacement {
-    /// The image ID this placement refers to (key into `ImageStore`).
-    pub image_id: u64,
-
-    /// Column index of this cell within the image grid (0-indexed from the
-    /// image's left edge).
-    pub col_in_image: usize,
-
-    /// Row index of this cell within the image grid (0-indexed from the
-    /// image's top edge).
-    pub row_in_image: usize,
-
-    /// Which protocol placed this image.
-    pub protocol: ImageProtocol,
-
-    /// Kitty image number (`i=`), if any.
-    pub image_number: Option<u32>,
-
-    /// Kitty placement ID (`p=`), if any.
-    pub placement_id: Option<u32>,
-
-    /// Z-index for layering (Kitty `z=`).  Default 0.
-    pub z_index: i32,
-
-    /// Source-crop rectangle (kitty `a=p` `x/y/w/h`); `None` = full image.
-    pub source_crop: Option<SourceCrop>,
-
-    /// Unique identity of the on-screen PLACEMENT this cell belongs to,
-    /// minted via `next_placement_instance_id()`.
-    ///
-    /// Distinct from `image_id` (which identifies the pixel data, and may
-    /// be shared by many coexisting placements) and from `placement_id`
-    /// (the protocol-level `p=` value, which is often `0`/unspecified for
-    /// multiple independent placements). The renderer buckets cells by
-    /// this field, not `image_id`, so two placements of the same image
-    /// never merge into one oversized quad.
-    pub placement_instance: u64,
-
-    /// Sub-cell pixel offset (kitty `a=p`/`a=T` `X=`/`Y=`);
-    /// `None` = no offset (draw at the cell's exact top-left).
-    pub subcell_offset: Option<SubCellOffset>,
-}
-
 /// Central storage for all inline images in a buffer.
 ///
 /// Images are inserted here when received from the PTY, and removed by the
@@ -755,20 +706,6 @@ impl ImageStore {
     /// zero). Animation frames are not part of this: they have their own
     /// refuse-don't-evict pool.
     pub fn insert(&mut self, image: InlineImage) {
-        self.insert_inner(image);
-    }
-
-    /// Insert a kitty graphics protocol image. Identical to [`Self::insert`]:
-    /// since an image's lifetime is governed by the buffer's placement rules
-    /// and not by the store, the kitty protocol needs no separate insert; the
-    /// name is kept for the callers that still use it.
-    pub fn insert_protocol_retained(&mut self, image: InlineImage) {
-        self.insert_inner(image);
-    }
-
-    /// Shared insert body: store the image, stamp its LRU sequence, and
-    /// enforce the quota (protecting the just-inserted id).
-    fn insert_inner(&mut self, image: InlineImage) {
         let id = image.id;
         self.images.insert(id, image);
         // Stamp/refresh the insertion sequence (a replace refreshes age — the
@@ -869,7 +806,7 @@ impl ImageStore {
 
     /// Replace the stored image that has `image.id` with `image`, in place.
     ///
-    /// Unlike [`Self::insert_protocol_retained`] this neither refreshes the
+    /// Unlike [`Self::insert`] this neither refreshes the
     /// image's age nor runs any eviction: it is for edits (animation control,
     /// frame edits, frame deletion) whose caller has already checked
     /// [`Self::admits_animation_change`]. Returns `false`, storing nothing, if
@@ -1186,11 +1123,11 @@ mod tests {
     fn smallest_free_client_id_fills_gaps_and_reuses_freed_ids() {
         let mut store = ImageStore::new();
         for id in [4, 1, 2] {
-            store.insert_protocol_retained(make_test_image(id, 1, 1));
+            store.insert(make_test_image(id, 1, 1));
         }
         assert_eq!(store.smallest_free_client_id(), Some(3));
 
-        store.insert_protocol_retained(make_test_image(3, 1, 1));
+        store.insert(make_test_image(3, 1, 1));
         assert_eq!(store.smallest_free_client_id(), Some(5));
 
         store.remove(1);
@@ -1213,102 +1150,6 @@ mod tests {
 
         store.insert(make_test_image(1, 1, 1));
         assert_eq!(store.smallest_free_client_id(), Some(2));
-    }
-
-    #[test]
-    fn test_image_placement_equality() {
-        let p1 = ImagePlacement {
-            image_id: 1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let p2 = ImagePlacement {
-            image_id: 1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let p3 = ImagePlacement {
-            image_id: 1,
-            col_in_image: 1,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-
-        assert_eq!(p1, p2);
-        assert_ne!(p1, p3);
-    }
-
-    #[test]
-    fn image_placement_with_source_crop_round_trips_via_equality() {
-        let cropped = SourceCrop {
-            x: 25,
-            y: 25,
-            width: 50,
-            height: 50,
-        };
-        let p1 = ImagePlacement {
-            image_id: 1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: Some(cropped),
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let p2 = ImagePlacement {
-            image_id: 1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: Some(cropped),
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let p3 = ImagePlacement {
-            image_id: 1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-
-        assert_eq!(p1, p2, "identical source_crop values must compare equal");
-        assert_eq!(p1.source_crop, Some(cropped));
-        assert_ne!(
-            p1, p3,
-            "Some(crop) vs None source_crop must not compare equal"
-        );
     }
 
     #[test]
@@ -1344,7 +1185,7 @@ mod tests {
     fn explicit_remove_frees_an_image_and_forgets_it() {
         let mut store = ImageStore::new();
         let kitty_id = next_image_id();
-        store.insert_protocol_retained(make_test_image(kitty_id, 2, 2));
+        store.insert(make_test_image(kitty_id, 2, 2));
         store.associate_number(3, kitty_id);
         assert!(store.contains(kitty_id));
 
@@ -1359,8 +1200,8 @@ mod tests {
         // Unplaced images are the first the memory-bounding quota path takes
         // (spec: "images without placements are evicted first").
         let mut store = ImageStore::new();
-        store.insert_protocol_retained(make_test_image_with_pixel_bytes(1, 100));
-        store.insert_protocol_retained(make_test_image_with_pixel_bytes(2, 100));
+        store.insert(make_test_image_with_pixel_bytes(1, 100));
+        store.insert(make_test_image_with_pixel_bytes(2, 100));
 
         // 200 bytes over a 150-byte cap: one unplaced image is evicted.
         store.enforce_base_quota(150, None);
@@ -1842,9 +1683,9 @@ mod tests {
     #[test]
     fn enforce_quota_evicts_transient_unplaced_before_an_older_persistent_unplaced() {
         let mut store = ImageStore::new();
-        store.insert_protocol_retained(make_test_image_with_pixel_bytes(1, 100)); // oldest
-        store.insert_protocol_retained(make_transient_image(2, 100));
-        store.insert_protocol_retained(make_test_image_with_pixel_bytes(3, 100)); // newest
+        store.insert(make_test_image_with_pixel_bytes(1, 100)); // oldest
+        store.insert(make_transient_image(2, 100));
+        store.insert(make_test_image_with_pixel_bytes(3, 100)); // newest
 
         // The cap leaves room for two images, so exactly one is evicted: the
         // transient one, although the persistent image 1 is older.
@@ -2234,8 +2075,8 @@ mod tests {
     #[test]
     fn replace_image_keeps_the_image_without_evicting_anything() {
         let mut store = ImageStore::new();
-        store.insert_protocol_retained(make_test_image_with_pixel_bytes(1, 100));
-        store.insert_protocol_retained(make_test_image_with_pixel_bytes(2, 100));
+        store.insert(make_test_image_with_pixel_bytes(1, 100));
+        store.insert(make_test_image_with_pixel_bytes(2, 100));
 
         let mut edited = store.get(1).unwrap().clone();
         edited.root_gap_ms = 77;

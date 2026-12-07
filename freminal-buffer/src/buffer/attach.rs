@@ -58,11 +58,11 @@ pub enum AttachOutcome {
     /// The width is the one the cell has now, which differs from the width the
     /// attach asked for when a widen could only store the text.
     Applied(CellWidth),
-    /// The cell was left exactly as it was: it holds an image, is a wide
+    /// The cell was left exactly as it was: it is a wide
     /// character's continuation, or no longer exists, or a widen, narrow or
     /// text rewrite could not be carried out (the row cannot hold the wide
     /// pair, or the cell cannot be rewritten). Nothing next to the cell was
-    /// changed either: no image was cleared and no row was added or scrolled.
+    /// changed either: no placement was deleted and no row was added or scrolled.
     Ignored,
 }
 
@@ -186,15 +186,9 @@ impl Buffer {
     ///   keeps its format. The cursor moves back one column only if it is on
     ///   that row at or after the old end of the character.
     ///
-    /// A cell holding an image is left exactly as it is: its text is not
-    /// rewritten and its width does not change, so the image is neither
-    /// disturbed nor re-stamped. Placeholder cells for the Kitty Unicode
-    /// placeholder protocol are image cells, so a diacritic that arrives after
-    /// its placeholder was already placed is dropped here.
-    ///
     /// The result says whether the cell changed, so a caller does not treat
     /// dropped text as drawn. It is [`AttachOutcome::Ignored`] for every path
-    /// that leaves the cell exactly as it was: an image cell, a continuation,
+    /// that leaves the cell exactly as it was: a continuation,
     /// a missing row or cell, and a widen, narrow or text rewrite the row
     /// could not carry out. It is [`AttachOutcome::Applied`] whenever the
     /// cell's text changed, carrying the width the cell has afterwards, which
@@ -209,7 +203,7 @@ impl Buffer {
         let Some(target) = self.rows[prev.row].char_at(prev.col) else {
             return AttachOutcome::Ignored;
         };
-        if target.has_image() || target.is_continuation() {
+        if target.is_continuation() {
             return AttachOutcome::Ignored;
         }
         let current = if target.is_head() {
@@ -261,12 +255,12 @@ impl Buffer {
         let continuation_tag = self.current_tag.clone();
 
         if col + 2 <= limit {
-            // Checked before the image at `col + 1` is destroyed: a pair that
+            // Checked before a placement over `col + 1` is deleted: a pair that
             // cannot be written must leave everything as it was.
             if col + 2 > self.rows[row_idx].width() {
                 return AttachOutcome::Ignored;
             }
-            self.clear_images_for_attach(row_idx, col + 1, 1);
+            self.clear_images_overwritten_by_text(row_idx, col + 1, 1);
             if !self.rows[row_idx].place_wide_pair(col, text, head_tag, source, &continuation_tag) {
                 return AttachOutcome::Ignored;
             }
@@ -295,7 +289,7 @@ impl Buffer {
 
         if wraps {
             // The cell moves to the next row. Checked before the old cell is
-            // blanked, a row is pushed or scrolled, or an image is destroyed:
+            // blanked, a row is pushed or scrolled, or a placement is deleted:
             // a pair that cannot be written must leave everything as it was.
             let landing_fits = if row_idx == cursor_row {
                 match self.wrap_landing_row(row_idx) {
@@ -320,7 +314,7 @@ impl Buffer {
             } else {
                 cursor_row
             };
-            self.clear_images_for_attach(target_row, base_wrap_start_col, 2);
+            self.clear_images_overwritten_by_text(target_row, base_wrap_start_col, 2);
             let placed = self.rows[target_row].place_wide_pair(
                 base_wrap_start_col,
                 text,
@@ -351,7 +345,7 @@ impl Buffer {
         if start + 2 > self.rows[row_idx].width() {
             return AttachOutcome::Ignored;
         }
-        self.clear_images_for_attach(row_idx, start, 2);
+        self.clear_images_overwritten_by_text(row_idx, start, 2);
         if !self.rows[row_idx].place_wide_pair(start, text, head_tag, source, &continuation_tag) {
             return AttachOutcome::Ignored;
         }
@@ -399,19 +393,6 @@ impl Buffer {
         (self.kind == BufferType::Primary && is_full_screen_region)
             || self.scroll_region_top < self.scroll_region_bottom
     }
-
-    /// Delete the sixel and iTerm2 placements over columns `[col, col + span)`
-    /// of `row_idx`, and keep the image-cell count right for the placeholder
-    /// cells that are overwritten without being destroyed, as the text insert
-    /// path does before it writes.
-    fn clear_images_for_attach(&mut self, row_idx: usize, col: usize, span: usize) {
-        self.clear_images_overwritten_by_text(row_idx, col, span);
-        if self.image_cell_count == 0 {
-            return;
-        }
-        let overwritten = self.rows[row_idx].count_image_cells_in_range(col, col + span);
-        self.image_cell_count = self.image_cell_count.saturating_sub(overwritten);
-    }
 }
 
 #[cfg(test)]
@@ -422,26 +403,51 @@ mod tests {
     //! metadata after it was written.
 
     use freminal_common::buffer_states::{
-        cell_width::CellWidth, format_tag::FormatTag, modes::decawm::Decawm, tchar::TChar,
-        unicode_cells::Cluster,
+        cell_width::CellWidth, modes::decawm::Decawm, tchar::TChar, unicode_cells::Cluster,
     };
 
     use super::{Attach, AttachOutcome, Buffer};
-    use crate::image_store::{ImagePlacement, ImageProtocol};
+    use crate::buffer::images::native_size;
+    use crate::image_store::{
+        AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id,
+        next_placement_instance_id,
+    };
+    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
+    use std::sync::Arc;
 
-    const fn placement() -> ImagePlacement {
-        ImagePlacement {
-            image_id: 5,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: Some(1),
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 9,
-            subcell_offset: None,
-        }
+    /// Record a one-cell sixel placement at retained row `row`, column `col`,
+    /// and return its image id.
+    fn put_sixel(buf: &mut Buffer, row: usize, col: usize) -> u64 {
+        let id = next_image_id();
+        buf.image_store_mut().insert(InlineImage {
+            id,
+            pixels: Arc::new(vec![0u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: 1,
+            height_px: 1,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        });
+        buf.place_image_at(
+            id,
+            row,
+            col,
+            native_size(1, 1),
+            ImageProtocol::Sixel,
+            None,
+            None,
+            0,
+            None,
+            next_placement_instance_id(),
+            None,
+        );
+        id
+    }
+
+    fn is_placed(buf: &Buffer, id: u64) -> bool {
+        buf.placements().iter().any(|p| p.key.image_id == id)
     }
 
     fn write(buf: &mut Buffer, text: &str) {
@@ -507,17 +513,16 @@ mod tests {
     fn a_widen_that_cannot_place_the_pair_leaves_the_image_beside_the_cell() {
         let mut buf = Buffer::new(10, 3);
         write(&mut buf, "ae");
-        buf.set_image_cell_at(0, 2, placement(), FormatTag::default());
+        let id = put_sixel(&mut buf, 0, 2);
         buf.rows[0].set_max_width(2);
-        assert_eq!(buf.image_cell_count, 1);
+        assert!(is_placed(&buf, id));
 
         assert_eq!(widen(&mut buf), AttachOutcome::Ignored);
 
         assert!(
-            buf.rows()[0].cells()[2].image_placement().is_some(),
-            "the image at the next column survives"
+            is_placed(&buf, id),
+            "the placement at the next column survives"
         );
-        assert_eq!(buf.image_cell_count, 1);
     }
 
     #[test]
@@ -525,17 +530,16 @@ mod tests {
         let mut buf = Buffer::new(5, 3);
         buf.set_wrap(Decawm::NoAutoWrap);
         write(&mut buf, "abcde");
-        buf.set_image_cell_at(0, 3, placement(), FormatTag::default());
+        let id = put_sixel(&mut buf, 0, 3);
         buf.rows[0].set_max_width(4);
-        assert_eq!(buf.image_cell_count, 1);
+        assert!(is_placed(&buf, id));
 
         assert_eq!(widen(&mut buf), AttachOutcome::Ignored);
 
         assert!(
-            buf.rows()[0].cells()[3].image_placement().is_some(),
-            "the image in the columns the pair would cover survives"
+            is_placed(&buf, id),
+            "the placement in the columns the pair would cover survives"
         );
-        assert_eq!(buf.image_cell_count, 1);
     }
 
     fn all_text(buf: &Buffer) -> Vec<Vec<String>> {
@@ -581,21 +585,20 @@ mod tests {
         // row; the cell to widen is the last one of the row above.
         let mut buf = Buffer::new(5, 3);
         write(&mut buf, "abcdef");
-        buf.set_image_cell_at(1, 0, placement(), FormatTag::default());
+        let id = put_sixel(&mut buf, 1, 0);
         buf.cursor.pos.x = 0;
         buf.rows[1].set_max_width(1);
         let before = all_text(&buf);
         let cursor = buf.cursor().pos;
-        assert_eq!(buf.image_cell_count, 1);
+        assert!(is_placed(&buf, id));
 
         assert_eq!(widen(&mut buf), AttachOutcome::Ignored);
 
         assert_eq!(all_text(&buf), before, "the old cell is not blanked");
         assert!(
-            buf.rows()[1].cells()[0].image_placement().is_some(),
-            "the image on the landing row survives"
+            is_placed(&buf, id),
+            "the placement on the landing row survives"
         );
-        assert_eq!(buf.image_cell_count, 1);
         assert_eq!(buf.cursor().pos, cursor);
     }
 

@@ -5713,6 +5713,17 @@ assertion now checks placements (the base side of 136.20 carries the same edit).
 `Buffer::insert_image` (so its quota tier is current), a plain `Row::set_blank_cell` replacing the
 throwaway-placement probe in `blank_covered_cells`, and stale `row.rs` comments.
 
+**136.15b done.** `Cell::image` and its accessors, `ImagePlacement` (and its re-export),
+`image_cell_count`, `has_any_image_cell`, `set_image_cell_at`, `Row::set_image_cell` and the
+image-cell counters, `clear_image_placements_by_id`, `clear_all_image_placements`, the compaction
+opt-out (`CompactRow::from_row` now returns `Self`), the row-basis cell-image component and
+`RowGraphics::images`, attach's image clearing, and `insert_protocol_retained` are deleted;
+`Row::set_blank_cell` serves `blank_covered_cells`; the kitty handler inserts through
+`Buffer::insert_image`. `size_of::<Cell>()` is pinned at 64 (was 72). Outside the listed scope,
+mechanical: `buffer_row_bench.rs` (two `.expect(...)` calls on `CompactRow::from_row` dropped:
+an API change, so the base side of 136.20 keeps its own `.expect`) and
+`fuzz/fuzz_targets/compact_row.rs` (same signature change; `fuzz-replay` passes).
+
 #### 136.16 — B9
 
 Scope (D4 as revised): `freminal/src/gui/renderer/gpu.rs` (base fill), `bg_inst.frag` (opacity applies to default backgrounds only), `vertex.rs` (background

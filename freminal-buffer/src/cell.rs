@@ -11,8 +11,6 @@ use freminal_common::buffer_states::{
     unicode_cells::Cluster,
 };
 
-use crate::image_store::ImagePlacement;
-
 /// The part a cell plays in the column layout of a row.
 ///
 /// A narrow glyph occupies one cell. A wide glyph occupies a head cell followed
@@ -60,8 +58,7 @@ pub fn natural_cluster(text: TChar) -> Cluster {
 /// A single terminal cell containing a character glyph and its formatting.
 ///
 /// Each cell holds a [`TChar`] (the rendered character), a [`FormatTag`] (colors and
-/// attributes), its column [`CellRole`] and [`WidthSource`], and an optional inline image
-/// reference.
+/// attributes), and its column [`CellRole`] and [`WidthSource`].
 /// Empty (unwritten) cells are represented explicitly rather than by absence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cell {
@@ -69,10 +66,6 @@ pub struct Cell {
     format: FormatTag,
     role: CellRole,
     width_source: WidthSource,
-    /// If this cell is part of an inline image, the placement reference.
-    /// `None` for normal text cells (the overwhelming majority).
-    /// Boxed to keep the common case at 8 bytes (a null pointer).
-    image: Option<Box<ImagePlacement>>,
 }
 
 impl Cell {
@@ -99,7 +92,6 @@ impl Cell {
             format,
             role,
             width_source: source,
-            image: None,
         }
     }
 
@@ -111,7 +103,6 @@ impl Cell {
             format,
             role: CellRole::Narrow,
             width_source: WidthSource::Natural,
-            image: None,
         }
     }
 
@@ -126,7 +117,6 @@ impl Cell {
             format: FormatTag::default(),
             role: CellRole::WideContinuation,
             width_source: WidthSource::Natural,
-            image: None,
         }
     }
 
@@ -137,7 +127,6 @@ impl Cell {
     /// [`crate::compact_row::CompactRow::to_row`] to losslessly rebuild cells
     /// whose role may not agree with what [`Cell::new`] would produce — e.g.
     /// orphan continuation cells (a continuation with no preceding head).
-    /// Compact rows never hold images, so `image` is always `None`.
     #[must_use]
     pub(crate) const fn from_parts(
         value: TChar,
@@ -150,7 +139,6 @@ impl Cell {
             format,
             role,
             width_source,
-            image: None,
         }
     }
 
@@ -209,35 +197,6 @@ impl Cell {
     #[must_use]
     pub const fn is_continuation(&self) -> bool {
         matches!(self.role, CellRole::WideContinuation)
-    }
-
-    /// Create a cell that represents a portion of an inline image.
-    #[must_use]
-    pub fn image_cell(placement: ImagePlacement, format: FormatTag) -> Self {
-        Self {
-            value: TChar::Space,
-            format,
-            role: CellRole::Narrow,
-            width_source: WidthSource::Natural,
-            image: Some(Box::new(placement)),
-        }
-    }
-
-    /// Returns the image placement for this cell, if any.
-    #[must_use]
-    pub fn image_placement(&self) -> Option<&ImagePlacement> {
-        self.image.as_deref()
-    }
-
-    /// Returns `true` if this cell is part of an inline image.
-    #[must_use]
-    pub const fn has_image(&self) -> bool {
-        self.image.is_some()
-    }
-
-    /// Clear any image placement from this cell.
-    pub fn clear_image(&mut self) {
-        self.image = None;
     }
 }
 
@@ -316,7 +275,6 @@ mod cell_tests {
         assert_eq!(orphan.tchar(), &TChar::Ascii(b'X'));
         assert!(!orphan.is_head());
         assert!(orphan.is_continuation());
-        assert!(!orphan.has_image());
 
         // Head role disagreeing with the character's width (narrow char marked as head).
         let mismatched_head = Cell::from_parts(

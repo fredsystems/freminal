@@ -156,27 +156,17 @@ pub struct Row {
     /// (`cells()`/`characters()`/`cells_mut()`, via [`Row::cells_ref`] /
     /// [`Row::cells_vec_mut`]) `debug_assert!` on an accidental direct read
     /// instead of silently returning blank content — the caller must go
-    /// through `Buffer::ensure_decompressed` first. See
-    /// [`Row::cells_for_image_scan`] for the one accessor that
-    /// deliberately does **not** assert (evicted rows, like compact rows,
-    /// are guaranteed to hold zero images, so whole-buffer image-scan
-    /// passes may safely see an empty slice for them without restoring).
+    /// through `Buffer::ensure_decompressed` first.
     evicted_to_block: bool,
 }
 
 /// Pop trailing blank cells to maintain the sparse-row invariant.
 ///
-/// A cell is a trimmable blank when it is a space, `is_blank_tag` accepts its
-/// tag, **and it carries no image placement**. An image cell is a default-tag
-/// space as far as its glyph and tag are concerned, but it is content: popping
-/// it would drop an image cell without the owning `Buffer` decrementing
-/// `image_cell_count` and could strand a cell-owned image that nothing frees.
-/// Cells that an operation intends to destroy are
-/// replaced (and accounted for) by the caller before this runs, so stopping at
-/// any remaining image cell is always correct.
+/// A cell is a trimmable blank when it is a space and `is_blank_tag` accepts
+/// its tag.
 fn trim_trailing_blanks(cells: &mut Vec<Cell>, is_blank_tag: impl Fn(&FormatTag) -> bool) {
     while let Some(last) = cells.last() {
-        if last.tchar() == &TChar::Space && is_blank_tag(last.tag()) && !last.has_image() {
+        if last.tchar() == &TChar::Space && is_blank_tag(last.tag()) {
             cells.pop();
         } else {
             break;
@@ -326,10 +316,8 @@ impl Row {
     /// Attempt to compact this row's cell storage into the space-saving
     /// [`CompactRow`] representation.
     ///
-    /// Returns `false` (no-op) when the row is already compact, or when the
-    /// row cannot be losslessly compacted (currently: any row containing an
-    /// image cell — see [`crate::compact_row::is_compactable`]). Returns
-    /// `true` when the row was converted.
+    /// Returns `false` (no-op) when the row is already compact, `true` when
+    /// the row was converted.
     ///
     /// Compact rows are never mutated in place: every mutating method
     /// decompacts back to `Live` first via [`Row::ensure_live`].
@@ -337,9 +325,7 @@ impl Row {
         if self.is_compact() {
             return false;
         }
-        let Some(compact) = CompactRow::from_row(self) else {
-            return false;
-        };
+        let compact = CompactRow::from_row(self);
         self.storage = RowStorage::Compact {
             compact,
             decompacted: OnceCell::new(),
@@ -489,46 +475,6 @@ impl Row {
         self.dirty = false;
     }
 
-    /// Count the number of cells in this row that carry an image placement.
-    ///
-    /// Used by `Buffer` to maintain its `image_cell_count` counter when rows
-    /// are cleared or drained.
-    #[must_use]
-    pub fn count_image_cells(&self) -> usize {
-        // A compact row is guaranteed to contain zero image cells (image
-        // rows opt out of compaction — see `CompactRow::from_row`), so this
-        // returns 0 immediately without triggering a decompaction. A row
-        // evicted to a compressed block is compacted first, so
-        // the same guarantee applies — and short-circuiting here (before
-        // `cells_ref`'s debug_assert) is what lets whole-buffer sweeps like
-        // `enforce_scrollback_limit`'s image accounting run safely over
-        // evicted rows without calling `Buffer::ensure_decompressed` first.
-        if self.is_compact() || self.evicted_to_block {
-            return 0;
-        }
-        self.cells_ref().iter().filter(|c| c.has_image()).count()
-    }
-
-    /// Count image cells in columns `[from..to)`.
-    ///
-    /// Columns beyond the stored cell count are treated as blank (no image).
-    #[must_use]
-    pub fn count_image_cells_in_range(&self, from: usize, to: usize) -> usize {
-        // See `count_image_cells`: a compact OR evicted row can never
-        // contain an image cell, so this short-circuits without
-        // decompacting (and without tripping `cells_ref`'s debug_assert).
-        if self.is_compact() || self.evicted_to_block {
-            return 0;
-        }
-        let cells = self.cells_ref();
-        let start = from.min(cells.len());
-        let end = to.min(cells.len());
-        if start >= end {
-            return 0;
-        }
-        cells[start..end].iter().filter(|c| c.has_image()).count()
-    }
-
     /// Logical row width (number of *columns*), not number of occupied cells.
     #[must_use]
     pub const fn max_width(&self) -> usize {
@@ -565,10 +511,6 @@ impl Row {
     /// cell at column `new_width` would be orphaned, so the head is converted
     /// to a blank using the head's own format tag (preserving background).
     ///
-    /// Image cells at or beyond `new_width` are dropped like any other cell; the
-    /// row cannot account for them, so the caller (`Buffer::set_size`, via
-    /// `clip_rows_to_width`) must reduce `image_cell_count` and free any
-    /// cell-owned image left without a cell.
     pub fn truncate_cells_to_width(&mut self, new_width: usize) {
         // Fast path: if we already have no more cells than the target width,
         // truncation is a no-op — do NOT decompact a compact row just to
@@ -659,31 +601,6 @@ impl Row {
         self.cells_ref()
     }
 
-    /// Cells to scan for image references, for use by whole-buffer image
-    /// garbage-collection passes (e.g. `ImageStore::retain_referenced`).
-    ///
-    /// A compact row is guaranteed to contain zero image cells (image rows
-    /// opt out of compaction — see `CompactRow::from_row`), so this returns
-    /// an empty slice *without* triggering a decompaction. Scanning a
-    /// compacted scrollback row's real cells for images would otherwise
-    /// defeat its own memory savings the moment any image exists anywhere
-    /// in the buffer.
-    ///
-    /// A row evicted to a compressed block
-    /// ([`Row::is_evicted`]) is always compacted first, so the same
-    /// zero-images guarantee holds; this is also why this accessor
-    /// deliberately does **not** carry `cells_ref`'s `debug_assert` — an
-    /// evicted row legitimately reads as empty here (matching a compact
-    /// row) rather than requiring `Buffer::ensure_decompressed` first.
-    #[must_use]
-    pub fn cells_for_image_scan(&self) -> &[Cell] {
-        if self.is_compact() || self.evicted_to_block {
-            &[]
-        } else {
-            self.cells_ref()
-        }
-    }
-
     /// Returns the cells in this row as a mutable slice.
     pub fn cells_mut(&mut self) -> &mut [Cell] {
         self.cells_vec_mut().as_mut_slice()
@@ -760,14 +677,13 @@ impl Row {
     /// This is the in-place half of attaching a code point to an existing
     /// cell when the cell's width does not change. Returns `false`, changing
     /// nothing, when there is no such cell, when the cell is a continuation
-    /// filler, or when it holds an image (an image cell's text is never
-    /// rewritten, so an attach cannot disturb the image).
+    /// filler.
     pub fn replace_cell_text(&mut self, col: usize, text: TChar) -> bool {
         self.ensure_live();
         let Some(cell) = self.cells_vec_mut().get_mut(col) else {
             return false;
         };
-        if cell.is_continuation() || cell.has_image() {
+        if cell.is_continuation() {
             return false;
         }
         *cell = Cell::from_parts(text, cell.tag().clone(), cell.role(), cell.width_source());
@@ -1167,9 +1083,6 @@ impl Row {
     /// - Wide-glyph cleanup is applied across the entire erased range: any head or
     ///   continuation cell that falls within the range is replaced, and any wide glyph
     ///   that straddles the boundary is fully blanked so no dangling continuations remain.
-    /// - Image cells outside the erased range are left in place, including when they
-    ///   are the last cells of the row; only the erased range loses its images. The
-    ///   caller accounts for image cells inside the range (`Buffer::erase_chars`).
     pub fn erase_cells_at(&mut self, col: usize, n: usize, tag: &FormatTag) {
         self.ensure_live();
         if n == 0 || col >= self.width {
@@ -1210,9 +1123,6 @@ impl Row {
         }
 
         // Trim trailing default blanks to maintain the sparse-row invariant.
-        // An image cell is a default-tag space too, but it is content, not a
-        // blank: ECH only erases `[col .. erase_end)`, so an image cell outside
-        // that range must survive (see `trim_trailing_blanks`).
         trim_trailing_blanks(cells, |t| *t == FormatTag::default());
     }
 
@@ -1424,33 +1334,27 @@ impl Row {
         trim_trailing_blanks(cells, FormatTag::is_visually_default);
     }
 
-    /// Set a cell at the given column to an image placement.
+    /// Set the cell at `col` to a blank carrying `tag`.
     ///
     /// Extends the cell vector if `col` is beyond the current length,
-    /// filling gaps with blank cells.
-    pub fn set_image_cell(
-        &mut self,
-        col: usize,
-        placement: crate::image_store::ImagePlacement,
-        tag: FormatTag,
-    ) {
+    /// filling gaps with default blank cells: the columns strictly before
+    /// `col` were never explicitly written, so they do not take `tag`. A wide
+    /// glyph the cell belonged to is blanked whole. A `col` at or past the row
+    /// width is a no-op.
+    pub fn set_blank_cell(&mut self, col: usize, tag: FormatTag) {
         self.ensure_live();
         if col >= self.width {
             return;
         }
         self.dirty = true;
 
-        // Extend cells to reach the target column if needed.  The gap columns
-        // strictly before `col` were never explicitly written, so they carry
-        // the default blank tag rather than the incoming SGR `tag`; only the
-        // image cell itself (written at `col` below) uses `tag`.
         if col >= self.cells_vec_mut().len() {
             let pad = col - self.cells_vec_mut().len();
             self.cells_vec_mut().extend(std::iter::repeat_n(
                 Cell::blank_with_tag(FormatTag::default()),
                 pad,
             ));
-            // Placeholder for the image cell slot itself; overwritten below.
+            // Placeholder for the slot itself; overwritten below.
             self.cells_vec_mut()
                 .push(Cell::blank_with_tag(FormatTag::default()));
         }
@@ -1458,14 +1362,12 @@ impl Row {
         // Clean up any wide character at this position.
         self.cleanup_wide_overwrite(col);
 
-        self.cells_vec_mut()[col] = Cell::image_cell(placement, tag);
+        self.cells_vec_mut()[col] = Cell::blank_with_tag(tag);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use freminal_common::buffer_states::{
         cell_width::{CellWidth, WidthSource},
         format_tag::FormatTag,
@@ -1473,11 +1375,9 @@ mod tests {
     };
 
     use crate::{
-        cell::Cell,
-        image_store::{ImagePlacement, ImageProtocol, InlineImage},
+        cell::{Cell, CellRole},
         response::InsertResponse,
     };
-    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
     use super::{LineWidth, Row, RowStorage};
 
@@ -1632,68 +1532,6 @@ mod tests {
             !row.dirty,
             "truncate_cells_to_width must not flip the dirty flag when there is nothing to truncate"
         );
-    }
-
-    // -----------------------------------------------------------------------
-    // count_image_cells_in_range
-    // -----------------------------------------------------------------------
-
-    fn make_image_placement(image_id: u64) -> ImagePlacement {
-        ImagePlacement {
-            image_id,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        }
-    }
-
-    fn make_test_row_with_images() -> Row {
-        // Row of width 10: columns 2 and 5 hold image cells, rest are normal
-        let mut row = Row::new(10);
-        // Insert some normal text first to populate cells
-        let tag = FormatTag::default();
-        let text: Vec<TChar> = b"abcdefghij".iter().map(|&b| TChar::Ascii(b)).collect();
-        row.insert_text(0, &text, &tag);
-        // Overwrite cols 2 and 5 with image cells
-        row.set_image_cell(2, make_image_placement(1), tag.clone());
-        row.set_image_cell(5, make_image_placement(2), tag.clone());
-        row
-    }
-
-    #[test]
-    fn count_image_cells_in_range_mixed() {
-        let row = make_test_row_with_images();
-        // Range covering both image cells
-        assert_eq!(row.count_image_cells_in_range(0, 10), 2);
-        // Range covering only first image cell
-        assert_eq!(row.count_image_cells_in_range(0, 4), 1);
-        // Range covering only second image cell
-        assert_eq!(row.count_image_cells_in_range(4, 7), 1);
-        // Range with no image cells
-        assert_eq!(row.count_image_cells_in_range(0, 2), 0);
-        assert_eq!(row.count_image_cells_in_range(3, 5), 0);
-    }
-
-    #[test]
-    fn count_image_cells_in_range_out_of_bounds() {
-        let row = make_test_row_with_images();
-        // Range entirely beyond stored cells — should return 0
-        assert_eq!(row.count_image_cells_in_range(20, 30), 0);
-        // start >= end — should return 0
-        assert_eq!(row.count_image_cells_in_range(5, 3), 0);
-        assert_eq!(row.count_image_cells_in_range(5, 5), 0);
-    }
-
-    #[test]
-    fn count_image_cells_in_range_empty_row() {
-        let row = Row::new(80);
-        assert_eq!(row.count_image_cells_in_range(0, 80), 0);
     }
 
     // -----------------------------------------------------------------------
@@ -1983,76 +1821,6 @@ mod tests {
         assert_eq!(row.resolve_cell(4).tchar(), &TChar::Ascii(b'C'));
     }
 
-    /// Regression: the sparse-row trim at the end of
-    /// `erase_cells_at` treated image cells (default-tag spaces) as blanks,
-    /// deleting image cells outside the erased range.
-    #[test]
-    fn erase_cells_at_does_not_trim_trailing_image_cells() {
-        let mut row = Row::new(10);
-        let tag = FormatTag::default();
-        for col in 0..2 {
-            row.set_image_cell(
-                col,
-                crate::image_store::ImagePlacement {
-                    image_id: 7,
-                    col_in_image: col,
-                    row_in_image: 0,
-                    protocol: crate::image_store::ImageProtocol::Kitty,
-                    image_number: None,
-                    placement_id: None,
-                    z_index: 0,
-                    source_crop: None,
-                    placement_instance: 1,
-                    subcell_offset: None,
-                },
-                tag.clone(),
-            );
-        }
-        assert_eq!(row.count_image_cells(), 2);
-
-        // Erase well to the right of the image: it is outside the range.
-        row.erase_cells_at(4, 3, &tag);
-
-        assert_eq!(
-            row.count_image_cells(),
-            2,
-            "image cells outside ECH survive"
-        );
-        assert!(row.cells()[0].has_image() && row.cells()[1].has_image());
-        assert_eq!(
-            row.cells().len(),
-            2,
-            "the blanks written to the right of the image are still trimmed"
-        );
-    }
-
-    #[test]
-    fn erase_cells_at_replaces_image_cells_inside_the_range() {
-        let mut row = Row::new(10);
-        let tag = FormatTag::default();
-        row.set_image_cell(
-            0,
-            crate::image_store::ImagePlacement {
-                image_id: 7,
-                col_in_image: 0,
-                row_in_image: 0,
-                protocol: crate::image_store::ImageProtocol::Kitty,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-            },
-            tag.clone(),
-        );
-
-        row.erase_cells_at(0, 1, &tag);
-
-        assert_eq!(row.count_image_cells(), 0);
-        assert!(row.cells().is_empty(), "all-blank row is trimmed to sparse");
-    }
-
     #[test]
     fn erase_cells_at_n_zero_is_noop() {
         let mut row = Row::new(10);
@@ -2078,64 +1846,75 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // retain_referenced test via image cells
+    // set_blank_cell
     // -----------------------------------------------------------------------
 
     #[test]
-    fn set_image_cell_places_image_in_row() {
-        let mut store = crate::image_store::ImageStore::new();
-        let pixels = vec![255u8; 8 * 16 * 4];
-        let image_id = crate::image_store::next_image_id();
-        store.insert(InlineImage {
-            id: image_id,
-            pixels: Arc::new(pixels),
-            pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
-            width_px: 8,
-            height_px: 16,
-            frames: Vec::new(),
-            root_gap_ms: 0,
-            animation: crate::image_store::AnimationControl::default(),
-            usage_hint: ImageUsageHint::Persistent,
-        });
-
-        let mut row = Row::new(80);
-        row.set_image_cell(0, make_image_placement(image_id), FormatTag::default());
-
-        assert!(
-            row.char_at(0).unwrap().has_image(),
-            "col 0 should be an image cell"
-        );
-        assert_eq!(row.count_image_cells(), 1);
-    }
-
-    #[test]
-    fn set_image_cell_gap_padding_uses_default_tag() {
-        // Placing an image cell past the row's current length must pad the
-        // skipped gap columns with the DEFAULT tag (those columns were never
-        // explicitly written), not the incoming SGR tag.  Only the image cell
-        // itself carries the caller's tag.
-        let image_id = crate::image_store::next_image_id();
+    fn set_blank_cell_gap_padding_uses_default_tag() {
+        // Blanking a cell past the row's current length must pad the skipped
+        // gap columns with the DEFAULT tag (those columns were never
+        // explicitly written), not the incoming SGR tag.  Only the blanked
+        // cell itself carries the caller's tag.
         let mut bce_tag = FormatTag::default();
         bce_tag
             .colors
             .set_background_color(freminal_common::colors::TerminalColor::Red);
 
         let mut row = Row::new(80);
-        // Row currently empty; place the image at column 5.
-        row.set_image_cell(5, make_image_placement(image_id), bce_tag.clone());
+        row.set_blank_cell(5, bce_tag.clone());
 
         for col in 0..5 {
             let cell = row.resolve_cell(col);
             assert_eq!(
                 cell.tag(),
                 &FormatTag::default(),
-                "col {col}: gap before an image placement must use the default tag, not the SGR bg"
+                "col {col}: gap before a blanked cell must use the default tag, not the SGR bg"
             );
         }
-        assert!(
-            row.char_at(5).unwrap().has_image(),
-            "col 5 should be the image cell"
-        );
+        let blanked = row.char_at(5).unwrap();
+        assert_eq!(blanked.tchar(), &TChar::Space);
+        assert_eq!(blanked.tag(), &bce_tag);
+        assert_eq!(blanked.role(), CellRole::Narrow);
+    }
+
+    #[test]
+    fn set_blank_cell_replaces_existing_text() {
+        let mut row = Row::new(10);
+        let tag = FormatTag::default();
+        let text: Vec<TChar> = b"abc".iter().map(|&b| TChar::Ascii(b)).collect();
+        row.insert_text(0, &text, &tag);
+
+        row.set_blank_cell(1, tag.clone());
+
+        assert_eq!(row.resolve_cell(0).tchar(), &TChar::Ascii(b'a'));
+        assert_eq!(row.resolve_cell(1).tchar(), &TChar::Space);
+        assert_eq!(row.resolve_cell(2).tchar(), &TChar::Ascii(b'c'));
+    }
+
+    #[test]
+    fn set_blank_cell_blanks_a_wide_glyph_whole() {
+        let mut row = Row::new(10);
+        let tag = FormatTag::default();
+        row.cells_mut_push(Cell::new(
+            TChar::from('あ'),
+            tag.clone(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        ));
+        row.cells_mut_push(Cell::wide_continuation());
+        row.cells_mut_push(Cell::new(
+            TChar::Ascii(b'z'),
+            tag.clone(),
+            CellWidth::Single,
+            WidthSource::Natural,
+        ));
+
+        // Blanking the continuation must not leave a head without its filler.
+        row.set_blank_cell(1, tag);
+
+        assert!(!row.resolve_cell(0).is_head(), "the head went with it");
+        assert!(!row.resolve_cell(1).is_continuation());
+        assert_eq!(row.resolve_cell(2).tchar(), &TChar::Ascii(b'z'));
     }
 
     // -----------------------------------------------------------------------
@@ -2630,25 +2409,22 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // set_image_cell beyond width is noop
+    // set_blank_cell beyond width is noop
     // -----------------------------------------------------------------------
 
     #[test]
-    fn set_image_cell_beyond_width_is_noop() {
-        let image_id = crate::image_store::next_image_id();
+    fn set_blank_cell_beyond_width_is_noop() {
         let mut row = Row::new(5);
-        row.set_image_cell(5, make_image_placement(image_id), FormatTag::default());
+        row.set_blank_cell(5, FormatTag::default());
         assert_eq!(row.cells(), []);
     }
 
     #[test]
-    fn set_image_cell_extends_cells_to_col() {
-        let image_id = crate::image_store::next_image_id();
+    fn set_blank_cell_extends_cells_to_col() {
         let mut row = Row::new(10);
-        // Row is empty, set image at col 3 — should extend to col 4
-        row.set_image_cell(3, make_image_placement(image_id), FormatTag::default());
+        row.set_blank_cell(3, FormatTag::default());
         assert!(row.cells().len() >= 4);
-        assert!(row.char_at(3).unwrap().has_image());
+        assert_eq!(row.char_at(3).unwrap().tchar(), &TChar::Space);
     }
 
     // -----------------------------------------------------------------------
@@ -3121,15 +2897,6 @@ mod tests {
     }
 
     #[test]
-    fn compact_on_image_row_is_noop() {
-        let mut row = Row::new(10);
-        row.set_image_cell(2, make_image_placement(1), FormatTag::default());
-
-        assert!(!row.compact(), "an image row must not be compactable");
-        assert!(!row.is_compact());
-    }
-
-    #[test]
     fn compact_is_noop_when_already_compact() {
         let mut row = Row::new(10);
         let tag = FormatTag::default();
@@ -3140,17 +2907,6 @@ mod tests {
         // Compacting an already-compact row is a no-op that returns `false`.
         assert!(!row.compact());
         assert!(row.is_compact());
-    }
-
-    #[test]
-    fn compact_row_has_no_image_cells() {
-        let mut row = Row::new(10);
-        let tag = FormatTag::default();
-        row.insert_text(0, &[TChar::Ascii(b'A'), TChar::Ascii(b'B')], &tag);
-        row.compact();
-
-        assert_eq!(row.count_image_cells(), 0);
-        assert_eq!(row.count_image_cells_in_range(0, 10), 0);
     }
 
     #[test]

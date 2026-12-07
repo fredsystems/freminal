@@ -121,8 +121,7 @@ fn place(buf: &mut Buffer, put: &Put, (col, row): (usize, usize)) {
 /// Put image `id` in the image store, as a placement made elsewhere would
 /// have, so `place_image_at` can record against it.
 fn store_image(buf: &mut Buffer, id: u64, cols: usize, rows: usize) {
-    buf.image_store_mut()
-        .insert_protocol_retained(image(id, cols, rows));
+    buf.insert_image(image(id, cols, rows));
 }
 
 /// The stored placement instances, oldest first.
@@ -245,7 +244,6 @@ fn two_placements_of_one_image_record_their_own_sizes() {
         ]
     );
     // A kitty placement stamps no cell: the store is the only record.
-    assert_eq!(buf.image_cell_count, 0);
     // The stored image has no size of its own to disagree with either.
     let stored = buf.image_store().get(id).unwrap();
     assert_eq!((stored.width_px, stored.height_px), (16, 32));
@@ -328,7 +326,6 @@ fn a_fixed_origin_put_records_at_the_screen_origin_with_the_images_size() {
         (25, 7),
         "the image's own size, not the rectangle clipped to the screen"
     );
-    assert_eq!(buf.image_cell_count, 0, "no cell carries an image");
 }
 
 #[test]
@@ -387,7 +384,6 @@ fn place_image_at_past_the_buffer_end_records_nothing() {
     );
 
     assert!(buf.placements().is_empty());
-    assert_eq!(buf.image_cell_count, 0);
 }
 
 // ----- the removal selectors -------------------------------------------
@@ -419,16 +415,9 @@ fn remove(buf: &mut Buffer, selector: PlacementSelector) {
 }
 
 #[test]
-fn clear_all_removes_every_placement() {
-    let (mut buf, _, _) = three_placements();
-    buf.clear_all_image_placements();
-    assert!(buf.placements().is_empty());
-}
-
-#[test]
 fn clear_by_id_removes_every_placement_of_the_image() {
     let (mut buf, a, _) = three_placements();
-    buf.clear_image_placements_by_id(a);
+    buf.remove_placements_of_image(a);
     assert_eq!(instances(&buf), vec![3]);
 }
 
@@ -606,7 +595,6 @@ fn assert_placement_survives(operate: impl FnOnce(&mut Buffer)) {
 
     assert_eq!(stored(&buf), before, "the placement is untouched");
     assert!(buf.image_store().contains(id), "so is the image");
-    assert_eq!(buf.image_cell_count, 0, "no cell was ever stamped");
     buf.debug_assert_invariants();
 }
 
@@ -1317,18 +1305,6 @@ fn relative(
     }
 }
 
-/// How many cells of the buffer show image `image_id`.
-fn cells_of(buf: &Buffer, image_id: u64) -> usize {
-    buf.rows
-        .iter()
-        .flat_map(|row| row.cells_for_image_scan().iter())
-        .filter(|cell| {
-            cell.image_placement()
-                .is_some_and(|p| p.image_id == image_id)
-        })
-        .count()
-}
-
 /// A screen holding a parent placement of image `parent_image` at
 /// `(col, row)` and a child of image `child_image` `(h, v)` from it.
 fn parent_and_child(
@@ -1380,7 +1356,6 @@ fn a_relative_placement_is_stored_with_its_anchor_and_resolves_from_its_parent()
         (buf.rows.number_of(5), 7),
         "the parent's origin (row 2, column 3) plus (4, 3)"
     );
-    assert_eq!(cells_of(&buf, child_id), 0, "kitty stamps no cell");
 }
 
 #[test]
@@ -1437,7 +1412,6 @@ fn a_relative_placement_with_a_missing_parent_or_a_cycle_is_refused_and_changes_
         Err(PlacementError::MissingParent)
     );
     assert_eq!(buf.placements().generation(), generation);
-    assert_eq!(cells_of(&buf, id), 0);
 
     // A cycle: re-put a parent under its own child.
     let mut put = Put::kitty(id, 50, 1, 1);
@@ -1460,9 +1434,9 @@ fn a_relative_placement_with_a_missing_parent_or_a_cycle_is_refused_and_changes_
 #[test]
 fn removing_a_parent_removes_its_relative_children() {
     type Remove = fn(&mut Buffer, u64);
-    let removals: [(&str, Remove); 5] = [
+    let removals: [(&str, Remove); 4] = [
         ("by image id", |buf, id| {
-            buf.clear_image_placements_by_id(id);
+            buf.remove_placements_of_image(id);
         }),
         ("by key", |buf, id| {
             remove(
@@ -1476,7 +1450,6 @@ fn removing_a_parent_removes_its_relative_children() {
         ("by z-index", |buf, _| {
             remove(buf, PlacementSelector::WithZ(-3));
         }),
-        ("of the image", |buf, id| buf.remove_placements_of_image(id)),
         ("erase display", |buf, _| buf.erase_display()),
     ];
     for (name, remove) in removals {
@@ -1494,17 +1467,7 @@ fn removing_a_parent_removes_its_relative_children() {
             buf.placements().get(child).is_none(),
             "{name}: the child left the store"
         );
-        assert_eq!(buf.image_cell_count, 0, "{name}: no kitty cell was stamped");
     }
-}
-
-/// Every image cell the buffer holds, for the cell-count invariant.
-fn cells_of_all(buf: &Buffer) -> usize {
-    buf.rows
-        .iter()
-        .flat_map(|row| row.cells_for_image_scan().iter())
-        .filter(|cell| cell.has_image())
-        .count()
 }
 
 #[test]
@@ -1540,7 +1503,7 @@ fn evicting_a_parents_rows_clears_its_relative_children() {
         buf.placements().get(child).is_none(),
         "the child went with its parent"
     );
-    assert_eq!(buf.image_cell_count, cells_of_all(&buf));
+    buf.debug_assert_invariants();
 }
 
 #[test]

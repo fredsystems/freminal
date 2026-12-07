@@ -892,7 +892,7 @@ impl TerminalHandler {
         {
             // REP repeats what the cell now is, marks included, at the width
             // it has now (a widen that could only store the text leaves it
-            // narrow). A dropped attach (an image cell) drew nothing, so REP
+            // narrow). A dropped attach (a continuation cell) drew nothing, so REP
             // keeps what it had.
             self.last_graphic_char = Some(Cluster {
                 text: attach.text,
@@ -5546,13 +5546,6 @@ mod tests {
         assert_eq!(cell_text(&handler, (0, 1)), "\u{10EEEE}\u{0305}\u{0305}");
         assert_eq!(cell_text(&handler, (0, 2)), "Y");
         assert_eq!(handler.buffer.cursor().pos.x, 3);
-        assert!(
-            handler.buffer.rows()[0]
-                .cells()
-                .iter()
-                .all(|cell| !cell.has_image()),
-            "no cell is stamped as an image"
-        );
         let runs = placeholder_runs(&handler);
         assert_eq!(runs.len(), 1);
         assert_eq!(

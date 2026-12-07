@@ -10,7 +10,6 @@
 //! alternate-screen height shrink -- goes through [`Buffer::evict_front_rows`],
 //! which owns the bookkeeping that must follow:
 //!
-//! - the image-cell counter,
 //! - the compressed blocks' live-row counts (a block is freed the moment its
 //!   last row is evicted),
 //! - the image placements whose every covered row is now gone, and the images
@@ -20,8 +19,6 @@
 //! Each of those is proportional to the rows (or images, or marks) evicted,
 //! never to the rows retained: eviction cost is independent of how much
 //! scrollback is kept.
-
-use crate::row::Row;
 
 use super::Buffer;
 use super::compression::release_block_rows;
@@ -36,15 +33,6 @@ impl Buffer {
         let n = n.min(self.rows.len());
         if n == 0 {
             return 0;
-        }
-
-        // Image cells in the rows about to go. `Row::count_image_cells`
-        // short-circuits for compact and evicted (compressed) rows without
-        // decompacting or decompressing them, since neither can hold an image
-        // cell; the scan is skipped outright when no image cell exists.
-        if self.image_cell_count > 0 {
-            let drained_images: usize = self.rows[..n].iter().map(Row::count_image_cells).sum();
-            self.image_cell_count -= drained_images;
         }
 
         // `BlockRowRef::offset_in_block` is block-relative, so surviving rows
@@ -283,7 +271,6 @@ mod tests {
             !buf.image_store().contains(id),
             "no placement and no name: nothing could ever show it again"
         );
-        assert_eq!(buf.image_cell_count, 0);
     }
 
     #[test]
@@ -299,7 +286,6 @@ mod tests {
             buf.image_store().contains(id),
             "the client can still place it by id"
         );
-        assert_eq!(buf.image_cell_count, 0);
     }
 
     #[test]
@@ -307,7 +293,7 @@ mod tests {
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
         let image = make_image(1, 1);
         let id = image.id;
-        buf.image_store_mut().insert_protocol_retained(image);
+        buf.insert_image(image);
         ensure_rows(&mut buf, 3);
         for (row, instance) in [(0, 1), (2, 2)] {
             buf.place_image_at(
@@ -401,7 +387,7 @@ mod tests {
         push_lines(&mut buf, 2);
         let kitty = make_image(1, 1);
         let kitty_id = kitty.id;
-        buf.image_store_mut().insert_protocol_retained(kitty);
+        buf.insert_image(kitty);
 
         buf.reflow_to_width(7);
 
@@ -513,21 +499,19 @@ mod tests {
         );
 
         assert_eq!(last_row_of(&buf, id), RowNumber::new(3));
-        assert_eq!(buf.image_cell_count, 0, "no cell carries an image");
         buf.debug_assert_invariants();
     }
 
     // ── A sixel is freed with its last placement ────────────────────────
 
     #[test]
-    fn clearing_an_image_by_id_removes_its_placements() {
+    fn removing_the_placements_of_an_image_removes_them() {
         let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
         let id = place(&mut buf, ImageProtocol::Sixel, 2, 2);
 
-        buf.clear_image_placements_by_id(id);
+        buf.remove_placements_of_image(id);
 
         assert!(buf.placements().is_empty());
-        assert_eq!(buf.image_cell_count, 0);
         buf.debug_assert_invariants();
     }
 

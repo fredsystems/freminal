@@ -203,12 +203,10 @@ fn placing_a_sixel_or_iterm2_image_blanks_the_cells_it_covers_with_the_current_f
                     TerminalColor::Blue,
                     "{kind:?} ({row},{col}) takes the current background"
                 );
-                assert!(!cell.has_image(), "no cell carries an image");
             }
         }
         // Cells outside the footprint are untouched.
         assert_eq!(buf.rows[0].resolve_cell(3).tag(), &FormatTag::default());
-        assert_eq!(buf.image_cell_count, 0);
         buf.debug_assert_invariants();
     }
 }
@@ -704,7 +702,6 @@ fn an_inline_sixel_or_iterm2_image_parks_the_cursor_below_it_at_column_zero() {
 
         assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (0, 2), "{kind:?}");
         assert_eq!(origin_of(&buf, id), (0, 4));
-        assert_eq!(buf.image_cell_count, 0, "no cell carries an image");
         // Text at the cursor is below the image: the placement survives it.
         buf.insert_text(&[TChar::Ascii(b'x')]);
         assert!(is_placed(&buf, id));

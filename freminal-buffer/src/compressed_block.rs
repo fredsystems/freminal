@@ -206,10 +206,7 @@ mod tests {
     /// comes back byte-for-byte identical (compared via the rebuilt `Row`,
     /// mirroring `compact_row.rs`'s `assert_round_trip_exact`).
     fn assert_block_round_trip_exact(rows: &[Row]) {
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).expect("row should be compactable"))
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
 
         let block = CompressedBlock::from_rows(&compact_rows);
         assert_eq!(block.row_count(), rows.len());
@@ -286,10 +283,7 @@ mod tests {
 
         // `cells()` equality already covers the colours; pin the palette
         // indices explicitly so a lossy encoding cannot hide behind it.
-        let compact: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).expect("row should be compactable"))
-            .collect();
+        let compact: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let decoded = CompressedBlock::from_rows(&compact)
             .decompress()
             .expect("block should decompress");
@@ -335,10 +329,7 @@ mod tests {
 
         // After the block round trip, the decoded cluster cells still resolve
         // through the table to the original text.
-        let compact: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).expect("row should be compactable"))
-            .collect();
+        let compact: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let decoded = CompressedBlock::from_rows(&compact)
             .decompress()
             .expect("block should decompress");
@@ -464,7 +455,7 @@ mod tests {
                 let text = "the quick brown fox jumps over the lazy dog ".repeat(2);
                 let chars: Vec<TChar> = text.bytes().map(TChar::Ascii).collect();
                 row.insert_text(0, &chars, &tag);
-                CompactRow::from_row(&row).expect("row should be compactable")
+                CompactRow::from_row(&row)
             })
             .collect();
 
@@ -484,10 +475,7 @@ mod tests {
     #[test]
     fn decompress_into_reuses_scratch_buffer() {
         let rows = [ascii_row(20, "hello world"), ascii_row(20, "goodbye world")];
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).unwrap())
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let block = CompressedBlock::from_rows(&compact_rows);
 
         let mut scratch = Vec::new();
@@ -506,10 +494,7 @@ mod tests {
     #[test]
     fn heap_bytes_reports_compressed_buffer_capacity() {
         let rows = [ascii_row(20, "hello world"), ascii_row(20, "goodbye world")];
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).unwrap())
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let block = CompressedBlock::from_rows(&compact_rows);
 
         // `heap_bytes` reports the compressed payload's allocation *capacity*
@@ -531,10 +516,7 @@ mod tests {
     #[test]
     fn malformed_compressed_bytes_returns_none_not_panic() {
         let rows = [ascii_row(20, "hello world")];
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).unwrap())
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let mut block = CompressedBlock::from_rows(&compact_rows);
 
         // Corrupt the compressed payload in place.
@@ -548,10 +530,7 @@ mod tests {
     #[test]
     fn truncated_compressed_bytes_returns_none_not_panic() {
         let rows: Vec<Row> = (0..8).map(|i| ascii_row(40, &format!("row {i}"))).collect();
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).unwrap())
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let mut block = CompressedBlock::from_rows(&compact_rows);
 
         block.compressed.truncate(block.compressed.len() / 2);
@@ -568,10 +547,7 @@ mod tests {
         // recorded `row_count` disagrees with what's actually baked into
         // the compressed payload, to exercise the consistency check.
         let rows = [ascii_row(20, "hello"), ascii_row(20, "world")];
-        let compact_rows: Vec<CompactRow> = rows
-            .iter()
-            .map(|r| CompactRow::from_row(r).unwrap())
-            .collect();
+        let compact_rows: Vec<CompactRow> = rows.iter().map(CompactRow::from_row).collect();
         let mut block = CompressedBlock::from_rows(&compact_rows);
         block.row_count = 99; // now disagrees with the baked-in prefix
 

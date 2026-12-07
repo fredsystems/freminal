@@ -1528,7 +1528,7 @@ fn build_representative_compact_block(rows: usize, width: usize) -> Vec<CompactR
             let text = format!("scrollback line {i:06} of representative shell output data");
             let chars: Vec<TChar> = text.bytes().cycle().take(width).map(TChar::Ascii).collect();
             row.insert_text(0, &chars, &tag);
-            CompactRow::from_row(&row).expect("row should be compactable")
+            CompactRow::from_row(&row)
         })
         .collect()
 }
@@ -1568,7 +1568,7 @@ fn build_non_ascii_compact_block(
                 "every non-ASCII row must hold at least one multi-byte cell"
             );
             row.insert_text(0, &chars, &tag);
-            CompactRow::from_row(&row).expect("row should be compactable")
+            CompactRow::from_row(&row)
         })
         .collect()
 }

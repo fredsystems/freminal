@@ -23,7 +23,7 @@ use freminal_common::{
 
 use crate::{
     buffer::Buffer,
-    image_store::{ImagePlacement, ImageProtocol, ImageSizeMode},
+    image_store::{ImageProtocol, ImageSizeMode},
     placement_store::{
         PlaceholderRun, Placement, PlacementAnchor, PlacementInstance, PlacementKey, PlacementSize,
         PlacementsGeneration, RowClip,
@@ -495,27 +495,10 @@ fn a_child_above_its_parent_is_bumped_though_its_rows_precede_the_edit() {
 }
 
 #[test]
-fn a_parent_with_no_run_is_not_positioned_from_image_cells() {
+fn a_parent_with_no_run_is_not_positioned() {
     let mut buf = screen(12, 8);
-    // A cell carrying the parent's image id and placement id, but no
-    // placeholder text: only text positions a virtual parent.
-    buf.set_image_cell_at(
-        3,
-        6,
-        ImagePlacement {
-            image_id: 50,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: Some(2),
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        },
-        FormatTag::default(),
-    );
+    // The parent is registered but no placeholder text names it: only text
+    // positions a virtual parent.
     let child = store_child(&mut buf, (0, 1), 1);
 
     assert_eq!(origin_of(&buf, child), None);

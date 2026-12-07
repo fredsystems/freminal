@@ -19,7 +19,6 @@ use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
     image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
-    row::Row,
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
@@ -102,9 +101,6 @@ fn assert_consistent(buf: &Buffer) {
         HEIGHT,
         "alternate store must be height rows"
     );
-    let real: usize = buf.rows.iter().map(Row::count_image_cells).sum();
-    assert_eq!(buf.image_cell_count, real, "image_cell_count counter");
-    assert_eq!(real, 0, "a kitty placement stamps no cell");
     buf.debug_assert_invariants();
 }
 

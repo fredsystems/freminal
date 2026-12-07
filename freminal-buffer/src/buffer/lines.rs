@@ -137,7 +137,6 @@ impl Buffer {
         let default_tag = FormatTag::default();
         let e_chars: Vec<TChar> = vec![TChar::Ascii(b'E'); self.width];
         for i in visible_start..visible_end.min(self.rows.len()) {
-            self.image_cell_count -= self.rows[i].count_image_cells();
             self.rows[i].clear();
             self.rows[i].insert_text(0, &e_chars, &default_tag);
             // Invalidate row cache
@@ -227,7 +226,6 @@ impl Buffer {
                             // next slot already has content from old scrollback — this
                             // is the newly-scrolled-in line, so wipe it.  Use default
                             // background (no BCE) — same rationale as `push_row`.
-                            self.image_cell_count -= row.count_image_cells();
                             row.origin = RowOrigin::HardBreak;
                             row.join = RowJoin::NewLogicalLine;
                             row.clear();
