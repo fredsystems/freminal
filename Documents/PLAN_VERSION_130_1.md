@@ -5408,6 +5408,17 @@ text, and a virtual placement change bumps the rows of the runs naming it (run m
 virtual instance and size). Virtual-parent origins (136.11) come from the runs: the minimum row and
 minimum column over the runs naming the parent (136.C12, with its test).
 
+**Done.** `resolve_placeholder_row` (pure, `freminal-common`): positional marks, a mark outside
+the table leaves its slot absent (review fix; it was first taken as a given 0); the spec's three
+shapes use its rules, other shapes continue each absent slot from a matching left placeholder
+(kitty's per-slot behaviour), else 0. Rows cache their resolved placeholders (`RowCacheEntry`
+moved its image data into a boxed `RowGraphics`, so the entry shrank under its size pin);
+`Buffer::placeholder_runs_for` is the one builder for the snapshot runs, the run marks, the
+virtual-parent origins and the per-cell raster. `store_merge` stops carrying epochs from the first
+row whose marks changed (a child above an edited parent placeholder). The snapshot caches key on
+the row-epochs `Arc` only while a virtual placement exists. The cell-scan origin fallback stays
+until 136.12b. 136.C12 closed. New cleanup: 136.C13.
+
 #### 136.12b — The handler stops stamping placeholders
 
 Scope: `MOD` (`handle_data_with_placeholders`, `handle_placeholder_char`,
@@ -5496,7 +5507,7 @@ against the delivered behaviour (135.14 ruling) and record the table here.
 
 #### 136.18 — Cleanup entries
 
-Scope: per entry (136.C5, 136.C7, 136.C11).
+Scope: per entry (136.C5, 136.C7, 136.C11, 136.C13).
 
 #### 136.19 — Fuzz coverage
 
@@ -5514,6 +5525,13 @@ Scope: none edited except this plan section.
 What: every `before_136` group re-run on a quiet machine (the task lead reports "ready for
 capture" and waits for the orchestrator's go); table with means and 95% CIs, verdicts per the
 136.2 gate (5%, confirmed on a re-run). Over the gate is a stop.
+
+**Method note (orchestrator, 2026-12-07).** Task 137 (`039efb19` on `task-137`) changed
+`bench_build_snapshot`'s seven `iter_batched` ids to `BatchSize::PerIteration` with
+`sample_size(100)` and a 5 s measurement time, because the batched form drifted 12–24% per sample.
+Every image-bearing snapshot comparison here uses the same method on both sides: the
+`before_136` numbers for those groups are re-measured from a base worktree (`2eb2e1da`) carrying
+the same bench code as HEAD, not taken from the 136.2 table.
 
 #### 136.21 — Documentation
 
@@ -5612,7 +5630,7 @@ Verification: `cargo xtask lint-markdown`.
 - **Verification:** reflow tests unchanged; `reflow_full_depth` holds.
 - **Scheduling:** 136.18.
 
-#### 136.C12 — A virtual-parent child's list entry lags a placeholder-only change
+#### 136.C12 — A virtual-parent child's list entry lags a placeholder-only change (closed in 136.12a)
 
 - **Surfaced:** 136.11 report. The snapshot list and the row basis are refreshed on a store
   generation or window change; a virtual parent's origin comes from window cells, so text written
@@ -5623,6 +5641,16 @@ Verification: `cargo xtask lint-markdown`.
   the row merge; add a test that overwriting a parent's placeholder moves its child's list entry
   and bumps the child's rows.
 - **Scheduling:** 136.12 (must be closed before 136.9 switches the GUI to the list).
+
+#### 136.C13 — `virtual_for` with placement id 0 scans every virtual placement
+
+- **Surfaced:** 136.12a report. A placeholder with no placement id resolves through
+  `PlacementStore::virtual_for(image, 0)`, a reverse scan over up to 4096 virtual placements per
+  distinct image per resolution (memoized within one call).
+- **Approach:** keep a per-image index (newest virtual instance per image id) maintained by the
+  store's virtual mutators.
+- **Verification:** store unit tests; `bench_build_snapshot_images/placeholder/1x10x5` holds.
+- **Scheduling:** 136.18.
 
 ### Size
 

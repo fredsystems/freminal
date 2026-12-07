@@ -39,13 +39,21 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
-    buffer_type::BufferType, cluster_table::ClusterTable, format_tag::FormatTag,
-    row_number::RowNumber, tchar::TChar, url::Url,
+    buffer_type::BufferType,
+    cluster_table::ClusterTable,
+    format_tag::FormatTag,
+    row_number::RowNumber,
+    tchar::TChar,
+    unicode_placeholder::{
+        PlaceholderCellInput, ResolvedPlaceholder, is_placeholder, resolve_placeholder_row,
+    },
+    url::Url,
 };
 
 use crate::image_store::ImagePlacement;
 use crate::placement_store::{
-    PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement, RowClip,
+    PlaceholderRun, PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement,
+    RowClip,
 };
 use crate::row::{LineWidth, Row, RowJoin};
 use crate::url_detect;
@@ -157,6 +165,19 @@ pub struct RowCacheEntry {
     /// `set_cursor_line_width` marks the row dirty, so this is always
     /// refreshed in the same pass that rebuilds the rest of the entry.
     pub line_width: LineWidth,
+    /// What the row holds for images, or `None` for the nearly-all rows that
+    /// hold none. See [`RowGraphics`].
+    ///
+    /// Behind one pointer so the per-row cost of an image-free row is a single
+    /// word: the cache holds an entry for every retained row, so its size is a
+    /// hot-path cost (see the size test).
+    graphics: Option<Box<RowGraphics>>,
+}
+
+/// The image-related parts of a [`RowCacheEntry`], present only for a row that
+/// has an image cell or a Unicode placeholder cell.
+#[derive(Debug, Clone)]
+pub struct RowGraphics {
     /// The row's image placements, one entry per cell that carries
     /// [`crate::cell::Cell::image_placement`], as of the flatten that built
     /// this entry.
@@ -179,9 +200,19 @@ pub struct RowCacheEntry {
     /// that rebuilds the rest of the entry.
     ///
     /// [`Cell::image_cell`]: crate::cell::Cell::image_cell
-    ///
-    /// A boxed slice for the same reason as `wide_heads`.
     pub images: Box<[RowImageCell]>,
+    /// The row's Unicode placeholder cells with their omitted values
+    /// inherited, as of the flatten that built this entry.
+    ///
+    /// Resolved from the row's own cells only (the colours, combining marks and
+    /// the cell to the left), so it is a function of the row's content and
+    /// changes exactly when the row is rewritten, which already refreshes the
+    /// entry. Which virtual placement each cell names is *not* part of it: that
+    /// depends on the placement store and is looked up when runs are built.
+    ///
+    /// A boxed slice for the same reason as `wide_heads`; it is empty (and
+    /// allocation-free) for every row without a placeholder.
+    pub placeholders: Box<[ResolvedPlaceholder]>,
 }
 
 impl RowCacheEntry {
@@ -197,8 +228,22 @@ impl RowCacheEntry {
             auto_urls: Box::default(),
             tail_could_be_wrapped_scheme: false,
             line_width: LineWidth::Normal,
-            images: Box::default(),
+            graphics: None,
         }
+    }
+
+    /// The row's image cells (see `RowGraphics::images`); empty for a row
+    /// without any.
+    #[must_use]
+    pub fn images(&self) -> &[RowImageCell] {
+        self.graphics.as_ref().map_or(&[], |g| &g.images)
+    }
+
+    /// The row's resolved placeholder cells (see
+    /// `RowGraphics::placeholders`); empty for a row without any.
+    #[must_use]
+    pub fn placeholders(&self) -> &[ResolvedPlaceholder] {
+        self.graphics.as_ref().map_or(&[], |g| &g.placeholders)
     }
 }
 
@@ -216,24 +261,54 @@ impl Default for RowCacheEntry {
 /// moved; they are carried anyway so the comparison does not depend on the
 /// store's revision discipline alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PlacementMark {
-    instance: PlacementInstance,
-    revision: PlacementsGeneration,
-    origin_row: RowNumber,
-    origin_col: i64,
-    size: PlacementSize,
-    clip: RowClip,
+enum PlacementMark {
+    /// A placement of the store covering the row.
+    Placement {
+        instance: PlacementInstance,
+        revision: PlacementsGeneration,
+        origin_row: RowNumber,
+        origin_col: i64,
+        size: PlacementSize,
+        clip: RowClip,
+    },
+    /// A run of Unicode placeholder cells on the row.
+    ///
+    /// Carries what the run draws with and nothing about where the row is: the
+    /// virtual placement (its instance and size, so re-registering it with
+    /// another size, removing it or creating it changes the row's marks), and
+    /// the cells it covers with the tiles they show. The image id and the
+    /// tiles come from the row's text, which already moves the epoch when it
+    /// changes.
+    Run {
+        virtual_instance: PlacementInstance,
+        virtual_size: (u32, u32),
+        tile_row: u32,
+        tile_col: u32,
+        origin_col: u32,
+        len: u32,
+    },
 }
 
 impl PlacementMark {
     const fn of(placement: &ResolvedPlacement) -> Self {
-        Self {
+        Self::Placement {
             instance: placement.instance,
             revision: placement.revision,
             origin_row: placement.origin_row,
             origin_col: placement.origin_col,
             size: placement.size,
             clip: placement.clip,
+        }
+    }
+
+    const fn of_run(run: &PlaceholderRun) -> Self {
+        Self::Run {
+            virtual_instance: run.virtual_instance,
+            virtual_size: run.virtual_size,
+            tile_row: run.tile_row,
+            tile_col: run.tile_col,
+            origin_col: run.origin_col,
+            len: run.len,
         }
     }
 }
@@ -277,15 +352,36 @@ struct MergeWindow {
 /// sub-cell `y` offset), the same extent the snapshot's placement list uses.
 /// Placements are visited in creation order,
 /// so the marks of one row are in creation order too, which is what makes two
-/// computations of the same state compare equal.
+/// computations of the same state compare equal. The placeholder runs of the
+/// window come first within a row, in the order `runs` lists them (left to
+/// right): every run marks its own row, so a change to the virtual placement a
+/// run names changes exactly the rows holding such runs.
 fn placement_marks(
     placements: &[ResolvedPlacement],
+    runs: &[PlaceholderRun],
     window_start: RowNumber,
     window_rows: usize,
 ) -> RowPlacementMarks {
     let mut marks: RowPlacementMarks = Vec::new();
     if window_rows == 0 {
         return marks;
+    }
+    for run in runs {
+        if run.origin_row.is_alternate() != window_start.is_alternate() {
+            continue;
+        }
+        let Some(position) = run.origin_row.rows_after(window_start) else {
+            continue;
+        };
+        if position >= window_rows {
+            continue;
+        }
+        if marks.is_empty() {
+            marks.resize_with(window_rows, Vec::new);
+        }
+        if let Some(row_marks) = marks.get_mut(position) {
+            row_marks.push(PlacementMark::of_run(run));
+        }
     }
     for placement in placements {
         let Some((first, last)) = resolved_touched_rows(placement) else {
@@ -313,6 +409,93 @@ fn placement_marks(
         }
     }
     marks
+}
+
+impl RowGraphics {
+    /// The graphics of a row with these image cells and placeholders, or
+    /// `None` when it has neither.
+    fn of(
+        images: Vec<RowImageCell>,
+        placeholders: Box<[ResolvedPlaceholder]>,
+    ) -> Option<Box<Self>> {
+        (!images.is_empty() || !placeholders.is_empty()).then(|| {
+            Box::new(Self {
+                images: images.into_boxed_slice(),
+                placeholders,
+            })
+        })
+    }
+}
+
+/// A Unicode placeholder cell of a row: its column, its text and its format.
+type PlaceholderCell<'a> = (usize, TChar, &'a FormatTag);
+
+/// Whether `text` is a cell whose cluster starts with U+10EEEE.
+fn is_placeholder_cell(text: &TChar, clusters: &ClusterTable) -> bool {
+    is_placeholder(text.as_bytes_with(clusters))
+}
+
+/// Resolve the placeholder cells of one row, left to right.
+///
+/// Empty (without allocating) when the row has none, which is nearly always.
+fn resolve_placeholder_cells(
+    cells: &[PlaceholderCell<'_>],
+    clusters: &ClusterTable,
+) -> Box<[ResolvedPlaceholder]> {
+    if cells.is_empty() {
+        return Box::default();
+    }
+    resolve_placeholder_row(cells.iter().map(|(col, text, tag)| {
+        let input = std::str::from_utf8(text.as_bytes_with(clusters))
+            .ok()
+            .map(|text| PlaceholderCellInput {
+                text,
+                fg: &tag.colors.color,
+                underline: &tag.colors.underline_color,
+            });
+        (*col, input)
+    }))
+    .into_boxed_slice()
+}
+
+/// The resolved placeholder cells of `row`, computed from its cells.
+///
+/// What `Buffer::flatten_row` stores in `RowCacheEntry::placeholders`, for a
+/// reader that has no up-to-date cache entry for the row.
+pub(in crate::buffer) fn row_placeholders(
+    row: &Row,
+    clusters: &ClusterTable,
+) -> Box<[ResolvedPlaceholder]> {
+    let cells: Vec<PlaceholderCell<'_>> = row
+        .cells()
+        .iter()
+        .enumerate()
+        .filter(|(_, cell)| !cell.is_continuation())
+        .filter(|(_, cell)| is_placeholder_cell(cell.tchar(), clusters))
+        .map(|(col, cell)| (col, *cell.tchar(), cell.tag()))
+        .collect();
+    resolve_placeholder_cells(&cells, clusters)
+}
+
+/// The marks of window row `row`; none for a row past the end of `marks`, which
+/// is how a window no placement touches is stored.
+fn marks_of_row(marks: &RowPlacementMarks, row: usize) -> &[PlacementMark] {
+    marks.get(row).map_or(&[], Vec::as_slice)
+}
+
+/// The first window row below `limit` whose marks differ between `previous`
+/// and `next`, or `limit` when none does.
+fn first_changed_marks(
+    previous: &RowPlacementMarks,
+    next: &RowPlacementMarks,
+    limit: usize,
+) -> usize {
+    if previous.is_empty() && next.is_empty() {
+        return limit;
+    }
+    (0..limit)
+        .find(|&row| marks_of_row(previous, row) != marks_of_row(next, row))
+        .unwrap_or(limit)
 }
 
 /// Identifies which flatten "window" a cached merge was built from.
@@ -861,24 +1044,28 @@ impl Buffer {
     /// `[start, end)`, with the store generation they come from.
     ///
     /// Resolves the store's placements afresh, through the same
-    /// `Buffer::resolve_placements` the snapshot's placement list uses (a
-    /// placement relative to a virtual placement takes its origin from the
-    /// window's placeholder cells): a merge only runs when something in the
-    /// window changed, and a store with no placements (the common case) is not
-    /// resolved at all.
+    /// `Buffer::resolve_placements` the snapshot's placement list uses, and
+    /// builds the window's placeholder runs through the same
+    /// `Buffer::placeholder_runs_for` the snapshot's runs come from, so the
+    /// marks and what the snapshot carries cannot disagree. A merge only runs
+    /// when something in the window changed, and a store with neither
+    /// placements nor virtual placements (the common case) is not consulted at
+    /// all.
     fn placement_basis(&self, start: usize, end: usize) -> PlacementBasis {
         let generation = self.placements.generation();
-        if self.placements.is_empty() {
+        if self.placements.is_empty() && !self.has_virtual_placements() {
             return PlacementBasis {
                 generation,
                 marks: Vec::new(),
             };
         }
-        let resolved = self.resolve_placements(start..end);
+        let runs = self.placeholder_runs_for(start..end);
+        let resolved = self.resolve_placements(start..end, &runs);
         PlacementBasis {
             generation,
             marks: placement_marks(
                 &resolved,
+                &runs,
                 self.rows.number_of(start),
                 end.saturating_sub(start),
             ),
@@ -1086,7 +1273,7 @@ impl Buffer {
         cache
             .iter()
             .flatten()
-            .map(|entry| entry.images.to_vec())
+            .map(|entry| entry.images().to_vec())
             .collect()
     }
 
@@ -1431,6 +1618,14 @@ impl Buffer {
         } else {
             0
         };
+        // A row's marks can also change while its text and the store do not:
+        // a placement relative to a virtual placement is positioned from the
+        // placeholder text of other rows, so editing one row can move the marks
+        // of rows before it. Only rows whose marks are unchanged keep their
+        // epoch for free.
+        let carried_prefix = merge_cache.as_ref().map_or(carried_prefix, |cached| {
+            first_changed_marks(&cached.row_placements, &placements.marks, carried_prefix)
+        });
 
         let row_line_widths = Self::collect_row_line_widths(cache);
         let row_images = Self::collect_row_images(cache);
@@ -2181,8 +2376,9 @@ impl Buffer {
         let mut bytes: Vec<u8> = Vec::with_capacity(mirror_capacity);
         let mut byte_to_char: Vec<u32> = Vec::with_capacity(mirror_capacity);
         let mut images: Vec<RowImageCell> = Vec::new();
+        let mut placeholder_cells: Vec<PlaceholderCell<'_>> = Vec::new();
 
-        for cell in row.characters() {
+        for (col, cell) in row.characters().iter().enumerate() {
             // Skip wide-glyph continuation cells.
             if cell.is_continuation() {
                 continue;
@@ -2191,6 +2387,9 @@ impl Buffer {
             let char_idx = chars.len();
             let tc = *cell.tchar();
             chars.push(tc);
+            if is_placeholder_cell(&tc, clusters) {
+                placeholder_cells.push((col, tc, cell.tag()));
+            }
             if cell.is_head() {
                 wide_heads.push(char_idx);
             }
@@ -2279,7 +2478,10 @@ impl Buffer {
             auto_urls,
             tail_could_be_wrapped_scheme,
             line_width: row.line_width,
-            images: images.into_boxed_slice(),
+            graphics: RowGraphics::of(
+                images,
+                resolve_placeholder_cells(&placeholder_cells, clusters),
+            ),
         }
     }
 
@@ -5613,8 +5815,9 @@ mod widths_tests {
     /// The cache holds one `Option<RowCacheEntry>` per buffer row (about ten
     /// thousand at the default scrollback), and every line feed at capacity
     /// moves one in and one out, so the entry's size is a hot-path cost. Four
-    /// `Vec`s and three boxed slices plus two small fields fit in 152 bytes;
-    /// adding a field that grows it past that needs a reason.
+    /// `Vec`s, two boxed slices, one optional pointer (the image parts, behind
+    /// `graphics`) and two small fields fit in 152 bytes; adding a field that
+    /// grows it past that needs a reason.
     #[test]
     fn row_cache_entry_stays_within_152_bytes() {
         assert!(

@@ -15,7 +15,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use freminal_buffer::{
     image_store::{ImagePlacement, InlineImage},
-    placement_store::ResolvedPlacement,
+    placement_store::{PlaceholderRun, ResolvedPlacement},
 };
 use freminal_common::{
     buffer_states::{
@@ -453,6 +453,20 @@ pub struct TerminalSnapshot {
     /// allocation.
     pub image_placements: Arc<[ResolvedPlacement]>,
 
+    /// The runs of Unicode placeholder cells in the snapshot window, row by row
+    /// and left to right.
+    ///
+    /// Each run is cells of one row, side by side, that show consecutive tiles
+    /// of one image through one virtual placement; a placeholder whose image has
+    /// no virtual placement is in no run. Origins are stable
+    /// [`freminal_common::buffer_states::row_number::RowNumber`]s, translated by
+    /// the consumer like every other row reference here. Always drawn below
+    /// text. The images the runs name are in `images`.
+    ///
+    /// Shared across snapshots for as long as the placements, the window and the
+    /// window's rows are unchanged.
+    pub image_placeholder_runs: Arc<[PlaceholderRun]>,
+
     /// Per-cell image placement data for the visible window.
     ///
     /// One entry per cell, in row-major order (row 0 col 0, row 0 col 1, …,
@@ -560,6 +574,7 @@ impl TerminalSnapshot {
             )),
             images: Arc::new(HashMap::new()),
             image_placements: Arc::from([]),
+            image_placeholder_runs: Arc::from([]),
             visible_image_placements: Arc::new(Vec::new()),
             visible_line_widths: Arc::new(Vec::new()),
             cursor_color_override: None,

@@ -393,3 +393,23 @@ fn deleting_a_parent_removes_its_child_whatever_the_case_of_the_delete() {
         );
     }
 }
+
+#[test]
+fn placeholders_written_as_bytes_are_still_cells_and_make_no_runs() {
+    let (mut emu, _rx) = emulator();
+    // Image 42, a 2x1 virtual placement of it, then two placeholder cells in
+    // its foreground colour.
+    emu.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,i=42,U=1,q=2;AAAA\x1b\\");
+    emu.handle_incoming_data(
+        "\x1b[2;1H\x1b[38;5;42m\u{10EEEE}\u{0305}\u{10EEEE}\x1b[39m".as_bytes(),
+    );
+
+    let snap = emu.build_snapshot();
+
+    assert!(
+        snap.image_placeholder_runs.is_empty(),
+        "the cells carry no placeholder text for a run to resolve from"
+    );
+    assert_eq!(cell_placement_count(&snap), 2, "the stamped cells draw");
+    assert_eq!(image_map_ids(&snap), vec![42]);
+}

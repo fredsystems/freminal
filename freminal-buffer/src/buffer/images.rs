@@ -9,13 +9,15 @@
 //! cells within the buffer, including support for the Kitty graphics protocol
 //! and iTerm2 inline images.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use conv2::ValueFrom;
 use freminal_common::buffer_states::{
     buffer_type::BufferType, cursor::CursorPos, format_tag::FormatTag, row_number::RowNumber,
+    unicode_placeholder::ResolvedPlaceholder,
 };
 
 use crate::{
@@ -23,13 +25,14 @@ use crate::{
         ImagePlacement, ImageProtocol, ImageStore, InlineImage, SourceCrop, SubCellOffset,
     },
     placement_store::{
-        Placement, PlacementAnchor, PlacementError, PlacementInstance,
+        PlaceholderRun, Placement, PlacementAnchor, PlacementError, PlacementInstance,
         PlacementKey as StorePlacementKey, PlacementSize, PlacementStore, PlacementsGeneration,
         ResolvedPlacement, RowClip, VirtualPlacement,
     },
     row::{Row, RowJoin, RowOrigin},
 };
 
+use super::flatten::row_placeholders;
 use super::{Buffer, ReflowRemap};
 
 /// Where [`Buffer::place_image`] anchors the image it places.
@@ -126,6 +129,10 @@ impl PlacementKey {
         }
     }
 }
+
+/// The virtual placement a placeholder names, as a run needs it: its instance
+/// and its size in columns and rows; `None` when it names none.
+type NamedVirtual = Option<(PlacementInstance, (u32, u32))>;
 
 /// `n` as a `u32`, saturating at `u32::MAX` for a value that does not fit.
 ///
@@ -315,8 +322,8 @@ impl Buffer {
     /// creation order.
     ///
     /// A placement relative to a virtual placement takes its origin from the
-    /// image cells of the whole buffer that name the virtual placement (the
-    /// minimum row and the minimum column among them), the same rule
+    /// placeholder runs of the whole buffer that name it (the minimum row and
+    /// the minimum column among them), the same rule
     /// [`Self::placements_in_window`] applies to its window.
     /// A placement that cannot be resolved is left out (see
     /// [`PlacementStore::resolve_all`]).
@@ -326,7 +333,9 @@ impl Buffer {
     /// answer can.
     #[must_use]
     pub fn resolved_placements(&self) -> Arc<[ResolvedPlacement]> {
-        self.resolve_placements(0..self.rows.len()).into()
+        let window = 0..self.rows.len();
+        let runs = self.placeholder_runs_for(window.clone());
+        self.resolve_placements(window, &runs).into()
     }
 
     /// Follow the anchors of every placement of the active screen to an
@@ -335,17 +344,24 @@ impl Buffer {
     ///
     /// The one resolution the snapshot's placement list and the per-row damage
     /// basis both use, so they cannot disagree about where a placement is.
-    /// `window` is the span of retained row indices whose cells name virtual
-    /// placements: a placement relative to a virtual placement is positioned
-    /// from that virtual placement's placeholder cells in `window` (the image
-    /// cells carrying its image id, and its placement id when that is
-    /// non-zero), at the minimum row and the minimum column among them. When
-    /// none of its placeholder cells lie in `window`, the placement is left
-    /// out. The cells are scanned once, and only when some placement is
-    /// relative to a virtual one.
+    /// `runs` are the placeholder runs of `window`, the span of retained row
+    /// indices the caller resolves for: a placement relative to a virtual
+    /// placement is positioned from the runs that name that virtual placement,
+    /// at the minimum row and the minimum column among them (for a parent with
+    /// placement id 0, the runs of the image's most recently created virtual
+    /// placement, the one a placeholder with no underline colour names).
+    ///
+    /// While placeholders are still stamped as image cells, a parent no run
+    /// names is positioned from the image cells of `window` that carry its
+    /// image id (and its placement id when that is non-zero) instead. That
+    /// fallback goes away once placeholders are only ever text.
+    ///
+    /// When none of its placeholders lie in `window`, the placement is left
+    /// out.
     pub(in crate::buffer) fn resolve_placements(
         &self,
         window: Range<usize>,
+        runs: &[PlaceholderRun],
     ) -> Vec<ResolvedPlacement> {
         let mut parents: Vec<StorePlacementKey> = Vec::new();
         for placement in self.placements.iter() {
@@ -358,7 +374,7 @@ impl Buffer {
         if parents.is_empty() {
             return self.placements.resolve_all(|_| None);
         }
-        let origins = self.virtual_parent_origins(&parents, window);
+        let origins = self.virtual_parent_origins(&parents, window, runs);
         self.placements.resolve_all(|key| {
             origins
                 .iter()
@@ -368,9 +384,60 @@ impl Buffer {
     }
 
     /// The origin of each of the virtual placements `parents`: the minimum
+    /// row and minimum column of the placeholder runs that name it, or `None`
+    /// when none does and no image cell of `window` does either.
+    fn virtual_parent_origins(
+        &self,
+        parents: &[StorePlacementKey],
+        window: Range<usize>,
+        runs: &[PlaceholderRun],
+    ) -> Vec<(StorePlacementKey, Option<(RowNumber, i64)>)> {
+        let mut origins: Vec<(StorePlacementKey, Option<(RowNumber, i64)>)> = parents
+            .iter()
+            .map(|parent| (*parent, self.origin_from_runs(*parent, runs)))
+            .collect();
+        let unnamed: Vec<StorePlacementKey> = origins
+            .iter()
+            .filter(|(_, origin)| origin.is_none())
+            .map(|(parent, _)| *parent)
+            .collect();
+        if !unnamed.is_empty() {
+            let from_cells = self.virtual_parent_origins_from_cells(&unnamed, window);
+            for (parent, origin) in &mut origins {
+                if origin.is_none()
+                    && let Some((_, found)) = from_cells.iter().find(|(p, _)| p == parent)
+                {
+                    *origin = *found;
+                }
+            }
+        }
+        origins
+    }
+
+    /// The origin of virtual placement `parent` as its placeholder runs give
+    /// it: the minimum row, and the minimum column among all the runs. `None`
+    /// when `parent` names no virtual placement or no run names it.
+    fn origin_from_runs(
+        &self,
+        parent: StorePlacementKey,
+        runs: &[PlaceholderRun],
+    ) -> Option<(RowNumber, i64)> {
+        let instance = self
+            .placements
+            .virtual_for(parent.image_id, parent.placement_id)?
+            .instance;
+        let mut named = runs.iter().filter(|run| run.virtual_instance == instance);
+        let first = named.next()?;
+        let (row, col) = named.fold((first.origin_row, first.origin_col), |(row, col), run| {
+            (row.min(run.origin_row), col.min(run.origin_col))
+        });
+        Some((row, i64::from(col)))
+    }
+
+    /// The origin of each of the virtual placements `parents`: the minimum
     /// row and minimum column of the image cells in `window` that name it, or
     /// `None` when no cell of `window` does.
-    fn virtual_parent_origins(
+    fn virtual_parent_origins_from_cells(
         &self,
         parents: &[StorePlacementKey],
         window: Range<usize>,
@@ -414,6 +481,111 @@ impl Buffer {
             .collect()
     }
 
+    /// The resolved placeholder cells of the row at retained index `index`.
+    ///
+    /// Borrowed from the row's flatten cache entry when that is up to date (the
+    /// row is clean and has an entry), and computed from the row's cells
+    /// otherwise, so the answer is right whether or not a flatten has run since
+    /// the row changed. A row evicted to a compressed block has none: it lies
+    /// outside every flatten window, which decompresses what it reads.
+    fn placeholders_of_row(&self, index: usize) -> Cow<'_, [ResolvedPlaceholder]> {
+        let row = &self.rows[index];
+        if let Some(entry) = self.rows.cache().get(index).and_then(Option::as_ref)
+            && !row.dirty
+        {
+            return Cow::Borrowed(entry.placeholders());
+        }
+        if row.is_evicted() {
+            return Cow::Borrowed(&[]);
+        }
+        Cow::Owned(row_placeholders(row, &self.clusters).into_vec())
+    }
+
+    /// The Unicode placeholder runs of the retained rows `window`, row by row
+    /// and left to right.
+    ///
+    /// The one place runs are built: the snapshot's runs, the per-row damage
+    /// marks, the virtual-parent origins and the per-cell raster all come from
+    /// this, so they cannot disagree. A cell becomes part of a run only when
+    /// the virtual placement it names exists (a placeholder of an image with
+    /// no virtual placement draws nothing, and shows once one is registered).
+    /// Empty, without reading a row, when the screen has no virtual placement.
+    pub(in crate::buffer) fn placeholder_runs_for(
+        &self,
+        window: Range<usize>,
+    ) -> Vec<PlaceholderRun> {
+        let mut runs = Vec::new();
+        if !self.has_virtual_placements() {
+            return runs;
+        }
+        // Looked up once per distinct (image, placement) of the call: a
+        // placement id of 0 searches the virtual placements, and the same
+        // handful of ids repeats across the cells.
+        let mut virtuals: HashMap<(u64, u32), NamedVirtual> = HashMap::new();
+        for index in window.start..window.end.min(self.rows.len()) {
+            let placeholders = self.placeholders_of_row(index);
+            if placeholders.is_empty() {
+                continue;
+            }
+            let row_number = self.rows.number_of(index);
+            let mut open: Option<PlaceholderRun> = None;
+            for cell in placeholders.iter() {
+                let named = *virtuals
+                    .entry((cell.image_id, cell.placement_id))
+                    .or_insert_with(|| {
+                        self.placements
+                            .virtual_for(cell.image_id, cell.placement_id)
+                            .map(|v| (v.instance, (v.size.cols, v.size.rows)))
+                    });
+                let Some((virtual_instance, virtual_size)) = named else {
+                    runs.extend(open.take());
+                    continue;
+                };
+                let col = saturating_u32(cell.col);
+                if let Some(run) = open.as_mut()
+                    && run.image_id == cell.image_id
+                    && run.virtual_instance == virtual_instance
+                    && run.tile_row == cell.tile_row
+                    && run.origin_col.saturating_add(run.len) == col
+                    && run.tile_col.saturating_add(run.len) == cell.tile_col
+                {
+                    run.len = run.len.saturating_add(1);
+                    continue;
+                }
+                runs.extend(open.replace(PlaceholderRun {
+                    image_id: cell.image_id,
+                    virtual_instance,
+                    origin_row: row_number,
+                    origin_col: col,
+                    len: 1,
+                    tile_row: cell.tile_row,
+                    tile_col: cell.tile_col,
+                    virtual_size,
+                }));
+            }
+            runs.extend(open);
+        }
+        runs
+    }
+
+    /// The Unicode placeholder runs of the flatten window for
+    /// `(scroll_offset, extra_rows)`, in row order.
+    ///
+    /// Built from the same data as the window's per-row damage marks (see
+    /// `Self::placeholder_runs_for`); empty when the screen has no virtual
+    /// placement. A caller that wants to reuse the list keys it on
+    /// [`PlacementStore::generation`] (the virtual placements the runs name)
+    /// and on a change to the window's rows (the text they resolve from).
+    #[must_use]
+    pub fn placeholder_runs_in_window(
+        &self,
+        scroll_offset: usize,
+        extra_rows: usize,
+    ) -> Arc<[PlaceholderRun]> {
+        let (start, end) = self.visible_window_bounds(scroll_offset, extra_rows);
+        self.placeholder_runs_for(start..end).into()
+    }
+
     /// The window the snapshot flattens for `(scroll_offset, extra_rows)`, as
     /// its first row's number and its length in rows.
     ///
@@ -449,7 +621,8 @@ impl Buffer {
         }
         let window_last = window_start.saturating_add(window_rows - 1);
         let (first_index, end_index) = self.visible_window_bounds(scroll_offset, extra_rows);
-        self.resolve_placements(first_index..end_index)
+        let runs = self.placeholder_runs_for(first_index..end_index);
+        self.resolve_placements(first_index..end_index, &runs)
             .into_iter()
             .filter(|placement| {
                 resolved_touched_rows(placement).is_some_and(|(first, last)| {

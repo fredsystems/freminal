@@ -43,16 +43,29 @@ type VisibleImages = (
     Arc<Vec<Option<ImagePlacement>>>,
 );
 
-/// The snapshot's resolved-placement list and the state it was built from.
+/// The snapshot's resolved-placement list, its Unicode placeholder runs, and
+/// the state they were built from.
 ///
-/// The list is a function of the placement store (its generation) and of the
-/// window it is intersected with (first row number and row count), so while
-/// all three are unchanged the same `Arc` is handed out again.
+/// Both are a function of the placement store (its generation), of the window
+/// they are intersected with (first row number and row count), and of the
+/// window's row content: the runs resolve from the rows' placeholder text, and
+/// a placement relative to a virtual placement is positioned from those runs.
+/// The row content is keyed by the window's row-epoch `Arc` (`row_epochs`),
+/// which every merge that touches the window replaces, so a text change
+/// invalidates the cache though the store did not move. The cache holds the
+/// `Arc` itself, so its allocation cannot be reused for a later merge's epochs
+/// while the entry lives. The row content only matters while the screen has a
+/// virtual placement (without one there is no run and no virtual parent), so
+/// text typed on a screen without any leaves the cache valid: the placement
+/// store's generation changes whenever a virtual placement appears or goes.
+/// While all of the key is unchanged the same `Arc`s are handed out again.
 struct ImagePlacementsCache {
     generation: PlacementsGeneration,
     window_start: RowNumber,
     window_rows: usize,
+    row_epochs: Arc<[u64]>,
     list: Arc<[ResolvedPlacement]>,
+    runs: Arc<[PlaceholderRun]>,
 }
 
 // Re-export input types from `input` so existing `interface::` import paths
@@ -70,7 +83,7 @@ use crate::terminal_handler::PtyResizeSend;
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::CommandBlocksGeneration;
 use freminal_buffer::image_store::{ImagePlacement, InlineImage};
-use freminal_buffer::placement_store::{PlacementsGeneration, ResolvedPlacement};
+use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
 
 use freminal_common::buffer_states::command_block::CommandBlock;
 use freminal_common::buffer_states::format_tag::FormatTag;
@@ -983,11 +996,6 @@ impl TerminalEmulator {
         let theme = self.internal.handler.theme();
         let resolved_colors = self.internal.handler.resolved_colors();
 
-        // ── Inline image data ────────────────────────────────────────────────
-        let image_placements = self.snapshot_image_placements(scroll_offset, extra_rows);
-        let (images, visible_image_placements) =
-            self.collect_visible_images(scroll_offset, extra_rows, &image_placements);
-
         // ── Per-row line-width attributes (DECDWL / DECDHL) ──────────────────
         let visible_line_widths = Arc::new(
             self.internal
@@ -1046,6 +1054,18 @@ impl TerminalEmulator {
             .buffer_mut()
             .visible_row_epochs(scroll_offset, extra_rows);
 
+        // ── Inline image data ────────────────────────────────────────────────
+        //
+        // After the row epochs above: the image caches are keyed on them.
+        let (image_placements, image_placeholder_runs) =
+            self.snapshot_image_placements(scroll_offset, extra_rows, &row_epochs);
+        let (images, visible_image_placements) = self.collect_visible_images(
+            scroll_offset,
+            extra_rows,
+            &image_placements,
+            &image_placeholder_runs,
+        );
+
         // An `Arc` clone of the cluster table's entries. The table is
         // append-only, so a fresh view resolves every id in `visible_chars`,
         // including ids carried over unchanged from the previous snapshot.
@@ -1100,6 +1120,7 @@ impl TerminalEmulator {
             resolved_colors,
             images,
             image_placements,
+            image_placeholder_runs,
             visible_image_placements,
             visible_line_widths,
             cursor_color_override: self.internal.handler.cursor_color_override(),
@@ -1129,14 +1150,17 @@ impl TerminalEmulator {
         blocks
     }
 
-    /// The resolved placements intersecting the snapshot window, reusing the
-    /// previous list when the placement generation and the window are both
-    /// unchanged. See [`Self::image_placements_cache`].
+    /// The resolved placements intersecting the snapshot window and the
+    /// Unicode placeholder runs of the window, reusing the previous ones when
+    /// the placement generation, the window and the window's row epochs
+    /// (`row_epochs`, from the merge that just produced the snapshot's rows)
+    /// are all unchanged. See [`Self::image_placements_cache`].
     fn snapshot_image_placements(
         &mut self,
         scroll_offset: usize,
         extra_rows: usize,
-    ) -> Arc<[ResolvedPlacement]> {
+        row_epochs: &Arc<[u64]>,
+    ) -> (Arc<[ResolvedPlacement]>, Arc<[PlaceholderRun]>) {
         let buffer = self.internal.handler.buffer();
         let generation = buffer.placements().generation();
         let (window_start, window_rows) = buffer.placement_window(scroll_offset, extra_rows);
@@ -1144,17 +1168,21 @@ impl TerminalEmulator {
             && cached.generation == generation
             && cached.window_start == window_start
             && cached.window_rows == window_rows
+            && (!buffer.has_virtual_placements() || Arc::ptr_eq(&cached.row_epochs, row_epochs))
         {
-            return Arc::clone(&cached.list);
+            return (Arc::clone(&cached.list), Arc::clone(&cached.runs));
         }
         let list = buffer.placements_in_window(scroll_offset, extra_rows);
+        let runs = buffer.placeholder_runs_in_window(scroll_offset, extra_rows);
         self.image_placements_cache = Some(ImagePlacementsCache {
             generation,
             window_start,
             window_rows,
+            row_epochs: Arc::clone(row_epochs),
             list: Arc::clone(&list),
+            runs: Arc::clone(&runs),
         });
-        list
+        (list, runs)
     }
 
     /// Flatten the visible rows into
@@ -1289,19 +1317,17 @@ impl TerminalEmulator {
         scroll_offset: usize,
         extra_rows: usize,
         image_placements: &[ResolvedPlacement],
+        placeholder_runs: &[PlaceholderRun],
     ) -> VisibleImages {
-        let has_cells = self
-            .internal
-            .handler
-            .has_visible_images(scroll_offset, extra_rows);
+        let buffer = self.internal.handler.buffer();
+        let has_cells =
+            !placeholder_runs.is_empty() || buffer.has_visible_images(scroll_offset, extra_rows);
         if !has_cells && image_placements.is_empty() {
             return (Arc::new(HashMap::new()), Arc::new(Vec::new()));
         }
 
         let placements = if has_cells {
-            self.internal
-                .handler
-                .visible_image_placements_extended(scroll_offset, extra_rows)
+            buffer.visible_image_placements_with_runs(scroll_offset, extra_rows, placeholder_runs)
         } else {
             Vec::new()
         };
@@ -1312,7 +1338,8 @@ impl TerminalEmulator {
         let mut img_map: HashMap<u64, InlineImage> = HashMap::new();
         let cell_ids = placements.iter().flatten().map(|p| p.image_id);
         let listed_ids = image_placements.iter().map(|p| p.image_id);
-        for id in cell_ids.chain(listed_ids) {
+        let run_ids = placeholder_runs.iter().map(|run| run.image_id);
+        for id in cell_ids.chain(listed_ids).chain(run_ids) {
             if let std::collections::hash_map::Entry::Vacant(entry) = img_map.entry(id)
                 && let Some(img) = image_store.get(id)
             {
@@ -2692,5 +2719,140 @@ mod tests {
         assert_eq!(new.clusters.cluster_str(new_id), Some(after));
         assert_eq!(new.clusters.cluster_str(old_id), Some(before));
         assert_eq!(old.clusters.cluster_str(old_id), Some(before));
+    }
+
+    // ── Unicode placeholder runs ─────────────────────────────────────────────
+
+    /// A headless emulator with image 42 transmitted (not displayed), and a
+    /// virtual placement of it 2 columns by 1 row registered.
+    fn emulator_with_virtual_placement() -> (
+        TerminalEmulator,
+        crossbeam_channel::Receiver<freminal_common::pty_write::PtyWrite>,
+    ) {
+        let (mut emu, rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        emu.handle_incoming_data(b"\x1b_Ga=t,f=24,s=1,v=1,i=42,q=2;AAAA\x1b\\");
+        let _ = emu
+            .internal
+            .handler
+            .buffer_mut()
+            .register_virtual_placement(
+                freminal_buffer::placement_store::PlacementKey {
+                    image_id: 42,
+                    placement_id: 0,
+                },
+                freminal_buffer::placement_store::PlacementSize {
+                    cols: 2,
+                    rows: 1,
+                    mode: freminal_buffer::image_store::ImageSizeMode::ExplicitCells,
+                },
+                0,
+            );
+        (emu, rx)
+    }
+
+    /// Write one placeholder cell of image 42 at `(row, col)`, with `marks`
+    /// after the placeholder character, straight into the buffer as text.
+    fn put_placeholder(emu: &mut TerminalEmulator, (row, col): (usize, usize), marks: &str) {
+        use freminal_common::buffer_states::{
+            cell_width::CellWidth, unicode_cells::Cluster as TextCluster,
+        };
+        let buffer = emu.internal.handler.buffer_mut();
+        buffer.set_cursor_pos(Some(col), Some(row));
+        let mut tag = FormatTag::default();
+        tag.colors.color = freminal_common::colors::TerminalColor::PaletteIndex(42);
+        buffer.set_format(tag);
+        let text = format!("\u{10EEEE}{marks}");
+        let text = TChar::from_cluster(&text, buffer.clusters_mut());
+        buffer.insert_clusters(&[TextCluster {
+            text,
+            width: CellWidth::Single,
+        }]);
+    }
+
+    #[test]
+    fn snapshot_carries_placeholder_runs_and_their_image() {
+        let (mut emu, _rx) = emulator_with_virtual_placement();
+        put_placeholder(&mut emu, (1, 3), "\u{0305}");
+        put_placeholder(&mut emu, (1, 4), "");
+
+        let snap = emu.build_snapshot();
+
+        assert_eq!(snap.image_placeholder_runs.len(), 1);
+        let run = snap.image_placeholder_runs[0];
+        assert_eq!(
+            (
+                run.image_id,
+                run.origin_col,
+                run.len,
+                run.tile_row,
+                run.tile_col
+            ),
+            (42, 3, 2, 0, 0)
+        );
+        assert_eq!(run.virtual_size, (2, 1));
+        assert!(
+            snap.images.contains_key(&42),
+            "the image a run names is in the snapshot's image map"
+        );
+        let cells: Vec<usize> = snap
+            .visible_image_placements
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.is_some())
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            cells,
+            vec![23, 24],
+            "the runs are in the per-cell vector too"
+        );
+    }
+
+    #[test]
+    fn snapshot_placeholder_runs_are_shared_until_the_text_changes() {
+        let (mut emu, _rx) = emulator_with_virtual_placement();
+        put_placeholder(&mut emu, (1, 3), "\u{0305}");
+        put_placeholder(&mut emu, (1, 4), "");
+        let first = emu.build_snapshot();
+        let second = emu.build_snapshot();
+        assert!(
+            Arc::ptr_eq(
+                &first.image_placeholder_runs,
+                &second.image_placeholder_runs
+            ),
+            "an idle terminal hands out the same runs"
+        );
+
+        // Only the text changes: the placement store does not move.
+        let generation = emu.internal.handler.buffer().placements().generation();
+        emu.handle_incoming_data(b"\x1b[2;5Hx");
+        assert_eq!(
+            emu.internal.handler.buffer().placements().generation(),
+            generation,
+            "plain text leaves the placement store alone"
+        );
+        let third = emu.build_snapshot();
+
+        assert_eq!(
+            third
+                .image_placeholder_runs
+                .iter()
+                .map(|r| r.len)
+                .collect::<Vec<_>>(),
+            vec![1],
+            "the run shrank with the text, so the cache did not serve a stale list"
+        );
+        assert!(!Arc::ptr_eq(
+            &second.image_placeholder_runs,
+            &third.image_placeholder_runs
+        ));
+    }
+
+    #[test]
+    fn snapshot_without_virtual_placements_has_no_runs() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"plain");
+        assert!(emu.build_snapshot().image_placeholder_runs.is_empty());
     }
 }

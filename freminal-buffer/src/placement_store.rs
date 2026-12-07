@@ -338,6 +338,37 @@ pub struct ResolvedPlacement {
     pub revision: PlacementsGeneration,
 }
 
+/// A maximal run of Unicode placeholder cells on one row that show one
+/// virtual placement's image side by side.
+///
+/// The cells of a run are consecutive columns of one row whose resolved tiles
+/// share the image, the virtual placement and the tile row, with consecutive
+/// tile columns: cell `k` of the run (`0 <= k < len`) shows tile
+/// `(tile_row, tile_col + k)`. The run carries tiles, not pixel rectangles,
+/// because fitting the image into the virtual placement needs the pixel size
+/// of a cell, which only the consumer that draws knows; `virtual_size` is the
+/// virtual placement's rectangle in cells, so the consumer can do the fit.
+/// Placeholder images are always drawn under the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceholderRun {
+    /// The image the cells show.
+    pub image_id: u64,
+    /// The virtual placement the cells name.
+    pub virtual_instance: PlacementInstance,
+    /// The row of the run's cells.
+    pub origin_row: RowNumber,
+    /// The column of the run's first cell.
+    pub origin_col: u32,
+    /// How many cells the run has.
+    pub len: u32,
+    /// The image tile row every cell of the run shows.
+    pub tile_row: u32,
+    /// The image tile column of the run's first cell.
+    pub tile_col: u32,
+    /// The virtual placement's columns and rows, in cells.
+    pub virtual_size: (u32, u32),
+}
+
 /// Why the store refused a placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlacementError {
@@ -485,6 +516,12 @@ impl PlacementStore {
     /// Every virtual placement, oldest first.
     pub fn virtuals(&self) -> impl Iterator<Item = &VirtualPlacement> {
         self.virtuals.values()
+    }
+
+    /// The virtual placement stored under `instance`.
+    #[must_use]
+    pub fn virtual_by_instance(&self, instance: PlacementInstance) -> Option<&VirtualPlacement> {
+        self.virtuals.get(&instance)
     }
 
     /// Check that `anchor` is a legal anchor for the placement stored (or about
