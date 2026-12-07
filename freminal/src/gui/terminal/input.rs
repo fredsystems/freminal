@@ -3270,9 +3270,9 @@ mod application_keypad_tests {
     /// The table-of-truth check for terminfo's `kent`: keypad Enter in
     /// application keypad mode (non-kitty, 7-bit) must send exactly the value
     /// `res/freminal.ti` declares. Compared against the parsed terminfo
-    /// source, not a literal, so a change to either side fails here. The
-    /// emulator crate's `terminfo_truth_tests` names this test in
-    /// `CHECKED_IN_GUI`.
+    /// source, not a literal, so a change to either side fails here. This
+    /// checks the GUI's raw keypad path; the emulator crate's
+    /// `terminfo_truth_tests` checks the same value against the key encoder.
     #[test]
     fn keypad_enter_matches_terminfo_kent() {
         let (_, entry) = parse_terminfo_entry(FREMINAL_TI, "xterm-freminal");

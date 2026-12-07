@@ -6826,6 +6826,16 @@ events are recorded to FREC as before, empty encodings included, releases exclud
   `key_modifiers_tests` cases, and five carried-modifier tests.
 - Recorded as cleanup entries: 137.C11 (bound keys per pane) and 137.C12 (unused helpers).
 
+**Stage B done** (2026-12-06). `res/freminal.ti`: `kf15`, `kf27`, `kf39`, `kf51` and `kf63` are
+`\E[13;2~`, `\E[13;5~`, `\E[13;6~`, `\E[13;3~` and `\E[13;4~`; `res/terminfo/` and
+`res/terminfo.tar` regenerated with `cargo xtask terminfo` (a second run is a no-op). The table
+of truth now encodes every key capability with `KeyEvent::encode`; `kcbt` (Shift+Tab, `CSI Z`)
+and `kent` (keypad Enter under `smkx`, `SS3 M`) are checked there, so `DECLARED_NOT_SENT` holds
+only `kmous` and `CHECKED_IN_GUI` is gone; `kxIN` / `kxOUT` (focus reports) still use
+`to_payload`. `lookup_termcap` has no arm for these names, so it is unchanged. The GUI test
+`keypad_enter_matches_terminfo_kent` stays (it covers the raw keypad path until 137.18); its
+doc comment no longer names `CHECKED_IN_GUI`.
+
 ##### 137.18 — K10: raw-key identity for the Task 114 keys
 
 - **Scope:** `freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/key_record.rs`,
