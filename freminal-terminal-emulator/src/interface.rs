@@ -50,6 +50,7 @@ pub use crate::input::{KeyModifiers, TerminalInput, TerminalInputPayload, collec
 use conv2::ValueFrom;
 
 use crate::error::InterfaceError;
+use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
 use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite};
 use crate::snapshot::TerminalSnapshot;
@@ -387,10 +388,13 @@ impl TerminalEmulator {
     /// `scrollback_limit` overrides the default scrollback history size when
     /// `Some(n)` is provided.  `None` keeps the compiled-in default (10000).
     ///
-    /// `spawn_env` carries the pane's own spawn settings (working directory,
-    /// extra environment, shell override, shell integration, resolved `TERM`);
-    /// see [`PaneSpawnEnv`].  Its `term` is set on the child's environment and
-    /// reported by XTGETTCAP `TN`, so the two cannot disagree.
+    /// `spawn_env` carries the pane's own spawn settings (what to run, working
+    /// directory, extra environment, shell override, shell integration,
+    /// resolved `TERM`); see [`PaneSpawnEnv`].  `args` supplies only `--shell`:
+    /// the command line's positional command is not read here, so a command
+    /// runs only in the panes whose `program` is a command.  The spawn
+    /// environment's `term` is set on the child's environment and reported by
+    /// XTGETTCAP `TN`, so the two cannot disagree.
     ///
     /// # Errors
     ///
@@ -402,6 +406,7 @@ impl TerminalEmulator {
         spawn_env: PaneSpawnEnv<'_>,
     ) -> Result<(Self, Receiver<PtyRead>), InterfaceError> {
         let PaneSpawnEnv {
+            program,
             cwd,
             extra_env,
             shell_override,
@@ -424,26 +429,11 @@ impl TerminalEmulator {
         let pending_resize = Arc::new(arc_swap::ArcSwapOption::const_empty());
         let (pty_tx, pty_rx) = unbounded();
 
-        // Derive the command tuple from the positional `command` arg.
-        // If `command` is non-empty, it takes precedence over `--shell`.
-        let command = if args.command.is_empty() {
-            None
-        } else {
-            let mut iter = args.command.iter().cloned();
-            // SAFETY: we just checked `is_empty()` above; first element exists.
-            let prog = iter.next().unwrap_or_default();
-            Some((prog, iter.collect()))
-        };
-
-        // When a positional command is specified, shell is ignored.
-        // A layout-level shell_override takes precedence over args.shell.
-        let shell = if command.is_some() {
-            None
-        } else {
-            shell_override
-                .map(ToOwned::to_owned)
-                .or_else(|| args.shell.clone())
-        };
+        // A command runs only when the caller's `program` is one; the shell
+        // chain (pane override, then `--shell`) applies otherwise.  The
+        // command line's own positional command is the caller's concern.
+        let ResolvedProgram { command, shell } =
+            program.resolve(shell_override, args.shell.as_deref());
 
         let io = FreminalPtyInputOutput::new(
             read_rx,

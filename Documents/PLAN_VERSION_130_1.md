@@ -6377,6 +6377,11 @@ command line present; each GUI spawn path passes the expected `PaneProgram` (ass
 value handed to `spawn_pty_tab`, through a pure helper per path if the spawn itself needs a
 real PTY: the helpers must be the code the spawn path calls, not a test-only copy).
 
+Done (2026-12-06): `PaneProgram` in `PaneSpawnEnv`; `Args::startup_command` /
+`layout_positionals` are the one answer to "is there a command" (startup pane program,
+`startup_source`, auto-save, initial cwd, the `--shell` warning in `main.rs`, added to scope at
+review); `StartupSource` decides layout / restore / default pane; 154.C1 fixed.
+
 **Layout positionals (154.1b; ruled (a) by the maintainer, 2026-12-06).** The positional arguments after
 `--layout` are documented as layout positionals `$1`, `$2` (`Documents/LAYOUT_FORMAT.md`,
 "Substitution Forms", and the `--layout` doc in `freminal-common/src/args.rs`). The code does

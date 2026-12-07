@@ -35,6 +35,7 @@ use super::pointer_motion::{
 use super::published_frame_state::PanePointerPublication;
 use super::renderer::{WindowPostRenderer, gl_facade::Gl};
 use super::rendering;
+use super::session::{StartupSource, startup_source};
 use super::settings_dispatch::option_as_alt_for;
 use super::tabs::{Tab, TabManager};
 use super::terminal::cursor_appearance::{
@@ -1057,6 +1058,7 @@ impl freminal_windowing::App for FreminalGui {
                 &repaint_handle,
                 initial_size,
                 super::pty::PtyTabConfig {
+                    program: super::pty::additional_pane_program(),
                     cwd: None,
                     shell_override: None,
                     extra_env: None,
@@ -4964,6 +4966,7 @@ impl FreminalGui {
             &repaint_handle,
             initial_size,
             super::pty::PtyTabConfig {
+                program: super::pty::startup_pane_program(&self.args),
                 cwd: first_tab_cwd.as_deref(),
                 shell_override: None,
                 extra_env: None,
@@ -5238,9 +5241,12 @@ impl FreminalGui {
     /// Resolve the startup layout or session-restore source to a
     /// `ResolvedLayout`, if any applies.
     ///
-    /// Tries in priority order:
-    /// 1. `--layout` CLI flag
-    /// 2. `startup.layout` in config
+    /// The source is chosen by [`startup_source`], the same decision
+    /// `will_layout_or_restore_apply` uses.  In priority order:
+    /// 1. `--layout`, with the trailing command-line arguments as the
+    ///    layout's positionals (`$1`, `$2`)
+    /// 2. `startup.layout` in config, with no positionals; skipped when a
+    ///    command was given on the command line
     /// 3. `last_session.toml` when `startup.restore_last_session` is on
     ///    and neither a positional command nor `--working-directory` was
     ///    supplied.
@@ -5249,70 +5255,81 @@ impl FreminalGui {
     /// fails.  On failure, pushes an error toast so the caller can fall
     /// back to a default PTY.
     fn resolve_startup_layout_or_session(&self) -> Option<freminal_common::layout::ResolvedLayout> {
-        // Priority 1 + 2: --layout / startup.layout.
-        if let Some(name_or_path) = self
-            .args
-            .layout
-            .clone()
-            .or_else(|| self.config.startup.layout.clone())
-        {
-            let path = Self::resolve_startup_layout_path(&name_or_path);
-            let positional: Vec<String> = self
-                .args
-                .layout_vars
-                .iter()
-                .filter(|s| !s.contains('='))
-                .cloned()
-                .collect();
-            let var_map = self.args.layout_var_map();
-            return match freminal_common::layout::Layout::from_file(&path) {
-                Ok(layout) => match layout.apply_variables(&positional, &var_map).resolve() {
-                    Ok(resolved) if resolved.windows.is_empty() => {
-                        // A structurally-valid but empty layout (no windows /
-                        // no panes) cannot produce a usable window.  Treat it
-                        // as "no layout applies" so the caller falls back to a
-                        // default shell rather than rendering a blank/fatal
-                        // window.
-                        error!("Layout '{}' contains no windows", path.display());
-                        self.push_error_toast(
-                            "Layout is empty",
-                            Some(format!(
-                                "{} defines no windows or panes; starting a default shell.",
-                                path.display()
-                            )),
-                        );
-                        None
-                    }
-                    Ok(mut resolved) => {
-                        self.apply_cli_working_directory(&mut resolved);
-                        Some(resolved)
-                    }
-                    Err(e) => {
-                        error!("Failed to resolve layout '{}': {e}", path.display());
-                        self.push_error_toast(
-                            "Failed to resolve layout",
-                            Some(format!("{}: {e}", path.display())),
-                        );
-                        None
-                    }
-                },
-                Err(e) => {
-                    error!("Failed to load layout '{}': {e}", path.display());
+        let saved_session = Self::saved_session_path();
+        match startup_source(&self.args, &self.config.startup, saved_session.as_deref()) {
+            StartupSource::ExplicitLayout { name, positionals } => {
+                self.resolve_startup_layout(name, positionals)
+            }
+            StartupSource::ConfiguredLayout(name) => self.resolve_startup_layout(name, &[]),
+            StartupSource::SessionRestore(path) => self.resolve_saved_session(path),
+            StartupSource::DefaultPane => None,
+        }
+    }
+
+    /// Load and resolve the startup layout `name_or_path`, passing
+    /// `positionals` as its `$1`, `$2`.  `--var NAME=VALUE` overrides apply;
+    /// a `--var` value without `=` is ignored.
+    ///
+    /// Returns `None` after pushing an error toast if the layout cannot be
+    /// loaded or resolved, or defines no windows.
+    fn resolve_startup_layout(
+        &self,
+        name_or_path: &str,
+        positionals: &[String],
+    ) -> Option<freminal_common::layout::ResolvedLayout> {
+        let path = Self::resolve_startup_layout_path(name_or_path);
+        let var_map = self.args.layout_var_map();
+        match freminal_common::layout::Layout::from_file(&path) {
+            Ok(layout) => match layout.apply_variables(positionals, &var_map).resolve() {
+                Ok(resolved) if resolved.windows.is_empty() => {
+                    // A structurally-valid but empty layout (no windows /
+                    // no panes) cannot produce a usable window.  Treat it
+                    // as "no layout applies" so the caller falls back to a
+                    // default shell rather than rendering a blank/fatal
+                    // window.
+                    error!("Layout '{}' contains no windows", path.display());
                     self.push_error_toast(
-                        "Failed to load layout",
+                        "Layout is empty",
+                        Some(format!(
+                            "{} defines no windows or panes; starting a default shell.",
+                            path.display()
+                        )),
+                    );
+                    None
+                }
+                Ok(mut resolved) => {
+                    self.apply_cli_working_directory(&mut resolved);
+                    Some(resolved)
+                }
+                Err(e) => {
+                    error!("Failed to resolve layout '{}': {e}", path.display());
+                    self.push_error_toast(
+                        "Failed to resolve layout",
                         Some(format!("{}: {e}", path.display())),
                     );
                     None
                 }
-            };
+            },
+            Err(e) => {
+                error!("Failed to load layout '{}': {e}", path.display());
+                self.push_error_toast(
+                    "Failed to load layout",
+                    Some(format!("{}: {e}", path.display())),
+                );
+                None
+            }
         }
+    }
 
-        // Priority 3: session restore.
-        let path = Self::last_session_path()?;
-        if !path.exists() {
-            return None;
-        }
-        match freminal_common::layout::Layout::from_file(&path).and_then(|l| {
+    /// Load and resolve the saved session at `path`.
+    ///
+    /// Returns `None` after pushing an error toast if the file cannot be
+    /// applied or holds no windows.
+    fn resolve_saved_session(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<freminal_common::layout::ResolvedLayout> {
+        match freminal_common::layout::Layout::from_file(path).and_then(|l| {
             l.apply_variables(&[], &std::collections::HashMap::new())
                 .resolve()
         }) {

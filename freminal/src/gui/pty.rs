@@ -28,7 +28,8 @@ use freminal_common::send_or_log;
 use freminal_common::term_name::TermName;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::{
-    InputEvent, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo, TermProgramEnv, WindowCommand,
+    InputEvent, PaneProgram, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo, TermProgramEnv,
+    WindowCommand,
 };
 use freminal_terminal_emulator::recording::{
     EventPayload, PtyEchoState, RecordingSwap, redact_input_for_echo,
@@ -835,10 +836,14 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
 
 /// Per-pane configuration forwarded to the PTY child process.
 ///
-/// Carries optional overrides from a layout file: shell binary, extra
-/// environment variables, and working directory.  All fields are `None`
-/// / empty when spawning a regular (non-layout) pane.
+/// Carries what the pane runs ([`PaneProgram`]) and optional overrides from a
+/// layout file: shell binary, extra environment variables, and working
+/// directory.  The overrides are `None` / empty when spawning a regular
+/// (non-layout) pane.
 pub struct PtyTabConfig<'a> {
+    /// What the child runs: the command-line command, or the shell.  Only the
+    /// startup pane gets the command; see [`startup_pane_program`].
+    pub program: PaneProgram<'a>,
     /// Working directory for the child process.
     pub cwd: Option<&'a Path>,
     /// Shell executable override (replaces the global `--shell` / default shell).
@@ -861,6 +866,28 @@ pub struct PtyTabConfig<'a> {
     /// [`TermName::resolve`] (a `TERM` in `extra_env` wins over `[shell] term`).
     /// It is the child's `TERM` and what XTGETTCAP `TN` reports.
     pub term: TermName,
+}
+
+/// What the first pane of a launch runs.
+///
+/// The command-line command (`freminal btop`, `freminal -e btop`) runs here and
+/// nowhere else.  With `--layout` the trailing arguments are the layout's
+/// positionals, not a command, so the fallback pane that opens when the layout
+/// cannot be used runs the shell.
+#[must_use]
+pub(super) fn startup_pane_program(args: &Args) -> PaneProgram<'_> {
+    args.startup_command()
+        .map_or(PaneProgram::Shell, PaneProgram::Command)
+}
+
+/// What every pane other than the startup pane runs: the shell.
+///
+/// New tabs, splits, new windows, layout leaves (at startup, from the menu or
+/// on session restore) all open the user's shell and never repeat the
+/// command-line command.
+#[must_use]
+pub(super) const fn additional_pane_program() -> PaneProgram<'static> {
+    PaneProgram::Shell
 }
 
 /// Convert the `[shell_integration] set_term_program` TOML toggle into the typed
@@ -916,6 +943,7 @@ pub fn spawn_pty_tab(
         initial_size,
         tab_cfg.recording_pane_id,
         PaneSpawnEnv {
+            program: tab_cfg.program,
             cwd: tab_cfg.cwd,
             extra_env: tab_cfg.extra_env,
             shell_override: tab_cfg.shell_override,
@@ -956,7 +984,7 @@ pub fn spawn_pty_tab(
     // Resolve the shell program (if any) and kick off the asynchronous
     // shell-history loader for the command-history palette.  Mirrors the resolution logic
     // in `freminal_terminal_emulator::io::pty::resolve_command`:
-    // explicit `--command` wins (no shell -> no history), else
+    // an explicit command wins (no shell -> no history), else
     // shell_override, else --shell, else `$SHELL`.  The loader thread
     // writes the parsed history into `history_seed` once; the slot is
     // empty until then and the palette degrades gracefully to
@@ -967,7 +995,10 @@ pub fn spawn_pty_tab(
     // `OSC 1338`-supplied HISTFILE path (and pick the right parser).
     let history_seed: crate::gui::shell_history::SharedSeededHistory =
         crate::gui::shell_history::new_seeded_history();
-    let shell_program: Option<std::path::PathBuf> = if args.command.is_empty() {
+    let shell_program: Option<std::path::PathBuf> = if matches!(
+        tab_cfg.program,
+        PaneProgram::Shell | PaneProgram::Command([])
+    ) {
         let resolved_shell: Option<std::path::PathBuf> = tab_cfg
             .shell_override
             .map(std::path::PathBuf::from)
@@ -3046,5 +3077,48 @@ mod tests {
             deadline.try_recv().is_ok(),
             "a due timeout arms the idle timer for an immediate wake, not the 15 s cadence"
         );
+    }
+
+    fn parsed_args(argv: &[&str]) -> Args {
+        use clap::Parser as _;
+        Args::parse_from(argv).with_execute_folded()
+    }
+
+    #[test]
+    fn startup_pane_runs_the_command_line_command() {
+        let args = parsed_args(&["freminal", "btop", "--utf-force"]);
+        assert_eq!(
+            startup_pane_program(&args),
+            PaneProgram::Command(&["btop".to_owned(), "--utf-force".to_owned()])
+        );
+    }
+
+    #[test]
+    fn startup_pane_runs_the_command_given_with_dash_e() {
+        let args = parsed_args(&["freminal", "-e", "nvim", "notes.md"]);
+        assert_eq!(
+            startup_pane_program(&args),
+            PaneProgram::Command(&["nvim".to_owned(), "notes.md".to_owned()])
+        );
+    }
+
+    #[test]
+    fn startup_pane_without_a_command_runs_the_shell() {
+        let args = parsed_args(&["freminal", "--shell", "/bin/zsh"]);
+        assert_eq!(startup_pane_program(&args), PaneProgram::Shell);
+    }
+
+    #[test]
+    fn startup_pane_with_a_layout_runs_the_shell_not_the_positionals() {
+        // The trailing arguments after `--layout` are the layout's `$1`, `$2`;
+        // the fallback pane for an unusable layout must not run them.
+        let args = parsed_args(&["freminal", "--layout", "dev", "a", "b"]);
+        assert_eq!(args.command, vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(startup_pane_program(&args), PaneProgram::Shell);
+    }
+
+    #[test]
+    fn additional_panes_run_the_shell() {
+        assert_eq!(additional_pane_program(), PaneProgram::Shell);
     }
 }

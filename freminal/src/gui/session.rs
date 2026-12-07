@@ -5,10 +5,80 @@
 
 use std::hash::{Hash as _, Hasher as _};
 
+use freminal_common::args::Args;
+use freminal_common::config::StartupConfig;
 use tracing::{error, warn};
 
 use super::FreminalGui;
 use super::window;
+
+/// Where the first window's tabs come from.
+///
+/// One decision, shared by the check that gates spawning a default pane and by
+/// the code that loads the layout, so the two cannot disagree.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum StartupSource<'a> {
+    /// The layout named by `--layout`.  The trailing command-line arguments are
+    /// the layout's positionals (`$1`, `$2`), never a command.
+    ExplicitLayout {
+        /// The `--layout` value: a library name or a path.
+        name: &'a str,
+        /// The trailing arguments, in order.
+        positionals: &'a [String],
+    },
+    /// The layout named by `[startup] layout` in the configuration.  It has no
+    /// positionals.
+    ConfiguredLayout(&'a str),
+    /// The saved session at this path.
+    SessionRestore(&'a std::path::Path),
+    /// A single default pane, which runs the command-line command if there is
+    /// one.
+    DefaultPane,
+}
+
+/// Whether the session is auto-saved for this launch.
+///
+/// A launch with a command on the command line (`freminal -- vim foo`) runs a
+/// one-shot program that is not meaningfully restorable, so it is not saved.
+/// `--layout` positionals are not a command: `--layout dev a b` saves exactly
+/// like `--layout dev`.
+#[must_use]
+pub(super) fn session_autosave_applies(args: &Args) -> bool {
+    args.startup_command().is_none()
+}
+
+/// Decide where the first window's tabs come from.
+///
+/// An explicit `--layout` always applies.  A command on the command line (no
+/// `--layout`) means the user asked for that program, so it skips the
+/// configured layout and session restore alike and gets the default pane.
+/// Otherwise the configured layout applies, then the saved session when
+/// `restore_last_session` is on and `--working-directory` was not given.
+///
+/// `saved_session` is the path of the saved session file when it exists.
+#[must_use]
+pub(super) fn startup_source<'a>(
+    args: &'a Args,
+    startup: &'a StartupConfig,
+    saved_session: Option<&'a std::path::Path>,
+) -> StartupSource<'a> {
+    if let Some(name) = args.layout.as_deref() {
+        return StartupSource::ExplicitLayout {
+            name,
+            positionals: args.layout_positionals(),
+        };
+    }
+    if args.startup_command().is_some() {
+        return StartupSource::DefaultPane;
+    }
+    if let Some(name) = startup.layout.as_deref() {
+        return StartupSource::ConfiguredLayout(name);
+    }
+    if !startup.restore_last_session || args.working_directory.is_some() {
+        return StartupSource::DefaultPane;
+    }
+    saved_session.map_or(StartupSource::DefaultPane, StartupSource::SessionRestore)
+}
 
 /// How often the background timer asks the GUI to re-evaluate the session for
 /// auto-save.  The check is cheap when nothing changed (build + hash + compare,
@@ -103,8 +173,9 @@ impl FreminalGui {
     /// we no longer depend on a synchronous write surviving a hostile teardown.
     ///
     /// Skips saving when the user launched with an ad-hoc command
-    /// (`freminal -- vim foo`): those panes run a one-shot program and are not
-    /// meaningfully restorable.  Failures are logged but never fatal.
+    /// (`freminal -- vim foo`; see [`session_autosave_applies`]): those panes
+    /// run a one-shot program and are not meaningfully restorable.  Failures
+    /// are logged but never fatal.
     ///
     /// `extra_win` is threaded straight through to [`Self::build_layout`]: it
     /// is the window that was removed from `self.windows` for the duration
@@ -113,7 +184,7 @@ impl FreminalGui {
     /// own frame still capture that window (`QuitAll`, which
     /// must snapshot the complete topology before any window closes).
     pub(super) fn maybe_auto_save_session(&mut self, extra_win: Option<&window::PerWindowState>) {
-        if !self.args.command.is_empty() {
+        if !session_autosave_applies(&self.args) {
             return;
         }
 
@@ -253,16 +324,16 @@ impl FreminalGui {
     /// moment `apply_layout` runs.  Callers use this to gate whether to
     /// spawn a default PTY at all for the first window.
     pub(super) fn will_layout_or_restore_apply(&self) -> bool {
-        if self.args.layout.is_some() || self.config.startup.layout.is_some() {
-            return true;
-        }
-        if !self.config.startup.restore_last_session {
-            return false;
-        }
-        if !self.args.command.is_empty() || self.args.working_directory.is_some() {
-            return false;
-        }
-        Self::last_session_path().is_some_and(|p| p.exists())
+        let saved_session = Self::saved_session_path();
+        !matches!(
+            startup_source(&self.args, &self.config.startup, saved_session.as_deref()),
+            StartupSource::DefaultPane
+        )
+    }
+
+    /// The saved session file's path, when the file exists.
+    pub(super) fn saved_session_path() -> Option<std::path::PathBuf> {
+        Self::last_session_path().filter(|p| p.exists())
     }
 
     /// The directory the first window's default tab starts in, or `None` for
@@ -316,8 +387,10 @@ impl FreminalGui {
 
 #[cfg(test)]
 mod tests {
-    use freminal_common::config::Config;
+    use freminal_common::args::Args;
+    use freminal_common::config::{Config, StartupConfig};
 
+    use super::{StartupSource, session_autosave_applies, startup_source};
     use crate::gui::test_support::gui_with_windows;
 
     fn restoring_config() -> Config {
@@ -424,5 +497,184 @@ name = "Two"
         gui.args.working_directory = Some("/tmp".into());
         gui.args.layout = Some("dev".to_owned());
         assert!(gui.will_layout_or_restore_apply());
+    }
+
+    fn parsed_args(argv: &[&str]) -> Args {
+        use clap::Parser as _;
+        Args::parse_from(argv).with_execute_folded()
+    }
+
+    fn startup_with_layout(layout: Option<&str>, restore: bool) -> StartupConfig {
+        StartupConfig {
+            layout: layout.map(str::to_owned),
+            restore_last_session: restore,
+        }
+    }
+
+    const SAVED: &str = "/saved/last_session.toml";
+
+    fn saved_session() -> &'static std::path::Path {
+        std::path::Path::new(SAVED)
+    }
+
+    #[test]
+    fn command_with_configured_layout_skips_the_layout() {
+        let args = parsed_args(&["freminal", "-e", "btop"]);
+        let startup = startup_with_layout(Some("dev"), true);
+        assert_eq!(
+            startup_source(&args, &startup, Some(saved_session())),
+            StartupSource::DefaultPane
+        );
+    }
+
+    #[test]
+    fn positional_command_with_configured_layout_skips_the_layout() {
+        let args = parsed_args(&["freminal", "btop"]);
+        let startup = startup_with_layout(Some("dev"), false);
+        assert_eq!(
+            startup_source(&args, &startup, None),
+            StartupSource::DefaultPane
+        );
+    }
+
+    #[test]
+    fn explicit_layout_takes_the_trailing_arguments_as_positionals() {
+        let args = parsed_args(&["freminal", "--layout", "dev", "a", "b"]);
+        let startup = startup_with_layout(Some("configured"), true);
+        assert_eq!(
+            startup_source(&args, &startup, Some(saved_session())),
+            StartupSource::ExplicitLayout {
+                name: "dev",
+                positionals: &["a".to_owned(), "b".to_owned()],
+            }
+        );
+    }
+
+    #[test]
+    fn explicit_layout_without_trailing_arguments_has_no_positionals() {
+        let args = parsed_args(&["freminal", "--layout", "dev"]);
+        let startup = startup_with_layout(None, false);
+        assert_eq!(
+            startup_source(&args, &startup, None),
+            StartupSource::ExplicitLayout {
+                name: "dev",
+                positionals: &[],
+            }
+        );
+    }
+
+    #[test]
+    fn explicit_layout_source_is_chosen_with_working_directory() {
+        let args = parsed_args(&["freminal", "--layout", "dev", "--working-directory", "/tmp"]);
+        let startup = startup_with_layout(None, true);
+        assert!(matches!(
+            startup_source(&args, &startup, Some(saved_session())),
+            StartupSource::ExplicitLayout { name: "dev", .. }
+        ));
+    }
+
+    #[test]
+    fn configured_layout_applies_without_a_command() {
+        let args = parsed_args(&["freminal"]);
+        let startup = startup_with_layout(Some("dev"), true);
+        assert_eq!(
+            startup_source(&args, &startup, Some(saved_session())),
+            StartupSource::ConfiguredLayout("dev")
+        );
+    }
+
+    #[test]
+    fn configured_layout_applies_with_working_directory() {
+        let args = parsed_args(&["freminal", "--working-directory", "/tmp"]);
+        let startup = startup_with_layout(Some("dev"), true);
+        assert_eq!(
+            startup_source(&args, &startup, None),
+            StartupSource::ConfiguredLayout("dev")
+        );
+    }
+
+    #[test]
+    fn saved_session_restores_when_enabled_and_nothing_overrides_it() {
+        let args = parsed_args(&["freminal"]);
+        let startup = startup_with_layout(None, true);
+        assert_eq!(
+            startup_source(&args, &startup, Some(saved_session())),
+            StartupSource::SessionRestore(saved_session())
+        );
+    }
+
+    #[test]
+    fn missing_saved_session_gives_the_default_pane() {
+        let args = parsed_args(&["freminal"]);
+        let startup = startup_with_layout(None, true);
+        assert_eq!(
+            startup_source(&args, &startup, None),
+            StartupSource::DefaultPane
+        );
+    }
+
+    #[test]
+    fn disabled_restore_gives_the_default_pane() {
+        let args = parsed_args(&["freminal"]);
+        let startup = startup_with_layout(None, false);
+        assert_eq!(
+            startup_source(&args, &startup, Some(saved_session())),
+            StartupSource::DefaultPane
+        );
+    }
+
+    #[test]
+    fn command_and_working_directory_each_skip_session_restore() {
+        let startup = startup_with_layout(None, true);
+        for argv in [
+            &["freminal", "btop"][..],
+            &["freminal", "--working-directory", "/tmp"][..],
+        ] {
+            let args = parsed_args(argv);
+            assert_eq!(
+                startup_source(&args, &startup, Some(saved_session())),
+                StartupSource::DefaultPane,
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_skips_configured_layout() {
+        let mut config = restoring_config();
+        config.startup.layout = Some("dev".to_owned());
+        let (mut gui, _) = gui_with_windows(&config, &[]);
+        gui.args.command = vec!["btop".to_owned()];
+        assert!(!gui.will_layout_or_restore_apply());
+    }
+
+    #[test]
+    fn configured_layout_applies_without_a_command_through_the_gui_check() {
+        let mut config = restoring_config();
+        config.startup.layout = Some("dev".to_owned());
+        let (gui, _) = gui_with_windows(&config, &[]);
+        assert!(gui.will_layout_or_restore_apply());
+    }
+
+    #[test]
+    fn command_launch_does_not_autosave_the_session() {
+        assert!(!session_autosave_applies(&parsed_args(&[
+            "freminal", "btop"
+        ])));
+        assert!(!session_autosave_applies(&parsed_args(&[
+            "freminal", "-e", "btop"
+        ])));
+    }
+
+    #[test]
+    fn plain_and_layout_launches_autosave_the_session() {
+        assert!(session_autosave_applies(&parsed_args(&["freminal"])));
+        assert!(session_autosave_applies(&parsed_args(&[
+            "freminal", "--layout", "dev"
+        ])));
+        // The trailing arguments are the layout's positionals, not a command.
+        assert!(session_autosave_applies(&parsed_args(&[
+            "freminal", "--layout", "dev", "a", "b"
+        ])));
     }
 }

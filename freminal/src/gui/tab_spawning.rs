@@ -96,6 +96,7 @@ impl FreminalGui {
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                program: pty::additional_pane_program(),
                 cwd: cwd_path,
                 shell_override: None,
                 extra_env: None,
@@ -226,6 +227,7 @@ impl FreminalGui {
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                program: pty::additional_pane_program(),
                 cwd: cwd_path,
                 shell_override: None,
                 extra_env: None,
@@ -390,6 +392,7 @@ impl FreminalGui {
             repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                program: pty::additional_pane_program(),
                 cwd,
                 shell_override,
                 extra_env,

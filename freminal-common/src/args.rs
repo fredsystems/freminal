@@ -85,8 +85,10 @@ pub struct Args {
     /// `~/.config/freminal/layouts/dev.toml`, or a full path to a `.toml`
     /// file.  Overrides `startup.layout` in the config file.
     ///
-    /// Positional arguments after `--layout` (before `--`) are passed to the
-    /// layout as `$1`, `$2`, etc.  Use `--var` to pass named variables.
+    /// Positional arguments after `--layout` are passed to the layout as `$1`,
+    /// `$2`, etc.; they are not a command, and every pane runs its own shell or
+    /// the layout's `command`.  Use `--var` to pass named variables.  Cannot be
+    /// combined with `-e`, since a layout has no single command pane.
     ///
     /// Example:
     ///   freminal --layout dev ~/projects/myapp
@@ -106,7 +108,10 @@ pub struct Args {
     ///
     /// Everything after `--` (or the first non-option argument) is treated as
     /// a command and its arguments. When specified, freminal launches this
-    /// program and exits when it terminates.
+    /// program in the first pane and that pane closes when it terminates. New
+    /// tabs, splits and windows open your shell, not this program. With
+    /// `--layout`, these trailing arguments are the layout's `$1`, `$2`
+    /// instead.
     ///
     /// Examples:
     ///   freminal yazi
@@ -129,7 +134,7 @@ pub struct Args {
         value_name = "COMMAND",
         num_args = 1..,
         allow_hyphen_values = true,
-        conflicts_with = "command"
+        conflicts_with_all = ["command", "layout"]
     )]
     pub execute: Vec<String>,
 }
@@ -166,11 +171,40 @@ impl Args {
             .unwrap_or(DEFAULT_APP_ID)
     }
 
+    /// The command given on the command line, when there is one.
+    ///
+    /// This is the single answer to "did the user ask for a program": it is
+    /// `Some` only when [`Args::command`] is non-empty and `--layout` was not
+    /// given, because with `--layout` the trailing arguments are the layout's
+    /// positionals (see [`Args::layout_positionals`]), not a program.  The
+    /// first element is the program.  Only the startup pane runs it.
+    #[must_use]
+    pub fn startup_command(&self) -> Option<&[String]> {
+        if self.command.is_empty() || self.layout.is_some() {
+            None
+        } else {
+            Some(&self.command)
+        }
+    }
+
+    /// The trailing arguments passed to the `--layout` layout as `$1`, `$2`,
+    /// in order; empty when `--layout` was not given (a configured
+    /// `[startup] layout` gets no positionals).
+    #[must_use]
+    pub fn layout_positionals(&self) -> &[String] {
+        if self.layout.is_some() {
+            &self.command
+        } else {
+            &[]
+        }
+    }
+
     /// The directory the first tab should start in, or `None` for the
     /// default (the home directory).
     ///
     /// A `--working-directory` that `usable` accepts wins. Otherwise a
-    /// command inherits `launch_dir`, the directory freminal was started
+    /// command ([`Args::startup_command`]; not `--layout` positionals)
+    /// inherits `launch_dir`, the directory freminal was started
     /// from, as every launcher that `cd`s before running
     /// `<terminal> -e <command>` expects (xdg-terminal-exec, desktop entries
     /// with `Path=`), and a plain shell gets the default, because launchers
@@ -186,9 +220,7 @@ impl Args {
         if let Some(dir) = self.working_directory.as_deref().filter(|d| usable(d)) {
             return Some(dir.to_path_buf());
         }
-        if self.command.is_empty() {
-            return None;
-        }
+        self.startup_command()?;
         launch_dir
     }
 

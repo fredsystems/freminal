@@ -441,3 +441,80 @@ fn app_id_after_execute_belongs_to_the_command() {
     assert_eq!(args.app_id, None);
     assert_eq!(args.window_app_id(), "freminal");
 }
+
+#[test]
+fn layout_with_execute_is_error() {
+    let err = parse_from(["freminal", "--layout", "dev", "-e", "btop"]).unwrap_err();
+    assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    let message = err.to_string();
+    assert!(message.contains("--layout"), "{message}");
+    assert!(message.contains("-e"), "{message}");
+}
+
+#[test]
+fn layout_after_execute_belongs_to_the_command() {
+    // `-e` takes everything after it, so `--layout dev` is part of the command
+    // here and no layout is requested.
+    let args = parse_folded(["freminal", "-e", "btop", "--layout", "dev"]).unwrap();
+    assert_eq!(args.layout, None);
+    assert_eq!(args.command, vec!["btop", "--layout", "dev"]);
+}
+
+#[test]
+fn layout_positionals_parse_as_command() {
+    let args = parse_folded(["freminal", "--layout", "dev", "a", "b"]).unwrap();
+    assert_eq!(args.layout.as_deref(), Some("dev"));
+    assert_eq!(args.command, vec!["a", "b"]);
+}
+
+#[test]
+fn startup_command_is_the_positional_command() {
+    let args = parse_folded(["freminal", "nvim", "notes.md"]).unwrap();
+    assert_eq!(
+        args.startup_command(),
+        Some(&["nvim".to_owned(), "notes.md".to_owned()][..])
+    );
+    assert_eq!(args.layout_positionals(), &[] as &[String]);
+}
+
+#[test]
+fn startup_command_is_the_dash_e_command() {
+    let args = parse_folded(["freminal", "-e", "btop", "--utf-force"]).unwrap();
+    assert_eq!(
+        args.startup_command(),
+        Some(&["btop".to_owned(), "--utf-force".to_owned()][..])
+    );
+    assert_eq!(args.layout_positionals(), &[] as &[String]);
+}
+
+#[test]
+fn layout_trailing_arguments_are_positionals_not_a_command() {
+    let args = parse_folded(["freminal", "--layout", "dev", "a", "b"]).unwrap();
+    assert_eq!(args.startup_command(), None);
+    assert_eq!(
+        args.layout_positionals(),
+        &["a".to_owned(), "b".to_owned()][..]
+    );
+}
+
+#[test]
+fn neither_command_nor_positionals_without_trailing_arguments() {
+    let args = parse_folded(["freminal"]).unwrap();
+    assert_eq!(args.startup_command(), None);
+    assert_eq!(args.layout_positionals(), &[] as &[String]);
+
+    let args = parse_folded(["freminal", "--layout", "dev"]).unwrap();
+    assert_eq!(args.startup_command(), None);
+    assert_eq!(args.layout_positionals(), &[] as &[String]);
+}
+
+#[test]
+fn initial_cwd_layout_positionals_use_default() {
+    // The positionals are not a program, so a fallback pane does not inherit
+    // the launch directory.
+    let args = parse_folded(["freminal", "--layout", "dev", "~/proj"]).unwrap();
+    assert_eq!(
+        args.resolve_initial_cwd(Some("/launch".into()), always_usable),
+        None
+    );
+}
