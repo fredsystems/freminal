@@ -6904,6 +6904,33 @@ orchestrator with its intervals, not called (gate procedure): `80x24_dirty_combi
 [−14.2%, +31.3%] and +16.5% [−3.8%, +41.0%], neither significant. `dirty_emoji_zwj_flags`
 (+13.3%) and `dirty_cjk` (+8.4%) are over 5% in pair 2 only.
 
+**Methodology change for `bench_build_snapshot` (maintainer ruling, 2026-12-06).** The
+`dirty` intervals of about ±15–20% in every 10-sample figure above were not random noise.
+criterion's saved samples show the per-iteration time climbing with the iterations per
+sample, because `iter_batched(…, BatchSize::SmallInput)` holds a batch of freshly set-up
+emulators alive together and the batch grows with the iteration count (colder caches and TLB
+in later samples). Per-iteration µs by sample, `regate13_1`:
+
+| ID                      | 1    | 2    | 3    | 4    | 5    | 6    | 7    | 8    | 9    | 10   |
+| ----------------------- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- |
+| `80x24_dirty`           | 16.5 | 15.7 | 19.9 | 21.5 | 23.1 | 22.5 | 22.5 | 21.9 | 22.3 | 22.2 |
+| `80x24_dirty_combining` | 11.8 | 11.1 | 13.7 | 16.2 | 16.7 | 18.3 | 19.2 | 19.9 | 20.1 | 20.3 |
+| `80x24_partial_dirty`   | 10.4 | 16.0 | 18.5 | 20.0 | 21.2 | 22.6 | 20.1 | 20.5 | 20.6 | 20.8 |
+
+The per-sample coefficient of variation was 12–24% for these IDs and about 1% for
+`80x24_clean` (`iter`, no batch) and `snapshot_10k_scrollback_dirty` (`LargeInput`).
+Change, applied identically to HEAD and to a `/tmp` `git archive` export of `fd237d8c`:
+
+- the seven `iter_batched` IDs of `bench_build_snapshot` (`dirty`, `partial_dirty` and the
+  five `dirty_*`) use `BatchSize::PerIteration`, so each timed call runs right after its own
+  setup with one emulator alive (timer overhead is tens of ns against about 20 µs);
+- the group uses `sample_size(100)` and `measurement_time(5 s)`; the rest of the file keeps
+  its 10-sample, 2-second configuration.
+
+Figures for these IDs recorded before this change (the 137.13 baseline and both gate runs)
+do not carry across: the IDs now measure one warm emulator rather than one among many. The
+edit also serves 137.24 and Task 136's 136.20.
+
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
 **Goal.** On macOS, Option can act as Alt for terminal input, so Option+b sends `ESC b`

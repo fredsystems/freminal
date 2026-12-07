@@ -961,10 +961,17 @@ fn bench_data_and_format_for_gui(c: &mut Criterion) {
 fn bench_build_snapshot(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_build_snapshot");
     group.throughput(Throughput::Elements((80 * 24) as u64));
+    // 100 samples over 5 s: the per-iteration ids below vary by a few percent
+    // per sample, so the file-wide 10 samples cannot resolve a 5% change.
+    group.sample_size(100);
+    group.measurement_time(Duration::from_secs(5));
 
     // ── Dirty path ──────────────────────────────────────────────────────────
     // Re-feed the fill payload before every snapshot call so every visible
-    // row is dirty.  Uses iter_batched to set up state per-sample.
+    // row is dirty. Uses iter_batched with one input per iteration: a batch of
+    // freshly set-up emulators held alive together grows with criterion's
+    // iteration count and makes later samples slower (colder caches), so each
+    // timed call runs right after its own setup with one emulator alive.
     group.bench_function("build_snapshot_80x24_dirty", |b| {
         b.iter_batched(
             || {
@@ -978,7 +985,7 @@ fn bench_build_snapshot(c: &mut Criterion) {
             |mut emulator| {
                 std::hint::black_box(emulator.build_snapshot());
             },
-            criterion::BatchSize::SmallInput,
+            criterion::BatchSize::PerIteration,
         );
     });
 
@@ -1025,7 +1032,7 @@ fn bench_build_snapshot(c: &mut Criterion) {
             |mut emulator| {
                 std::hint::black_box(emulator.build_snapshot());
             },
-            criterion::BatchSize::SmallInput,
+            criterion::BatchSize::PerIteration,
         );
     });
 
@@ -1050,7 +1057,7 @@ fn bench_build_snapshot(c: &mut Criterion) {
                     |mut emulator| {
                         std::hint::black_box(emulator.build_snapshot());
                     },
-                    criterion::BatchSize::SmallInput,
+                    criterion::BatchSize::PerIteration,
                 );
             },
         );
