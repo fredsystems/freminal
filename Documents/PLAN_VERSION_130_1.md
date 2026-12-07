@@ -6746,6 +6746,54 @@ scheduled). It found R6 only partly fixed (N1), plus N2–N5.
 - **Scheduling:** this task, with 136.C33.
 - **Done:** a sentence in DESIGN_DECISIONS' "The extent follows the cell size".
 
+#### Last review findings (2026-12-07)
+
+The third pass over `499df90b..HEAD` confirmed N1–N5 fixed, the bench trims free of behaviour
+change, and C37 recorded. It found S1–S5.
+
+#### 136.C38 — A tall placement is lost on reflow once its origin row is gone (S1)
+
+- **Surfaced:** last review S1. `remap_placements` (`buffer/images.rs:1137-1166`) maps the origin row
+  through `map_cell`, which returns `None` for a row before the old base, and then drops the
+  placement. After C32, an image taller than the screen routinely outlives its evicted origin; a
+  width change then deletes it (and frees an unnameable image) while its rows are still shown. An
+  M3 origin (`region_top - clip.top`) names a row the image does not occupy, so a reflow moves it
+  with unrelated text.
+- **Approach:** remap through the first row the placement still shows (`origin + clip.top`, or the
+  first retained covered row), then subtract the same offset.
+- **Verification:** reflow tests for an evicted-origin tall image and for an M3 image.
+- **Scheduling:** this task.
+
+#### 136.C39 — A derived row count cut to the cap is shorter than what is drawn (S2)
+
+- **Surfaced:** last review S2. For `ExplicitColumns`, `kitty_placement_size` cuts the derived rows
+  to `MAX_PLACEMENT_EXTENT`, but `image_geometry.rs:452-454` draws the height from the aspect,
+  uncut. A 1×10000 px image with `c=10` on 8×16 cells derives 50 000 rows, stores 10 000 and draws
+  about 50 000 rows' worth. The overflow is undamaged and drops out of the list.
+- **Options:** (i) when a derived axis is cut, scale the given axis down in proportion, so the image
+  keeps its aspect within the cap and `c` shrinks; (ii) clip the drawn quad to `size.rows ×
+  cell_height` when the derived axis was cut, so the image keeps `c` and is cut at the cap.
+- **Scheduling:** this task, after an orchestrator ruling.
+
+#### 136.C40 — `Buffer::remove_placements_of_image` has no production caller (S3)
+
+- **Approach:** make it `#[cfg(test)]`, or delete it and move its tests to the store API, as
+  136.C28 did.
+- **Scheduling:** this task.
+
+#### 136.C41 — The "a font change makes no room" rule is only in the plan (S4)
+
+- **Approach:** one sentence in KITTY_PROTOCOL_REFERENCE's cell-size paragraph.
+- **Scheduling:** this task.
+
+#### 136.C42 — A rescaled margin clip can leave the page area in row terms (S5)
+
+- **Surfaced:** last review S5. The C21 rescale converts an M3 or margin clip through pixels, so
+  after a font change the shown rows of a region-aligned placement can reach outside the page area.
+  Later margin scrolls then leave it alone. It stays consistent in pixels and bounded.
+- **Approach:** document it (KITTY_PROTOCOL_REFERENCE cell-size paragraph and DESIGN_DECISIONS).
+- **Scheduling:** this task.
+
 #### 136.C27 — `kitty_graphics.py` steps 17–20 not run in freminal (R14)
 
 - **Scheduled:** the maintainer's manual test of the Task 136 branch before merge. The steps print
