@@ -2514,8 +2514,8 @@ mod feature_query {
     }
 
     #[test]
-    fn placement_queries_report_the_placement_keys_and_never_z() {
-        let keys = "x=1,y=2,w=3,h=4,X=5,Y=6,C=1,p=7,c=8,r=9,U=1,P=10,Q=11,H=-1,V=-2,z=5,N=1";
+    fn placement_queries_report_the_placement_keys_and_z() {
+        let keys = "x=1,y=2,w=3,h=4,X=5,Y=6,C=1,p=7,c=8,r=9,U=1,P=10,Q=11,H=-1,V=-2,z=-5,N=1";
         let expected_placement = [
             ("x", "1"),
             ("y", "2"),
@@ -2532,6 +2532,7 @@ mod feature_query {
             ("Q", "11"),
             ("H", "-1"),
             ("V", "-2"),
+            ("z", "-5"),
         ];
         let mut put = vec![("i", "31"), ("e", "p")];
         put.extend_from_slice(&expected_placement);
@@ -2546,6 +2547,31 @@ mod feature_query {
             &Term::refusing().command(&format!("a=q,i=31,e=T,{keys}")),
             &display,
         );
+    }
+
+    #[test]
+    fn a_placement_query_reports_z_in_every_layer_and_not_a_zero() {
+        let mut term = Term::refusing();
+        for target in ["p", "T"] {
+            // Below backgrounds, below text, above text, and the 32-bit extremes.
+            for z in [
+                "-2147483648",
+                "-1073741825",
+                "-1073741824",
+                "-1",
+                "1",
+                "2147483647",
+            ] {
+                assert_features(
+                    &term.command(&format!("a=q,i=31,e={target},z={z}")),
+                    &[("i", "31"), ("e", target), ("z", z)],
+                );
+            }
+            assert_features(
+                &term.command(&format!("a=q,i=31,e={target},z=0")),
+                &[("i", "31"), ("e", target)],
+            );
+        }
     }
 
     #[test]

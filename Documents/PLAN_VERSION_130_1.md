@@ -3762,7 +3762,7 @@ report).** Keys never echoed: `a`, `i`, `I`, `m`, `q`, and default-valued keys.
 | `d`      | `d` (all eleven targets, both cases), `x`, `y`, `z`                                                                                                  |
 
 Placement `z` is withheld: layering against text is not implemented until Task 136 (images
-always draw over text). The `d=` docstring in `GK` that calls some targets unsupported is
+always draw over text). (**Superseded by 136.17:** `z` is reported for `e=p` and `e=T`.) The `d=` docstring in `GK` that calls some targets unsupported is
 stale (every target is implemented) and is corrected in 135.14.
 
 Ruling (orchestrator, 2026-11-21, option (a)): `c`/`r`, `U=1` and `P`/`Q`/`H`/`V` are
@@ -5752,6 +5752,14 @@ Scope: `freminal-common/src/buffer_states/kitty_graphics.rs` (`feature_query_val
 
 What: report `z` (signed) for `e=p` and `e=T`; re-audit `c`/`r`, `U=1`, `P`/`Q`/`H`/`V`
 against the delivered behaviour (135.14 ruling) and record the table here.
+
+**Done.** `z` (signed, non-zero) is reported for `e=p` and `e=T`; the audit confirmed every other
+placement key reported since 135.14 is now delivered (`c`/`r` with aspect derivation and `c=0`/`r=0`
+as absent, `U=1` placeholders, `P`/`Q`/`H`/`V` following, crop, sub-cell offset, `C=1`, `p`), so the
+135.14 table's "never `z`" and its listed gaps are superseded. The reply stays per action, not per
+key combination: a `U=1` query that also sends `z` reports it, although placeholder images always
+use the below-text layer (as 135.14 already did for crop and offset with `U=1`); 136.21 documents
+this.
 
 #### 136.18 — Cleanup entries
 
