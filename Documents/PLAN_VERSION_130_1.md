@@ -6549,6 +6549,25 @@ were green at review time.
 - **Done:** a `cfg(debug_assertions)` method plus a release `const fn` no-op. Workspace
   `clippy --release` is clean.
 
+#### Post-cleanup bench capture (2026-12-07)
+
+Full 136.20 set: 26 groups, the store row split into insert and teardown, two interleaved passes,
+quiet-checked. Base is `2eb2e1da` plus the bench edits; HEAD is `e09eacce`; both carry the `039efb19`
+hunks, uncommitted. 101 rows. Every row is within the 5% gate or faster, except these:
+
+| Row | Base mean [CI] | HEAD mean [CI] | Pass 1 | Pass 2 | Status |
+| --- | -------------- | -------------- | ------ | ------ | ------ |
+| `image_store_teardown_full` | 60609.0 [56440.0, 62612.0] | 65104.0 [59684.0, 68160.0] | +7.42% | +92.10% | accepted cost (136.20j); base bimodal (60609 then 32624) |
+| `instanced_bg_decorated/build_bg_instances/80x24` | 16731.0 [16669.0, 16775.0] | 17878.0 [17843.0, 17937.0] | +6.86% | +4.23% | one pass over; attribution |
+| `shaping_ligatures/shape_visible_cache_hit` | 3406.9 [3392.7, 3422.7] | 3647.8 [3639.2, 3662.5] | +7.07% | +12.11% | over on both; attribution |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50` | 20203.0 [19707.0, 21072.0] | 21498.0 [21296.0, 21763.0] | +6.41% | +7.82% | over on both; attribution |
+
+The full table is in `target/bench136/after4/summary.tsv`. Notable improvements: images snapshot
+-17% to -77%, LF eviction at capacity -16% to -22%, `handle_incoming_data` -15% to -21%,
+`build_image_verts` -83%, `image_animation_tick` -27%, and every `bench_build_snapshot` row within the
+gate or faster. Per the orchestrator's condition, the shaping rows (and the one-pass
+`instanced_bg_decorated` row) are attributed before they go to the maintainer.
+
 #### Follow-up review findings (2026-12-07)
 
 The reviewer's second pass over `3b9026b8..HEAD` confirmed R1–R5 and R7–R15 fixed (C27 and C31
