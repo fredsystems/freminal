@@ -69,14 +69,16 @@
 //!
 //! * [`DrainFixture::drain_frame`] queues a number of size reports on every
 //!   pane (untimed), runs one egui pass, and times only the call to
-//!   `drain_window_manipulation_commands` inside it: every pane of every tab,
-//!   each queued command released from the pane's budget and answered on the
-//!   pane's reply channel. The egui pass itself, the queueing and the reading
-//!   of the replies are outside the timed span.
+//!   `drain_frame_window_commands` inside it: reading the frame's viewport
+//!   facts, applying any queued effects, the drain of every pane of every tab
+//!   (each queued command released from the pane's budget and answered on the
+//!   pane's reply channel) and applying the effects the drain produced. The
+//!   egui pass itself, the queueing and the reading of the replies are outside
+//!   the timed span.
 //!
-//! The timed span is "one frame's drain of all panes". When the drain's
-//! signature changes, the seam's call changes with it, and the measured span
-//! must stay exactly that.
+//! The timed span is "one frame's drain of all panes", the function the frame
+//! loop itself calls. When its signature changes, the seam's call changes with
+//! it, and the measured span must stay exactly that.
 //!
 //! # Why the window is built here and not by the test fixtures
 //!
@@ -118,7 +120,9 @@ use super::{ChromeSignalInputs, classify_selecting_panes, resolve_pointer_observ
 use crate::gui::FreminalGui;
 use crate::gui::chrome_damage::{self, ChromeSignals};
 use crate::gui::frame_damage::PaneDamageInput;
-use crate::gui::frame_drain::{WindowFocus, drain_window_manipulation_commands};
+use crate::gui::frame_drain::{
+    CellPixels, ViewportMemory, WindowFocus, drain_frame_window_commands,
+};
 use crate::gui::geometry_interop;
 use crate::gui::hidden_resize::SETTLE_DELAY;
 use crate::gui::hidden_sizing::{FontSizes, HiddenGeometry, HiddenSizing};
@@ -135,6 +139,7 @@ use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::{FreminalTerminalWidget, PaneRenderCache, new_render_state};
 use crate::gui::title_stack::TitleStack;
 use crate::gui::view_state::ViewState;
+use crate::gui::viewport_effects::{PendingViewportEffects, ViewportFacts};
 use crate::gui::window::PerWindowState;
 
 /// Height of the tab bar strip at the top of the window, in logical points.
@@ -937,6 +942,10 @@ pub struct DrainFixture {
     config: Config,
     /// The egui context every pass runs in.
     ctx: egui::Context,
+    /// What the window carries between frames: the last frame's viewport
+    /// facts, and the (here always empty) effects a frameless pass queued.
+    last_facts: Option<ViewportFacts>,
+    pending: PendingViewportEffects,
 }
 
 impl DrainFixture {
@@ -961,6 +970,8 @@ impl DrainFixture {
             panes,
             config: Config::default(),
             ctx: egui::Context::default(),
+            last_facts: None,
+            pending: PendingViewportEffects::default(),
         })
     }
 
@@ -1005,14 +1016,22 @@ impl DrainFixture {
         let mut elapsed = Duration::ZERO;
         let tabs = &mut self.tabs;
         let config = &self.config;
+        let last_facts = &mut self.last_facts;
+        let pending = &mut self.pending;
         let full_output = self.ctx.run_ui(raw, |root_ui| {
             egui::CentralPanel::default().show(root_ui, |ui| {
                 let start = Instant::now();
-                let events = drain_window_manipulation_commands(
+                let events = drain_frame_window_commands(
                     ui,
+                    ViewportMemory {
+                        last_facts,
+                        pending,
+                    },
                     tabs,
-                    DRAIN_CELL_PX.0,
-                    DRAIN_CELL_PX.1,
+                    CellPixels {
+                        width: DRAIN_CELL_PX.0,
+                        height: DRAIN_CELL_PX.1,
+                    },
                     WindowFocus::Focused,
                     window_id,
                     config,

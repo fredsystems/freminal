@@ -16,17 +16,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use clap::Parser;
 use conv2::ConvUtil;
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
 use freminal_common::config::Config;
-use freminal_terminal_emulator::io::{InputEvent, SearchCorpus};
+use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
 
 use super::app_impl::window_bench::detached_pane;
 use super::font_manager::{FaceId, FontManager, GlyphStyle};
 use super::panes::{Pane, PaneId, PaneIdGenerator};
+use super::pty::{CommandAdmission, CommandFinishedEvent, WindowCommandBudget};
 use super::renderer::WindowPostRenderer;
 use super::shaping::TextRun;
 use super::tabs::{Tab, TabId, TabManager};
@@ -182,6 +183,69 @@ pub(super) fn gui_with_windows(
         panes.push(pane_ids.into_iter().zip(receivers).collect());
     }
     (gui, panes)
+}
+
+/// The pane `pane_id` of window `window_id`, for a test to reach into.
+///
+/// Panics when the window or the pane does not exist.
+pub(super) fn pane_mut(gui: &mut FreminalGui, window_id: WindowId, pane_id: PaneId) -> &mut Pane {
+    gui.windows
+        .get_mut(&window_id)
+        .and_then(|win| {
+            win.tabs
+                .iter_mut()
+                .find_map(|tab| tab.pane_tree.find_mut(pane_id))
+        })
+        .unwrap_or_else(|| panic!("no pane {pane_id} in window {window_id:?}"))
+}
+
+/// The feeding end of one pane's window-command channel: stands in for the PTY
+/// thread, admitting each command against the pane's budget the way the PTY
+/// thread does, so the drain's release balances.
+pub(super) struct WindowCommandFeed {
+    tx: Sender<WindowCommand>,
+    budget: WindowCommandBudget,
+}
+
+impl WindowCommandFeed {
+    /// Queue `command` on the pane, as the PTY thread would.
+    pub(super) fn send(&self, command: WindowCommand) {
+        assert_eq!(
+            self.budget.admit(&command),
+            CommandAdmission::Admitted,
+            "the pane's window-command budget refused {command:?}"
+        );
+        self.tx
+            .send(command)
+            .unwrap_or_else(|e| panic!("send: {e}"));
+    }
+}
+
+/// Replace the window-command channel of a pane with one the test feeds.
+pub(super) fn feed_window_commands(
+    gui: &mut FreminalGui,
+    window_id: WindowId,
+    pane_id: PaneId,
+) -> WindowCommandFeed {
+    let pane = pane_mut(gui, window_id, pane_id);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    pane.window_cmd_rx = rx;
+    WindowCommandFeed {
+        tx,
+        budget: pane.window_cmd_budget.clone(),
+    }
+}
+
+/// Replace the command-finished channel of a pane with one the test feeds.
+pub(super) fn feed_command_events(
+    gui: &mut FreminalGui,
+    window_id: WindowId,
+    pane_id: PaneId,
+) -> Sender<CommandFinishedEvent> {
+    let pane = pane_mut(gui, window_id, pane_id);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    pane.command_event_rx = rx;
+    tx
 }
 
 /// The number of columns every [`ShowHarness`] pane is sized to.

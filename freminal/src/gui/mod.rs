@@ -82,6 +82,7 @@ mod tab_spawning;
 #[cfg(test)]
 mod test_support;
 mod toast;
+mod viewport_effects;
 mod visual_preview;
 mod welcome;
 pub(crate) mod window;

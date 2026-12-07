@@ -17,6 +17,7 @@ use super::{
     tabs::TabManager,
     terminal::FreminalTerminalWidget,
     terminal::key_identity::KeyIdentityTable,
+    viewport_effects::{PendingViewportEffects, ViewportFacts},
     window_lifecycle::WindowLifecycleRequests,
 };
 
@@ -666,6 +667,19 @@ pub(super) struct PerWindowState {
     /// have if shown, so the first switch to a tab shows no reflow. See
     /// [`super::hidden_sizing`].
     pub(super) hidden_sizing: super::hidden_sizing::HiddenSizing,
+
+    /// What the window-command drain read from egui in this window's last
+    /// frame; `None` before the first frame.
+    ///
+    /// Written by every frame's drain and read by the drain that runs while
+    /// the window receives no frames, which answers a query from the last
+    /// known viewport. See [`super::viewport_effects`].
+    pub(super) last_viewport_facts: Option<ViewportFacts>,
+
+    /// Egui side effects of window commands drained while the window received
+    /// no frame, in arrival order, bounded. The next frame applies them before
+    /// its own drain's effects. See [`super::viewport_effects`].
+    pub(super) pending_viewport_effects: PendingViewportEffects,
 }
 
 impl PerWindowState {

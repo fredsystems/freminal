@@ -9348,6 +9348,41 @@ order; a dead last pane requests a close; a command-finished event routes as unf
 the windowing layer says unfocused; the reply bound is unchanged (replies still go through
 `send_gui_reply`). After-capture of 157.3 at GO; 5% gate.
 
+Done: `viewport_effects.rs` (`ViewportFacts`, read once per frame under one egui lock by
+`refresh_from_ui` into the window's remembered facts; `ViewportEffect`; `PendingViewportEffects`,
+capped at 256, a full queue drops the oldest effect the new one overrides, else the oldest);
+`handle_window_manipulation` and `drain_window_manipulation_commands` take facts and an effects
+sink; one frame-path function `drain_frame_window_commands` used by `update()` and the bench;
+`FreminalGui::on_frame_withheld` over the testable `run_frameless_pass` (command-finished drain
+with the windowing layer's focus, dead-pane poll closing through `request_close`, the
+window-command drain from the last frame's facts, routing, `HiddenSizing::release_finished`);
+the pass never requests a repaint of its own window (owed frames wait in `FollowUpFrame`).
+`layout_ops.rs` builds its window through the new `new_per_window_state_with_tabs` (pure dedup;
+the added fields pushed it over clippy's line limit). Out-of-frame logging of missing facts is
+debug, not error.
+
+Benchmark gate (2026-12-07, quiet: CPU PSI some avg10 ≤ 0.03, vmstat idle 93-96%, before and
+after each run; against `before_157_drain`):
+
+| ID                              | Baseline  | First after (failed) | Final run 1 | Final run 2 |
+| ------------------------------- | --------- | -------------------- | ----------- | ----------- |
+| `drain_window_commands_steady`  | 282.41 ns | 533.51 ns (+88.8%)   | 209.50 ns   | 207.77 ns   |
+| `drain_window_commands_reports` | 1.4777 µs | 1.0940 µs (−25.8%)   | 1.0804 µs   | 1.0782 µs   |
+
+Final: steady −25.4% / −26.2%, reports −26.9% / −26.9%. Attribution of the first after-run's
++230 ns (perf, base exported from `9b1b8042`, separate target dirs, frame-pointer and plain
+builds, instruction/cycle/L1d/branch sampling normalised to `try_recv`, which does identical
+work on both sides): the facts read was already cheaper than the two egui reads it replaced, and
+applying queued effects was negligible. The cost was in `handle_window_manipulation`'s empty
+path (17x the instructions per pane): with `facts` a plain immutable reference, LLVM hoisted the
+reply arithmetic that depends only on it (window-size conversions, two rounding calls, a SIMD
+clamp) ahead of the drain loop, so it ran for every pane on every pass with an empty channel;
+in the old code those values came from opaque egui calls inside the arms. Fix: return before
+the loop when `window_cmd_rx.is_empty()` (also cheaper than an empty `try_recv`); a command
+arriving after the check is drained by the next pass (test
+`a_command_arriving_after_an_empty_pass_is_drained_by_the_next_pass`). The earlier
+single-lock, in-place facts refresh is kept (slightly cheaper, not the cause).
+
 #### 157.5 — Docs and the manual check
 
 Scope: `Documents/DESIGN_DECISIONS.md` (a short "frames withheld from hidden windows" entry),

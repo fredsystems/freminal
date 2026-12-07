@@ -24,9 +24,11 @@ use crate::gui::chrome_style;
 use crate::gui::notifications::{NotificationRequest, Osc99Control};
 use crate::gui::osc99::{
     Osc99ControlRequest, Osc99DisplayRequest, Osc99IconPrime, Osc99PaneContext, Osc99Request,
+    WindowMinimized,
 };
 use crate::gui::pty::WindowCommandBudget;
 use crate::gui::title_stack::TitleStack;
+use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts, ViewportFactsOrigin};
 
 /// Apply the full palette-derived chrome [`Visuals`](egui::Visuals) and
 /// spacing for the initial / window-creation style setup.
@@ -451,7 +453,43 @@ pub(super) fn osc52_toast_text(event: &Osc52ToastEvent) -> (&'static str, Option
     }
 }
 
-/// Drain and dispatch all pending [`WindowCommand`]s for this frame.
+/// Log a value egui did not provide, at error level when the facts come from a
+/// frame and at debug level when no frame has run yet (every value is then
+/// missing by construction, and a window that never gets a frame would repeat
+/// the message on every pass).
+fn log_missing_fact(facts: &ViewportFacts, message: &str) {
+    match facts.origin {
+        ViewportFactsOrigin::Frame => error!("{message}"),
+        ViewportFactsOrigin::NoFrameYet => debug!("{message}"),
+    }
+}
+
+/// The window's outer position, or the origin when egui does not know it.
+fn viewport_outer_position(facts: &ViewportFacts) -> Pos2 {
+    facts
+        .outer_rect
+        .unwrap_or_else(|| {
+            log_missing_fact(facts, "Failed to get viewport position. Using 0 as default");
+            egui::Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(0.0, 0.0))
+        })
+        .min
+}
+
+/// The window title egui was given, or `Freminal` when it was given none.
+fn viewport_title(facts: &ViewportFacts) -> String {
+    facts.title.clone().unwrap_or_else(|| {
+        log_missing_fact(facts, "Failed to get viewport title. Using Freminal");
+        "Freminal".to_string()
+    })
+}
+
+/// Drain and dispatch all pending [`WindowCommand`]s for this pass.
+///
+/// Needs no egui frame: everything it reads from egui arrives as `facts` and
+/// every egui side effect it causes is appended to `effects`, in order, for the caller to
+/// apply (a frame applies them at once; a drain that runs without a frame
+/// queues them for the next one). Replies and GUI-state writes happen here, at
+/// once.
 ///
 /// ## Flow
 ///
@@ -466,13 +504,13 @@ pub(super) fn osc52_toast_text(event: &Osc52ToastEvent) -> (&'static str, Option
 ///    the same inner `WindowManipulation` value; the outer tag is not used
 ///    for routing here (the dispatch is done entirely on the inner value).
 ///
-/// 3. **Viewport operations** — forwarded to egui via
-///    `ui.ctx().send_viewport_cmd(ViewportCommand::…)`.  Covers move,
+/// 3. **Viewport operations** — appended to `effects` as
+///    [`ViewportEffect::Command`] (`ViewportCommand::…`).  Covers move,
 ///    resize, minimize/restore, maximize/restore, fullscreen, raise/lower,
 ///    de-iconify, and resize-to-lines-and-columns.
 ///
 /// 4. **Report queries** — the function measures the current viewport
-///    geometry from `ui.ctx()` (pixel positions, sizes) and the font metrics
+///    geometry from `facts` (pixel positions, sizes) and the font metrics
 ///    (`font_width`, `font_height`), then sends the answer to the pane's PTY
 ///    thread as a structured [`GuiReply`] on `reply_tx` (the pane's shared
 ///    handle to its input channel, wrapped in [`InputEvent::Reply`]).  The
@@ -499,25 +537,25 @@ pub(super) fn osc52_toast_text(event: &Osc52ToastEvent) -> (&'static str, Option
 ///
 /// 5. **Title stack** — `SaveWindowTitleToStack` and
 ///    `RestoreWindowTitleFromStack` push/pop from `title_stack`; `SetTitleBarText`
-///    calls `ViewportCommand::Title`.
+///    queues `ViewportCommand::Title`.
 ///
 /// 6. **OSC 52 clipboard** — `SetClipboard` copies decoded text to the system
-///    clipboard via `ui.ctx().copy_text()`.  `QueryClipboard` reads the system
+///    clipboard via [`ViewportEffect::CopyText`].  `QueryClipboard` reads the system
 ///    clipboard via `arboard` when `allow_clipboard_read` is `true`; otherwise
 ///    it responds with an empty payload (the safe/secure default).
 // Inherently large: handles all `WindowCommand` variants — viewport commands, Report* PTY
-// responses, title stack, clipboard. Each variant requires distinct context (ui, reply_tx,
+// responses, title stack, clipboard. Each variant requires distinct context (facts, reply_tx,
 // title_stack). Splitting further would scatter a cohesive protocol handler.
 // All arguments are required context that cannot be easily grouped without obscuring intent.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(super) fn handle_window_manipulation(
-    ui: &egui::Ui,
+    facts: &ViewportFacts,
+    effects: &mut Vec<ViewportEffect>,
     window_cmd_rx: &Receiver<WindowCommand>,
     window_cmd_budget: &WindowCommandBudget,
     reply_tx: &Arc<Sender<InputEvent>>,
     font_width: usize,
     font_height: usize,
-    window_width: egui::Rect,
     title_stack: &mut TitleStack,
     tab_title: &mut String,
     bell_active: &mut bool,
@@ -533,6 +571,16 @@ pub(super) fn handle_window_manipulation(
     // shell-driven titles take precedence once the user stops pinning a
     // rename.  Returned at end of function.
     let mut shell_set_title = false;
+    // Nearly every pane has nothing queued on nearly every pass, so return
+    // before the loop. `facts` cannot change while this runs, so the compiler
+    // computes the reply values that depend only on it (window sizes, rounded
+    // and converted) ahead of the loop; without this check that work runs for
+    // every pane on every pass even when the channel is empty. A command that
+    // arrives after the check is drained by the next pass, as one arriving
+    // after the loop's last `try_recv` is.
+    if window_cmd_rx.is_empty() {
+        return shell_set_title;
+    }
     // Drain all pending WindowCommands for this frame.
     while let Ok(wc) = window_cmd_rx.try_recv() {
         // Every command drained from the channel passes this point before any
@@ -594,39 +642,37 @@ pub(super) fn handle_window_manipulation(
                 shell_set_title = true;
             }
             WindowManipulation::DeIconifyWindow => {
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::Minimized(false));
+                effects.push(ViewportEffect::Command(ViewportCommand::Minimized(false)));
             }
             WindowManipulation::MinimizeWindow => {
-                ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+                effects.push(ViewportEffect::Command(ViewportCommand::Minimized(true)));
             }
             WindowManipulation::MoveWindow(x, y) => {
-                let bounds = monitor_bounds(ui.ctx().input(|i| i.viewport().monitor_size));
+                let bounds = monitor_bounds(facts.monitor_size);
                 let target = clamp_move_target(count_to_f32(x), count_to_f32(y), bounds);
 
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::OuterPosition(target));
+                effects.push(ViewportEffect::Command(ViewportCommand::OuterPosition(
+                    target,
+                )));
             }
             WindowManipulation::ResizeWindow(width, height) => {
-                let bounds = monitor_bounds(ui.ctx().input(|i| i.viewport().monitor_size));
+                let bounds = monitor_bounds(facts.monitor_size);
                 let target = clamp_resize_target(count_to_f32(width), count_to_f32(height), bounds);
 
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::InnerSize(target));
+                effects.push(ViewportEffect::Command(ViewportCommand::InnerSize(target)));
             }
             WindowManipulation::MaximizeWindow => {
-                ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(true));
+                effects.push(ViewportEffect::Command(ViewportCommand::Maximized(true)));
             }
             WindowManipulation::RestoreNonMaximizedWindow => {
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::Maximized(false));
+                effects.push(ViewportEffect::Command(ViewportCommand::Maximized(false)));
             }
             WindowManipulation::ResizeWindowToLinesAndColumns(input_height, input_width) => {
                 let chrome = Vec2::new(
-                    window_width.width() - ui.available_width(),
-                    window_width.height() - ui.available_height(),
+                    facts.content_rect.width() - facts.available_size.x,
+                    facts.content_rect.height() - facts.available_size.y,
                 );
-                let bounds = monitor_bounds(ui.ctx().input(|i| i.viewport().monitor_size));
+                let bounds = monitor_bounds(facts.monitor_size);
                 let requested = cells_to_window_size(
                     input_height,
                     input_width,
@@ -636,41 +682,26 @@ pub(super) fn handle_window_manipulation(
                 );
                 let target = clamp_resize_target(requested.x, requested.y, bounds);
 
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::InnerSize(target));
+                effects.push(ViewportEffect::Command(ViewportCommand::InnerSize(target)));
             }
             WindowManipulation::NotFullScreen => {
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                effects.push(ViewportEffect::Command(ViewportCommand::Fullscreen(false)));
             }
             WindowManipulation::FullScreen => {
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::Fullscreen(true));
+                effects.push(ViewportEffect::Command(ViewportCommand::Fullscreen(true)));
             }
             WindowManipulation::ToggleFullScreen => {
-                let current_status = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::Fullscreen(!current_status));
+                effects.push(ViewportEffect::ToggleFullscreen);
             }
             WindowManipulation::ReportWindowState => {
-                let minimized = ui.ctx().input(|i| i.viewport().minimized.unwrap_or(false));
-                let state = if minimized {
-                    WindowStateReport::Iconified
-                } else {
-                    WindowStateReport::Normal
+                let state = match facts.minimized {
+                    WindowMinimized::Minimized => WindowStateReport::Iconified,
+                    WindowMinimized::Restored => WindowStateReport::Normal,
                 };
                 send_gui_reply(reply_tx, GuiReply::WindowState(state));
             }
             WindowManipulation::ReportWindowPositionWholeWindow => {
-                let position = ui
-                    .ctx()
-                    .input(|i| {
-                        i.raw.viewport().outer_rect.unwrap_or_else(|| {
-                            error!("Failed to get viewport position. Using 0 as default");
-                            egui::Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(0.0, 0.0))
-                        })
-                    })
-                    .min;
+                let position = viewport_outer_position(facts);
 
                 let pos_x = position.x.approx_as::<usize>().unwrap_or_else(|e| {
                     error!("Failed to convert position x to usize: {e}. Using 0 as default");
@@ -684,20 +715,10 @@ pub(super) fn handle_window_manipulation(
                 send_gui_reply(reply_tx, GuiReply::WindowPosition { x: pos_x, y: pos_y });
             }
             WindowManipulation::ReportWindowPositionTextArea => {
-                let position = ui
-                    .ctx()
-                    .input(|i| {
-                        i.raw.viewport().outer_rect.unwrap_or_else(|| {
-                            error!("Failed to get viewport position. Using 0 as default");
-                            egui::Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(0.0, 0.0))
-                        })
-                    })
-                    .min;
+                let position = viewport_outer_position(facts);
 
-                let available_height = ui.available_height();
-                let available_width = ui.available_width();
-                let width_difference = window_width.width() - available_width;
-                let height_difference = window_width.height() - available_height;
+                let width_difference = facts.content_rect.width() - facts.available_size.x;
+                let height_difference = facts.content_rect.height() - facts.available_size.y;
                 let pos_x = (position.x + width_difference)
                     .approx_as::<usize>()
                     .unwrap_or_else(|e| {
@@ -715,11 +736,10 @@ pub(super) fn handle_window_manipulation(
             }
             WindowManipulation::ReportWindowSizeInPixels => {
                 // `CSI 14 ; 2 t`: the OS window's inner size in physical pixels.
-                let inner_rect = ui.ctx().input(|i| i.raw.viewport().inner_rect);
                 let (width, height) = window_inner_physical_size(
-                    inner_rect,
-                    ui.ctx().viewport_rect(),
-                    ui.ctx().pixels_per_point(),
+                    facts.inner_rect,
+                    facts.viewport_rect,
+                    facts.pixels_per_point,
                 );
 
                 send_gui_reply(reply_tx, GuiReply::WindowSizePixels { height, width });
@@ -727,18 +747,15 @@ pub(super) fn handle_window_manipulation(
             WindowManipulation::ReportRootWindowSizeInPixels => {
                 // `CSI 15 t`: the screen. Where the monitor is not known, the
                 // window's physical inner size stands in for it.
-                let inner_rect = ui.ctx().input(|i| i.raw.viewport().inner_rect);
                 let window = window_inner_physical_size(
-                    inner_rect,
-                    ui.ctx().viewport_rect(),
-                    ui.ctx().pixels_per_point(),
+                    facts.inner_rect,
+                    facts.viewport_rect,
+                    facts.pixels_per_point,
                 );
-                let monitor_size = ui.ctx().input(|i| i.viewport().monitor_size);
-                let native_ppp = ui
-                    .ctx()
-                    .native_pixels_per_point()
-                    .unwrap_or_else(|| ui.ctx().pixels_per_point());
-                let (width, height) = screen_physical_size(monitor_size, native_ppp, window);
+                let native_ppp = facts
+                    .native_pixels_per_point
+                    .unwrap_or(facts.pixels_per_point);
+                let (width, height) = screen_physical_size(facts.monitor_size, native_ppp, window);
 
                 send_gui_reply(reply_tx, GuiReply::ScreenSizePixels { height, width });
             }
@@ -752,19 +769,11 @@ pub(super) fn handle_window_manipulation(
             | WindowManipulation::ReportTerminalSizeInCharacters
             | WindowManipulation::ReportRootWindowSizeInCharacters => {}
             WindowManipulation::ReportIconLabel => {
-                let title = ui.ctx().input(|r| r.raw.viewport().title.clone());
-                let title = title.unwrap_or_else(|| {
-                    error!("Failed to get viewport title. Using Freminal");
-                    "Freminal".to_string()
-                });
+                let title = viewport_title(facts);
                 send_gui_reply(reply_tx, GuiReply::IconLabel(title));
             }
             WindowManipulation::ReportTitle => {
-                let title = ui.ctx().input(|r| r.raw.viewport().title.clone());
-                let title = title.unwrap_or_else(|| {
-                    error!("Failed to get viewport title. Using Freminal");
-                    "Freminal".to_string()
-                });
+                let title = viewport_title(facts);
                 send_gui_reply(reply_tx, GuiReply::WindowTitle(title));
             }
             WindowManipulation::SetTitleBarText(title) => {
@@ -772,26 +781,21 @@ pub(super) fn handle_window_manipulation(
                 tab_title.clone_from(&title);
                 shell_set_title = true;
                 // Set the window title bar to the active tab's title.
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Title(title));
+                effects.push(ViewportEffect::Command(ViewportCommand::Title(title)));
             }
             WindowManipulation::SaveWindowTitleToStack => {
-                let title = ui.ctx().input(|r| r.raw.viewport().title.clone());
-                let title = title.unwrap_or_else(|| {
-                    error!("Failed to get viewport title. Using Freminal");
-                    "Freminal".to_string()
-                });
+                let title = viewport_title(facts);
                 title_stack.push(title);
             }
             WindowManipulation::RestoreWindowTitleFromStack => {
                 if let Some(title) = title_stack.pop() {
                     tab_title.clone_from(&title);
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Title(title));
+                    effects.push(ViewportEffect::Command(ViewportCommand::Title(title)));
                 } else {
                     tab_title.clear();
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Title("Freminal".to_string()));
+                    effects.push(ViewportEffect::Command(ViewportCommand::Title(
+                        "Freminal".to_string(),
+                    )));
                 }
                 shell_set_title = true;
             }
@@ -809,7 +813,7 @@ pub(super) fn handle_window_manipulation(
                     osc52_events.push(Osc52ToastEvent::Wrote {
                         bytes: content.len(),
                     });
-                    ui.ctx().copy_text(content);
+                    effects.push(ViewportEffect::CopyText(content));
                 } else {
                     tracing::debug!(
                         "OSC 52 clipboard write ({} bytes) dropped by policy {:?} (pane active: {}, window focused: {})",
@@ -864,10 +868,11 @@ pub(super) fn handle_window_manipulation(
                 }
 
                 if (visual || audio) && !flags.window_focused {
-                    ui.ctx()
-                        .send_viewport_cmd(ViewportCommand::RequestUserAttention(
+                    effects.push(ViewportEffect::Command(
+                        ViewportCommand::RequestUserAttention(
                             egui::UserAttentionType::Informational,
-                        ));
+                        ),
+                    ));
                 }
             }
 
@@ -973,6 +978,7 @@ mod window_manipulation_reply_tests {
     use crate::gui::panes::PaneIdGenerator;
     use crate::gui::pty::WindowCommandBudget;
     use crate::gui::title_stack::{MAX_TITLE_STACK_DEPTH, TitleStack};
+    use crate::gui::viewport_effects::ViewportFacts;
     use freminal_windowing::WindowId;
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Weak};
@@ -1091,14 +1097,15 @@ mod window_manipulation_reply_tests {
         // No painter here, so the egui `TexturesDelta` drop-bomb must be
         // defused explicitly -- see A2 in EGUI_UPGRADE_ASSUMPTIONS.md.
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut effects = Vec::new();
             handle_window_manipulation(
-                ui,
+                &ViewportFacts::from_ui(ui),
+                &mut effects,
                 &window_cmd_rx,
                 &WindowCommandBudget::default(),
                 &reply_tx,
                 8,
                 16,
-                ui.max_rect(),
                 &mut title_stack,
                 &mut tab_title,
                 &mut bell_active,
@@ -1109,6 +1116,10 @@ mod window_manipulation_reply_tests {
                 &mut osc99_requests,
                 &mut osc52_events,
             );
+            // A frame applies the effects it drained, so the egui output shows them.
+            for effect in effects {
+                effect.apply(ui.ctx());
+            }
         });
         full_output.textures_delta.clear();
 
@@ -1170,14 +1181,15 @@ mod window_manipulation_reply_tests {
         // No painter here: defuse the `TexturesDelta` drop-bomb (A2 in
         // EGUI_UPGRADE_ASSUMPTIONS.md).
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut effects = Vec::new();
             handle_window_manipulation(
-                ui,
+                &ViewportFacts::from_ui(ui),
+                &mut effects,
                 &window_cmd_rx,
                 &WindowCommandBudget::default(),
                 &reply_tx,
                 8,
                 16,
-                ui.max_rect(),
                 title_stack,
                 tab_title,
                 &mut bell_active,
@@ -1188,6 +1200,10 @@ mod window_manipulation_reply_tests {
                 &mut osc99_requests,
                 &mut osc52_events,
             );
+            // A frame applies the effects it drained, so the egui output shows them.
+            for effect in effects {
+                effect.apply(ui.ctx());
+            }
         });
         full_output.textures_delta.clear();
     }
@@ -1227,14 +1243,15 @@ mod window_manipulation_reply_tests {
 
         let ctx = egui::Context::default();
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut effects = Vec::new();
             handle_window_manipulation(
-                ui,
+                &ViewportFacts::from_ui(ui),
+                &mut effects,
                 &window_cmd_rx,
                 &WindowCommandBudget::default(),
                 &reply_tx,
                 8,
                 16,
-                ui.max_rect(),
                 &mut title_stack,
                 &mut tab_title,
                 &mut bell_active,
@@ -1245,6 +1262,10 @@ mod window_manipulation_reply_tests {
                 &mut osc99_requests,
                 &mut osc52_events,
             );
+            // A frame applies the effects it drained, so the egui output shows them.
+            for effect in effects {
+                effect.apply(ui.ctx());
+            }
         });
         full_output.textures_delta.clear();
 
@@ -1306,14 +1327,15 @@ mod window_manipulation_reply_tests {
 
         let ctx = egui::Context::default();
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut effects = Vec::new();
             handle_window_manipulation(
-                ui,
+                &ViewportFacts::from_ui(ui),
+                &mut effects,
                 &window_cmd_rx,
                 &budget,
                 &reply_tx,
                 8,
                 16,
-                ui.max_rect(),
                 &mut title_stack,
                 &mut tab_title,
                 &mut bell_active,
@@ -1324,6 +1346,10 @@ mod window_manipulation_reply_tests {
                 &mut osc99_requests,
                 &mut osc52_events,
             );
+            // A frame applies the effects it drained, so the egui output shows them.
+            for effect in effects {
+                effect.apply(ui.ctx());
+            }
         });
         full_output.textures_delta.clear();
 
@@ -1854,14 +1880,15 @@ mod window_manipulation_reply_tests {
         // No painter here: defuse the `TexturesDelta` drop-bomb (A2 in
         // EGUI_UPGRADE_ASSUMPTIONS.md).
         let mut full_output = ctx.run_ui(raw, |ui| {
+            let mut effects = Vec::new();
             handle_window_manipulation(
-                ui,
+                &ViewportFacts::from_ui(ui),
+                &mut effects,
                 &window_cmd_rx,
                 &WindowCommandBudget::default(),
                 &reply_tx,
                 8,
                 16,
-                ui.max_rect(),
                 &mut title_stack,
                 &mut tab_title,
                 &mut bell_active,
@@ -1872,6 +1899,10 @@ mod window_manipulation_reply_tests {
                 &mut osc99_requests,
                 &mut osc52_events,
             );
+            // A frame applies the effects it drained, so the egui output shows them.
+            for effect in effects {
+                effect.apply(ui.ctx());
+            }
         });
         full_output.textures_delta.clear();
 
@@ -2273,5 +2304,119 @@ mod gui_reply_backlog_tests {
         while rx.try_recv().is_ok() {}
         send_gui_reply(&tx, GuiReply::WindowTitle(String::from("t")));
         assert_eq!(tx.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod empty_channel_tests {
+    use std::sync::Arc;
+
+    use crossbeam_channel::unbounded;
+    use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+    use freminal_common::config::{BellMode, ClipboardWritePolicy};
+    use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand};
+    use freminal_windowing::WindowId;
+
+    use super::{WindowManipFlags, WindowOpsPolicy, handle_window_manipulation};
+    use crate::gui::frame_drain::WindowFocus;
+    use crate::gui::osc99::{
+        Osc99Origin, Osc99PaneContext, Osc99PaneState, PaneActivity, TabActivity, WindowMinimized,
+        ZoomOcclusion,
+    };
+    use crate::gui::panes::PaneIdGenerator;
+    use crate::gui::pty::WindowCommandBudget;
+    use crate::gui::title_stack::TitleStack;
+    use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
+
+    /// A pass that finds the channel empty does nothing, and a command that
+    /// arrives after it is drained by the next pass: the early return for an
+    /// empty channel loses nothing.
+    #[test]
+    fn a_command_arriving_after_an_empty_pass_is_drained_by_the_next_pass() {
+        let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
+        let (reply_tx, reply_rx) = unbounded::<InputEvent>();
+        let reply_tx = Arc::new(reply_tx);
+        let budget = WindowCommandBudget::default();
+        let facts = ViewportFacts::unknown();
+        let flags = WindowManipFlags {
+            allow_clipboard_read: false,
+            clipboard_write: ClipboardWritePolicy::default(),
+            is_active: true,
+            window_focused: true,
+            is_only_pane: true,
+            window_ops: WindowOpsPolicy::Refused,
+            osc99: Osc99PaneContext {
+                origin: Osc99Origin {
+                    window_id: WindowId::for_test(1),
+                    pane_id: PaneIdGenerator::new(0).next_id(),
+                },
+                pane_state: Osc99PaneState::compute(
+                    WindowFocus::Focused,
+                    WindowMinimized::Restored,
+                    TabActivity::Active,
+                    PaneActivity::Active,
+                    ZoomOcclusion::NotOccluded,
+                ),
+            },
+        };
+        let mut title_stack = TitleStack::new();
+        let mut tab_title = String::new();
+        let mut bell_active = false;
+        let mut bell_since = None;
+        let mut effects: Vec<ViewportEffect> = Vec::new();
+        let mut pass = |effects: &mut Vec<ViewportEffect>,
+                        title_stack: &mut TitleStack,
+                        tab_title: &mut String| {
+            handle_window_manipulation(
+                &facts,
+                effects,
+                &window_cmd_rx,
+                &budget,
+                &reply_tx,
+                8,
+                16,
+                title_stack,
+                tab_title,
+                &mut bell_active,
+                &mut bell_since,
+                BellMode::None,
+                &flags,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )
+        };
+
+        let set_title = pass(&mut effects, &mut title_stack, &mut tab_title);
+        assert!(!set_title, "an empty pass sets no title");
+        assert!(effects.is_empty(), "an empty pass causes no effect");
+        assert!(
+            reply_rx.try_recv().is_err(),
+            "an empty pass answers nothing"
+        );
+
+        for command in [
+            WindowCommand::Viewport(WindowManipulation::SetTitleBarText("late".to_owned())),
+            WindowCommand::Report(WindowManipulation::ReportTitle),
+        ] {
+            window_cmd_tx
+                .send(command)
+                .unwrap_or_else(|e| panic!("send: {e}"));
+        }
+
+        let set_title = pass(&mut effects, &mut title_stack, &mut tab_title);
+        assert!(set_title, "the next pass drains the title change");
+        assert_eq!(tab_title, "late");
+        assert_eq!(
+            effects,
+            vec![ViewportEffect::Command(egui::ViewportCommand::Title(
+                "late".to_owned()
+            ))]
+        );
+        match reply_rx.try_recv() {
+            Ok(InputEvent::Reply(GuiReply::WindowTitle(_))) => {}
+            other => panic!("expected the title report's reply, got {other:?}"),
+        }
+        assert!(window_cmd_rx.is_empty(), "the next pass drained everything");
     }
 }
