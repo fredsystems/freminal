@@ -8932,6 +8932,7 @@ gated id is now inside the 5% gate. The benchmark gate is closed.
   windowing watchdog calling a new `App` hook that runs the frame-independent part of the
   drain outside a frame (L: `freminal-windowing` `event_loop.rs` and `App` trait,
   `frame_drain.rs`, `rendering.rs`, `app_impl.rs`). Scheduled: Task 157 (v0.13.1).
+  Fixed in Task 157 (`71c2fa8d`, `c00e9dc1`).
 - **155.C7** — The GUI blocks up to 100 ms on `clipboard_rx.recv_timeout` (W:1176, 1222,
   3349). Sized in 155.2i: on timeout the copy fails silently and the late reply stays in the
   channel, so the next copy pastes the previous selection's text; two requests without a
@@ -9388,6 +9389,10 @@ single-lock, in-place facts refresh is kept (slightly cheaper, not the cause).
 Scope: `Documents/DESIGN_DECISIONS.md` (a short "frames withheld from hidden windows" entry),
 `freminal-windowing` crate docs for the hook, this plan. Then the maintainer runs 157.1 after.
 
+Done: `DESIGN_DECISIONS.md` "Frames withheld from hidden windows (Task 157)" (under the
+`freminal-windowing` crate section), the windowing crate doc names the hook, 155.C6 marked
+fixed. The maintainer's run of the 157.1 procedure on the after build is outstanding (157.C2).
+
 #### Cleanup entries
 
 - **157.C1** (nit) — `window_bench.rs`'s new `tab_manager_of` repeats the tab-and-split loop
@@ -9398,6 +9403,13 @@ Scope: `Documents/DESIGN_DECISIONS.md` (a short "frames withheld from hidden win
   before the final review (it touches the seam 157.4's after-capture uses, so not between the
   two captures). Fixed: `HiddenSizingFixture::new` builds through `tab_manager_of` (same pane
   order and split pattern); `window_bench` and `hidden_sizing` tests pass, both benches build.
+- **157.C2** — The fix has no automated end-to-end test on a real compositor: winit's withheld
+  `RedrawRequested` cannot be driven headless, so the automated tests stop at the watchdog type
+  and the frameless pass. Surface: 157.1. Impact: a regression in how winit/Hyprland withhold
+  frames, or in the hook wiring, would pass CI. Fix: the maintainer runs the 157.1 procedure
+  (checks A-E plus the X11 control) on the "before" and "after" builds and records the result
+  here. Verification: every check as "Expected" in 157.1. Scheduled: the maintainer, before
+  `task-157/hidden-window-replies` merges into `v0.13.1-conformance`.
 
 ## Task 158 — Hidden tabs are kept at their real size (first tab-switch flash)
 

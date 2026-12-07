@@ -746,6 +746,43 @@ compositor delivered a proper size, causing the terminal to compute a tiny
 cell grid and then CUP-reflow when the real size arrived. The fix delays
 PTY spawn until the first `Resized` event with non-default dimensions.
 
+### Frames withheld from hidden windows (Task 157)
+
+On Wayland, winit delivers `RedrawRequested` only after the compositor's frame callback,
+and a hidden surface (minimised, on another workspace) gets none. User events and
+`about_to_wait` keep running; only the frame is lost. Everything `App::update` did for
+the child then stalled until the window was shown: XTWINOPS / title / OSC 52 / OSC 99
+replies, command-finished notifications, closing a dead pane's tab or window. X11 and
+macOS keep delivering redraws; Windows is compile-checked only.
+
+- **Detection is a windowing fact, not GUI policy.** A per-window `FrameWatchdog` arms on
+  every redraw request and clears on every frame. If 50 ms pass with no frame, the loop
+  calls `App::on_frame_withheld` (default: nothing), at most once per interval per window,
+  and only while repaint requests keep arriving. It is platform-agnostic: a platform that
+  delivers frames never reaches it.
+- **The windowing layer reports live facts the app cannot read without a frame:** focus
+  and minimised state on `WindowGeometry` (named enums, `Unknown` where the platform cannot
+  tell, Wayland's minimised state included). `WindowHandle::request_close` closes through
+  `App::on_close_requested`, as an OS close does, so guards and auto-save run.
+- **The window-command drain is egui-free.** It reads a `ViewportFacts` value (read once
+  per frame, remembered for frameless passes) and appends `ViewportEffect`s instead of
+  touching egui. In a frame the effects are applied at once. Outside a frame the replies
+  and GUI-state writes happen immediately, and the effects queue (bounded) for the next
+  frame, ahead of that frame's own, in arrival order. A query after a queued effect sees
+  the pre-effect state, as one inside a frame already does (egui applies viewport commands
+  after the pass). Calling egui outside a pass was rejected: it relies on undocumented
+  egui behaviour.
+- **A frameless pass never requests a repaint of its own window.** For a withheld window
+  that would only re-arm the watchdog and spin the hook every interval. Owed frames wait in
+  the window's `FollowUpFrame`.
+- **Hidden-pane sizing waits for a frame**, except that finished or timed-out in-flight
+  resizes are released, because the resize batch is shared by every window.
+- **Hot-path note.** Making the drain take an immutable facts reference let LLVM hoist the
+  reply arithmetic ahead of the drain loop, running it for every pane on every frame even
+  with an empty channel. The drain returns early on an empty channel. Measure such a
+  change by instructions as well as time: a few-hundred-nanosecond benchmark moves with
+  code layout, and only the instruction profile showed the real cause.
+
 ---
 
 ## FREC v2 Recording Rationale (Task 59)

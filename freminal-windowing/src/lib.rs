@@ -8,6 +8,14 @@
 //! Provides winit + glutin + egui integration, encapsulating the event loop,
 //! GL context management, and egui rendering. The `freminal` binary crate
 //! implements the [`App`] trait to receive per-window update callbacks.
+//!
+//! A platform may withhold frames from a window the user cannot see (Wayland
+//! sends no frame callback to a hidden surface). The event loop notices a
+//! requested frame that does not arrive and calls [`App::on_frame_withheld`],
+//! so the app can do the work that must not wait for the window to be shown.
+//! [`WindowGeometry`] carries the focus and minimized state such a pass needs,
+//! and [`WindowHandle::request_close`] lets it close a window the way an OS
+//! close request would.
 
 pub mod error;
 
