@@ -143,13 +143,14 @@ fn init_dominates_a_single_frame() {
     // only extra call; no query is ever issued.
     //
     // The pane base-fill VBO (`create_buffer`) is created
-    // alongside the decoration pass, one call more than before (261 / 262
-    // previously). It is the only init call the base fill adds, and no per-frame
-    // count changes while no OSC 11 override is active.
+    // alongside the decoration pass, and the instanced background program
+    // looks up three uniform locations (viewport, cell width, cell height):
+    // it has no opacity uniform. No per-frame count changes while no OSC 11
+    // override is active.
     let expected_init_calls = if cfg!(feature = "gpu-profiling") {
-        263
-    } else {
         262
+    } else {
+        261
     };
     assert_eq!(
         init.total, expected_init_calls,

@@ -1828,15 +1828,16 @@ mod decscnm_pixel_tests {
     }
 }
 
-/// With `background_opacity < 1` only default-background cells follow the
-/// pane's opacity; every other cell background is drawn opaque.
+/// With `background_opacity < 1` only the pane's default background follows
+/// the opacity (a default-background cell emits no instance, so what shows is
+/// the base fill or the panel beneath); every other cell background is drawn
+/// opaque.
 ///
 /// * Normal video draws no base fill. A default cell shows what lies beneath
 ///   the pane; an explicit background is the colour itself, alpha 1.
-/// * DECSCNM below full opacity draws no foreground base fill: a default cell
-///   draws the reversed default background at the opacity, an explicit
-///   background is opaque, and the sub-cell remainder is not reversed. At
-///   full opacity the fill is kept.
+/// * DECSCNM draws the foreground as its base fill at every opacity, the
+///   sub-cell remainder included: a default cell shows it at the opacity and
+///   an explicit background is opaque over it.
 /// * An OSC 11 override draws its base fill at the opacity; an explicit
 ///   background over it replaces it (it is not composited a second time).
 #[cfg(test)]
@@ -1950,7 +1951,7 @@ mod translucent_base_fill_pixel_tests {
     /// Under DECSCNM every cell swaps its colours, so an SGR 7 cell over an
     /// explicit background shows that background (the double reversal). Below
     /// full opacity the explicit cell is opaque and a default cell is the
-    /// reversed default background at the pane's opacity.
+    /// reversed default background at the pane's opacity (the base fill).
     #[test]
     fn an_explicit_background_under_decscnm_is_opaque() {
         let f = decscnm_frame()
@@ -1990,7 +1991,8 @@ mod translucent_base_fill_pixel_tests {
     /// The pixels of [`decscnm_frame`] with an SGR 7 cell and an explicit
     /// background cell at [`CELL`]: a default cell is the translucent
     /// reversed default background, the explicit cell is its colour at full
-    /// alpha, and the remainder is not reversed.
+    /// alpha, and the remainder is reversed with the cells (the same
+    /// translucent colour as a default cell).
     fn assert_decscnm_cells(captured: &PixelFrame) {
         assert_close(
             pixel_at(captured, (0, 0)),
@@ -2002,10 +2004,12 @@ mod translucent_base_fill_pixel_tests {
             opaque_explicit(),
             "the explicit background is opaque"
         );
-        assert_eq!(
-            captured.pixel(captured.width - 1, captured.height - 1),
-            Some([0, 0, 0, 0]),
-            "the sub-cell remainder is not reversed below full opacity"
+        assert_close(
+            captured
+                .pixel(captured.width - 1, captured.height - 1)
+                .expect("pixel inside the frame"),
+            translucent(CATPPUCCIN_MOCHA.foreground),
+            "the sub-cell remainder is reversed with the cells below full opacity",
         );
     }
 
@@ -2052,7 +2056,7 @@ mod translucent_base_fill_pixel_tests {
 
     /// R17: the blend state follows each drawn frame. An opaque first frame
     /// (an OSC 11 fill) and a translucent second frame inside a scissor: the
-    /// second frame's translucent default cell composites over the first
+    /// second frame's translucent fill composites over the first
     /// frame's pixels, and nothing outside the scissor changes.
     #[test]
     fn a_translucent_second_frame_blends_over_an_opaque_first_frame() {
@@ -2061,7 +2065,7 @@ mod translucent_base_fill_pixel_tests {
         let first = SyntheticFrame::new(COLS, ROWS)
             .with_cursor(CursorPresence::Hidden)
             .with_base_fill(Some(FILL));
-        // Under DECSCNM below full opacity a default cell draws the reversed
+        // Under DECSCNM below full opacity the base fill is the reversed
         // default background at the pane's opacity, so it is translucent.
         let second = frame().with_screen_inversion(ScreenInversion::Reversed);
         let Some(probe) = super::tests::capture_or_skip(&first, "translucent-second-frame") else {
@@ -2080,7 +2084,7 @@ mod translucent_base_fill_pixel_tests {
         assert_close(
             pixel_at(&after, SCISSOR_CELL),
             over(translucent(CATPPUCCIN_MOCHA.foreground), fill),
-            "inside the scissor the translucent cell blends with the first frame",
+            "inside the scissor the translucent fill blends with the first frame",
         );
         let ix0 = u32::try_from(sx).unwrap();
         for y in 0..h {

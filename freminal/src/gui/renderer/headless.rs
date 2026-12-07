@@ -390,7 +390,6 @@ impl SyntheticFrame {
                 CATPPUCCIN_MOCHA.background,
                 &synthetic_colors(),
                 self.screen_inversion,
-                opacity,
             ),
             ScreenInversion::Normal => self.base_fill.map(PaneBackground::fill_channels),
         };
@@ -654,7 +653,6 @@ impl HeadlessRenderer {
         let mut deco = Vec::new();
         let _cursor_range = build_background_instances(
             &BackgroundFrame {
-                opacity: frame.opacity(),
                 shaped_lines: &lines,
                 cell_width,
                 cell_height,

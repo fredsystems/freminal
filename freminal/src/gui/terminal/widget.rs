@@ -1391,7 +1391,7 @@ pub struct RenderState {
     /// Cell dimensions in physical pixels, for the instanced background shader.
     pub(super) cell_width_px: f32,
     pub(super) cell_height_px: f32,
-    /// Background opacity (0.0–1.0), for the instanced background shader.
+    /// Background opacity (0.0–1.0), applied to the base fill.
     pub(super) bg_opacity: f32,
     /// OSC 11 base fill: the pane's resolved default
     /// background as `[r, g, b]` in `0.0..=1.0`, or `None` when it equals the
@@ -1677,11 +1677,11 @@ pub struct PaneRenderCache {
     /// and a full rebuild is required.  `None` before the first rebuild or
     /// after [`Self::invalidate_theme_cache`].
     pub(super) previous_screen_inversion: Option<ScreenInversion>,
-    /// The background opacity from the last full vertex rebuild. It selects
-    /// the pane base colour under DECSCNM, which decides which cell
-    /// backgrounds are baked, so a change means every vertex of this pane is
-    /// stale and a full rebuild is required.  `None` before the first rebuild
-    /// or after [`Self::invalidate_theme_cache`].
+    /// The background opacity from the last full vertex rebuild. The
+    /// rebuild is what stores it for the draw (`RenderState::bg_opacity`, the
+    /// opacity of the base fill), so a change requires a full rebuild even
+    /// though no vertex depends on it.  `None` before the first rebuild or
+    /// after [`Self::invalidate_theme_cache`].
     pub(super) previous_bg_opacity: Option<f32>,
     /// The normalised selection from the last full vertex rebuild, used to
     /// detect selection changes that require a full rebuild. Logical row
@@ -4136,7 +4136,6 @@ impl FreminalTerminalWidget {
                     // the cursor's variable length.
                     let cursor_range = build_background_instances(
                         &BackgroundFrame {
-                            opacity: bg_opacity,
                             shaped_lines: &rendered_shaped_lines,
                             cell_width: cell_w,
                             cell_height: cell_h,
@@ -4225,7 +4224,6 @@ impl FreminalTerminalWidget {
                         snap.theme.background,
                         &snap.resolved_colors,
                         snap.screen_inversion,
-                        bg_opacity,
                     );
                     rs_ref.bg_image_opacity = bg_image_opacity;
                     rs_ref.bg_image_mode = bg_image_mode;
@@ -6255,7 +6253,6 @@ mod patch_cursor_only_deco_verts_tests {
         let mut deco = Vec::new();
         let range = build_background_instances(
             &BackgroundFrame {
-                opacity: 1.0,
                 shaped_lines: &lines,
                 cell_width: CELL_W,
                 cell_height: CELL_H,

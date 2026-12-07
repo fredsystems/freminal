@@ -702,11 +702,12 @@ pub(super) fn evaluate_frame_dirty_state(
     // `full_pane_rebuild_damage_rect` (`widget.rs`), not
     // `PaneFrameDamage::Full`; siblings and chrome are unaffected.
     let screen_inversion_changed = cache.previous_screen_inversion != Some(snap.screen_inversion);
-    // The background opacity picks the pane base colour under DECSCNM
-    // (`pane_base_color`), which decides which cell backgrounds are baked
-    // into the instance buffer, so a change stales every vertex of THIS pane
-    // Compared by bits: the value is copied from config,
-    // never computed, so equal means bit-identical.
+    // The pane's stored `RenderState.bg_opacity` is the alpha of the base
+    // fill (`PaneBackground::opacity`), and the full-rebuild block is what
+    // refreshes it, so a change must take that path. No cell background
+    // depends on the opacity: default-background cells emit no instance and
+    // every other background is opaque. Compared by bits: the value is copied
+    // from config, never computed, so equal means bit-identical.
     //
     // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW at pane
     // level, same shape as `screen_inversion_changed`: the pane full-rebuild

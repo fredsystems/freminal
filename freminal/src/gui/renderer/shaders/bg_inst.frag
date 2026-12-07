@@ -4,12 +4,9 @@ in vec4  v_bg_color;
 
 out vec4 frag_color;
 
-uniform float u_bg_opacity;
-
 void main() {
-    // A negative alpha marks a default-background cell: its magnitude is
-    // scaled by the pane's background opacity. Every other background has a
-    // non-negative alpha, which is final, so it stays opaque at any opacity.
-    float alpha = v_bg_color.a < 0.0 ? -v_bg_color.a * u_bg_opacity : v_bg_color.a;
-    frag_color = vec4(v_bg_color.rgb * alpha, alpha);
+    // The alpha is final: only cells whose background differs from the
+    // pane's default have an instance, and those stay opaque at any
+    // background opacity (the opacity applies to the base fill alone).
+    frag_color = vec4(v_bg_color.rgb * v_bg_color.a, v_bg_color.a);
 }

@@ -86,14 +86,15 @@ type DrawUploadCounts = ();
 ///
 /// DECSCNM is the same mechanism: the pane's effective default
 /// background becomes the resolved foreground, so the fill is that colour and
-/// the sub-cell remainder strip is reversed together with the cells.
+/// the sub-cell remainder strip is reversed together with the cells, at every
+/// opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaneBackground {
     /// Background opacity in `0.0..=1.0` (the `background_opacity` config
-    /// value). Applied to [`Self::base_fill`] and to default-background
-    /// cells only, so an overridden default background is as translucent as
-    /// an unset one; every other cell background is drawn opaque over them,
-    /// which also means nothing composites twice.
+    /// value). Applied to [`Self::base_fill`] only: default-background cells
+    /// emit no instance, so the fill (or the panel beneath, when there is
+    /// none) is what shows for them, and every other cell background is
+    /// drawn opaque over it, which also means nothing composites twice.
     pub opacity: f32,
     /// The base fill (the pane's effective default background when it is
     /// not the theme's: an OSC 11 override, or the foreground under DECSCNM)
@@ -106,20 +107,16 @@ pub struct PaneBackground {
 impl PaneBackground {
     /// The base fill a pane needs, given the configured theme's background,
     /// the pane's resolved colours (theme values or OSC 10/11 overrides) and
-    /// whether DECSCNM is reversing the screen, at the pane's background
-    /// `opacity`.
+    /// whether DECSCNM is reversing the screen.
     ///
     /// The fill is the pane's *effective default background*: the resolved
-    /// background in normal video, the resolved foreground under DECSCNM at
-    /// full opacity. It covers the whole `terminal_rect`, so
-    /// the sub-cell remainder strip is inverted along with the cells. Below
-    /// full opacity DECSCNM has no foreground fill: the base
-    /// is the resolved background, as in normal video, the default cells
-    /// draw their own reversed background at the pane's opacity, and the
-    /// remainder is not reversed. It must agree with the cell-background skip
-    /// rule in `vertex.rs`, which skips exactly the cells whose effective
-    /// background is this colour where a fill is drawn; both therefore read
-    /// `pane_base_color`.
+    /// background in normal video, the resolved foreground under DECSCNM. It
+    /// covers the whole `terminal_rect`, so the sub-cell remainder strip is
+    /// inverted along with the cells, at every opacity (the opacity itself is
+    /// applied when the fill is drawn, see [`PaneBackground::opacity`]). It
+    /// must agree with the cell-background skip rule in `vertex.rs`, which
+    /// skips exactly the cells whose effective background is this colour;
+    /// both therefore read `pane_base_color`.
     ///
     /// `Some` exactly when that colour differs from the theme background: an
     /// effective default that happens to equal it draws nothing, because the
@@ -130,9 +127,8 @@ impl PaneBackground {
         theme_background: (u8, u8, u8),
         resolved: &ResolvedColors,
         screen_inversion: ScreenInversion,
-        opacity: f32,
     ) -> Option<[f32; 3]> {
-        let effective_background = resolved.rgb(pane_base_color(screen_inversion, opacity));
+        let effective_background = resolved.rgb(pane_base_color(screen_inversion));
         if theme_background == effective_background {
             return None;
         }
@@ -246,8 +242,7 @@ pub struct CursorOnlyDrawInputs<'a> {
 }
 
 /// The per-draw uniforms of the instanced cell-background pass: the
-/// viewport and cell size in pixels, and the background opacity the
-/// fragment shader applies.
+/// viewport and cell size in pixels.
 #[derive(Debug, Clone, Copy)]
 struct BackgroundInstanceUniforms {
     /// Viewport width in pixels.
@@ -258,8 +253,6 @@ struct BackgroundInstanceUniforms {
     cell_width: f32,
     /// Cell height in pixels.
     cell_height: f32,
-    /// Background opacity in `0.0..=1.0`.
-    bg_opacity: f32,
 }
 
 /// One image pass: the slice of the draw order to draw and the size of the
@@ -550,7 +543,6 @@ pub struct TerminalRenderer {
     bg_inst_u_viewport: Option<glow::UniformLocation>,
     bg_inst_u_cell_width: Option<glow::UniformLocation>,
     bg_inst_u_cell_height: Option<glow::UniformLocation>,
-    bg_inst_u_bg_opacity: Option<glow::UniformLocation>,
     // decorations
     deco_u_viewport: Option<glow::UniformLocation>,
     // foreground
@@ -646,7 +638,6 @@ impl TerminalRenderer {
             bg_inst_u_viewport: None,
             bg_inst_u_cell_width: None,
             bg_inst_u_cell_height: None,
-            bg_inst_u_bg_opacity: None,
             deco_u_viewport: None,
             fg_u_viewport: None,
             fg_u_atlas: None,
@@ -763,7 +754,6 @@ impl TerminalRenderer {
         self.bg_inst_u_viewport = unsafe { gl.get_uniform_location(program, "u_viewport_size") };
         self.bg_inst_u_cell_width = unsafe { gl.get_uniform_location(program, "u_cell_width") };
         self.bg_inst_u_cell_height = unsafe { gl.get_uniform_location(program, "u_cell_height") };
-        self.bg_inst_u_bg_opacity = unsafe { gl.get_uniform_location(program, "u_bg_opacity") };
 
         let vao = unsafe {
             gl.create_vertex_array()
@@ -1694,7 +1684,6 @@ impl TerminalRenderer {
             vp_h,
             cell_width,
             cell_height,
-            bg_opacity: background.opacity,
         };
         // The base fill is underneath everything, the background image
         // included.
@@ -1823,10 +1812,10 @@ impl TerminalRenderer {
     /// Execute the instanced background draw call.
     ///
     /// Each instance is one cell-sized quad; the instance buffer provides the
-    /// grid position and resolved RGBA color.  `u_bg_opacity` is applied in the
-    /// fragment shader to the instances flagged as default-background cells
-    /// (a negative alpha, see `BG_INSTANCE_FLOATS`) and to no others, so a
-    /// cell with any other background is opaque at any `background_opacity`.
+    /// grid position and resolved RGBA color.  The colour is drawn as is:
+    /// only cells whose background differs from the pane's default have an
+    /// instance (see `BG_INSTANCE_FLOATS`), and those are opaque at any
+    /// `background_opacity`; the opacity applies to the base fill alone.
     fn draw_background_instanced(
         &self,
         gl: &Gl<'_>,
@@ -1839,7 +1828,6 @@ impl TerminalRenderer {
             vp_h,
             cell_width,
             cell_height,
-            bg_opacity,
         } = uniforms;
         let (Some(prog), Some(vao), Some(unit_vbo), Some(inst_vbo)) = (
             self.bg_inst_program,
@@ -1865,9 +1853,6 @@ impl TerminalRenderer {
             }
             if let Some(loc) = &self.bg_inst_u_cell_height {
                 gl.uniform_1_f32(Some(loc), cell_height);
-            }
-            if let Some(loc) = &self.bg_inst_u_bg_opacity {
-                gl.uniform_1_f32(Some(loc), bg_opacity);
             }
             gl.bind_vertex_array(Some(vao));
             // Re-bind both buffers into the VAO for this draw call.
@@ -2052,18 +2037,20 @@ impl TerminalRenderer {
         self.bg_img_size = None;
     }
 
-    /// Draw the OSC 11 pane base fill: one quad covering the whole GL
-    /// viewport in the overridden default-background colour.
+    /// Draw the pane base fill: one quad covering the whole GL viewport in
+    /// the pane's effective default-background colour (an OSC 11 override, or
+    /// the foreground under DECSCNM).
     ///
     /// Issues **no GL call** when `background.base_fill` is `None`, so the
     /// no-override frame is byte-for-byte what it was before this pass
     /// existed.
     ///
     /// Reuses the decoration program and VAO, whose fragment stage emits
-    /// `vec4(rgb * a, a)` -- exactly how `bg_inst.frag` treats a
-    /// default-background cell at `u_bg_opacity` -- with `a` set to the pane's
-    /// background opacity. Opaque cell backgrounds drawn over it replace it
-    /// rather than blend with it, so it is not changed for them. The quad is uploaded to its own
+    /// `vec4(rgb * a, a)`, with `a` set to the pane's background opacity.
+    /// This is the only place the opacity is applied to the pane: cells with
+    /// the pane's default background emit no instance, and every other cell
+    /// background is drawn opaque over the fill, replacing it rather than
+    /// blending with it. The quad is uploaded to its own
     /// [`Self::base_fill_vbo`], never to `deco_vbo`, so the decoration
     /// buffer's double-buffer and orphan bookkeeping is untouched.
     ///
@@ -3367,7 +3354,7 @@ mod tests {
     fn base_fill_is_none_when_the_resolved_background_is_the_themes() {
         let colors = colors_with((1, 2, 3), (30, 30, 46));
         assert_eq!(
-            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Normal, 1.0),
+            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Normal),
             None,
             "no override means nothing is drawn underneath the cells"
         );
@@ -3376,9 +3363,8 @@ mod tests {
     #[test]
     fn base_fill_is_some_when_the_resolved_background_differs() {
         let colors = colors_with((1, 2, 3), (255, 0, 51));
-        let fill =
-            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Normal, 1.0)
-                .expect("a differing background needs a fill");
+        let fill = PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Normal)
+            .expect("a differing background needs a fill");
         assert!(approx_eq(fill[0], 1.0), "red channel, got {}", fill[0]);
         assert!(approx_eq(fill[1], 0.0), "green channel, got {}", fill[1]);
         assert!(approx_eq(fill[2], 0.2), "blue channel, got {}", fill[2]);
@@ -3392,14 +3378,12 @@ mod tests {
             (0, 0, 0),
             &colors_with((0, 0, 0), (255, 255, 255)),
             ScreenInversion::Normal,
-            1.0,
         )
         .unwrap();
         let b = PaneBackground::base_fill_for(
             (255, 255, 255),
             &colors_with((255, 255, 255), (0, 0, 0)),
             ScreenInversion::Normal,
-            1.0,
         )
         .unwrap();
         assert!(approx_eq(a[0], 1.0));
@@ -3411,9 +3395,8 @@ mod tests {
         // Reversed, the pane's default background is the
         // foreground, so the fill (and thus the sub-cell remainder) is it.
         let colors = colors_with((255, 0, 51), (30, 30, 46));
-        let fill =
-            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Reversed, 1.0)
-                .expect("a reversed screen needs a fill of the foreground");
+        let fill = PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Reversed)
+            .expect("a reversed screen needs a fill of the foreground");
         assert!(approx_eq(fill[0], 1.0), "red channel, got {}", fill[0]);
         assert!(approx_eq(fill[1], 0.0), "green channel, got {}", fill[1]);
         assert!(approx_eq(fill[2], 0.2), "blue channel, got {}", fill[2]);
@@ -3426,34 +3409,9 @@ mod tests {
         // not leak into the fill.
         let colors = colors_with((30, 30, 46), (255, 0, 51));
         assert_eq!(
-            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Reversed, 1.0),
+            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Reversed),
             None,
             "reversed fill equals the theme background, so nothing is drawn"
-        );
-    }
-
-    #[test]
-    fn base_fill_under_decscnm_below_full_opacity_is_the_normal_base() {
-        // Below full opacity the base is the resolved background, as in
-        // normal video; the default cells draw the reversed colour themselves.
-        let colors = colors_with((255, 0, 51), (30, 30, 46));
-        assert_eq!(
-            PaneBackground::base_fill_for((30, 30, 46), &colors, ScreenInversion::Reversed, 0.5),
-            None,
-            "the resolved background equals the theme's, so nothing is drawn"
-        );
-        let overridden = colors_with((255, 0, 51), (1, 2, 3));
-        let fill = PaneBackground::base_fill_for(
-            (30, 30, 46),
-            &overridden,
-            ScreenInversion::Reversed,
-            0.5,
-        )
-        .expect("an OSC 11 override still needs its fill");
-        assert!(
-            approx_eq(fill[2], 3.0 / 255.0),
-            "blue channel, got {}",
-            fill[2]
         );
     }
 

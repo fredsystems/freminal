@@ -5937,6 +5937,14 @@ Verification: `cargo xtask lint-markdown`.
   `translucent_base_fill_pixel_tests` case; drop it if so, otherwise record why it stays.
 - **Verification:** the pixel harness; `instanced_bg*` hold.
 - **Scheduling:** 136.18.
+- **Done in 136.18:** the exception is removed: under DECSCNM the base fill is the reversed default at
+  every opacity, and `pane_base_color` alone decides the skipped default backgrounds, so no
+  background instance is translucent any more. The one pixel change is the sub-cell remainder strip
+  below full opacity, now the reversed default at the pane opacity (as at full opacity and as the
+  adjacent cells; accepted). Made dead and removed: `BackgroundFrame.opacity`, `base_fill_for`'s
+  opacity, the background-instance `u_bg_opacity` uniform and the shader's translucent branch (the
+  base fill keeps its opacity). `render_loop_bench.rs` loses `opacity: 1.0,` in five
+  `BackgroundFrame` literals (API change; the 136.20 base side keeps its own).
 
 #### 136.C16 — GUI anchors are not translated through `ReflowRemap` on a width change
 
