@@ -29,7 +29,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Complete    | `main` merged (#594, #595)     |
 | 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Complete    | None                           |
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
-| 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Planned     | 155 (windowing scheduler)      |
+| 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | In progress | 155 (windowing scheduler)      |
 | 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | Complete    | 154 (shared files)             |
 | 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | Planned     | 158 (same lane)                |
 
@@ -9128,6 +9128,173 @@ grow GUI policy), and so do `freminal-reply-path` (reply ordering, the bounded q
 builds on. Lane C, after 154. Decomposed when it starts, against the code 155 leaves. Needs a
 Wayland reproduction first (this machine runs Hyprland); the first subtask writes it as a test
 where the windowing layer allows, and as a recorded manual procedure otherwise.
+
+### Decomposition (2026-12-07, against `117cd0df`)
+
+Branch `task-157/hidden-window-replies`, cut from `v0.13.1-conformance` at `117cd0df`.
+
+**Recon.** References are to `117cd0df`.
+
+- Every GUI wake from a PTY thread (`gui/pty.rs` `post_event`) goes `RepaintProxy` ->
+  `UserEvent::RequestRepaint[After]` -> `RepaintSchedule::request_next_frame` ->
+  `about_to_wait` `take_due` -> `window.request_redraw()` (`event_loop.rs` 1452-1511). On
+  Wayland winit 0.30 then withholds `RedrawRequested` until the compositor's frame callback,
+  which a hidden surface never gets (155.C6). User events and `about_to_wait` keep running:
+  only the frame is withheld. Nothing in the windowing layer notices.
+- The frame-only work that answers or affects the child (all inside `App::update`,
+  `app_impl.rs`):
+  - `drain_command_finished_events` (2038): already egui-free except window focus, read from
+    `ctx.input(|i| i.focused)`.
+  - `process_dead_panes` (2059): egui-free; its `CloseWindow` outcome closes through
+    `ctx.send_viewport_cmd(ViewportCommand::Close)`, which the event loop routes through
+    `on_close_requested` (1426-1439).
+  - `drain_window_manipulation_commands` (2363, `frame_drain.rs` 447) ->
+    `rendering::handle_window_manipulation` (`rendering.rs` 513), taking `&egui::Ui`. It
+    reads viewport facts (minimized, outer and inner rect, content rect, available size,
+    pixels per point, native pixels per point, monitor size, viewport title, fullscreen) and
+    produces egui side effects (`send_viewport_cmd` for move/resize/minimize/maximize/
+    fullscreen/title/user attention, `ctx.copy_text` for OSC 52). The replies themselves
+    (`send_gui_reply`) and the GUI-state writes (tab title, title stack, bell flag,
+    notification/OSC 99/OSC 52 collections) need no frame. `QueryClipboard` reads `arboard`
+    directly.
+  - `route_window_manipulation_events` (4858) and `wake_for_osc99_pending_work` take `&self` /
+    the follow-up request only: frame-free.
+- `WindowHandle` already has `set_title`, `set_minimized`, `close_window`, `request_repaint`,
+  `window_geometry` (size and position from winit events). `close_window` skips
+  `on_close_requested`. The windowing layer does not track focus (only `Focused(false)` for
+  the drag latch) or minimized state.
+- X11 and macOS deliver redraws to hidden windows (155.2i), so a frame-withheld detector that
+  only fires when a requested redraw does not arrive costs them nothing. Windows is unverified;
+  the same detector covers it if it withholds.
+- No benchmark covers the window-command drain or the event-loop wake path.
+
+**Design (subject to the decisions below).**
+
+1. Windowing: a per-window `FrameWatchdog` (new module `freminal-windowing/src/frame_watchdog.rs`,
+   pure, unit-tested). Armed with a deadline `now + W` whenever the loop asks winit for a
+   redraw and no deadline is armed; cleared by every `RedrawRequested`. When the deadline
+   passes with no frame (checked in `about_to_wait`, folded into `earliest_deadline` so
+   `WaitUntil` wakes for it), the loop calls a new `App::on_frame_withheld(window_id, &handle)`
+   (default: nothing), disarms, and processes the queued `WindowOp`s. It re-arms only on the
+   next redraw request, so it fires at most once per W per window and only while wakes keep
+   arriving without frames. It knows nothing about replies: it reports a windowing fact.
+2. GUI: `handle_window_manipulation` takes a `ViewportFacts` value and a `ViewportEffects` sink
+   instead of `&egui::Ui`. In a frame the facts are read from the `Ui` (as now), cached on
+   `PerWindowState`, and the effects applied to `ctx` right after the drain (same order, same
+   frame as now: no behaviour change). Outside a frame the facts come from that cache (with
+   live focus and minimized, decision D4), the replies and GUI-state writes happen at once, and
+   the effects queue on `PerWindowState` and are applied at the start of the next frame, before
+   that frame's own drain, in arrival order.
+3. GUI: `on_frame_withheld` runs the command-finished drain, the dead-pane poll, the
+   window-command drain and the routing, with the window's last-frame facts.
+
+**Decisions (open, for the orchestrator).**
+
+- **D1 — watchdog interval W.** (a) 50 ms; (b) 100 ms; (c) 250 ms. Latency of a reply from a
+  hidden window is W plus the PTY round trip; cost is one hook call per W per hidden window
+  while it receives wakes (a `try_recv` per pane when idle). Recommendation: (a) 50 ms, three
+  frame periods: comfortably above a normal redraw delay on X11/macOS (so it does not fire
+  for a frame that is merely slow, and firing early is harmless anyway), and well below the
+  100 ms+ timeouts applications give terminal queries.
+- **D2 — effects that need egui, outside a frame.** (a) Answer replies and apply GUI state at
+  once, queue egui effects (viewport commands, OSC 52 write, title, user attention) for the
+  next frame, in order. A query after a side effect sees the pre-effect state, exactly as it
+  does inside a frame today (egui applies viewport commands after the frame). (b) Stop a
+  pane's drain at its first command that needs egui and hold it until a frame. Strict order,
+  but shells set the title on every prompt, so most replies would stay stuck behind a title
+  and (b) fixes little. (c) Call `ctx.send_viewport_cmd` / `copy_text` on the egui context
+  outside a pass; relies on undocumented egui behaviour (`freminal-egui-upgrade`). Rejected.
+  Recommendation: (a).
+- **D3 — last dead pane outside a frame.** (a) A new `WindowHandle::request_close(id)` routed
+  through `App::on_close_requested` (as `ViewportCommand::Close` is), so auto-save and the
+  close guards run; (b) defer the close to the next frame (the window stays open, hidden, with
+  an exited shell until shown; one of the 155.C6 casualties stays). Recommendation: (a), a
+  generic windowing operation.
+- **D4 — window focus and minimized outside a frame.** The last frame's values are stale
+  exactly when it matters: a window moved to another workspace lost focus with no frame to see
+  it, so a command-finished notification routed `system_when_unfocused`, and the OSC 99 `o=`
+  check, would treat it as focused and show an in-window toast nobody sees. (a) The windowing
+  layer tracks `Focused(bool)` and samples `window.is_minimized()` (None where the platform
+  cannot tell, Wayland included) and exposes both through `WindowGeometry` as named enums;
+  the frameless pass uses them, falling back to the cached values. (b) Use the last frame's
+  values. Recommendation: (a): facts, not policy, and it makes the routing right.
+- **D5 — platforms.** No per-platform code: the watchdog fires only when a requested frame
+  does not come, wherever that happens. `cargo xtask check-windows` covers the compile.
+  Recommendation: accept; no Windows runtime verification in this task (none available).
+
+**Subtasks.** One implementer at a time, one commit each.
+
+#### 157.1 — Reproduction (manual procedure, recorded here)
+
+Scope: this plan document. What: the manual Wayland procedure below, run by the maintainer
+before (expected: hangs) and after 157.5 (expected: replies within about W). The withheld
+`RedrawRequested` is winit behaviour on a real compositor and cannot be driven headless; the
+automated tests are the watchdog type (157.2) and the frameless hook driven without any egui
+frame (157.4). Done when the procedure is recorded.
+
+Procedure (Hyprland; any Wayland compositor that withholds frame callbacks from hidden
+surfaces):
+
+1. Build: `nix develop --command cargo build --release`; run `target/release/freminal` under
+   Wayland (`WAYLAND_DISPLAY` set, not `--x11`/Xwayland).
+2. In freminal run (bash):
+
+   ```bash
+   sleep 5; for q in '\e[21t' '\e[11t' '\e[14t'; do
+     printf "$q"
+     if IFS= read -rs -t 3 -N 1 c; then IFS= read -rs -t 0.3 -d '' r; echo "ok $q"
+     else echo "TIMEOUT $q"; fi
+   done > /tmp/opencode/157-repro.txt
+   ```
+
+   (Only the arrival of the first reply byte within 3 s is judged; the rest is swallowed.)
+3. Within the 5 s, move the window to an empty workspace (`hyprctl dispatch
+   movetoworkspacesilent 9`) and wait 15 s; then bring it back.
+4. Expected before the fix: `TIMEOUT` for each query, and the replies typed into the shell
+   when the window is shown. After: three `ok` lines. Repeat with OSC 52 read
+   (`printf '\e]52;c;?\a'`, `allow_clipboard_read = true`) and with
+   `sleep 5; exit` in a second tab (the tab closes while hidden).
+5. Control: the same on X11 (`--x11` or an X session) passes before and after.
+
+#### 157.2 — Windowing: frame watchdog, `on_frame_withheld`, live focus and minimized, `request_close`
+
+Scope: `freminal-windowing/src/{frame_watchdog.rs (new), event_loop.rs, lib.rs}`, tests.
+What: design 1 with W from D1; every `window.request_redraw()` call site arms the watchdog
+through one helper; `WindowGeometry` gains focus and minimized state (D4) as named enums;
+`WindowHandle::request_close` (D3) routed through `on_close_requested`. Tests: the watchdog
+arms on request, ignores a second request while armed, clears on a frame, fires once at the
+deadline and not again until re-armed, and contributes its deadline; focus tracking and
+`request_close` routing where the loop allows (pure helpers otherwise). Prohibitions: no GUI
+types or reply knowledge in the windowing crate. Verification: workspace test, clippy,
+`check-windows`. Hot path: the wake path gains one `Option` check per redraw request and one
+per `earliest_deadline` window; no benchmark can drive the winit loop, so the watchdog type's
+operations are the measured unit only if the reviewer asks (recorded, not gated).
+
+#### 157.3 — Benchmark: window-command drain (before the refactor)
+
+Scope: `freminal/benches/render_loop_bench.rs`, the `window_bench` seam in `app_impl.rs`
+(if it needs a fixture), `.opencode/skills/freminal-bench-table/SKILL.md`. What: a
+`damage_decision` ID `drain_window_commands_steady` (one frame's drain over a 4x4 tab/pane
+window with empty channels) and `drain_window_commands_reports` (16 queued reports). Baseline
+captured at the orchestrator's GO only.
+
+#### 157.4 — GUI: `ViewportFacts` / `ViewportEffects` and the frameless pass
+
+Scope: `freminal/src/gui/{rendering.rs, frame_drain.rs, app_impl.rs, window.rs}` (and a new
+`gui/viewport_effects.rs` if the types need a home), tests. What: design 2 and 3, D2(a), the
+dead-pane close via `request_close`; `App::on_frame_withheld` implemented; the frame path
+unchanged in behaviour (existing tests unchanged). Tests, all without an egui frame: a queued
+`ReportTitle`, `ReportWindowSizeInPixels`, `ReportWindowState` and `QueryClipboard` are
+answered by the hook; a `SetTitleBarText` updates the tab title at once and its viewport
+effect is applied by the next frame, ahead of that frame's own drain; effects keep arrival
+order; a dead last pane requests a close; a command-finished event routes as unfocused when
+the windowing layer says unfocused; the reply bound is unchanged (replies still go through
+`send_gui_reply`). After-capture of 157.3 at GO; 5% gate.
+
+#### 157.5 — Docs and the manual check
+
+Scope: `Documents/DESIGN_DECISIONS.md` (a short "frames withheld from hidden windows" entry),
+`freminal-windowing` crate docs for the hook, this plan. Then the maintainer runs 157.1 after.
 
 ## Task 158 — Hidden tabs are kept at their real size (first tab-switch flash)
 
