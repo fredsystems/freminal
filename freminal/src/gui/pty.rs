@@ -552,6 +552,16 @@ pub struct TabChannels {
     /// the right parser is selected.  `None` when a positional `command`
     /// was specified or when no shell could be resolved.
     pub shell_program: Option<std::path::PathBuf>,
+
+    /// The grid `(columns, rows)` the PTY and the terminal model were created
+    /// at.
+    ///
+    /// Both start at this grid, so it has in effect already been sent to the
+    /// pane.  [`crate::gui::panes::Pane::from_channels`] seeds the pane's
+    /// last-sent size from it, so a pane spawned at its real size is not sent a
+    /// redundant `Resize` (and the child no redundant `SIGWINCH`) on its first
+    /// frame.  `(0, 0)` means "nothing sent yet" and forces a resend.
+    pub spawn_grid: (usize, usize),
 }
 
 /// Most Report-class window commands that may be outstanding (sent by the PTY
@@ -928,6 +938,7 @@ pub fn spawn_pty_tab(
     initial_size: FreminalTerminalSize,
     tab_cfg: PtyTabConfig<'_>,
 ) -> Result<TabChannels> {
+    let spawn_grid = (initial_size.width, initial_size.height);
     let (mut terminal, pty_read_rx) = TerminalEmulator::new(
         args,
         Some(scrollback_limit),
@@ -1036,6 +1047,7 @@ pub fn spawn_pty_tab(
     );
 
     Ok(TabChannels {
+        spawn_grid,
         arc_swap: arc_swap_gui,
         input_tx,
         window_cmd_rx,

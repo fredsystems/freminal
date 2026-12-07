@@ -7523,9 +7523,11 @@ drag; now the earlier of the deadline and the earliest in-flight timeout.
 #### 158.5a — A pane's last-sent size starts at its spawn grid
 
 Scope: `freminal/src/gui/pty.rs` (`TabChannels`, `spawn_pty_tab`), `freminal/src/gui/panes/mod.rs`
-(`Pane::from_channels`), and test constructors of `TabChannels` if any. What: since 158.2 the PTY
-and the model both start at the spawn grid, so that grid has in effect been sent. `TabChannels`
-gains `spawn_grid: PaneGrid` (from `initial_size.width`/`height`), and `Pane::from_channels` sets
+(`Pane::from_channels`), and the `TabChannels` literals in `panes/mod.rs` and `panes/pane_life.rs`
+tests and `freminal/benches/pane_resolution_bench.rs`. What: since 158.2 the PTY and the model both
+start at the spawn grid, so that grid has in effect been sent. `TabChannels` (public API) gains
+`pub spawn_grid: (usize, usize)` (columns, rows from `initial_size.width`/`height`; the same shape
+as `last_sent_size`, because `PaneGrid` is crate-private), and `Pane::from_channels` sets
 `view_state.last_sent_size` to it. Effect: the first frame of a pane already at its real size sends
 no `Resize` (no redundant `SIGWINCH`), and a hidden pane spawned at its real size is neither queued
 by the scheduler nor resized on first show. Paths that reset `last_sent_size` to `(0, 0)` to force
@@ -7533,6 +7535,12 @@ a resend are unchanged. Deliverable: the field, the initialisation, and tests: a
 `from_channels` starts with `last_sent_size` equal to the spawn grid; the existing spawn and resize
 tests still pass. Verification: as 158.2. Prohibitions: no change to the active pane loop, the
 scheduler, or any `(0, 0)` reset site.
+
+**Done (2026-12-07).** `TabChannels::spawn_grid` seeds `last_sent_size` in `from_channels`. Review
+note: the first attempt stopped because `PaneGrid` is crate-private and `TabChannels` is public API
+(and the bench builds one); ruled to a `(usize, usize)` field with the bench literal in scope. An
+audit of every `last_sent_size` reader found none relying on a fresh pane starting at `(0, 0)`; new
+tab and split sizing (`tab_spawning.rs`) now start from the real spawn grid instead of the default.
 
 #### 158.5b — Wire the scheduler: settle-then-batch, switch priority, startup sizing
 

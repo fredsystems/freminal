@@ -325,6 +325,8 @@ impl Pane {
         window_post: Arc<Mutex<crate::gui::renderer::WindowPostRenderer>>,
         title: String,
     ) -> Self {
+        let mut view_state = super::view_state::ViewState::new();
+        view_state.last_sent_size = channels.spawn_grid;
         Self {
             id: pane_id,
             arc_swap: channels.arc_swap,
@@ -338,7 +340,7 @@ impl Pane {
             title,
             bell_active: false,
             title_stack: TitleStack::new(),
-            view_state: super::view_state::ViewState::new(),
+            view_state,
             echo_off: channels.echo_off,
             window_cmd_budget: channels.window_cmd_budget,
             child_pid: channels.child_pid,
@@ -1819,6 +1821,52 @@ mod tests {
         assert_eq!(pane2.view_state.scroll_offset, 0);
     }
 
+    // ── spawn grid seeding ──────────────────────────────
+
+    /// Build a pane through `from_channels` whose channels carry `spawn_grid`.
+    fn pane_from_channels_with_spawn_grid(spawn_grid: (usize, usize)) -> Pane {
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded::<InputEvent>();
+        let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
+        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
+        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
+        let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
+
+        let channels = crate::gui::pty::TabChannels {
+            arc_swap: Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty())),
+            input_tx,
+            window_cmd_rx,
+            clipboard_rx,
+            search_buffer_rx,
+            pty_dead_rx,
+            command_event_rx,
+            echo_off: Arc::new(AtomicBool::new(false)),
+            window_cmd_budget: WindowCommandBudget::default(),
+            child_pid: None,
+            history_seed: crate::gui::shell_history::new_seeded_history(),
+            shell_program: None,
+            spawn_grid,
+        };
+        let window_post = Arc::new(Mutex::new(crate::gui::renderer::WindowPostRenderer::new()));
+        Pane::from_channels(PaneId(0), channels, window_post, "p".to_owned())
+    }
+
+    /// The PTY and model start at the spawn grid, so a pane's last-sent size
+    /// starts there too: a pane already at its real size sends no `Resize`.
+    #[test]
+    fn from_channels_starts_last_sent_size_at_the_spawn_grid() {
+        let pane = pane_from_channels_with_spawn_grid((132, 43));
+        assert_eq!(pane.view_state.last_sent_size, (132, 43));
+    }
+
+    /// A zero spawn grid means "nothing sent yet", the value that forces the
+    /// first frame to send a `Resize`.
+    #[test]
+    fn from_channels_zero_spawn_grid_leaves_last_sent_size_unset() {
+        let pane = pane_from_channels_with_spawn_grid((0, 0));
+        assert_eq!(pane.view_state.last_sent_size, (0, 0));
+    }
+
     // ── reply handle liveness ───────────────────────────
 
     /// A `Pane` built by `from_channels` holds the only strong handles on its
@@ -1851,6 +1899,7 @@ mod tests {
             child_pid: None,
             history_seed: crate::gui::shell_history::new_seeded_history(),
             shell_program: None,
+            spawn_grid: (0, 0),
         };
         let window_post = Arc::new(Mutex::new(crate::gui::renderer::WindowPostRenderer::new()));
         let pane = Pane::from_channels(PaneId(0), channels, window_post, "p".to_owned());

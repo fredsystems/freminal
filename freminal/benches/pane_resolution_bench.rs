@@ -153,6 +153,7 @@ fn make_bench_pane(id: PaneId) -> Pane {
         child_pid: None,
         history_seed: new_seeded_history(),
         shell_program: None,
+        spawn_grid: (0, 0),
     };
 
     let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
