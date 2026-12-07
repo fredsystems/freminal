@@ -24,6 +24,7 @@ use super::super::atlas::GlyphAtlas;
 use super::errors::{BufferAllocError, GpuInitError, ShaderCompileError, TextureUploadError};
 use super::gl_facade::Gl;
 use super::gl_init_state::GlInitState;
+use super::image_geometry::ImageDrawEntry;
 use super::image_palette::{ImagePalette, ImagePaletteGeneration, resolve_indexed};
 use super::retire::GlRetireQueue;
 use super::shaders::{
@@ -32,8 +33,8 @@ use super::shaders::{
     POST_VERT_SRC,
 };
 use super::vertex::{
-    BG_INSTANCE_FLOATS, DECO_VERTEX_FLOATS, FG_INSTANCE_FLOATS, IMG_VERTEX_FLOATS, ImageDrawEntry,
-    VERTS_PER_QUAD, extract_atlas_rect, pane_base_color, quad_vertices,
+    BG_INSTANCE_FLOATS, DECO_VERTEX_FLOATS, FG_INSTANCE_FLOATS, IMG_VERTEX_FLOATS, VERTS_PER_QUAD,
+    extract_atlas_rect, pane_base_color, quad_vertices,
 };
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::colors::ResolvedColors;
@@ -1592,8 +1593,8 @@ impl TerminalRenderer {
     /// Execute the image draw call.
     ///
     /// Draws one textured quad per image that has vertices in `image_verts`.
-    /// Iterates `image_draw_order` — the authoritative `(z_index, id)` order
-    /// computed by [`super::vertex::build_image_verts`] — so that higher
+    /// Iterates `image_draw_order` — the authoritative `(z, image id, instance)`
+    /// order computed by [`super::image_geometry::build_image_verts`] — so that higher
     /// z-index images render on top of lower ones, and so the draw order is
     /// guaranteed to match the vertex slab order.
     fn draw_images(

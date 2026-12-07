@@ -159,9 +159,9 @@ const fn cursor(snap: &TerminalSnapshot) -> (usize, usize) {
     (snap.cursor_pos.x, snap.cursor_pos.y)
 }
 
-/// Whether any visible cell carries an image.
+/// Whether the snapshot lists a placement or a placeholder run.
 fn has_image(snap: &TerminalSnapshot) -> bool {
-    snap.visible_image_placements.iter().any(Option::is_some)
+    !snap.image_placements.is_empty() || !snap.image_placeholder_runs.is_empty()
 }
 
 /// A kitty graphics transmit-and-display of a 1x1 RGB image into one cell.

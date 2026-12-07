@@ -1481,22 +1481,14 @@ mod tests {
 
         assert_eq!(replies(&rx), vec![KITTY_EFBIG_REPLY.to_vec()]);
         assert!(
-            state
-                .handler
-                .visible_image_placements(0)
-                .iter()
-                .all(Option::is_none),
+            state.handler.buffer().placements().is_empty(),
             "an abandoned transfer must not place an image"
         );
 
         // The final chunk ended the transfer: the next command is accepted.
         state.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,i=7,q=2;AAAA\x1b\\");
         assert!(
-            state
-                .handler
-                .visible_image_placements(0)
-                .iter()
-                .any(Option::is_some),
+            !state.handler.buffer().placements().is_empty(),
             "the command after the dropped chunk must work"
         );
         assert_eq!(replies(&rx), Vec::<Vec<u8>>::new());
@@ -1525,11 +1517,7 @@ mod tests {
                 PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
             })
             .collect();
-        let placed = state
-            .handler
-            .visible_image_placements(0)
-            .iter()
-            .any(Option::is_some);
+        let placed = !state.handler.buffer().placements().is_empty();
         (replies, placed)
     }
 

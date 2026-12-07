@@ -452,8 +452,8 @@ pub struct Buffer {
 
     /// Total number of cells across all rows that carry an image placement.
     ///
-    /// Maintained incrementally so `has_visible_images` / `has_any_image_cell`
-    /// can short-circuit in O(1) when no images are present (the overwhelmingly
+    /// Maintained incrementally so the row scans that look for image cells can
+    /// short-circuit in O(1) when no images are present (the overwhelmingly
     /// common case).
     pub(in crate::buffer) image_cell_count: usize,
 
@@ -8896,40 +8896,6 @@ mod column_scroll_and_misc_tests {
         assert!(!buf.any_visible_dirty(0));
     }
 
-    // ── visible_image_placements ──
-
-    #[test]
-    fn visible_image_placements_no_images() {
-        let mut buf = Buffer::new(10, 5);
-        buf.insert_text(&t("hello"));
-        let placements = buf.visible_image_placements(0);
-        assert!(placements.iter().all(Option::is_none));
-    }
-
-    #[test]
-    fn visible_image_placements_empty_buffer() {
-        let mut buf = Buffer::new(10, 5);
-        buf.rows.clear_all();
-        let placements = buf.visible_image_placements(0);
-        assert_eq!(placements, []);
-    }
-
-    // ── has_visible_images ──
-
-    #[test]
-    fn has_visible_images_no_images() {
-        let mut buf = Buffer::new(10, 5);
-        buf.insert_text(&t("hello"));
-        assert!(!buf.has_visible_images(0, 0));
-    }
-
-    #[test]
-    fn has_visible_images_empty() {
-        let mut buf = Buffer::new(10, 5);
-        buf.rows.clear_all();
-        assert!(!buf.has_visible_images(0, 0));
-    }
-
     // ── insert_spaces / delete_chars / erase_chars edge cases ──
 
     #[test]
@@ -9982,30 +9948,6 @@ mod coverage_gap_tests {
         };
         buf.rows[row].set_image_cell(col, placement, FormatTag::default());
         buf.image_cell_count += 1;
-    }
-
-    // -----------------------------------------------------------------------
-    // has_visible_images
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn has_visible_images_false_when_no_images() {
-        let buf = alt_buf(10, 5);
-        assert!(!buf.has_visible_images(0, 0));
-    }
-
-    #[test]
-    fn has_visible_images_true_when_image_in_visible_window() {
-        let mut buf = alt_buf(10, 5);
-        place_image(&mut buf, 2, 0, 1);
-        assert!(buf.has_visible_images(0, 0));
-    }
-
-    #[test]
-    fn has_visible_images_empty_buffer() {
-        let buf = Buffer::new(10, 5); // primary, no rows filled
-        // Buffer::new creates 0 rows (grows dynamically) → false
-        assert!(!buf.has_visible_images(0, 0));
     }
 
     // -----------------------------------------------------------------------

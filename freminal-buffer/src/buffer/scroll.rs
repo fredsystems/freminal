@@ -13,18 +13,14 @@
 //! user-facing scrollback navigation (`scroll_back`, `scroll_forward`,
 //! `scroll_to_bottom`, `scroll_up`), and visible-window helpers
 //! (`visible_rows`, `visible_line_widths`, `visible_window_start`,
-//! `any_visible_dirty`, `visible_image_placements`, `has_visible_images`,
-//! `max_scroll_offset`, `erase_scrollback`).
+//! `any_visible_dirty`, `max_scroll_offset`, `erase_scrollback`).
 
-use conv2::ValueFrom;
 use freminal_common::buffer_states::{
     buffer_type::BufferType, format_tag::FormatTag, modes::declrmm::Declrmm,
 };
 
 use crate::{
     cell::Cell,
-    image_store::{ImagePlacement, ImageProtocol},
-    placement_store::PlaceholderRun,
     row::{Row, RowJoin, RowOrigin},
 };
 
@@ -205,143 +201,6 @@ impl Buffer {
         }
         let (vis_start, vis_end) = self.visible_window_bounds(scroll_offset, extra_rows);
         self.rows[vis_start..vis_end].iter().any(|r| r.dirty)
-    }
-
-    /// Extract image placements for all cells in the visible window.
-    ///
-    /// Returns a flat `Vec` of `Option<ImagePlacement>`, one entry per cell,
-    /// in row-major order (row 0, col 0..width; row 1, col 0..width; …).
-    ///
-    /// `None` means the cell carries no image data.
-    /// `Some(placement)` means the cell is part of an inline image.
-    ///
-    /// The length of the returned `Vec` is `height * width` (clamped to the
-    /// actual number of visible rows × terminal width), matching the layout
-    /// of `visible_chars` so the caller can index them in parallel.
-    #[must_use]
-    pub fn visible_image_placements(&self, scroll_offset: usize) -> Vec<Option<ImagePlacement>> {
-        self.visible_image_placements_extended(scroll_offset, 0)
-    }
-
-    /// Like [`Self::visible_image_placements`] but extends the window upward by
-    /// `extra_rows` (see `Self::visible_window_bounds`). The returned vector
-    /// has `window_rows * width` entries in row-major order, matching the
-    /// extended `visible_chars` layout.
-    ///
-    /// The Unicode placeholder runs of the window are drawn into the vector as
-    /// the cells they stand for (see
-    /// [`Self::visible_image_placements_with_runs`]).
-    #[must_use]
-    pub fn visible_image_placements_extended(
-        &self,
-        scroll_offset: usize,
-        extra_rows: usize,
-    ) -> Vec<Option<ImagePlacement>> {
-        let runs = self.placeholder_runs_in_window(scroll_offset, extra_rows);
-        self.visible_image_placements_with_runs(scroll_offset, extra_rows, &runs)
-    }
-
-    /// [`Self::visible_image_placements_extended`] for a caller that already
-    /// holds the window's `runs` (from [`Self::placeholder_runs_in_window`]
-    /// for the same window), so they are not built again.
-    ///
-    /// Each cell of a run becomes the placement a stamped placeholder cell
-    /// would have carried: tile `(tile_row, tile_col + k)` of the run's image,
-    /// under the virtual placement's instance and placement id, below text. A
-    /// cell that already carries a stamped image keeps it.
-    #[must_use]
-    pub fn visible_image_placements_with_runs(
-        &self,
-        scroll_offset: usize,
-        extra_rows: usize,
-        runs: &[PlaceholderRun],
-    ) -> Vec<Option<ImagePlacement>> {
-        if self.rows.is_empty() || self.height == 0 || self.width == 0 {
-            return Vec::new();
-        }
-        let (vis_start, vis_end) = self.visible_window_bounds(scroll_offset, extra_rows);
-        let mut out = Vec::with_capacity((vis_end - vis_start) * self.width);
-        for row in &self.rows[vis_start..vis_end] {
-            let cells = row.cells();
-            for col in 0..self.width {
-                let placement = cells.get(col).and_then(|c| c.image_placement()).cloned();
-                out.push(placement);
-            }
-        }
-        let window_start = self.rows.number_of(vis_start);
-        for run in runs {
-            let Some(row) = run.origin_row.rows_after(window_start) else {
-                continue;
-            };
-            if row >= vis_end - vis_start {
-                continue;
-            }
-            let placement_id = self
-                .placements
-                .virtual_by_instance(run.virtual_instance)
-                .map_or(0, |v| v.key.placement_id);
-            for offset in 0..run.len {
-                let col =
-                    usize::value_from(run.origin_col.saturating_add(offset)).unwrap_or(usize::MAX);
-                if col >= self.width {
-                    break;
-                }
-                let Some(slot) = out.get_mut(row * self.width + col) else {
-                    continue;
-                };
-                if slot.is_none() {
-                    *slot = Some(ImagePlacement {
-                        image_id: run.image_id,
-                        col_in_image: usize::value_from(run.tile_col.saturating_add(offset))
-                            .unwrap_or(usize::MAX),
-                        row_in_image: usize::value_from(run.tile_row).unwrap_or(usize::MAX),
-                        protocol: ImageProtocol::Kitty,
-                        image_number: None,
-                        placement_id: Some(placement_id),
-                        z_index: 0,
-                        source_crop: None,
-                        placement_instance: run.virtual_instance.get(),
-                        subcell_offset: None,
-                    });
-                }
-            }
-        }
-        out
-    }
-
-    /// Returns `true` if any cell in the flatten window for
-    /// `(scroll_offset, extra_rows)` carries an image placement.  Used by
-    /// `build_snapshot` to cheaply decide whether to include image data in the
-    /// snapshot.
-    ///
-    /// The window is the same one `visible_image_placements_extended` and the
-    /// flatten use, so an image that sits only in the `extra_rows` above the
-    /// normal window still counts.
-    ///
-    /// A Unicode placeholder run in the window counts as an image too.
-    ///
-    /// Short-circuits in O(1) when the buffer has no image cells and the
-    /// screen no virtual placement (the overwhelmingly common case).
-    #[must_use]
-    pub fn has_visible_images(&self, scroll_offset: usize, extra_rows: usize) -> bool {
-        // Fast path: no image cells anywhere in the buffer, and nothing a
-        // placeholder could name.
-        if self.image_cell_count == 0 && !self.has_virtual_placements() {
-            return false;
-        }
-
-        if self.rows.is_empty() || self.height == 0 {
-            return false;
-        }
-        let (vis_start, vis_end) = self.visible_window_bounds(scroll_offset, extra_rows);
-        if self.image_cell_count > 0
-            && self.rows[vis_start..vis_end]
-                .iter()
-                .any(|r| r.cells().iter().any(|c| c.image_placement().is_some()))
-        {
-            return true;
-        }
-        !self.placeholder_runs_for(vis_start..vis_end).is_empty()
     }
 
     /// Convert DECSTBM region (screen coords) into buffer row indices (rows[])

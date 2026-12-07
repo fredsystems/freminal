@@ -434,8 +434,8 @@ impl Buffer {
     /// and left to right.
     ///
     /// The one place runs are built: the snapshot's runs, the per-row damage
-    /// marks, the virtual-parent origins and the per-cell raster all come from
-    /// this, so they cannot disagree. A cell becomes part of a run only when
+    /// run marks and the virtual-parent origins all come from this, so they
+    /// cannot disagree. A cell becomes part of a run only when
     /// the virtual placement it names exists (a placeholder of an image with
     /// no virtual placement draws nothing, and shows once one is registered).
     /// Empty, without reading a row, when the screen has no virtual placement.

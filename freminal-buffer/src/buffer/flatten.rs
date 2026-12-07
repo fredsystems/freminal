@@ -5257,6 +5257,15 @@ mod row_epoch_tests {
         }
     }
 
+    /// Whether the cell at `(row, col)` of the buffer's row store carries an
+    /// image placement.
+    fn has_image_cell(buf: &Buffer, row: usize, col: usize) -> bool {
+        buf.rows[row]
+            .cells()
+            .get(col)
+            .is_some_and(|c| c.image_placement().is_some())
+    }
+
     /// Build the same 20x6 plain buffer as [`build_plain_buffer`], then
     /// explicitly materialize columns `5..=target_col` of `target_row` as
     /// literal, already-written space cells under the buffer's current
@@ -5317,7 +5326,6 @@ mod row_epoch_tests {
     fn placing_an_image_over_identical_spaces_bumps_the_row_epoch() {
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
-        const WIDTH: usize = 20;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
         let tag = buf.current_tag.clone();
@@ -5334,9 +5342,8 @@ mod row_epoch_tests {
              before the image is placed over it"
         );
 
-        let placements_before = buf.visible_image_placements(0);
         assert!(
-            placements_before[TARGET_ROW * WIDTH + TARGET_COL].is_none(),
+            !has_image_cell(&buf, TARGET_ROW, TARGET_COL),
             "test setup: the target cell must not already carry an image"
         );
 
@@ -5344,9 +5351,8 @@ mod row_epoch_tests {
 
         // Evidence the placement really landed: without this, the test
         // could pass by accident if the image was silently never placed.
-        let placements_after = buf.visible_image_placements(0);
         assert!(
-            placements_after[TARGET_ROW * WIDTH + TARGET_COL].is_some(),
+            has_image_cell(&buf, TARGET_ROW, TARGET_COL),
             "test setup did not actually place an image over the target cell; \
              this test would prove nothing"
         );
@@ -5458,7 +5464,6 @@ mod row_epoch_tests {
     fn clearing_an_image_from_otherwise_identical_cells_bumps_the_row_epoch() {
         const TARGET_ROW: usize = 2;
         const TARGET_COL: usize = 10;
-        const WIDTH: usize = 20;
 
         let mut buf = buffer_with_materialized_gap(TARGET_ROW, TARGET_COL);
         let tag = buf.current_tag.clone();
@@ -5471,9 +5476,8 @@ mod row_epoch_tests {
 
         // Evidence the clear really landed: without this, the test could
         // pass by accident if the image was silently never cleared.
-        let placements_after = buf.visible_image_placements(0);
         assert!(
-            placements_after[TARGET_ROW * WIDTH + TARGET_COL].is_none(),
+            !has_image_cell(&buf, TARGET_ROW, TARGET_COL),
             "test setup did not actually clear the image; this test would \
              prove nothing"
         );
@@ -5507,7 +5511,6 @@ mod row_epoch_tests {
         const SOURCE_ROW: usize = 2;
         const TARGET_ROW: usize = 3;
         const TARGET_COL: usize = 10;
-        const WIDTH: usize = 20;
 
         let mut buf = buffer_with_materialized_gaps(&[SOURCE_ROW, TARGET_ROW], TARGET_COL);
         let tag = buf.current_tag.clone();
@@ -5536,9 +5539,8 @@ mod row_epoch_tests {
         buf.set_image_cell_at(TARGET_ROW, TARGET_COL, make_test_image_placement(1), tag);
 
         // Evidence the placement really landed on the target row.
-        let placements_after = buf.visible_image_placements(0);
         assert!(
-            placements_after[TARGET_ROW * WIDTH + TARGET_COL].is_some(),
+            has_image_cell(&buf, TARGET_ROW, TARGET_COL),
             "test setup did not actually place the image onto the target \
              row's target cell; this test would prove nothing"
         );

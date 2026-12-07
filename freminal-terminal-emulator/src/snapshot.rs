@@ -14,7 +14,7 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use freminal_buffer::{
-    image_store::{ImagePlacement, InlineImage},
+    image_store::InlineImage,
     placement_store::{PlaceholderRun, ResolvedPlacement},
 };
 use freminal_common::{
@@ -124,8 +124,7 @@ pub struct TerminalSnapshot {
     /// command-block fold support.
     ///
     /// `visible_chars` / `visible_tags` / `row_offsets` / `visible_line_widths`
-    /// / `visible_image_placements` describe `term_height + window_extra_rows`
-    /// rows. The first `window_extra_rows` rows sit above the normal visible
+    /// describe `term_height + window_extra_rows` rows. The first `window_extra_rows` rows sit above the normal visible
     /// window (i.e. the buffer-absolute window start is
     /// `total_rows - term_height - scroll_offset - window_extra_rows`).
     ///
@@ -431,9 +430,9 @@ pub struct TerminalSnapshot {
 
     /// All inline images referenced by the visible window.
     ///
-    /// The map contains the images that appear in `visible_image_placements`
-    /// and the images of every entry in `image_placements` — images that have
-    /// scrolled completely out of the visible window are not included.
+    /// The map contains the images of every entry in `image_placements` and of
+    /// every run in `image_placeholder_runs` — images that have scrolled
+    /// completely out of the visible window are not included.
     /// Wrapped in `Arc` so cloning a snapshot is a refcount bump, not a deep
     /// copy of the pixel data.
     pub images: Arc<HashMap<u64, InlineImage>>,
@@ -466,17 +465,6 @@ pub struct TerminalSnapshot {
     /// Shared across snapshots for as long as the placements, the window and the
     /// window's rows are unchanged.
     pub image_placeholder_runs: Arc<[PlaceholderRun]>,
-
-    /// Per-cell image placement data for the visible window.
-    ///
-    /// One entry per cell, in row-major order (row 0 col 0, row 0 col 1, …,
-    /// row N-1 col W-1).  `None` means the cell carries no image; `Some`
-    /// means the cell is part of an inline image and identifies which portion.
-    ///
-    /// Parallel to `visible_chars` — the same cell index addresses both vectors.
-    ///
-    /// Wrapped in `Arc` so the clean-path snapshot reuse is cheap.
-    pub visible_image_placements: Arc<Vec<Option<ImagePlacement>>>,
 
     /// Per-row line-width attribute for the visible window.
     ///
@@ -575,7 +563,6 @@ impl TerminalSnapshot {
             images: Arc::new(HashMap::new()),
             image_placements: Arc::from([]),
             image_placeholder_runs: Arc::from([]),
-            visible_image_placements: Arc::new(Vec::new()),
             visible_line_widths: Arc::new(Vec::new()),
             cursor_color_override: None,
             pointer_shape: PointerShape::Default,

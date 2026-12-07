@@ -8,7 +8,6 @@ use crate::ansi_components::csi_commands::el::EraseLineMode;
 use crate::io::SearchCorpus;
 use crate::snapshot::BufferExtent;
 use arc_swap::ArcSwapOption;
-use conv2::ValueFrom;
 use crossbeam_channel::Sender;
 use cursor_ops::SavedDecscState;
 use freminal_common::{
@@ -78,8 +77,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::Instant;
 
 use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef};
-use freminal_buffer::image_store::{ImagePlacement, ImageProtocol};
-use freminal_buffer::placement_store::PlacementAnchor;
 
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
@@ -90,7 +87,6 @@ mod dcs;
 mod edit_ops;
 mod graphics_iterm2;
 mod graphics_kitty;
-use graphics_kitty::signed_cell_offset;
 mod graphics_sixel;
 mod kitty_keyboard_stack;
 mod notify_99;
@@ -1286,18 +1282,6 @@ impl TerminalHandler {
             .any_visible_dirty_extended(scroll_offset, extra_rows)
     }
 
-    /// Extract image placements for all cells in the visible window.
-    ///
-    /// Returns a flat `Vec` of `Option<ImagePlacement>`, one entry per cell
-    /// in row-major order, matching the layout of `visible_chars`.
-    #[must_use]
-    pub fn visible_image_placements(
-        &self,
-        scroll_offset: usize,
-    ) -> Vec<Option<freminal_buffer::image_store::ImagePlacement>> {
-        self.buffer.visible_image_placements(scroll_offset)
-    }
-
     /// Blank the alternate screen.
     ///
     /// The buffer clear empties the alternate image store and placement store
@@ -1316,153 +1300,6 @@ impl TerminalHandler {
     /// [`Buffer::switch_to_alternate_cleared`]. This is the `?1049` entry.
     pub(super) fn switch_to_alternate_cleared(&mut self) {
         self.buffer.switch_to_alternate_cleared();
-    }
-
-    /// Like [`Self::visible_image_placements`] but extends the window upward by
-    /// `extra_rows` (command-block fold support). The returned vector matches
-    /// the extended `visible_chars` layout.
-    ///
-    /// Also derives and injects the per-cell stamps for every placement that
-    /// is relative to a VIRTUAL (Unicode placeholder) placement
-    /// — these are never written into the buffer itself, so
-    /// they must be computed fresh from the parent's current placeholder
-    /// cell positions on every call. This makes such a child follow its
-    /// parent through scroll and reflow with no buffer mutation.
-    #[must_use]
-    pub fn visible_image_placements_extended(
-        &self,
-        scroll_offset: usize,
-        extra_rows: usize,
-    ) -> Vec<Option<freminal_buffer::image_store::ImagePlacement>> {
-        let mut placements = self
-            .buffer
-            .visible_image_placements_extended(scroll_offset, extra_rows);
-        let term_width = self.win_size().0;
-        if term_width > 0 && !self.buffer.placements().is_empty() {
-            self.inject_virtual_parent_relatives(&mut placements, term_width);
-        }
-        placements
-    }
-
-    /// Derive and inject the per-cell placement stamps for every placement in
-    /// the store that is relative to a VIRTUAL (Unicode placeholder)
-    /// placement.
-    ///
-    /// A child of a real placement was already stamped into the buffer and
-    /// appears in `placements` from the base call; this only handles the
-    /// virtual-parent case, which is stored with a following anchor and has no
-    /// stamped cells.
-    ///
-    /// For each such child, scans `placements` for the parent's live
-    /// placeholder cells (matched by `image_id`/`placement_id`), takes the
-    /// minimum row and column among them as the parent's current origin
-    /// (per spec), offsets by the child's `(h, v)`, and writes the child's cell
-    /// grid into `placements` at that position. If the parent has no visible
-    /// placeholder cells in the current window (e.g. scrolled off), or its
-    /// virtual placement no longer exists, the child is skipped for this frame.
-    fn inject_virtual_parent_relatives(
-        &self,
-        placements: &mut [Option<ImagePlacement>],
-        term_width: usize,
-    ) {
-        if term_width == 0 {
-            return;
-        }
-        let window_rows = placements.len() / term_width;
-        if window_rows == 0 {
-            return;
-        }
-
-        for child in self.buffer.placements().iter() {
-            let PlacementAnchor::RelativeToVirtual { parent, h, v } = child.anchor else {
-                continue;
-            };
-            if self
-                .buffer
-                .virtual_placement_for(parent.image_id, parent.placement_id)
-                .is_none()
-            {
-                continue;
-            }
-
-            // Locate the parent's placeholder cells currently visible in
-            // the window and take the minimum row/col among them.
-            let mut min_row: Option<usize> = None;
-            let mut min_col: Option<usize> = None;
-            for (idx, cell) in placements.iter().enumerate() {
-                let Some(p) = cell else { continue };
-                if p.image_id != parent.image_id {
-                    continue;
-                }
-                // A parent key with `placement_id == 0` names the image's
-                // unnamed virtual placement: match any placeholder placement
-                // id for that image. Otherwise require an exact match.
-                let pid_matches =
-                    parent.placement_id == 0 || p.placement_id == Some(parent.placement_id);
-                if !pid_matches {
-                    continue;
-                }
-                let row = idx / term_width;
-                let col = idx % term_width;
-                min_row = Some(min_row.map_or(row, |m: usize| m.min(row)));
-                min_col = Some(min_col.map_or(col, |m: usize| m.min(col)));
-            }
-
-            let (Some(min_row), Some(min_col)) = (min_row, min_col) else {
-                // Parent fully scrolled off — the child doesn't render this
-                // frame.
-                continue;
-            };
-
-            let child_row = signed_cell_offset(min_row, v);
-            let child_col = signed_cell_offset(min_col, h);
-
-            let child_cols = usize::value_from(child.size.cols).unwrap_or(0);
-            let child_rows = usize::value_from(child.size.rows).unwrap_or(0);
-
-            for img_row in 0..child_rows {
-                let row = child_row + img_row;
-                if row >= window_rows {
-                    break;
-                }
-                for img_col in 0..child_cols {
-                    let col = child_col + img_col;
-                    if col >= term_width {
-                        break;
-                    }
-                    let idx = row * term_width + col;
-                    if idx >= placements.len() {
-                        continue;
-                    }
-                    placements[idx] = Some(ImagePlacement {
-                        image_id: child.key.image_id,
-                        col_in_image: img_col,
-                        row_in_image: img_row,
-                        protocol: ImageProtocol::Kitty,
-                        image_number: None,
-                        placement_id: Some(child.key.placement_id),
-                        z_index: child.z_index,
-                        // Virtual-parent relative placements don't currently
-                        // carry crop data in the per-cell form.
-                        source_crop: None,
-                        // Stable across frames: the child's instance is minted
-                        // once, when it is stored, so re-deriving its
-                        // synthetic per-cell stamp on every frame here does
-                        // not create a new (and therefore re-bucketed)
-                        // instance each call.
-                        placement_instance: child.instance.get(),
-                        subcell_offset: None,
-                    });
-                }
-            }
-        }
-    }
-
-    /// Returns `true` if any cell in the flatten window (the visible window
-    /// extended upward by `extra_rows`) carries an image placement.
-    #[must_use]
-    pub fn has_visible_images(&self, scroll_offset: usize, extra_rows: usize) -> bool {
-        self.buffer.has_visible_images(scroll_offset, extra_rows)
     }
 
     /// Process an array of `TerminalOutput` commands
@@ -5105,16 +4942,14 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // any_visible_dirty / has_visible_images
+    // any_visible_dirty
     // ------------------------------------------------------------------
 
     #[test]
-    fn any_visible_dirty_and_has_visible_images() {
+    fn any_visible_dirty_runs_on_text_only_buffer() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_data(b"test");
         let _dirty = handler.any_visible_dirty(0);
-        let _images = handler.has_visible_images(0, 0);
-        let _placements = handler.visible_image_placements(0);
         // Just exercising these paths
     }
 
@@ -5630,18 +5465,44 @@ mod tests {
         handler.buffer.placeholder_runs_in_window(0, 0)
     }
 
-    /// The placement the rasterized per-cell vector holds for the cell at
-    /// `(row, col)` of the visible window.
-    fn raster_cell(
-        handler: &TerminalHandler,
-        (row, col): (usize, usize),
-    ) -> Option<freminal_buffer::image_store::ImagePlacement> {
-        let width = handler.win_size().0;
-        handler
-            .visible_image_placements(0)
-            .get(row * width + col)
-            .cloned()
-            .flatten()
+    /// The tile of an image a placeholder cell shows, read from the run that
+    /// covers the cell.
+    struct ShownTile {
+        /// The image the cell shows.
+        image_id: u64,
+        /// The tile row of the image.
+        row_in_image: u32,
+        /// The tile column of the image.
+        col_in_image: u32,
+        /// The placement id of the virtual placement the cell names.
+        placement_id: u32,
+        /// The instance of the virtual placement the cell names.
+        placement_instance: u64,
+    }
+
+    /// The tile the placeholder cell at `(row, col)` of the visible window
+    /// shows, or `None` when no run covers it.
+    fn shown_tile(handler: &TerminalHandler, (row, col): (usize, usize)) -> Option<ShownTile> {
+        let window_start = handler.buffer.placement_window(0, 0).0;
+        let col = u32::try_from(col).ok()?;
+        placeholder_runs(handler)
+            .iter()
+            .find(|run| {
+                run.origin_row.rows_after(window_start) == Some(row)
+                    && run.origin_col <= col
+                    && col < run.origin_col + run.len
+            })
+            .map(|run| ShownTile {
+                image_id: run.image_id,
+                row_in_image: run.tile_row,
+                col_in_image: run.tile_col + (col - run.origin_col),
+                placement_id: handler
+                    .buffer
+                    .placements()
+                    .virtual_by_instance(run.virtual_instance)
+                    .map_or(0, |v| v.key.placement_id),
+                placement_instance: run.virtual_instance.get(),
+            })
     }
 
     /// The text of the cell at `(row, col)`, marks included.
@@ -5697,9 +5558,9 @@ mod tests {
             (runs[0].image_id, runs[0].origin_col, runs[0].len),
             (1, 1, 1)
         );
-        assert!(raster_cell(&handler, (0, 1)).is_some());
-        assert!(raster_cell(&handler, (0, 0)).is_none());
-        assert!(raster_cell(&handler, (0, 2)).is_none());
+        assert!(shown_tile(&handler, (0, 1)).is_some());
+        assert!(shown_tile(&handler, (0, 0)).is_none());
+        assert!(shown_tile(&handler, (0, 2)).is_none());
     }
 
     /// A placeholder with no virtual placement to name is stored as text and
@@ -5714,7 +5575,7 @@ mod tests {
         assert_eq!(cell_text(&handler, (0, 0)), "\u{10EEEE}\u{0305}\u{0305}");
         assert_eq!(handler.buffer.cursor().pos.x, 1);
         assert!(placeholder_runs(&handler).is_empty());
-        assert!(raster_cell(&handler, (0, 0)).is_none());
+        assert!(shown_tile(&handler, (0, 0)).is_none());
     }
 
     /// `CSI 38;5;42 m` + U+10EEEE decodes image id 42 (kitty spec): the cell
@@ -5734,7 +5595,7 @@ mod tests {
         handler.handle_data(&[0xF4, 0x8E, 0xBB, 0xAE]);
 
         let placement =
-            raster_cell(&handler, (0, 0)).expect("the placeholder cell must show an image");
+            shown_tile(&handler, (0, 0)).expect("the placeholder cell must show an image");
         assert_eq!(placement.image_id, 42);
     }
 
@@ -5749,7 +5610,7 @@ mod tests {
         handler.handle_data(&[0xF4, 0x8E, 0xBB, 0xAE]);
 
         let placement =
-            raster_cell(&handler, (0, 0)).expect("the placeholder cell must show an image");
+            shown_tile(&handler, (0, 0)).expect("the placeholder cell must show an image");
         assert_eq!(placement.image_id, 1);
     }
 
@@ -5769,9 +5630,9 @@ mod tests {
         handler.handle_data(&[0xF4, 0x8E, 0xBB, 0xAE]);
 
         let placement =
-            raster_cell(&handler, (0, 0)).expect("the placeholder cell must show an image");
+            shown_tile(&handler, (0, 0)).expect("the placeholder cell must show an image");
         assert_eq!(placement.image_id, 42);
-        assert_eq!(placement.placement_id, Some(7));
+        assert_eq!(placement.placement_id, 7);
     }
 
     /// An OSC 4 override of the palette entry must not change the decoded id.
@@ -5787,7 +5648,7 @@ mod tests {
         handler.handle_data(&[0xF4, 0x8E, 0xBB, 0xAE]);
 
         let placement =
-            raster_cell(&handler, (0, 0)).expect("the placeholder cell must show an image");
+            shown_tile(&handler, (0, 0)).expect("the placeholder cell must show an image");
         assert_eq!(placement.image_id, 42);
     }
 
@@ -5834,7 +5695,7 @@ mod tests {
         assert_eq!(cell_text(&handler, (0, 0)), text);
         assert_eq!(handler.buffer.cursor().pos.x, 1);
         let placement =
-            raster_cell(&handler, (0, 0)).expect("a 16-byte placeholder must show its image");
+            shown_tile(&handler, (0, 0)).expect("a 16-byte placeholder must show its image");
         assert_eq!(placement.image_id, image_id);
         assert_eq!(placement.placement_instance, instance);
     }
@@ -5855,7 +5716,7 @@ mod tests {
     fn a_later_diacritic_attaches_to_a_placeholder_cell_and_changes_its_tile() {
         let mut handler = handler_with_virtual_placement();
         handler.handle_data("\u{10EEEE}\u{0305}".as_bytes());
-        let before = raster_cell(&handler, (0, 0)).expect("the placeholder shows an image");
+        let before = shown_tile(&handler, (0, 0)).expect("the placeholder shows an image");
         assert_eq!((before.row_in_image, before.col_in_image), (0, 0));
         assert_eq!(handler.buffer.cursor().pos.x, 1);
 
@@ -5866,7 +5727,7 @@ mod tests {
         assert_eq!(handler.buffer.rows()[0].cells().len(), 1);
         assert_eq!(cell_text(&handler, (0, 0)), "\u{10EEEE}\u{0305}\u{030D}");
         assert_eq!(handler.buffer.cursor().pos.x, 1);
-        let after = raster_cell(&handler, (0, 0)).expect("the placeholder still shows an image");
+        let after = shown_tile(&handler, (0, 0)).expect("the placeholder still shows an image");
         assert_eq!(
             (after.row_in_image, after.col_in_image),
             (0, 1),
@@ -5876,7 +5737,7 @@ mod tests {
         // The next placeholder, with no marks, continues from the cell to its
         // left: same row, next column.
         handler.handle_data("\u{10EEEE}".as_bytes());
-        let next = raster_cell(&handler, (0, 1)).expect("the second placeholder shows an image");
+        let next = shown_tile(&handler, (0, 1)).expect("the second placeholder shows an image");
         assert_eq!((next.row_in_image, next.col_in_image), (0, 2));
         let runs = placeholder_runs(&handler);
         assert_eq!(runs.len(), 1, "the two cells are one run");

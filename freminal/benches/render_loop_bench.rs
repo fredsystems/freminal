@@ -2042,23 +2042,25 @@ fn bench_image_animation_tick(c: &mut Criterion) {
 
 // ---------------------------------------------------------------
 // bench_build_image_verts — image-quad vertex generation.
-// Measures the per-frame CPU cost of `build_image_verts` (which calls
-// `compute_image_quad` per image, including the size-mode
-// branch) against a representative set of concurrently-displayed images
-// stamped across the cell grid.
+// Measures the per-frame CPU cost of `build_image_verts` (row mapping,
+// native-size geometry, grid clip and draw-order sort per entry) against a
+// representative set of concurrently-displayed placements laid out across the
+// cell grid: 8 placements of 4x4 cells on an 80x4 grid of 8x16 cells.
 // ---------------------------------------------------------------
 fn bench_build_image_verts(c: &mut Criterion) {
-    use freminal::gui::renderer::build_image_verts;
+    use freminal::gui::renderer::{CellGrid, ImageVertsInput, ScreenRows, build_image_verts};
+    use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_terminal_emulator::{
-        AnimationControl, ImagePlacement, ImageProtocol, ImageSizeMode, ImageUsageHint, InlineImage,
+        AnimationControl, ImageLayer, ImageSizeMode, ImageUsageHint, InlineImage,
+        PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement, RowClip,
     };
     use std::collections::HashMap;
 
     const NUM_IMAGES: u64 = 8;
-    const IMG_COLS: usize = 4;
-    const IMG_ROWS: usize = 4;
+    const IMG_COLS: u32 = 4;
+    const IMG_ROWS: u32 = 4;
     const TERM_WIDTH: usize = 80;
-    const TERM_ROWS: usize = IMG_ROWS;
+    const TERM_ROWS: usize = 4;
     const CELL_WIDTH: u32 = 8;
     const CELL_HEIGHT: u32 = 16;
 
@@ -2072,8 +2074,8 @@ fn bench_build_image_verts(c: &mut Criterion) {
                 pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
                 width_px: 20,
                 height_px: 40,
-                display_cols: IMG_COLS,
-                display_rows: IMG_ROWS,
+                display_cols: usize::try_from(IMG_COLS).unwrap_or(0),
+                display_rows: usize::try_from(IMG_ROWS).unwrap_or(0),
                 size_mode: ImageSizeMode::NativePixels,
                 frames: Vec::new(),
                 root_gap_ms: 0,
@@ -2083,36 +2085,47 @@ fn bench_build_image_verts(c: &mut Criterion) {
         );
     }
 
-    // Stamp each image into its own non-overlapping IMG_COLSxIMG_ROWS block
-    // of the cell grid: image `id` (1-indexed) occupies columns
-    // `(id-1)*IMG_COLS .. id*IMG_COLS`, all `TERM_ROWS` rows.
-    let mut placements: Vec<Option<ImagePlacement>> = vec![None; TERM_WIDTH * TERM_ROWS];
-    for id in 1..=NUM_IMAGES {
-        let col_base = usize::try_from(id - 1).unwrap_or(0) * IMG_COLS;
-        for row in 0..IMG_ROWS {
-            for col_in_image in 0..IMG_COLS {
-                let col = col_base + col_in_image;
-                let cell_idx = row * TERM_WIDTH + col;
-                placements[cell_idx] = Some(ImagePlacement {
-                    image_id: id,
-                    col_in_image,
-                    row_in_image: row,
-                    protocol: ImageProtocol::Kitty,
-                    image_number: None,
-                    placement_id: None,
-                    z_index: 0,
-                    source_crop: None,
-                    // Distinct per-image instance id — each
-                    // of the 8 images is its own separate on-screen
-                    // placement, so bucketing must keep them as 8 separate
-                    // draw_order entries, matching the earlier image_id-keyed
-                    // benchmark workload shape.
-                    placement_instance: id,
-                    subcell_offset: None,
-                });
-            }
-        }
-    }
+    // Each image is its own placement, in its own non-overlapping
+    // IMG_COLS x IMG_ROWS block of the cell grid: image `id` (1-indexed)
+    // occupies columns `(id-1)*IMG_COLS .. id*IMG_COLS`, all rows.
+    let window_start = RowNumber::ZERO;
+    let placements: Vec<ResolvedPlacement> = (1..=NUM_IMAGES)
+        .map(|id| ResolvedPlacement {
+            instance: PlacementInstance::new(),
+            image_id: id,
+            layer: ImageLayer::from_z(0),
+            z_index: 0,
+            origin_row: window_start,
+            origin_col: i64::try_from((id - 1) * u64::from(IMG_COLS)).unwrap_or(0),
+            size: PlacementSize {
+                cols: IMG_COLS,
+                rows: IMG_ROWS,
+                mode: ImageSizeMode::NativePixels,
+            },
+            source_crop: None,
+            subcell_offset: None,
+            clip: RowClip::default(),
+            revision: PlacementsGeneration::default(),
+        })
+        .collect();
+
+    let rows = ScreenRows {
+        window_start,
+        window_rows: TERM_ROWS,
+        screen_row_of: &Some,
+    };
+    let input = ImageVertsInput {
+        placements: &placements,
+        runs: &[],
+        images: &images,
+        rows: &rows,
+        grid: CellGrid {
+            cols: TERM_WIDTH,
+            rows: TERM_ROWS,
+            cell_width: CELL_WIDTH,
+            cell_height: CELL_HEIGHT,
+        },
+    };
 
     let mut group = c.benchmark_group("build_image_verts");
     group.throughput(Throughput::Elements(NUM_IMAGES));
@@ -2120,15 +2133,7 @@ fn bench_build_image_verts(c: &mut Criterion) {
         b.iter_batched(
             || (Vec::new(), Vec::new()),
             |(mut verts, mut draw_order)| {
-                build_image_verts(
-                    std::hint::black_box(&placements),
-                    std::hint::black_box(&images),
-                    TERM_WIDTH,
-                    CELL_WIDTH,
-                    CELL_HEIGHT,
-                    &mut verts,
-                    &mut draw_order,
-                );
+                build_image_verts(std::hint::black_box(&input), &mut verts, &mut draw_order);
                 std::hint::black_box((verts, draw_order));
             },
             BatchSize::SmallInput,

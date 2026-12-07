@@ -5339,6 +5339,16 @@ Verification adds `cargo xtask check-gl-pixel`.
   `is_alternate_screen` and its readers (136.C10); the texture cache and the animation clocks are
   keyed by `(BufferType, image id)` (135.C1), with the screen-switch test.
 
+**136.9a done.** New `freminal/src/gui/renderer/image_geometry.rs` (`build_image_verts` over an
+`ImageVertsInput` of the two lists, the images, `ScreenRows` and a `CellGrid`; 33 geometry tests);
+the row mapping is `FoldLayout`'s, exposed as `snapshot_to_screen` (signed, so a placement starting
+above the window is positioned and clipped). Native size draws the source rectangle at its pixel
+size as before; a `RowClip` cuts 1:1. A placement split by a fold draws only the contiguous part
+from its first shown row (documented limitation; pinned). Deleted: the per-cell vector, the buffer
+raster, `has_visible_images` (the image map comes from the lists), `inject_virtual_parent_relatives`
+(136.C9) and `signed_cell_offset`. Text over a kitty image no longer hides it on screen (the stamps
+no longer feed rendering). One draw call per placeholder run. 136.C1, 136.C9 closed.
+
 #### 136.10 — Cursor after a placement; room below
 
 Scope: `B/buffer/images.rs` (`park_cursor_below_image`, room-making), `GK` (`C=1`),
@@ -5590,7 +5600,7 @@ Verification: `cargo xtask lint-markdown`.
 
 ### Cleanup entries (Task 136)
 
-#### 136.C1 — Images are not translated through the fold and extra-row mapping
+#### 136.C1 — Images are not translated through the fold and extra-row mapping (closed in 136.9a)
 
 - **Surfaced:** 136 decomposition recon (`freminal/src/gui/terminal/widget.rs:4101`).
 - **Impact:** text, search and selection are remapped to screen rows when folds,
@@ -5646,7 +5656,7 @@ Verification: `cargo xtask lint-markdown`.
   positional and z deletes never affect virtual placements or placeholder images.
 - **Scheduling:** 136.12 / 136.13 (placeholders are text; a test pins it).
 
-#### 136.C9 — Virtual-parent relatives are injected into the snapshot vector
+#### 136.C9 — Virtual-parent relatives are injected into the snapshot vector (closed in 136.9a)
 
 - **Surfaced:** recon (`MOD` `inject_virtual_parent_relatives`, 1730-1850): the parent
   position is the minimum over the visible window only, the child overwrites other cells'

@@ -1040,21 +1040,6 @@ fn delete_kitty_temp_file(loaded: &LoadedKittyFile) -> Result<(), KittyFileError
     }
 }
 
-/// Apply a signed cell offset (`H=`/`V=`) to a `usize` origin coordinate.
-///
-/// Clamps to `0` on underflow and to `usize::MAX` on overflow — both are
-/// unreachable in practice for terminal-sized coordinates, but this keeps
-/// the conversion panic-free rather than relying on that assumption.
-///
-/// `pub(super)` so [`TerminalHandler::inject_virtual_parent_relatives`]
-/// (in `mod.rs`) can reuse it to derive a virtual-parent
-/// child's render-time origin from the parent's live placeholder cells.
-pub(super) fn signed_cell_offset(origin: usize, offset: i32) -> usize {
-    let origin_i64 = i64::value_from(origin).unwrap_or(i64::MAX);
-    let result = origin_i64.saturating_add(i64::from(offset)).max(0);
-    usize::value_from(result).unwrap_or(usize::MAX)
-}
-
 /// Determine the `ImageSizeMode` for an image from a kitty command's control
 /// data: if EITHER `c=`/`r=` is present, kitty derives/scales the display
 /// grid, so the image is drawn scaled to fill it (`ExplicitCells`);
@@ -5963,18 +5948,40 @@ mod tests {
             .collect()
     }
 
-    /// The placement the rasterized per-cell vector holds for the cell at
-    /// `(row, col)` of the visible window: what a placeholder cell shows.
+    /// The tile of an image a placeholder cell shows, read from the run that
+    /// covers the cell.
+    struct ShownTile {
+        /// The image the cell shows.
+        image_id: u64,
+        /// The tile row of the image.
+        row_in_image: u32,
+        /// The tile column of the image.
+        col_in_image: u32,
+        /// The instance of the virtual placement the cell names.
+        placement_instance: u64,
+    }
+
+    /// The tile the placeholder cell at `(row, col)` of the visible window
+    /// shows, or `None` when no run covers it.
     fn placeholder_cell(
         handler: &TerminalHandler,
         (row, col): (usize, usize),
-    ) -> Option<freminal_buffer::image_store::ImagePlacement> {
-        let width = handler.win_size().0;
-        handler
-            .visible_image_placements(0)
-            .get(row * width + col)
-            .cloned()
-            .flatten()
+    ) -> Option<ShownTile> {
+        let window_start = handler.buffer().placement_window(0, 0).0;
+        let col = u32::try_from(col).ok()?;
+        placeholder_runs(handler)
+            .iter()
+            .find(|run| {
+                run.origin_row.rows_after(window_start) == Some(row)
+                    && run.origin_col <= col
+                    && col < run.origin_col + run.len
+            })
+            .map(|run| ShownTile {
+                image_id: run.image_id,
+                row_in_image: run.tile_row,
+                col_in_image: run.tile_col + (col - run.origin_col),
+                placement_instance: run.virtual_instance.get(),
+            })
     }
 
     /// Merge the visible window and read its row epochs, as a snapshot does.
@@ -6060,7 +6067,7 @@ mod tests {
         assert_eq!(cell_text(&handler, (0, 1)), placeholder_text(&[0, 1]));
 
         // The two cells are one run of image 42 starting at tile (0, 0), and
-        // the per-cell vector holds the tiles the run stands for.
+        // each cell shows its tile of it.
         assert_eq!(run_shapes(&handler), vec![(0, 0, 2, 0, 0)]);
         let p0 = placeholder_cell(&handler, (0, 0)).expect("cell (0,0) shows an image");
         assert_eq!(p0.image_id, 42, "Cell (0,0) should reference image_id=42");
@@ -7556,12 +7563,17 @@ mod tests {
         handler.handle_kitty_graphics(cmd);
     }
 
-    /// Whether the active screen's visible window shows a cell of image `id`.
+    /// Whether the active screen's visible window lists a placement of image `id`
+    /// or a placeholder run that shows it.
     fn visible_shows_image(handler: &TerminalHandler, id: u64) -> bool {
         handler
-            .visible_image_placements_extended(0, 0)
+            .buffer()
+            .placements_in_window(0, 0)
             .iter()
-            .any(|p| p.as_ref().is_some_and(|p| p.image_id == id))
+            .any(|p| p.image_id == id)
+            || placeholder_runs(handler)
+                .iter()
+                .any(|run| run.image_id == id)
     }
 
     fn delete_all_cmd() -> KittyGraphicsCommand {
@@ -8646,7 +8658,7 @@ mod tests {
     }
 
     // ── Render-time positioning of virtual-parent relative
-    //    children in `visible_image_placements_extended` ──────────────────
+    //    children in the resolved placement list ──────────────────
 
     /// Grow the buffer to at least `rows` rows by driving `rows - 1` line
     /// feeds down column 0, from the buffer's initial single row. Used so
@@ -8774,26 +8786,6 @@ mod tests {
             .expect("a relative-to-virtual anchor is always accepted")
     }
 
-    /// Find every cell in `placements` carrying `image_id`, returning
-    /// `(min_row, min_col)` among them, or `None` if no such cell exists.
-    fn min_row_col_for_image(
-        placements: &[Option<freminal_buffer::image_store::ImagePlacement>],
-        term_width: usize,
-        image_id: u64,
-    ) -> Option<(usize, usize)> {
-        let mut result: Option<(usize, usize)> = None;
-        for (idx, cell) in placements.iter().enumerate() {
-            let Some(p) = cell else { continue };
-            if p.image_id != image_id {
-                continue;
-            }
-            let row = idx / term_width;
-            let col = idx % term_width;
-            result = Some(result.map_or((row, col), |(r, c)| (r.min(row), c.min(col))));
-        }
-        result
-    }
-
     #[test]
     fn virtual_parent_child_positioned_at_offset_from_placeholder_min() {
         let (mut handler, _rx) = kitty_handler();
@@ -8808,16 +8800,9 @@ mod tests {
         // Child (99, 0), a single cell, stored with H=1, V=1.
         store_virtual_child(&mut handler, 99, (42, 0), (1, 1));
 
-        let term_width = handler.win_size().0;
-        let placements = handler.visible_image_placements_extended(0, 0);
-
-        let (row, col) = min_row_col_for_image(&placements, term_width, 99)
-            .expect("child (99) should be injected");
-        assert_eq!(row, 3, "child row = parent min row (2) + V=1");
-        assert_eq!(col, 6, "child col = parent min col (5) + H=1");
-
-        // The snapshot's placement list resolves the same child to the same
-        // cell, from the same placeholder cells.
+        // The snapshot's placement list resolves the child from the parent's
+        // placeholder cells: row = parent min row (2) + V=1, col = parent min
+        // col (5) + H=1.
         let resolved = resolved_placement(&handler, 99).expect("child resolves in the list");
         assert_eq!(resolved_origin(&resolved), (RowNumber::new(3), 6));
     }
@@ -8833,13 +8818,12 @@ mod tests {
         // Child with H=0, V=0.
         store_virtual_child(&mut handler, 99, (42, 0), (0, 0));
 
-        let term_width = handler.win_size().0;
-        let placements = handler.visible_image_placements_extended(0, 0);
-
-        let (row, col) = min_row_col_for_image(&placements, term_width, 99)
-            .expect("child (99) should be injected");
-        assert_eq!(row, 2, "H=0,V=0: child row = parent min row");
-        assert_eq!(col, 5, "H=0,V=0: child col = parent min col");
+        let resolved = resolved_placement(&handler, 99).expect("child resolves in the list");
+        assert_eq!(
+            resolved_origin(&resolved),
+            (RowNumber::new(2), 5),
+            "H=0,V=0: the child sits on the parent's minimum row and column"
+        );
     }
 
     #[test]
@@ -8853,13 +8837,6 @@ mod tests {
         register_virtual(&mut handler, 42, 0);
         store_virtual_child(&mut handler, 99, (42, 0), (1, 1));
 
-        let term_width = handler.win_size().0;
-        let placements = handler.visible_image_placements_extended(0, 0);
-
-        assert!(
-            min_row_col_for_image(&placements, term_width, 99).is_none(),
-            "child of a fully-scrolled-off parent must not be injected"
-        );
         assert!(
             resolved_placement(&handler, 99).is_none(),
             "nor listed: its parent's placeholder cells are not in the window"
@@ -8871,11 +8848,10 @@ mod tests {
     }
 
     #[test]
-    fn real_parent_child_not_double_injected() {
-        // A real-parent relative child is already stamped into the buffer
-        // at placement time; its anchor is relative to a placement (not a
-        // virtual placement), so `inject_virtual_parent_relatives` must skip
-        // it entirely rather than moving or duplicating it.
+    fn real_parent_child_is_listed_once_where_it_was_placed() {
+        // A real-parent relative child follows its parent through a
+        // relative-to-placement anchor, not a virtual one: it is listed exactly
+        // once, at its parent's origin plus the offset.
         let (mut handler, rx) = kitty_handler();
         grow_buffer_rows(&mut handler, 3);
 
@@ -8883,25 +8859,20 @@ mod tests {
         handler.buffer_mut().set_cursor_pos(Some(0), Some(0));
         place_at_cursor(&mut handler, &rx, 42);
 
-        // Child image 99 at H=1, V=1 from it: stamped once, at (1, 1).
+        // Child image 99 at H=1, V=1 from it.
         let _ = place_relative_child_at(&mut handler, &rx, 99, 42, (1, 1));
 
-        let term_width = handler.win_size().0;
-        let placements = handler.visible_image_placements_extended(0, 0);
-
-        let matches: Vec<(usize, usize)> = placements
+        let listed: Vec<_> = handler
+            .buffer()
+            .placements_in_window(0, 0)
             .iter()
-            .enumerate()
-            .filter_map(|(idx, cell)| {
-                cell.as_ref()
-                    .filter(|p| p.image_id == 99)
-                    .map(|_| (idx / term_width, idx % term_width))
-            })
+            .filter(|p| p.image_id == 99)
+            .map(resolved_origin)
             .collect();
         assert_eq!(
-            matches,
-            vec![(1, 1)],
-            "real-parent child must remain exactly where it was stamped, not moved/duplicated"
+            listed,
+            vec![(RowNumber::new(1), 1)],
+            "the real-parent child is listed once, at the parent's origin plus (1, 1)"
         );
     }
 
@@ -8915,14 +8886,10 @@ mod tests {
 
         // First position: parent placeholder at (2, 5).
         stamp_parent_placeholder_block(&mut handler, 42, 0, 2, 5, 1, 1);
-        let term_width = handler.win_size().0;
-        let placements_before = handler.visible_image_placements_extended(0, 0);
-        let (row_before, col_before) = min_row_col_for_image(&placements_before, term_width, 99)
-            .expect("child should be injected at first parent position");
-        assert_eq!((row_before, col_before), (2, 6), "child follows H=1,V=0");
         assert_eq!(
             resolved_origin(&resolved_placement(&handler, 99).expect("listed")),
-            (RowNumber::new(2), 6)
+            (RowNumber::new(2), 6),
+            "child follows H=1,V=0"
         );
 
         // Simulate scroll/reflow moving the parent's placeholder cell to a
@@ -8932,18 +8899,10 @@ mod tests {
         handler.handle_data(b"x");
         stamp_parent_placeholder_block(&mut handler, 42, 0, 7, 1, 1, 1);
 
-        let placements_after = handler.visible_image_placements_extended(0, 0);
-        let (row_after, col_after) = min_row_col_for_image(&placements_after, term_width, 99)
-            .expect("child should be injected at new parent position");
-        assert_eq!(
-            (row_after, col_after),
-            (7, 2),
-            "child must be re-derived from the parent's new position, not cached"
-        );
         assert_eq!(
             resolved_origin(&resolved_placement(&handler, 99).expect("listed")),
             (RowNumber::new(7), 2),
-            "the list follows the parent too"
+            "the child is re-derived from the parent's new position, not cached"
         );
     }
 

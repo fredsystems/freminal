@@ -580,9 +580,19 @@ fn a_late_mark_changes_the_tile_a_placeholder_shows() {
     // Cell (0, 1): the row mark names row 0 and, with nothing to its left to
     // continue from, column 0.
     let tile = |state: &TerminalState| {
-        state.handler.visible_image_placements(0)[1]
-            .as_ref()
-            .map(|p| (p.image_id, p.row_in_image, p.col_in_image))
+        state
+            .handler
+            .buffer()
+            .placeholder_runs_in_window(0, 0)
+            .iter()
+            .find(|run| run.origin_col <= 1 && 1 < run.origin_col + run.len)
+            .map(|run| {
+                (
+                    run.image_id,
+                    run.tile_row,
+                    run.tile_col + (1 - run.origin_col),
+                )
+            })
     };
     assert_eq!(tile(&state), Some((1, 0, 0)));
 

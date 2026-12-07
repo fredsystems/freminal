@@ -34,15 +34,6 @@ type FlattenResult = (
     Arc<Vec<u8>>,
 );
 
-/// Image data collected from the visible window for a snapshot.
-///
-/// First element: map of referenced images (keyed by ID).
-/// Second element: per-cell placement vector (parallel to `visible_chars`).
-type VisibleImages = (
-    Arc<HashMap<u64, InlineImage>>,
-    Arc<Vec<Option<ImagePlacement>>>,
-);
-
 /// The snapshot's resolved-placement list, its Unicode placeholder runs, and
 /// the state they were built from.
 ///
@@ -82,7 +73,7 @@ use crate::state::{TerminalSections, internal::TerminalState};
 use crate::terminal_handler::PtyResizeSend;
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::CommandBlocksGeneration;
-use freminal_buffer::image_store::{ImagePlacement, InlineImage};
+use freminal_buffer::image_store::InlineImage;
 use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
 
 use freminal_common::buffer_states::command_block::CommandBlock;
@@ -1059,12 +1050,7 @@ impl TerminalEmulator {
         // After the row epochs above: the image caches are keyed on them.
         let (image_placements, image_placeholder_runs) =
             self.snapshot_image_placements(scroll_offset, extra_rows, &row_epochs);
-        let (images, visible_image_placements) = self.collect_visible_images(
-            scroll_offset,
-            extra_rows,
-            &image_placements,
-            &image_placeholder_runs,
-        );
+        let images = self.collect_visible_images(&image_placements, &image_placeholder_runs);
 
         // An `Arc` clone of the cluster table's entries. The table is
         // append-only, so a fresh view resolves every id in `visible_chars`,
@@ -1121,7 +1107,6 @@ impl TerminalEmulator {
             images,
             image_placements,
             image_placeholder_runs,
-            visible_image_placements,
             visible_line_widths,
             cursor_color_override: self.internal.handler.cursor_color_override(),
             pointer_shape: self.internal.handler.pointer_shape(),
@@ -1305,41 +1290,27 @@ impl TerminalEmulator {
         }
     }
 
-    /// Build the image map and placement vector for the visible window.
+    /// Build the image map for the visible window.
     ///
-    /// Returns `(images, placements)` — both wrapped in `Arc` for cheap
-    /// snapshot cloning.  The image map holds every image a cell of the window
-    /// carries **or** an entry of `image_placements` names; the placement
-    /// vector is the per-cell one.  The common case (no images) returns empty
-    /// containers with zero allocation.
+    /// The map holds every image an entry of `image_placements` or a run of
+    /// `placeholder_runs` names, wrapped in `Arc` for cheap snapshot cloning.
+    /// The common case (no images) returns an empty map with zero allocation.
     fn collect_visible_images(
         &self,
-        scroll_offset: usize,
-        extra_rows: usize,
         image_placements: &[ResolvedPlacement],
         placeholder_runs: &[PlaceholderRun],
-    ) -> VisibleImages {
-        let buffer = self.internal.handler.buffer();
-        let has_cells =
-            !placeholder_runs.is_empty() || buffer.has_visible_images(scroll_offset, extra_rows);
-        if !has_cells && image_placements.is_empty() {
-            return (Arc::new(HashMap::new()), Arc::new(Vec::new()));
+    ) -> Arc<HashMap<u64, InlineImage>> {
+        if placeholder_runs.is_empty() && image_placements.is_empty() {
+            return Arc::new(HashMap::new());
         }
 
-        let placements = if has_cells {
-            buffer.visible_image_placements_with_runs(scroll_offset, extra_rows, placeholder_runs)
-        } else {
-            Vec::new()
-        };
-
-        // Collect only the images actually referenced by a visible cell or a
-        // listed placement so the snapshot doesn't grow without bound.
+        // Collect only the images a listed placement or a run names so the
+        // snapshot doesn't grow without bound.
         let image_store = self.internal.handler.buffer().image_store();
         let mut img_map: HashMap<u64, InlineImage> = HashMap::new();
-        let cell_ids = placements.iter().flatten().map(|p| p.image_id);
         let listed_ids = image_placements.iter().map(|p| p.image_id);
         let run_ids = placeholder_runs.iter().map(|run| run.image_id);
-        for id in cell_ids.chain(listed_ids).chain(run_ids) {
+        for id in listed_ids.chain(run_ids) {
             if let std::collections::hash_map::Entry::Vacant(entry) = img_map.entry(id)
                 && let Some(img) = image_store.get(id)
             {
@@ -1347,7 +1318,7 @@ impl TerminalEmulator {
             }
         }
 
-        (Arc::new(img_map), Arc::new(placements))
+        Arc::new(img_map)
     }
 }
 
@@ -2255,7 +2226,6 @@ mod tests {
         // depending on whether the image was successfully decoded and placed.
         // We primarily verify the code path doesn't panic.
         let _ = snap.images;
-        let _ = snap.visible_image_placements;
     }
 
     // ── build_snapshot: blink detection ──────────────────────────────────────
@@ -2794,18 +2764,6 @@ mod tests {
         assert!(
             snap.images.contains_key(&42),
             "the image a run names is in the snapshot's image map"
-        );
-        let cells: Vec<usize> = snap
-            .visible_image_placements
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.is_some())
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(
-            cells,
-            vec![23, 24],
-            "the runs are in the per-cell vector too"
         );
     }
 

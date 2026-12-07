@@ -4,8 +4,8 @@
 // https://opensource.org/licenses/MIT.
 
 //! Tests: Unicode placeholders resolved from cell text into runs, the runs'
-//! share of the per-row render basis, their rasterization into the per-cell
-//! vector, and virtual-parent origins taken from them.
+//! share of the per-row render basis, and virtual-parent origins taken from
+//! them.
 //!
 //! The cells here hold U+10EEEE text written through the buffer's ordinary
 //! insert path, with the image id in the foreground colour and the placement id
@@ -239,13 +239,11 @@ fn without_a_virtual_placement_nothing_is_drawn_until_one_is_registered() {
     put_block(&mut buf, (4, 0), (1, 2), IMG, NO_PID);
     let before = epochs(&mut buf);
     assert!(runs(&buf).is_empty(), "no virtual placement, no run");
-    assert!(!buf.has_visible_images(0, 0));
 
     register(&mut buf, (42, 0), (2, 1));
     let after = epochs(&mut buf);
 
     assert_eq!(runs(&buf).len(), 2);
-    assert!(buf.has_visible_images(0, 0), "a run counts as an image");
     assert_eq!(
         bumped(&before, &after),
         vec![1, 4],
@@ -384,101 +382,6 @@ fn the_underline_colour_selects_among_several_virtual_placements() {
         vec![a, b, b],
         "id 0 names the most recently created virtual placement"
     );
-}
-
-// ----- the per-cell raster ---------------------------------------------------------
-
-/// What stamping a placeholder cell of this tile produced.
-fn stamped(
-    image_id: u64,
-    (tile_row, tile_col): (usize, usize),
-    placement_id: u32,
-    instance: PlacementInstance,
-) -> ImagePlacement {
-    ImagePlacement {
-        image_id,
-        col_in_image: tile_col,
-        row_in_image: tile_row,
-        protocol: ImageProtocol::Kitty,
-        image_number: None,
-        placement_id: Some(placement_id),
-        z_index: 0,
-        source_crop: None,
-        placement_instance: instance.get(),
-        subcell_offset: None,
-    }
-}
-
-#[test]
-fn the_raster_holds_what_stamping_the_same_block_would() {
-    let mut buf = screen(8, 5);
-    let instance = register(&mut buf, (42, 3), (3, 2));
-    put_block(
-        &mut buf,
-        (1, 2),
-        (2, 3),
-        IMG,
-        TerminalColor::PaletteIndex(3),
-    );
-
-    let cells = buf.visible_image_placements(0);
-
-    let mut expected: Vec<Option<ImagePlacement>> = vec![None; 8 * 5];
-    for row in 0..2 {
-        for col in 0..3 {
-            expected[(1 + row) * 8 + 2 + col] = Some(stamped(42, (row, col), 3, instance));
-        }
-    }
-    assert_eq!(cells, expected);
-}
-
-#[test]
-fn the_raster_uses_the_virtual_placements_own_placement_id() {
-    let mut buf = screen(8, 3);
-    let instance = register(&mut buf, (42, 5), (1, 1));
-    put_block(&mut buf, (0, 0), (1, 1), IMG, NO_PID);
-
-    let cells = buf.visible_image_placements(0);
-
-    assert_eq!(cells[0], Some(stamped(42, (0, 0), 5, instance)));
-}
-
-#[test]
-fn the_raster_keeps_a_cell_that_already_carries_an_image() {
-    let mut buf = screen(8, 3);
-    let instance = register(&mut buf, (42, 0), (2, 1));
-    buf.set_image_cell_at(
-        0,
-        0,
-        ImagePlacement {
-            image_id: 9,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        },
-        FormatTag::default(),
-    );
-    let run = PlaceholderRun {
-        image_id: 42,
-        virtual_instance: instance,
-        origin_row: buf.placement_window(0, 0).0,
-        origin_col: 0,
-        len: 2,
-        tile_row: 0,
-        tile_col: 0,
-        virtual_size: (2, 1),
-    };
-
-    let cells = buf.visible_image_placements_with_runs(0, 0, &[run]);
-
-    assert_eq!(cells[0].as_ref().map(|p| p.image_id), Some(9));
-    assert_eq!(cells[1], Some(stamped(42, (0, 1), 0, instance)));
 }
 
 // ----- virtual parents -------------------------------------------------------------

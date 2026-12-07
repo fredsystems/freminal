@@ -42,11 +42,12 @@ use super::{
         frame_drain::WindowFocus,
         ligature_shaping::LigatureShaping,
         renderer::{
-            BackgroundFrame, CursorBlinkPhase, CursorDrawParams, CursorImageColors,
+            BackgroundFrame, CellGrid, CursorBlinkPhase, CursorDrawParams, CursorImageColors,
             CursorOnlyDrawInputs, CursorVertRange, FgRenderOptions, FrameDrawInputs, GlRetireQueue,
-            ImageDrawEntry, ImagePalette, ImagePaletteColors, MatchHighlight, PaneBackground,
-            TerminalRenderer, WindowPostRenderer, build_background_instances,
-            build_cursor_verts_only, build_foreground_instances, build_image_verts, gl_facade::Gl,
+            ImageDrawEntry, ImagePalette, ImagePaletteColors, ImageVertsInput, MatchHighlight,
+            PaneBackground, ScreenRows, TerminalRenderer, WindowPostRenderer,
+            build_background_instances, build_cursor_verts_only, build_foreground_instances,
+            build_image_verts, gl_facade::Gl,
         },
         search::{
             SearchBarAction, matches_to_highlights, run_search, scroll_to_match_and_send,
@@ -312,6 +313,65 @@ impl FoldLayout {
     const fn screen_to_rendered(&self, screen_row: usize) -> usize {
         screen_row.saturating_add(self.render_skip)
     }
+
+    /// Map a snapshot row to its signed on-screen row: the same fold,
+    /// scrolled-off-row and extra-row translation as
+    /// [`Self::rendered_to_screen`] applied to
+    /// [`RowMap::snapshot_to_rendered`], except that a row scrolled off the
+    /// top answers a negative screen row instead of `None`.
+    ///
+    /// `None` is a row a fold hides. A negative `snap_row` is a row above the
+    /// snapshot window; folds never reach above it, so such a row sits that
+    /// many rendered rows above the first rendered row. Anything positioned
+    /// from a row (an image whose top is above the screen) needs where the row
+    /// is even when it is not visible.
+    pub(super) fn snapshot_to_screen(&self, snap_row: i64) -> Option<i64> {
+        let rendered = if snap_row < 0 {
+            snap_row
+        } else {
+            let in_window = snap_row.value_as::<usize>().ok()?;
+            self.row_map
+                .snapshot_to_rendered(in_window)?
+                .value_as::<i64>()
+                .ok()?
+        };
+        let skipped = self.render_skip.value_as::<i64>().ok()?;
+        Some(rendered.saturating_sub(skipped))
+    }
+}
+
+/// Build the image quads of one pane from the snapshot's placement list and
+/// placeholder runs, placed through the layout's snapshot-to-screen row
+/// mapping so each image lands on the screen row its origin row's text does.
+fn build_pane_image_verts(
+    snap: &TerminalSnapshot,
+    layout: &FoldLayout,
+    (cell_width, cell_height): (u32, u32),
+    verts: &mut Vec<f32>,
+    draw_order: &mut Vec<ImageDrawEntry>,
+) {
+    let screen_row_of = |snap_row: i64| layout.snapshot_to_screen(snap_row);
+    let rows = ScreenRows {
+        window_start: snap.row_number_at(layout.flat_window_start),
+        window_rows: snap.term_height.saturating_add(snap.window_extra_rows),
+        screen_row_of: &screen_row_of,
+    };
+    build_image_verts(
+        &ImageVertsInput {
+            placements: &snap.image_placements,
+            runs: &snap.image_placeholder_runs,
+            images: &snap.images,
+            rows: &rows,
+            grid: CellGrid {
+                cols: snap.term_width,
+                rows: snap.term_height,
+                cell_width,
+                cell_height,
+            },
+        },
+        verts,
+        draw_order,
+    );
 }
 
 /// Resolve a pointer position in the command-block gutter to the
@@ -4098,12 +4158,10 @@ impl FreminalTerminalWidget {
                         &snap.resolved_colors,
                         &mut rs_ref.fg_instances,
                     );
-                    build_image_verts(
-                        &snap.visible_image_placements,
-                        &snap.images,
-                        snap.term_width,
-                        cell_w,
-                        cell_h,
+                    build_pane_image_verts(
+                        snap,
+                        &layout,
+                        (cell_w, cell_h),
                         &mut rs_ref.image_verts,
                         &mut rs_ref.image_draw_order,
                     );
@@ -4125,7 +4183,7 @@ impl FreminalTerminalWidget {
                         ));
                     // Overwrite each animated image's pixels with the frame
                     // currently selected by the GUI-side wall-clock playback
-                    // clock. `build_image_verts` above only reads
+                    // clock. `build_pane_image_verts` above only reads
                     // frame-invariant display dims, so only the texture-upload
                     // path (which reads `img.pixels`) needs the swapped frame.
                     for (id, img) in &mut rs_ref.snap_images {
@@ -8543,6 +8601,198 @@ mod gutter_hover_trigger_tests {
             cell_h,
         );
         assert_eq!(rows, None);
+    }
+}
+
+#[cfg(test)]
+mod image_row_mapping_tests {
+    //! Images are placed through the same snapshot-to-screen row mapping as
+    //! text: a fold above an image and extra window rows both move the screen
+    //! row the text of the image's origin row lands on, and the image follows.
+    use super::*;
+    use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+    use freminal_terminal_emulator::{
+        AnimationControl, ImageLayer, ImagePixelFormat, ImageSizeMode, ImageUsageHint,
+        PlaceholderRun, PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement,
+        RowClip,
+    };
+    use std::collections::{HashMap, HashSet};
+    use std::time::SystemTime;
+
+    const CELL_W: u32 = 8;
+    const CELL_H: u32 = 16;
+    const EPS: f32 = 1e-4;
+
+    /// A 6-row snapshot over a 20-row buffer at the live bottom with four
+    /// extra window rows (the window is buffer rows 10..20), a finished block
+    /// whose output is buffer rows 14..=16, and image 7 in the image map.
+    fn snapshot_with_block() -> (TerminalSnapshot, CommandBlockId) {
+        let mut snap = TerminalSnapshot::empty();
+        snap.term_width = 80;
+        snap.term_height = 6;
+        snap.total_rows = 20;
+        snap.window_extra_rows = 4;
+        let id = CommandBlockId::next();
+        let block = CommandBlock {
+            id,
+            fid: "t".to_owned(),
+            prompt_start_row: RowNumber::new(13),
+            command_start_row: Some(RowNumber::new(13)),
+            output_start_row: Some(RowNumber::new(14)),
+            end_row: Some(RowNumber::new(16)),
+            exit_code: Some(0),
+            cwd: None,
+            started_at: SystemTime::UNIX_EPOCH,
+            executed_at: Some(SystemTime::UNIX_EPOCH),
+            finished_at: Some(SystemTime::UNIX_EPOCH),
+        };
+        snap.command_blocks = Arc::from(vec![block]);
+        let image = InlineImage {
+            id: 7,
+            pixels: Arc::new(vec![0u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: CELL_W,
+            height_px: CELL_H * 2,
+            display_cols: 1,
+            display_rows: 2,
+            size_mode: ImageSizeMode::ExplicitCells,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        };
+        snap.images = Arc::new(HashMap::from([(7, image)]));
+        (snap, id)
+    }
+
+    /// A one-column placement of image 7, `rows` rows tall, whose origin is
+    /// buffer row `origin_row`.
+    fn placement_at(origin_row: u64, rows: u32) -> ResolvedPlacement {
+        ResolvedPlacement {
+            instance: PlacementInstance::new(),
+            image_id: 7,
+            layer: ImageLayer::from_z(0),
+            z_index: 0,
+            origin_row: RowNumber::new(origin_row),
+            origin_col: 0,
+            size: PlacementSize {
+                cols: 1,
+                rows,
+                mode: ImageSizeMode::ExplicitCells,
+            },
+            source_crop: None,
+            subcell_offset: None,
+            clip: RowClip::default(),
+            revision: PlacementsGeneration::default(),
+        }
+    }
+
+    /// The vertices the pane builds for `snap` under `layout`.
+    fn pane_verts(snap: &TerminalSnapshot, layout: &FoldLayout) -> Vec<f32> {
+        let mut verts = Vec::new();
+        let mut draw_order = Vec::new();
+        build_pane_image_verts(snap, layout, (CELL_W, CELL_H), &mut verts, &mut draw_order);
+        verts
+    }
+
+    /// `[y0, y1]` of the first quad of `verts` (vertex 0's `y`, vertex 4's `y`).
+    fn first_quad_y(verts: &[f32]) -> [f32; 2] {
+        [verts[1], verts[17]]
+    }
+
+    fn assert_near(got: [f32; 2], want: [f32; 2]) {
+        for (g, w) in got.iter().zip(want.iter()) {
+            assert!((g - w).abs() < EPS, "got {got:?}, want {want:?}");
+        }
+    }
+
+    /// The screen row the text of snapshot row `snap_row` is drawn on, by the
+    /// mapping the shaped lines, search highlights and selection use.
+    fn text_screen_row(layout: &FoldLayout, snap_row: usize) -> usize {
+        layout
+            .rendered_to_screen(layout.row_map.snapshot_to_rendered(snap_row).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn an_image_below_a_fold_with_extra_rows_is_on_the_screen_row_of_its_origin_text() {
+        let (mut snap, block) = snapshot_with_block();
+        // Buffer row 18 is snapshot row 8 (the window starts at row 10).
+        snap.image_placements = Arc::from(vec![placement_at(18, 1)]);
+        let folded = HashSet::from([block]);
+        let layout = FoldLayout::new(&snap, &folded);
+        assert_eq!(layout.flat_window_start, 10);
+        assert_eq!(
+            layout.row_map.ranges().len(),
+            1,
+            "setup: the block is folded"
+        );
+
+        let row = text_screen_row(&layout, 8);
+        assert_eq!(row, 4, "setup: fold and extra rows move the text to row 4");
+        let top = f32::approx_from(row).unwrap() * f32::approx_from(CELL_H).unwrap();
+        // The raw snapshot index (8) would put the image at y = 128.
+        assert_near(first_quad_y(&pane_verts(&snap, &layout)), [top, top + 16.0]);
+    }
+
+    #[test]
+    fn an_image_scrolled_partly_above_the_screen_by_extra_rows_is_clipped_to_the_screen() {
+        let (mut snap, block) = snapshot_with_block();
+        // Buffer rows 11 and 12 are snapshot rows 1 and 2: screen rows -1 and 0.
+        snap.image_placements = Arc::from(vec![placement_at(11, 2)]);
+        let folded = HashSet::from([block]);
+        let layout = FoldLayout::new(&snap, &folded);
+        assert_eq!(layout.snapshot_to_screen(1), Some(-1), "setup");
+
+        let verts = pane_verts(&snap, &layout);
+        assert_near(first_quad_y(&verts), [0.0, 16.0]);
+        // The second of its two rows: the lower half of the texture.
+        assert!((verts[3] - 0.5).abs() < EPS && (verts[19] - 1.0).abs() < EPS);
+    }
+
+    #[test]
+    fn an_image_without_folds_or_extra_rows_is_at_its_snapshot_row() {
+        let (mut snap, _) = snapshot_with_block();
+        snap.window_extra_rows = 0;
+        // The window is buffer rows 14..20; row 15 is snapshot and screen row 1.
+        snap.image_placements = Arc::from(vec![placement_at(15, 1)]);
+        let layout = FoldLayout::new(&snap, &HashSet::new());
+        assert_near(first_quad_y(&pane_verts(&snap, &layout)), [16.0, 32.0]);
+    }
+
+    #[test]
+    fn a_placeholder_run_follows_the_same_row_mapping() {
+        let (mut snap, block) = snapshot_with_block();
+        snap.image_placeholder_runs = Arc::from(vec![PlaceholderRun {
+            image_id: 7,
+            virtual_instance: PlacementInstance::new(),
+            origin_row: RowNumber::new(18),
+            origin_col: 0,
+            len: 1,
+            tile_row: 0,
+            tile_col: 0,
+            virtual_size: (1, 2),
+        }]);
+        let folded = HashSet::from([block]);
+        let layout = FoldLayout::new(&snap, &folded);
+        // The first tile row of a 1x2 virtual placement of a 1x2 image: the top
+        // half of the texture, on the screen row of the run's text (row 4).
+        let verts = pane_verts(&snap, &layout);
+        assert_near(first_quad_y(&verts), [64.0, 80.0]);
+        assert!((verts[3]).abs() < EPS && (verts[19] - 0.5).abs() < EPS);
+    }
+
+    #[test]
+    fn a_row_hidden_by_a_fold_has_no_screen_row() {
+        let (snap, block) = snapshot_with_block();
+        let folded = HashSet::from([block]);
+        let layout = FoldLayout::new(&snap, &folded);
+        // The fold covers snapshot rows 4..=6 and shows one placeholder row at
+        // rendered row 4 (screen row 2 after two rows scroll off the top).
+        assert_eq!(layout.snapshot_to_screen(5), None);
+        assert_eq!(layout.snapshot_to_screen(3), Some(1));
+        assert_eq!(layout.snapshot_to_screen(7), Some(3));
+        assert_eq!(layout.snapshot_to_screen(-2), Some(-4));
     }
 }
 

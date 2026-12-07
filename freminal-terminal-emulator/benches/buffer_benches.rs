@@ -1139,30 +1139,31 @@ fn kitty_emulator_with_image(id: u32) -> TerminalEmulator {
     emulator
 }
 
-/// Number of visible cells in `emulator`'s next snapshot that carry image data.
-fn visible_image_cells(emulator: &mut TerminalEmulator) -> usize {
-    emulator
-        .build_snapshot()
-        .visible_image_placements
+/// Number of image entries in `emulator`'s next snapshot: the listed
+/// placements plus the cells of every placeholder run.
+fn visible_image_entries(emulator: &mut TerminalEmulator) -> usize {
+    let snapshot = emulator.build_snapshot();
+    let run_cells: usize = snapshot
+        .image_placeholder_runs
         .iter()
-        .filter(|cell| cell.is_some())
-        .count()
+        .map(|run| usize::try_from(run.len).unwrap())
+        .sum();
+    snapshot.image_placements.len() + run_cells
 }
 
 /// Assert (outside timing) that `emulator`'s snapshot shows exactly
-/// `expected_cells` image cells, and that it holds image data iff any are
-/// expected, so a benchmark built on the fixture measures what it claims.
-fn assert_image_cells(emulator: &mut TerminalEmulator, expected_cells: usize, what: &str) {
-    let snapshot = emulator.build_snapshot();
-    let cells = snapshot
-        .visible_image_placements
-        .iter()
-        .filter(|cell| cell.is_some())
-        .count();
-    assert_eq!(cells, expected_cells, "{what}: visible image cell count");
+/// `expected_entries` image entries (listed placements plus placeholder-run
+/// cells), and that it holds image data iff any are expected, so a benchmark
+/// built on the fixture measures what it claims.
+fn assert_image_entries(emulator: &mut TerminalEmulator, expected_entries: usize, what: &str) {
     assert_eq!(
-        snapshot.images.is_empty(),
-        expected_cells == 0,
+        visible_image_entries(emulator),
+        expected_entries,
+        "{what}: visible image entry count"
+    );
+    assert_eq!(
+        emulator.build_snapshot().images.is_empty(),
+        expected_entries == 0,
         "{what}: snapshot image map must be non-empty iff images are visible"
     );
 }
@@ -1170,8 +1171,8 @@ fn assert_image_cells(emulator: &mut TerminalEmulator, expected_cells: usize, wh
 // ---------------------------------------------------------------
 // bench_build_snapshot_images
 //
-// `build_snapshot` assembles the per-cell image placements and the image map
-// for the visible window on every call. This group measures that cost with
+// `build_snapshot` assembles the placement list, the placeholder runs and the
+// image map for the visible window on every call. This group measures that cost with
 // 0 / 8 / 64 visible kitty placements (2x1 cells each, laid out on a grid so
 // none overlap and none scroll off) and with one image shown through a 10x5
 // block of Unicode placeholder cells:
@@ -1242,14 +1243,14 @@ fn bench_build_snapshot_images(c: &mut Criterion) {
             let _ = emulator.build_snapshot();
             emulator
         };
-        let expected_cells = count * PLACEMENT_CELLS;
+        let expected_entries = count;
 
         let mut emulator = build();
-        assert_image_cells(&mut emulator, expected_cells, "fixture");
+        assert_image_entries(&mut emulator, expected_entries, "fixture");
         group.bench_function(BenchmarkId::new("clean", count), |b| {
             b.iter(|| std::hint::black_box(emulator.build_snapshot()));
         });
-        assert_image_cells(&mut emulator, expected_cells, "after clean");
+        assert_image_entries(&mut emulator, expected_entries, "after clean");
 
         let mut emulator = build();
         let mut flip = false;
@@ -1260,7 +1261,7 @@ fn bench_build_snapshot_images(c: &mut Criterion) {
                 std::hint::black_box(emulator.build_snapshot())
             });
         });
-        assert_image_cells(&mut emulator, expected_cells, "after text_change");
+        assert_image_entries(&mut emulator, expected_entries, "after text_change");
     }
 
     // One virtual placement shown through a 10x5 block of placeholder cells.
@@ -1273,7 +1274,7 @@ fn bench_build_snapshot_images(c: &mut Criterion) {
             .internal
             .handle_incoming_data(&placeholder_block_payload());
         let _ = emulator.build_snapshot();
-        assert_image_cells(&mut emulator, 50, "placeholder fixture");
+        assert_image_entries(&mut emulator, 50, "placeholder fixture");
 
         let mut flip = false;
         group.bench_function("placeholder/1x10x5", |b| {
@@ -1283,7 +1284,7 @@ fn bench_build_snapshot_images(c: &mut Criterion) {
                 std::hint::black_box(emulator.build_snapshot())
             });
         });
-        assert_image_cells(&mut emulator, 50, "placeholder after text_change");
+        assert_image_entries(&mut emulator, 50, "placeholder after text_change");
     }
 
     group.finish();
@@ -1304,7 +1305,7 @@ fn bench_build_snapshot_images(c: &mut Criterion) {
 //     `p=1..=64`: 64 distinct placement ids.
 //
 // Each case asserts once, outside timing, that the burst leaves 64 placements
-// of 2 cells each visible.
+// visible.
 // ---------------------------------------------------------------
 fn bench_kitty_place(c: &mut Criterion) {
     const PUTS: usize = 64;
@@ -1320,7 +1321,7 @@ fn bench_kitty_place(c: &mut Criterion) {
 
         let mut check = kitty_emulator_with_image(1);
         check.internal.handle_incoming_data(&puts);
-        assert_image_cells(&mut check, PUTS * 2, id);
+        assert_image_entries(&mut check, PUTS, id);
 
         group.bench_function(id, |b| {
             b.iter_batched_ref(
@@ -1371,12 +1372,12 @@ fn bench_insert_text_over_images(c: &mut Criterion) {
     }
 
     let mut fixture = build();
-    assert_image_cells(&mut fixture, 8 * 4 * 2, "fixture");
-    let before = visible_image_cells(&mut fixture);
+    assert_image_entries(&mut fixture, 8, "fixture");
+    let before = visible_image_entries(&mut fixture);
     fixture.internal.handle_incoming_data(&text);
     assert!(
-        visible_image_cells(&mut fixture) <= before,
-        "text must not add image cells"
+        visible_image_entries(&mut fixture) <= before,
+        "text must not add image entries"
     );
 
     let mut group = c.benchmark_group("bench_insert_text_over_images");

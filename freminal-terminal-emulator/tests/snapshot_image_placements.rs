@@ -47,13 +47,6 @@ fn image_map_ids(snap: &TerminalSnapshot) -> Vec<u64> {
     ids
 }
 
-fn cell_placement_count(snap: &TerminalSnapshot) -> usize {
-    snap.visible_image_placements
-        .iter()
-        .filter(|p| p.is_some())
-        .count()
-}
-
 /// The extra rows that pull `origin` into the window of `snap` (taken at the
 /// live bottom).
 fn extra_rows_to_reach(snap: &TerminalSnapshot, origin: u64) -> usize {
@@ -114,7 +107,6 @@ fn an_image_only_in_the_extra_rows_reaches_the_snapshot() {
     let plain = emu.build_snapshot();
     assert!(plain.image_placements.is_empty());
     assert!(plain.images.is_empty());
-    assert_eq!(cell_placement_count(&plain), 0);
 
     let extra = extra_rows_to_reach(&plain, origin);
     emu.set_requested_scroll_window(0, extra);
@@ -125,11 +117,6 @@ fn an_image_only_in_the_extra_rows_reaches_the_snapshot() {
         image_map_ids(&snap),
         vec![1],
         "the image data is in the snapshot"
-    );
-    assert_eq!(
-        cell_placement_count(&snap),
-        1,
-        "the per-cell vector covers the extra rows too"
     );
 }
 
@@ -377,7 +364,6 @@ fn deleting_a_parent_removes_its_child_whatever_the_case_of_the_delete() {
         parent_and_child(&mut emu, (2, 1), (1, 1));
         let before = emu.build_snapshot();
         assert_eq!(listed_ids(&before), vec![1, 2], "setup");
-        assert_eq!(cell_placement_count(&before), 2, "setup: both stamped");
 
         emu.handle_incoming_data(format!("\x1b_G{delete}\x1b\\").as_bytes());
         let after = emu.build_snapshot();
@@ -385,11 +371,6 @@ fn deleting_a_parent_removes_its_child_whatever_the_case_of_the_delete() {
         assert!(
             after.image_placements.is_empty(),
             "{delete}: the parent and its child are gone from the list"
-        );
-        assert_eq!(
-            cell_placement_count(&after),
-            0,
-            "{delete}: the child's cells are cleared too"
         );
     }
 }
@@ -431,11 +412,6 @@ fn placeholders_written_as_bytes_are_text_and_make_runs() {
         run_shapes(&snap),
         vec![(1, 0, 2, 0, 0)],
         "the two cells are one run of the image's first tile row"
-    );
-    assert_eq!(
-        cell_placement_count(&snap),
-        2,
-        "the per-cell vector draws them"
     );
     assert_eq!(image_map_ids(&snap), vec![42]);
 }
@@ -500,13 +476,11 @@ fn a_placeholder_written_before_its_virtual_placement_shows_once_it_exists() {
     emu.handle_incoming_data("\x1b[38;5;42m\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}".as_bytes());
     let before = emu.build_snapshot();
     assert!(before.image_placeholder_runs.is_empty());
-    assert_eq!(cell_placement_count(&before), 0);
 
     emu.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,c=4,r=4,i=42,U=1,q=2;AAAA\x1b\\");
     let after = emu.build_snapshot();
 
     assert_eq!(run_shapes(&after), vec![(0, 0, 2, 0, 0)]);
-    assert_eq!(cell_placement_count(&after), 2);
     assert_eq!(after.visible_chars, before.visible_chars);
     assert_ne!(
         after.row_epochs[0], before.row_epochs[0],
