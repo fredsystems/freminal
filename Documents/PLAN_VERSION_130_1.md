@@ -5998,6 +5998,38 @@ unchanged. Tests pin unchanged cells for every case; two capacity tests assert t
 capacity, which relies on `Vec::reserve` from an empty vector allocating exactly the request (true
 of std today; they would need loosening if std's growth strategy changed).
 
+**136.20 re-capture after 136.20b–f (2026-12-07, two interleaved passes, quiet-checked; base `2eb2e1da`
+and HEAD `f573c4e0`, both with the `039efb19` hunks applied uncommitted).** Mean ns with the
+Criterion CI; pass 2 is the re-run delta.
+
+| Row | Base | HEAD | Pass 1 | Pass 2 |
+| --- | ---- | ---- | ------ | ------ |
+| `image_store_insert_at_quota` | 25548.0 [23940.0, 26366.0] | 34720.0 [33417.0, 35286.0] | +35.90% | +29.26% |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_dirty` | 3765600.0 [3725800.0, 3851100.0] | 3430200.0 [3392200.0, 3495200.0] | -8.91% | -10.86% |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean` | 128.0 [126.8, 129.6] | 106.7 [106.5, 107.2] | -16.65% | -15.70% |
+| `bench_build_snapshot/build_snapshot_80x24_dirty` | 12213.0 [12194.0, 12234.0] | 12642.0 [12591.0, 12706.0] | +3.51% | +2.73% |
+| `bench_build_snapshot/build_snapshot_80x24_clean` | 125.8 [125.6, 125.9] | 106.5 [106.1, 106.8] | -15.35% | -16.69% |
+| `bench_build_snapshot/build_snapshot_80x24_partial_dirty` | 5921.8 [5895.0, 5949.9] | 5310.9 [5271.9, 5345.7] | -10.32% | -5.77% |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_cjk` | 11178.0 [11135.0, 11222.0] | 10630.0 [10619.0, 10641.0] | -4.90% | +2.21% |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_combining` | 8737.5 [8726.7, 8748.9] | 8769.2 [8756.3, 8782.2] | +0.36% | -2.37% |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_emoji_zwj_flags` | 9428.6 [9414.9, 9442.6] | 8671.3 [8662.0, 8681.6] | -8.03% | +0.20% |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_mixed` | 13257.0 [13236.0, 13282.0] | 13457.0 [13436.0, 13480.0] | +1.51% | +0.72% |
+| `bench_build_snapshot_images/clean/0` | 127.5 [127.1, 127.9] | 105.8 [105.7, 106.2] | -17.00% | -17.04% |
+| `bench_insert_text_over_images/full_screen_8_placements` | 58330.0 [56542.0, 59072.0] | 50269.0 [48082.0, 51174.0] | -13.82% | -10.63% |
+| `image_animation_tick/tick_8_images_10_frames` | 309.0 [301.5, 311.9] | 340.9 [332.8, 344.3] | +10.34% | +12.80% |
+| `shaping_crossframe/shape_visible_identical_redraw` | 8489.6 [8280.0, 8689.2] | 8758.8 [8260.1, 9422.2] | +3.17% | +1.12% |
+| `shaping_ligatures/shape_visible/ligatures_off` | 199270.0 [193280.0, 205000.0] | 198670.0 [194110.0, 203580.0] | -0.30% | +1.35% |
+| `shaping_ligatures/shape_visible/ligatures_on` | 566690.0 [555440.0, 579410.0] | 566690.0 [557510.0, 573390.0] | +0.00% | +0.18% |
+| `shaping_ligatures/shape_visible_cache_hit` | 3554.1 [3428.4, 3608.7] | 3446.4 [3391.2, 3510.1] | -3.03% | +1.13% |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50` | 20163.0 [19957.0, 20328.0] | 20406.0 [19810.0, 20941.0] | +1.21% | +8.94% |
+| `shaping_ligatures/shape_visible_clusters` | 543460.0 [539000.0, 547890.0] | 544490.0 [540300.0, 548640.0] | +0.19% | +1.13% |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_mixed` | 45621.0 [43919.0, 46353.0] | 38406.0 [36717.0, 39290.0] | -15.82% | -14.29% |
+
+Over the gate on both passes: `image_store_insert_at_quota` (+35.9%/+29.3%) and
+`image_animation_tick` (+10.3%/+12.8%). One pass only: `shape_visible_partial_dirty_200x50`
+(+1.2%/+8.9%, HEAD CI ±2.8%). Every other row is within the gate or faster; the two shaping rows the
+orchestrator flagged did not confirm (+3.2%/+1.1% and -3.0%/+1.1%).
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"
