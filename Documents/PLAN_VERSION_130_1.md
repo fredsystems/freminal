@@ -6514,7 +6514,8 @@ KP Enter only.
   noise. The gate is 5% (hot path), confirmed on two clean runs; see the gate procedure in
   "137 benchmark record".
 
-**Implemented** (2026-12-06; the benchmark gate is pending a quiet slot). `functional/vt52.rs`
+**Done** (2026-12-06). Gate passed after 137.C9 and the bench methodology change (see
+"137 benchmark record"). `functional/vt52.rs`
 encodes the VT52 key table (137.C8); `TerminalSnapshot::vt52_mode` is copied from a new
 `TerminalHandler::vt52_mode()` accessor (the handler's field is private) in
 `collect_mode_fields`; `TerminalSnapshot::empty()` is `Decanm::Ansi`. No keypad key falls
@@ -6930,6 +6931,29 @@ Change, applied identically to HEAD and to a `/tmp` `git archive` export of `fd2
 Figures for these IDs recorded before this change (the 137.13 baseline and both gate runs)
 do not carry across: the IDs now measure one warm emulator rather than one among many. The
 edit also serves 137.24 and Task 136's 136.20.
+
+**137.13 gate under the new method** (2026-12-06; quiet slot granted, Tasks 136 and 154 paused).
+Base: the `fd237d8c` export with the bench edit; after: `039efb19` (HEAD, with 137.C9). Two
+interleaved pairs of the `bench_build_snapshot` group (`pi13_1`, `pi13_2`), about 43 s per run.
+`uptime`, CPU PSI and `vmstat` were logged before and after every run: 1-minute load 7.1 → 3.5
+and falling, PSI `some avg10` 0.00–0.54, 94–96% idle in every before- and after-state except a
+single 83%-idle sample just before pair 2's base run started; no after-state showed contention,
+so no run was marked contaminated. Per-sample spread is now 0.7–4.0% (it was 12–24%).
+
+| ID                            | After, pair 1 | Change, pair 1         | Change, pair 2         |
+| ----------------------------- | ------------- | ---------------------- | ---------------------- |
+| `80x24_dirty`                 | 12.302 µs     | [−13.2% −12.4% −11.8%] | [−12.1% −11.8% −11.5%] |
+| `80x24_clean`                 | 126.86 ns     | [−2.8% −2.6% −2.3%]    | [−1.3% −1.0% −0.7%]    |
+| `80x24_partial_dirty`         | 5.8154 µs     | [−10.9% −10.1% −9.4%]  | [−6.3% −5.6% −4.8%]    |
+| `80x24_dirty_cjk`             | 11.715 µs     | [−1.8% −1.4% −1.0%]    | [−4.1% −3.7% −3.2%]    |
+| `80x24_dirty_combining`       | 9.0857 µs     | [−5.2% −4.6% −4.0%]    | [−7.2% −6.7% −6.3%]    |
+| `80x24_dirty_emoji_zwj_flags` | 9.6942 µs     | [−2.2% −1.9% −1.5%]    | [−6.1% −5.7% −5.3%]    |
+| `80x24_dirty_mixed`           | 13.456 µs     | [−4.2% −4.0% −3.8%]    | [−4.0% −3.4% −2.6%]    |
+
+**Result: the 137.13 gate passes.** Every ID is faster than the base in both pairs, with
+intervals under ±1%. The size of the speed-up (−12% on `80x24_dirty`, where 137.13 and 137.C9
+change nothing that is timed) says code placement still moves these IDs by several percent
+in either direction; it is recorded, not claimed as an improvement.
 
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
