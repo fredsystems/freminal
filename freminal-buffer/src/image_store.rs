@@ -830,22 +830,26 @@ impl ImageStore {
     }
 
     /// Debug-build check that both running totals equal a recount. Called at
-    /// the end of every method that changes `images`; compiled out of release
-    /// builds.
+    /// the end of every method that changes `images`.
+    #[cfg(debug_assertions)]
     fn debug_assert_totals(&self) {
-        #[cfg(debug_assertions)]
-        {
-            debug_assert_eq!(
-                self.base_bytes,
-                self.recount_base_bytes(),
-                "base byte total drifted from the stored images"
-            );
-            debug_assert_eq!(
-                self.animation_total,
-                self.recount_animation_bytes(),
-                "animation byte total drifted from the stored images"
-            );
-        }
+        debug_assert_eq!(
+            self.base_bytes,
+            self.recount_base_bytes(),
+            "base byte total drifted from the stored images"
+        );
+        debug_assert_eq!(
+            self.animation_total,
+            self.recount_animation_bytes(),
+            "animation byte total drifted from the stored images"
+        );
+    }
+
+    /// In release builds the check is a no-op, so the callers still build.
+    #[cfg(not(debug_assertions))]
+    #[inline]
+    const fn debug_assert_totals(&self) {
+        let _ = self;
     }
 
     /// The animation-frame byte budget (frames 2..N, all images together).

@@ -6431,12 +6431,49 @@ were green at review time.
 - **Verification:** pixel tests for a cell shrink and a cell grow; unit tests that the extent follows
   the cell size for native placements and stays fixed for explicit ones.
 
+- **Design approved (orchestrator, 2026-12-07):**
+  - **Rescale:** `Buffer::rescale_placements(f)` (emulator to buffer, the existing direction) walks
+    the real placements of the active and both parked screens and applies changes through
+    `PlacementStore::update`. The handler's closure (new `terminal_handler/placement_rescale.rs`)
+    re-runs `kitty_placement_size` from the stored mode, given axis, crop or pixel size and offset
+    (the 136.7 put-time formula, so put and rescale agree) and clamps `X`/`Y`. It runs from
+    `handle_resize`, and only when the cell size changed.
+  - **Clip:** `RowClip` converts through pixels at the old cell height, rounded up and clamped.
+  - **Which placements:** chosen by the stored mode alone. Sixel and iTerm2 `NativePixels` follow
+    the cell size. iTerm2 sizes given in any unit are stored as `ExplicitCells` and keep scaling to
+    their cells, because the original `px`/percent is not kept. Documented.
+  - **GUI:** it sends `Resize` when the cell pixel size changed even though the grid did not. The
+    last-sent cell size is kept beside `last_sent_size`, and the resize overlay keeps today's
+    trigger.
+
+#### 136.C31 — Hidden panes are not re-sized on a cell-size-only change (merge with Task 158)
+
+- **Surfaced:** 136.C21 design (orchestrator, 2026-12-07). Task 158's hidden-tab sizing
+  (`freminal/src/gui/hidden_sizing.rs`, `HiddenPaneTarget`, keyed on `last_sent_size`) is on the
+  integration branch, not on this branch. It re-sends only when a hidden pane's grid differs, so after
+  a font or DPI change a hidden tab's images keep the old extent until the tab is shown.
+- **Approach:** at the merge, the hidden-pane path compares the last-sent cell pixel size (the field
+  136.C21 adds beside `last_sent_size`) as well as the grid, and sends `Resize` when either differs.
+  158's `spawn_grid` seeding sets the new field from the same cell size it seeds with.
+- **Verification:** a test that a cell-only change re-sends to a hidden pane, and that an unchanged
+  grid and cell send nothing.
+- **Scheduled:** the orchestrator's merge resolution of this branch into the integration branch (or
+  a follow-up commit there). It cannot be done on this branch, where that code is absent.
+
 #### 136.C22 — A re-put mid-chain placement can push its descendants past the depth cap (R7)
 
 - **Surfaced:** final review R7. The depth check (`graphics_kitty.rs:3117-3125`) counts only the
   parent's chain. Re-putting a named placement that has descendants under a deeper chain leaves them
   unresolvable and undeletable by geometry, with no error.
 - **Approach:** the check adds the re-put placement's subtree height and answers `ETOODEEP`.
+- **kitty (established, behaviour only):** a named re-put reuses the same ref, so its children
+  follow it. Only its ancestors are checked, so too-deep descendants are accepted and silently not
+  drawn.
+- **Maintainer ruling (2026-12-07): follow the spec.** _"If the implementation max depth is
+  exceeded, the terminal must respond with the ETOODEEP error code."_ A re-put that would push any
+  descendant past the maximum answers `ETOODEEP` and leaves the placement and its subtree unchanged.
+  Order: `EINVAL`, `ECYCLE`, `ETOODEEP`. Listed as a documented difference from kitty, with the
+  spec quote as the reason.
 - **Verification:** a test re-putting a placement with descendants under a chain that would exceed
   the cap.
 
@@ -6449,17 +6486,23 @@ were green at review time.
 - **Surfaced:** final review R10 (`unicode_placeholder.rs:281`). A table index up to 296 shifted by
   24 yields ids of 2^32 or more.
 - **Approach:** an index above 255 is treated as absent (the spec defines a byte). Tested.
+- **Done (`d2de424d`):** a third mark whose index is above 255 is absent, so it inherits like a
+  missing one. Tests cover index 255, 256 and 296.
 
 #### 136.C25 — std `try_from` instead of `conv2` (R11)
 
 - **Surfaced:** final review R11 (`kitty_placement_size.rs:59-60`, `unicode_placeholder.rs:70`).
 - **Approach:** `conv2` per `freminal-numeric-conversions`; behaviour unchanged.
+- **Done (`d2de424d`):** `conv2` in `unicode_placeholder.rs`, `kitty_placement_size.rs`,
+  `graphics_iterm2.rs` and `graphics_sixel.rs`. The one `u64::try_from(u128)` stays, with a comment,
+  because conv2 0.4.2 has no `u128` conversions. No other production sites in the Task 136 diff.
 
 #### 136.C26 — `cascade_remove` scans with nothing to remove, and its doc is wrong (R12, R13)
 
 - **Surfaced:** final review R12 and R13 (`placement_store.rs:742-752`). It runs on every line
   feed at scrollback capacity.
 - **Approach:** return early when `roots` is empty, and correct the doc comment.
+- **Done (`d20821bd`):** an early return with no roots, and the doc rewritten. Tested.
 
 #### 136.C28 — Two virtual-removal helpers have no production caller
 
@@ -6469,6 +6512,7 @@ were green at review time.
 - **Approach:** delete them and move their tests to the store-level API they wrap; or keep them
   `#[cfg(test)]` if only tests need the shape.
 - **Scheduling:** this task, with 136.C26.
+- **Done (`4b3be5e2`):** both deleted. Their tests now use `remove_virtual_where`.
 
 #### 136.C29 — `cargo clippy --release` flags `debug_assert_totals`
 
@@ -6477,6 +6521,8 @@ were green at review time.
 - **Approach:** put the whole method behind `cfg(debug_assertions)`, with a release no-op that
   clippy accepts (the same pattern as the placement store's invariant check).
 - **Scheduling:** this task, with 136.C26.
+- **Done:** a `cfg(debug_assertions)` method plus a release `const fn` no-op. Workspace
+  `clippy --release` is clean.
 
 #### 136.C27 — `kitty_graphics.py` steps 17–20 not run in freminal (R14)
 
