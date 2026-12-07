@@ -2364,26 +2364,6 @@ mod tests {
 
     // ── spawn size ───────────────────────────────────────────────────────────
 
-    /// Command-line arguments with nothing set.
-    #[cfg(unix)]
-    fn empty_args() -> Args {
-        Args {
-            shell: None,
-            show_all_debug: false,
-            write_logs_to_file: None,
-            config: None,
-            hide_menu_bar: false,
-            working_directory: None,
-            app_id: None,
-            hold: false,
-            recording_path: None,
-            layout: None,
-            layout_vars: Vec::new(),
-            command: Vec::new(),
-            execute: Vec::new(),
-        }
-    }
-
     /// `TerminalEmulator::new` builds its model at the size it spawns the child
     /// with, through a real PTY spawn: the first snapshot reports the spawn
     /// grid rather than the default one.  The cell size the state derives from
@@ -2417,7 +2397,7 @@ mod tests {
         };
 
         let (mut emu, _pty_rx) =
-            TerminalEmulator::new(&empty_args(), None, initial_size, 0, spawn_env)
+            TerminalEmulator::new(&Args::default(), None, initial_size, 0, spawn_env)
                 .expect("spawn a PTY child");
 
         assert_eq!(emu.win_size(), (132, 43));

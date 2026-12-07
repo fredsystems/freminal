@@ -978,6 +978,20 @@ pub(super) mod spawn_recorder {
     }
 }
 
+/// The grid a freshly spawned pane reports as sent to its child, as columns
+/// then rows.
+///
+/// The model falls back to the default grid when either axis of the spawn size
+/// is zero, so nothing matching was sent to the child: that case reports
+/// `(0, 0)` ("nothing sent") rather than a half-real grid.
+const fn reported_spawn_grid(initial_size: &FreminalTerminalSize) -> (usize, usize) {
+    if initial_size.width == 0 || initial_size.height == 0 {
+        (0, 0)
+    } else {
+        (initial_size.width, initial_size.height)
+    }
+}
+
 /// Spawn a new PTY-backed terminal and its consumer thread.
 ///
 /// Creates a `TerminalEmulator`, sets the given theme and initial cursor
@@ -1001,7 +1015,7 @@ pub fn spawn_pty_tab(
 ) -> Result<TabChannels> {
     #[cfg(test)]
     spawn_recorder::record(&tab_cfg.spawn);
-    let spawn_grid = (initial_size.width, initial_size.height);
+    let spawn_grid = reported_spawn_grid(&initial_size);
     let (mut terminal, pty_read_rx) = TerminalEmulator::new(
         args,
         Some(scrollback_limit),
@@ -3531,12 +3545,10 @@ mod tests {
         );
     }
 
-    /// `spawn_pty_tab` records the grid it starts the child at, as columns then
-    /// rows, so the pane's first-frame size matches the PTY. The two axes
-    /// differ here so a swapped pair cannot pass.
+    /// Spawns a trivial child through `spawn_pty_tab` at `initial_size` and
+    /// returns the grid the tab reports.
     #[cfg(unix)]
-    #[test]
-    fn spawn_pty_tab_reports_the_spawn_grid_as_columns_then_rows() {
+    fn spawn_grid_for(initial_size: FreminalTerminalSize) -> (usize, usize) {
         let command = [
             String::from("/bin/sh"),
             String::from("-c"),
@@ -3554,12 +3566,7 @@ mod tests {
                 host_capabilities: HostCapabilities::default(),
             },
             &Arc::new(OnceLock::new()),
-            FreminalTerminalSize {
-                width: 132,
-                height: 43,
-                pixel_width: 132 * 7,
-                pixel_height: 43 * 15,
-            },
+            initial_size,
             PtyTabConfig {
                 spawn: PaneSpawnChoice {
                     program: PaneProgram::Command(&command),
@@ -3576,7 +3583,44 @@ mod tests {
             },
         )
         .expect("spawn a PTY child");
+        channels.spawn_grid
+    }
 
-        assert_eq!(channels.spawn_grid, (132, 43));
+    /// `spawn_pty_tab` records the grid it starts the child at, as columns then
+    /// rows, so the pane's first-frame size matches the PTY. The two axes
+    /// differ here so a swapped pair cannot pass.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_pty_tab_reports_the_spawn_grid_as_columns_then_rows() {
+        let grid = spawn_grid_for(FreminalTerminalSize {
+            width: 132,
+            height: 43,
+            pixel_width: 132 * 7,
+            pixel_height: 43 * 15,
+        });
+
+        assert_eq!(grid, (132, 43));
+    }
+
+    /// A zero axis makes the model start at the default grid, so nothing
+    /// matching was sent: the reported grid is `(0, 0)`, not the non-zero axis.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_pty_tab_reports_no_grid_when_an_axis_is_zero() {
+        let zero_width = spawn_grid_for(FreminalTerminalSize {
+            width: 0,
+            height: 43,
+            pixel_width: 0,
+            pixel_height: 43 * 15,
+        });
+        let zero_height = spawn_grid_for(FreminalTerminalSize {
+            width: 132,
+            height: 0,
+            pixel_width: 132 * 7,
+            pixel_height: 0,
+        });
+
+        assert_eq!(zero_width, (0, 0));
+        assert_eq!(zero_height, (0, 0));
     }
 }

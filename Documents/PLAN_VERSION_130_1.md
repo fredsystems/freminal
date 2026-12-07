@@ -7776,6 +7776,10 @@ its no-flag value, with a test that `Args::default()` equals parsing `["freminal
 `freminal-common`, where clap is available); `interface.rs`'s `empty_args()` becomes
 `Args::default()`. Verification: as 158.2. Prohibitions: no CLI behaviour change.
 
+**Done (2026-12-07).** `reported_spawn_grid` (extracted to keep `spawn_pty_tab` under the line
+limit) returns `(0, 0)` on a zero axis, with a real-PTY test; `Args` derives `Default`, `PartialEq`
+and `Eq`, pinned equal to parsing a bare `freminal`; the emulator test uses `Args::default()`.
+
 #### 158.C1 — A pane reports no cell size until it is first shown
 
 Surface: 158.1 audit. Impact: `cell_size_knowledge` starts `Unknown`
