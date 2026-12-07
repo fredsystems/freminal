@@ -6030,6 +6030,29 @@ Over the gate on both passes: `image_store_insert_at_quota` (+35.9%/+29.3%) and
 (+1.2%/+8.9%, HEAD CI ±2.8%). Every other row is within the gate or faster; the two shaping rows the
 orchestrator flagged did not confirm (+3.2%/+1.1% and -3.0%/+1.1%).
 
+**136.20g attribution of the two remaining rows** (frame-pointer profiles plus a counting `malloc`
+shim; data under `target/bench136/profile/h2` and the base worktree's `target/profile/b2`):
+
+- `image_store_insert_at_quota`: the timed region is 13% insert and 86% store drop on base, and 0.3%
+  and 99.5% on HEAD. Insert went from 3367 ns to 99 ns; drop went from 22042 ns to 34553 ns. Allocation
+  counts are equal (two per image on both sides), as are instructions (-4%) and LLC misses (-11%);
+  IPC falls from 0.67 to 0.47. Base stores `InlineImage` inline in the table, so the drop walks
+  contiguous memory with two lock-prefixed decrements per image. HEAD stores `Arc<InlineImage>`
+  (needed so a snapshot keeps the exact image it was built from without a deep clone), so each image
+  costs four serialized cold `lock dec`s on separate lines, about 177 cycles more. No production
+  path drops a full store on a hot path. Pane close and RIS are rare. The alternate-screen clear is
+  per TUI launch and the store is normally empty then. ED 2/ED 3, `a=d` and quota eviction remove one
+  image at a time. The per-snapshot images map holds a few warm `Arc`s, and that path is 49-77% faster
+  than base. This is a **bench-shape artefact**: no production fix. A bench-only alternative (drop
+  outside the timing on both sides) is for the maintainer to decide.
+- `image_animation_tick` (+170 cycles, +196 instructions per iteration): `ImageKey::hash` is not
+  inlined (its own symbol, about 38 cycles per hash, SipHash state round-tripping through memory),
+  and the clock map grows from empty on every iteration (about 10 rehashes, `reserve_rehash` about
+  372 cycles on both sides). Fixes: **136.20h** `#[inline]` on `impl Hash for ImageKey`;
+  **136.20i** `tick_image_animations` reserves for the visible image count before its loop (a
+  no-op once capacity suffices). The key stays (screen, id) with the keyed default hasher, because
+  image ids are chosen by the application.
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"
