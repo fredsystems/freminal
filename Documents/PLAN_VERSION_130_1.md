@@ -5931,7 +5931,10 @@ The other findings:
 - **Verification:** tests that a broadcast key and a broadcast paste with a held destination
   follow the ruled option, with the running destinations unaffected, and that a held source
   still closes and sends nothing.
-- **Scheduling:** Task 159 (v0.13.1), after the ruling; the orchestrator is obtaining it.
+- **Ruling (maintainer, 2026-12-07):** option 2. Held destinations are skipped: left out of the
+  broadcast target list, they receive nothing and stay open; a held pane closes only by input
+  aimed at it.
+- **Scheduling:** Task 159 (v0.13.1).
 
 ### Phase 2: activation (2026-12-06)
 
@@ -9786,5 +9789,5 @@ panes in the background, so they hit this more often than before).
 site to `build_tabs_for_window` untested (needs a live event loop); use 137.5's `ShowHarness` if
 Task 137 has merged by then, otherwise a window-creation seam. 158.C9: no test pins where
 `central_body` calls hidden-pane sizing (after the active pane loop). Task 137 merged first, so 158.C7 uses
-137.5's `ShowHarness`. 137.C18: broadcast input to a `--hold` pane whose program has ended (close
-it, or skip it); the maintainer's ruling is recorded in that entry before Task 159 starts.
+137.5's `ShowHarness`. 137.C18: broadcast input skips a `--hold` pane whose program has ended
+(maintainer ruling, option 2; see that entry).
