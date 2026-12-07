@@ -7395,6 +7395,20 @@ source differs (154.1b changed which start source a session or `--layout` start 
 dynamic effect the diff cannot show (a `--recording-path` comparison with `sequence_decoder.py`
 would settle it). Side findings: 158.C1 and 158.C2.
 
+**Session-restore re-check (2026-12-07, static read).** The maintainer starts by session restore,
+and the report predates Task 154, so the comparison was `main` (`9d6a2c18`, equal to `main`'s tip)
+against the integration branch before 154 (`534ce8af`). The restore path is the same on both:
+the session format, `resolve_startup_layout_or_session`, `build_window_from_pending_layout` →
+`build_tabs_for_window` → `build_tab_from_resolved` → `spawn_pane_from_leaf` (every tab spawned
+eagerly, in saved order, at the pre-geometry `compute_initial_size` grid; the active index from the
+saved flag), the frame-1 `pending_geometry` resize (only the active tab follows it), the single
+`Resize` send site (active tab only) and the hidden-tab drain. No commit of Tasks 134, 135, 152,
+153 or 155 touches the session, layout, args, shell-integration or `res/` files. The only
+spawn-visible difference is the PTY's pixel fields (window pixels on `main`, grid × cell on the
+branch), which matters only to a shell that reads pixel size. **The trigger remains unexplained
+by code reading**; the candidates left are the maintainer's binary or saved geometry, or a dynamic
+effect, which a `--recording-path` capture on both builds would settle.
+
 #### 158.2 — The emulator model starts at the spawn size
 
 Scope: `freminal-terminal-emulator/src/state/internal.rs`, `freminal-terminal-emulator/src/interface.rs`,
@@ -7412,6 +7426,10 @@ the real constructor if a PTY spawn is viable in tests, otherwise through `with_
 pinning that `new` uses it); the first snapshot after spawn reports the spawn grid, not 100×100.
 Verification: `cargo xtask test`, `cargo clippy --all-targets --all-features -- -D warnings`.
 Prohibitions: no change to resize semantics, `handle_resize`, `new_headless`, or the GUI.
+
+**Done (2026-12-07).** `TerminalState::with_size` plus `TerminalHandler::with_reported_cell_size`;
+`TerminalEmulator::new` builds its model at the spawn size (real-PTY test at 132×43); 158.C1 folded
+in (spawn cell size answers `CSI 14/16/18 t` before any resize).
 
 #### 158.3 — One pane-grid function for active and hidden panes (no behaviour change)
 
@@ -7523,7 +7541,7 @@ in an in-band resize, while the kernel's window size already holds real pixels; 
 reports 100×100 against the PTY's grid. Scope of fix: the starting-model constructor. Approach:
 158.2's `with_size` records the spawn cell size as `Reported` when the pixel size is non-zero.
 Verification: a pane built at a known size answers `CSI 14 t`, `CSI 16 t` and `CSI 18 t` with
-the spawn values before any resize. Scheduled: folded into 158.2.
+the spawn values before any resize. Scheduled: folded into 158.2. **Fixed in 158.2.**
 
 #### 158.C2 — Loading a layout at runtime spawns every pane at 100×100
 

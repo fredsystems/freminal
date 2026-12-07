@@ -456,17 +456,22 @@ impl TerminalEmulator {
             pane_id,
         )?;
 
+        // The model starts at the size the child was spawned with, so the
+        // first snapshot and the first size query agree with the kernel's
+        // window size instead of the default grid.
+        //
+        // The handler answers queries through the bounded `reply_tx`.  The
+        // state's own `write_tx` carries user input (`TerminalState::write`,
+        // focus events), so it stays on the unbounded user channel: a full
+        // reply queue must never block or drop a keystroke.
+        let mut internal = TerminalState::with_size(reply_tx, scrollback_limit, &initial_size);
+
         send_or_log!(
             write_tx,
             PtyWrite::Resize(initial_size),
             "Failed to send resize to pty"
         );
 
-        // The handler answers queries through the bounded `reply_tx`.  The
-        // state's own `write_tx` carries user input (`TerminalState::write`,
-        // focus events), so it stays on the unbounded user channel: a full
-        // reply queue must never block or drop a keystroke.
-        let mut internal = TerminalState::new(reply_tx, scrollback_limit);
         internal.write_tx = write_tx.clone();
         internal.handler.set_control_tx(write_tx.clone());
         internal.handler.set_reply_budget(queued_reply_bytes);
@@ -2355,6 +2360,73 @@ mod tests {
         // Headless defaults are 100x100
         assert!(w > 0);
         assert!(h > 0);
+    }
+
+    // ── spawn size ───────────────────────────────────────────────────────────
+
+    /// Command-line arguments with nothing set.
+    #[cfg(unix)]
+    fn empty_args() -> Args {
+        Args {
+            shell: None,
+            show_all_debug: false,
+            write_logs_to_file: None,
+            config: None,
+            hide_menu_bar: false,
+            working_directory: None,
+            app_id: None,
+            hold: false,
+            recording_path: None,
+            layout: None,
+            layout_vars: Vec::new(),
+            command: Vec::new(),
+            execute: Vec::new(),
+        }
+    }
+
+    /// `TerminalEmulator::new` builds its model at the size it spawns the child
+    /// with, through a real PTY spawn: the first snapshot reports the spawn
+    /// grid rather than the default one.  The cell size the state derives from
+    /// the spawn size is covered by the `TerminalState::with_size` tests; the
+    /// reply channel here belongs to the PTY writer thread, so it cannot be
+    /// read back.
+    #[cfg(unix)]
+    #[test]
+    fn new_starts_the_model_at_the_spawn_size() {
+        let initial_size = FreminalTerminalSize {
+            width: 132,
+            height: 43,
+            pixel_width: 132 * 7,
+            pixel_height: 43 * 15,
+        };
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            String::from(":"),
+        ];
+        let term = freminal_common::term_name::TermName::default();
+        let cwd = std::env::temp_dir();
+        let spawn_env = PaneSpawnEnv {
+            program: crate::io::PaneProgram::Command(&command),
+            cwd: Some(&cwd),
+            extra_env: None,
+            shell_override: None,
+            term_program: crate::io::TermProgramEnv::Omit,
+            sudo_terminfo: crate::io::SudoTerminfo::Unchanged,
+            term: &term,
+        };
+
+        let (mut emu, _pty_rx) =
+            TerminalEmulator::new(&empty_args(), None, initial_size, 0, spawn_env)
+                .expect("spawn a PTY child");
+
+        assert_eq!(emu.win_size(), (132, 43));
+        let snapshot = emu.build_snapshot();
+        assert_eq!(
+            (snapshot.term_width, snapshot.term_height),
+            (132, 43),
+            "the first snapshot must carry the spawn grid, not the default one"
+        );
     }
 
     // ── scrollback limit ─────────────────────────────────────────────────────
