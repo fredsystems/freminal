@@ -65,6 +65,8 @@ mod flatten;
 #[cfg(test)]
 mod image_alt_screen_tests;
 #[cfg(test)]
+mod image_cascade_free_tests;
+#[cfg(test)]
 mod image_clip_tests;
 #[cfg(test)]
 mod image_cursor_rule_tests;

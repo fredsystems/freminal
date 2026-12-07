@@ -959,16 +959,34 @@ impl PlacementStore {
     }
 
     /// Remove every placement `pred` matches, and every placement relative to
-    /// a removed one. Returns everything removed; empty, with the generation
-    /// unchanged, if nothing matched.
-    pub fn remove_where(&mut self, mut pred: impl FnMut(&Placement) -> bool) -> Vec<Placement> {
+    /// a removed one. Returns everything removed, each marked
+    /// [`RemovalCause::Selected`] when `pred` matched it and
+    /// [`RemovalCause::Cascaded`] when it went only because the placement it is
+    /// relative to did; empty, with the generation unchanged, if nothing
+    /// matched.
+    pub fn remove_where(
+        &mut self,
+        mut pred: impl FnMut(&Placement) -> bool,
+    ) -> Vec<RemovedPlacement> {
         let roots: Vec<PlacementInstance> = self
             .placements
             .values()
             .filter(|p| pred(p))
             .map(|p| p.instance)
             .collect();
-        let removed = self.cascade_remove(roots);
+        let selected: HashSet<PlacementInstance> = roots.iter().copied().collect();
+        let removed: Vec<RemovedPlacement> = self
+            .cascade_remove(roots)
+            .into_iter()
+            .map(|placement| RemovedPlacement {
+                cause: if selected.contains(&placement.instance) {
+                    RemovalCause::Selected
+                } else {
+                    RemovalCause::Cascaded
+                },
+                placement,
+            })
+            .collect();
         if !removed.is_empty() {
             self.touch();
         }
@@ -1975,6 +1993,18 @@ mod tests {
 
         let removed = store.remove_where(|p| p.key.image_id == 1);
         assert_eq!(removed.len(), 2, "the match and its relative child");
+        let causes: Vec<(PlacementInstance, RemovalCause)> = removed
+            .iter()
+            .map(|r| (r.placement.instance, r.cause))
+            .collect();
+        assert_eq!(
+            causes,
+            vec![
+                (a.instance, RemovalCause::Selected),
+                (a_child.instance, RemovalCause::Cascaded),
+            ],
+            "the match is selected, its child goes with it"
+        );
         assert_eq!(store.len(), 1);
         assert!(store.get(b.instance).is_some());
     }
@@ -1988,6 +2018,10 @@ mod tests {
         insert_ok(&mut store, child);
         let removed = store.remove_where(|p| p.key.image_id == 1);
         assert_eq!(removed.len(), 2);
+        assert!(
+            removed.iter().all(|r| r.cause == RemovalCause::Selected),
+            "a child the predicate matches is selected, not cascaded"
+        );
         assert!(store.is_empty());
     }
 

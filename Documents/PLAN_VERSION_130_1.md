@@ -6566,7 +6566,15 @@ scheduled). It found R6 only partly fixed (N1), plus N2–N5.
   the image scrolls by its full height and the cursor ends below it. That changes the cursor and
   scroll behaviour of 136.10. (b) clip the drawn quad to the stored rows when the footprint was
   clamped, so the image is cut at the screen height.
-- **Scheduling:** this task, after an orchestrator ruling on (a) or (b).
+- **Maintainer ruling (2026-12-07): option (a), no clamp, like kitty.** Native and derived row
+  counts are stored in full. The cursor and scroll follow kitty: the screen scrolls by the full
+  height and the cursor ends below the image. `C=1` still leaves the cursor alone. Draw, clip and
+  damage use the full extent, bounded by the existing pixel limit. Tests:
+  - kitty's four-screens-tall case (behaviour only);
+  - a delete or move of a tall image repaints every row it covered;
+  - scrollback eviction of a tall image's origin.
+  Checked against the C21 rescale (a font change can change a tall image's row count) and D6 (the
+  DECSTBM ∩ DECLRMM cursor rule). Scheduled in this task, after 136.C33.
 
 #### 136.C33 — Cascaded children's images are not freed on the buffer's other removal paths (N2)
 
@@ -6579,6 +6587,10 @@ scheduled). It found R6 only partly fixed (N1), plus N2–N5.
   paths passes the cascaded children's image ids to `free_images_left_without_placements`.
 - **Verification:** one test per path in which a named child image is freed when its parent leaves.
 - **Scheduling:** this task.
+- **Done:** `remove_where` returns `RemovedPlacement`s marked `Selected` or `Cascaded`.
+  `settle_removed_images` frees by cause on row eviction, scrolls, reflow loss, sixel/iTerm2 whole
+  deletes and `remove_placements_of_image`. ED 2 and ED 3 already freed every unplaced image, and
+  kitty deletes take their causes from the store. 9 tests; each path's mutation fails its own test.
 
 #### 136.C34 — `d=a` and ED 2 treat an unpositionable child differently (N3)
 
@@ -6588,6 +6600,9 @@ scheduled). It found R6 only partly fixed (N1), plus N2–N5.
   screen, and ED 2 clears everything not in the scrollback. Document the difference in
   KITTY_PROTOCOL_REFERENCE's delete and ED 2 descriptions, with a test for each.
 - **Scheduling:** this task, with 136.C33.
+- **Done:** documented in the `a`/`A` delete bullet and the ED 2 line. Pinned by
+  `a_delete_misses_a_child_whose_parents_placeholders_are_only_in_the_scrollback` and
+  `ed2_removes_a_virtual_parents_child_with_no_placeholder_on_the_live_screen`.
 
 #### 136.C35 — The C26 test is cost-only (N4)
 
@@ -6602,6 +6617,7 @@ scheduled). It found R6 only partly fixed (N1), plus N2–N5.
 - **Approach:** one sentence in DESIGN_DECISIONS' "The extent follows the cell size" and in the C21
   note.
 - **Scheduling:** this task, with 136.C33.
+- **Done:** a sentence in DESIGN_DECISIONS' "The extent follows the cell size".
 
 #### 136.C27 — `kitty_graphics.py` steps 17–20 not run in freminal (R14)
 

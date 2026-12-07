@@ -2034,7 +2034,8 @@ follow the cell size, so draw, clip, damage and delete all use one extent.
   placements of the active and both parked screens, so no new message, snapshot field or crate
   edge exists: the new extent reaches the GUI in the placement list as before. The GUI sends the
   resize message when the cell size changed even if the grid did not, because that case never
-  reached the terminal otherwise.
+  reached the terminal otherwise. A cell-size-only change therefore now resizes the child's tty
+  with the new pixel dimensions (`ws_xpixel`/`ws_ypixel`), which is correct and also new.
 - **Which placements.** The stored size mode alone decides. Without `c`/`r` and with only one of
   them follow the cell size; with both, and every iTerm2 image given a size in any unit, keep their
   cells, because the unit the size was given in is not kept. A sixel image and an iTerm2 `auto`

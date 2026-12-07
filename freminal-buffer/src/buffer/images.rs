@@ -943,20 +943,25 @@ impl Buffer {
         })
     }
 
-    /// Remove every placement of one of `image_ids`.
+    /// Remove every placement of one of `image_ids`, with the placements
+    /// relative to them. The images of those placements are the caller's to
+    /// settle; the images of the relative placements that went with them are
+    /// freed when nothing else shows them (see
+    /// [`Self::free_images_left_without_placements`]).
     fn drop_placements_of_images(&mut self, image_ids: &[u64]) {
         if image_ids.is_empty() || self.placements.is_empty() {
             return;
         }
-        let _ = self
+        let removed = self
             .placements
             .remove_where(|p| image_ids.contains(&p.key.image_id));
+        let cascaded = Self::cascaded_image_ids(&removed);
+        self.free_images_left_without_placements(&[], &cascaded);
     }
 
     /// Remove every placement whose last covered row is before `base`: its
-    /// rows have all been evicted. An image the client cannot name that is left
-    /// with no placement is freed with it (see
-    /// [`Self::free_unnameable_images_without_placements`]).
+    /// rows have all been evicted. The images left with no placement are
+    /// settled as a delete settles them ([`Self::settle_removed_images`]).
     pub(in crate::buffer) fn drop_placements_below(&mut self, base: RowNumber) {
         if self.placements.is_empty() {
             return;
@@ -965,21 +970,34 @@ impl Buffer {
             last_covered_row(p)
                 .is_some_and(|last| last.is_alternate() == base.is_alternate() && last < base)
         });
-        self.free_unnameable_images_without_placements(&removed);
+        self.settle_removed_images(&removed);
     }
 
-    /// Free the images of the removed placements in `removed` that nothing can
-    /// show or place again: no placement of the active screen refers to them,
-    /// real or virtual, and the client cannot name them (an id from the
-    /// terminal's own counter, never from `i=` or `I=`). Freeing an image the
-    /// store no longer holds does nothing.
-    ///
-    /// The one rule for every protocol: a sixel or iTerm2 image is always
-    /// unnameable, so it goes with its last placement; a kitty image the
-    /// client named stays addressable and is freed only by an explicit delete.
-    fn free_unnameable_images_without_placements(&mut self, removed: &[Placement]) {
-        let lost: Vec<u64> = removed.iter().map(|p| p.key.image_id).collect();
-        self.free_images_left_without_placements(&lost, &[]);
+    /// The images of the placements in `removed` that went only because the
+    /// placement they are relative to did.
+    fn cascaded_image_ids(removed: &[RemovedPlacement]) -> Vec<u64> {
+        removed
+            .iter()
+            .filter(|r| r.cause == RemovalCause::Cascaded)
+            .map(|r| r.placement.key.image_id)
+            .collect()
+    }
+
+    /// Free the images `removed` left with no placement, by the one rule every
+    /// removal that does not ask for image data to be freed follows
+    /// ([`Self::free_images_left_without_placements`]): an image the client
+    /// cannot name (a sixel or iTerm2 image, or a kitty image with a
+    /// terminal-minted id) goes with its last placement, a kitty image the
+    /// client named stays addressable until an explicit delete, and an image
+    /// whose placement went as a cascaded child is freed whatever its name.
+    fn settle_removed_images(&mut self, removed: &[RemovedPlacement]) {
+        let lost: Vec<u64> = removed
+            .iter()
+            .filter(|r| r.cause == RemovalCause::Selected)
+            .map(|r| r.placement.key.image_id)
+            .collect();
+        let cascaded = Self::cascaded_image_ids(removed);
+        self.free_images_left_without_placements(&lost, &cascaded);
     }
 
     /// Free the images among `lost` and `cascaded` that no placement of the
@@ -1059,6 +1077,8 @@ impl Buffer {
         if self.placements.is_empty() {
             return;
         }
+        // Everything goes, so no placement is cascaded; the caller frees the
+        // images that no placement is left for.
         let _ = self.placements.remove_where(|_| true);
     }
 
@@ -1088,6 +1108,8 @@ impl Buffer {
             })
             .map(|placement| placement.instance)
             .collect();
+        // The caller frees every image no placement is left for, the images
+        // of cascaded children included.
         let _ = self
             .placements
             .remove_where(|p| !in_scrollback.contains(&p.instance));
@@ -1101,8 +1123,9 @@ impl Buffer {
     /// origin takes the new row and the new column. The size is unchanged; a
     /// placement that now reaches past the right edge is clipped when drawn. A
     /// placement whose origin cell no longer maps (its row was evicted) is
-    /// removed, and its image with it when nothing else holds the image and
-    /// the client cannot name it.
+    /// removed, with the placements relative to it, and the images left with
+    /// no placement are freed as a delete frees them
+    /// ([`Self::settle_removed_images`]).
     pub(in crate::buffer) fn remap_placements(&mut self, remap: &ReflowRemap) {
         if self.placements.is_empty() {
             return;
@@ -1132,7 +1155,7 @@ impl Buffer {
         }
         if !lost.is_empty() {
             let gone = self.placements.remove_where(|p| lost.contains(&p.instance));
-            self.free_unnameable_images_without_placements(&gone);
+            self.settle_removed_images(&gone);
         }
         for (instance, new_row, new_col) in moved {
             let _ = self.placements.update(instance, |p| {
@@ -1249,7 +1272,7 @@ impl Buffer {
             let gone = self
                 .placements
                 .remove_where(|p| removed.contains(&p.instance));
-            self.free_unnameable_images_without_placements(&gone);
+            self.settle_removed_images(&gone);
         }
         for (instance, outcome) in moves {
             let PlacementMove::Set(new_row, clip) = outcome else {
@@ -1356,14 +1379,6 @@ impl Buffer {
             RemovedPlacements {
                 real: removed
                     .into_iter()
-                    .map(|placement| RemovedPlacement {
-                        cause: if selected.contains(&placement.instance) {
-                            RemovalCause::Selected
-                        } else {
-                            RemovalCause::Cascaded
-                        },
-                        placement,
-                    })
                     .chain(removed_virtuals.cascaded.into_iter().map(|placement| {
                         RemovedPlacement {
                             placement,
@@ -1545,7 +1560,7 @@ impl Buffer {
 
     /// Delete the placements of `instances` and free the images they leave
     /// with no placement and no name (see
-    /// [`Self::free_unnameable_images_without_placements`]).
+    /// [`Self::settle_removed_images`]).
     fn delete_placements_whole(&mut self, instances: &HashSet<PlacementInstance>) {
         if instances.is_empty() {
             return;
@@ -1553,7 +1568,7 @@ impl Buffer {
         let removed = self
             .placements
             .remove_where(|p| instances.contains(&p.instance));
-        self.free_unnameable_images_without_placements(&removed);
+        self.settle_removed_images(&removed);
     }
 
     /// Delete the sixel and iTerm2 placements a line insertion or deletion

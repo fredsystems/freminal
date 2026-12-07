@@ -1494,8 +1494,10 @@ As built:
   cap, a re-transmit of its image) removes its children, transitively, and a
   virtual parent is a parent in every one of those cases. An image whose last
   placement went with a cascade is freed even by a lowercase delete, for a child
-  of a virtual placement as for a child of a real one. The replies are the same
-  as without a cascade: a delete sends none.
+  of a virtual placement as for a child of a real one. So is it by every other
+  removal that takes a parent: row eviction, scrolls that push it out, a reflow
+  that loses its origin, the sixel and iTerm2 whole deletes, cap eviction, ED 2
+  and ED 3. The replies are the same as without a cascade: a delete sends none.
 - **Position for deletes.** A child is judged by its resolved position (see the
   differences list). A delete, and ED 2, position a child of a virtual placement
   from the placeholders on the live screen, the rows a delete's cell coordinates
@@ -1531,7 +1533,13 @@ never through cells, so a placement is found whether or not text was written
 over it:
 
 - `a` `A`: every non-virtual placement that is not wholly in the scrollback (its
-  last row is at or below the window's first row).
+  last row is at or below the window's first row). A child it cannot position,
+  one whose virtual parent has no placeholder on the live screen, is skipped:
+  the target deletes what is visible on screen, and a child with no position is
+  not visible. ED 2 treats the same child the other way round (see "Text and
+  erases"), because it removes everything that is not wholly in the scrollback.
+  The same holds for the other geometric targets, which select only what they
+  can place at the cell, column, row or z-index they name.
 - `c` `p` `q` `x` `y`: the non-virtual placements whose rectangle (after any
   clip) contains the cursor cell, the cell `x`,`y`, that cell with z-index `z`,
   the column `x`, or the row `y`. `x=1,y=1` is the top-left cell of the unscrolled
@@ -1878,9 +1886,12 @@ The placement model as built:
 - **Text and erases.** Text, EL, ED 0, ED 1, ECH, ICH, DCH, IL, DL and DECALN do
   nothing to a kitty placement. ED 2 removes every non-virtual placement not wholly
   in the scrollback, judged by its resolved position, so a relative child on
-  screen goes even when its parent is in the scrollback and stays; ED 3 removes
-  every non-virtual placement, scrollback included; both then free every image
-  left with no placement. RIS clears both
+  screen goes even when its parent is in the scrollback and stays. A child with no
+  position (its virtual parent has no placeholder on the live screen) goes too,
+  because nothing shows it to be wholly in the scrollback; `d=a` skips that child
+  instead, because it is not visible on screen (see "Delete targets"). ED 3
+  removes every non-virtual placement, scrollback included; both then free every
+  image left with no placement. RIS clears both
   screens. `?1049` entry clears the alternate screen's placements and data;
   leaving it, `?47` and `?1047` clear nothing. DECSTR clears nothing.
 - **Scrolling moves placements with the text.** Index-up (LF or IND at the
