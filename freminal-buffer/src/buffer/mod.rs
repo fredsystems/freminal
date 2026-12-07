@@ -1111,18 +1111,9 @@ impl Buffer {
             let col_span = text_col_span(&text[start..], col, wrap_col);
             self.clear_images_overwritten_by_text(row_idx, col, col_span);
 
-            // Count Kitty images that survived the sweep and will be
-            // overwritten by the text insertion below.
-            let kitty_images_in_range = if self.image_cell_count > 0 {
-                self.rows[row_idx].count_image_cells_in_range(col, col + col_span)
-            } else {
-                0
-            };
-
             // ┌─────────────────────────────────────────────┐
             // │ Try to insert into this row (up to wrap_col)│
             // └─────────────────────────────────────────────┘
-            self.image_cell_count -= kitty_images_in_range;
             match self.rows[row_idx].insert_clusters_with_limit(col, &text[start..], &tag, wrap_col)
             {
                 InsertResponse::Consumed(final_col) => {
@@ -1221,12 +1212,6 @@ impl Buffer {
             self.push_missing_insert_row(row_idx, col, wrap_start_col);
             let tag = self.current_tag.clone();
             self.clear_images_overwritten_by_text(row_idx, col, w);
-            let kitty_images_in_range = if self.image_cell_count > 0 {
-                self.rows[row_idx].count_image_cells_in_range(col, col + w)
-            } else {
-                0
-            };
-            self.image_cell_count -= kitty_images_in_range;
             let _ = self.rows[row_idx].insert_clusters_with_limit(
                 col,
                 std::slice::from_ref(&cluster),
@@ -4394,8 +4379,9 @@ mod image_tests {
             },
         );
 
-        // Both placements exist: 3 cells each.
-        assert_eq!(count_image_cells(&buf, img_id), 6);
+        // Both placements exist, and a kitty placement stamps no cell.
+        assert_eq!(buf.placements().len(), 2);
+        assert_eq!(count_image_cells(&buf, img_id), 0);
 
         // Remove the z=0 placement at its cell (row 0, col 0).
         let removed = buf.remove_placements_matching(
@@ -4408,21 +4394,17 @@ mod image_tests {
         );
         assert_eq!(removed.image_ids(), vec![img_id]);
 
-        // Only the z=0 instance (3 cells) was removed; the z=5 instance
-        // (3 cells at row 2) must survive.
+        // Only the z=0 instance was removed; the z=5 instance must survive.
+        let left: Vec<(u64, i32)> = buf
+            .placements()
+            .iter()
+            .map(|p| (p.instance.get(), p.z_index))
+            .collect();
         assert_eq!(
-            count_image_cells(&buf, img_id),
-            3,
-            "only the matched placement instance should be cleared"
+            left,
+            vec![(2, 5)],
+            "only the matched placement instance should be removed"
         );
-        for col in 0..3usize {
-            let cell = &buf.rows[2].cells()[col];
-            let p = cell
-                .image_placement()
-                .expect("z=5 placement must survive at row 2");
-            assert_eq!(p.z_index, 5);
-            assert_eq!(p.placement_instance, 2);
-        }
     }
 
     /// Removing a placement clears its cells whatever the protocol, and leaves
@@ -4632,7 +4614,6 @@ mod image_tests {
         // 3 cols x 2 rows image, placed at the fresh buffer's only
         // (tail) row.
         let img = make_image(3, 2);
-        let img_id = img.id;
         buf.place_image(
             img,
             0,
@@ -4659,8 +4640,8 @@ mod image_tests {
         );
         assert_eq!(buf.cursor.pos.x, 0);
 
-        // Sanity check: the image is intact before the text write.
-        assert_eq!(count_image_cells(&buf, img_id), 6);
+        // Sanity check: the placement is stored before the text write.
+        assert_eq!(buf.placements().len(), 1);
 
         // Write ordinary text at wherever `place_image` naturally parked
         // the cursor — do NOT manually reposition it; that is the real
@@ -4668,13 +4649,16 @@ mod image_tests {
         // image, with no explicit cursor movement in between).
         buf.insert_text(&[TChar::Ascii(b'X')]);
 
-        // The image must have survived: the text landed on the fresh
-        // blank row below the image, not on any of the image's own rows,
-        // so all 6 of its cells must still carry the placement stamp.
+        // The placement must have survived, and the text landed on the
+        // fresh blank row below the image rather than on the image's rows.
         assert_eq!(
-            count_image_cells(&buf, img_id),
-            6,
+            buf.placements().len(),
+            1,
             "image must survive a text write immediately after placement"
+        );
+        assert_eq!(
+            buf.rows[buf.cursor.pos.y].cells()[0].tchar(),
+            &TChar::Ascii(b'X')
         );
     }
 
@@ -4904,15 +4888,15 @@ mod image_tests {
     }
 
     #[test]
-    fn kitty_image_data_survives_scroll_out() {
+    fn kitty_image_data_with_a_client_id_survives_scroll_out() {
         // Unlike Sixel/iTerm2, a Kitty image's DATA must persist after its
-        // placement scrolls off the end of scrollback — it stays addressable
-        // by id/number until an explicit free or quota eviction (kitty
-        // graphics protocol). Same scenario as
-        // `image_gc_removes_unreferenced_images`, but with the Kitty protocol.
+        // placement scrolls off the end of scrollback when the client can
+        // name it: it stays addressable by id until an explicit free or quota
+        // eviction (kitty graphics protocol).
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(2);
 
-        let img = make_image(2, 1);
+        let mut img = make_image(2, 1);
+        img.id = 5;
         let img_id = img.id;
         buf.place_image(
             img,
@@ -4936,10 +4920,45 @@ mod image_tests {
             buf.handle_lf();
         }
 
+        assert!(buf.placements().is_empty(), "the placement scrolled out");
         assert!(
             buf.image_store().contains(img_id),
             "Kitty image data must survive its placement scrolling off"
         );
+    }
+
+    /// An image the client cannot name (its id came from the terminal's own
+    /// counter) has no way back once its only placement is gone, so scrolling
+    /// that placement out frees it.
+    #[test]
+    fn kitty_image_data_without_a_client_name_is_freed_by_scroll_out() {
+        let mut buf = Buffer::new(10, 3).with_scrollback_limit(2);
+
+        let img = make_image(2, 1);
+        let img_id = img.id;
+        buf.place_image(
+            img,
+            0,
+            PlaceImageRequest {
+                protocol: ImageProtocol::Kitty,
+                image_number: None,
+                placement_id: None,
+                z_index: 0,
+                source_crop: None,
+                placement_instance: 1,
+                subcell_offset: None,
+                mode: ImagePlacementMode::Inline,
+                size: native_size(2, 1),
+            },
+        );
+        assert!(buf.image_store().contains(img_id));
+
+        for _ in 0..10 {
+            buf.handle_lf();
+        }
+
+        assert!(buf.placements().is_empty(), "the placement scrolled out");
+        assert!(!buf.image_store().contains(img_id));
     }
 
     #[test]

@@ -5257,6 +5257,73 @@ mod row_epoch_tests {
         }
     }
 
+    /// A kitty placement owns no cell, so it never enters the row basis: the
+    /// rows' image cells stay empty while it is on screen, text written over
+    /// it changes only the text component, and the placement itself is
+    /// unchanged.
+    #[test]
+    fn a_kitty_placement_adds_no_image_cell_to_the_row_basis() {
+        use crate::buffer::{ImagePlacementMode, PlaceImageRequest, images::native_size};
+        use crate::image_store::{AnimationControl, ImagePixelFormat, InlineImage, next_image_id};
+        use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
+
+        let mut buf = build_plain_buffer(20, 6);
+        buf.set_cursor_pos(Some(5), Some(2));
+        let _ = buf.place_image(
+            InlineImage {
+                id: next_image_id(),
+                pixels: std::sync::Arc::new(vec![0u8; 3 * 4]),
+                pixel_format: ImagePixelFormat::Rgba8,
+                width_px: 24,
+                height_px: 16,
+                frames: Vec::new(),
+                root_gap_ms: 0,
+                animation: AnimationControl::default(),
+                usage_hint: ImageUsageHint::Persistent,
+            },
+            0,
+            PlaceImageRequest {
+                protocol: ImageProtocol::Kitty,
+                image_number: None,
+                placement_id: None,
+                z_index: 0,
+                source_crop: None,
+                placement_instance: 1,
+                subcell_offset: None,
+                mode: ImagePlacementMode::Inline,
+                size: native_size(3, 1),
+            },
+        );
+        let _ = buf.visible_as_tchars_and_tags(0);
+        assert!(
+            buf.rows
+                .cache()
+                .iter()
+                .flatten()
+                .all(|e| e.images().is_empty()),
+            "no row carries an image cell"
+        );
+        let placements = buf.resolved_placements();
+        assert_eq!(placements.len(), 1);
+
+        buf.set_cursor_pos(Some(5), Some(2));
+        buf.insert_text(&text("xyz"));
+        let (chars, _, offsets, _) = buf.visible_as_tchars_and_tags(0);
+
+        let (start, end) = row_char_span(&offsets, chars.len(), 2);
+        assert_eq!(chars[start + 5], TChar::Ascii(b'x'), "the text is drawn");
+        assert!(end > start);
+        assert!(
+            buf.rows
+                .cache()
+                .iter()
+                .flatten()
+                .all(|e| e.images().is_empty()),
+            "still no image cell"
+        );
+        assert_eq!(buf.resolved_placements(), placements, "the placement stays");
+    }
+
     /// Whether the cell at `(row, col)` of the buffer's row store carries an
     /// image placement.
     fn has_image_cell(buf: &Buffer, row: usize, col: usize) -> bool {

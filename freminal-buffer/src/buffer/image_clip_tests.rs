@@ -8,8 +8,8 @@
 //!
 //! `Row::truncate_cells_to_width` removes image cells without any bookkeeping,
 //! so `Buffer::set_size` has to decrement `image_cell_count` for them and free
-//! a cell-owned (Sixel/iTerm2) image that no longer has a cell. A Kitty image's
-//! data is protocol-retained and stays.
+//! a cell-owned (Sixel/iTerm2) image that no longer has a cell. A kitty
+//! placement owns no cell, so the clip leaves it and its data alone.
 
 use std::sync::Arc;
 
@@ -124,18 +124,21 @@ fn width_shrink_frees_only_the_images_that_lost_every_cell() {
 }
 
 #[test]
-fn width_shrink_keeps_the_data_of_a_kitty_image_clipped_away_entirely() {
+fn width_shrink_keeps_a_kitty_placement_and_its_data() {
     let mut buf = alt_buf(10, 5);
     let id = place_at(&mut buf, ImageProtocol::Kitty, 6, 0, 3, 1);
-    assert_counted(&buf, 3);
+    assert_counted(&buf, 0);
+    assert_eq!(buf.placements().len(), 1);
 
     let _ = buf.set_size(5, 5, 0);
 
     assert_counted(&buf, 0);
-    assert!(
-        buf.image_store().contains(id),
-        "kitty image data outlives its cells"
+    assert_eq!(
+        buf.placements().len(),
+        1,
+        "a kitty placement owns no cell for the clip to drop"
     );
+    assert!(buf.image_store().contains(id), "and its data stays");
 }
 
 #[test]

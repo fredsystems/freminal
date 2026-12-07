@@ -2270,12 +2270,9 @@ impl TerminalHandler {
         // Kitty spec REPLACE semantics: a second `a=p` put
         // with the SAME non-zero `p=` replaces that one placement; `p=0`/
         // unspecified means multiple, independently-coexisting placements,
-        // so it must NOT clear anything here. Only the old cells go: the
-        // store entry is replaced in place and keeps its identity, so the
-        // placements relative to it keep following it.
-        if let Some(pid) = cmd.control.placement_id {
-            self.buffer.clear_named_placement_cells(id, pid);
-        }
+        // so it must NOT clear anything here. The store entry is replaced
+        // in place and keeps its identity, so the placements relative to it
+        // keep following it.
 
         // Mint a fresh placement-instance id for this DISPLAY put — every
         // `a=p` put is a distinct on-screen placement, even a `p=0`/
@@ -3039,9 +3036,6 @@ impl TerminalHandler {
         // with the SAME non-zero `p=` replaces that one placement;
         // `p=0`/unspecified means multiple, independently-coexisting
         // placements, so it must NOT clear anything here.
-        if let Some(pid) = control.placement_id {
-            self.buffer.clear_named_placement_cells(assigned_id, pid);
-        }
 
         // Mint a fresh placement-instance id for this DISPLAY put —
         // every `a=T` display is a distinct on-screen placement, even a
@@ -4618,9 +4612,6 @@ mod tests {
     use super::SourceCrop;
     use freminal_buffer::image_store::ImageSizeMode;
 
-    use freminal_buffer::cell::Cell;
-    use freminal_buffer::row::Row;
-
     use super::super::{
         AltScreenAction, AltScreenMode, KittyImageState, KittyTransfer, TerminalHandler,
     };
@@ -4744,7 +4735,7 @@ mod tests {
         handler.handle_kitty_graphics(cmd);
 
         // Image should be placed in the buffer.
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = has_any_placement(&handler);
         assert!(
             has_image,
             "Expected image cells after Kitty TransmitAndDisplay"
@@ -4772,7 +4763,7 @@ mod tests {
             "Expected image id=42 in the store after Transmit"
         );
 
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = has_any_placement(&handler);
         assert!(!has_image, "Transmit-only should not place image cells");
     }
 
@@ -5079,12 +5070,10 @@ mod tests {
         );
 
         // No image cells should remain (visible placements are cleared).
-        let has_image = handler.buffer().rows().iter().any(|row| {
-            row.cells()
-                .iter()
-                .any(freminal_buffer::cell::Cell::has_image)
-        });
-        assert!(!has_image, "Delete all should clear visible image cells");
+        assert!(
+            !has_any_placement(&handler),
+            "Delete all should clear visible image cells"
+        );
     }
 
     #[test]
@@ -5116,12 +5105,10 @@ mod tests {
             "uppercase 'A' should free the now-unreferenced image data"
         );
 
-        let has_image = handler.buffer().rows().iter().any(|row| {
-            row.cells()
-                .iter()
-                .any(freminal_buffer::cell::Cell::has_image)
-        });
-        assert!(!has_image, "Delete all should clear visible image cells");
+        assert!(
+            !has_any_placement(&handler),
+            "Delete all should clear visible image cells"
+        );
     }
 
     #[test]
@@ -5176,13 +5163,12 @@ mod tests {
             handler.buffer().image_store().get(99).is_some(),
             "id=99 should be unaffected by delete-by-id of 42"
         );
-        // But the placement (cells) for id=42 must be gone.
-        let has_image_42 = handler.buffer().rows().iter().any(|row| {
-            row.cells()
-                .iter()
-                .any(|c| c.image_placement().is_some_and(|p| p.image_id == 42))
-        });
-        assert!(!has_image_42, "id=42's placement should be cleared");
+        // But the placement for id=42 must be gone.
+        assert_eq!(
+            placements_showing_image(&handler, 42),
+            0,
+            "id=42's placement should be cleared"
+        );
     }
 
     #[test]
@@ -5352,11 +5338,10 @@ mod tests {
             handler.buffer().image_store().get(42).is_some(),
             "id=42 is still referenced at row 5; data must be kept"
         );
-        let row0_has_image = handler.buffer().rows()[0]
-            .cells()
-            .iter()
-            .any(freminal_buffer::cell::Cell::has_image);
-        assert!(!row0_has_image, "row 0's placement should still be cleared");
+        assert!(
+            placement_covering(&handler, 0, 0).is_none(),
+            "row 0's placement should still be cleared"
+        );
     }
 
     #[test]
@@ -5385,12 +5370,11 @@ mod tests {
         };
         handler.handle_kitty_graphics(delete_cmd);
 
-        // Row 0 should have no image cells.
-        let row0_has_image = handler.buffer().rows()[0]
-            .cells()
-            .iter()
-            .any(freminal_buffer::cell::Cell::has_image);
-        assert!(!row0_has_image, "AtCursor delete should clear row 0 images");
+        // Nothing should cover row 0 any more.
+        assert!(
+            placement_covering(&handler, 0, 0).is_none(),
+            "AtCursor delete should remove row 0's placement"
+        );
     }
 
     #[test]
@@ -5694,7 +5678,7 @@ mod tests {
             "Image should appear after final chunk"
         );
 
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = has_any_placement(&handler);
         assert!(has_image, "Chunked TransmitAndDisplay should place image");
     }
 
@@ -5880,13 +5864,8 @@ mod tests {
         );
 
         // But NO image cells should be placed in the buffer.
-        let has_image = handler.buffer().rows().iter().any(|row| {
-            row.cells()
-                .iter()
-                .any(freminal_buffer::cell::Cell::has_image)
-        });
         assert!(
-            !has_image,
+            !has_any_placement(&handler),
             "Virtual placement should NOT place image cells directly"
         );
 
@@ -6596,8 +6575,9 @@ mod tests {
         }
     }
 
-    /// Count cells whose placement matches BOTH `image_id` and
-    /// `placement_id` (narrowing tests).
+    /// Count the stored placements of `image_id` named `placement_id`
+    /// (narrowing tests). A kitty placement stamps no cell, so this asks the
+    /// store.
     fn count_placement_with_id(
         handler: &TerminalHandler,
         image_id: u64,
@@ -6605,14 +6585,41 @@ mod tests {
     ) -> usize {
         handler
             .buffer()
-            .rows()
+            .placements()
             .iter()
-            .flat_map(Row::cells)
-            .filter(|c| {
-                c.image_placement()
-                    .is_some_and(|p| p.image_id == image_id && p.placement_id == Some(placement_id))
-            })
+            .filter(|p| p.key.image_id == image_id && p.key.placement_id == placement_id)
             .count()
+    }
+
+    /// The placement of the active screen that covers the cell at retained
+    /// row index `row` and column `col`, after its clip. A kitty placement
+    /// stamps no cell, so "is there an image at this cell" is asked of the
+    /// store.
+    fn placement_covering(
+        handler: &TerminalHandler,
+        row: usize,
+        col: usize,
+    ) -> Option<ResolvedPlacement> {
+        let buffer = handler.buffer();
+        buffer.resolved_placements().iter().copied().find(|p| {
+            let first = usize::try_from(p.clip.top).unwrap_or(usize::MAX);
+            let end =
+                usize::try_from(p.size.rows.saturating_sub(p.clip.bottom)).unwrap_or(usize::MAX);
+            let rows_hit = (first..end).any(|offset| {
+                buffer.row_index_of(p.origin_row.saturating_add(offset)) == Some(row)
+            });
+            let col = i64::try_from(col).unwrap_or(i64::MAX);
+            let cols_hit =
+                p.origin_col <= col && col < p.origin_col.saturating_add(i64::from(p.size.cols));
+            rows_hit && cols_hit
+        })
+    }
+
+    /// Whether the active screen's store holds any placement. A kitty
+    /// placement stamps no cell, so this is the question `has_any_image_cell`
+    /// used to answer.
+    fn has_any_placement(handler: &TerminalHandler) -> bool {
+        !handler.buffer().placements().is_empty()
     }
 
     /// The first placement of `image_id` in the active screen's store.
@@ -6704,13 +6711,7 @@ mod tests {
         let _ = recv_response(&rx);
 
         let instance_at = |row: usize, col: usize| {
-            handler
-                .buffer()
-                .rows()
-                .get(row)
-                .and_then(|r| r.cells().get(col))
-                .and_then(|c| c.image_placement())
-                .map(|p| p.placement_instance)
+            placement_covering(&handler, row, col).map(|p| p.instance.get())
         };
 
         let first_instance = instance_at(0, 0).expect("first placement cell should have image");
@@ -6742,13 +6743,8 @@ mod tests {
         handler.handle_kitty_graphics(cmd1);
         let _ = recv_response(&rx);
 
-        let has_image_at = |h: &TerminalHandler, row: usize, col: usize| {
-            h.buffer()
-                .rows()
-                .get(row)
-                .and_then(|r| r.cells().get(col))
-                .is_some_and(Cell::has_image)
-        };
+        let has_image_at =
+            |h: &TerminalHandler, row: usize, col: usize| placement_covering(h, row, col).is_some();
         assert!(
             has_image_at(&handler, 0, 0),
             "first put's cell should exist before replace"
@@ -6780,7 +6776,7 @@ mod tests {
     }
 
     #[test]
-    fn kitty_relative_placement_with_real_parent_stamps_at_offset() {
+    fn kitty_relative_placement_with_real_parent_resolves_at_offset() {
         let (mut handler, rx) = kitty_handler();
         handler.buffer_mut().set_cursor_pos(Some(3), Some(5));
 
@@ -6836,24 +6832,8 @@ mod tests {
             (parent_row.offset(1), parent_col + 2)
         );
 
-        // The child's image cells are actually stamped at that offset.
-        let child_row = handler
-            .buffer()
-            .row_index_of(child.origin_row)
-            .expect("child origin row is retained");
-        let (_, child_col) = resolved_origin(&child);
-        let cell = &handler.buffer().rows()[child_row].cells()[child_col];
-        assert!(cell.has_image(), "expected an image cell at child origin");
-        assert_eq!(
-            cell.image_placement().map(|p| p.image_id),
-            Some(99),
-            "expected the stamped cell to reference image id 99"
-        );
-        assert_eq!(
-            cell.image_placement().map(|p| p.placement_instance),
-            Some(stored.instance.get()),
-            "the cell carries the store's instance"
-        );
+        // A kitty placement stamps no cell: the store is the only record.
+        assert!(!handler.buffer().has_any_image_cell());
     }
 
     /// Regression test: the stored placement's origin must be the TRUE
@@ -6960,21 +6940,15 @@ mod tests {
         );
         assert_eq!(placement_origin_col, 0);
 
-        // Ground truth: the image's cells are actually stamped at the
-        // recorded origin.
+        // Ground truth: the placement covers the recorded origin cell.
         let origin_index = handler
             .buffer()
             .row_index_of(placement_origin_row)
             .expect("origin row is retained");
-        let cell = &handler.buffer().rows()[origin_index].cells()[placement_origin_col];
-        assert!(
-            cell.has_image(),
-            "expected an image cell at the recorded origin_row/origin_col"
-        );
         assert_eq!(
-            cell.image_placement().map(|p| p.image_id),
+            placement_covering(&handler, origin_index, placement_origin_col).map(|p| p.image_id),
             Some(77),
-            "expected the stamped cell to reference image id 77"
+            "expected the placement to cover the recorded origin_row/origin_col"
         );
     }
 
@@ -7018,8 +6992,9 @@ mod tests {
             .row_index_of(placement_row)
             .expect("the image's row is still retained");
         assert!(index_now < index_at_placement, "eviction shifted the index");
-        assert!(
-            handler.buffer().rows()[index_now].cells()[placement_col].has_image(),
+        assert_eq!(
+            placement_covering(&handler, index_now, placement_col).map(|p| p.image_id),
+            Some(61),
             "the recorded origin must still name the row holding the image"
         );
     }
@@ -7069,14 +7044,10 @@ mod tests {
             .buffer()
             .row_index_of(parent_row)
             .expect("parent's row is retained");
-        assert_eq!(child_index, parent_index + 1);
-        let (_, child_col) = resolved_origin(&child);
         assert_eq!(
-            handler.buffer().rows()[child_index].cells()[child_col]
-                .image_placement()
-                .map(|p| p.image_id),
-            Some(63),
-            "the child's cells are stamped one row below the parent's origin"
+            child_index,
+            parent_index + 1,
+            "one row below the parent's origin"
         );
     }
 
@@ -7139,18 +7110,19 @@ mod tests {
         recv_response(rx)
     }
 
-    fn any_cell_shows_image(handler: &TerminalHandler, image_id: u64) -> bool {
-        handler.buffer().rows().iter().any(|row| {
-            row.cells().iter().any(|cell| {
-                cell.image_placement()
-                    .is_some_and(|p| p.image_id == image_id)
-            })
-        })
+    /// Whether some placement of the active screen shows image `image_id`
+    /// at a position it resolves to.
+    fn any_placement_shows_image(handler: &TerminalHandler, image_id: u64) -> bool {
+        handler
+            .buffer()
+            .resolved_placements()
+            .iter()
+            .any(|p| p.image_id == image_id)
     }
 
     /// A negative `V=` that carries the child above row 0 used to
     /// saturate onto row 0. It has no row to land on: accepted and stored (it
-    /// still goes with its parent), but it resolves to nothing and stamps
+    /// still goes with its parent), but it resolves to nothing and shows
     /// nothing.
     #[test]
     fn kitty_relative_child_above_row_zero_is_not_clamped_onto_row_zero() {
@@ -7181,14 +7153,14 @@ mod tests {
             "no row exists above row 0, so it resolves to nothing"
         );
         assert!(
-            !any_cell_shows_image(&handler, 71),
-            "and nothing is stamped on row 0 (or anywhere)"
+            !any_placement_shows_image(&handler, 71),
+            "and nothing is shown on row 0 (or anywhere)"
         );
     }
 
     /// The boundary: `V=-1` from row 1 lands exactly on row 0.
     #[test]
-    fn kitty_relative_child_landing_exactly_on_row_zero_is_stamped() {
+    fn kitty_relative_child_landing_exactly_on_row_zero_resolves() {
         let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let mut handler = TerminalHandler::new(80, 24);
         handler.set_write_tx(tx);
@@ -7204,7 +7176,10 @@ mod tests {
         let _ = place_relative_child(&mut handler, &rx, 73, 72, -1);
         let child = resolved_placement(&handler, 73).expect("child resolves");
         assert_eq!(child.origin_row, RowNumber::ZERO);
-        assert!(handler.buffer().rows()[0].cells()[0].has_image());
+        assert_eq!(
+            placement_covering(&handler, 0, 0).map(|p| p.image_id),
+            Some(73)
+        );
     }
 
     /// The alternate screen's rows are numbered from `1 << 63`; an offset past
@@ -7233,13 +7208,13 @@ mod tests {
             resolved_placement(&handler, 75).is_none(),
             "an origin saturated to the last primary number would alias a primary row"
         );
-        assert!(!any_cell_shows_image(&handler, 75));
+        assert!(!any_placement_shows_image(&handler, 75));
     }
 
     /// Re-putting a named child at a position that holds no row replaces it in
-    /// place: the old cells go, nothing is stamped, and one placement remains.
+    /// place: it shows nowhere any more, and one placement remains.
     #[test]
-    fn kitty_relative_reput_to_an_unrepresentable_position_clears_the_old_cells() {
+    fn kitty_relative_reput_to_an_unrepresentable_position_shows_nothing() {
         let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let mut handler = TerminalHandler::new(80, 24);
         handler.set_write_tx(tx);
@@ -7260,15 +7235,15 @@ mod tests {
         };
         handler.handle_kitty_graphics(put(0));
         let _ = recv_response(&rx);
-        assert!(any_cell_shows_image(&handler, 77), "setup: stamped");
+        assert!(any_placement_shows_image(&handler, 77), "setup: shown");
         let instance = stored_placement(&handler, 77).expect("stored").instance;
 
         handler.handle_kitty_graphics(put(-5));
         let _ = recv_response(&rx);
 
         assert!(
-            !any_cell_shows_image(&handler, 77),
-            "the old cells are cleared and none are stamped"
+            !any_placement_shows_image(&handler, 77),
+            "the old position is replaced and the new one shows nothing"
         );
         let kept = stored_placement(&handler, 77).expect("still stored");
         assert_eq!(kept.instance, instance, "replaced in place");
@@ -7417,8 +7392,9 @@ mod tests {
             .buffer()
             .row_index_of(after_row)
             .expect("the remapped origin resolves to a retained row");
-        assert!(
-            handler.buffer().rows()[index].cells()[after_col].has_image(),
+        assert_eq!(
+            placement_covering(&handler, index, after_col).map(|p| p.image_id),
+            Some(64),
             "the remapped origin must name the row now holding the image"
         );
         assert!(
@@ -7485,7 +7461,7 @@ mod tests {
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         assert!(stored_placement(&handler, 66).is_some());
         assert!(stored_placement(&handler, 65).is_none());
-        assert!(any_cell_shows_image(&handler, 66));
+        assert!(any_placement_shows_image(&handler, 66));
         assert!(visible_shows_image(&handler, 66));
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
@@ -7519,7 +7495,7 @@ mod tests {
         handler.handle_alternate_screen(AltScreenMode::SaveClear1049, AltScreenAction::Enter);
         assert!(handler.buffer().placements().is_empty());
         assert!(!handler.buffer().has_virtual_placements());
-        assert!(!any_cell_shows_image(&handler, 66));
+        assert!(!any_placement_shows_image(&handler, 66));
         handler.handle_alternate_screen(AltScreenMode::SaveClear1049, AltScreenAction::Leave);
         assert!(stored_placement(&handler, 65).is_some());
     }
@@ -7599,12 +7575,12 @@ mod tests {
         place_real(&mut handler, 66);
         handler.handle_kitty_graphics(delete_all_cmd());
         assert!(handler.buffer().placements().is_empty());
-        assert!(!any_cell_shows_image(&handler, 66));
+        assert!(!any_placement_shows_image(&handler, 66));
 
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Leave);
         assert!(stored_placement(&handler, 65).is_some());
         assert!(handler.buffer().virtual_placement_for(42, 0).is_some());
-        assert!(any_cell_shows_image(&handler, 65));
+        assert!(any_placement_shows_image(&handler, 65));
     }
 
     #[test]
@@ -7627,7 +7603,7 @@ mod tests {
         );
         handler.handle_alternate_screen(AltScreenMode::Legacy47, AltScreenAction::Enter);
         assert!(stored_placement(&handler, 66).is_some());
-        assert!(any_cell_shows_image(&handler, 66));
+        assert!(any_placement_shows_image(&handler, 66));
     }
 
     /// A virtual placement made on the alternate screen is neither visible nor
@@ -7699,7 +7675,10 @@ mod tests {
             .buffer()
             .row_index_of(alt_after.0)
             .expect("the parked alternate placement still resolves to a row");
-        assert!(handler.buffer().rows()[index].cells()[alt_after.1].has_image());
+        assert_eq!(
+            placement_covering(&handler, index, alt_after.1).map(|p| p.image_id),
+            Some(66)
+        );
     }
 
     /// A resize while the alternate screen is active reflows the parked
@@ -7726,8 +7705,9 @@ mod tests {
             .buffer()
             .row_index_of(after_row)
             .expect("the remapped origin resolves to a retained row");
-        assert!(
-            handler.buffer().rows()[index].cells()[after_col].has_image(),
+        assert_eq!(
+            placement_covering(&handler, index, after_col).map(|p| p.image_id),
+            Some(64),
             "the remapped origin names the row now holding the image"
         );
     }
@@ -8255,9 +8235,9 @@ mod tests {
     }
 
     /// Re-putting a relative child at a new offset replaces its placement in
-    /// place and leaves no stale cells.
+    /// place: one placement remains, at the new offset.
     #[test]
-    fn kitty_relative_child_reput_at_a_new_offset_leaves_no_stale_cells() {
+    fn kitty_relative_child_reput_at_a_new_offset_replaces_the_placement() {
         let (mut handler, rx) = kitty_handler();
         grow_buffer_rows(&mut handler, 10);
         handler.buffer_mut().set_cursor_pos(Some(1), Some(2));
@@ -8279,7 +8259,7 @@ mod tests {
         handler.handle_kitty_graphics(put(1, 1));
         let _ = recv_response(&rx);
         let first = stored_placement(&handler, 2).expect("child stored");
-        assert_eq!(cells_showing_image(&handler, 2), 1);
+        assert_eq!(placements_showing_image(&handler, 2), 1);
 
         handler.handle_kitty_graphics(put(3, 4));
         let _ = recv_response(&rx);
@@ -8296,19 +8276,13 @@ mod tests {
         );
         let second = stored_placement(&handler, 2).expect("child stored");
         assert_eq!(second.instance, first.instance);
-        assert_eq!(cells_showing_image(&handler, 2), 1, "no stale cells remain");
+        assert_eq!(placements_showing_image(&handler, 2), 1, "still one");
         let child = resolved_placement(&handler, 2).expect("child resolves");
         assert_eq!(resolved_origin(&child), (RowNumber::new(6), 4));
-        let index = handler
-            .buffer()
-            .row_index_of(child.origin_row)
-            .expect("retained");
-        assert!(handler.buffer().rows()[index].cells()[4].has_image());
-        let old_index = handler
-            .buffer()
-            .row_index_of(RowNumber::new(3))
-            .expect("retained");
-        assert!(!handler.buffer().rows()[old_index].cells()[2].has_image());
+        assert!(
+            placement_covering(&handler, 3, 2).is_none_or(|p| p.image_id != 2),
+            "nothing of the child is left at the old position"
+        );
     }
 
     /// A virtual parent partly scrolled out of the window: the child is
@@ -8428,7 +8402,10 @@ mod tests {
 
         assert!(stored_placement(handler, 42).is_some());
         assert!(stored_placement(handler, 99).is_some());
-        assert!(any_cell_shows_image(handler, 99), "setup: child stamped");
+        assert!(
+            any_placement_shows_image(handler, 99),
+            "setup: child placed"
+        );
 
         let delete_cmd = KittyGraphicsCommand {
             control: KittyControlData {
@@ -8461,8 +8438,8 @@ mod tests {
             "the child goes with its parent, even for a lowercase delete"
         );
         assert!(
-            !any_cell_shows_image(&handler, 99),
-            "cascade delete must clear the child's stamped cells"
+            !any_placement_shows_image(&handler, 99),
+            "cascade delete must remove the child's placement"
         );
         assert!(
             handler.buffer().image_store().contains(42),
@@ -8482,15 +8459,15 @@ mod tests {
         assert!(stored_placement(&handler, 42).is_none());
         assert!(stored_placement(&handler, 99).is_none());
         assert!(
-            !any_cell_shows_image(&handler, 99),
-            "cascade delete must clear the child's stamped cells"
+            !any_placement_shows_image(&handler, 99),
+            "cascade delete must remove the child's placement"
         );
         assert!(!handler.buffer().image_store().contains(42));
         assert!(!handler.buffer().image_store().contains(99));
     }
 
     #[test]
-    fn kitty_relative_placement_virtual_parent_registers_without_stamping() {
+    fn kitty_relative_placement_virtual_parent_registers_without_resolving() {
         let (mut handler, rx) = kitty_handler();
 
         // Virtual parent A (id=42, U=1).
@@ -8531,11 +8508,11 @@ mod tests {
             }
         );
 
-        // No image cells were stamped for B — positioning is deferred to
-        // render time.
+        // B resolves to nothing — positioning is deferred to render time,
+        // when the parent's placeholder cells are known.
         assert!(
-            !any_cell_shows_image(&handler, 99),
-            "a child of a virtual parent must not be stamped yet"
+            !any_placement_shows_image(&handler, 99),
+            "a child of a virtual parent has no position yet"
         );
     }
 
@@ -8834,7 +8811,7 @@ mod tests {
         );
 
         // Image should be placed in cells.
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = has_any_placement(&handler);
         assert!(
             has_image,
             "Expected image cells after t=f Kitty TransmitAndDisplay"
@@ -9036,7 +9013,7 @@ mod tests {
 
         assert_eq!(reply, reference, "refusal must look like a failed open");
         assert!(handler.buffer().image_store().get(7).is_none());
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert!(still_there);
     }
 
@@ -9272,7 +9249,7 @@ mod tests {
             assert_only_image_31_untouched(&handler);
         }
 
-        assert!(!handler.buffer().has_any_image_cell(), "nothing is placed");
+        assert!(!has_any_placement(&handler), "nothing is placed");
         assert_eq!(handler.cursor_pos(), cursor_before, "the cursor stays put");
     }
 
@@ -11581,7 +11558,7 @@ mod tests {
 
         // Image should be in the store but not placed.
         assert!(handler.buffer().image_store().get(42).is_some());
-        let has_image_before = handler.buffer().has_any_image_cell();
+        let has_image_before = has_any_placement(&handler);
         assert!(
             !has_image_before,
             "Transmit-only should not place image cells"
@@ -11599,7 +11576,7 @@ mod tests {
         handler.handle_kitty_graphics(put_cmd);
 
         // Image should now be placed in buffer cells.
-        let has_image_after = handler.buffer().has_any_image_cell();
+        let has_image_after = has_any_placement(&handler);
         assert!(
             has_image_after,
             "Put should place previously transmitted image into cells"
@@ -11637,7 +11614,7 @@ mod tests {
         assert_eq!((img.width_px, img.height_px), (2, 2));
 
         // Verify image cells were placed.
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = has_any_placement(&handler);
         assert!(has_image, "Put with overrides should place image cells");
     }
 
@@ -11712,10 +11689,6 @@ mod tests {
         assert_eq!(handler.buffer().rows().len(), rows_before, "nothing added");
         let pos = handler.buffer().cursor().pos;
         assert_eq!(pos, pos_before, "C=1 leaves the cursor alone");
-        let placement = handler.buffer().rows()[pos.y].cells()[pos.x]
-            .image_placement()
-            .expect("cursor sits on the image origin cell");
-        assert_eq!((placement.col_in_image, placement.row_in_image), (0, 0));
         let stored = handler
             .buffer()
             .placements()
@@ -11806,10 +11779,17 @@ mod tests {
         assert_eq!(handler.buffer().rows().len(), rows_before);
         let pos = handler.buffer().cursor().pos;
         assert_eq!(pos, pos_before);
-        let placement = handler.buffer().rows()[pos.y].cells()[pos.x]
-            .image_placement()
-            .expect("cursor sits on the image origin cell");
-        assert_eq!((placement.col_in_image, placement.row_in_image), (0, 0));
+        let stored = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the placement is recorded");
+        assert_eq!(
+            absolute_origin(stored),
+            (handler.buffer().cursor_row_number(), pos.x),
+            "the placement sits on the cell the cursor stayed on"
+        );
     }
 
     #[test]
@@ -11830,13 +11810,8 @@ mod tests {
         handler.handle_kitty_graphics(put_cmd);
 
         // No image cells should be placed.
-        let has_image = handler.buffer().rows().iter().any(|row| {
-            row.cells()
-                .iter()
-                .any(freminal_buffer::cell::Cell::has_image)
-        });
         assert!(
-            !has_image,
+            !has_any_placement(&handler),
             "Put for nonexistent image should not place cells"
         );
 
@@ -11906,13 +11881,8 @@ mod tests {
         assert!(handler.buffer().image_store().get(42).is_some());
 
         // Should NOT be placed.
-        let has_image = handler.buffer().rows().iter().any(|row| {
-            row.cells()
-                .iter()
-                .any(freminal_buffer::cell::Cell::has_image)
-        });
         assert!(
-            !has_image,
+            !has_any_placement(&handler),
             "Default action (None → Transmit) should not place image cells"
         );
     }
@@ -12260,7 +12230,7 @@ mod tests {
 
         assert!(kitty_discarding(&handler), "transfer must be abandoned");
         assert!(handler.buffer().image_store().get(400).is_none());
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(400)]);
 
         assert_chunked_transfer_works(&mut handler, 401);
@@ -12290,7 +12260,7 @@ mod tests {
         ));
 
         assert!(kitty_discarding(&handler));
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(420)]);
 
         assert_chunked_transfer_works(&mut handler, 421);
@@ -12313,7 +12283,7 @@ mod tests {
             vec![0; crate::ansi_components::apc::MAX_APC_BYTES + 1],
         ));
         assert!(kitty_discarding(&handler));
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert_eq!(drain_pty_text(&rx), vec![chunk_overflow_reply(430)]);
 
         assert_chunked_transfer_works(&mut handler, 431);
@@ -12349,7 +12319,7 @@ mod tests {
 
         assert!(kitty_idle(&handler), "final chunk returns to Idle");
         assert!(handler.buffer().image_store().get(450).is_none());
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert!(rx.try_recv().is_err(), "no reply may be written");
 
         assert_chunked_transfer_works(&mut handler, 451);
@@ -12372,7 +12342,7 @@ mod tests {
         handler.handle_kitty_graphics(kitty_chunk_next(More::No, vec![0; 8]));
 
         assert!(kitty_idle(&handler));
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert!(rx.try_recv().is_err(), "no reply may be written");
 
         assert_chunked_transfer_works(&mut handler, 461);
@@ -12520,7 +12490,7 @@ mod tests {
         handler.handle_kitty_graphics(last);
 
         assert!(kitty_idle(&handler));
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert!(rx.try_recv().is_err(), "no reply may be written");
     }
 
@@ -13097,7 +13067,7 @@ mod tests {
         cmd.control.no_cursor_movement = true;
         cmd.control.z_index = Some(z);
         handler.handle_kitty_graphics(cmd);
-        assert!(handler.buffer().has_any_image_cell(), "setup: image placed");
+        assert!(has_any_placement(handler), "setup: image placed");
     }
 
     fn kitty_delete_cmd(
@@ -13145,7 +13115,7 @@ mod tests {
                 ImageDataDisposition::Keep,
             ));
             assert!(
-                handler.buffer().has_any_image_cell(),
+                has_any_placement(&handler),
                 "x={x},y={y} is not the image's cell"
             );
         }
@@ -13158,7 +13128,7 @@ mod tests {
             ImageDataDisposition::Keep,
         ));
         assert!(
-            !handler.buffer().has_any_image_cell(),
+            !has_any_placement(&handler),
             "x=4,y=3 is screen cell (3,2), where the image is"
         );
         assert!(
@@ -13182,7 +13152,7 @@ mod tests {
             ImageDataDisposition::Free,
         ));
 
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert!(handler.buffer().image_store().get(42).is_none());
     }
 
@@ -13203,7 +13173,7 @@ mod tests {
                 ImageDataDisposition::Keep,
             ));
             assert!(
-                handler.buffer().has_any_image_cell(),
+                has_any_placement(&handler),
                 "x={x},y={y} must delete nothing"
             );
         }
@@ -13215,10 +13185,7 @@ mod tests {
             None,
             ImageDataDisposition::Keep,
         ));
-        assert!(
-            !handler.buffer().has_any_image_cell(),
-            "x=1,y=1 is top-left"
-        );
+        assert!(!has_any_placement(&handler), "x=1,y=1 is top-left");
     }
 
     #[test]
@@ -13237,7 +13204,7 @@ mod tests {
             ImageDataDisposition::Keep,
         ));
 
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
     }
 
     #[test]
@@ -13262,7 +13229,7 @@ mod tests {
             Some(5),
             ImageDataDisposition::Keep,
         ));
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(has_any_placement(&handler));
 
         handler.handle_kitty_graphics(kitty_delete_cmd(
             AtCellZIndex,
@@ -13271,7 +13238,7 @@ mod tests {
             Some(5),
             ImageDataDisposition::Keep,
         ));
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
     }
 
     /// Kitty graphics spec, "Deleting images": `x` or `X` is "Delete all
@@ -13293,7 +13260,7 @@ mod tests {
                 None,
                 ImageDataDisposition::Keep,
             ));
-            assert!(handler.buffer().has_any_image_cell(), "x={x} misses");
+            assert!(has_any_placement(&handler), "x={x} misses");
         }
 
         handler.handle_kitty_graphics(kitty_delete_cmd(
@@ -13303,7 +13270,7 @@ mod tests {
             None,
             ImageDataDisposition::Keep,
         ));
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert!(handler.buffer().image_store().get(42).is_some());
     }
 
@@ -13322,7 +13289,7 @@ mod tests {
             ImageDataDisposition::Free,
         ));
 
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert!(handler.buffer().image_store().get(42).is_none());
     }
 
@@ -13346,7 +13313,7 @@ mod tests {
                 None,
                 ImageDataDisposition::Keep,
             ));
-            assert!(handler.buffer().has_any_image_cell(), "y={y} misses");
+            assert!(has_any_placement(&handler), "y={y} misses");
         }
 
         handler.handle_kitty_graphics(kitty_delete_cmd(
@@ -13356,7 +13323,7 @@ mod tests {
             None,
             ImageDataDisposition::Keep,
         ));
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert!(handler.buffer().image_store().get(42).is_some());
     }
 
@@ -13375,7 +13342,7 @@ mod tests {
             ImageDataDisposition::Free,
         ));
 
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert!(handler.buffer().image_store().get(42).is_none());
     }
 
@@ -13395,7 +13362,7 @@ mod tests {
             ImageDataDisposition::Keep,
         ));
 
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
     }
 
     /// Kitty graphics spec: `c` or `C` is "Delete all placements that
@@ -13421,7 +13388,7 @@ mod tests {
                 ImageDataDisposition::Keep,
             ));
             assert!(
-                handler.buffer().has_any_image_cell(),
+                has_any_placement(&handler),
                 "cursor at ({col},{row}) is not on the image"
             );
         }
@@ -13435,7 +13402,7 @@ mod tests {
             None,
             ImageDataDisposition::Keep,
         ));
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
         assert!(handler.buffer().image_store().get(42).is_some());
     }
 
@@ -13478,7 +13445,7 @@ mod tests {
             handler.buffer().image_store().get(99).is_some(),
             "image 99 does not cover the cursor cell"
         );
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(has_any_placement(&handler));
     }
 
     #[test]
@@ -13992,7 +13959,7 @@ mod tests {
     fn kitty_delete_frames_uppercase_with_extra_frames_keeps_image_and_placements() {
         let (mut handler, rx) =
             animated_handler(KittyAction::TransmitAndDisplay, &[(10, 0), (20, 0)]);
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(has_any_placement(&handler));
 
         handler.handle_kitty_graphics(delete_frames_cmd(
             Some(42),
@@ -14007,7 +13974,7 @@ mod tests {
             "case makes no difference while extra frames exist"
         );
         assert!(
-            handler.buffer().has_any_image_cell(),
+            has_any_placement(&handler),
             "frame deletion leaves the placements alone"
         );
         assert!(rx.try_recv().is_err(), "a delete never replies");
@@ -14025,14 +13992,14 @@ mod tests {
             ImageDataDisposition::Keep,
         ));
 
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(has_any_placement(&handler));
         assert!(handler.buffer().image_store().get(42).is_some());
     }
 
     #[test]
     fn kitty_delete_frames_uppercase_on_a_single_frame_image_deletes_image_and_cells() {
         let (mut handler, rx) = animated_handler(KittyAction::TransmitAndDisplay, &[]);
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(has_any_placement(&handler));
 
         handler.handle_kitty_graphics(delete_frames_cmd(
             Some(42),
@@ -14046,7 +14013,7 @@ mod tests {
             "the image is freed"
         );
         assert!(
-            !handler.buffer().has_any_image_cell(),
+            !has_any_placement(&handler),
             "its placements are cleared too"
         );
         assert!(rx.try_recv().is_err(), "a delete never replies");
@@ -14064,7 +14031,7 @@ mod tests {
         ));
 
         assert_eq!(frame_fills(&handler), vec![255], "the root frame survives");
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(has_any_placement(&handler));
         assert!(rx.try_recv().is_err(), "a delete never replies");
     }
 
@@ -14183,7 +14150,7 @@ mod tests {
         handler.handle_kitty_graphics(put_cmd);
 
         // Image cells should now be placed
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = has_any_placement(&handler);
         assert!(
             has_image,
             "Put should place the previously transmitted image"
@@ -14514,7 +14481,7 @@ mod tests {
         // Ground truth: C=1 only preserves the cursor, it must not skip
         // placement — the image must still have been stamped into cells.
         assert!(
-            handler.buffer().has_any_image_cell(),
+            has_any_placement(&handler),
             "C=1 must still place the image; only the cursor is preserved"
         );
     }
@@ -16294,7 +16261,7 @@ mod tests {
         let assigned_id = extract_assigned_id(&rx);
 
         assert!(
-            !handler.buffer().has_any_image_cell(),
+            !has_any_placement(&handler),
             "transmit-only should not place cells"
         );
 
@@ -16309,7 +16276,7 @@ mod tests {
         handler.handle_kitty_graphics(put_cmd);
 
         assert!(
-            handler.buffer().has_any_image_cell(),
+            has_any_placement(&handler),
             "put by I= should resolve to the transmitted image and place cells"
         );
 
@@ -16633,10 +16600,10 @@ mod tests {
         (handler, rx)
     }
 
-    /// `a=p,x=,y=,w=,h=` on a stored image must stamp the resolved
-    /// [`SourceCrop`] onto every placed cell.
+    /// `a=p,x=,y=,w=,h=` on a stored image must record the resolved
+    /// [`SourceCrop`] on the placement.
     #[test]
-    fn kitty_put_with_source_crop_stamps_resolved_crop_onto_placed_cells() {
+    fn kitty_put_with_source_crop_records_the_resolved_crop() {
         let (mut handler, _rx) = kitty_handler_with_black_10x10_base(42);
         handler.buffer_mut().set_cursor_pos(Some(0), Some(0));
 
@@ -16660,13 +16627,11 @@ mod tests {
             width: 4,
             height: 5,
         };
-        let placed = handler.buffer().rows()[0].cells()[0]
-            .image_placement()
-            .expect("cell should carry a placement after a=p");
+        let placed = stored_placement(&handler, 42).expect("a=p should store a placement");
         assert_eq!(
             placed.source_crop,
             Some(expected),
-            "a=p x/y/w/h should stamp the resolved SourceCrop onto placed cells"
+            "a=p x/y/w/h should record the resolved SourceCrop"
         );
     }
 
@@ -16687,19 +16652,17 @@ mod tests {
         };
         handler.handle_kitty_graphics(put_cmd);
 
-        let placed = handler.buffer().rows()[0].cells()[0]
-            .image_placement()
-            .expect("cell should carry a placement after a=p");
+        let placed = stored_placement(&handler, 42).expect("a=p should store a placement");
         assert_eq!(
             placed.source_crop, None,
             "a=p with no crop keys should display the full image (None)"
         );
     }
 
-    /// `a=p,X=,Y=` must stamp the resolved [`SubCellOffset`]
-    /// onto every placed cell.
+    /// `a=p,X=,Y=` must record the resolved [`SubCellOffset`] on the
+    /// placement.
     #[test]
-    fn kitty_put_with_subcell_offset_stamps_resolved_offset_onto_placed_cells() {
+    fn kitty_put_with_subcell_offset_records_the_resolved_offset() {
         use freminal_buffer::image_store::SubCellOffset;
 
         let (mut handler, _rx) = kitty_handler_with_black_10x10_base(42);
@@ -16717,13 +16680,11 @@ mod tests {
         };
         handler.handle_kitty_graphics(put_cmd);
 
-        let placed = handler.buffer().rows()[0].cells()[0]
-            .image_placement()
-            .expect("cell should carry a placement after a=p");
+        let placed = stored_placement(&handler, 42).expect("a=p should store a placement");
         assert_eq!(
             placed.subcell_offset,
             Some(SubCellOffset { x: 3, y: 5 }),
-            "a=p X/Y should stamp the resolved SubCellOffset onto placed cells"
+            "a=p X/Y should record the resolved SubCellOffset"
         );
     }
 
@@ -16750,9 +16711,7 @@ mod tests {
         };
         handler.handle_kitty_graphics(put_cmd);
 
-        let placed = handler.buffer().rows()[0].cells()[0]
-            .image_placement()
-            .expect("cell should carry a placement after a=p");
+        let placed = stored_placement(&handler, 42).expect("a=p should store a placement");
         assert_eq!(
             placed.subcell_offset,
             Some(SubCellOffset { x: 7, y: 15 }),
@@ -16776,9 +16735,7 @@ mod tests {
         };
         handler.handle_kitty_graphics(put_cmd);
 
-        let placed = handler.buffer().rows()[0].cells()[0]
-            .image_placement()
-            .expect("cell should carry a placement after a=p");
+        let placed = stored_placement(&handler, 42).expect("a=p should store a placement");
         assert_eq!(
             placed.subcell_offset, None,
             "a=p with no X/Y keys should have no sub-cell offset"
@@ -16812,9 +16769,7 @@ mod tests {
             width: 7, // 10 (image width) - 3 (x) = 7, the rest from x
             height: 4,
         };
-        let placed = handler.buffer().rows()[0].cells()[0]
-            .image_placement()
-            .expect("cell should carry a placement after a=p");
+        let placed = stored_placement(&handler, 42).expect("a=p should store a placement");
         assert_eq!(
             placed.source_crop,
             Some(expected),
@@ -17253,7 +17208,7 @@ mod tests {
             )]
         );
         assert!(handler.buffer().image_store().is_empty());
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
     }
 
     #[test]
@@ -17697,14 +17652,13 @@ mod tests {
         });
     }
 
-    /// Number of cells anywhere in the buffer that show image `id`.
-    fn cells_showing_image(handler: &TerminalHandler, id: u64) -> usize {
+    /// Number of placements in the active screen's store of image `id`.
+    fn placements_showing_image(handler: &TerminalHandler, id: u64) -> usize {
         handler
             .buffer()
-            .rows()
+            .placements()
             .iter()
-            .flat_map(Row::cells)
-            .filter(|c| c.image_placement().is_some_and(|p| p.image_id == id))
+            .filter(|p| p.key.image_id == id)
             .count()
     }
 
@@ -17759,7 +17713,7 @@ mod tests {
     fn a_number_only_transmit_never_replaces_an_existing_image() {
         let (mut handler, rx) = kitty_handler();
         display_image(&mut handler, 1);
-        let before = cells_showing_image(&handler, 1);
+        let before = placements_showing_image(&handler, 1);
         assert!(before > 0);
         let _ = drain_pty_text(&rx);
 
@@ -17767,7 +17721,7 @@ mod tests {
 
         assert_eq!(drain_pty_text(&rx), vec![apc("i=2,I=5;OK")]);
         assert_eq!(
-            cells_showing_image(&handler, 1),
+            placements_showing_image(&handler, 1),
             before,
             "image 1 and its cells must be untouched by a transmit that was not given i=1"
         );
@@ -17790,13 +17744,13 @@ mod tests {
             .collect();
         assert_eq!(ids.len(), 1);
         assert!(ids[0] >= FIRST_AUTO_IMAGE_ID);
-        let cells = cells_showing_image(&handler, ids[0]);
+        let cells = placements_showing_image(&handler, ids[0]);
         assert!(cells > 0);
 
         // A client id transmit and a client delete leave it alone.
         display_image_at_row(&mut handler, 1, 10);
         delete_image_and_data(&mut handler, 1);
-        assert_eq!(cells_showing_image(&handler, ids[0]), cells);
+        assert_eq!(placements_showing_image(&handler, ids[0]), cells);
         assert!(handler.buffer().image_store().contains(ids[0]));
     }
 
@@ -17814,7 +17768,7 @@ mod tests {
             .next()
             .expect("sixel image stored");
         assert!(sixel_id >= FIRST_AUTO_IMAGE_ID);
-        let cells = cells_showing_image(&handler, sixel_id);
+        let cells = placements_showing_image(&handler, sixel_id);
         assert!(cells > 0);
 
         display_image_at_row(&mut handler, 1, 10);
@@ -17823,7 +17777,7 @@ mod tests {
         let _ = drain_pty_text(&rx);
 
         assert!(handler.buffer().image_store().contains(sixel_id));
-        assert_eq!(cells_showing_image(&handler, sixel_id), cells);
+        assert_eq!(placements_showing_image(&handler, sixel_id), cells);
     }
 
     #[test]
@@ -17842,7 +17796,7 @@ mod tests {
             .buffer_mut()
             .image_store_mut()
             .insert_protocol_retained(with_frame);
-        assert!(cells_showing_image(&handler, 5) > 0);
+        assert!(placements_showing_image(&handler, 5) > 0);
         assert!(stored_placement(&handler, 5).is_some());
         assert!(handler.buffer().virtual_placement_for(5, 3).is_some());
         let _ = drain_pty_text(&rx);
@@ -17857,7 +17811,7 @@ mod tests {
         handler.handle_kitty_graphics(cmd);
 
         assert_eq!(drain_pty_text(&rx), vec![apc("i=5;OK")]);
-        assert_eq!(cells_showing_image(&handler, 5), 0);
+        assert_eq!(placements_showing_image(&handler, 5), 0);
         assert!(stored_placement(&handler, 5).is_none());
         assert!(handler.buffer().virtual_placement_for(5, 3).is_none());
         let stored = handler.buffer().image_store().get(5).expect("new image");
@@ -17878,14 +17832,14 @@ mod tests {
             ..KittyControlData::default()
         }));
         let _ = drain_pty_text(&rx);
-        assert!(cells_showing_image(&handler, 99) > 0);
+        assert!(placements_showing_image(&handler, 99) > 0);
         assert!(stored_placement(&handler, 99).is_some());
 
         let mut cmd = kitty_rgba_2x2_cmd(KittyAction::Transmit);
         cmd.control.image_id = Some(5);
         handler.handle_kitty_graphics(cmd);
 
-        assert_eq!(cells_showing_image(&handler, 99), 0);
+        assert_eq!(placements_showing_image(&handler, 99), 0);
         assert!(stored_placement(&handler, 99).is_none());
         assert!(
             !handler.buffer().image_store().contains(99),
@@ -17897,7 +17851,7 @@ mod tests {
     fn a_failed_retransmit_leaves_the_id_gone() {
         let (mut handler, rx) = kitty_handler();
         display_image(&mut handler, 5);
-        assert!(cells_showing_image(&handler, 5) > 0);
+        assert!(placements_showing_image(&handler, 5) > 0);
         let _ = drain_pty_text(&rx);
 
         let mut cmd = kitty_rgba_2x2_cmd(KittyAction::TransmitAndDisplay);
@@ -17910,7 +17864,7 @@ mod tests {
             vec![apc("i=5;ENODATA:insufficient image data")]
         );
         assert!(!handler.buffer().image_store().contains(5));
-        assert_eq!(cells_showing_image(&handler, 5), 0);
+        assert_eq!(placements_showing_image(&handler, 5), 0);
         assert!(stored_placement(&handler, 5).is_none());
     }
 
@@ -17918,12 +17872,12 @@ mod tests {
     fn a_first_transmit_of_an_id_does_not_touch_other_images() {
         let (mut handler, rx) = kitty_handler();
         display_image(&mut handler, 6);
-        let cells = cells_showing_image(&handler, 6);
+        let cells = placements_showing_image(&handler, 6);
         let _ = drain_pty_text(&rx);
 
         transmit_only(&mut handler, 5);
         assert_eq!(drain_pty_text(&rx), vec![apc("i=5;OK")]);
-        assert_eq!(cells_showing_image(&handler, 6), cells);
+        assert_eq!(placements_showing_image(&handler, 6), cells);
     }
 
     #[test]
@@ -17931,7 +17885,7 @@ mod tests {
     {
         let (mut handler, rx) = kitty_handler();
         display_image(&mut handler, 5);
-        assert!(cells_showing_image(&handler, 5) > 0);
+        assert!(placements_showing_image(&handler, 5) > 0);
         let _ = drain_pty_text(&rx);
 
         let mut first = kitty_rgba_2x2_cmd(KittyAction::Transmit);
@@ -17940,7 +17894,7 @@ mod tests {
         first.payload = vec![255; 8];
         handler.handle_kitty_graphics(first);
         assert_eq!(
-            cells_showing_image(&handler, 5),
+            placements_showing_image(&handler, 5),
             0,
             "the old placements go when the new data starts to arrive"
         );
@@ -17952,7 +17906,7 @@ mod tests {
             payload: vec![255; 8],
         });
         assert_eq!(drain_pty_text(&rx), vec![apc("i=5;OK")]);
-        assert_eq!(cells_showing_image(&handler, 5), 0);
+        assert_eq!(placements_showing_image(&handler, 5), 0);
         assert!(
             handler.buffer().image_store().contains(5),
             "the final chunk's own replace step must not free the new image"
@@ -17963,14 +17917,14 @@ mod tests {
     fn a_query_does_not_replace_a_stored_image() {
         let (mut handler, rx) = kitty_handler();
         display_image(&mut handler, 5);
-        let cells = cells_showing_image(&handler, 5);
+        let cells = placements_showing_image(&handler, 5);
         let _ = drain_pty_text(&rx);
 
         let mut cmd = kitty_rgba_2x2_cmd(KittyAction::Query);
         cmd.control.image_id = Some(5);
         handler.handle_kitty_graphics(cmd);
 
-        assert_eq!(cells_showing_image(&handler, 5), cells);
+        assert_eq!(placements_showing_image(&handler, 5), cells);
         assert!(handler.buffer().image_store().contains(5));
     }
 
@@ -18649,7 +18603,7 @@ mod tests {
         assert!(kitty_idle(&handler));
         assert!(rx.try_recv().is_err(), "the tail is swallowed silently");
         assert!(handler.buffer().image_store().get(7).is_none());
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
 
         feed_wire(&mut handler, &mut parser, &wire_valid_transmit());
         assert_eq!(drain_pty_text(&rx), vec!["\x1b_Gi=8;OK\x1b\\".to_string()]);
@@ -18700,7 +18654,7 @@ mod tests {
 
         assert!(kitty_idle(&handler));
         assert!(rx.try_recv().is_err());
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(!has_any_placement(&handler));
     }
 
     #[test]
@@ -18767,7 +18721,7 @@ mod tests {
         assert_eq!(stored.pixel_format, ImagePixelFormat::Indexed8);
         assert_eq!(*stored.pixels, payload, "indices are stored as sent");
         assert_eq!((stored.width_px, stored.height_px), (2, 2));
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(has_any_placement(&handler));
     }
 
     #[test]
@@ -19040,7 +18994,7 @@ mod tests {
 
             assert_eq!(reply, REPLY_OK_31, "{format:?}");
             assert!(handler.buffer().image_store().is_empty(), "{format:?}");
-            assert!(!handler.buffer().has_any_image_cell(), "{format:?}");
+            assert!(!has_any_placement(&handler), "{format:?}");
         }
     }
 
@@ -19247,7 +19201,7 @@ mod tests {
         }));
         assert_eq!(sole_reply(&rx), REPLY_OK_31);
 
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(has_any_placement(&handler));
         let stored = handler.buffer().image_store().get(31).unwrap();
         assert_eq!(
             stored.pixel_format,
@@ -19537,7 +19491,7 @@ mod placement_size_tests {
     }
 
     #[test]
-    fn a_put_stamps_the_cells_of_the_size_it_derived() {
+    fn a_put_records_the_footprint_of_the_size_it_derived() {
         let (mut handler, _rx) = handler();
         transmit(&mut handler, 7);
         put(
@@ -19549,14 +19503,15 @@ mod placement_size_tests {
             },
         );
 
-        // 8 columns x 2 rows of cells, nothing else.
-        let cells: usize = handler
+        // 8 columns x 2 rows of cells, and no cell is stamped for it.
+        let footprints: Vec<(u32, u32)> = handler
             .buffer()
-            .rows()
+            .placements()
             .iter()
-            .map(freminal_buffer::row::Row::count_image_cells)
-            .sum();
-        assert_eq!(cells, 16);
+            .map(|p| (p.size.cols, p.size.rows))
+            .collect();
+        assert_eq!(footprints, [(8, 2)]);
+        assert!(!handler.buffer().has_any_image_cell());
         // The cursor is on the row below the footprint.
         assert_eq!(handler.cursor_pos().y, 2);
     }

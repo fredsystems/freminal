@@ -479,23 +479,14 @@ impl Buffer {
         // all rows [first, last] before any cells are overwritten or erased.
         // This covers both the copy-overwrite path (rows first..last) and the
         // final erase on rows[last].
-        //
-        // After the sweep, count remaining image cells (e.g. Kitty) in the
-        // affected range before the copy/erase so we can compute the net
-        // change after the operation.
-        let images_before = if self.image_cell_count > 0 {
+        if self.image_cell_count > 0 {
             self.collect_and_clear_image_ids_in_rows(
                 first,
                 last + 1,
                 Some(left_col),
                 Some(right_col + 1),
             );
-            (first..=last)
-                .map(|i| self.rows[i].count_image_cells_in_range(left_col, right_col + 1))
-                .sum::<usize>()
-        } else {
-            0
-        };
+        }
         let tag = self.erase_tag();
         for row_idx in first..last {
             // Copy cells [left_col, right_col] from row_idx+1 into row_idx.
@@ -525,14 +516,6 @@ impl Buffer {
         let row = &mut self.rows[last];
         row.erase_cells_at(left_col, right_col - left_col + 1, &tag);
         self.rows.cache_mut()[last] = None;
-
-        // Adjust image_cell_count for any images lost during the shift/erase.
-        if images_before > 0 {
-            let images_after: usize = (first..=last)
-                .map(|i| self.rows[i].count_image_cells_in_range(left_col, right_col + 1))
-                .sum();
-            self.image_cell_count -= images_before.saturating_sub(images_after);
-        }
     }
 
     /// Column-selective scroll-down: shifts cells within `[left_col, right_col]`
@@ -553,19 +536,14 @@ impl Buffer {
         // all rows [first, last] before any cells are overwritten or erased.
         // This covers both the copy-overwrite path (rows first+1..=last) and the
         // final erase on rows[first].
-        let images_before = if self.image_cell_count > 0 {
+        if self.image_cell_count > 0 {
             self.collect_and_clear_image_ids_in_rows(
                 first,
                 last + 1,
                 Some(left_col),
                 Some(right_col + 1),
             );
-            (first..=last)
-                .map(|i| self.rows[i].count_image_cells_in_range(left_col, right_col + 1))
-                .sum::<usize>()
-        } else {
-            0
-        };
+        }
         let tag = self.erase_tag();
         for row_idx in (first + 1..=last).rev() {
             // Copy cells [left_col, right_col] from row_idx-1 into row_idx.
@@ -594,14 +572,6 @@ impl Buffer {
         let row = &mut self.rows[first];
         row.erase_cells_at(left_col, right_col - left_col + 1, &tag);
         self.rows.cache_mut()[first] = None;
-
-        // Adjust image_cell_count for any images lost during the shift/erase.
-        if images_before > 0 {
-            let images_after: usize = (first..=last)
-                .map(|i| self.rows[i].count_image_cells_in_range(left_col, right_col + 1))
-                .sum();
-            self.image_cell_count -= images_before.saturating_sub(images_after);
-        }
     }
 
     // ----------------------------------------------------------
@@ -687,12 +657,26 @@ impl Buffer {
         }
     }
 
+    /// Erase the scrollback (ED 3).
+    ///
+    /// On the primary screen every row above the visible window goes. On
+    /// either screen every kitty placement goes with it, the ones on the
+    /// visible window included, and then every image no placement is left for
+    /// is freed, whether the client named it or not and whether it was ever
+    /// placed. Virtual placements, and the images they keep, stay. Sixel and
+    /// iTerm2 images on the visible window stay: only their own cells hold
+    /// them.
     pub fn erase_scrollback(&mut self) {
-        if self.kind == BufferType::Alternate {
-            // Alternate buffer has no scrollback
-            return;
+        if self.kind == BufferType::Primary {
+            self.erase_scrollback_rows();
         }
+        self.drop_kitty_placements();
+        self.free_images_without_placements();
+        self.debug_assert_invariants();
+    }
 
+    /// Remove every row above the visible window of the primary screen.
+    fn erase_scrollback_rows(&mut self) {
         let visible_start = self.visible_window_start(0);
 
         // Remove all scrollback rows (everything before visible window)
@@ -713,8 +697,6 @@ impl Buffer {
             // removes all rows before the visible window so the caller should
             // reset their scroll_offset to 0 after calling this method.
         }
-
-        self.debug_assert_invariants();
     }
 }
 
@@ -731,7 +713,7 @@ mod image_count_tests {
 
     use super::*;
 
-    /// A 5-row, 10-column buffer with a 1x1 Kitty image on `image_row`.
+    /// A 5-row, 10-column buffer with a 1x1 Sixel image on `image_row`.
     fn buffer_with_image_on(image_row: usize) -> Buffer {
         let mut buf = Buffer::new(10, 5);
         while buf.rows.len() < 5 {
@@ -753,7 +735,7 @@ mod image_count_tests {
             image,
             0,
             PlaceImageRequest {
-                protocol: ImageProtocol::Kitty,
+                protocol: ImageProtocol::Sixel,
                 image_number: None,
                 placement_id: None,
                 z_index: 0,

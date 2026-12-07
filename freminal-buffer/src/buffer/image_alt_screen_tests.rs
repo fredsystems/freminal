@@ -18,7 +18,6 @@ use freminal_common::buffer_states::tchar::TChar;
 use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
-    cell::Cell,
     image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
     row::Row,
 };
@@ -74,14 +73,23 @@ fn fill_letters(buf: &mut Buffer, count: usize) {
     buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
 }
 
-/// Screen rows (indices into the store) whose first cell is an image cell.
+/// Screen rows (indices into the store) the placements cover. A kitty
+/// placement stamps no cell, so the rows come from the placement itself.
 fn image_rows(buf: &Buffer) -> Vec<usize> {
-    buf.rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.cells().first().is_some_and(Cell::has_image))
-        .map(|(i, _)| i)
-        .collect()
+    let mut rows: Vec<usize> = Vec::new();
+    for placement in buf.resolved_placements().iter() {
+        for offset in 0..usize::try_from(placement.size.rows).unwrap() {
+            if let Some(index) = buf
+                .rows
+                .index_of(placement.origin_row.saturating_add(offset))
+            {
+                rows.push(index);
+            }
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    rows
 }
 
 fn first_letter(buf: &Buffer, row: usize) -> TChar {
@@ -96,6 +104,7 @@ fn assert_consistent(buf: &Buffer) {
     );
     let real: usize = buf.rows.iter().map(Row::count_image_cells).sum();
     assert_eq!(buf.image_cell_count, real, "image_cell_count counter");
+    assert_eq!(real, 0, "a kitty placement stamps no cell");
     buf.debug_assert_invariants();
 }
 

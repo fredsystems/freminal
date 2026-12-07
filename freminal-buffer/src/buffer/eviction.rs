@@ -132,6 +132,29 @@ mod tests {
         id
     }
 
+    /// Place a kitty image of `cols` x `rows` at the cursor under the client
+    /// id `id` (below the terminal's own id range), returning the id.
+    fn place_kitty_with_client_id(buf: &mut Buffer, id: u64, (cols, rows): (usize, usize)) -> u64 {
+        let mut image = make_image(cols, rows);
+        image.id = id;
+        let _ = buf.place_image(
+            image,
+            0,
+            PlaceImageRequest {
+                protocol: ImageProtocol::Kitty,
+                image_number: None,
+                placement_id: None,
+                z_index: 0,
+                source_crop: None,
+                placement_instance: 1,
+                subcell_offset: None,
+                mode: ImagePlacementMode::Inline,
+                size: native_size(cols, rows),
+            },
+        );
+        id
+    }
+
     /// Evict `n` rows from the front and keep the cursor on its row, as every
     /// production caller does for itself.
     fn evict(buf: &mut Buffer, n: usize) -> usize {
@@ -181,7 +204,7 @@ mod tests {
     #[test]
     fn evicting_rows_deducts_their_image_cells() {
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
-        let id = place(&mut buf, ImageProtocol::Kitty, 2, 3);
+        let id = place(&mut buf, ImageProtocol::Sixel, 2, 3);
         assert_eq!(buf.image_cell_count, 6);
 
         assert_eq!(evict(&mut buf, 2), 2);
@@ -246,25 +269,73 @@ mod tests {
     }
 
     #[test]
-    fn kitty_images_keep_their_data_when_every_row_is_evicted() {
+    fn a_kitty_image_the_client_cannot_name_is_freed_when_its_last_placement_is_evicted() {
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
         let id = place(&mut buf, ImageProtocol::Kitty, 2, 2);
+        assert_eq!(buf.placements().len(), 1);
         let len = buf.rows.len();
 
         assert_eq!(evict(&mut buf, len), len);
 
+        assert!(buf.placements().is_empty());
+        assert!(
+            !buf.image_store().contains(id),
+            "no placement and no name: nothing could ever show it again"
+        );
+        assert_eq!(buf.image_cell_count, 0);
+    }
+
+    #[test]
+    fn a_kitty_image_with_a_client_id_keeps_its_data_when_every_row_is_evicted() {
+        let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
+        let id = place_kitty_with_client_id(&mut buf, 7, (2, 2));
+        let len = buf.rows.len();
+
+        assert_eq!(evict(&mut buf, len), len);
+
+        assert!(buf.placements().is_empty());
         assert!(
             buf.image_store().contains(id),
-            "Kitty data is addressable until an explicit free"
+            "the client can still place it by id"
         );
-        assert_eq!(buf.image_store().horizon_of(id), None, "but not placed");
+        assert_eq!(buf.image_store().horizon_of(id), None, "no cell holds it");
         assert_eq!(buf.image_cell_count, 0);
+    }
+
+    #[test]
+    fn evicting_one_of_two_placements_keeps_an_unnameable_image() {
+        let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
+        let image = make_image(1, 1);
+        let id = image.id;
+        buf.image_store_mut().insert_protocol_retained(image);
+        ensure_rows(&mut buf, 3);
+        for (row, instance) in [(0, 1), (2, 2)] {
+            buf.place_image_at(
+                id,
+                row,
+                0,
+                native_size(1, 1),
+                ImageProtocol::Kitty,
+                None,
+                None,
+                0,
+                None,
+                instance,
+                None,
+            );
+        }
+        assert_eq!(buf.placements().len(), 2);
+
+        let _ = evict(&mut buf, 1);
+
+        assert_eq!(buf.placements().len(), 1, "the one on row 0 went");
+        assert!(buf.image_store().contains(id), "the other still shows it");
     }
 
     #[test]
     fn a_kitty_image_can_be_placed_again_after_its_rows_were_evicted() {
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
-        let id = place(&mut buf, ImageProtocol::Kitty, 2, 1);
+        let id = place_kitty_with_client_id(&mut buf, 7, (2, 1));
         let len = buf.rows.len();
         let _ = evict(&mut buf, len);
         ensure_rows(&mut buf, 3);
@@ -284,8 +355,8 @@ mod tests {
             None,
         );
 
-        assert_eq!(cells_of(&buf, id), 2);
-        assert!(buf.image_store().horizon_of(id).is_some());
+        assert_eq!(buf.placements().len(), 1);
+        assert_eq!(cells_of(&buf, id), 0, "kitty stamps no cell");
         buf.debug_assert_invariants();
     }
 
@@ -316,26 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn scroll_slice_down_columns_widens_the_horizon_too() {
-        let mut buf = Buffer::new(10, 5).with_scrollback_limit(50);
-        ensure_rows(&mut buf, 5);
-        buf.cursor.pos.y = 1;
-        // Kitty cells survive the column sweep and are moved by the shift.
-        let id = place(&mut buf, ImageProtocol::Kitty, 2, 1);
-
-        buf.set_declrmm(Declrmm::Enabled);
-        buf.set_left_right_margins(1, 5);
-        buf.scroll_slice_down_confined(1, 4);
-        assert_eq!(buf.rows[2].count_image_cells(), 2);
-        assert_eq!(buf.image_store().horizon_of(id), Some(RowNumber::new(2)));
-
-        let _ = evict(&mut buf, 2);
-        assert!(buf.image_store().contains(id));
-        assert_eq!(cells_of(&buf, id), 2);
-        buf.debug_assert_invariants();
-    }
-
-    #[test]
     fn scroll_slice_up_keeps_the_image_alive_without_widening() {
         let mut buf = Buffer::new(10, 5).with_scrollback_limit(50);
         ensure_rows(&mut buf, 5);
@@ -358,7 +409,7 @@ mod tests {
         let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
         ensure_rows(&mut buf, 6);
         buf.cursor.pos.y = 2;
-        let id = place(&mut buf, ImageProtocol::Kitty, 1, 1);
+        let id = place(&mut buf, ImageProtocol::Sixel, 1, 1);
         buf.cursor.pos.y = 2;
 
         buf.insert_lines(2);
@@ -541,14 +592,14 @@ mod tests {
         ensure_rows(&mut buf, 6);
         let image = make_image(2, 3);
         let id = image.id;
-        buf.image_store_mut().insert_protocol_retained(image);
+        buf.image_store_mut().insert(image);
 
         buf.place_image_at(
             id,
             1,
             0,
             native_size(2, 3),
-            ImageProtocol::Kitty,
+            ImageProtocol::Sixel,
             None,
             None,
             0,
@@ -678,8 +729,8 @@ mod tests {
         buf.debug_assert_invariants();
     }
 
-    /// A kitty image removes nothing it lands on: the placement it overlaps
-    /// stays in the store and keeps the cells outside the new rectangle.
+    /// A kitty image removes nothing it lands on, and stamps no cell: the
+    /// placement it overlaps keeps every one of its cells.
     #[test]
     fn a_kitty_image_over_part_of_a_sixel_leaves_the_sixel_placement() {
         let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
@@ -691,7 +742,7 @@ mod tests {
 
         assert!(buf.image_store().contains(kitty));
         assert!(buf.image_store().contains(sixel), "not deleted");
-        assert_eq!(cells_of(&buf, sixel), 6, "only two of its cells were taken");
+        assert_eq!(cells_of(&buf, sixel), 8, "no cell was taken");
         assert_eq!(buf.placements().len(), 2);
         buf.debug_assert_invariants();
     }
@@ -732,20 +783,6 @@ mod tests {
         let len = buf.rows.len();
         let _ = evict(&mut buf, len);
         assert!(buf.image_store().contains(id));
-    }
-
-    #[test]
-    fn a_retransmitted_kitty_id_with_live_cells_passes_the_invariants() {
-        let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
-        let id = place(&mut buf, ImageProtocol::Kitty, 2, 1);
-        let again = buf.image_store_mut().remove(id).unwrap();
-        assert_eq!(buf.image_store().horizon_of(id), None);
-
-        // The id comes back while its old cells are still on screen.
-        buf.image_store_mut().insert_protocol_retained(again);
-
-        assert_eq!(cells_of(&buf, id), 2);
-        buf.debug_assert_invariants();
     }
 
     // ── Sweeps, compression and resize interplay ────────────────────────
@@ -833,7 +870,7 @@ mod tests {
         let mut buf = Buffer::new(10, 8).with_scrollback_limit(50);
         ensure_rows(&mut buf, 8);
         buf.cursor.pos.y = 2;
-        let id = place(&mut buf, ImageProtocol::Kitty, 1, 1);
+        let id = place(&mut buf, ImageProtocol::Sixel, 1, 1);
         buf.cursor.pos.y = 2;
 
         buf.insert_lines(3);

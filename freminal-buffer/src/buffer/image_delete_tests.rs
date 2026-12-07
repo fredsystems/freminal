@@ -85,13 +85,6 @@ fn assert_counted(buf: &Buffer, expected: usize) {
     buf.debug_assert_invariants();
 }
 
-fn has_image(buf: &Buffer, row: usize, col: usize) -> bool {
-    buf.rows[row]
-        .cells_for_image_scan()
-        .get(col)
-        .is_some_and(crate::cell::Cell::has_image)
-}
-
 /// Remove by `selector`, leaving virtual placements alone.
 fn remove(buf: &mut Buffer, selector: PlacementSelector) -> RemovedPlacements {
     buf.remove_placements_matching(selector, VirtualPolicy::Keep)
@@ -107,7 +100,7 @@ fn two_placements_of_one_image() -> Buffer {
     let mut buf = alt_buf(10, 6);
     place(&mut buf, ImageProtocol::Kitty, 7, 1, (0, 0), (2, 2));
     place(&mut buf, ImageProtocol::Kitty, 7, 2, (6, 4), (2, 1));
-    assert_counted(&buf, 6);
+    assert_eq!(instances(&buf), vec![1, 2]);
     buf
 }
 
@@ -123,16 +116,7 @@ fn at_cell_removes_only_the_placement_under_the_cell() {
     assert_eq!(removed.real.len(), 1);
     assert_eq!(removed.real[0].placement.instance.get(), 1);
     assert_eq!(removed.real[0].cause, RemovalCause::Selected);
-    assert_counted(&buf, 2);
-    assert!(
-        !has_image(&buf, 0, 0) && !has_image(&buf, 1, 1),
-        "the cells of the whole placement are cleared"
-    );
-    assert!(
-        has_image(&buf, 4, 6) && has_image(&buf, 4, 7),
-        "placement 2 kept"
-    );
-    assert_eq!(instances(&buf), vec![2]);
+    assert_eq!(instances(&buf), vec![2], "placement 2 kept");
     assert!(
         buf.image_store().is_empty() || buf.image_store().contains(7),
         "the buffer never touches image data"
@@ -148,7 +132,7 @@ fn at_cell_on_an_empty_or_out_of_range_cell_removes_nothing() {
         assert!(removed.is_empty(), "cell ({col},{row})");
     }
 
-    assert_counted(&buf, 6);
+    assert_eq!(instances(&buf), vec![1, 2]);
 }
 
 #[test]
@@ -185,16 +169,12 @@ fn in_column_removes_every_placement_whose_footprint_includes_the_column() {
     place(&mut buf, ImageProtocol::Kitty, 7, 1, (0, 0), (2, 2)); // cols 0-1
     place(&mut buf, ImageProtocol::Kitty, 8, 2, (1, 4), (3, 1)); // cols 1-3
     place(&mut buf, ImageProtocol::Kitty, 9, 3, (6, 2), (2, 1)); // cols 6-7
-    assert_counted(&buf, 9);
+    assert_eq!(instances(&buf), vec![1, 2, 3]);
 
     let removed = remove(&mut buf, PlacementSelector::InColumn(1));
 
     assert_eq!(removed.real.len(), 2);
-    assert_counted(&buf, 2);
-    assert!(
-        has_image(&buf, 2, 6) && has_image(&buf, 2, 7),
-        "col 6-7 kept"
-    );
+    assert_eq!(instances(&buf), vec![3], "col 6-7 kept");
 }
 
 #[test]
@@ -203,8 +183,11 @@ fn in_column_spares_another_placement_of_the_same_image() {
 
     let _ = remove(&mut buf, PlacementSelector::InColumn(0));
 
-    assert_counted(&buf, 2);
-    assert!(has_image(&buf, 4, 6), "placement 2 does not touch column 0");
+    assert_eq!(
+        instances(&buf),
+        vec![2],
+        "placement 2 does not touch column 0"
+    );
 }
 
 #[test]
@@ -213,15 +196,13 @@ fn in_row_removes_every_placement_that_shows_the_row() {
     place(&mut buf, ImageProtocol::Kitty, 7, 1, (0, 0), (2, 2)); // rows 0-1
     place(&mut buf, ImageProtocol::Kitty, 8, 2, (5, 1), (2, 2)); // rows 1-2
     place(&mut buf, ImageProtocol::Kitty, 9, 3, (0, 4), (2, 1)); // row 4
-    assert_counted(&buf, 10);
+    assert_eq!(instances(&buf), vec![1, 2, 3]);
 
-    // Row 1 holds cells of both of the first two placements; each goes whole,
-    // including its cells on rows 0 and 2.
+    // Row 1 is shown by both of the first two placements; each goes whole.
     let removed = remove(&mut buf, PlacementSelector::InRow(1));
 
     assert_eq!(removed.real.len(), 2);
-    assert_counted(&buf, 2);
-    assert!(has_image(&buf, 4, 0) && has_image(&buf, 4, 1));
+    assert_eq!(instances(&buf), vec![3]);
 }
 
 #[test]
@@ -230,15 +211,14 @@ fn in_row_spares_another_placement_of_the_same_image() {
 
     let _ = remove(&mut buf, PlacementSelector::InRow(0));
 
-    assert_counted(&buf, 2);
-    assert!(has_image(&buf, 4, 6) && has_image(&buf, 4, 7));
+    assert_eq!(instances(&buf), vec![2]);
 }
 
 #[test]
 fn in_row_out_of_range_removes_nothing() {
     let mut buf = two_placements_of_one_image();
     assert!(remove(&mut buf, PlacementSelector::InRow(99)).is_empty());
-    assert_counted(&buf, 6);
+    assert_eq!(instances(&buf), vec![1, 2]);
 }
 
 #[test]
@@ -260,10 +240,10 @@ fn a_cell_owned_images_placement_is_removed_like_any_other_and_its_data_is_left(
 }
 
 #[test]
-fn a_placement_whose_cells_text_overwrote_is_still_found_by_a_covered_cell() {
+fn a_placement_with_text_written_over_it_is_still_found_by_a_covered_cell() {
     let mut buf = alt_buf(10, 6);
     place(&mut buf, ImageProtocol::Kitty, 7, 1, (0, 0), (3, 2));
-    // Text over a covered cell replaces that cell; the placement stays.
+    // Text over a covered cell is written to that cell; the placement stays.
     buf.set_cursor_pos(Some(1), Some(0));
     buf.insert_text(&[TChar::Ascii(b'x')]);
     assert_eq!(
@@ -271,15 +251,10 @@ fn a_placement_whose_cells_text_overwrote_is_still_found_by_a_covered_cell() {
         vec![1],
         "text does not delete the placement"
     );
-    assert!(!has_image(&buf, 0, 1), "the cell itself was overwritten");
 
     let removed = remove(&mut buf, PlacementSelector::AtCell { col: 1, row: 0 });
 
-    assert_eq!(
-        removed.real.len(),
-        1,
-        "found through the store, not the cell"
-    );
+    assert_eq!(removed.real.len(), 1, "found through the store");
     assert!(buf.placements().is_empty());
     buf.debug_assert_invariants();
 }
@@ -480,7 +455,7 @@ fn a_relative_child_is_judged_at_its_resolved_position_not_its_parents() {
 // ----- cascades --------------------------------------------------------------
 
 #[test]
-fn removing_a_parent_reports_its_children_as_cascaded_and_clears_their_cells() {
+fn removing_a_parent_reports_its_children_as_cascaded() {
     let mut buf = alt_buf(10, 6);
     // An instance the mint cannot hand out to the child.
     place(&mut buf, ImageProtocol::Kitty, 7, 1_000_000, (0, 0), (2, 2));
@@ -518,7 +493,7 @@ fn removing_a_parent_reports_its_children_as_cascaded_and_clears_their_cells() {
             revision: PlacementsGeneration::default(),
         })
         .unwrap();
-    assert_counted(&buf, 5);
+    assert_eq!(buf.placements().len(), 2, "the parent and its child");
 
     let removed = remove(&mut buf, PlacementSelector::Image(7));
 

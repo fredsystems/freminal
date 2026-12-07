@@ -22,7 +22,8 @@ use freminal_common::buffer_states::{
 
 use crate::{
     image_store::{
-        ImagePlacement, ImageProtocol, ImageStore, InlineImage, SourceCrop, SubCellOffset,
+        FIRST_AUTO_IMAGE_ID, ImagePlacement, ImageProtocol, ImageStore, InlineImage, SourceCrop,
+        SubCellOffset,
     },
     placement_store::{
         PlaceholderRun, Placement, PlacementAnchor, PlacementError, PlacementInstance,
@@ -790,9 +791,6 @@ impl Buffer {
         // refused.
         let inserted = self.placements.insert(placement);
         debug_assert!(inserted.is_ok(), "an absolute placement is always valid");
-        if let Ok(outcome) = inserted {
-            self.clear_cells_of_cascaded(&outcome.evicted);
-        }
     }
 
     /// Record the placement `request` made of image `image_id`, anchored at
@@ -834,46 +832,9 @@ impl Buffer {
         }
         instances.sort_unstable();
         instances.dedup();
-        self.remove_placements_where(|p| instances.binary_search(&p.instance.get()).is_ok());
-    }
-
-    /// Remove every placement `pred` matches from the active store, together
-    /// with the placements relative to them, and clear the cells of those
-    /// relative placements.
-    ///
-    /// The one way the buffer removes placements by predicate, so that a
-    /// removal never leaves a child's cells behind on screen after the store
-    /// dropped the child. The cells of the matched placements themselves are
-    /// the caller's to clear, by the same rule it matched them with.
-    fn remove_placements_where(&mut self, pred: impl FnMut(&Placement) -> bool) {
-        let removed = self.placements.remove_where(pred);
-        self.clear_cells_of_cascaded(&removed);
-    }
-
-    /// Clear the cells of the placements in `removed` that went because the
-    /// placement they are relative to went too.
-    ///
-    /// `removed` is what a store removal returned. A placement relative to
-    /// another member of the set is a cascaded one; the others were removed in
-    /// their own right and have their cells cleared by whoever removed them.
-    fn clear_cells_of_cascaded(&mut self, removed: &[Placement]) {
-        if removed.len() < 2 || self.image_cell_count == 0 {
-            return;
-        }
-        let instances: HashSet<PlacementInstance> = removed.iter().map(|p| p.instance).collect();
-        let cascaded: HashSet<u64> = removed
-            .iter()
-            .filter(|p| {
-                matches!(
-                    p.anchor,
-                    PlacementAnchor::RelativeToPlacement { parent, .. } if instances.contains(&parent)
-                )
-            })
-            .map(|p| p.instance.get())
-            .collect();
-        if !cascaded.is_empty() {
-            self.clear_cells_matching(|stamped| cascaded.contains(&stamped.placement_instance));
-        }
+        let _ = self
+            .placements
+            .remove_where(|p| instances.binary_search(&p.instance.get()).is_ok());
     }
 
     /// Clear every image cell of the buffer whose placement `matches`, and
@@ -903,41 +864,87 @@ impl Buffer {
         cleared
     }
 
-    /// Clear the cells of the named placement `(image_id, placement_id)`
-    /// without removing the placement from the store.
-    ///
-    /// For a re-put of a named placement: the store replaces the placement in
-    /// place and keeps its identity (so placements relative to it keep
-    /// following it), while the old cells are cleared here ahead of the new
-    /// ones. An unnamed placement (id 0) names no one placement, so nothing is
-    /// cleared.
-    pub fn clear_named_placement_cells(&mut self, image_id: u64, placement_id: u32) {
-        if placement_id == 0 {
-            return;
-        }
-        let _ = self.clear_cells_matching(|stamped| {
-            stamped.image_id == image_id && stamped.placement_id == Some(placement_id)
-        });
-    }
-
     /// Remove every placement of one of `image_ids`.
     fn drop_placements_of_images(&mut self, image_ids: &[u64]) {
         if image_ids.is_empty() || self.placements.is_empty() {
             return;
         }
-        self.remove_placements_where(|p| image_ids.contains(&p.key.image_id));
+        let _ = self
+            .placements
+            .remove_where(|p| image_ids.contains(&p.key.image_id));
     }
 
     /// Remove every placement whose last covered row is before `base`: its
-    /// rows have all been evicted.
+    /// rows have all been evicted. An image the client cannot name that is left
+    /// with no placement is freed with it (see
+    /// [`Self::free_unnameable_images_without_placements`]).
     pub(in crate::buffer) fn drop_placements_below(&mut self, base: RowNumber) {
         if self.placements.is_empty() {
             return;
         }
-        self.remove_placements_where(|p| {
+        let removed = self.placements.remove_where(|p| {
             last_covered_row(p)
                 .is_some_and(|last| last.is_alternate() == base.is_alternate() && last < base)
         });
+        self.free_unnameable_images_without_placements(&removed);
+    }
+
+    /// Free the images of the removed kitty placements in `removed` that
+    /// nothing can show or place again: no placement of the active screen
+    /// refers to them, real or virtual, and the client cannot name them (an id
+    /// from the terminal's own counter, never from `i=` or `I=`). Freeing an
+    /// image the store no longer holds does nothing.
+    ///
+    /// A sixel or iTerm2 placement is not a reason to free its image: that
+    /// image lives as long as a cell shows it, and its cells can outlive the
+    /// stored placement (IL and DL move cells but not placements).
+    fn free_unnameable_images_without_placements(&mut self, removed: &[Placement]) {
+        let mut candidates: Vec<u64> = removed
+            .iter()
+            .filter(|p| p.protocol == ImageProtocol::Kitty)
+            .map(|p| p.key.image_id)
+            .filter(|&id| id >= FIRST_AUTO_IMAGE_ID)
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        for id in self.images_without_placements(&candidates) {
+            let _ = self.image_store.remove(id);
+        }
+    }
+
+    /// Free every image of the active screen's store that no placement refers
+    /// to, real or virtual, scrollback included: the images a clear of the
+    /// display leaves behind, whether the client named them or not and
+    /// whether or not they were ever placed.
+    ///
+    /// A sixel or iTerm2 image is freed only when no cell shows it either (see
+    /// [`Self::release_unreferenced_cell_owned_images`]): its cells can
+    /// outlive its stored placement.
+    pub(in crate::buffer) fn free_images_without_placements(&mut self) {
+        if self.image_store.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = self.image_store.iter().map(|(&id, _)| id).collect();
+        let (retained, cell_owned): (Vec<u64>, Vec<u64>) = self
+            .images_without_placements(&ids)
+            .into_iter()
+            .partition(|&id| self.image_store.is_protocol_retained(id));
+        for id in retained {
+            let _ = self.image_store.remove(id);
+        }
+        self.release_unreferenced_cell_owned_images(cell_owned);
+    }
+
+    /// Remove every kitty placement of the active screen, scrollback
+    /// included, together with the placements relative to them. Virtual
+    /// placements and sixel and iTerm2 placements stay.
+    pub(in crate::buffer) fn drop_kitty_placements(&mut self) {
+        if self.placements.is_empty() {
+            return;
+        }
+        let _ = self
+            .placements
+            .remove_where(|p| p.protocol == ImageProtocol::Kitty);
     }
 
     /// Remove every placement whose last covered row is at or after `start`:
@@ -946,7 +953,7 @@ impl Buffer {
         if self.placements.is_empty() {
             return;
         }
-        self.remove_placements_where(|p| {
+        let _ = self.placements.remove_where(|p| {
             last_covered_row(p)
                 .is_some_and(|last| last.is_alternate() == start.is_alternate() && last >= start)
         });
@@ -989,7 +996,7 @@ impl Buffer {
             }
         }
         if !lost.is_empty() {
-            self.remove_placements_where(|p| lost.contains(&p.instance));
+            let _ = self.placements.remove_where(|p| lost.contains(&p.instance));
         }
         for (instance, new_row, new_col) in moved {
             let _ = self.placements.update(instance, |p| {
@@ -1103,7 +1110,10 @@ impl Buffer {
             .map(|(instance, _)| *instance)
             .collect();
         if !removed.is_empty() {
-            self.remove_placements_where(|p| removed.contains(&p.instance));
+            let gone = self
+                .placements
+                .remove_where(|p| removed.contains(&p.instance));
+            self.free_unnameable_images_without_placements(&gone);
         }
         for (instance, outcome) in moves {
             let PlacementMove::Set(new_row, clip) = outcome else {
@@ -1617,9 +1627,10 @@ impl Buffer {
     /// Only the cells in `[col .. col + text_len)` are inspected — images
     /// outside this range on the same row are not affected.
     ///
-    /// Images are treated as atomic: overwriting even a single cell of an
-    /// image invalidates the whole image.  This matches the behaviour of
-    /// other terminal emulators (`iTerm2`, `WezTerm`, Kitty).
+    /// Sixel and iTerm2 images are treated as atomic: overwriting even a
+    /// single cell of one invalidates the whole image.  A kitty placement owns
+    /// no cell, so text never touches it: it is drawn under or over the text
+    /// according to its layer.
     pub(in crate::buffer) fn clear_images_overwritten_by_text(
         &mut self,
         row_idx: usize,
@@ -1676,18 +1687,16 @@ impl Buffer {
     ///
     /// Nothing outside the image's own rectangle is cleared. Inside it, a
     /// sixel or iTerm2 image removes the sixel and iTerm2 placements whose
-    /// cells it overwrites, whole; a kitty image removes nothing (the
-    /// placements stay in the store, and the cells it overwrites are replaced).
+    /// cells it overwrites, whole; a kitty image removes nothing.
     ///
-    /// When at least one cell was stamped, the placement is also recorded in
-    /// [`Self::placements`]: a named key that is already present is replaced,
-    /// an unnamed one adds a placement, and the recorded instance is always
-    /// the one stamped on the cells. A named placement that is already on
-    /// screen keeps its instance (the request's `placement_instance` is used
-    /// only for a new placement), and the result reports the one used.
-    /// Replacing a named placement does not clear its old cells: a caller that
-    /// re-puts one clears them first with
-    /// [`Self::clear_named_placement_cells`].
+    /// A sixel or iTerm2 image stamps the cells it covers; a kitty image
+    /// stamps none, and lives only in [`Self::placements`]. Either way the
+    /// placement is recorded there when its first cell is on the buffer: a
+    /// named key that is already present is replaced, an unnamed one adds a
+    /// placement, and the recorded instance is the one stamped on the cells
+    /// (if any). A named placement that is already on screen keeps its
+    /// instance (the request's `placement_instance` is used only for a new
+    /// placement), and the result reports the one used.
     ///
     /// Returns a [`PlaceImageResult`] describing the (possibly adjusted)
     /// scroll offset and the TRUE stamped origin row/column of the image —
@@ -1936,16 +1945,14 @@ impl Buffer {
     /// `cols` on the retained rows `rows`, whole: its store entry, all of its
     /// cells, and its image data once no cell references it.
     ///
-    /// Kitty cells in the rectangle are left alone: a kitty placement is
-    /// removed only by an explicit delete.
+    /// A kitty placement owns no cell, so it is never found here: it is
+    /// removed only by an explicit delete or a clear of the display.
     fn delete_cell_owned_images_under(&mut self, rows: Range<usize>, cols: Range<usize>) {
         let mut keys: Vec<PlacementKey> = Vec::new();
         for row_idx in rows.start..rows.end.min(self.rows.len()) {
             let cells = self.rows[row_idx].cells_for_image_scan();
             for cell in cells.iter().take(cols.end).skip(cols.start) {
-                if let Some(placement) = cell.image_placement()
-                    && placement.protocol != ImageProtocol::Kitty
-                {
+                if let Some(placement) = cell.image_placement() {
                     let key = PlacementKey::of(placement);
                     if !keys.contains(&key) {
                         keys.push(key);
@@ -2047,13 +2054,16 @@ impl Buffer {
         }
 
         // Only the rows the image covers: an image lower on the screen is not
-        // under it and must survive.
-        self.clear_image_cells_under(
-            first_row..first_row + display_rows,
-            0,
-            display_cols,
-            image_id,
-        );
+        // under it and must survive. A kitty placement takes no cell from
+        // another image, so only a sixel or iTerm2 image clears here.
+        if protocol != ImageProtocol::Kitty {
+            self.clear_image_cells_under(
+                first_row..first_row + display_rows,
+                0,
+                display_cols,
+                image_id,
+            );
+        }
 
         if display_cols > 0 && display_rows > 0 {
             self.place_image_at(
@@ -2222,6 +2232,10 @@ impl Buffer {
     /// `(origin_row, origin_col)` the retained row index and column of its
     /// top-left cell. Cells below the buffer or past the right edge are
     /// skipped. Returns whether any cell was stamped.
+    ///
+    /// A kitty placement owns no cell, so none is stamped for it; the answer
+    /// is whether its first cell would have been on the buffer, which is what
+    /// makes a placement worth recording.
     fn stamp_image_cells(
         &mut self,
         stamp: &CellStamp,
@@ -2229,6 +2243,12 @@ impl Buffer {
         origin_col: usize,
         (display_cols, display_rows): (usize, usize),
     ) -> bool {
+        if stamp.protocol == ImageProtocol::Kitty {
+            return display_cols > 0
+                && display_rows > 0
+                && origin_row < self.rows.len()
+                && origin_col < self.width;
+        }
         let mut any_stamped = false;
         for img_row in 0..display_rows {
             let target_row = origin_row + img_row;
@@ -2280,15 +2300,12 @@ impl Buffer {
     /// child is drawn at the parent's origin plus the offset, and it is
     /// removed with the parent. A named placement that already exists is
     /// replaced in place and keeps its instance, so the placements relative to
-    /// it keep following it; its old cells are cleared first, so no stale
-    /// cells remain.
+    /// it keep following it.
     ///
-    /// The cell side stays in step with the store until the renderer reads
-    /// placements instead of cells: a child of a real parent is stamped once,
-    /// at the position it resolves to now, when that row is still retained
-    /// (the visible part is stamped, as for [`Self::place_image_at`]). A child
-    /// of a virtual placement stamps nothing: it is positioned from the
-    /// placeholder cells of the snapshot window when it is resolved.
+    /// Only the store records the placement: a relative placement is a kitty
+    /// one, and kitty placements stamp no cell. A child of a virtual placement
+    /// is positioned from the placeholder cells of the snapshot window when it
+    /// is resolved.
     ///
     /// # Errors
     ///
@@ -2305,40 +2322,6 @@ impl Buffer {
             ..placement
         })?;
         let instance = outcome.instance;
-        self.clear_cells_of_cascaded(&outcome.evicted);
-        // The cells of an earlier put of this named placement carry its
-        // instance, which the store kept.
-        let _ = self.clear_cells_matching(|stamped| stamped.placement_instance == instance.get());
-
-        // A placement relative to a virtual placement has no origin without
-        // the snapshot window's placeholder cells, so it resolves to nothing
-        // here and stamps nothing.
-        if let Some(resolved) = self.placements.resolve(instance, |_| None)
-            && let Some(origin_row) = self.row_index_of(resolved.origin_row)
-        {
-            let origin_col = usize::value_from(resolved.origin_col.max(0)).unwrap_or(usize::MAX);
-            self.stamp_image_cells(
-                &CellStamp {
-                    image_id: placement.key.image_id,
-                    protocol: placement.protocol,
-                    image_number: placement.image_number,
-                    placement_id: placement
-                        .key
-                        .is_named()
-                        .then_some(placement.key.placement_id),
-                    z_index: placement.z_index,
-                    source_crop: placement.source_crop,
-                    placement_instance: instance.get(),
-                    subcell_offset: placement.subcell_offset,
-                },
-                origin_row,
-                origin_col,
-                (
-                    usize::value_from(placement.size.cols).unwrap_or(0),
-                    usize::value_from(placement.size.rows).unwrap_or(0),
-                ),
-            );
-        }
         self.debug_assert_invariants();
         Ok(instance)
     }

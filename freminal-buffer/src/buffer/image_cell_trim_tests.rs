@@ -36,7 +36,7 @@ fn place_image_cell(buf: &mut Buffer, row: usize, col: usize, id: u64) {
         image_id: id,
         col_in_image: 0,
         row_in_image: 0,
-        protocol: ImageProtocol::Kitty,
+        protocol: ImageProtocol::Sixel,
         image_number: None,
         placement_id: None,
         z_index: 0,
@@ -63,16 +63,17 @@ fn set_cursor(buf: &mut Buffer, x: usize, y: usize) {
     buf.cursor.pos.y = y;
 }
 
+/// ICH sweeps every image with a cell in the shifted range, so an image cell
+/// to the right of the cursor never survives to be shifted.
 #[test]
-fn ich_shifting_an_image_to_the_row_tail_keeps_it() {
+fn ich_sweeps_an_image_in_the_shifted_range_and_counts_it() {
     let mut buf = alt_buf(10, 5);
     place_image_cell(&mut buf, 0, 3, 1);
     set_cursor(&mut buf, 0, 0);
 
     buf.insert_spaces(2);
 
-    assert!(buf.rows[0].cells()[5].has_image(), "shifted to col 5");
-    assert_counted(&buf, 1);
+    assert_counted(&buf, 0);
 }
 
 #[test]
@@ -87,7 +88,7 @@ fn ich_shifting_an_image_off_the_right_edge_is_counted() {
 }
 
 #[test]
-fn ich_with_right_margin_shifting_an_image_to_the_tail_keeps_it() {
+fn ich_with_right_margin_sweeps_an_image_in_the_shifted_range() {
     let mut buf = alt_buf(10, 5);
     buf.set_declrmm(Declrmm::Enabled);
     buf.set_left_right_margins(1, 8); // right margin = col 7
@@ -96,8 +97,7 @@ fn ich_with_right_margin_shifting_an_image_to_the_tail_keeps_it() {
 
     buf.insert_spaces(2);
 
-    assert!(buf.rows[0].cells()[5].has_image(), "shifted to col 5");
-    assert_counted(&buf, 1);
+    assert_counted(&buf, 0);
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn image_row(width: usize, cols: &[usize]) -> Row {
                 image_id: 9,
                 col_in_image: col,
                 row_in_image: 0,
-                protocol: ImageProtocol::Kitty,
+                protocol: ImageProtocol::Sixel,
                 image_number: None,
                 placement_id: None,
                 z_index: 0,
@@ -308,39 +308,21 @@ fn ech_beyond_an_image_keeps_its_cells_counted_and_the_image_alive() {
     // The erased range [4, 7) extends the row's storage with blanks, and the
     // image cells at [0, 2) become the row's trailing "default blanks". They
     // are content, not blanks: they must neither be trimmed nor miscounted.
-    for protocol in [ImageProtocol::Sixel, ImageProtocol::Kitty] {
-        let (mut buf, id) = image_at_row_start(protocol, 2, 4);
+    let (mut buf, id) = image_at_row_start(ImageProtocol::Sixel, 2, 4);
 
-        buf.erase_chars(3);
+    buf.erase_chars(3);
 
-        assert_eq!(cells_of(&buf, id), 2, "{protocol:?}: cells survive ECH");
-        assert_eq!(buf.image_cell_count, 2, "{protocol:?}: count is exact");
-        assert!(
-            buf.image_store().contains(id),
-            "{protocol:?}: image still referenced"
-        );
-        // Fails (in debug builds) if the count and the cells disagree.
-        buf.debug_assert_invariants();
-    }
-}
-
-#[test]
-fn ech_over_part_of_a_kitty_image_keeps_the_rest_counted() {
-    let (mut buf, id) = image_at_row_start(ImageProtocol::Kitty, 3, 2);
-
-    // Blank only column 2; columns 0-1 are the row's trailing cells.
-    buf.erase_chars(1);
-
-    assert_eq!(cells_of(&buf, id), 2, "columns 0-1 survive");
+    assert_eq!(cells_of(&buf, id), 2, "cells survive ECH");
     assert_eq!(buf.image_cell_count, 2, "count is exact");
-    assert!(buf.image_store().contains(id));
+    assert!(buf.image_store().contains(id), "image still referenced");
+    // Fails (in debug builds) if the count and the cells disagree.
     buf.debug_assert_invariants();
 }
 
 #[test]
 fn ech_over_part_of_a_sixel_image_sweeps_and_frees_the_whole_image() {
-    // Non-Kitty images are cleared as a unit when any of their cells is
-    // erased (`collect_and_clear_image_ids_in_rows`); the row trim must
+    // Sixel and iTerm2 images are cleared as a unit when any of their cells
+    // is erased (`collect_and_clear_image_ids_in_rows`); the row trim must
     // not disturb that accounting.
     let (mut buf, id) = image_at_row_start(ImageProtocol::Sixel, 3, 2);
 
@@ -354,19 +336,15 @@ fn ech_over_part_of_a_sixel_image_sweeps_and_frees_the_whole_image() {
 
 #[test]
 fn ech_over_a_whole_image_clears_its_cells_and_frees_it() {
-    for protocol in [ImageProtocol::Sixel, ImageProtocol::Kitty] {
-        let (mut buf, id) = image_at_row_start(protocol, 2, 0);
+    let (mut buf, id) = image_at_row_start(ImageProtocol::Sixel, 2, 0);
 
-        buf.erase_chars(2);
+    buf.erase_chars(2);
 
-        assert_eq!(cells_of(&buf, id), 0, "{protocol:?}: cells erased");
-        assert_eq!(buf.image_cell_count, 0, "{protocol:?}: count is exact");
-        if protocol == ImageProtocol::Sixel {
-            assert!(
-                !buf.image_store().contains(id),
-                "an image with no cells left must be freed"
-            );
-        }
-        buf.debug_assert_invariants();
-    }
+    assert_eq!(cells_of(&buf, id), 0, "cells erased");
+    assert_eq!(buf.image_cell_count, 0, "count is exact");
+    assert!(
+        !buf.image_store().contains(id),
+        "an image with no cells left must be freed"
+    );
+    buf.debug_assert_invariants();
 }

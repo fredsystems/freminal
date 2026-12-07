@@ -666,9 +666,10 @@ fn ich_with_a_huge_count_does_not_overflow() {
     assert_erased(&buf, 1, 2..WIDTH);
 }
 
-/// Stamp Kitty image cells across the whole of row 1 so the image-accounting
-/// paths in DCH and ECH run with a huge count.
-fn with_kitty_images_on_row_1(tag: FormatTag) -> Buffer {
+/// Stamp sixel image cells across the whole of row 1 so the image-accounting
+/// paths in DCH and ECH run with a huge count. A kitty placement owns no cell,
+/// so it would leave those paths unexercised.
+fn with_sixel_images_on_row_1(tag: FormatTag) -> Buffer {
     use freminal_buffer::image_store::{ImageProtocol, ImageSizeMode};
     use freminal_buffer::placement_store::PlacementSize;
     let mut buf = filled(tag);
@@ -681,7 +682,7 @@ fn with_kitty_images_on_row_1(tag: FormatTag) -> Buffer {
             rows: 1,
             mode: ImageSizeMode::NativePixels,
         },
-        ImageProtocol::Kitty,
+        ImageProtocol::Sixel,
         None,
         None,
         0,
@@ -694,12 +695,12 @@ fn with_kitty_images_on_row_1(tag: FormatTag) -> Buffer {
 
 #[test]
 fn dch_with_a_huge_count_and_image_cells_does_not_overflow() {
-    let mut buf = with_kitty_images_on_row_1(loud_tag());
+    let mut buf = with_sixel_images_on_row_1(loud_tag());
     buf.set_cursor_pos(Some(3), Some(1));
     buf.delete_chars(usize::MAX);
     assert_erased(&buf, 1, 3..WIDTH);
 
-    let mut buf = with_kitty_images_on_row_1(loud_tag());
+    let mut buf = with_sixel_images_on_row_1(loud_tag());
     buf.set_declrmm(Declrmm::Enabled);
     buf.set_left_right_margins(3, 7);
     buf.set_cursor_pos(Some(3), Some(1));
@@ -709,7 +710,7 @@ fn dch_with_a_huge_count_and_image_cells_does_not_overflow() {
 
 #[test]
 fn ech_with_a_huge_count_and_image_cells_does_not_overflow() {
-    let mut buf = with_kitty_images_on_row_1(loud_tag());
+    let mut buf = with_sixel_images_on_row_1(loud_tag());
     buf.set_cursor_pos(Some(3), Some(1));
     buf.erase_chars(usize::MAX);
     assert_erased(&buf, 1, 3..WIDTH);

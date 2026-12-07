@@ -281,7 +281,7 @@ fn ris_abandons_an_in_flight_kitty_chunked_transfer() {
     rig.feed(format!("\x1b_Ga=T,f=100,q=2,m=1;{head}\x1b\\").as_bytes());
     rig.feed(format!("\x1b_Gm=0;{tail}\x1b\\").as_bytes());
     assert!(
-        rig.state.handler.buffer().has_any_image_cell(),
+        !rig.state.handler.buffer().placements().is_empty(),
         "sanity: the uninterrupted chunked transfer places an image"
     );
 
@@ -290,7 +290,7 @@ fn ris_abandons_an_in_flight_kitty_chunked_transfer() {
     rig.feed(RIS);
     rig.feed(format!("\x1b_Gm=0;{tail}\x1b\\").as_bytes());
     assert!(
-        !rig.state.handler.buffer().has_any_image_cell(),
+        rig.state.handler.buffer().placements().is_empty(),
         "a continuation chunk after RIS must not complete the abandoned transfer"
     );
 }

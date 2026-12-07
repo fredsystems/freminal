@@ -309,28 +309,41 @@ impl Term {
             .clone()
     }
 
-    /// Whether any screen cell shows an image.
-    const fn has_cells(&self) -> bool {
-        self.state.handler.buffer().has_any_image_cell()
+    /// Whether the active screen holds any placement. A kitty placement
+    /// stamps no cell, so the store is where it is.
+    fn has_cells(&self) -> bool {
+        !self.state.handler.buffer().placements().is_empty()
     }
 
-    /// `(row, column)` of every cell that shows an image.
+    /// `(row, column)` of every retained cell some placement covers, in
+    /// retained row indices: the rows and columns of each placement's
+    /// rectangle after its clip, as far as they are on the buffer.
     fn image_cells(&self) -> Vec<(usize, usize)> {
-        self.state
-            .handler
-            .buffer()
-            .rows()
-            .iter()
-            .enumerate()
-            .flat_map(|(row, cells)| {
-                cells
-                    .cells_for_image_scan()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, cell)| cell.image_placement().is_some())
-                    .map(move |(column, _)| (row, column))
-            })
-            .collect()
+        let buffer = self.state.handler.buffer();
+        let mut cells: Vec<(usize, usize)> = Vec::new();
+        for placement in buffer.resolved_placements().iter() {
+            let first = usize::try_from(placement.clip.top).unwrap_or(usize::MAX);
+            let end = usize::try_from(placement.size.rows.saturating_sub(placement.clip.bottom))
+                .unwrap_or(usize::MAX);
+            for offset in first..end {
+                let Some(row) = buffer.row_index_of(placement.origin_row.saturating_add(offset))
+                else {
+                    continue;
+                };
+                for column in 0..usize::try_from(placement.size.cols).unwrap_or(0) {
+                    let column = i64::try_from(column)
+                        .unwrap_or(i64::MAX)
+                        .saturating_add(placement.origin_col);
+                    if let Ok(column) = usize::try_from(column)
+                        && column < buffer.terminal_width()
+                    {
+                        cells.push((row, column));
+                    }
+                }
+            }
+        }
+        cells.sort_unstable();
+        cells
     }
 
     /// `(column, row)` of the cursor.
@@ -3788,14 +3801,14 @@ mod delete_targets {
     }
 
     #[test]
-    fn a_placement_whose_cells_text_overwrote_is_still_found_by_d_p() {
+    fn a_placement_with_text_written_over_it_is_still_found_by_d_p() {
         let mut term = three_placements();
         // Text over the covered cell (col 5, row 3).
         term.feed(&cup(4, 6));
         term.feed(b"x");
         assert!(
-            !term.image_cells().contains(&(3, 5)),
-            "setup: the cell holds text now"
+            term.image_cells().contains(&(3, 5)),
+            "the placement still covers the cell the text was written to"
         );
         assert_eq!(placements(&term), vec![(1, 1), (1, 2)]);
 

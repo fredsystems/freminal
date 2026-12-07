@@ -237,7 +237,7 @@ fn the_payload_is_ignored_and_nothing_is_stored() {
         assert_eq!(drain(&rx), reply("i=31,e=T,s=1,v=1;OK"));
     }
     assert!(state.handler.buffer().image_store().is_empty());
-    assert!(!state.handler.buffer().has_any_image_cell());
+    assert!(state.handler.buffer().placements().is_empty());
 }
 
 #[test]

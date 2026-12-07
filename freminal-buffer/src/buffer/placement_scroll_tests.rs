@@ -68,7 +68,17 @@ fn alt_screen(width: usize, height: usize) -> Buffer {
 /// Record a kitty placement of `cols` x `rows` cells with its top-left at row
 /// index `row`, column `col`, under raw instance `instance`.
 fn put(buf: &mut Buffer, instance: u64, (row, col): (usize, usize), cols: usize, rows: usize) {
-    let id = next_image_id();
+    put_image(buf, next_image_id(), instance, (row, col), (cols, rows));
+}
+
+/// [`put`] of the image `id`, which is stored first if it is not already.
+fn put_image(
+    buf: &mut Buffer,
+    id: u64,
+    instance: u64,
+    (row, col): (usize, usize),
+    (cols, rows): (usize, usize),
+) {
     buf.image_store_mut()
         .insert_protocol_retained(image(id, cols, rows));
     buf.place_image_at(
@@ -131,31 +141,8 @@ fn text(s: &str) -> Vec<TChar> {
     s.chars().map(|c| TChar::Ascii(c as u8)).collect()
 }
 
-/// Whether the stamped cell at the placement's origin is the image's top-left.
-fn origin_names_the_top_left_cell(buf: &Buffer, instance: u64) -> bool {
-    let placement = buf
-        .placements()
-        .get(PlacementInstance::from_raw(instance))
-        .unwrap();
-    let PlacementAnchor::Absolute {
-        origin_row,
-        origin_col,
-    } = placement.anchor
-    else {
-        panic!("expected an absolute anchor");
-    };
-    let Some(index) = buf.row_index_of(origin_row) else {
-        return false;
-    };
-    buf.rows[index]
-        .cells_for_image_scan()
-        .get(usize::try_from(origin_col).unwrap())
-        .and_then(|c| c.image_placement())
-        .is_some_and(|p| p.col_in_image == 0 && p.row_in_image == 0)
-}
-
 #[test]
-fn reflow_moves_the_origin_to_where_its_stamped_cell_went() {
+fn reflow_moves_the_origin_to_where_its_origin_cell_went() {
     let mut buf = Buffer::new(20, 6);
     buf.insert_text(&text("AAAAAAAAAAAAAAAA"));
     buf.handle_lf();
@@ -163,7 +150,6 @@ fn reflow_moves_the_origin_to_where_its_stamped_cell_went() {
     put(&mut buf, 1, (1, 3), 2, 1);
     let (old_row, old_col, _) = rect(&buf, 1).unwrap();
     let old_number = buf.rows.number_of(old_row);
-    assert!(origin_names_the_top_left_cell(&buf, 1));
 
     // Narrowing: the text row wraps into four rows and the image line, which is
     // carried over whole, moves below them.
@@ -181,7 +167,6 @@ fn reflow_moves_the_origin_to_where_its_stamped_cell_went() {
         expected
     );
     assert_eq!(new_row, 4, "after the wrapped text");
-    assert!(origin_names_the_top_left_cell(&buf, 1));
 
     // Widening: the text joins up again and the image line rises with it.
     let narrow_number = buf.rows.number_of(new_row);
@@ -199,7 +184,6 @@ fn reflow_moves_the_origin_to_where_its_stamped_cell_went() {
         expected
     );
     assert_eq!((wide_row, wide_col), (1, 3));
-    assert!(origin_names_the_top_left_cell(&buf, 1));
 }
 
 #[test]
@@ -502,6 +486,73 @@ fn declrmm_confines_a_full_height_region_to_the_margin_columns() {
 
     assert_eq!(rect(&buf, 1), Some((4, 2, NO_CLIP)));
     assert_eq!(rect(&buf, 2), Some((3, 0, NO_CLIP)));
+}
+
+// ----- image data freed by a margin scroll -------------------------------------------
+
+/// The image the placement `instance` shows.
+fn image_of(buf: &Buffer, instance: u64) -> u64 {
+    buf.placements()
+        .get(PlacementInstance::from_raw(instance))
+        .expect("the placement is stored")
+        .key
+        .image_id
+}
+
+#[test]
+fn a_margin_scroll_removing_the_only_placement_of_an_unnameable_image_frees_it() {
+    let mut buf = region_screen();
+    put(&mut buf, 1, (2, 0), 2, 1);
+    let id = image_of(&buf, 1);
+
+    buf.scroll_region_up_n(1);
+
+    assert!(!has(&buf, 1));
+    assert!(
+        !buf.image_store().contains(id),
+        "no client name and no placement: nothing could show it again"
+    );
+}
+
+#[test]
+fn a_margin_scroll_removing_a_placement_keeps_an_image_with_a_client_id() {
+    let mut buf = region_screen();
+    put_image(&mut buf, 12, 1, (2, 0), (2, 1));
+
+    buf.scroll_region_up_n(1);
+
+    assert!(!has(&buf, 1));
+    assert!(
+        buf.image_store().contains(12),
+        "the client can still place it by id"
+    );
+}
+
+#[test]
+fn a_margin_scroll_removing_one_placement_keeps_an_image_another_placement_shows() {
+    let mut buf = region_screen();
+    put(&mut buf, 1, (2, 0), 2, 1);
+    let id = image_of(&buf, 1);
+    // A second placement of the same image, outside the region.
+    buf.place_image_at(
+        id,
+        6,
+        4,
+        native_size(2, 1),
+        ImageProtocol::Kitty,
+        None,
+        None,
+        0,
+        None,
+        2,
+        None,
+    );
+
+    buf.scroll_region_up_n(1);
+
+    assert!(!has(&buf, 1));
+    assert!(has(&buf, 2));
+    assert!(buf.image_store().contains(id));
 }
 
 // ----- IL and DL -----------------------------------------------------------------------

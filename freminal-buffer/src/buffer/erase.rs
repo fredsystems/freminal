@@ -7,14 +7,13 @@
 //!
 //! Covers character erase (ECH), line erase (EL 0/1/2), display erase
 //! (ED 0/1/2), scrollback erase (ED 3), and the internal helper
-//! `collect_and_clear_image_ids_in_rows` that sweeps non-Kitty image
-//! placements before any bulk clear.
+//! `collect_and_clear_image_ids_in_rows` that sweeps the sixel and iTerm2
+//! images whose cells a bulk clear is about to take. Kitty placements own no
+//! cell, so only ED 2 and ED 3 touch them.
 
 use freminal_common::buffer_states::{
     cursor::StateColors, format_tag::FormatTag, modes::declrmm::Declrmm,
 };
-
-use crate::image_store::ImageProtocol;
 
 use crate::buffer::Buffer;
 
@@ -68,7 +67,7 @@ impl Buffer {
             n
         };
 
-        // Sweep image cells that are about to be erased (non-Kitty images).
+        // Sweep the image cells that are about to be erased.
         self.collect_and_clear_image_ids_in_rows(
             row,
             row + 1,
@@ -76,16 +75,8 @@ impl Buffer {
             Some(col.saturating_add(effective_n)),
         );
 
-        // Count remaining image cells (e.g. Kitty) in the range being erased.
-        let remaining = if self.image_cell_count > 0 {
-            self.rows[row].count_image_cells_in_range(col, col.saturating_add(effective_n))
-        } else {
-            0
-        };
-
         let tag = self.erase_tag();
         self.rows[row].erase_cells_at(col, effective_n, &tag);
-        self.image_cell_count -= remaining;
 
         self.debug_assert_invariants();
     }
@@ -163,22 +154,9 @@ impl Buffer {
         let visible_start = self.visible_window_start(0);
         let visible_end = visible_start + self.height;
 
-        // Sweep image cells that are about to be erased (clears non-Kitty
+        // Sweep the image cells that are about to be erased (clears the
         // images buffer-wide and decrements image_cell_count for them).
         self.collect_and_clear_image_ids_in_rows(cursor_y, visible_end, Some(cursor_x), None);
-
-        // Count any remaining image cells (e.g. Kitty images) that survived the
-        // sweep but will be destroyed by the row-level clear operations below.
-        let mut remaining_images = 0usize;
-        if self.image_cell_count > 0 {
-            if cursor_y < self.rows.len() {
-                remaining_images +=
-                    self.rows[cursor_y].count_image_cells_in_range(cursor_x, self.width);
-            }
-            for i in (cursor_y + 1)..visible_end.min(self.rows.len()) {
-                remaining_images += self.rows[i].count_image_cells();
-            }
-        }
 
         let tag = self.erase_tag();
 
@@ -192,7 +170,6 @@ impl Buffer {
             self.rows[i].clear_with_tag(&tag);
         }
 
-        self.image_cell_count -= remaining_images;
         self.debug_assert_invariants();
     }
 
@@ -204,23 +181,11 @@ impl Buffer {
         // PTY always operates at live bottom (scroll_offset = 0)
         let visible_start = self.visible_window_start(0);
 
-        // Sweep image cells that are about to be erased (clears non-Kitty
+        // Sweep the image cells that are about to be erased (clears the
         // images buffer-wide and decrements image_cell_count for them).
         // First row being erased starts at col 0; the cursor row is erased
         // from col 0..=cursor_x.  For simplicity, sweep the entire row range.
         self.collect_and_clear_image_ids_in_rows(visible_start, cursor_y + 1, None, None);
-
-        // Count any remaining image cells (e.g. Kitty images) that survived the
-        // sweep but will be destroyed by the row-level clear operations below.
-        let mut remaining_images = 0usize;
-        if self.image_cell_count > 0 {
-            for i in visible_start..cursor_y.min(self.rows.len()) {
-                remaining_images += self.rows[i].count_image_cells();
-            }
-            if cursor_y < self.rows.len() {
-                remaining_images += self.rows[cursor_y].count_image_cells_in_range(0, cursor_x + 1);
-            }
-        }
 
         let tag = self.erase_tag();
 
@@ -234,7 +199,6 @@ impl Buffer {
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
         }
 
-        self.image_cell_count -= remaining_images;
         self.debug_assert_invariants();
     }
 
@@ -244,29 +208,22 @@ impl Buffer {
         let visible_start = self.visible_window_start(0);
         let visible_end = visible_start + self.height;
 
-        // Sweep image cells that are about to be erased (clears non-Kitty
+        // Sweep the image cells that are about to be erased (clears the
         // images buffer-wide and decrements image_cell_count for them).
         self.collect_and_clear_image_ids_in_rows(visible_start, visible_end, None, None);
-
-        // Count any remaining image cells (e.g. Kitty images) that survived
-        // the sweep but will be destroyed by the row-level clear below.
-        let mut remaining_images = 0usize;
-        if self.image_cell_count > 0 {
-            for i in visible_start..visible_end.min(self.rows.len()) {
-                remaining_images += self.rows[i].count_image_cells();
-            }
-        }
 
         let tag = self.erase_tag();
         for i in visible_start..visible_end.min(self.rows.len()) {
             self.rows[i].clear_with_tag(&tag);
         }
 
-        self.image_cell_count -= remaining_images;
         // ED 2 also clears the images: every placement that touches the
-        // visible window or lies below it goes. One wholly in the scrollback
-        // is untouched.
+        // visible window or lies below it goes, and then every image no
+        // placement is left for, whether the client named it or not and
+        // whether it was ever placed. A placement wholly in the scrollback
+        // is untouched, and so is its image.
         self.drop_placements_from(self.rows.number_of(visible_start));
+        self.free_images_without_placements();
         // Drop OSC 133 command blocks anchored on the rows we just blanked
         // so the duration overlay and gutters don't point at empty rows
         // after `clear`.
@@ -280,19 +237,11 @@ impl Buffer {
         let cursor_x = self.cursor.pos.x;
 
         if cursor_y < self.rows.len() {
-            // Sweep image cells that are about to be erased (non-Kitty images).
+            // Sweep the image cells that are about to be erased.
             self.collect_and_clear_image_ids_in_rows(cursor_y, cursor_y + 1, Some(cursor_x), None);
-
-            // Count remaining image cells (e.g. Kitty) in the range being cleared.
-            let remaining = if self.image_cell_count > 0 {
-                self.rows[cursor_y].count_image_cells_in_range(cursor_x, self.width)
-            } else {
-                0
-            };
 
             let tag = self.erase_tag();
             self.rows[cursor_y].clear_from(cursor_x, &tag);
-            self.image_cell_count -= remaining;
         }
 
         self.debug_assert_invariants();
@@ -304,19 +253,11 @@ impl Buffer {
         let cursor_x = self.cursor.pos.x;
 
         if cursor_y < self.rows.len() {
-            // Sweep image cells that are about to be erased (non-Kitty images).
+            // Sweep the image cells that are about to be erased.
             self.collect_and_clear_image_ids_in_rows(cursor_y, cursor_y + 1, None, None);
-
-            // Count remaining image cells (e.g. Kitty) in the range being cleared.
-            let remaining = if self.image_cell_count > 0 {
-                self.rows[cursor_y].count_image_cells_in_range(0, cursor_x + 1)
-            } else {
-                0
-            };
 
             let tag = self.erase_tag();
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
-            self.image_cell_count -= remaining;
         }
 
         self.debug_assert_invariants();
@@ -327,19 +268,11 @@ impl Buffer {
         let cursor_y = self.cursor.pos.y;
 
         if cursor_y < self.rows.len() {
-            // Sweep image cells that are about to be erased (non-Kitty images).
+            // Sweep the image cells that are about to be erased.
             self.collect_and_clear_image_ids_in_rows(cursor_y, cursor_y + 1, None, None);
-
-            // Count remaining image cells (e.g. Kitty) in the row.
-            let remaining = if self.image_cell_count > 0 {
-                self.rows[cursor_y].count_image_cells()
-            } else {
-                0
-            };
 
             let tag = self.erase_tag();
             self.rows[cursor_y].clear_with_tag(&tag);
-            self.image_cell_count -= remaining;
         }
 
         self.debug_assert_invariants();
@@ -369,8 +302,8 @@ impl Buffer {
             return;
         }
 
-        // Collect unique image IDs from the targeted cells, skipping Kitty
-        // images (they are cleared only via explicit `a=d` commands).
+        // Collect the unique image IDs of the targeted cells. A kitty
+        // placement owns no cell, so none is found here.
         let mut ids_to_clear: Vec<u64> = Vec::new();
         for (idx, row) in self.rows[row_start..end].iter().enumerate() {
             let cells = row.cells();
@@ -389,10 +322,6 @@ impl Buffer {
             }
             for cell in &cells[skip..limit] {
                 if let Some(placement) = cell.image_placement() {
-                    // Kitty images are not cleared by text writes.
-                    if placement.protocol == ImageProtocol::Kitty {
-                        continue;
-                    }
                     let id = placement.image_id;
                     if !ids_to_clear.contains(&id) {
                         ids_to_clear.push(id);

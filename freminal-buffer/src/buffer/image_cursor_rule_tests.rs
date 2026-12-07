@@ -168,16 +168,26 @@ fn letter(buf: &Buffer, row: usize) -> Option<TChar> {
     buf.rows[row].cells().first().map(|cell| *cell.tchar())
 }
 
-/// The retained rows whose first cell shows an image.
+/// The retained rows some placement still covers. A kitty placement stamps no
+/// cell, so the rows come from the placements themselves.
 fn image_rows(buf: &Buffer) -> Vec<usize> {
-    (0..buf.rows.len())
-        .filter(|&row| {
-            buf.rows[row]
-                .cells()
-                .first()
-                .is_some_and(crate::cell::Cell::has_image)
-        })
-        .collect()
+    let mut rows: Vec<usize> = Vec::new();
+    for placement in buf.resolved_placements().iter() {
+        let first = usize::try_from(placement.clip.top).unwrap();
+        let end =
+            usize::try_from(placement.size.rows.saturating_sub(placement.clip.bottom)).unwrap();
+        for offset in first..end {
+            if let Some(index) = buf
+                .rows
+                .index_of(placement.origin_row.saturating_add(offset))
+            {
+                rows.push(index);
+            }
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    rows
 }
 
 fn assert_consistent(buf: &Buffer) {
@@ -440,13 +450,8 @@ fn unmoved_makes_no_room_on_the_primary_screen() {
     assert_eq!(cursor(&buf), (2, 3), "the cursor did not move");
     assert_eq!(origin_of(&buf, 1), (3, 2), "recorded at the cursor's row");
     assert_eq!(rows_of(&buf, 1), 6, "with its full size");
-    assert_eq!(
-        buf.rows[4].cells()[2]
-            .image_placement()
-            .map(|p| p.row_in_image),
-        Some(1),
-        "stamped down to the last screen row and clipped there"
-    );
+    assert_eq!(image_rows(&buf), vec![3, 4], "shown down to the last row");
+    assert_eq!(buf.image_cell_count, 0, "a kitty placement stamps no cell");
     assert_eq!(
         letter(&buf, 0),
         Some(TChar::Ascii(b'A')),

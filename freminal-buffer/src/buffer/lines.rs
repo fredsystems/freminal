@@ -489,21 +489,15 @@ impl Buffer {
 
         // Sweep any image cells in the range that will be shifted off the right
         // edge before the insert happens.  Cells shifted past the right margin
-        // are discarded, so we must update image_cell_count now.
-        let remaining_images = if self.image_cell_count > 0 {
+        // are discarded, so the sweep keeps image_cell_count right.
+        if self.image_cell_count > 0 {
             let right = if self.declrmm_enabled == Declrmm::Enabled {
                 self.scroll_region_right + 1
             } else {
                 self.width
             };
             self.collect_and_clear_image_ids_in_rows(row, row + 1, Some(col), Some(right));
-            // Count Kitty images that survived the sweep in the cells that
-            // will overflow past the right edge when we insert `n` blanks.
-            let overflow_start = right.saturating_sub(n).max(col);
-            self.rows[row].count_image_cells_in_range(overflow_start, right)
-        } else {
-            0
-        };
+        }
 
         let tag = self.erase_tag();
         if self.declrmm_enabled == Declrmm::Enabled {
@@ -519,7 +513,6 @@ impl Buffer {
             self.rows[row].insert_spaces_at(col, n, &tag);
         }
 
-        self.image_cell_count -= remaining_images;
         // Cursor does NOT move for ICH
     }
 
@@ -546,18 +539,14 @@ impl Buffer {
 
         // Sweep image cells in the range being deleted before the row-level
         // operation removes them without updating image_cell_count.
-        let remaining_images = if self.image_cell_count > 0 {
+        if self.image_cell_count > 0 {
             let end_col = if self.declrmm_enabled == Declrmm::Enabled {
                 col.saturating_add(n).min(self.scroll_region_right + 1)
             } else {
                 col.saturating_add(n)
             };
             self.collect_and_clear_image_ids_in_rows(row, row + 1, Some(col), Some(end_col));
-            // Count Kitty images that survived the sweep in the deleted range.
-            self.rows[row].count_image_cells_in_range(col, end_col)
-        } else {
-            0
-        };
+        }
 
         let tag = self.erase_tag();
         if self.declrmm_enabled == Declrmm::Enabled {
@@ -571,7 +560,6 @@ impl Buffer {
             self.rows[row].delete_cells_at(col, n, &tag);
         }
 
-        self.image_cell_count -= remaining_images;
         self.debug_assert_invariants();
     }
 }

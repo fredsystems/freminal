@@ -5634,6 +5634,24 @@ Tests (rewritten): the kitty cases in `image_cell_trim_tests.rs`, `erase_bce_tes
 `mod.rs` kitty erase tests; new: text over an image (image survives, text drawn per layer),
 each erase command, ED 2.
 
+**Parameters (task lead, before implementation; 136.1 "Erase and reset" and "Scrolling" binding).**
+Kitty placements (absolute and relative) stamp no cells; the kitty arms of the sweep and of the
+place functions go (sixel and iTerm2 keep cells until 136.15). ED 2 removes the non-virtual
+placements not wholly in the scrollback (as since 136.4), ED 3 every non-virtual placement; both
+then free every image of that screen's store with no placement left (real or virtual), client
+ids and never-placed images included. A placement removed by eviction or by a margin scroll frees
+its image when the image has no placement left and the client cannot name it (an id from the
+terminal's counter). DECALN, text and the other erases do nothing to placements.
+
+**Done.** Kitty puts (absolute, fixed origin, relative) record in the store only; the kitty arms of
+the sweep, the insert paths, ICH/DCH and the DECLRMM scrolls are gone; ED 2 and ED 3 free every
+kitty image left with no placement (ED 3 now also acts on the alternate screen, as kitty's does);
+eviction and margin-scroll removals free an unnameable kitty image left with no placement.
+Transitional, until sixel and iTerm2 leave the cells in 136.15 (accepted): those freeing rules
+and ED 3's placement removal apply to kitty placements only, and sixel/iTerm2 images still go
+through the cell-scan release (IL/DL move sixel cells but not their placements, so freeing on a
+stale placement would drop a sixel still on screen).
+
 #### 136.15 — Sixel and iTerm2 on the store; delete `Cell::image`
 
 Scope (D1 (a)): `B/cell.rs`, `B/row.rs`, `B/compact_row.rs` (size pin 72 → 64),
@@ -5645,6 +5663,15 @@ over any covered cell deletes the whole placement and frees its data); `Cell::im
 `image_cell_count`, the sweep helpers and the image-row compaction opt-out are deleted, as are reflow's
 "image lines are not rewrapped" special case and `OldRowMeta.new_row` (136.6). If D1
 is (b), this subtask is replaced by keeping the cell path for sixel and iTerm2 only.
+
+Also (from 136.13 and 136.14): delete `clear_all_image_placements`, `attach.rs`'s now-always-zero
+image count in `clear_images_for_attach`, `Row::count_image_cells_in_range`, the unreachable
+`restamp_image_horizons` DECLRMM path and `set_image_cell_at` (test users moved); switch the
+`attach_cells.rs` and `resize_and_insert_tests` fixtures off hand-stamped kitty cells; make the
+136.14 freeing rules (eviction, margin scroll, ED 2, ED 3) uniform across protocols; and decide
+IL/DL for sixel/iTerm2 placements: their cells move with IL/DL today, so their placements must move
+with the text too (kitty's IL/DL rule does not apply to them; the cell model they come from does),
+or the D1 policy breaks.
 
 Tests (rewritten): the sixel tests in `B/buffer/mod.rs`, `eviction.rs`,
 `image_cell_trim_tests.rs`, `image_fixed_origin_tests.rs`, `attach_cells.rs:369`,
