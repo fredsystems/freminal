@@ -7660,20 +7660,20 @@ catalog rows. K on the capture machine is 8 (32 cores).
 other cargo or rustc running before or after any run).** Base is `3ae7bca8` (exported with
 `git archive`, own target dir); branch is `a63ceb1f`. Criterion mean, round 1 / round 2:
 
-| Group / ID                                 | Base              | Branch            | Delta         |
-| ------------------------------------------ | ----------------- | ----------------- | ------------- |
+| Group / ID                                  | Base               | Branch             | Delta         |
+| ------------------------------------------- | ------------------ | ------------------ | ------------- |
 | `chrome_frame_record/run_ui_and_tessellate` | 17.354 / 17.585 µs | 17.303 / 17.103 µs | −0.3% / −2.7% |
-| `chrome/construct_4tabs_3borders`          | 11.255 / 11.057 µs | 11.233 / 11.085 µs | −0.2% / +0.3% |
-| `chrome/tessellate`                        | 4.207 / 4.255 µs  | 4.221 / 4.207 µs  | +0.3% / −1.1% |
+| `chrome/construct_4tabs_3borders`           | 11.255 / 11.057 µs | 11.233 / 11.085 µs | −0.2% / +0.3% |
+| `chrome/tessellate`                         | 4.207 / 4.255 µs   | 4.221 / 4.207 µs   | +0.3% / −1.1% |
 
 No regression past the 5% gate on either run. New group, branch only (no base counterpart):
 
-| ID                          | Round 1   | Round 2   |
-| --------------------------- | --------- | --------- |
-| `hidden_sizing/steady/1x1`  | 10.86 ns  | 10.93 ns  |
-| `hidden_sizing/steady/16x4` | 1.346 µs  | 1.349 µs  |
-| `hidden_sizing/drag/16x4`   | 296.9 µs  | 298.8 µs  |
-| `hidden_sizing/active_grid/4` | 57.42 ns | 57.53 ns  |
+| ID                            | Round 1  | Round 2  |
+| ----------------------------- | -------- | -------- |
+| `hidden_sizing/steady/1x1`    | 10.86 ns | 10.93 ns |
+| `hidden_sizing/steady/16x4`   | 1.346 µs | 1.349 µs |
+| `hidden_sizing/drag/16x4`     | 296.9 µs | 298.8 µs |
+| `hidden_sizing/active_grid/4` | 57.42 ns | 57.53 ns |
 
 The every-frame cost with 16 tabs × 4 panes open is about 1.35 µs, 0.008% of a 16.7 ms frame; a
 whole 120-frame drag plus the settle and all 60 hidden resizes costs about 0.3 ms of GUI time in
