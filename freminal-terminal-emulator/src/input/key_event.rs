@@ -18,13 +18,13 @@
 //! `functional` module): the arrows, Home, End, Insert, Delete, Page Up,
 //! Page Down, `F1` to `F35`, Print Screen, Pause, Menu and the media keys,
 //! Enter, Tab, Backspace and Escape, the modifier keys and the lock keys, and
-//! the keypad keys, in ANSI and in VT52 mode. The keys that produce text are
-//! encoded by the `text` module, from the kitty keyboard protocol's legacy text
-//! key algorithm and its `CSI u` forms. Every other event, and a text key whose
-//! `CSI u` form would carry a field of the alternate-keys or associated-text
-//! flags, is an adapter: it is lowered to the [`TerminalInput`] variant that
-//! expresses it most closely and encoded by [`TerminalInput::to_payload`], so
-//! its output equals that encoder's wherever the encoder can express the event.
+//! the keypad keys, in ANSI and in VT52 mode. The keys that produce text, and
+//! text delivered with no key, are encoded by the `text` module, from the kitty
+//! keyboard protocol's legacy text key algorithm and its `CSI u` forms with
+//! their alternate keys and associated text. The one event it leaves is a text
+//! key whose `CSI` form VT52 mode cannot parse: that is an adapter, lowered to
+//! the [`TerminalInput`] variant that expresses it most closely and encoded by
+//! [`TerminalInput::to_payload`].
 
 mod functional;
 mod sequence;
@@ -444,7 +444,7 @@ pub struct KeyEvent {
 ///
 /// The first eight fields are the modes the GUI passes to the encoder today.
 /// `meta_sends_escape` is read by the native text-key encoder: Alt text gets the
-/// legacy `ESC` prefix only while `?1036` is set; the adapter in
+/// legacy `ESC` prefix only while `?1036` is set; the VT52 adapter in
 /// [`KeyEvent::encode`] does not read it, and gives Alt text the prefix whatever
 /// `?1036` says. `vt52` is read by the native encoders: in VT52 mode the cursor
 /// keys, `F1` to `F4` and the keypad send the VT52 sequences, and a text key is
@@ -476,8 +476,8 @@ pub struct EncodeModes {
 /// The input a Ctrl-modified character lowers to, as the GUI lowers it, or
 /// `None` when the character has no control code.
 ///
-/// Only the adapter's text keys reach it: the ones whose `CSI u` form would
-/// carry a field the native encoder does not write yet.
+/// Only the VT52 adapter reaches it, for the text keys whose `CSI` form VT52 mode
+/// cannot parse.
 ///
 /// Letters, `[`, `\`, `]` and space go through [`TerminalInput::Ctrl`], which
 /// the encoder masks to a C0 byte or reports as a key; the digits and `-` / `/`
@@ -502,29 +502,35 @@ impl KeyEvent {
     /// The bytes to write to the PTY for this event under `modes`.
     ///
     /// The functional keys (navigation, function and system keys, Enter, Tab,
-    /// Backspace and Escape, the modifier and lock keys, and the keypad) and the
-    /// keys that produce text are encoded natively, from the kitty keyboard
-    /// protocol's legacy and non-legacy forms, or from the VT52 key table in
-    /// VT52 mode.
+    /// Backspace and Escape, the modifier and lock keys, and the keypad), the
+    /// keys that produce text and text delivered with no key are encoded
+    /// natively, from the kitty keyboard protocol's legacy and non-legacy forms,
+    /// or from the VT52 key table in VT52 mode.
     ///
-    /// Every other event is an adapter: it is lowered to the nearest
-    /// [`TerminalInput`] values and encoded by [`TerminalInput::to_payload`]
-    /// with the event type and text as its [`KeyEventMeta`]. Several inputs (a
-    /// multi-character text event) are concatenated into one
-    /// [`TerminalInputPayload::Owned`]; none gives an empty payload.
+    /// The one adapter left is a text key whose `CSI` form VT52 mode cannot
+    /// parse: it is lowered to the nearest [`TerminalInput`] values and encoded
+    /// by [`TerminalInput::to_payload`] with the event type and text as its
+    /// [`KeyEventMeta`]. Several inputs (a multi-character text event) are
+    /// concatenated into one [`TerminalInputPayload::Owned`]; none gives an
+    /// empty payload.
     #[must_use]
     pub fn encode(&self, modes: &EncodeModes) -> TerminalInputPayload {
-        if let KeyId::Functional(key) = self.key
-            && let Some(payload) = functional::encode(self, key, modes)
-        {
-            return payload;
+        match self.key {
+            // Every functional key has a native encoding; a key with none would
+            // have no sequence to send.
+            KeyId::Functional(key) => {
+                functional::encode(self, key, modes).unwrap_or_else(sequence::nothing)
+            }
+            KeyId::Text(key) => text::encode(self, key, modes)
+                .unwrap_or_else(|| self.encode_vt52_text_key(key, modes)),
+            KeyId::PureText => text::encode_pure_text(self, modes),
         }
-        if let KeyId::Text(key) = self.key
-            && let Some(payload) = text::encode(self, key, modes)
-        {
-            return payload;
-        }
-        let inputs = self.lower();
+    }
+
+    /// A text key in VT52 mode whose `CSI` form that mode cannot parse, as the
+    /// nearest [`TerminalInput`] values encoded by [`TerminalInput::to_payload`].
+    fn encode_vt52_text_key(&self, key: TextKey, modes: &EncodeModes) -> TerminalInputPayload {
+        let inputs = self.lower_text_key(key);
         let meta = KeyEventMeta {
             event_type: self.event,
             associated_text: self.text.as_deref().map(str::to_owned),
@@ -542,7 +548,7 @@ impl KeyEvent {
             )
         };
         match inputs.as_slice() {
-            [] => TerminalInputPayload::Many(b""),
+            [] => sequence::nothing(),
             [only] => encode_one(only),
             several => {
                 let mut bytes = Vec::new();
@@ -555,15 +561,6 @@ impl KeyEvent {
                 }
                 TerminalInputPayload::Owned(bytes)
             }
-        }
-    }
-
-    /// The inputs this event lowers to.
-    fn lower(&self) -> Vec<TerminalInput> {
-        match self.key {
-            KeyId::Text(key) => self.lower_text_key(key),
-            KeyId::PureText => self.text.as_deref().map_or_else(Vec::new, lower_chars),
-            KeyId::Functional(key) => self.lower_functional(key).into_iter().collect(),
         }
     }
 
@@ -589,70 +586,6 @@ impl KeyEvent {
             },
             lower_chars,
         )
-    }
-
-    /// A functional key as the nearest [`TerminalInput`], or `None` when it has
-    /// no input at all.
-    fn lower_functional(&self, key: FunctionalKey) -> Option<TerminalInput> {
-        let mods = self.mods;
-        Some(match key {
-            FunctionalKey::Escape => TerminalInput::Escape,
-            FunctionalKey::Enter => TerminalInput::Enter,
-            FunctionalKey::Tab => TerminalInput::Tab,
-            FunctionalKey::Backspace => TerminalInput::Backspace,
-            FunctionalKey::Insert => TerminalInput::Insert(mods),
-            FunctionalKey::Delete => TerminalInput::Delete(mods),
-            FunctionalKey::Left => TerminalInput::ArrowLeft(mods),
-            FunctionalKey::Right => TerminalInput::ArrowRight(mods),
-            FunctionalKey::Up => TerminalInput::ArrowUp(mods),
-            FunctionalKey::Down => TerminalInput::ArrowDown(mods),
-            FunctionalKey::PageUp => TerminalInput::PageUp(mods),
-            FunctionalKey::PageDown => TerminalInput::PageDown(mods),
-            FunctionalKey::Home => TerminalInput::Home(mods),
-            FunctionalKey::End => TerminalInput::End(mods),
-            FunctionalKey::F(number) => TerminalInput::FunctionKey(number.get(), mods),
-            FunctionalKey::Modifier(ModifierKey::Shift(KeySide::Left)) => {
-                TerminalInput::ShiftLeft(mods)
-            }
-            FunctionalKey::Modifier(ModifierKey::Shift(KeySide::Right)) => {
-                TerminalInput::ShiftRight(mods)
-            }
-            FunctionalKey::Modifier(ModifierKey::Control(KeySide::Left)) => {
-                TerminalInput::ControlLeft(mods)
-            }
-            FunctionalKey::Modifier(ModifierKey::Control(KeySide::Right)) => {
-                TerminalInput::ControlRight(mods)
-            }
-            FunctionalKey::Modifier(ModifierKey::Alt(KeySide::Left)) => {
-                TerminalInput::AltLeft(mods)
-            }
-            FunctionalKey::Modifier(ModifierKey::Alt(KeySide::Right)) => {
-                TerminalInput::AltRight(mods)
-            }
-            FunctionalKey::Modifier(ModifierKey::Super(KeySide::Left)) => {
-                TerminalInput::SuperLeft(mods)
-            }
-            FunctionalKey::Modifier(ModifierKey::Super(KeySide::Right)) => {
-                TerminalInput::SuperRight(mods)
-            }
-            FunctionalKey::CapsLock
-            | FunctionalKey::ScrollLock
-            | FunctionalKey::NumLock
-            | FunctionalKey::PrintScreen
-            | FunctionalKey::Pause
-            | FunctionalKey::Menu
-            | FunctionalKey::Keypad(_)
-            | FunctionalKey::Media(_)
-            | FunctionalKey::Modifier(
-                ModifierKey::Hyper(_)
-                | ModifierKey::Meta(_)
-                | ModifierKey::IsoLevel3Shift
-                | ModifierKey::IsoLevel5Shift,
-            ) => TerminalInput::KittyFunctional {
-                codepoint: key.codepoint()?,
-                mods,
-            },
-        })
     }
 }
 
@@ -937,7 +870,7 @@ mod tests {
     /// flag 0 only. The text keys of the mix match it at both flags. The bytes
     /// are compared, not the payload variant.
     #[test]
-    fn the_adapter_is_byte_identical_to_to_payload_on_the_benchmark_mix() {
+    fn native_encoding_is_byte_identical_to_to_payload_on_the_benchmark_mix() {
         for flags in [0_u32, 1] {
             for (input, key_event, decckm) in bench_mix() {
                 let mut encode_modes = modes(flags);
@@ -997,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn a_multi_character_commit_is_concatenated_into_one_payload() {
+    fn a_multi_character_commit_is_one_payload() {
         let commit = KeyEvent {
             text: Some("ab".into()),
             ..event(KeyId::PureText, KeyModifiers::NONE)

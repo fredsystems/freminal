@@ -31,32 +31,7 @@ use freminal_terminal_emulator::test_support::kitty_key_vectors::ratchet::{
 };
 
 /// Key vectors the encoder gets wrong, each pinned to the bytes it produces.
-pub const ENCODER_DEVIATIONS: &[KnownDeviation] = &[
-    known("A11/f4|8", "B5", b"\x1b[97:65:97;2u"),
-    known("A12/f4|8|16", "B5", b"\x1b[97:65:97;2;65u"),
-    known("A28/f1|4", "B6", b"\x1b[97;5u"),
-    known("A28/f4", "B6", b"\x01"),
-    known("A36/f1|4", "B1", b"A"),
-    known("A47/f8|16", "B4", b"\x1b[97;2;65u"),
-    known("A52/f8|16", "B4", b"\x1b[33;1;33u"),
-    known("A53/f4|8", "B4", b"\x1b[33u"),
-    known("A56/f1|4", "B7", b""),
-    known("A57/f1|4", "B7", b"\x1b[93;5u"),
-    known("U05/f4|8", "B4", b"\x1b[233;2u"),
-    known("U06/f4|8", "B5", b"\x1b[233u"),
-    known("U07/f1|4", "B4", b"\x1b[99;5u"),
-    known("U08/f4|8/f4|8", "B5", b"\x1b[1089u"),
-    known("U12/f8|16", "B4", b"\x1b[20320;1;20320u"),
-    known("U14/f8|16", "B4", b"\x1b[128512;1;128512u"),
-    known(
-        "U15/f8|16",
-        "TEXT-MULTICHAR",
-        b"\x1b[97;1;97:98u\x1b[98;1;97:98u",
-    ),
-    known("X01/f1|2|4|8|16", "B5", b"\x1b[97:65:97;2;65u"),
-    known("X04/f1|2|4|8|16", "B4", b"\x1b[33;1;33u"),
-    known("X08/f1|2|4|8|16", "B1", b"\x1b[97;1;97u"),
-];
+pub const ENCODER_DEVIATIONS: &[KnownDeviation] = &[];
 
 /// Key vectors whose right answer is an open question, pinned to the encoder's bytes.
 pub const ENCODER_OPEN: &[OpenQuestion] = &[
@@ -83,12 +58,6 @@ pub const ENCODER_OPEN: &[OpenQuestion] = &[
         "Q12",
         "`CSI 57358;65 u` (the lock bit set) or `CSI 57358 u`",
         b"\x1b[57358;65u",
-    ),
-    open(
-        "U13/f8",
-        "Q7",
-        "`CSI 20320 u` (today), a key-number-0 form, or the text bytes",
-        b"\x1b[20320u",
     ),
 ];
 

@@ -5775,6 +5775,22 @@ The other findings:
   `#[tracing::instrument]`. Tests (11,724), clippy and the fuzz replay (11 targets) pass. The
   gate re-run is recorded in "137 benchmark record".
 
+#### 137.C10 — VT52 text keys whose legacy form is `CSI u` still use `to_payload`
+
+- **Surface:** 137.15 review.
+- **What:** in VT52 mode a text key whose legacy encoding is a `CSI` form (Ctrl+Shift,
+  Super/Hyper/Meta chords, `modifyOtherKeys` level 2) is lowered to `TerminalInput` and
+  encoded by `to_payload` (`KeyEvent::encode_vt52_text_key`, `lower_text_key`, `ctrl_input`),
+  because the contract named no native VT52 rule for it. VT52 does not parse `CSI`, and xterm
+  sends no modifier parameter in VT52 mode (`allowModifierParm`).
+- **Impact:** none today (same bytes as before); it blocks deleting `to_payload` in 137.23.
+- **Fix:** a native VT52 rule in `text.rs`: in VT52 mode, the modifiers that only a `CSI`
+  form can carry are dropped before the legacy table (Super, Hyper and Meta; Shift under Ctrl,
+  so Ctrl+Shift+a sends `0x01`), and `modifyOtherKeys` is ignored. Then delete the adapter.
+- **Verification:** tests pinning VT52 Ctrl+Shift+a, Super+a and `modifyOtherKeys` 2 Ctrl+a;
+  no caller of `to_payload` left in `key_event`.
+- **Scheduling:** 137.23, before `to_payload`'s key arms are removed.
+
 ### Phase 2: activation (2026-12-06)
 
 Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
@@ -6627,6 +6643,27 @@ sequence helpers moved from `functional.rs` to `input/key_event/sequence.rs` (pr
   `alt_text_with_all_kitty_flags_reports_alternates_for_ascii_only`) go in 137.23.
   `us_qwerty_shifted` stays until then too (still used by `to_payload`).
 
+**Done** (2026-12-06). `text.rs` carries the flag-4 alternate keys (kitty-family `CSI u` only;
+the legacy fallback carries none) and the flags-8+16 associated text (filtered, colon-joined,
+`;;` when it stands alone, omitted for a release and for a Ctrl, Alt, Super, Hyper or Meta
+chord, the kitty tie-breaker that X08 already expected); pure text follows P2-D5; the adapter
+is gone except for the VT52 path in 137.C10. Maintainer rulings confirmed at review: flag 4
+alone sends no alternates (spec over kitty; `A28/f4` expects `CSI 97;6u`, recorded in
+`KITTY_PROTOCOL_REFERENCE.md`'s keyboard differences); associated text is omitted for chords.
+
+- Vectors corrected to the spec's "Key codes" rule (the base-layout key is present when it
+  differs; the 137.1 rows had omitted it): `A57` (Ctrl+`+` on QWERTZ, at the US `]`
+  position) expects `CSI 43::93;5u`; `U05` (Shift+É at the US `e` position) expects
+  `CSI 233:201:101;2u`. Q7 resolved (`U13/f8` sends the raw text).
+- Encoder level: 20 entries flipped (B5 ×5, TEXT-MULTICHAR, A28 ×2, B4 and others ×10, A57,
+  U05). GUI level: `U13/f8` is `KNOWN_DEVIATIONS` (B4) with today's bytes; A57 and U05 keep
+  their GUI entries (the GUI still sends the old bytes).
+- Removed adapter-only tests (rewritten against the native encoder):
+  `a_csi_u_that_would_carry_the_shifted_key_is_the_adapters`,
+  `a_csi_u_that_would_carry_the_base_layout_key_is_the_adapters`,
+  `a_csi_u_that_would_carry_associated_text_is_the_adapters`,
+  `flags_four_and_sixteen_leave_forms_with_no_extra_field_native`.
+
 ##### 137.16 — K8: the GUI `KeyEvent` builder
 
 - **Scope:** new `freminal/src/gui/terminal/key_event_builder.rs`, `terminal/mod.rs`, and
@@ -6824,6 +6861,7 @@ sequence helpers moved from `functional.rs` to `input/key_event/sequence.rs` (pr
   - The 137.1 pin tests on `to_payload` key arms (B5, B8, B13, Q1) go with those arms; their
     spec-correct replacements already exist in `key_event.rs`.
 - **Stop:** if a production caller of a removed variant remains outside scope.
+- Includes 137.C10 (native VT52 rule for `CSI`-only text-key rows) before the deletion.
 
 ##### 137.24 — After-capture and gate
 

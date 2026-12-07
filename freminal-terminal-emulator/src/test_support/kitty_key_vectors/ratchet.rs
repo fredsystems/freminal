@@ -106,8 +106,7 @@ pub const fn unrepresentable(id: &'static str, tag: &'static str) -> Unrepresent
 
 /// The open questions an `OPEN` entry may name, each with what is undecided. The
 /// label is the one `OPEN` entries carry; a question that has been resolved has no entry.
-pub const OPEN_QUESTIONS: [(&str, &str); 3] = [
-    ("Q7", "a pure-text event under flag 8 without flag 16"),
+pub const OPEN_QUESTIONS: [(&str, &str); 2] = [
     ("Q12", "a lock key's own event carrying its lock bit"),
     (
         "Q15",
@@ -354,7 +353,7 @@ fn build_registry<'a>(
     for entry in lists.open {
         if !is_open_question(entry.question) {
             failures.push(format!(
-                "{}: the question `{}` in OPEN is not an open question (Q5, the empty modifier field, was resolved)",
+                "{}: the question `{}` in OPEN is not an open question (Q5, the empty modifier field, and Q7, a pure-text event under flag 8 alone, were resolved)",
                 entry.id, entry.question
             ));
         }

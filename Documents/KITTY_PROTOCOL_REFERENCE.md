@@ -1972,6 +1972,30 @@ time (`é` is `CSI 233 u`, `É` is `CSI 233 ; 2 u`), not one `CSI u` per UTF-8 b
 → 9. `ctrl+0` → 48, `ctrl+1` → 49 (no transform). Any other ASCII key is left
 untouched by ctrl.
 
+### Documented differences from kitty (keyboard)
+
+freminal follows the keyboard spec first and uses kitty's observable behaviour only where the
+spec is silent. These are the places where the two disagree and freminal follows the spec, or
+where freminal has a mode kitty does not (checked against kitty 0.51.1; kitty's code read for
+behaviour only). The rest of this section is refreshed when the keyboard encoder work lands.
+
+- **Flag 4 (report alternate keys) alone.** The spec says the flag affects a key "only if a key
+  event was already going to be represented as an escape code due to one of the other
+  enhancements". The legacy `CSI u` fallback (for example Ctrl+Shift+a with only flag 4 set)
+  is not, so freminal sends `CSI 97;6u` without alternate keys; kitty adds them
+  (`CSI 97:65;6u`).
+- **Legacy Ctrl+Shift with a digit or punctuation key.** freminal sends
+  `CSI <unshifted key>;6u`, following the spec's legacy rule ("Any other combination of
+  modifiers with these keys is output as the appropriate CSI u escape code") and its example
+  table (Ctrl+Shift+3 is `CSI 51; 6 u`). kitty substitutes the shifted key and applies the
+  Ctrl table (Ctrl+Shift+2 is `0x00`, Ctrl+Shift+3 is `#`).
+- **Pure text (an input-method commit) under flags 8 and 16.** freminal sends
+  `CSI 0;;<code points>u`, the spec's form for text with no key ("the key number 0 must be
+  used to indicate a pure text event"). kitty writes the committed text raw. Under flag 8
+  alone, where the spec is silent, freminal follows kitty and sends the raw text.
+- **`?1036` (meta sends escape).** kitty has no such mode. With it reset, freminal ignores
+  Alt for legacy text keys, as xterm does.
+
 ### freminal current-state deltas: keyboard (from 101.1 audit, 2026-07-01; updated 2026-07-05 after Task 101; lock-state reverted 2026-07-06)
 
 The 101.1 audit found the real blocker was **egui 0.35 (via egui-winit)**, not

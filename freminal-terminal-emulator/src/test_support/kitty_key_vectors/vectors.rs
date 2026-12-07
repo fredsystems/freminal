@@ -298,13 +298,12 @@ const TEXT_MODIFIED: &[Row] = &[
     row("A25/L", CTRL_A.release(), &[1 | 2], b"\x1b[97;5:3u", SPEC),
     row("A26", CTRL_SHIFT_A, &[0], b"\x1b[97;6u", SPEC_KITTY),
     row("A27", CTRL_SHIFT_A, &[1, 8], b"\x1b[97;6u", SPEC),
-    row(
-        "A28",
-        CTRL_SHIFT_A,
-        &[1 | 4, 4],
-        b"\x1b[97:65;6u",
-        SPEC_KITTY,
-    ),
+    row("A28", CTRL_SHIFT_A, &[1 | 4], b"\x1b[97:65;6u", SPEC_KITTY),
+    // Flag 4 alone leaves Ctrl+Shift+a on the legacy `CSI u` fallback, which carries
+    // no alternate keys: "only if a key event was already going to be represented as
+    // an escape code due to one of the other enhancements will this enhancement
+    // affect it".
+    row("A28", CTRL_SHIFT_A, &[4], b"\x1b[97;6u", SPEC),
     row("A30", ALT_A_TEXT, &[0], b"\x1ba", SPEC_XTERM),
     row("A31", ALT_A_TEXT, &[1, 1 | 4], b"\x1b[97;3u", SPEC),
     row("A32", ALT_A_TEXT, &[8, 4 | 8], b"\x1b[97;3u", SPEC),
@@ -423,7 +422,15 @@ const TEXT_SHIFTED_SYMBOLS: &[Row] = &[
         b"\x1b[61:43;6u",
         SPEC,
     ),
-    row("A57", press(QWERTZ_PLUS, C), &[1 | 4], b"\x1b[43;5u", SPEC),
+    // The key at the US `]` position reports that base-layout key under flag 4
+    // (spec, "Key codes": the base layout key is the PC-101 key at the same position).
+    row(
+        "A57",
+        press(QWERTZ_PLUS, C),
+        &[1 | 4],
+        b"\x1b[43::93;5u",
+        SPEC,
+    ),
     row("A58", press(SPACE, NONE).text(" "), &[0, 1], b" ", SPEC),
     row("A59", press(SPACE, NONE).text(" "), &[8], b"\x1b[32u", SPEC),
     row("A60", press(SPACE, S).text(" "), &[8], b"\x1b[32;2u", SPEC),
@@ -1955,7 +1962,8 @@ fn non_ascii_and_ime(out: &mut Vec<Vector>) {
         &[4 | 8],
         shifted,
         BASE,
-        &bytes(b"\x1b[233:201;2u"),
+        // Shifted key, then the base-layout key `e` (spec, "Key codes").
+        &bytes(b"\x1b[233:201:101;2u"),
         Source::Spec,
     );
     let azerty_e_acute = layout_key('é', '2', '2');
@@ -2038,12 +2046,16 @@ fn ime_commits(out: &mut Vec<Vector>) {
         &bytes(b"\x1b[0;;20320u"),
         Source::Spec,
     );
-    add_open(
+    // The spec is silent for flag 8 without flag 16, so kitty's behaviour decides: the
+    // text itself.
+    each_flags(
         out,
-        "U13/f8".to_owned(),
+        "U13",
+        &[8],
         commit,
-        BASE.flags(8),
-        Source::Spec,
+        BASE,
+        &bytes("你".as_bytes()),
+        Source::KittyTieBreak,
     );
     each_flags(
         out,

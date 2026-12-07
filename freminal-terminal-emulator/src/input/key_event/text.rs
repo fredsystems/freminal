@@ -7,8 +7,9 @@
 //!
 //! The encodings follow the kitty keyboard protocol
 //! (<https://sw.kovidgoyal.net/kitty/keyboard-protocol/>, sections "Legacy text
-//! keys", "Legacy ctrl mapping of ASCII keys", "Disambiguate escape codes" and
-//! "Report all keys as escape codes") and xterm's `modifyOtherKeys`
+//! keys", "Legacy ctrl mapping of ASCII keys", "Disambiguate escape codes",
+//! "Report all keys as escape codes", "Report alternate keys" and "Report
+//! associated text") and xterm's `modifyOtherKeys`
 //! (<https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>).
 //!
 //! The text a key sends is the event's text when it has some, else the shifted
@@ -44,12 +45,30 @@
 //!   locks sends its text, and a key held with Alt, Ctrl, Super, Hyper or Meta
 //!   sends the `CSI u` form. The lock bits are part of the modifier parameter of
 //!   every `CSI u` form. A release is reported only under flag 2.
+//! - **Alternate keys** (flag 4) add to the code point of a kitty-family `CSI u`
+//!   form: `CSI <key>[:<shifted>[:<base>]] ...`. The shifted key is present only
+//!   while Shift is held and it differs from the key; the base-layout key only
+//!   when it differs from the key, as `<key>::<base>` when there is no shifted
+//!   key. The spec adds them only to an event that is already an escape code
+//!   because of another flag, so the legacy `CSI u` fallback never carries them.
+//! - **Associated text** (flag 16, which the spec leaves undefined without flag
+//!   8) adds the text of a press or repeat as a last field,
+//!   `CSI <key> ; <modifiers> ; <code point>[:<code point>...] u`. Code points
+//!   that are control codes (below U+0020, U+007F and U+0080 to U+009F) are
+//!   dropped, and a field left empty is not written. A chord of Ctrl, Alt, Super,
+//!   Hyper or Meta generates no text, so it carries none.
+//! - **Pure text** is text with no key, an input-method commit. Under flags 8 and
+//!   16 it is `CSI 0 ; ; <code points> u` for a press; under any other flags, and
+//!   always in VT52 mode, it is the text itself. A repeat or release of it sends
+//!   nothing.
 //!
-//! In VT52 mode no `CSI` form is parsed, so a key that would be one is encoded as
-//! the adapter does.
+//! In VT52 mode no `CSI` form is parsed, so a text key that would be one is
+//! encoded by the adapter in [`KeyEvent::encode`](super::KeyEvent::encode).
 //!
 //! A plain one-byte press is a single byte; every other sequence is written into
 //! one `Vec`.
+
+use std::io::Write as _;
 
 use freminal_common::buffer_states::modes::{
     decanm::Decanm, meta_sends_escape::MetaSendsEscape, s8c1t::S8c1t,
@@ -57,7 +76,7 @@ use freminal_common::buffer_states::modes::{
 
 use super::sequence::{
     FLAG_REPORT_ALL, FLAG_REPORT_EVENTS, Family, Params, SEQUENCE_CAPACITY, legacy_modifier,
-    nothing, write_numbered,
+    nothing,
 };
 use super::{EncodeModes, KeyEvent, TextKey};
 use crate::input::{Introducer, KeyEventType, KeyModifiers, TerminalInputPayload};
@@ -287,18 +306,99 @@ fn legacy(event: &KeyEvent, key: TextKey, modes: &EncodeModes) -> Legacy {
     }
 }
 
-/// `CSI <code> ; <modifiers> u` with the event field.
-fn csi_u(code: u32, params: Params, s8c1t: S8c1t) -> TerminalInputPayload {
+/// The alternate keys of flag 4 that follow the code point of a `CSI u` form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Alternates {
+    /// The shifted key.
+    shifted: Option<char>,
+    /// The base-layout key.
+    base: Option<char>,
+}
+
+impl Alternates {
+    /// No alternate keys.
+    const NONE: Self = Self {
+        shifted: None,
+        base: None,
+    };
+
+    /// The alternate keys of `key` for `event`: the shifted key while Shift is
+    /// held and it differs from the key, and the base-layout key when it differs.
+    fn of(event: &KeyEvent, key: TextKey) -> Self {
+        Self {
+            shifted: key
+                .shifted
+                .filter(|shifted| event.mods.shift && *shifted != key.unshifted),
+            base: key.base_layout.filter(|base| *base != key.unshifted),
+        }
+    }
+
+    /// Write `[:<shifted>[:<base>]]`, with `::` when only the base-layout key is
+    /// present.
+    fn write(self, bytes: &mut Vec<u8>) {
+        if self.shifted.is_none() && self.base.is_none() {
+            return;
+        }
+        bytes.push(b':');
+        // Writing to a `Vec<u8>` cannot fail.
+        if let Some(shifted) = self.shifted {
+            let _ = write!(bytes, "{}", u32::from(shifted));
+        }
+        if let Some(base) = self.base {
+            let _ = write!(bytes, ":{}", u32::from(base));
+        }
+    }
+}
+
+/// Whether `text` has a code point the associated-text field carries: one that
+/// is not a control code (C0, DEL or C1).
+fn has_reportable_text(text: &str) -> bool {
+    text.chars().any(|c| !c.is_control())
+}
+
+/// Write `text` as colon-joined code points, without its control codes.
+fn write_text_field(bytes: &mut Vec<u8>, text: &str) {
+    for (index, c) in text.chars().filter(|c| !c.is_control()).enumerate() {
+        if index > 0 {
+            bytes.push(b':');
+        }
+        // Writing to a `Vec<u8>` cannot fail.
+        let _ = write!(bytes, "{}", u32::from(c));
+    }
+}
+
+/// `CSI <code>[:<alternates>] [; <modifiers>[:<event>]] [; <text>] u`.
+///
+/// `text` is written with its control codes removed and must have at least one
+/// other code point. A text field with no modifier or event field after the code
+/// is preceded by an empty modifier field.
+fn csi_u(
+    code: u32,
+    alternates: Alternates,
+    params: Params,
+    text: Option<&str>,
+    s8c1t: S8c1t,
+) -> TerminalInputPayload {
     let mut bytes = Vec::with_capacity(SEQUENCE_CAPACITY);
     bytes.extend_from_slice(Introducer::Csi.bytes(s8c1t));
-    write_numbered(&mut bytes, code, params, b'u');
+    // Writing to a `Vec<u8>` cannot fail.
+    let _ = write!(bytes, "{code}");
+    alternates.write(&mut bytes);
+    if !params.is_empty() {
+        params.write(&mut bytes);
+    } else if text.is_some() {
+        bytes.push(b';');
+    }
+    if let Some(text) = text {
+        bytes.push(b';');
+        write_text_field(&mut bytes, text);
+    }
+    bytes.push(b'u');
     TerminalInputPayload::Owned(bytes)
 }
 
 /// `CSI 27 ; <modifier> ; <code> ~`, xterm's `modifyOtherKeys` form.
 fn modify_other_keys(code: u32, modifier: u16, s8c1t: S8c1t) -> TerminalInputPayload {
-    use std::io::Write as _;
-
     let mut bytes = Vec::with_capacity(SEQUENCE_CAPACITY);
     bytes.extend_from_slice(Introducer::Csi.bytes(s8c1t));
     // Writing to a `Vec<u8>` cannot fail.
@@ -320,19 +420,16 @@ fn encode_legacy(
     match legacy(event, key, modes) {
         Legacy::Bytes(payload) => Some(payload),
         Legacy::CsiU { .. } | Legacy::ModifyOtherKeys { .. } if in_vt52 => None,
-        // TODO(137.15): see `encode_kitty`; the same fields apply to the legacy
-        // `CSI u` form.
-        Legacy::CsiU { .. }
-            if carries_alternate_or_text_field(event, key, modes.kitty_keyboard_flags) =>
-        {
-            None
-        }
+        // Alternate keys and associated text are not added to the legacy fallback:
+        // the escape code is not there because of a kitty flag.
         Legacy::CsiU { code, modifier } => Some(csi_u(
             code,
+            Alternates::NONE,
             Params {
                 modifier,
                 event: None,
             },
+            None,
             modes.s8c1t,
         )),
         Legacy::ModifyOtherKeys { code, modifier } => {
@@ -341,45 +438,43 @@ fn encode_legacy(
     }
 }
 
-/// Whether the `CSI u` form of `event` would carry a field of flag 4 (the
-/// shifted key while Shift is held, and the base-layout key) or flag 16 (the
-/// associated text).
-fn carries_alternate_or_text_field(event: &KeyEvent, key: TextKey, flags: u32) -> bool {
-    let alternate = flags & FLAG_ALTERNATE_KEYS != 0
-        && (key.base_layout.is_some() || (event.mods.shift && key.shifted.is_some()));
-    let text = flags & FLAG_ASSOCIATED_TEXT != 0
-        && event.text.as_deref().is_some_and(|text| !text.is_empty());
-    alternate || text
+/// The text `event` reports in the associated-text field of its `CSI u` form, or
+/// `None` when it reports none.
+///
+/// Both flag 8 and flag 16 must be set, the event must be a press or a repeat,
+/// and no modifier other than Shift and the locks may be held, because a chord
+/// generates no text. The text must have a code point left once the control
+/// codes are dropped.
+fn associated_text(event: &KeyEvent, flags: u32) -> Option<&str> {
+    let reports = flags & FLAG_REPORT_ALL != 0 && flags & FLAG_ASSOCIATED_TEXT != 0;
+    let held = event.mods;
+    let chord = held.alt || held.ctrl || held.super_key || held.hyper || held.meta;
+    let text = event.text.as_deref()?;
+    (reports && !chord && event.event != KeyEventType::Release && has_reportable_text(text))
+        .then_some(text)
 }
 
-/// The bytes of an event in the kitty family, or `None` for a `CSI u` form that
-/// carries a field of flag 4 or 16.
-fn encode_kitty(
-    event: &KeyEvent,
-    key: TextKey,
-    modes: &EncodeModes,
-) -> Option<TerminalInputPayload> {
+/// The bytes of an event in the kitty family.
+fn encode_kitty(event: &KeyEvent, key: TextKey, modes: &EncodeModes) -> TerminalInputPayload {
     let flags = modes.kitty_keyboard_flags;
     let reports_events = flags & FLAG_REPORT_EVENTS != 0;
     // A release is reported only under flag 2; without it the application would
     // otherwise see the key a second time. A repeat is a press.
     if event.event == KeyEventType::Release && !reports_events {
-        return Some(nothing());
+        return nothing();
     }
     let pressed = event.mods;
     let sends_text = flags & FLAG_REPORT_ALL == 0
         && !(pressed.alt || pressed.ctrl || pressed.super_key || pressed.hyper || pressed.meta)
         && event.event != KeyEventType::Release;
     if sends_text {
-        return Some(with_typed(event, key, |text| {
-            text_payload(Prefix::Absent, text)
-        }));
+        return with_typed(event, key, |text| text_payload(Prefix::Absent, text));
     }
-    // TODO(137.15): flags 4 and 16 add fields to the `CSI u` form; until they are
-    // encoded here the adapter produces those events.
-    if carries_alternate_or_text_field(event, key, flags) {
-        return None;
-    }
+    let alternates = if flags & FLAG_ALTERNATE_KEYS != 0 {
+        Alternates::of(event, key)
+    } else {
+        Alternates::NONE
+    };
     let params = Params {
         modifier: pressed.modifier_param(),
         event: if reports_events {
@@ -388,11 +483,17 @@ fn encode_kitty(
             None
         },
     };
-    Some(csi_u(u32::from(key.unshifted), params, modes.s8c1t))
+    csi_u(
+        u32::from(key.unshifted),
+        alternates,
+        params,
+        associated_text(event, flags),
+        modes.s8c1t,
+    )
 }
 
-/// The bytes for `event` of a key that produces text, or `None` when the caller
-/// must encode it.
+/// The bytes for `event` of a key that produces text, or `None` for a `CSI` form in
+/// VT52 mode, which the caller encodes.
 pub(super) fn encode(
     event: &KeyEvent,
     key: TextKey,
@@ -406,8 +507,42 @@ pub(super) fn encode(
     };
     match family {
         Family::Legacy => encode_legacy(event, key, modes),
-        Family::Kitty => encode_kitty(event, key, modes),
+        Family::Kitty => Some(encode_kitty(event, key, modes)),
     }
+}
+
+/// The bytes for a pure-text `event`: text delivered with no key, such as an
+/// input-method commit.
+///
+/// Under flags 8 and 16 a press is `CSI 0 ; ; <code points> u`, and nothing when
+/// no code point is left once the control codes are dropped. Under any other
+/// flags, and in VT52 mode, which does not parse the `CSI` form, it is the text
+/// itself. A repeat or release sends nothing.
+pub(super) fn encode_pure_text(event: &KeyEvent, modes: &EncodeModes) -> TerminalInputPayload {
+    let Some(text) = event.text.as_deref().filter(|text| !text.is_empty()) else {
+        return nothing();
+    };
+    if event.event != KeyEventType::Press {
+        return nothing();
+    }
+    let flags = modes.kitty_keyboard_flags;
+    let in_vt52 = matches!(modes.vt52, Decanm::Vt52);
+    if in_vt52 || flags & FLAG_REPORT_ALL == 0 || flags & FLAG_ASSOCIATED_TEXT == 0 {
+        return text_payload(Prefix::Absent, text);
+    }
+    if !has_reportable_text(text) {
+        return nothing();
+    }
+    csi_u(
+        0,
+        Alternates::NONE,
+        Params {
+            modifier: None,
+            event: None,
+        },
+        Some(text),
+        modes.s8c1t,
+    )
 }
 
 #[cfg(test)]
@@ -1295,39 +1430,345 @@ mod tests {
         assert_eq!(sent(&typed_letter(NONE), &eight_bit(8)), b"\x9b97u");
     }
 
-    // ---- Flags 4 and 16 are the adapter's for now ----
+    // ---- Flag 4: alternate keys ----
 
-    #[test]
-    fn a_csi_u_that_would_carry_the_shifted_key_is_the_adapters() {
-        let press = event(shifted_key('a', 'A'), SHIFT, "A");
-        assert_eq!(sent(&press, &modes(4 | 8)), b"\x1b[97:65:97;2u");
-        let ctrl_shift = event(shifted_key('a', 'A'), CTRL_SHIFT, "");
-        // The adapter reports Ctrl+key with the modifier parameter fixed at 5.
-        assert_eq!(sent(&ctrl_shift, &modes(1 | 4)), b"\x1b[97;5u");
+    /// A key with a shifted and a base-layout key, as a Cyrillic layout has.
+    fn with_base(unshifted: char, shifted: char, base: char) -> TextKey {
+        TextKey {
+            base_layout: Some(base),
+            ..shifted_key(unshifted, shifted)
+        }
     }
 
     #[test]
-    fn a_csi_u_that_would_carry_the_base_layout_key_is_the_adapters() {
+    fn flag_four_adds_the_shifted_key_only_while_shift_is_held() {
+        let flags = modes(4 | 8);
+        let held = event(shifted_key('a', 'A'), SHIFT, "A");
+        assert_eq!(sent(&held, &flags), b"\x1b[97:65;2u");
+        // The same key without Shift has no shifted key to report.
+        let not_held = event(shifted_key('a', 'A'), NONE, "a");
+        assert_eq!(sent(&not_held, &flags), b"\x1b[97u");
+        // A lock bit is not Shift.
+        let caps = event(shifted_key('a', 'A'), CAPS, "A");
+        assert_eq!(sent(&caps, &flags), b"\x1b[97;65u");
+    }
+
+    #[test]
+    fn flag_four_omits_a_shifted_key_that_is_missing_or_equals_the_key() {
+        let flags = modes(4 | 8);
+        assert_eq!(sent(&event(key('a'), SHIFT, "A"), &flags), b"\x1b[97;2u");
+        let same = event(shifted_key(' ', ' '), SHIFT, " ");
+        assert_eq!(sent(&same, &flags), b"\x1b[32;2u");
+    }
+
+    #[test]
+    fn flag_four_adds_the_base_layout_key_only_when_it_differs() {
+        let flags = modes(4 | 8);
+        // No shifted key: the shifted field is empty, `<key>::<base>`.
+        let cyrillic = event(CYRILLIC_ES, NONE, "с");
+        assert_eq!(sent(&cyrillic, &flags), b"\x1b[1089::99u");
+        let same = TextKey {
+            base_layout: Some('a'),
+            ..key('a')
+        };
+        assert_eq!(sent(&event(same, NONE, "a"), &flags), b"\x1b[97u");
+    }
+
+    #[test]
+    fn flag_four_adds_the_shifted_and_the_base_layout_key_together() {
+        let press = event(CYRILLIC_ES, SHIFT, "С");
+        assert_eq!(sent(&press, &modes(4 | 8)), b"\x1b[1089:1057:99;2u");
+        let press = event(with_base('é', 'É', 'e'), SHIFT, "É");
+        assert_eq!(sent(&press, &modes(4 | 8)), b"\x1b[233:201:101;2u");
+    }
+
+    #[test]
+    fn flag_four_alternates_reach_every_kitty_family_csi_u() {
+        let ctrl_shift = event(shifted_key('a', 'A'), CTRL_SHIFT, "");
+        assert_eq!(sent(&ctrl_shift, &modes(1 | 4)), b"\x1b[97:65;6u");
+        assert_eq!(sent(&ctrl_shift, &modes(2 | 4)), b"\x1b[97:65;6u");
         assert_eq!(
             sent(&event(CYRILLIC_ES, CTRL, ""), &modes(1 | 4)),
-            b"\x1b[99;5u"
+            b"\x1b[1089::99;5u"
         );
+        let alt_shift = event(shifted_key('a', 'A'), ALT_SHIFT, "A");
+        assert_eq!(sent(&alt_shift, &modes(1 | 4)), b"\x1b[97:65;4u");
     }
 
     #[test]
-    fn a_csi_u_that_would_carry_associated_text_is_the_adapters() {
-        let press = event(shifted_key('a', 'A'), SHIFT, "A");
-        assert_eq!(sent(&press, &modes(8 | 16)), b"\x1b[97;2;65u");
+    fn flag_four_alternates_come_before_the_event_field() {
+        let release = KeyEvent {
+            event: KeyEventType::Release,
+            ..event(shifted_key('a', 'A'), SHIFT, "A")
+        };
+        assert_eq!(sent(&release, &modes(2 | 4 | 8)), b"\x1b[97:65;2:3u");
+        let repeat = KeyEvent {
+            event: KeyEventType::Repeat,
+            ..event(CYRILLIC_ES, CTRL, "")
+        };
+        assert_eq!(sent(&repeat, &modes(1 | 2 | 4)), b"\x1b[1089::99;5:2u");
     }
 
     #[test]
-    fn flags_four_and_sixteen_leave_forms_with_no_extra_field_native() {
-        assert_eq!(sent(&typed_letter(ALT), &modes(1 | 4)), b"\x1b[97;3u");
-        assert_eq!(sent(&letter(CTRL), &modes(1 | 4 | 16)), b"\x1b[97;5u");
+    fn flag_four_never_changes_what_is_sent_as_text() {
+        let flags = modes(1 | 4);
+        let shifted = event(shifted_key('a', 'A'), SHIFT, "A");
+        assert_eq!(shifted.encode(&flags), TerminalInputPayload::Single(b'A'));
+        assert_eq!(sent(&event(CYRILLIC_ES, NONE, "с"), &flags), "с".as_bytes());
+    }
+
+    #[test]
+    fn flag_four_alone_leaves_the_legacy_csi_u_without_alternate_keys() {
+        // No flag that disambiguates, reports events or reports all keys is set, so the
+        // escape code is not there because of a kitty flag.
+        let flag4 = modes(4);
+        let ctrl_shift = event(shifted_key('a', 'A'), CTRL_SHIFT, "");
+        assert_eq!(sent(&ctrl_shift, &flag4), b"\x1b[97;6u");
         assert_eq!(
-            typed_letter(NONE).encode(&modes(1 | 4 | 16)),
+            sent(&event(CYRILLIC_ES, CTRL_SHIFT, ""), &flag4),
+            b"\x1b[1089;6u"
+        );
+        assert_eq!(
+            sent(&event(CYRILLIC_ES, SUPER, ""), &flag4),
+            b"\x1b[1089;9u"
+        );
+        // Nor do the legacy bytes change.
+        assert_eq!(sent(&event(CYRILLIC_ES, CTRL, ""), &flag4), b"\x03");
+    }
+
+    #[test]
+    fn flag_four_alternates_use_the_eight_bit_introducer_under_s8c1t() {
+        let press = event(shifted_key('a', 'A'), SHIFT, "A");
+        assert_eq!(sent(&press, &eight_bit(4 | 8)), b"\x9b97:65;2u");
+    }
+
+    // ---- Flag 16: associated text ----
+
+    #[test]
+    fn flag_sixteen_adds_the_text_after_the_modifier_field() {
+        let flags = modes(8 | 16);
+        let shifted = event(shifted_key('a', 'A'), SHIFT, "A");
+        assert_eq!(sent(&shifted, &flags), b"\x1b[97;2;65u");
+        // The modifier field is empty, not absent, when only the text follows.
+        assert_eq!(sent(&typed_letter(NONE), &flags), b"\x1b[97;;97u");
+        let caps = event(shifted_key('a', 'A'), CAPS, "A");
+        assert_eq!(sent(&caps, &flags), b"\x1b[97;65;65u");
+        let umlaut = event(key('ä'), NONE, "ä");
+        assert_eq!(sent(&umlaut, &flags), b"\x1b[228;;228u");
+    }
+
+    #[test]
+    fn flag_sixteen_alone_or_without_flag_eight_reports_no_text() {
+        assert_eq!(
+            typed_letter(NONE).encode(&modes(16)),
             TerminalInputPayload::Single(b'a')
         );
+        assert_eq!(sent(&typed_letter(ALT), &modes(1 | 16)), b"\x1b[97;3u");
+        assert_eq!(sent(&typed_letter(NONE), &modes(8)), b"\x1b[97u");
+        assert_eq!(sent(&typed_letter(NONE), &modes(2 | 16)), b"a");
+        assert_eq!(sent(&typed_letter(CTRL), &modes(2 | 16)), b"\x1b[97;5u");
+    }
+
+    #[test]
+    fn flag_sixteen_drops_control_codes_from_the_text() {
+        let flags = modes(8 | 16);
+        let with = |text: &str| sent(&event(key('a'), NONE, text), &flags);
+        // C0, DEL and C1 code points go; the rest stays.
+        assert_eq!(with("\u{1}a"), b"\x1b[97;;97u");
+        assert_eq!(with("\u{1f}a\u{20}"), b"\x1b[97;;97:32u");
+        assert_eq!(with("\u{7f}a"), b"\x1b[97;;97u");
+        assert_eq!(with("\u{80}a\u{9f}"), b"\x1b[97;;97u");
+        assert_eq!(with("a\u{a0}"), b"\x1b[97;;97:160u");
+    }
+
+    #[test]
+    fn flag_sixteen_writes_no_field_for_text_that_is_all_control_codes() {
+        let flags = modes(8 | 16);
+        for text in ["\r", "\u{1b}", "\u{7f}", "\u{85}", "\u{1}\u{2}"] {
+            assert_eq!(
+                sent(&event(key('a'), NONE, text), &flags),
+                b"\x1b[97u",
+                "{text:?}"
+            );
+        }
+        // An event with no text at all carries none.
+        assert_eq!(sent(&letter(NONE), &flags), b"\x1b[97u");
+        assert_eq!(sent(&letter(SHIFT), &flags), b"\x1b[97;2u");
+    }
+
+    #[test]
+    fn flag_sixteen_joins_several_code_points_in_one_sequence() {
+        let flags = modes(8 | 16);
+        assert_eq!(
+            sent(&event(key('a'), NONE, "ab"), &flags),
+            b"\x1b[97;;97:98u"
+        );
+        assert_eq!(
+            sent(&event(key('a'), NONE, "a\u{1}b"), &flags),
+            b"\x1b[97;;97:98u"
+        );
+        // A code point beyond the basic plane is one code point.
+        assert_eq!(
+            sent(&event(key('a'), NONE, "😀"), &flags),
+            b"\x1b[97;;128512u"
+        );
+        // Several characters are one text event, not one sequence each.
+        let long = sent(&event(key('a'), SHIFT, "Ab"), &flags);
+        assert_eq!(long, b"\x1b[97;2;65:98u");
+        assert!(!long[1..].contains(&0x1b));
+    }
+
+    #[test]
+    fn flag_sixteen_text_is_reported_for_a_repeat_and_never_for_a_release() {
+        let repeat = KeyEvent {
+            event: KeyEventType::Repeat,
+            ..typed_letter(NONE)
+        };
+        assert_eq!(sent(&repeat, &modes(2 | 8 | 16)), b"\x1b[97;1:2;97u");
+        assert_eq!(sent(&repeat, &modes(8 | 16)), b"\x1b[97;;97u");
+        let release = KeyEvent {
+            event: KeyEventType::Release,
+            ..typed_letter(NONE)
+        };
+        assert_eq!(sent(&release, &modes(2 | 8 | 16)), b"\x1b[97;1:3u");
+        assert_eq!(sent(&release, &modes(8 | 16)), b"");
+    }
+
+    #[test]
+    fn flag_sixteen_carries_no_text_for_a_chord() {
+        let flags = modes(8 | 16);
+        let rows = [
+            (ALT, "\x1b[97;3u"),
+            (CTRL, "\x1b[97;5u"),
+            (SUPER, "\x1b[97;9u"),
+            (HYPER, "\x1b[97;17u"),
+            (META, "\x1b[97;33u"),
+            (CTRL_ALT, "\x1b[97;7u"),
+        ];
+        for (mods, expected) in rows {
+            assert_eq!(
+                sent(&typed_letter(mods), &flags),
+                expected.as_bytes(),
+                "{mods:?}"
+            );
+        }
+        assert_eq!(
+            sent(&typed_letter(ALT), &modes(1 | 2 | 4 | 8 | 16)),
+            b"\x1b[97;3u"
+        );
+    }
+
+    #[test]
+    fn flag_sixteen_text_uses_the_eight_bit_introducer_under_s8c1t() {
+        assert_eq!(
+            sent(&typed_letter(NONE), &eight_bit(8 | 16)),
+            b"\x9b97;;97u"
+        );
+    }
+
+    #[test]
+    fn every_flag_together_carries_the_alternate_keys_and_the_text() {
+        let all = modes(1 | 2 | 4 | 8 | 16);
+        let shifted = event(shifted_key('a', 'A'), SHIFT, "A");
+        assert_eq!(sent(&shifted, &all), b"\x1b[97:65;2;65u");
+        let repeat = KeyEvent {
+            event: KeyEventType::Repeat,
+            ..shifted
+        };
+        assert_eq!(sent(&repeat, &all), b"\x1b[97:65;2:2;65u");
+        let cyrillic = event(CYRILLIC_ES, NONE, "с");
+        assert_eq!(sent(&cyrillic, &all), b"\x1b[1089::99;;1089u");
+    }
+
+    // ---- Pure text ----
+
+    fn pure(text: &str) -> KeyEvent {
+        KeyEvent {
+            key: KeyId::PureText,
+            mods: NONE,
+            event: KeyEventType::Press,
+            text: (!text.is_empty()).then(|| text.into()),
+        }
+    }
+
+    #[test]
+    fn pure_text_under_flags_eight_and_sixteen_is_key_zero_with_the_text() {
+        let flags = modes(8 | 16);
+        assert_eq!(sent(&pure("你"), &flags), b"\x1b[0;;20320u");
+        assert_eq!(sent(&pure("😀"), &flags), b"\x1b[0;;128512u");
+        assert_eq!(sent(&pure("ab"), &flags), b"\x1b[0;;97:98u");
+        assert_eq!(sent(&pure("a"), &modes(1 | 2 | 4 | 8 | 16)), b"\x1b[0;;97u");
+        assert_eq!(sent(&pure("你"), &eight_bit(8 | 16)), b"\x9b0;;20320u");
+    }
+
+    #[test]
+    fn pure_text_under_flags_eight_and_sixteen_drops_control_codes() {
+        let flags = modes(8 | 16);
+        assert_eq!(
+            sent(&pure("\u{1}a\u{7f}b\u{85}"), &flags),
+            b"\x1b[0;;97:98u"
+        );
+        // Nothing is left to send.
+        assert_eq!(
+            pure("\u{1}\r").encode(&flags),
+            TerminalInputPayload::Many(b"")
+        );
+    }
+
+    #[test]
+    fn pure_text_under_flag_eight_alone_is_the_text_itself() {
+        assert_eq!(sent(&pure("你"), &modes(8)), "你".as_bytes());
+        assert_eq!(sent(&pure("ab"), &modes(2 | 8)), b"ab");
+        assert_eq!(
+            pure("a").encode(&modes(8)),
+            TerminalInputPayload::Single(b'a')
+        );
+    }
+
+    #[test]
+    fn pure_text_under_any_other_flags_is_the_text_itself() {
+        for flags in [0, 1, 2, 4, 16, 1 | 2, 1 | 16, 2 | 4 | 16] {
+            assert_eq!(sent(&pure("你"), &modes(flags)), "你".as_bytes(), "{flags}");
+            assert_eq!(sent(&pure("ab"), &modes(flags)), b"ab", "{flags}");
+        }
+        assert_eq!(
+            pure("a").encode(&modes(0)),
+            TerminalInputPayload::Single(b'a')
+        );
+    }
+
+    #[test]
+    fn pure_text_in_vt52_mode_is_the_text_itself() {
+        // VT52 does not parse the `CSI` form.
+        assert_eq!(sent(&pure("你"), &vt52(8 | 16)), "你".as_bytes());
+    }
+
+    #[test]
+    fn a_pure_text_repeat_or_release_sends_nothing() {
+        for flags in [0, 1, 8, 2 | 8, 8 | 16, 2 | 8 | 16] {
+            for kind in [KeyEventType::Repeat, KeyEventType::Release] {
+                let held = KeyEvent {
+                    event: kind,
+                    ..pure("你")
+                };
+                assert_eq!(
+                    held.encode(&modes(flags)),
+                    TerminalInputPayload::Many(b""),
+                    "{kind:?} at flags {flags}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pure_text_with_no_text_sends_nothing() {
+        for flags in [0, 8, 8 | 16] {
+            assert_eq!(
+                pure("").encode(&modes(flags)),
+                TerminalInputPayload::Many(b""),
+                "flags {flags}"
+            );
+        }
     }
 
     // ---- VT52 ----

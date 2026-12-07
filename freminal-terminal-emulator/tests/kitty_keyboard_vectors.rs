@@ -318,7 +318,7 @@ mod harness {
     fn an_open_or_accepted_vector_without_expected_bytes_passes() {
         let open = [OpenQuestion {
             id: "T1",
-            question: "Q7",
+            question: "Q12",
             candidates: "",
             today_bytes: b"a",
         }];
@@ -410,12 +410,18 @@ mod harness {
                 candidates: "",
                 today_bytes: b"a",
             },
+            OpenQuestion {
+                id: "T4",
+                question: "Q12",
+                candidates: "",
+                today_bytes: b"a",
+            },
         ];
         let lists = Lists {
             open: &open,
             ..NO_LISTS
         };
-        let vectors: Vec<Vector> = ["T1", "T2", "T3"]
+        let vectors: Vec<Vector> = ["T1", "T2", "T3", "T4"]
             .into_iter()
             .map(|id| {
                 let mut vector = sends_a(id, b"a");
@@ -424,9 +430,10 @@ mod harness {
             })
             .collect();
         let report = failures_with(&vectors, &lists);
-        assert_eq!(report.lines().count(), 2, "{report}");
+        assert_eq!(report.lines().count(), 3, "{report}");
         assert!(report.contains("T1: the question `Q5`"), "{report}");
         assert!(report.contains("T2: the question `Q18`"), "{report}");
+        assert!(report.contains("T3: the question `Q7`"), "{report}");
     }
 
     #[test]

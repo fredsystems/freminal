@@ -261,6 +261,7 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("U07/f1|4", "B4", b"\x1b[99;5u"),
     known("U08/f4|8/f4|8", "B5", b"\x1b[1089u"),
     known("U12/f8|16", "B4", b"\x1b[20320;1;20320u"),
+    known("U13/f8", "B4", b"\x1b[20320u"),
     known("U14/f8|16", "B4", b"\x1b[128512;1;128512u"),
     known(
         "U15/f8|16",
@@ -336,12 +337,6 @@ pub const OPEN: &[OpenQuestion] = &[
         "Q12",
         "`CSI 57358;65 u` (the lock bit set) or `CSI 57358 u`",
         b"",
-    ),
-    open(
-        "U13/f8",
-        "Q7",
-        "`CSI 20320 u` (today), a key-number-0 form, or the text bytes",
-        b"\x1b[20320u",
     ),
     open(
         "C01.v/f0",
