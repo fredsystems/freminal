@@ -1676,6 +1676,9 @@ impl ViewState {
             key.screen == screen && images.get(&key.id).is_some_and(|img| img.is_animated())
         });
 
+        // Else the map grows from empty on the first tick of a view or screen; bounded by the visible images.
+        self.image_anim_clocks.reserve(images.len());
+
         let mut changed = Vec::new();
         let mut next_due: Option<Duration> = None;
 
@@ -4171,6 +4174,31 @@ mod tests {
             },
             usage_hint: ImageUsageHint::Persistent,
         }
+    }
+
+    #[test]
+    fn a_tick_over_n_animated_images_sizes_the_clock_map_once() {
+        const N: usize = 5;
+        let mut vs = ViewState::new();
+        let images: HashMap<u64, Arc<InlineImage>> = (1..=5u64)
+            .map(|id| {
+                (
+                    id,
+                    Arc::new(anim_image(id, 3, 40, AnimationRunMode::Running, 0)),
+                )
+            })
+            .collect();
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(vs.image_anim_clocks.len(), N);
+        assert!(vs.image_anim_clocks.capacity() >= N);
+
+        vs.tick_image_animations(BufferType::Primary, &images);
+        assert_eq!(
+            vs.image_anim_clocks.len(),
+            N,
+            "a second tick over the same images adds no clocks"
+        );
     }
 
     #[test]

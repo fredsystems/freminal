@@ -6055,6 +6055,10 @@ shim; data under `target/bench136/profile/h2` and the base worktree's `target/pr
 
 **136.20h done.** `#[inline]` on `ImageKey`'s `hash`; body and tests unchanged.
 
+**136.20i done.** `tick_image_animations` reserves `images.len()` clocks after its prune (a capacity
+check once room exists). The new test pins the clock count over repeated ticks; the reserve itself has
+no observable behaviour, so the animation-tick bench is its check.
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"
