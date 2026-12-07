@@ -5669,13 +5669,33 @@ image count in `clear_images_for_attach`, `Row::count_image_cells_in_range`, the
 `restamp_image_horizons` DECLRMM path and `set_image_cell_at` (test users moved); switch the
 `attach_cells.rs` and `resize_and_insert_tests` fixtures off hand-stamped kitty cells; make the
 136.14 freeing rules (eviction, margin scroll, ED 2, ED 3) uniform across protocols; and decide
-IL/DL for sixel/iTerm2 placements: their cells move with IL/DL today, so their placements must move
-with the text too (kitty's IL/DL rule does not apply to them; the cell model they come from does),
-or the D1 policy breaks.
+IL/DL for sixel/iTerm2 placements (decided below).
 
 Tests (rewritten): the sixel tests in `B/buffer/mod.rs`, `eviction.rs`,
 `image_cell_trim_tests.rs`, `image_fixed_origin_tests.rs`, `attach_cells.rs:369`,
 `row.rs` image tests. Benchmark spot check: `bench_lf_eviction_at_capacity`, `buffer_insert_*`.
+
+**Split and parameters (task lead, 2026-12-07, before implementation).** Two commits, each green.
+
+- **136.15a — Sixel and iTerm2 behaviour on the store.** They stop stamping cells; every
+  behaviour that read their cells reads their placements instead, keeping today's observable rules
+  (D1): a text write (including a widening attach), ED 0, ED 1, EL, ECH, ICH and DCH whose cell
+  range touches a cell a sixel or iTerm2 placement covers delete that placement whole (same ranges
+  as today's sweep); IL and DL move a sixel or iTerm2 placement that lies wholly inside the shifted
+  rows with the text (their cells moved with IL/DL), and delete one that crosses the shifted
+  range's edge or is pushed out of the region (a placement cannot be torn, as cells were); a
+  DECLRMM-confined scroll deletes those intersecting its column band (as today's sweep); index
+  scrolls use the 136.6 rule for every protocol; reflow follows the origin cell for every protocol
+  (the "image lines are not rewrapped" special case and `OldRowMeta.new_row` go); eviction, margin
+  scroll, ED 2 and ED 3 freeing become uniform (an image with no placement left is freed when
+  unnameable; ED 2/ED 3 free every placement-less image). `ImageStore`'s stamp horizons,
+  `retain_referenced`, `remove_cell_owned` and the cell-owned release go; quota eviction's "placed"
+  tier comes from the placement store.
+- **136.15b — Delete `Cell::image`.** `Cell::image`, `image_cell_count`, the sweep helpers, the
+  image-row compaction opt-out, the row-basis cell-image component, `set_image_cell_at`,
+  `clear_all_image_placements`, `Row::count_image_cells_in_range`, the attach image clearing and the
+  unreachable horizon restamp are deleted; fixtures move to placements; `size_of::<Cell>()` pinned
+  at its new value (64 expected).
 
 #### 136.16 — B9
 
