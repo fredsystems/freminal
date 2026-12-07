@@ -593,7 +593,7 @@ struct PaneChannel {
 /// A window of tabs of PTY-less panes and the hidden-pane sizing that keeps
 /// them at their real size, built once and driven repeatedly.
 ///
-/// Every timed method calls the real [`HiddenSizing::frame`] with an injected
+/// Every timed method calls the real `HiddenSizing::frame` with an injected
 /// clock; nothing is mocked. The fixture stands in for the two things around
 /// it: the PTY threads (a dispatched resize is read off the pane's input
 /// channel and answered by storing a snapshot at the requested grid) and the
