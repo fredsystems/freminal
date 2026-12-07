@@ -32,7 +32,7 @@ use freminal_terminal_emulator::{
     snapshot::TerminalSnapshot,
 };
 
-use egui::{self, Color32, Context, CursorIcon, Key, Pos2, Rect, Ui};
+use egui::{self, Color32, Context, CursorIcon, Pos2, Rect, Ui};
 
 use super::{
     super::{
@@ -1534,11 +1534,9 @@ fn maybe_log_live_render_profile_flush(
 pub struct PaneRenderCache {
     /// Mouse state from the most recently rendered frame.
     pub(super) previous_mouse_state: Option<PreviousMouseState>,
-    /// Last key processed by input handling.
-    pub(super) previous_key: Option<Key>,
-    /// The modifiers at the end of the last input pass, carried into the next
-    /// one for typed text with no key event before it (`InputCarryState`).
-    pub(super) text_modifiers: egui::Modifiers,
+    /// The physical keys whose press the binding map consumed and whose
+    /// release has not arrived (`InputCarryState`).
+    pub(super) bound_keys: Vec<winit::keyboard::PhysicalKey>,
     /// Last scroll amount processed.
     pub(super) previous_scroll_amount: f32,
     /// The effective cursor blink phase from the most recently rendered
@@ -1856,21 +1854,12 @@ pub struct PaneRenderCache {
 }
 
 impl PaneRenderCache {
-    /// Record a frame whose pane input was suppressed (a modal, menu, search
-    /// overlay or drag). No key event reached the input path, so the
-    /// modifiers carried for text are taken from this frame: an Alt released
-    /// while a modal was open must not prefix text typed after it closes.
-    pub(super) const fn observe_suppressed_frame(&mut self, modifiers: egui::Modifiers) {
-        self.text_modifiers = modifiers;
-    }
-
     /// Create a new cache with default initial values.
     #[must_use]
     pub fn new() -> Self {
         Self {
             previous_mouse_state: None,
-            previous_key: None,
-            text_modifiers: egui::Modifiers::NONE,
+            bound_keys: Vec::new(),
             previous_scroll_amount: 0.0,
             previous_cursor_blink_phase: CursorBlinkPhase::On,
             previous_cursor_focus: CursorFocus::Focused,
@@ -2861,7 +2850,8 @@ pub struct FreminalTerminalWidget {
     /// same `update` pass, so the widget is where the shared, read-only table
     /// meets the per-pane input path without widening `show`'s parameters.
     /// `set_key_identities` replaces it at the top of every pass, before any
-    /// pane is shown, so `show` never reads a previous pass's table.
+    /// pane is shown, and the active pane takes it out in `show`, so `show`
+    /// never reads a previous pass's table.
     key_identities: KeyIdentityTable,
 }
 
@@ -2954,9 +2944,8 @@ impl FreminalTerminalWidget {
     /// Install this pass's key identities for every pane shown during it.
     ///
     /// Called once at the top of each window `update` pass, before any pane
-    /// is shown; the table is shared read-only by all panes and never
-    /// consumed per pane.
-    pub fn set_key_identities(&mut self, table: KeyIdentityTable) {
+    /// is shown; the active pane takes it in `show`.
+    pub(in crate::gui) fn set_key_identities(&mut self, table: KeyIdentityTable) {
         self.key_identities = table;
     }
 
@@ -3379,8 +3368,18 @@ impl FreminalTerminalWidget {
             scrollbar_drag: cache.scrollbar_dragging,
         };
 
+        // The window installed one table for the whole pass and every pane is
+        // shown from it, but only the active pane's input path reads key
+        // identities. The active pane takes the table out of the widget, so
+        // a `show` that no `set_key_identities` preceded finds it empty
+        // instead of reading a previous pass's records.
+        let key_identities = if is_active_pane {
+            std::mem::take(&mut self.key_identities)
+        } else {
+            KeyIdentityTable::default()
+        };
+
         if suppressors.any() {
-            cache.observe_suppressed_frame(ui.input(|input_state| input_state.modifiers));
             let request_scroll_repaint = if suppressors.scroll_passes_through(pane_focus_now) {
                 let result = ui.input(|input_state| {
                     scroll_overlay_passthrough(
@@ -3404,7 +3403,10 @@ impl FreminalTerminalWidget {
                 ui.ctx().request_repaint();
             }
 
-            cache.previous_key = None;
+            // A key held through a suppressed frame is forgotten with the
+            // rest of the frame's input: its release never reaches this
+            // path.
+            cache.bound_keys.clear();
             cache.previous_mouse_state = None;
             if border_drag_active {
                 // A pane-border drag geometrically overlaps the adjacent
@@ -3447,22 +3449,20 @@ impl FreminalTerminalWidget {
                     recording_ctx,
                     placeholder_rects: &cache.placeholder_hit_rects,
                     key_broadcast_targets,
-                    key_identities: &self.key_identities,
+                    key_identities: &key_identities,
                     macos_option_as_alt: self.macos_option_as_alt,
                     host_platform: HostPlatform::CURRENT,
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
-                        previous_key: cache.previous_key,
                         scroll_amount: cache.previous_scroll_amount,
-                        text_modifiers: cache.text_modifiers,
+                        bound_keys: std::mem::take(&mut cache.bound_keys),
                     },
                 })
             });
             left_mouse_button_pressed |= result.left_mouse_button_pressed;
             cache.previous_mouse_state = result.carry.last_reported_mouse_pos;
-            cache.previous_key = result.carry.previous_key;
             cache.previous_scroll_amount = result.carry.scroll_amount;
-            cache.text_modifiers = result.carry.text_modifiers;
+            cache.bound_keys = result.carry.bound_keys;
             let clipboard_pending = result.clipboard_pending;
             deferred_actions = result.deferred_actions;
 
@@ -9926,6 +9926,72 @@ mod show_frame_tests {
         harness
             .widget
             .set_key_identities(KeyIdentityTable::default());
+        harness.show_frame(&snap, arrow_up_events());
+        assert_eq!(sent_keys(&harness), vec![b"\x1b[A".to_vec()]);
+    }
+
+    /// Every pane of a window is shown from the one table the pass installed.
+    /// An inactive pane must not take it: the active pane may be shown after
+    /// it, and still reads the Super record.
+    #[test]
+    fn an_inactive_pane_leaves_the_table_for_the_active_one_shown_after_it() {
+        use crate::gui::terminal::input::PaneFocus;
+
+        let mut harness = ShowHarness::new();
+        let snap = first_frame(&mut harness);
+        let _ = sent_keys(&harness);
+
+        let events = arrow_up_events();
+        let mut pending = vec![arrow_up_with_super_record()];
+        let mut window_sides = SideModifiers::default();
+        let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window_sides);
+        harness.widget.set_key_identities(table);
+
+        harness.show_frame_as(&snap, events.clone(), PaneFocus::Inactive);
+        assert_eq!(
+            sent_keys(&harness),
+            Vec::<Vec<u8>>::new(),
+            "an inactive pane sends no key"
+        );
+        assert!(
+            !harness.widget.key_identities().is_empty(),
+            "an inactive pane does not take the table"
+        );
+
+        harness.show_frame_as(&snap, events, PaneFocus::Active);
+        assert_eq!(
+            sent_keys(&harness),
+            vec![b"\x1b[1;9A".to_vec()],
+            "the active pane still reads the Super record"
+        );
+        assert!(harness.widget.key_identities().is_empty());
+    }
+
+    /// A second `show` with no `set_key_identities` between the two (no
+    /// `resolve_key_pass` for the second pass) must not read the first
+    /// pass's table: the same Up arrow, with no Super record, is plain.
+    #[test]
+    fn a_second_show_without_a_new_table_sees_an_empty_one() {
+        let mut harness = ShowHarness::new();
+        let snap = first_frame(&mut harness);
+        let _ = sent_keys(&harness);
+
+        let events = arrow_up_events();
+        let mut pending = vec![arrow_up_with_super_record()];
+        let mut window_sides = SideModifiers::default();
+        let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window_sides);
+        harness.widget.set_key_identities(table);
+        assert!(!harness.widget.key_identities().is_empty());
+
+        harness.show_frame(&snap, events);
+        assert_eq!(sent_keys(&harness), vec![b"\x1b[1;9A".to_vec()]);
+        assert!(
+            harness.widget.key_identities().is_empty(),
+            "the active pane took the table out of the widget"
+        );
+
+        // No `set_key_identities` here: the Super record is gone, so the
+        // arrow is described from egui alone.
         harness.show_frame(&snap, arrow_up_events());
         assert_eq!(sent_keys(&harness), vec![b"\x1b[A".to_vec()]);
     }

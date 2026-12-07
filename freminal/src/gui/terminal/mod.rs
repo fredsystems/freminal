@@ -15,15 +15,9 @@ pub mod cursor_appearance;
 pub(crate) mod cursor_blink;
 pub(crate) mod frame_dirty;
 pub(crate) mod input;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "consumed by the key input path once it sends KeyEvent; TODO(137.17)"
-    )
-)]
 mod key_event_builder;
-pub mod key_identity;
+pub(crate) mod key_identity;
+mod key_input;
 pub(crate) mod pty_mouse_report;
 pub(crate) mod search_damage;
 pub(crate) mod widget;

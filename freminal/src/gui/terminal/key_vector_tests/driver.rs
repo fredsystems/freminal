@@ -29,7 +29,7 @@
 //! Ctrl+Minus, Shift+PageUp) is encoded as if it were unbound: the vectors test
 //! the key encoding, not the user's configuration. The host is Linux.
 
-use egui::{InputState, Modifiers, Rect};
+use egui::{InputState, Rect};
 use freminal_common::buffer_states::modes::{
     application_escape_key::ApplicationEscapeKey, decarm::Decarm, decbkm::Decbkm, decckm::Decckm,
     keypad::KeypadMode, lnm::Lnm, meta_sends_escape::MetaSendsEscape, s8c1t::S8c1t,
@@ -146,9 +146,8 @@ fn run_frame(
         host_platform: HostPlatform::Other,
         carry: InputCarryState {
             last_reported_mouse_pos: None,
-            previous_key: None,
             scroll_amount: 0.0,
-            text_modifiers: Modifiers::NONE,
+            bound_keys: Vec::new(),
         },
     });
     sent_bytes(&input_rx)

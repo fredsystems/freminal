@@ -218,6 +218,27 @@ pub(super) fn build_key_event(
     })
 }
 
+/// Describe the printable text of a record whose key has no identity in the
+/// protocol, as text with no key and no modifiers.
+///
+/// This is the fallback for a record [`build_key_event`] gives up on: the text
+/// the key produced still reaches the application. `None` when the record has
+/// no text or its text holds a control character (that is what Ctrl made of
+/// the key, not typed text).
+#[must_use]
+pub(super) fn build_pure_text_event(record: &KeyRecord) -> Option<KeyEvent> {
+    if !has_composed_text(record) {
+        return None;
+    }
+    let text = record.text.as_deref()?;
+    Some(KeyEvent {
+        key: KeyId::PureText,
+        mods: KeyModifiers::NONE,
+        event: event_type(record),
+        text: Some(Box::from(text)),
+    })
+}
+
 /// Describe an egui event that has no [`KeyRecord`], from egui's own data.
 ///
 /// This is lossy: egui carries no key without modifiers, no location and no
@@ -1754,5 +1775,47 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// A press with no identity in the protocol: the platform reports neither
+    /// a logical key nor a physical one, only `text`.
+    fn unidentified(text: Option<&str>) -> KeyRecord {
+        let key = Key::Unidentified(winit::keyboard::NativeKey::Unidentified);
+        KeyRecord {
+            physical_key: PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified),
+            ..record(KeyCode::KeyA, key.clone(), key, text)
+        }
+    }
+
+    #[test]
+    fn a_record_with_no_key_identity_has_no_key_event_but_its_text_is_pure_text() {
+        let record = unidentified(Some("é"));
+        assert_eq!(build(&record, NONE), None);
+        assert_eq!(
+            build_pure_text_event(&record),
+            Some(press(KeyId::PureText, KeyModifiers::NONE, Some("é")))
+        );
+    }
+
+    #[test]
+    fn pure_text_drops_the_modifiers_and_keeps_the_event_type() {
+        let mut record = unidentified(Some("é"));
+        record.repeat = KeyRepeat::Repeat;
+        assert_eq!(
+            build_pure_text_event(&record),
+            Some(event(
+                KeyId::PureText,
+                KeyModifiers::NONE,
+                KeyEventType::Repeat,
+                Some("é")
+            ))
+        );
+    }
+
+    #[test]
+    fn no_text_or_control_text_has_no_pure_text_event() {
+        assert_eq!(build_pure_text_event(&unidentified(None)), None);
+        assert_eq!(build_pure_text_event(&unidentified(Some(""))), None);
+        assert_eq!(build_pure_text_event(&unidentified(Some("\u{3}"))), None);
     }
 }

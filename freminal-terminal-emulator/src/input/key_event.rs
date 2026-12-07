@@ -35,6 +35,8 @@ use freminal_common::buffer_states::modes::{
     keypad::KeypadMode, lnm::Lnm, meta_sends_escape::MetaSendsEscape, s8c1t::S8c1t,
 };
 
+use crate::snapshot::TerminalSnapshot;
+
 use super::{
     KKP_CAPS_LOCK_CODEPOINT, KKP_F13_CODEPOINT, KKP_ISO_LEVEL3_SHIFT_CODEPOINT,
     KKP_ISO_LEVEL5_SHIFT_CODEPOINT, KKP_KP_0_CODEPOINT, KKP_KP_1_CODEPOINT, KKP_KP_2_CODEPOINT,
@@ -442,8 +444,8 @@ pub struct KeyEvent {
 
 /// The terminal modes that decide how a key event is encoded.
 ///
-/// The first eight fields are the modes the GUI passes to the encoder today.
-/// `meta_sends_escape` is read by the native text-key encoder: Alt text gets the
+/// [`EncodeModes::from_snapshot`] reads every field from the terminal's
+/// published snapshot. `meta_sends_escape` is read by the native text-key encoder: Alt text gets the
 /// legacy `ESC` prefix only while `?1036` is set; the VT52 adapter in
 /// [`KeyEvent::encode`] does not read it, and gives Alt text the prefix whatever
 /// `?1036` says. `vt52` is read by the native encoders: in VT52 mode the cursor
@@ -471,6 +473,26 @@ pub struct EncodeModes {
     pub meta_sends_escape: MetaSendsEscape,
     /// DECANM: ANSI or VT52 mode.
     pub vt52: Decanm,
+}
+
+impl EncodeModes {
+    /// The modes a snapshot of the terminal publishes, as the encoder reads
+    /// them.
+    #[must_use]
+    pub const fn from_snapshot(snap: &TerminalSnapshot) -> Self {
+        Self {
+            cursor_key_app_mode: snap.cursor_key_app_mode,
+            keypad_app_mode: snap.keypad_app_mode,
+            modify_other_keys: snap.modify_other_keys,
+            application_escape_key: snap.application_escape_key,
+            backarrow_sends_bs: snap.backarrow_sends_bs,
+            line_feed_mode: snap.line_feed_mode,
+            s8c1t: snap.s8c1t,
+            kitty_keyboard_flags: snap.kitty_keyboard_flags,
+            meta_sends_escape: snap.meta_sends_escape,
+            vt52: snap.vt52_mode,
+        }
+    }
 }
 
 /// The input a Ctrl-modified character lowers to, as the GUI lowers it, or
@@ -620,6 +642,44 @@ mod tests {
             event: KeyEventType::Press,
             text: None,
         }
+    }
+
+    #[test]
+    fn from_snapshot_reads_every_mode_the_snapshot_publishes() {
+        let mut snap = TerminalSnapshot::empty();
+        snap.cursor_key_app_mode = Decckm::Application;
+        snap.keypad_app_mode = KeypadMode::Application;
+        snap.modify_other_keys = 2;
+        snap.application_escape_key = ApplicationEscapeKey::Set;
+        snap.backarrow_sends_bs = Decbkm::BackarrowSendsBs;
+        snap.line_feed_mode = Lnm::NewLine;
+        snap.s8c1t = S8c1t::EightBit;
+        snap.kitty_keyboard_flags = 0b1_0101;
+        snap.meta_sends_escape = MetaSendsEscape::Reset;
+        snap.vt52_mode = Decanm::Vt52;
+        assert_eq!(
+            EncodeModes::from_snapshot(&snap),
+            EncodeModes {
+                cursor_key_app_mode: Decckm::Application,
+                keypad_app_mode: KeypadMode::Application,
+                modify_other_keys: 2,
+                application_escape_key: ApplicationEscapeKey::Set,
+                backarrow_sends_bs: Decbkm::BackarrowSendsBs,
+                line_feed_mode: Lnm::NewLine,
+                s8c1t: S8c1t::EightBit,
+                kitty_keyboard_flags: 0b1_0101,
+                meta_sends_escape: MetaSendsEscape::Reset,
+                vt52: Decanm::Vt52,
+            }
+        );
+    }
+
+    #[test]
+    fn from_snapshot_of_a_fresh_terminal_is_the_default_modes() {
+        assert_eq!(
+            EncodeModes::from_snapshot(&TerminalSnapshot::empty()),
+            modes(0)
+        );
     }
 
     fn text_key(c: char) -> KeyId {

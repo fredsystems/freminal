@@ -32,6 +32,7 @@ use super::renderer::WindowPostRenderer;
 use super::shaping::TextRun;
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::FreminalTerminalWidget;
+use super::terminal::input::PaneFocus;
 use super::title_stack::TitleStack;
 use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
@@ -316,6 +317,16 @@ impl ShowHarness {
     /// Run `show` for the active pane over `snap` in one headless egui pass
     /// whose raw input carries `events`, then discard the pass output.
     pub(super) fn show_frame(&mut self, snap: &TerminalSnapshot, events: Vec<egui::Event>) {
+        self.show_frame_as(snap, events, PaneFocus::Active);
+    }
+
+    /// [`Self::show_frame`] for a pane with `pane_focus`.
+    pub(super) fn show_frame_as(
+        &mut self,
+        snap: &TerminalSnapshot,
+        events: Vec<egui::Event>,
+        pane_focus: PaneFocus,
+    ) {
         let raw_input = egui::RawInput {
             screen_rect: Some(self.screen_rect),
             events,
@@ -325,7 +336,7 @@ impl ShowHarness {
         let ui_overlay_open = false;
         let border_drag_active = false;
         let is_echo_off = false;
-        let is_active_pane = true;
+        let is_active_pane = matches!(pane_focus, PaneFocus::Active);
         let mut pending_copy = false;
         let output = self.ctx.run_ui(raw_input, |ui| {
             let _ = self.widget.show(

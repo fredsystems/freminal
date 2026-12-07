@@ -122,14 +122,14 @@ mod driver_tests {
     }
 
     #[test]
-    fn ctrl_j_is_a_line_feed_under_every_flag() {
-        for flags in [0, 1, 8] {
+    fn ctrl_j_is_a_line_feed_only_in_the_legacy_encoding() {
+        let ctrl_j = KeyEvent::press(us('j', 'J'), Mods::CTRL);
+        assert_eq!(sent(ctrl_j, Modes::DEFAULT), Outcome::Bytes(b"\n".to_vec()));
+        // Under the kitty flags the key is reported as itself.
+        for flags in [1, 8] {
             assert_eq!(
-                sent(
-                    KeyEvent::press(us('j', 'J'), Mods::CTRL),
-                    Modes::DEFAULT.flags(flags)
-                ),
-                Outcome::Bytes(b"\n".to_vec()),
+                sent(ctrl_j, Modes::DEFAULT.flags(flags)),
+                Outcome::Bytes(b"\x1b[106;5u".to_vec()),
                 "flags {flags}"
             );
         }
@@ -144,13 +144,13 @@ mod driver_tests {
     }
 
     #[test]
-    fn super_does_not_suppress_text_on_the_host() {
+    fn super_with_a_text_key_is_reported_as_a_modified_key() {
         assert_eq!(
             sent(
                 KeyEvent::press(us('a', 'A'), Mods::SUPER).text("a"),
                 Modes::DEFAULT
             ),
-            Outcome::Bytes(b"a".to_vec())
+            Outcome::Bytes(b"\x1b[97;9u".to_vec())
         );
     }
 
@@ -163,7 +163,7 @@ mod driver_tests {
         );
         assert_eq!(
             sent(alt_a, Modes::DEFAULT.flags(1)),
-            Outcome::Bytes(b"a".to_vec())
+            Outcome::Bytes(b"\x1b[97;3u".to_vec())
         );
     }
 }

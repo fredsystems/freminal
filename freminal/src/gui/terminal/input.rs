@@ -18,38 +18,38 @@ use crossbeam_channel::Sender;
 use egui::{Event, InputState, Key, Modifiers, PointerButton, Rect};
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
 use freminal_common::buffer_states::modes::{
-    application_escape_key::ApplicationEscapeKey, decarm::Decarm, decbkm::Decbkm, decckm::Decckm,
-    keypad::KeypadMode, lnm::Lnm, mouse::MouseTrack, s8c1t::S8c1t,
+    decarm::Decarm, keypad::KeypadMode, mouse::MouseTrack, s8c1t::S8c1t,
 };
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::config::MacosOptionAsAlt;
-use freminal_common::keybindings::{BindingKey, BindingMap, BindingModifiers, KeyAction, KeyCombo};
+use freminal_common::keybindings::{BindingKey, BindingMap, BindingModifiers, KeyAction};
 use freminal_common::send_or_log;
 use freminal_terminal_emulator::{
     input::{
-        Introducer, KKP_KP_0_CODEPOINT, KKP_KP_1_CODEPOINT, KKP_KP_2_CODEPOINT, KKP_KP_3_CODEPOINT,
-        KKP_KP_4_CODEPOINT, KKP_KP_5_CODEPOINT, KKP_KP_6_CODEPOINT, KKP_KP_7_CODEPOINT,
-        KKP_KP_8_CODEPOINT, KKP_KP_9_CODEPOINT, KKP_KP_ADD_CODEPOINT, KKP_KP_DECIMAL_CODEPOINT,
-        KKP_KP_DIVIDE_CODEPOINT, KKP_KP_ENTER_CODEPOINT, KKP_KP_EQUAL_CODEPOINT,
-        KKP_KP_MULTIPLY_CODEPOINT, KKP_KP_SEPARATOR_CODEPOINT, KKP_KP_SUBTRACT_CODEPOINT,
-        KKP_LOWER_VOLUME_CODEPOINT, KKP_MEDIA_PLAY_PAUSE_CODEPOINT, KKP_MEDIA_STOP_CODEPOINT,
-        KKP_MEDIA_TRACK_NEXT_CODEPOINT, KKP_MEDIA_TRACK_PREVIOUS_CODEPOINT, KKP_MENU_CODEPOINT,
-        KKP_MUTE_VOLUME_CODEPOINT, KKP_PAUSE_CODEPOINT, KKP_PRINT_SCREEN_CODEPOINT,
-        KKP_RAISE_VOLUME_CODEPOINT, KeyEventMeta, KeyEventType, KeyModifiers, TerminalInput,
-        TerminalInputPayload,
+        EncodeModes, Introducer, KKP_KP_0_CODEPOINT, KKP_KP_1_CODEPOINT, KKP_KP_2_CODEPOINT,
+        KKP_KP_3_CODEPOINT, KKP_KP_4_CODEPOINT, KKP_KP_5_CODEPOINT, KKP_KP_6_CODEPOINT,
+        KKP_KP_7_CODEPOINT, KKP_KP_8_CODEPOINT, KKP_KP_9_CODEPOINT, KKP_KP_ADD_CODEPOINT,
+        KKP_KP_DECIMAL_CODEPOINT, KKP_KP_DIVIDE_CODEPOINT, KKP_KP_ENTER_CODEPOINT,
+        KKP_KP_EQUAL_CODEPOINT, KKP_KP_MULTIPLY_CODEPOINT, KKP_KP_SEPARATOR_CODEPOINT,
+        KKP_KP_SUBTRACT_CODEPOINT, KKP_LOWER_VOLUME_CODEPOINT, KKP_MEDIA_PLAY_PAUSE_CODEPOINT,
+        KKP_MEDIA_STOP_CODEPOINT, KKP_MEDIA_TRACK_NEXT_CODEPOINT,
+        KKP_MEDIA_TRACK_PREVIOUS_CODEPOINT, KKP_MENU_CODEPOINT, KKP_MUTE_VOLUME_CODEPOINT,
+        KKP_PAUSE_CODEPOINT, KKP_PRINT_SCREEN_CODEPOINT, KKP_RAISE_VOLUME_CODEPOINT, KeyEventMeta,
+        KeyEventType, KeyModifiers, TerminalInput, TerminalInputPayload,
     },
     io::InputEvent,
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
 };
 use freminal_windowing::SideModifiers;
-use std::borrow::Cow;
+use winit::keyboard::PhysicalKey;
 
-use super::alt_text::{HostPlatform, text_inputs};
+use super::alt_text::HostPlatform;
 use super::coords::{
     cursor_buffer_row, encode_egui_mouse_pos, visible_window_start, visible_window_start_for,
 };
 use super::key_identity::KeyIdentityTable;
+use super::key_input::{KeyInput, KeyOutcome};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
@@ -163,44 +163,6 @@ pub(super) fn resend_scroll_window(
         scroll_event(snap, &view_state.folded_blocks, view_state.scroll_offset),
         "Failed to send scroll window to PTY consumer"
     );
-}
-
-/// Convert egui [`Modifiers`] to the terminal-emulator's [`KeyModifiers`].
-///
-/// This is used for special keys (arrows, function keys, Home/End, etc.)
-/// where the xterm modifier encoding (`ESC[1;Nm…`) applies. It must NOT
-/// be used for regular ASCII keys where Ctrl already produces a C0 control
-/// code — that path is handled by `control_key()` / `TerminalInput::Ctrl`.
-///
-/// `super_held` is the caller-tracked physical Super/Windows key hold-state
-/// (egui exposes no `Modifiers` bit for it on Linux/Windows — see
-/// [`write_input_to_terminal`]'s `SuperLeft`/`SuperRight` tracking). On
-/// macOS, `m.mac_cmd` is true whenever the physical ⌘ key is held, so it is
-/// `OR`ed in directly. `m.command` is deliberately NOT folded into `ctrl`
-/// here: on Linux/Windows `m.command == m.ctrl` (so dropping the OR is a
-/// no-op), and on macOS `m.command == m.mac_cmd`, which must map to
-/// `super_key`, not `ctrl`.
-///
-/// `hyper` and `meta` remain `false`: egui has no producer for them at all,
-/// so they stay an unsourced permanent gap.
-/// `caps_lock`/`num_lock` are likewise hardcoded `false` — ambient OS
-/// lock-key state was reverted (see winit#1426, egui#3653);
-/// it cannot be sourced correctly and uniformly across platforms.
-pub(super) const fn egui_mods_to_key_modifiers(m: Modifiers, super_held: bool) -> KeyModifiers {
-    KeyModifiers {
-        shift: m.shift,
-        ctrl: m.ctrl,
-        alt: m.alt,
-        super_key: super_held || m.mac_cmd,
-        // hyper, meta: egui has no producer for these at all — remain a
-        // permanent gap.
-        hyper: false,
-        meta: false,
-        // caps_lock/num_lock: not sourced (ambient lock-key state cannot be read
-        // correctly across platforms; see winit#1426, egui#3653).
-        caps_lock: false,
-        num_lock: false,
-    }
 }
 
 /// Map a blocked physical `winit` [`KeyCode`](winit::keyboard::KeyCode) (the
@@ -443,7 +405,7 @@ pub fn drain_pending_raw_keys(
     if pending.is_empty() {
         return;
     }
-    let modes = InputModes::from_snapshot(snap);
+    let modes = EncodeModes::from_snapshot(snap);
     // Kitty keyboard protocol: key *releases* are reported only when
     // `REPORT_EVENT_TYPES` (bit 1) is set. Without it the encoder falls back
     // to the legacy press encoding for a release, so forwarding one emits a
@@ -532,26 +494,6 @@ pub(super) fn held_keys_after_focus_change(focused: bool, current: SideModifiers
     } else {
         SideModifiers::default()
     }
-}
-
-/// Encode egui [`Modifiers`] as a packed `u8` for FREC v2 recording.
-///
-/// Bit layout: 0=shift, 1=ctrl, 2=alt, 3=super/command.
-const fn modifiers_to_recording_u8(m: Modifiers) -> u8 {
-    let mut bits = 0u8;
-    if m.shift {
-        bits |= 1;
-    }
-    if m.ctrl {
-        bits |= 2;
-    }
-    if m.alt {
-        bits |= 4;
-    }
-    if m.command {
-        bits |= 8;
-    }
-    bits
 }
 
 /// Convert egui [`PointerButton`] to a recording button number
@@ -995,171 +937,6 @@ pub(super) fn dispatch_binding_action(
     }
 }
 
-pub(super) fn control_key(key: Key) -> Option<Cow<'static, [TerminalInput]>> {
-    if key >= Key::A && key <= Key::Z {
-        // This used to be `assert_eq!(name.len(), 1)` -- a panic in
-        // production code, which `agents.md` forbids and which the
-        // `unwrap_used` / `expect_used` lints do not catch. The invariant
-        // holds for every `egui::Key` in `A..=Z` today, but it rests on a
-        // third-party enum's `name()` and sits in a hot input path, so it is
-        // now a graceful `None` (key not translatable) rather than a crash.
-        let name = key.name();
-        let [name_c] = name.as_bytes() else {
-            return None;
-        };
-        return Some(vec![TerminalInput::Ctrl(*name_c)].into());
-    }
-
-    // https://catern.com/posts/terminal_quirks.html
-    // https://en.wikipedia.org/wiki/C0_and_C1_control_codes
-    //
-    // Ctrl + special/punctuation keys follow the rule: code = ascii & 0x1F
-    // For uppercase letters 0x40–0x5F, this maps cleanly to 0x00–0x1F.
-    // For other characters we apply the same mask, but note that punctuation
-    // codes only make sense for characters whose ASCII value has bit 5 or 6
-    // set.  The well-known mappings used by terminals (and nano) are listed
-    // below with their resulting control byte.
-    match key {
-        // These three follow the same 0x40-range rule as letters
-        Key::OpenBracket => Some([TerminalInput::Ctrl(b'[')].as_ref().into()), // 0x1B ESC
-        Key::CloseBracket => Some([TerminalInput::Ctrl(b']')].as_ref().into()), // 0x1D GS
-        Key::Backslash => Some([TerminalInput::Ctrl(b'\\')].as_ref().into()),  // 0x1C FS
-
-        // Ctrl+Space => 0x00 NUL  (0x20 & 0x1F = 0x00)
-        Key::Space => Some([TerminalInput::Ctrl(b' ')].as_ref().into()),
-
-        // Ctrl+- => 0x1F US  (nano "Undo")
-        // Ctrl+/ => 0x1F US  (nano "Go to Line" / same byte as Ctrl+_)
-        // Ctrl+7 => 0x1F US  (same as Ctrl+_ / Ctrl+- / Ctrl+/)
-        Key::Minus | Key::Slash | Key::Num7 => Some([TerminalInput::Ascii(0x1F)].as_ref().into()),
-
-        // Digit row: Ctrl+2..8 produce the C0 bytes that letters cannot reach
-        // Ctrl+2 => 0x00 NUL  (same as Ctrl+Space / Ctrl+@)
-        Key::Num2 => Some([TerminalInput::Ascii(0x00)].as_ref().into()),
-        // Ctrl+3 => 0x1B ESC  (same as Ctrl+[)
-        Key::Num3 => Some([TerminalInput::Ascii(0x1B)].as_ref().into()),
-        // Ctrl+4 => 0x1C FS   (same as Ctrl+\)
-        Key::Num4 => Some([TerminalInput::Ascii(0x1C)].as_ref().into()),
-        // Ctrl+5 => 0x1D GS   (same as Ctrl+])
-        Key::Num5 => Some([TerminalInput::Ascii(0x1D)].as_ref().into()),
-        // Ctrl+6 => 0x1E RS   (same as Ctrl+^)
-        Key::Num6 => Some([TerminalInput::Ascii(0x1E)].as_ref().into()),
-
-        // Ctrl+8 => 0x7F DEL
-        Key::Num8 => Some([TerminalInput::Ascii(0x7F)].as_ref().into()),
-
-        _ => None,
-    }
-}
-
-/// Convert an egui [`Key`] + [`Modifiers`] to a [`TerminalInput`] variant.
-///
-/// Used for KKP flag 2 release-event forwarding: when a key is released we
-/// need to reconstruct the same `TerminalInput` that the press would have
-/// generated so the release can be encoded with the matching codepoint.
-///
-/// `super_held` is threaded through to [`egui_mods_to_key_modifiers`] — see
-/// its doc comment for why it cannot be derived from `mods` alone on
-/// Linux/Windows.
-fn egui_key_to_terminal_input(
-    key: Key,
-    mods: Modifiers,
-    super_held: bool,
-) -> Option<TerminalInput> {
-    let km = egui_mods_to_key_modifiers(mods, super_held);
-    match key {
-        Key::Enter => Some(TerminalInput::Enter),
-        Key::Backspace => Some(TerminalInput::Backspace),
-        Key::Tab => Some(TerminalInput::Tab),
-        Key::Escape => Some(TerminalInput::Escape),
-        Key::ArrowUp => Some(TerminalInput::ArrowUp(km)),
-        Key::ArrowDown => Some(TerminalInput::ArrowDown(km)),
-        Key::ArrowLeft => Some(TerminalInput::ArrowLeft(km)),
-        Key::ArrowRight => Some(TerminalInput::ArrowRight(km)),
-        Key::Home => Some(TerminalInput::Home(km)),
-        Key::End => Some(TerminalInput::End(km)),
-        Key::Delete => Some(TerminalInput::Delete(km)),
-        Key::Insert => Some(TerminalInput::Insert(km)),
-        Key::PageUp => Some(TerminalInput::PageUp(km)),
-        Key::PageDown => Some(TerminalInput::PageDown(km)),
-        Key::F1 => Some(TerminalInput::FunctionKey(1, km)),
-        Key::F2 => Some(TerminalInput::FunctionKey(2, km)),
-        Key::F3 => Some(TerminalInput::FunctionKey(3, km)),
-        Key::F4 => Some(TerminalInput::FunctionKey(4, km)),
-        Key::F5 => Some(TerminalInput::FunctionKey(5, km)),
-        Key::F6 => Some(TerminalInput::FunctionKey(6, km)),
-        Key::F7 => Some(TerminalInput::FunctionKey(7, km)),
-        Key::F8 => Some(TerminalInput::FunctionKey(8, km)),
-        Key::F9 => Some(TerminalInput::FunctionKey(9, km)),
-        Key::F10 => Some(TerminalInput::FunctionKey(10, km)),
-        Key::F11 => Some(TerminalInput::FunctionKey(11, km)),
-        Key::F12 => Some(TerminalInput::FunctionKey(12, km)),
-        // Modifier keys as keys (KKP flag 8) — used so a release of a bare
-        // modifier-key press can be reconstructed and forwarded (see the
-        // KKP flag 2 release-forwarding call site above).
-        Key::ShiftLeft => Some(TerminalInput::ShiftLeft(km)),
-        Key::ShiftRight => Some(TerminalInput::ShiftRight(km)),
-        Key::ControlLeft => Some(TerminalInput::ControlLeft(km)),
-        Key::ControlRight => Some(TerminalInput::ControlRight(km)),
-        Key::AltLeft => Some(TerminalInput::AltLeft(km)),
-        Key::AltRight => Some(TerminalInput::AltRight(km)),
-        Key::SuperLeft => Some(TerminalInput::SuperLeft(km)),
-        Key::SuperRight => Some(TerminalInput::SuperRight(km)),
-        Key::Space => Some(TerminalInput::Ascii(b' ')),
-        k if k >= Key::A && k <= Key::Z => {
-            let name = k.name();
-            let byte = name.as_bytes()[0];
-            if mods.ctrl || mods.command {
-                Some(TerminalInput::Ctrl(byte))
-            } else if mods.shift {
-                Some(TerminalInput::Ascii(byte))
-            } else {
-                Some(TerminalInput::Ascii(byte.to_ascii_lowercase()))
-            }
-        }
-        _ => {
-            let name = key.name();
-            let bytes = name.as_bytes();
-            if bytes.len() == 1 && bytes[0].is_ascii() {
-                Some(TerminalInput::Ascii(bytes[0]))
-            } else {
-                None
-            }
-        }
-    }
-}
-
-/// Bundle of terminal mode flags that affect how keyboard input is encoded.
-///
-/// Extracted from `TerminalSnapshot` once per frame and passed to
-/// [`send_terminal_inputs`] to keep the argument count manageable.
-pub(super) struct InputModes {
-    cursor_key_app_mode: Decckm,
-    keypad_app_mode: KeypadMode,
-    modify_other_keys: u8,
-    application_escape_key: ApplicationEscapeKey,
-    backarrow_sends_bs: Decbkm,
-    line_feed_mode: Lnm,
-    s8c1t: S8c1t,
-    kitty_keyboard_flags: u32,
-}
-
-impl InputModes {
-    /// Extract all input-encoding mode fields from a snapshot.
-    pub(super) const fn from_snapshot(snap: &TerminalSnapshot) -> Self {
-        Self {
-            cursor_key_app_mode: snap.cursor_key_app_mode,
-            keypad_app_mode: snap.keypad_app_mode,
-            modify_other_keys: snap.modify_other_keys,
-            application_escape_key: snap.application_escape_key,
-            backarrow_sends_bs: snap.backarrow_sends_bs,
-            line_feed_mode: snap.line_feed_mode,
-            s8c1t: snap.s8c1t,
-            kitty_keyboard_flags: snap.kitty_keyboard_flags,
-        }
-    }
-}
-
 /// Collect all bytes from a slice of `TerminalInput` values into a single
 /// `Vec<u8>` and send them as one atomic `InputEvent::Key` to the PTY
 /// consumer thread.
@@ -1177,13 +954,13 @@ impl InputModes {
 /// into the byte sequence that gets sent to the PTY.
 fn encode_terminal_inputs(
     inputs: &[TerminalInput],
-    modes: &InputModes,
+    modes: &EncodeModes,
     meta: &KeyEventMeta,
 ) -> Vec<u8> {
     inputs
         .iter()
         .flat_map(|input| {
-            match input.to_payload(
+            payload_bytes(input.to_payload(
                 modes.cursor_key_app_mode,
                 modes.modify_other_keys,
                 modes.application_escape_key,
@@ -1192,13 +969,18 @@ fn encode_terminal_inputs(
                 modes.kitty_keyboard_flags,
                 modes.s8c1t,
                 meta,
-            ) {
-                TerminalInputPayload::Single(b) => vec![b],
-                TerminalInputPayload::Many(bs) => bs.to_vec(),
-                TerminalInputPayload::Owned(bs) => bs,
-            }
+            ))
         })
         .collect()
+}
+
+/// The bytes an encoder payload stands for.
+pub(super) fn payload_bytes(payload: TerminalInputPayload) -> Vec<u8> {
+    match payload {
+        TerminalInputPayload::Single(b) => vec![b],
+        TerminalInputPayload::Many(bs) => bs.to_vec(),
+        TerminalInputPayload::Owned(bs) => bs,
+    }
 }
 
 /// Encode and send terminal inputs to the PTY consumer thread.
@@ -1206,11 +988,11 @@ fn encode_terminal_inputs(
 /// ## Mode parameters
 ///
 /// The `modes` parameter bundles all terminal mode flags that affect input
-/// encoding. See [`InputModes`] for the individual fields.
+/// encoding. See [`EncodeModes`] for the individual fields.
 pub(super) fn send_terminal_inputs(
     inputs: &[TerminalInput],
     input_tx: &Sender<InputEvent>,
-    modes: &InputModes,
+    modes: &EncodeModes,
     meta: &KeyEventMeta,
 ) {
     let bytes = encode_terminal_inputs(inputs, modes, meta);
@@ -1249,7 +1031,7 @@ pub(super) fn send_mouse_report(bytes: Vec<u8>, input_tx: &Sender<InputEvent>) {
 ///
 /// A failed send to one target is logged and skipped — it never aborts the
 /// fan-out to the remaining targets.
-fn broadcast_key_bytes(targets: &[Sender<InputEvent>], bytes: &[u8]) {
+pub(super) fn broadcast_key_bytes(targets: &[Sender<InputEvent>], bytes: &[u8]) {
     if bytes.is_empty() {
         return;
     }
@@ -1302,7 +1084,7 @@ pub(super) fn handle_scroll_fallback(
             send_terminal_inputs(
                 std::slice::from_ref(&key),
                 input_tx,
-                &InputModes::from_snapshot(snap),
+                &EncodeModes::from_snapshot(snap),
                 &KeyEventMeta::PRESS,
             );
         }
@@ -1461,9 +1243,8 @@ pub enum PaneFocus {
 /// | Field                   | `PaneRenderCache` field           |
 /// |--------------------------|-----------------------------------|
 /// | `last_reported_mouse_pos` | `previous_mouse_state`           |
-/// | `previous_key`            | `previous_key`                   |
 /// | `scroll_amount`           | `previous_scroll_amount`          |
-/// | `text_modifiers`          | `text_modifiers`                 |
+/// | `bound_keys`              | `bound_keys`                     |
 ///
 /// Grouping them into one struct — appearing in both the params and result
 /// types under the same name — states that invariant in the type rather
@@ -1474,16 +1255,13 @@ pub(super) struct InputCarryState {
     /// Mouse-tracking state carried from the previous frame; updated with
     /// this frame's finishing state before being returned.
     pub(super) last_reported_mouse_pos: Option<PreviousMouseState>,
-    /// Last key processed, used for key-repeat deduplication of
-    /// `Event::Text`.
-    pub(super) previous_key: Option<Key>,
     /// Accumulated fractional scroll pixels not yet converted to full line
     /// units.
     pub(super) scroll_amount: f32,
-    /// The modifiers in effect for typed text that arrives with no key event
-    /// before it in the batch: the frame's final modifiers, as of the last
-    /// call. Within a batch the modifiers of the preceding `Event::Key` win.
-    pub(super) text_modifiers: Modifiers,
+    /// The physical keys whose press the binding map consumed and whose
+    /// release has not arrived yet. The release of such a key is not sent to
+    /// the application, which never saw the press.
+    pub(super) bound_keys: Vec<PhysicalKey>,
 }
 
 /// Parameters for [`write_input_to_terminal`].
@@ -1632,24 +1410,20 @@ fn finalize_selection_drag(
 ///
 /// ## Input routing
 ///
-/// Each egui `Event` is classified and converted into one or more
-/// [`TerminalInput`] values which are then serialised to bytes and sent as a
-/// single `InputEvent::Key(Vec<u8>)` via `input_tx`.  Sending all bytes in a
-/// single message is critical for multi-byte sequences (mouse reports,
+/// Each egui `Event` is classified and sent as a single
+/// `InputEvent::Key(Vec<u8>)` via `input_tx`.  Sending all bytes in a single
+/// message is critical for multi-byte sequences (mouse reports,
 /// modifier-encoded arrows) — splitting across multiple sends would let the
 /// PTY application see them as individual typed characters.
 ///
 /// | egui event           | Routing                                               |
 /// |----------------------|-------------------------------------------------------|
-/// | `Text(s)`            | UTF-8 bytes, possibly wrapped in bracketed-paste markers. |
-/// | `Key` (printable)    | `Ctrl+letter` → C0 control byte; `Ctrl+punctuation` → low-ASCII byte via `control_key()`. |
-/// | `Key` (special)      | Arrows, Home/End, Delete, Insert, PgUp/Dn, F1–F12 → xterm escape sequences via `to_payload()`. |
+/// | `Key`, `Text`, `Copy`, `Cut` | One key event per key record, bound or encoded by the keyboard path (see `key_input`). |
 /// | `PointerButton`      | Translated to X10/X11/SGR mouse report bytes when mouse tracking is active. |
 /// | `PointerMoved`       | Mouse-move report when button-motion or any-event tracking is active; updates text selection when tracking is off. |
 /// | `Scroll`             | Alternate screen: unconditionally converted to arrow-key bytes (matching kitty/Alacritty/WezTerm). Primary screen: updates `ViewState::scroll_offset` and sends `InputEvent::ScrollOffset`. |
 /// | `WindowFocused`      | Sends `InputEvent::FocusChange`; clears mouse position on unfocus. |
 /// | `Paste`              | Bracketed-paste wrapped if `RlBracket::Bracketed` is set. |
-/// | `Copy`               | Selection text placed on system clipboard. |
 ///
 /// ## Mouse tracking suppression
 ///
@@ -1663,9 +1437,8 @@ fn finalize_selection_drag(
 ///
 /// Returns a [`WriteInputResult`]:
 /// - `carry.last_reported_mouse_pos` — updated mouse tracking state for the next call.
-/// - `carry.previous_key` — last pressed key (used for key-repeat deduplication).
 /// - `carry.scroll_amount` — accumulated fractional scroll pixels not yet converted to full line units.
-/// - `carry.text_modifiers` — this frame's final modifiers, for text with no key event before it in the next call's batch.
+/// - `carry.bound_keys` — the keys whose press was a binding and whose release has not arrived.
 /// - `left_mouse_button_pressed` — true if a primary left-click was pressed inside this pane's rect this frame (used for click-to-focus by the caller).
 /// - `clipboard_pending` — true if a selection-copy was queued; the caller reads the clipboard channel.
 /// - `deferred_actions` — [`KeyAction`]s dispatched by the binding map this frame that the caller must still apply (e.g. actions that need state outside this function's scope).
@@ -1706,9 +1479,8 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         carry:
             InputCarryState {
                 last_reported_mouse_pos,
-                previous_key,
                 scroll_amount,
-                text_modifiers,
+                bound_keys,
             },
     } = params;
 
@@ -1716,9 +1488,8 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         return WriteInputResult {
             carry: InputCarryState {
                 last_reported_mouse_pos,
-                previous_key,
                 scroll_amount,
-                text_modifiers: input.modifiers,
+                bound_keys,
             },
             left_mouse_button_pressed: false,
             clipboard_pending: false,
@@ -1726,18 +1497,27 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         };
     }
 
-    let mut previous_key = previous_key;
     let mut state_changed = false;
     let mut last_reported_mouse_pos = last_reported_mouse_pos;
     let mut left_mouse_button_pressed = false;
     let mut scroll_amount = scroll_amount;
     let mut clipboard_pending = false;
     let mut deferred_actions: Vec<KeyAction> = Vec::new();
-    // The modifiers `Event::Text` is typed with. The text carries none of its
-    // own, and the frame's final modifiers can differ from the ones held when
-    // the key went down (Alt released, or pressed, later in the same frame),
-    // so they follow the `Event::Key` events as they are read.
-    let mut text_modifiers = text_modifiers;
+    // The keyboard path: one key event per key record, bound or sent.
+    let mut keys = KeyInput {
+        events: &input.raw.events,
+        identities: key_identities,
+        modes: EncodeModes::from_snapshot(snap),
+        binding_map,
+        input_tx,
+        broadcast_targets: key_broadcast_targets,
+        recording_ctx,
+        frame_modifiers: input.modifiers,
+        repeat_characters,
+        platform: host_platform,
+        option_policy: macos_option_as_alt,
+        bound_keys,
+    };
 
     // Derive the terminal origin from the rect.  Pointer events whose
     // position falls outside `terminal_rect` are ignored — they belong to
@@ -1756,28 +1536,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
 
     let mouse_encoding = &snap.mouse_encoding;
 
-    // Set when the binding pre-check consumes a key press made with Alt held.
-    // egui-winit delivers such a press as `Event::Key` *and* an `Event::Text`
-    // for the same keystroke, so the text of a bound Alt+<letter> must not
-    // fall through to the PTY (as `ESC <letter>`). Cleared by the next key
-    // press, which starts a new keystroke.
-    let mut bound_alt_key_text_pending = false;
-
     for (event_index, event) in input.raw.events.iter().enumerate() {
         // `trace`, not `info`: `Event::Text` / `Event::Paste` carry typed
         // text and clipboard contents, and this runs before active-pane
         // filtering. Keep raw input off the default log path.
         trace!("event: {event:?}");
-
-        // Physical Super/Command key hold-state as of this event. On macOS
-        // this is redundant with `Modifiers::mac_cmd` (handled directly in
-        // `egui_mods_to_key_modifiers`); on Linux/Windows, egui exposes no
-        // `Modifiers` bit for the physical Super/Windows key, so it comes from
-        // the window's per-side key records. The window computes it once per
-        // pass for every event (including those of inactive panes and
-        // suppressed frames), so a Super press sees its own bit and releasing
-        // one side keeps Super held while the other is down.
-        let super_pressed = key_identities.sides_at(event_index).super_key.is_held();
 
         // Non-active panes: only detect primary left-click press so the caller
         // can implement click-to-focus.  All other events (keyboard, scroll,
@@ -1796,103 +1559,9 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             continue;
         }
 
-        if let Event::Key { modifiers, .. } = event {
-            text_modifiers = *modifiers;
-        }
-
-        if let Event::Key { pressed: false, .. } = event {
-            previous_key = None;
-        }
-        if let Event::Key { pressed: true, .. } = event {
-            bound_alt_key_text_pending = false;
-        }
-
-        // ── KKP flag 2: forward key release events ───────────────────────
-        // When KKP report-event-types (flag 2) is active together with
-        // DISAMBIGUATE (1) or REPORT_ALL (8), key releases must be
-        // forwarded to the PTY so applications can track key-up.
-        if let Event::Key {
-            key,
-            pressed: false,
-            modifiers,
-            ..
-        } = event
-        {
-            let kkp = snap.kitty_keyboard_flags;
-            if kkp & 2 != 0
-                && kkp & (1 | 8) != 0
-                && let Some(ti) = egui_key_to_terminal_input(*key, *modifiers, super_pressed)
-            {
-                let release_meta = KeyEventMeta {
-                    event_type: KeyEventType::Release,
-                    associated_text: None,
-                };
-                let modes = InputModes::from_snapshot(snap);
-                send_terminal_inputs(std::slice::from_ref(&ti), input_tx, &modes, &release_meta);
-                // Broadcast: mirror the KKP release sequence to the
-                // other panes. Each pane shares the same KKP mode here, so
-                // re-encoding with the active pane's modes is correct.
-                if !key_broadcast_targets.is_empty() {
-                    let bytes =
-                        encode_terminal_inputs(std::slice::from_ref(&ti), &modes, &release_meta);
-                    broadcast_key_bytes(key_broadcast_targets, &bytes);
-                }
-                state_changed = true;
-                continue;
-            }
-        }
-
-        // ── Binding map pre-check ─────────────────────────────────────────
-        // Before routing the event to the PTY, check whether the key combo
-        // is bound to a terminal action in the user's BindingMap.  Bound
-        // combos are consumed here and never forwarded to the PTY.
-        //
-        // Event::Key carries the key and modifiers directly, so we can
-        // build a KeyCombo and look it up.  Event::Copy is a synthetic
-        // egui-winit event (Ctrl+C / Ctrl+Shift+C never arrive as
-        // Event::Key), so it is checked separately below.
-        if let Event::Key {
-            key,
-            modifiers,
-            pressed: true,
-            ..
-        } = event
-            && let Some(binding_key) = egui_key_to_binding_key(*key)
-        {
-            let combo = KeyCombo::new(binding_key, egui_mods_to_binding_mods(*modifiers));
-            if let Some(action) = binding_map.lookup(&combo) {
-                tracing::debug!("binding map: {combo:?} -> {action:?}");
-                dispatch_binding_action(
-                    action,
-                    view_state,
-                    input_tx,
-                    snap,
-                    &mut clipboard_pending,
-                    &mut deferred_actions,
-                );
-                state_changed = true;
-                bound_alt_key_text_pending = modifiers.alt;
-                continue;
-            }
-        }
-        if bound_alt_key_text_pending && matches!(event, Event::Text(_)) {
-            bound_alt_key_text_pending = false;
-            continue;
-        }
-        // Event::Copy is the synthetic event fired by egui-winit for
-        // Ctrl+C (and Ctrl+Shift+C).  Reconstruct the key combo so the
-        // binding map can intercept Ctrl+Shift+C → Copy before it falls
-        // through to the Ctrl+C → \x03 arm below.
-        if matches!(event, Event::Copy) {
-            let combo = KeyCombo::new(
-                BindingKey::C,
-                BindingModifiers {
-                    ctrl: true,
-                    shift: input.modifiers.shift,
-                    alt: false,
-                },
-            );
-            if let Some(action) = binding_map.lookup(&combo) {
+        match keys.handle(event_index) {
+            KeyOutcome::NotKeyboard => {}
+            KeyOutcome::Bound(action) => {
                 dispatch_binding_action(
                     action,
                     view_state,
@@ -1904,459 +1573,16 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 state_changed = true;
                 continue;
             }
+            KeyOutcome::Sent => {
+                state_changed = true;
+                continue;
+            }
+            KeyOutcome::Dropped => continue,
         }
-
-        // ── Construct KKP event metadata ─────────────────────────────────
-        // Extract event type (press/repeat/release) from egui Key events.
-        // Non-key events default to Press.  For Event::Text the associated
-        // text is the text string itself (used by KKP flag 16).
-        let event_meta = match event {
-            Event::Key {
-                pressed: true,
-                repeat: true,
-                ..
-            } => KeyEventMeta {
-                event_type: KeyEventType::Repeat,
-                associated_text: None,
-            },
-            Event::Key { pressed: false, .. } => KeyEventMeta {
-                event_type: KeyEventType::Release,
-                associated_text: None,
-            },
-            Event::Text(text) => KeyEventMeta {
-                event_type: KeyEventType::Press,
-                associated_text: if text.is_empty() {
-                    None
-                } else {
-                    Some(text.clone())
-                },
-            },
-            _ => KeyEventMeta::PRESS,
-        };
 
         // A finished mouse report (`Event::PointerButton`), sent as-is rather
         // than encoded as keys.
-        let mut raw_report: Option<Vec<u8>> = None;
-
-        let inputs: Cow<'static, [TerminalInput]> = match event {
-            // LIMITATION (egui#3653): egui unifies numpad and main-row keys.
-            // Application keypad mode cannot distinguish them until egui exposes
-            // separate key variants.
-            Event::Text(text)
-                if repeat_characters == Decarm::RepeatKey || previous_key.is_none() =>
-            {
-                // Alt is read from the key event this text belongs to:
-                // `Event::Text` carries no modifiers of its own, so off macOS
-                // they are the ones carried from the last key event
-                // (`text_modifiers`) and on macOS the per-side state recorded
-                // for this event. The prefix is built here, from `?1036` as
-                // it is now, never added to encoded bytes.
-                text_inputs(
-                    text,
-                    text_modifiers,
-                    host_platform,
-                    macos_option_as_alt,
-                    key_identities.sides_at(event_index),
-                    snap.meta_sends_escape,
-                )
-            }
-            Event::Text(_) => continue,
-            Event::Key {
-                key: Key::Enter,
-                pressed: true,
-                modifiers,
-                ..
-            } if modifiers.is_none() => [TerminalInput::Enter].as_ref().into(),
-            #[allow(clippy::match_same_arms)] // Semantically distinct from Event::Text(_) above
-            Event::Key {
-                key: Key::Enter,
-                pressed: true,
-                ..
-            } => continue,
-            // https://github.com/emilk/egui/issues/3653
-            // egui-winit intercepts Ctrl+C and Ctrl+X at the platform layer and converts them
-            // to Event::Copy and Event::Cut respectively, before they can reach us as
-            // Event::Key { key: Key::C/X, ctrl: true }.  We must handle both synthetic events
-            // here so that terminal apps (e.g. nano ^C interrupt, ^X exit) receive the correct
-            // C0 control bytes.
-            //
-            // Ctrl+Shift+C → Copy is now intercepted by the binding-map pre-check above
-            // (which calls dispatch_binding_action and continues).  Any Event::Copy that
-            // reaches this arm is therefore an unbound Ctrl+C: send \x03 (SIGINT).
-            // Same logic for Cut: Ctrl+X → \x18, Ctrl+Shift+X → no-op (can't cut from terminal).
-            Event::Copy => [TerminalInput::Ctrl(b'c')].as_ref().into(),
-            Event::Cut => {
-                if input.modifiers.shift {
-                    continue;
-                }
-                [TerminalInput::Ctrl(b'x')].as_ref().into()
-            }
-            Event::Key {
-                key: Key::J,
-                pressed: true,
-                modifiers: Modifiers { ctrl: true, .. },
-                ..
-            } => [TerminalInput::LineFeed].as_ref().into(),
-            Event::Key {
-                key: Key::Backspace,
-                pressed: true,
-                ..
-            } => [TerminalInput::Backspace].as_ref().into(),
-            Event::Key {
-                key: Key::ArrowUp,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::ArrowUp(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::ArrowDown,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::ArrowDown(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::ArrowLeft,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::ArrowLeft(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::ArrowRight,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::ArrowRight(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::Home,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::Home(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::End,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::End(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::Delete,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::Delete(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::Insert,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::Insert(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::PageUp,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::PageUp(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::PageDown,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::PageDown(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::Tab,
-                pressed: true,
-                ..
-            } => [TerminalInput::Tab].as_ref().into(),
-
-            Event::Key {
-                key: Key::F1,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                1,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F2,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                2,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F3,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                3,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F4,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                4,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F5,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                5,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F6,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                6,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F7,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                7,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F8,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                8,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F9,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                9,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F10,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                10,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F11,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                11,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-            Event::Key {
-                key: Key::F12,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::FunctionKey(
-                12,
-                egui_mods_to_key_modifiers(*modifiers, super_pressed),
-            )]
-            .into(),
-
-            // ── KKP "modifier keys as keys" (flag 8 only) ─────────────────
-            //
-            // A bare press of a modifier key (no other key held) is reported
-            // as its own CSI u event when REPORT_ALL is active; encoding
-            // (via `TerminalInput::to_payload`) suppresses these entirely
-            // outside flag 8. Must be BEFORE the wildcard Ctrl+<letter> arm
-            // below, since egui reports these presses with the
-            // corresponding `Modifiers::ctrl`/`alt`/`shift` bit already set,
-            // which would otherwise be swallowed by that wildcard.
-            //
-            // `super_pressed` is read from the event's own key record, so a
-            // Super press sees its own `super_key` bit set in the resulting
-            // modifier report.
-            Event::Key {
-                key: Key::ShiftLeft,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::ShiftLeft(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::ShiftRight,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::ShiftRight(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::ControlLeft,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::ControlLeft(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::ControlRight,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::ControlRight(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::AltLeft,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::AltLeft(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::AltRight,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::AltRight(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::SuperLeft,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::SuperLeft(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-            Event::Key {
-                key: Key::SuperRight,
-                pressed: true,
-                modifiers,
-                ..
-            } => vec![TerminalInput::SuperRight(egui_mods_to_key_modifiers(
-                *modifiers,
-                super_pressed,
-            ))]
-            .into(),
-
-            // Wildcard Ctrl+<letter> arm — must be AFTER all specific key arms
-            // (arrows, navigation, F-keys, etc.) so those aren't swallowed.
-            Event::Key {
-                key,
-                pressed: true,
-                modifiers: Modifiers { ctrl: true, .. },
-                ..
-            } => {
-                if let Some(inputs) = control_key(*key) {
-                    inputs
-                } else {
-                    debug!("Ignoring ctrl key with no C0 mapping: {}", key.name());
-                    continue;
-                }
-            }
-            // log any Event::Key that we don't handle
-            // Event::Key { key, pressed: true, .. } => {
-            //     warn!("Unhandled key event: {:?}", key);
-            //     continue;
-            // }
-            Event::Key {
-                key: Key::Escape,
-                pressed: true,
-                ..
-            } => [TerminalInput::Escape].as_ref().into(),
-            Event::Key {
-                key,
-                pressed: true,
-                repeat: true,
-                ..
-            } => {
-                previous_key = Some(*key);
-                continue;
-            }
+        let report: Vec<u8> = match event {
             Event::Paste(text) => {
                 // The windowing layer already read the clipboard (via the
                 // reliable egui-winit path) and injected this event. Stash the
@@ -2393,6 +1619,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 if !*focused {
                     view_state.mouse_position = None;
                     last_reported_mouse_pos = None;
+                    keys.forget_bound_keys();
                 }
                 // The held-key tracking (physical Super) is cleared on
                 // focus-loss by the window's key-identity table, which sees
@@ -2668,8 +1895,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 if let Some(report) = response {
                     // Not a key event: carried to the send below as raw
                     // bytes so the key encoder never sees it.
-                    raw_report = Some(report);
-                    Cow::Borrowed(&[])
+                    report
                 } else {
                     // Mouse tracking is off (or overridden by Shift) — handle
                     // text selection and right-click context menu.
@@ -2908,56 +2134,26 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             }
         };
 
-        if raw_report.is_some() || !inputs.is_empty() {
-            state_changed = true;
+        state_changed = true;
 
-            // Capture encoded bytes for recording before sending.
-            let encoded = raw_report.unwrap_or_else(|| {
-                let modes = InputModes::from_snapshot(snap);
-                encode_terminal_inputs(&inputs, &modes, &event_meta)
+        if !report.is_empty()
+            && let Err(e) = input_tx.send(InputEvent::Key(report.clone()))
+        {
+            error!("Failed to send mouse report to PTY consumer: {e}");
+        }
+
+        // Broadcast: mirror the report to every other pane in the tab.
+        broadcast_key_bytes(key_broadcast_targets, &report);
+
+        // Emit recording event for the report.
+        if let Some(ctx) = recording_ctx {
+            ctx.emit_input(EventPayload::KeyboardInput {
+                window_id: ctx.window_id,
+                pane_id: ctx.pane_id,
+                key_name: String::new(),
+                modifiers: 0,
+                encoded: report,
             });
-
-            if !encoded.is_empty()
-                && let Err(e) = input_tx.send(InputEvent::Key(encoded.clone()))
-            {
-                error!("Failed to send key input to PTY consumer: {e}");
-            }
-
-            // Broadcast: mirror this keyboard/paste payload to every
-            // other pane in the tab. The encoded bytes already carry the
-            // active pane's bracketed-paste / cursor-key wrapping.
-            broadcast_key_bytes(key_broadcast_targets, &encoded);
-
-            // Emit recording event for keyboard input.
-            if let Some(ctx) = recording_ctx {
-                // For paste events, emit ClipboardPaste instead of KeyboardInput.
-                if let Event::Paste(text) = event {
-                    // `emit_input` redacts the paste while the pane's echo is
-                    // off (a pasted password); see `redact_input_for_echo`.
-                    ctx.emit_input(EventPayload::ClipboardPaste {
-                        pane_id: ctx.pane_id,
-                        data: text.as_bytes().to_vec(),
-                    });
-                } else {
-                    let (key_name, modifier_bits) = match event {
-                        Event::Text(text) => (text.clone(), 0u8),
-                        Event::Key { key, modifiers, .. } => (
-                            key.name().to_string(),
-                            modifiers_to_recording_u8(*modifiers),
-                        ),
-                        Event::Copy => ("Ctrl+C".to_string(), 2u8),
-                        Event::Cut => ("Ctrl+X".to_string(), 2u8),
-                        _ => (String::new(), 0u8),
-                    };
-                    ctx.emit_input(EventPayload::KeyboardInput {
-                        window_id: ctx.window_id,
-                        pane_id: ctx.pane_id,
-                        key_name,
-                        modifiers: modifier_bits,
-                        encoded,
-                    });
-                }
-            }
         }
     }
 
@@ -2968,9 +2164,8 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     WriteInputResult {
         carry: InputCarryState {
             last_reported_mouse_pos,
-            previous_key,
             scroll_amount,
-            text_modifiers: input.modifiers,
+            bound_keys: keys.into_bound_keys(),
         },
         left_mouse_button_pressed,
         clipboard_pending,
@@ -3506,10 +2701,8 @@ mod broadcast_tests {
 
 #[cfg(test)]
 mod key_modifiers_tests {
-    //! Tests for [`egui_mods_to_key_modifiers`] — the `super_key`
-    //! wiring. Covers the Linux/Windows path (tracked `super_held` hold-state)
-    //! and the macOS path (`Modifiers::mac_cmd`), and confirms `Modifiers::command`
-    //! is no longer folded into `ctrl`.
+    //! Tests for [`held_keys_after_focus_change`], the per-side hold-state
+    //! that focus changes clear or keep.
 
     use super::*;
     use freminal_windowing::ModifierSide;
@@ -3519,15 +2712,6 @@ mod key_modifiers_tests {
             super_key: ModifierSide::Left,
             ..SideModifiers::default()
         }
-    }
-
-    #[test]
-    fn super_held_true_sets_super_key() {
-        // Linux/Windows path: no egui `Modifiers` bit for the physical Super
-        // key, so the caller-tracked `super_held` flag alone must set it.
-        let km = egui_mods_to_key_modifiers(Modifiers::default(), true);
-        assert!(km.super_key);
-        assert!(!km.ctrl);
     }
 
     #[test]
@@ -3562,42 +2746,11 @@ mod key_modifiers_tests {
                 .is_held()
         );
     }
-
-    #[test]
-    fn mac_cmd_sets_super_key_not_ctrl() {
-        // macOS path: physical ⌘ sets `mac_cmd` (and mirrors into `command`),
-        // which must route to `super_key`, not `ctrl`.
-        let mods = Modifiers {
-            mac_cmd: true,
-            command: true,
-            ..Modifiers::default()
-        };
-        let km = egui_mods_to_key_modifiers(mods, false);
-        assert!(km.super_key);
-        assert!(!km.ctrl);
-    }
-
-    #[test]
-    fn plain_ctrl_sets_ctrl_not_super_key() {
-        let mods = Modifiers {
-            ctrl: true,
-            ..Modifiers::default()
-        };
-        let km = egui_mods_to_key_modifiers(mods, false);
-        assert!(km.ctrl);
-        assert!(!km.super_key);
-    }
-
-    #[test]
-    fn no_modifiers_no_super_held_is_empty() {
-        let km = egui_mods_to_key_modifiers(Modifiers::default(), false);
-        assert!(km.is_empty());
-    }
 }
 
 #[cfg(test)]
 mod input_modes_s8c1t_tests {
-    //! S8C1T reaches `InputModes` through the snapshot.
+    //! S8C1T reaches `EncodeModes` through the snapshot.
 
     use super::*;
     use freminal_common::buffer_states::modes::mouse::MouseEncoding;
@@ -3609,19 +2762,19 @@ mod input_modes_s8c1t_tests {
     fn from_snapshot_carries_s8c1t_set_by_the_emulator() {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         assert_eq!(
-            InputModes::from_snapshot(&emu.build_snapshot()).s8c1t,
+            EncodeModes::from_snapshot(&emu.build_snapshot()).s8c1t,
             S8c1t::SevenBit
         );
 
         emu.handle_incoming_data(b"\x1b G");
         assert_eq!(
-            InputModes::from_snapshot(&emu.build_snapshot()).s8c1t,
+            EncodeModes::from_snapshot(&emu.build_snapshot()).s8c1t,
             S8c1t::EightBit
         );
 
         emu.handle_incoming_data(b"\x1b F");
         assert_eq!(
-            InputModes::from_snapshot(&emu.build_snapshot()).s8c1t,
+            EncodeModes::from_snapshot(&emu.build_snapshot()).s8c1t,
             S8c1t::SevenBit
         );
     }
@@ -3637,7 +2790,7 @@ mod input_modes_s8c1t_tests {
     fn encode_for(snap: &TerminalSnapshot, inputs: &[TerminalInput]) -> Vec<u8> {
         encode_terminal_inputs(
             inputs,
-            &InputModes::from_snapshot(snap),
+            &EncodeModes::from_snapshot(snap),
             &KeyEventMeta::PRESS,
         )
     }
@@ -3717,46 +2870,6 @@ mod input_modes_s8c1t_tests {
             panic!("expected one key report");
         };
         assert_eq!(bytes, b"\x9b57400u");
-    }
-}
-
-#[cfg(test)]
-mod modifier_keys_as_keys_tests {
-    //! Tests for the KKP "modifier keys as keys" GUI-side wiring:
-    //! [`egui_key_to_terminal_input`] must map the 8 physical modifier-key
-    //! `egui::Key` variants to their corresponding `TerminalInput` variants
-    //! so KKP flag 2 release-forwarding (see `write_input_to_terminal`) can
-    //! reconstruct the same event a press would have generated.
-
-    use super::*;
-
-    #[test]
-    fn shift_left_maps_to_terminal_input_variant() {
-        let ti = egui_key_to_terminal_input(Key::ShiftLeft, Modifiers::default(), false);
-        assert!(matches!(ti, Some(TerminalInput::ShiftLeft(_))));
-    }
-
-    #[test]
-    fn control_right_maps_to_terminal_input_variant() {
-        let ti = egui_key_to_terminal_input(Key::ControlRight, Modifiers::default(), false);
-        assert!(matches!(ti, Some(TerminalInput::ControlRight(_))));
-    }
-
-    #[test]
-    fn super_left_maps_to_terminal_input_variant_with_super_key_set() {
-        // super_held = true (as observed via the SuperLeft press itself)
-        // must set `super_key` in the resulting modifier report.
-        let ti = egui_key_to_terminal_input(Key::SuperLeft, Modifiers::default(), true);
-        match ti {
-            Some(TerminalInput::SuperLeft(km)) => assert!(km.super_key),
-            other => panic!("expected Some(TerminalInput::SuperLeft(_)), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn alt_right_maps_to_terminal_input_variant() {
-        let ti = egui_key_to_terminal_input(Key::AltRight, Modifiers::default(), false);
-        assert!(matches!(ti, Some(TerminalInput::AltRight(_))));
     }
 }
 
@@ -4359,9 +3472,8 @@ mod pointer_moved_frame_path_tests {
             host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
-                previous_key: None,
                 scroll_amount: 0.0,
-                text_modifiers: Modifiers::NONE,
+                bound_keys: Vec::new(),
             },
         });
 
@@ -4429,9 +3541,8 @@ mod pointer_moved_frame_path_tests {
             host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
-                previous_key: None,
                 scroll_amount: 0.0,
-                text_modifiers: Modifiers::NONE,
+                bound_keys: Vec::new(),
             },
         });
 
@@ -4490,9 +3601,8 @@ mod pointer_moved_frame_path_tests {
             host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
-                previous_key: None,
                 scroll_amount: 0.0,
-                text_modifiers: Modifiers::NONE,
+                bound_keys: Vec::new(),
             },
         });
 
@@ -4539,16 +3649,18 @@ mod pointer_moved_frame_path_tests {
     }
 }
 
-/// Alt+text reaches the PTY with its `ESC` prefix, through the
-/// real `Event::Text` path, from the `?1036` state the snapshot carries.
+/// Alt and typed text reach the PTY through the real key path: the egui events
+/// and the window's key records, as the platform delivers them, with the
+/// `?1036` state the snapshot carries.
 #[cfg(test)]
 mod alt_text_tests {
     use super::*;
+    use freminal_common::keybindings::KeyCombo;
     use freminal_terminal_emulator::interface::TerminalEmulator;
     use freminal_windowing::{
         EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition, ModifierSide,
     };
-    use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, PhysicalKey, SmolStr};
+    use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, NativeKeyCode, SmolStr};
 
     const ALT: Modifiers = Modifiers {
         alt: true,
@@ -4594,62 +3706,126 @@ mod alt_text_tests {
         }
     }
 
-    /// Feed `events` with `mods` held for the whole frame and return each
-    /// message sent to the PTY.
-    fn drive(snap: &TerminalSnapshot, mods: Modifiers, events: Vec<Event>) -> Vec<Vec<u8>> {
-        drive_with(&BindingMap::default(), snap, mods, events)
+    fn text(s: &str) -> Event {
+        Event::Text(s.to_owned())
     }
 
-    fn drive_with(
-        binding_map: &BindingMap,
-        snap: &TerminalSnapshot,
-        mods: Modifiers,
-        events: Vec<Event>,
-    ) -> Vec<Vec<u8>> {
-        drive_carrying(binding_map, snap, mods, mods, events)
+    /// The per-side state a Linux or Windows host reports for `mods`: each
+    /// held modifier on its left key.
+    fn sides_for(mods: Modifiers) -> SideModifiers {
+        let side = |held: bool| {
+            if held {
+                ModifierSide::Left
+            } else {
+                ModifierSide::None
+            }
+        };
+        SideModifiers {
+            shift: side(mods.shift),
+            control: side(mods.ctrl),
+            alt: side(mods.alt),
+            super_key: ModifierSide::None,
+        }
     }
 
-    /// [`drive_with`] with `carried` as the modifiers left over from the
-    /// previous frame and `final_mods` as this frame's final modifiers.
-    fn drive_carrying(
-        binding_map: &BindingMap,
-        snap: &TerminalSnapshot,
-        carried: Modifiers,
-        final_mods: Modifiers,
-        events: Vec<Event>,
-    ) -> Vec<Vec<u8>> {
-        drive_configured(
-            binding_map,
-            snap,
-            OptionRules {
-                host_platform: HostPlatform::CURRENT,
-                policy: MacosOptionAsAlt::None,
-            },
-            &KeyIdentityTable::default(),
-            carried,
-            final_mods,
-            events,
+    /// Per-side state with only Alt held, on `alt`.
+    fn alt_on(alt: ModifierSide) -> SideModifiers {
+        SideModifiers {
+            alt,
+            ..SideModifiers::default()
+        }
+    }
+
+    /// A record for one press of the physical key `physical`, whose layout
+    /// meaning without modifiers is `base` and which typed `typed`, with
+    /// `sides` held. `emitted` says which of the pass's events it produced.
+    fn record(
+        physical: PhysicalKey,
+        base: &str,
+        typed: &str,
+        sides: SideModifiers,
+        emitted: EmittedEvents,
+    ) -> KeyRecord {
+        KeyRecord {
+            physical_key: physical,
+            location: KeyLocation::Standard,
+            logical_key: WinitKey::Character(SmolStr::new(typed)),
+            key_without_modifiers: WinitKey::Character(SmolStr::new(base)),
+            text: Some(SmolStr::new(typed)),
+            text_with_all_modifiers: Some(SmolStr::new(typed)),
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides,
+            emitted,
+            queued_at: EventIndex::new(0),
+        }
+    }
+
+    /// The events a record produced at `key_index` and `text_index`.
+    fn emitted_at(key_index: usize, text_index: usize) -> EmittedEvents {
+        EmittedEvents {
+            key: Some(EventIndex::new(key_index)),
+            text: Some(EventIndex::new(text_index)),
+            ..EmittedEvents::default()
+        }
+    }
+
+    /// The events and record of one press of the `b` key that types `typed`
+    /// with `sides` held while egui reports `mods`.
+    fn typed_b(typed: &str, mods: Modifiers, sides: SideModifiers) -> (Vec<Event>, Vec<KeyRecord>) {
+        (
+            vec![key_press(Key::B, mods), text(typed)],
+            vec![record(
+                PhysicalKey::Code(KeyCode::KeyB),
+                "b",
+                typed,
+                sides,
+                emitted_at(0, 1),
+            )],
         )
     }
 
-    /// [`drive_carrying`] with the platform and Option-as-Alt policy (`rules`)
-    /// and the window's key identities (which carry the held sides) chosen by
-    /// the caller.
-    fn drive_configured(
+    /// Give a frame's `events` and `records` to the pane and return each
+    /// message sent to the PTY.
+    fn drive(
+        binding_map: &BindingMap,
+        snap: &TerminalSnapshot,
+        rules: OptionRules,
+        events: Vec<Event>,
+        records: Vec<KeyRecord>,
+    ) -> Vec<Vec<u8>> {
+        let table = KeyIdentityTable::build(&events, SideModifiers::default(), records);
+        drive_with_table(
+            binding_map,
+            snap,
+            rules,
+            &table,
+            events,
+            Modifiers::NONE,
+            Vec::new(),
+        )
+        .0
+    }
+
+    /// [`drive`] with the pass's identity table built by the caller, the
+    /// frame's final modifiers and the bound keys carried in; also returns
+    /// the bound keys carried out.
+    fn drive_with_table(
         binding_map: &BindingMap,
         snap: &TerminalSnapshot,
         rules: OptionRules,
         key_identities: &KeyIdentityTable,
-        carried: Modifiers,
-        final_mods: Modifiers,
         events: Vec<Event>,
-    ) -> Vec<Vec<u8>> {
+        final_mods: Modifiers,
+        bound_keys: Vec<PhysicalKey>,
+    ) -> (Vec<Vec<u8>>, Vec<PhysicalKey>) {
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let mut view_state = ViewState::new();
         let mut input_state = InputState::default();
         input_state.raw.events.extend(events);
         input_state.modifiers = final_mods;
-        let _ = write_input_to_terminal(WriteInputParams {
+        let result = write_input_to_terminal(WriteInputParams {
             input: &input_state,
             snap,
             input_tx: &input_tx,
@@ -4669,23 +3845,25 @@ mod alt_text_tests {
             host_platform: rules.host_platform,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
-                previous_key: None,
                 scroll_amount: 0.0,
-                text_modifiers: carried,
+                bound_keys,
             },
         });
-        input_rx
+        let sent = input_rx
             .try_iter()
-            .map(|event| match event {
-                InputEvent::Key(bytes) => bytes,
-                other => panic!("unexpected input event: {other:?}"),
+            .filter_map(|event| match event {
+                InputEvent::Key(bytes) => Some(bytes),
+                _ => None,
             })
-            .collect()
+            .collect();
+        (sent, result.carry.bound_keys)
     }
 
-    fn text(s: &str) -> Event {
-        Event::Text(s.to_owned())
-    }
+    /// The default rules for the host the tests run on.
+    const HOST: OptionRules = OptionRules {
+        host_platform: HostPlatform::CURRENT,
+        policy: MacosOptionAsAlt::None,
+    };
 
     #[test]
     fn the_snapshot_carries_1036_and_it_defaults_to_set() {
@@ -4707,67 +3885,50 @@ mod alt_text_tests {
 
     #[test]
     fn alt_b_sends_esc_b_while_1036_is_set_and_b_while_it_is_reset() {
+        let (events, records) = typed_b("b", ALT, sides_for(ALT));
         assert_eq!(
-            drive(&snapshot_after(b""), ALT, vec![text("b")]),
+            drive(
+                &BindingMap::default(),
+                &snapshot_after(b""),
+                HOST,
+                events.clone(),
+                records.clone()
+            ),
             vec![alt_typed(b"b")]
         );
         assert_eq!(
-            drive(&snapshot_after(b"\x1b[?1036l"), ALT, vec![text("b")]),
+            drive(
+                &BindingMap::default(),
+                &snapshot_after(b"\x1b[?1036l"),
+                HOST,
+                events,
+                records
+            ),
             vec![b"b".to_vec()]
         );
     }
 
-    /// A record for the `b` key whose text is `events[0]`, delivered with
-    /// `sides` held.
-    fn text_record(sides: SideModifiers) -> KeyRecord {
-        KeyRecord {
-            physical_key: PhysicalKey::Code(KeyCode::KeyB),
-            location: KeyLocation::Standard,
-            logical_key: WinitKey::Character(SmolStr::new("b")),
-            key_without_modifiers: WinitKey::Character(SmolStr::new("b")),
-            text: Some(SmolStr::new("b")),
-            text_with_all_modifiers: Some(SmolStr::new("b")),
-            transition: KeyTransition::Press,
-            repeat: KeyRepeat::First,
-            origin: KeyOrigin::Physical,
-            sides,
-            emitted: EmittedEvents {
-                text: Some(EventIndex::new(0)),
-                ..EmittedEvents::default()
-            },
-            queued_at: EventIndex::new(0),
-        }
-    }
-
-    /// Per-side state with only Alt held, on `alt`.
-    fn alt_on(alt: ModifierSide) -> SideModifiers {
-        SideModifiers {
-            alt,
-            ..SideModifiers::default()
-        }
-    }
-
-    /// The bytes sent for one `Event::Text("b")` that the window recorded
-    /// under `recorded` sides, with the window holding `window_sides` before
-    /// the frame and `egui_carried` as the modifiers carried from the last
-    /// key event.
+    /// The bytes sent for one `b` key that typed `b`, held with `recorded`
+    /// sides under `rules`, while the window held `window_sides` before the
+    /// frame and egui reported `egui_mods` on the key event.
     fn drive_recorded_text(
         rules: OptionRules,
         recorded: SideModifiers,
         window_sides: SideModifiers,
-        egui_carried: Modifiers,
+        egui_mods: Modifiers,
     ) -> Vec<Vec<u8>> {
-        let events = vec![text("b")];
-        let table = KeyIdentityTable::build(&events, window_sides, vec![text_record(recorded)]);
-        drive_configured(
+        let (events, records) = typed_b("b", egui_mods, recorded);
+        let table = KeyIdentityTable::build(&events, window_sides, records);
+        drive_with_table(
             &BindingMap::default(),
             &snapshot_after(b""),
             rules,
             &table,
-            egui_carried,
-            egui_carried,
             events,
+            Modifiers::NONE,
+            Vec::new(),
         )
+        .0
     }
 
     const MACOS_ALT_B: [(MacosOptionAsAlt, ModifierSide, &[u8]); 8] = [
@@ -4802,10 +3963,10 @@ mod alt_text_tests {
     }
 
     #[test]
-    fn other_platforms_ignore_the_policy_and_the_recorded_sides() {
-        // Off macOS the rule reads the carried egui modifiers only: Alt held
-        // is the prefix whatever the policy or the recorded side says, and no
-        // Alt in egui's modifiers is plain even when a side says Alt is held.
+    fn other_platforms_ignore_the_policy_and_read_alt_from_the_recorded_sides() {
+        // Off macOS the record's own state decides: Alt held in it is the
+        // prefix whatever the policy or the side says, and no Alt in it is
+        // plain text even when egui's modifiers still say Alt is held.
         for (policy, side, _) in MACOS_ALT_B {
             let rules = OptionRules {
                 host_platform: HostPlatform::Other,
@@ -4814,19 +3975,79 @@ mod alt_text_tests {
             assert_eq!(
                 drive_recorded_text(rules, alt_on(side), SideModifiers::default(), ALT),
                 vec![b"\x1bb".to_vec()],
-                "policy {policy:?}, recorded Alt side {side:?}, egui Alt"
+                "policy {policy:?}, recorded Alt side {side:?}"
             );
             assert_eq!(
-                drive_recorded_text(
-                    rules,
-                    alt_on(side),
-                    SideModifiers::default(),
-                    Modifiers::NONE
-                ),
+                drive_recorded_text(rules, SideModifiers::default(), alt_on(side), ALT),
                 vec![b"b".to_vec()],
-                "policy {policy:?}, recorded Alt side {side:?}, no egui Alt"
+                "policy {policy:?}, no recorded Alt, window Alt side {side:?}"
             );
         }
+    }
+
+    /// The bytes sent for Option+B typed as `typed` (`∫` when Option
+    /// composes, `b` when winit rewrote it) with Option on `side`, under
+    /// `policy` and with `?1036` in the state `sequence` selects.
+    fn macos_option_b(
+        policy: MacosOptionAsAlt,
+        side: ModifierSide,
+        typed: &str,
+        sequence: &[u8],
+    ) -> Vec<Vec<u8>> {
+        let events = vec![key_press(Key::B, ALT), text(typed)];
+        let records = vec![record(
+            PhysicalKey::Code(KeyCode::KeyB),
+            "b",
+            typed,
+            alt_on(side),
+            emitted_at(0, 1),
+        )];
+        drive(
+            &BindingMap::default(),
+            &snapshot_after(sequence),
+            OptionRules {
+                host_platform: HostPlatform::MacOs,
+                policy,
+            },
+            events,
+            records,
+        )
+    }
+
+    #[test]
+    fn option_text_on_macos_is_plain_under_the_default_policy_whatever_1036_says() {
+        for sequence in [&b""[..], b"\x1b[?1036l"] {
+            for typed in ["\u{222b}", "b"] {
+                for side in [
+                    ModifierSide::Left,
+                    ModifierSide::Right,
+                    ModifierSide::Both,
+                    ModifierSide::Unknown,
+                ] {
+                    assert_eq!(
+                        macos_option_b(MacosOptionAsAlt::None, side, typed, sequence),
+                        vec![typed.as_bytes().to_vec()],
+                        "{typed:?} {side:?} {sequence:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn right_option_under_left_policy_sends_the_composed_text() {
+        assert_eq!(
+            macos_option_b(MacosOptionAsAlt::Left, ModifierSide::Right, "\u{222b}", b""),
+            vec!["\u{222b}".as_bytes().to_vec()]
+        );
+    }
+
+    #[test]
+    fn left_option_under_right_policy_sends_the_composed_text() {
+        assert_eq!(
+            macos_option_b(MacosOptionAsAlt::Right, ModifierSide::Left, "\u{222b}", b""),
+            vec!["\u{222b}".as_bytes().to_vec()]
+        );
     }
 
     #[test]
@@ -4859,9 +4080,9 @@ mod alt_text_tests {
     }
 
     #[test]
-    fn macos_text_is_plain_when_the_record_says_option_is_not_held_whatever_egui_carries() {
-        // The last key event left Alt in the carried egui modifiers, but the
-        // text's own record has no Option held: the text is plain.
+    fn macos_text_is_plain_when_the_record_says_option_is_not_held_whatever_egui_says() {
+        // egui's key event still says Alt, but the record has no Option
+        // held: the text is plain.
         let rules = OptionRules {
             host_platform: HostPlatform::MacOs,
             policy: MacosOptionAsAlt::Both,
@@ -4878,7 +4099,7 @@ mod alt_text_tests {
     }
 
     #[test]
-    fn macos_text_is_prefixed_from_the_record_even_when_egui_carries_no_alt() {
+    fn macos_text_is_prefixed_from_the_record_even_when_egui_reports_no_alt() {
         let rules = OptionRules {
             host_platform: HostPlatform::MacOs,
             policy: MacosOptionAsAlt::Both,
@@ -4895,7 +4116,7 @@ mod alt_text_tests {
     }
 
     #[test]
-    fn macos_command_or_control_in_the_record_blocks_the_prefix() {
+    fn macos_command_or_control_in_the_record_keeps_that_modifier_and_drops_the_option() {
         let rules = OptionRules {
             host_platform: HostPlatform::MacOs,
             policy: MacosOptionAsAlt::Both,
@@ -4908,20 +4129,76 @@ mod alt_text_tests {
             control: ModifierSide::Left,
             ..alt_on(ModifierSide::Left)
         };
-        for recorded in [with_command, with_control] {
-            assert_eq!(
-                drive_recorded_text(rules, recorded, SideModifiers::default(), ALT),
-                vec![b"b".to_vec()],
-                "{recorded:?}"
-            );
-        }
+        // Option composed the text, so it is not reported. Command and
+        // Control are not composing modifiers on macOS: they stay held, and
+        // the key is encoded with them (Control+B is the control code).
+        assert_eq!(
+            drive_recorded_text(rules, with_command, SideModifiers::default(), ALT),
+            vec![b"\x1b[98;9u".to_vec()],
+            "{with_command:?}"
+        );
+        assert_eq!(
+            drive_recorded_text(rules, with_control, SideModifiers::default(), ALT),
+            vec![b"\x02".to_vec()],
+            "{with_control:?}"
+        );
     }
 
     #[test]
-    fn the_stray_alt_key_event_sends_nothing_so_the_text_is_sent_once() {
-        let events = vec![key_press(Key::B, ALT), text("b")];
+    fn macos_control_and_option_with_printable_text_is_the_control_encoding_of_the_key() {
+        // Control+Option with text `@` on the `q` key (the shape an AltGr
+        // chord has on Windows). On macOS Option composes and is dropped,
+        // but Control does not compose: it stays, and the key `q` is
+        // encoded with it, whatever the text says.
+        let rules = OptionRules {
+            host_platform: HostPlatform::MacOs,
+            policy: MacosOptionAsAlt::Both,
+        };
+        let ctrl_alt = SideModifiers {
+            control: ModifierSide::Left,
+            ..alt_on(ModifierSide::Left)
+        };
+        let events = vec![
+            key_press(
+                Key::Q,
+                Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    ..Modifiers::NONE
+                },
+            ),
+            text("@"),
+        ];
+        let records = vec![record(
+            PhysicalKey::Code(KeyCode::KeyQ),
+            "q",
+            "@",
+            ctrl_alt,
+            emitted_at(0, 1),
+        )];
         assert_eq!(
-            drive(&snapshot_after(b""), ALT, events),
+            drive(
+                &BindingMap::default(),
+                &snapshot_after(b""),
+                rules,
+                events,
+                records
+            ),
+            vec![b"\x11".to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_records_text_is_consumed_with_its_key_so_the_keystroke_is_sent_once() {
+        let (events, records) = typed_b("b", ALT, sides_for(ALT));
+        assert_eq!(
+            drive(
+                &BindingMap::default(),
+                &snapshot_after(b""),
+                HOST,
+                events,
+                records
+            ),
             vec![alt_typed(b"b")]
         );
     }
@@ -4943,17 +4220,21 @@ mod alt_text_tests {
 
     #[test]
     fn a_bound_alt_letter_does_not_leak_its_text_to_the_pty() {
-        let map = alt_b_bound_to_next_tab();
-        let events = vec![key_press(Key::B, ALT), text("b")];
+        let (events, records) = typed_b("b", ALT, sides_for(ALT));
         assert_eq!(
-            drive_with(&map, &snapshot_after(b""), ALT, events),
+            drive(
+                &alt_b_bound_to_next_tab(),
+                &snapshot_after(b""),
+                HOST,
+                events,
+                records
+            ),
             Vec::<Vec<u8>>::new()
         );
     }
 
     #[test]
     fn a_bound_alt_letter_suppresses_only_its_own_text() {
-        let map = alt_b_bound_to_next_tab();
         // The bound press's text is dropped; the next keystroke is typed as usual.
         let events = vec![
             key_press(Key::B, ALT),
@@ -4961,46 +4242,150 @@ mod alt_text_tests {
             key_press(Key::C, ALT),
             text("c"),
         ];
+        let records = vec![
+            record(
+                PhysicalKey::Code(KeyCode::KeyB),
+                "b",
+                "b",
+                sides_for(ALT),
+                emitted_at(0, 1),
+            ),
+            record(
+                PhysicalKey::Code(KeyCode::KeyC),
+                "c",
+                "c",
+                sides_for(ALT),
+                emitted_at(2, 3),
+            ),
+        ];
         assert_eq!(
-            drive_with(&map, &snapshot_after(b""), ALT, events),
+            drive(
+                &alt_b_bound_to_next_tab(),
+                &snapshot_after(b""),
+                HOST,
+                events,
+                records
+            ),
             vec![alt_typed(b"c")]
         );
     }
 
     #[test]
     fn an_unbound_alt_letter_still_sends_esc_letter() {
-        let map = alt_b_bound_to_next_tab();
         let events = vec![key_press(Key::C, ALT), text("c")];
+        let records = vec![record(
+            PhysicalKey::Code(KeyCode::KeyC),
+            "c",
+            "c",
+            sides_for(ALT),
+            emitted_at(0, 1),
+        )];
         assert_eq!(
-            drive_with(&map, &snapshot_after(b""), ALT, events),
+            drive(
+                &alt_b_bound_to_next_tab(),
+                &snapshot_after(b""),
+                HOST,
+                events,
+                records
+            ),
             vec![alt_typed(b"c")]
         );
     }
 
     #[test]
     fn text_without_alt_is_plain() {
+        let (events, records) = typed_b("b", Modifiers::NONE, SideModifiers::default());
         assert_eq!(
-            drive(&snapshot_after(b""), Modifiers::NONE, vec![text("b")]),
+            drive(
+                &BindingMap::default(),
+                &snapshot_after(b""),
+                HOST,
+                events,
+                records
+            ),
+            vec![b"b".to_vec()]
+        );
+        // Text with no key and no record at all is typed as it is.
+        assert_eq!(
+            drive(
+                &BindingMap::default(),
+                &snapshot_after(b""),
+                HOST,
+                vec![text("b")],
+                Vec::new()
+            ),
             vec![b"b".to_vec()]
         );
     }
 
+    /// One press of a key that types `é`, with Alt held, on a host with
+    /// `physical` as the physical key.
+    fn alt_e_acute(physical: PhysicalKey) -> (Vec<Event>, Vec<KeyRecord>) {
+        (
+            vec![key_press(Key::Num2, ALT), text("\u{e9}")],
+            vec![record(
+                physical,
+                "\u{e9}",
+                "\u{e9}",
+                sides_for(ALT),
+                emitted_at(0, 1),
+            )],
+        )
+    }
+
     #[test]
-    fn multi_byte_alt_text_gets_a_single_prefix() {
+    fn alt_text_with_no_ascii_base_key_is_one_csi_u_key() {
+        // The physical key has no US counterpart, so the key is `é` itself.
+        let (events, records) = alt_e_acute(PhysicalKey::Unidentified(NativeKeyCode::Unidentified));
+        let rules = OptionRules {
+            host_platform: HostPlatform::Other,
+            policy: MacosOptionAsAlt::None,
+        };
         assert_eq!(
-            drive(&snapshot_after(b""), ALT, vec![text("\u{e9}")]),
-            vec![alt_typed("\u{e9}".as_bytes())]
+            drive(
+                &BindingMap::default(),
+                &snapshot_after(b""),
+                rules,
+                events,
+                records
+            ),
+            vec![b"\x1b[233;3u".to_vec()]
         );
     }
 
     #[test]
-    fn kitty_flags_leave_alt_text_as_it_was() {
+    fn alt_text_with_an_ascii_base_key_is_that_key_with_the_escape_prefix() {
+        // On a French layout `é` sits where the US layout has `2`.
+        let (events, records) = alt_e_acute(PhysicalKey::Code(KeyCode::Digit2));
+        let rules = OptionRules {
+            host_platform: HostPlatform::Other,
+            policy: MacosOptionAsAlt::None,
+        };
+        assert_eq!(
+            drive(
+                &BindingMap::default(),
+                &snapshot_after(b""),
+                rules,
+                events,
+                records
+            ),
+            vec![b"\x1b2".to_vec()]
+        );
+    }
+
+    #[test]
+    fn kitty_flags_report_alt_text_as_a_modified_key() {
         for flags in [1_u32, 2, 8, 1 | 2 | 8] {
             let mut snap = snapshot_after(b"");
             snap.kitty_keyboard_flags = flags;
+            let (events, records) = typed_b("b", ALT, sides_for(ALT));
+            let rules = OptionRules {
+                host_platform: HostPlatform::Other,
+                policy: MacosOptionAsAlt::None,
+            };
             assert_eq!(
-                drive(&snap, ALT, vec![text("b")]),
-                drive(&snap, Modifiers::NONE, vec![text("b")]),
+                drive(&BindingMap::default(), &snap, rules, events, records),
+                vec![b"\x1b[98;3u".to_vec()],
                 "kitty flags {flags}"
             );
         }
@@ -5013,8 +4398,27 @@ mod alt_text_tests {
             alt: true,
             ..Modifiers::NONE
         };
+        // AltGr+Q types `@` on a German layout and arrives as Ctrl+Alt.
+        let events = vec![key_press(Key::Q, ctrl_alt), text("@")];
+        let records = vec![record(
+            PhysicalKey::Code(KeyCode::KeyQ),
+            "q",
+            "@",
+            sides_for(ctrl_alt),
+            emitted_at(0, 1),
+        )];
+        let rules = OptionRules {
+            host_platform: HostPlatform::Other,
+            policy: MacosOptionAsAlt::None,
+        };
         assert_eq!(
-            drive(&snapshot_after(b""), ctrl_alt, vec![text("@")]),
+            drive(
+                &BindingMap::default(),
+                &snapshot_after(b""),
+                rules,
+                events,
+                records
+            ),
             vec![b"@".to_vec()]
         );
     }
@@ -5023,10 +4427,25 @@ mod alt_text_tests {
     fn alt_prefixed_bracket_is_not_an_introducer_in_either_c1_mode() {
         for select_mode in [&b"\x1b F"[..], b"\x1b G"] {
             let snap = snapshot_after(select_mode);
-            for ch in ["[", "O"] {
+            for (key, code, ch, mods) in [
+                (Key::OpenBracket, KeyCode::BracketLeft, "[", ALT),
+                (Key::O, KeyCode::KeyO, "O", Modifiers { shift: true, ..ALT }),
+            ] {
+                let events = vec![key_press(key, mods), text(ch)];
+                let records = vec![record(
+                    PhysicalKey::Code(code),
+                    &ch.to_lowercase(),
+                    ch,
+                    sides_for(mods),
+                    emitted_at(0, 1),
+                )];
+                let rules = OptionRules {
+                    host_platform: HostPlatform::Other,
+                    policy: MacosOptionAsAlt::None,
+                };
                 assert_eq!(
-                    drive(&snap, ALT, vec![text(ch)]),
-                    vec![alt_typed(ch.as_bytes())],
+                    drive(&BindingMap::default(), &snap, rules, events, records),
+                    vec![[b"\x1b", ch.as_bytes()].concat()],
                     "{select_mode:?} Alt+{ch}"
                 );
             }
@@ -5034,138 +4453,124 @@ mod alt_text_tests {
     }
 
     #[test]
-    fn the_alt_prefix_follows_the_modifiers_of_the_key_not_the_end_of_the_frame() {
-        // Alt+B, its text, then Alt released within the same frame: the text
-        // was typed with Alt held.
-        let events = vec![key_press(Key::B, ALT), text("b")];
-        assert_eq!(
-            drive_carrying(
-                &BindingMap::default(),
-                &snapshot_after(b""),
-                Modifiers::NONE,
-                Modifiers::NONE,
-                events,
-            ),
-            vec![alt_typed(b"b")]
+    fn a_records_own_sides_decide_not_the_frames_final_modifiers() {
+        // Alt+B and its text, then Alt released within the same frame: the
+        // key was pressed with Alt held.
+        let (events, records) = typed_b("b", ALT, sides_for(ALT));
+        let table = KeyIdentityTable::build(&events, SideModifiers::default(), records);
+        let (sent, _) = drive_with_table(
+            &BindingMap::default(),
+            &snapshot_after(b""),
+            HOST,
+            &table,
+            events,
+            Modifiers::NONE,
+            Vec::new(),
         );
+        assert_eq!(sent, vec![alt_typed(b"b")]);
+
+        // A plain `b`, then Alt pressed later in the frame: it was typed
+        // without Alt.
+        let (events, records) = typed_b("b", Modifiers::NONE, SideModifiers::default());
+        let table = KeyIdentityTable::build(&events, SideModifiers::default(), records);
+        let (sent, _) = drive_with_table(
+            &BindingMap::default(),
+            &snapshot_after(b""),
+            HOST,
+            &table,
+            events,
+            ALT,
+            Vec::new(),
+        );
+        assert_eq!(sent, vec![b"b".to_vec()]);
     }
 
-    #[test]
-    fn alt_pressed_after_a_plain_key_does_not_prefix_its_text() {
-        // A plain `b` and its text, then Alt pressed later in the frame: the
-        // text was typed without Alt.
-        let events = vec![key_press(Key::B, Modifiers::NONE), text("b")];
-        assert_eq!(
-            drive_carrying(
-                &BindingMap::default(),
-                &snapshot_after(b""),
-                Modifiers::NONE,
-                ALT,
-                events,
-            ),
-            vec![b"b".to_vec()]
-        );
-    }
-
-    #[test]
-    fn an_alt_released_while_input_is_suppressed_does_not_prefix_later_text() {
-        use super::super::widget::PaneRenderCache;
-        let snap = snapshot_after(b"");
-        let map = BindingMap::default();
-        let mut cache = PaneRenderCache::new();
-        cache.text_modifiers = ALT;
-        // A modal is open while Alt is released.
-        cache.observe_suppressed_frame(Modifiers::NONE);
-        assert_eq!(
-            drive_carrying(
-                &map,
-                &snap,
-                cache.text_modifiers,
-                Modifiers::NONE,
-                vec![text("b")]
-            ),
-            vec![b"b".to_vec()]
-        );
-        // Alt still held when the modal closes keeps its prefix.
-        cache.observe_suppressed_frame(ALT);
-        assert_eq!(
-            drive_carrying(&map, &snap, cache.text_modifiers, ALT, vec![text("b")]),
-            vec![alt_typed(b"b")]
-        );
-    }
-
-    #[test]
-    fn text_without_a_key_event_uses_the_modifiers_carried_from_the_last_frame() {
-        let snap = snapshot_after(b"");
-        let map = BindingMap::default();
-        assert_eq!(
-            drive_carrying(&map, &snap, ALT, Modifiers::NONE, vec![text("b")]),
-            vec![alt_typed(b"b")]
-        );
-        assert_eq!(
-            drive_carrying(&map, &snap, Modifiers::NONE, ALT, vec![text("b")]),
-            vec![b"b".to_vec()]
-        );
-    }
-
-    #[test]
-    fn the_frames_final_modifiers_are_carried_to_the_next_call() {
-        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
-        let mut view_state = ViewState::new();
-        let mut input_state = InputState::default();
-        input_state.raw.events.push(text("b"));
-        input_state.modifiers = ALT;
-        let snap = snapshot_after(b"");
-        let result = write_input_to_terminal(WriteInputParams {
-            input: &input_state,
-            snap: &snap,
-            input_tx: &input_tx,
-            view_state: &mut view_state,
-            character_size_x: 8.0,
-            character_size_y: 16.0,
-            pixels_per_point: 1.0,
-            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
-            repeat_characters: Decarm::default(),
-            binding_map: &BindingMap::default(),
-            pane_focus: PaneFocus::Active,
-            recording_ctx: None,
-            placeholder_rects: &[],
-            key_broadcast_targets: &[],
-            key_identities: &KeyIdentityTable::default(),
-            macos_option_as_alt: MacosOptionAsAlt::None,
-            host_platform: HostPlatform::CURRENT,
-            carry: InputCarryState {
-                last_reported_mouse_pos: None,
-                previous_key: None,
-                scroll_amount: 0.0,
-                text_modifiers: Modifiers::NONE,
+    /// A release of the `b` key as the window records it, produced by the
+    /// event at index 0.
+    fn release_of_b() -> (Vec<Event>, Vec<KeyRecord>) {
+        let release = Event::Key {
+            key: Key::B,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: ALT,
+        };
+        let mut record = record(
+            PhysicalKey::Code(KeyCode::KeyB),
+            "b",
+            "b",
+            sides_for(ALT),
+            EmittedEvents {
+                key: Some(EventIndex::new(0)),
+                ..EmittedEvents::default()
             },
-        });
-        assert_eq!(result.carry.text_modifiers, ALT);
+        );
+        record.transition = KeyTransition::Release;
+        record.text = None;
+        (vec![release], vec![record])
+    }
 
-        // A frame with no events still records the modifiers (Alt released).
-        let idle = InputState::default();
-        let result = write_input_to_terminal(WriteInputParams {
-            input: &idle,
-            snap: &snap,
-            input_tx: &input_tx,
-            view_state: &mut view_state,
-            character_size_x: 8.0,
-            character_size_y: 16.0,
-            pixels_per_point: 1.0,
-            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
-            repeat_characters: Decarm::default(),
-            binding_map: &BindingMap::default(),
-            pane_focus: PaneFocus::Active,
-            recording_ctx: None,
-            placeholder_rects: &[],
-            key_broadcast_targets: &[],
-            key_identities: &KeyIdentityTable::default(),
-            macos_option_as_alt: MacosOptionAsAlt::None,
-            host_platform: HostPlatform::CURRENT,
-            carry: result.carry,
-        });
-        assert_eq!(result.carry.text_modifiers, Modifiers::NONE);
+    #[test]
+    fn a_bound_key_is_carried_to_the_next_frame_so_its_release_is_not_sent() {
+        // Report event types: a release of an unbound key is sent.
+        let mut snap = snapshot_after(b"");
+        snap.kitty_keyboard_flags = 2 | 8;
+        let map = alt_b_bound_to_next_tab();
+
+        let (events, records) = typed_b("b", ALT, sides_for(ALT));
+        let table = KeyIdentityTable::build(&events, SideModifiers::default(), records);
+        let (sent, bound) = drive_with_table(&map, &snap, HOST, &table, events, ALT, Vec::new());
+        assert_eq!(sent, Vec::<Vec<u8>>::new(), "the press is a binding");
+        assert_eq!(bound, vec![PhysicalKey::Code(KeyCode::KeyB)]);
+
+        let (events, records) = release_of_b();
+        let table = KeyIdentityTable::build(&events, SideModifiers::default(), records);
+        let (sent, bound_after) =
+            drive_with_table(&map, &snap, HOST, &table, events.clone(), ALT, bound);
+        assert_eq!(sent, Vec::<Vec<u8>>::new(), "the bound key's release");
+        assert_eq!(
+            bound_after,
+            Vec::<PhysicalKey>::new(),
+            "the release forgets the key"
+        );
+
+        // With nothing carried the same release is a key event the
+        // application asked for.
+        let records = release_of_b().1;
+        let table = KeyIdentityTable::build(&events, SideModifiers::default(), records);
+        let (sent, _) = drive_with_table(&map, &snap, HOST, &table, events, ALT, Vec::new());
+        assert_eq!(sent.len(), 1, "an unbound release is sent");
+    }
+
+    #[test]
+    fn losing_focus_forgets_the_bound_keys() {
+        let events = vec![Event::WindowFocused(false)];
+        let (sent, bound) = drive_with_table(
+            &BindingMap::default(),
+            &snapshot_after(b""),
+            HOST,
+            &KeyIdentityTable::default(),
+            events,
+            Modifiers::NONE,
+            vec![PhysicalKey::Code(KeyCode::KeyB)],
+        );
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+        assert_eq!(bound, Vec::<PhysicalKey>::new());
+    }
+
+    #[test]
+    fn bound_keys_pass_through_a_frame_with_no_events() {
+        let (sent, bound) = drive_with_table(
+            &BindingMap::default(),
+            &snapshot_after(b""),
+            HOST,
+            &KeyIdentityTable::default(),
+            Vec::new(),
+            Modifiers::NONE,
+            vec![PhysicalKey::Code(KeyCode::KeyB)],
+        );
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+        assert_eq!(bound, vec![PhysicalKey::Code(KeyCode::KeyB)]);
     }
 }
 
@@ -5177,7 +4582,7 @@ mod alt_text_tests {
 mod mouse_report_raw_path_tests {
     use super::*;
     use crate::gui::mouse::FreminalMousePosition;
-    use freminal_common::buffer_states::modes::mouse::MouseEncoding;
+    use freminal_common::buffer_states::modes::{decckm::Decckm, mouse::MouseEncoding};
 
     /// The flag combinations that make the key encoder rewrite plain bytes:
     /// 8 alone, and 8 with press/repeat/release event types (1 | 2 | 8).
@@ -5235,9 +4640,8 @@ mod mouse_report_raw_path_tests {
     fn fresh_carry() -> InputCarryState {
         InputCarryState {
             last_reported_mouse_pos: None,
-            previous_key: None,
             scroll_amount: 0.0,
-            text_modifiers: Modifiers::NONE,
+            bound_keys: Vec::new(),
         }
     }
 
@@ -5395,9 +4799,8 @@ mod logical_row_seam_tests {
             host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
-                previous_key: None,
                 scroll_amount: 0.0,
-                text_modifiers: Modifiers::NONE,
+                bound_keys: Vec::new(),
             },
         });
         input_rx.try_iter().collect()
@@ -5583,152 +4986,6 @@ mod logical_row_seam_tests {
     }
 }
 
-#[cfg(test)]
-mod key_encoding_characterisation_tests {
-    //! Characterisation tests for the two key-encoding functions in this
-    //! module.
-    //!
-    //! [`control_key`] and [`egui_key_to_terminal_input`] look like duplicates
-    //! and are **not**. They are each correct for their own call site, and they
-    //! were deliberately not de-duplicated
-    //! because doing so is a semantic reconciliation, not a refactor.
-    //!
-    //! These tests exist so that any future attempt to merge them has to
-    //! confront the actual divergence rather than discover it in production.
-    //! They pin CURRENT behaviour across the entire `egui::Key` range. They are
-    //! deliberately assertions about what the code does today, not about what
-    //! it ought to do — if you change an encoding on purpose, update them and
-    //! say why in the commit.
-    //!
-    //! `TerminalInput` derives only `Clone, Debug` (no `PartialEq`), so
-    //! comparison is on the `Debug` rendering.
-
-    use super::{control_key, egui_key_to_terminal_input};
-    use egui::{Key, Modifiers};
-
-    /// Render one key's `control_key` result for comparison.
-    fn control_repr(key: Key) -> Option<String> {
-        control_key(key).map(|c| format!("{:?}", c.as_ref()))
-    }
-
-    /// Render one key's `egui_key_to_terminal_input` result, with no modifiers
-    /// held — the shape the KKP flag-2 release path calls it with.
-    fn plain_repr(key: Key) -> Option<String> {
-        egui_key_to_terminal_input(key, Modifiers::default(), false).map(|t| format!("{t:?}"))
-    }
-
-    /// THE DIVERGENCE, pinned. `Key::Space` is the case that makes these two
-    /// functions non-interchangeable: `control_key` maps it to the C0 NUL
-    /// control byte (its caller has already established Ctrl is held), while
-    /// `egui_key_to_terminal_input` maps it to a literal space. Merging the two
-    /// without addressing this would silently change Ctrl+Space.
-    #[test]
-    fn space_encodes_differently_in_the_two_functions() {
-        let ctrl = control_repr(Key::Space).expect("control_key maps Space");
-        let plain = plain_repr(Key::Space).expect("egui_key_to_terminal_input maps Space");
-
-        assert!(
-            ctrl.contains("Ctrl(32)"),
-            "control_key(Space) should be Ctrl(0x20) = NUL, got {ctrl}"
-        );
-        assert!(
-            plain.contains("Ascii(32)"),
-            "egui_key_to_terminal_input(Space) should be a literal space, got {plain}"
-        );
-        assert_ne!(
-            ctrl, plain,
-            "these two must stay observably different until the \
-             reconciliation is done deliberately"
-        );
-    }
-
-    /// `control_key` maps every A-Z to `Ctrl(<uppercase byte>)`. This also
-    /// covers the A-Z branch, which previously carried
-    /// `assert_eq!(name.len(), 1)` — a production panic — and now returns
-    /// `None` instead. This test pins that the graceful path did not change
-    /// any real encoding: all 26 still resolve.
-    #[test]
-    fn control_key_maps_every_letter_to_its_control_byte() {
-        let letters = Key::ALL
-            .iter()
-            .copied()
-            .filter(|k| *k >= Key::A && *k <= Key::Z);
-
-        let mut seen = 0_usize;
-        for key in letters {
-            seen += 1;
-            let repr = control_repr(key)
-                .unwrap_or_else(|| panic!("control_key returned None for {}", key.name()));
-            let expected = key.name().as_bytes()[0];
-            assert!(
-                repr.contains(&format!("Ctrl({expected})")),
-                "control_key({}) should be Ctrl({expected}), got {repr}",
-                key.name()
-            );
-        }
-        assert_eq!(seen, 26, "expected exactly 26 letter keys in Key::ALL");
-    }
-
-    /// The full `control_key` C0 table, pinned key-by-key. `egui_key_to_terminal_input`
-    /// has NO such table — the second half of the divergence.
-    #[test]
-    fn control_key_c0_table_is_pinned_and_absent_from_the_other_function() {
-        let cases: &[(Key, &str)] = &[
-            (Key::OpenBracket, "Ctrl(91)"),
-            (Key::CloseBracket, "Ctrl(93)"),
-            (Key::Backslash, "Ctrl(92)"),
-            (Key::Space, "Ctrl(32)"),
-            (Key::Minus, "Ascii(31)"),
-            (Key::Slash, "Ascii(31)"),
-            (Key::Num7, "Ascii(31)"),
-            (Key::Num2, "Ascii(0)"),
-            (Key::Num3, "Ascii(27)"),
-            (Key::Num4, "Ascii(28)"),
-            (Key::Num5, "Ascii(29)"),
-            (Key::Num6, "Ascii(30)"),
-            (Key::Num8, "Ascii(127)"),
-        ];
-
-        for (key, expected) in cases {
-            let repr = control_repr(*key)
-                .unwrap_or_else(|| panic!("control_key returned None for {}", key.name()));
-            assert!(
-                repr.contains(expected),
-                "control_key({}) expected {expected}, got {repr}",
-                key.name()
-            );
-        }
-    }
-
-    /// Whole-range characterisation: which keys each function answers for at
-    /// all. A change to either coverage set shows up here even if no individual
-    /// encoding changed, which is the failure mode a merge attempt would cause.
-    #[test]
-    fn coverage_sets_of_the_two_functions_are_pinned() {
-        let control_covered = Key::ALL
-            .iter()
-            .filter(|k| control_key(**k).is_some())
-            .count();
-        let plain_covered = Key::ALL
-            .iter()
-            .filter(|k| egui_key_to_terminal_input(**k, Modifiers::default(), false).is_some())
-            .count();
-
-        assert_eq!(
-            control_covered, 39,
-            "control_key coverage changed (26 letters + 13 C0-table entries)"
-        );
-        assert_eq!(
-            plain_covered, 71,
-            "egui_key_to_terminal_input coverage changed"
-        );
-        assert_ne!(
-            control_covered, plain_covered,
-            "the two functions cover different key sets by design"
-        );
-    }
-}
-
 /// The window-level Super hold-state reaches the pane input path through the
 /// key-identity table, whichever pane is active and whether or not earlier
 /// frames ran any pane's input path.
@@ -5855,9 +5112,8 @@ mod super_hold_state_tests {
             host_platform: HostPlatform::CURRENT,
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
-                previous_key: None,
                 scroll_amount: 0.0,
-                text_modifiers: Modifiers::NONE,
+                bound_keys: Vec::new(),
             },
         });
         input_rx

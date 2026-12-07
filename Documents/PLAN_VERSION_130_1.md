@@ -5791,6 +5791,32 @@ The other findings:
   no caller of `to_payload` left in `key_event`.
 - **Scheduling:** 137.23, before `to_payload`'s key arms are removed.
 
+#### 137.C11 — A bound key's release is forwarded when the binding switched panes
+
+- **Surface:** 137.17 stage A review.
+- **What:** the keys whose press a binding consumed are remembered per pane
+  (`InputCarryState::bound_keys`). If the binding moves focus to another pane (pane navigation,
+  a new split), the release arrives at the new active pane, which does not know the press was
+  bound, so under kitty flag 2 it forwards a release with no press.
+- **Impact:** an application with flag 2 sees an unmatched release after a pane switch.
+- **Fix:** hold the bound-key list per window (beside `key_side_modifiers`), read by every pane's
+  key path; clear it on focus loss.
+- **Verification:** a test where a pane-switch binding's release is not forwarded to the new
+  pane under flag 2.
+- **Scheduling:** 137.18 (it reworks the window-level raw-key state in the same files).
+
+#### 137.C12 — Encoder-era helpers left unused by the switch
+
+- **Surface:** 137.17 stage A review.
+- **What:** `collect_text` and `collect_alt_text` (emulator crate, public) and the off-macOS branch
+  of `alt_text::text_modifier` have no production caller after the switch; a record-less
+  `Event::Copy` / `Event::Cut` sends nothing (production events always have records).
+- **Fix:** delete `collect_text` / `collect_alt_text` and their tests with the `TerminalInput`
+  key variants; reduce `text_modifier` to the macOS rule (or fold it into the builder) and move
+  its off-macOS tests; leave record-less Copy/Cut as is and pin it with a test.
+- **Verification:** clippy and machete clean; the pinned test.
+- **Scheduling:** 137.23.
+
 ### Phase 2: activation (2026-12-06)
 
 Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
@@ -6766,6 +6792,40 @@ modifiers.
   subtask.
 - **Stop:** if the builder's identity disagrees with a vector in a way the spec does not settle.
 
+**Stage A done** (2026-12-06). `gui/terminal/key_input.rs` (`KeyInput`, `KeyOutcome`) handles
+every keyboard event: one `KeyEvent` per record, read at the record's first matched event and
+its other events consumed; the binding check runs first over all the record's events, and a
+bound press is remembered (`InputCarryState::bound_keys`, cleared on focus loss) so its release
+is not forwarded; a record with no protocol key but printable text is sent as pure text;
+record-less events use the egui fallback. `EncodeModes::from_snapshot` replaces `InputModes`.
+`control_key`, `egui_key_to_terminal_input`, `alt_text::text_inputs` and the carried-modifier
+fields are deleted. DECARM reset now drops every repeat (DEC semantics), not only text; key
+events are recorded to FREC as before, empty encodings included, releases excluded.
+
+- 137.C2: only the active pane takes the key-identity table at the end of its input pass;
+  inactive panes read an empty one (tested through `ShowHarness::show_frame_as`). 137.C3:
+  `key_identity` is `pub(crate)` and the table stores record indices, not clones.
+- GUI ratchet: 244 entries flipped (B1 12, B2 12, B3 52, B4 14, B5 5, B6 17, B7 63, B8 26, B9 6,
+  B10 8, B12 8, B13 1, B16 5, N1 2, N5 9, LEGACY-CSI-U 1, MISSING-KEYS 1, MOK-ALT 1,
+  TEXT-MULTICHAR 1). `A46`, `A47` and `A48` are re-pinned as `LOCK-STATE` (the Caps-as-Shift
+  bug is fixed; the caps-lock bit is the documented deviation).
+- Tests whose asserted bytes changed: `ctrl_j_is_a_line_feed_under_every_flag` (renamed
+  `…_only_in_the_legacy_encoding`; flags 1 and 8 → `CSI 106;5u`),
+  `super_does_not_suppress_text_on_the_host` (renamed
+  `super_with_a_text_key_is_reported_as_a_modified_key`; → `CSI 97;9u`),
+  `alt_text_gets_the_escape_prefix_only_without_a_kitty_flag` (flag 1 → `CSI 97;3u`),
+  `kitty_flags_leave_alt_text_as_it_was` (renamed `kitty_flags_report_alt_text_as_a_modified_key`;
+  → `CSI 98;3u`), `multi_byte_alt_text_gets_a_single_prefix` (replaced: `CSI 233;3u` with no
+  ASCII base key, `ESC 2` with a Digit2 base), `macos_command_or_control_in_the_record_blocks_the_prefix`
+  (renamed `…keeps_that_modifier_and_drops_the_option`; Command → `CSI 98;9u`, Control →
+  `0x02`), and the macOS half of `altgr_text_is_never_prefixed` (now
+  `macos_control_and_option_with_printable_text_is_the_control_encoding_of_the_key`, `0x11`).
+  Unchanged: `altgr_as_ctrl_alt_is_never_prefixed` and the macOS composed-text tests. Deleted
+  with the functions they tested: the `text_inputs` tests in `alt_text.rs`,
+  `modifier_keys_as_keys_tests`, `key_encoding_characterisation_tests`, four
+  `key_modifiers_tests` cases, and five carried-modifier tests.
+- Recorded as cleanup entries: 137.C11 (bound keys per pane) and 137.C12 (unused helpers).
+
 ##### 137.18 — K10: raw-key identity for the Task 114 keys
 
 - **Scope:** `freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/key_record.rs`,
@@ -6788,6 +6848,7 @@ modifiers.
   tests that pinned SS3 for a NumLock-on keypad digit in DECKPAM change to the digit; NumLock-off
   keys keep SS3. Add the release-notes line above.
 - **Ratchet.** At GUI level: B11 ×13 and P03.
+- Includes 137.C11 (window-level bound-key list).
 - **Verification** includes `cargo xtask check-windows`.
 
 ##### 137.19 — K11: missing keys and lock-key events
@@ -6869,7 +6930,8 @@ modifiers.
   - The 137.1 pin tests on `to_payload` key arms (B5, B8, B13, Q1) go with those arms; their
     spec-correct replacements already exist in `key_event.rs`.
 - **Stop:** if a production caller of a removed variant remains outside scope.
-- Includes 137.C10 (native VT52 rule for `CSI`-only text-key rows) before the deletion.
+- Includes 137.C10 (native VT52 rule for `CSI`-only text-key rows) before the deletion, and
+  137.C12.
 
 ##### 137.24 — After-capture and gate
 

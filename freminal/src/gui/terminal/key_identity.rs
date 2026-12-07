@@ -18,8 +18,11 @@
 //! The table is built once per `App::update` pass, before any early return,
 //! from the records queued on the window. egui hands the events only to the
 //! first pass of a frame, so a later pass finds no records and no events and
-//! builds an empty table. A record that matched no event is dropped when the
-//! table is built; its modifier state still reaches the window.
+//! builds an empty table. The table owns the pass's records once, and each
+//! event refers to its record by index. The active pane takes the table out
+//! of the widget when it has read it (see `FreminalTerminalWidget::show`), so
+//! a pass that never rebuilt it finds it empty. A record that matched no
+//! event keeps its modifier state, which still reaches the window.
 //!
 //! # Per-event modifier state
 //!
@@ -115,11 +118,14 @@ fn resolve_index(events: &[egui::Event], kind: EmittedKind, index: usize) -> Opt
 
 /// The per-event identities and modifier state of one `update` pass.
 ///
-/// Both vectors are parallel to the pass's `RawInput::events`. An empty
-/// (default) table answers "no identity, no modifiers held" for every index.
+/// `identities` and `sides` are parallel to the pass's `RawInput::events`;
+/// `identities` holds, for each event, the index in `records` of the record
+/// that produced it. An empty (default) table answers "no identity, no
+/// modifiers held" for every index.
 #[derive(Debug, Default)]
 pub struct KeyIdentityTable {
-    identities: Vec<Option<KeyIdentity>>,
+    records: Vec<KeyIdentity>,
+    identities: Vec<Option<usize>>,
     sides: Vec<SideModifiers>,
     final_sides: SideModifiers,
 }
@@ -128,19 +134,19 @@ impl KeyIdentityTable {
     /// Resolve `records` against the pass's `events`.
     ///
     /// `carried` is the window's modifier state at the start of the frame.
-    /// Records are consumed in order; those that match no event are dropped
-    /// here, after contributing their modifier state.
+    /// Records are consumed in order; those that match no event contribute
+    /// their modifier state and nothing else.
     #[must_use]
     pub fn build(events: &[egui::Event], carried: SideModifiers, records: Vec<KeyRecord>) -> Self {
         let event_count = events.len();
-        let mut identities: Vec<Option<KeyIdentity>> = vec![None; event_count];
+        let mut identities: Vec<Option<usize>> = vec![None; event_count];
         // The state a record reports for the events it produced.
         let mut own: Vec<Option<SideModifiers>> = vec![None; event_count];
         // The state a record with no events applies from event `i` onwards;
         // the extra slot is the end of the frame.
         let mut applied_before: Vec<Option<SideModifiers>> = vec![None; event_count + 1];
 
-        for record in records {
+        for (record_index, record) in records.iter().enumerate() {
             let emitted = record.emitted;
             let claims = [
                 emitted.key.map(|i| (EmittedKind::Key, i.get())),
@@ -153,7 +159,7 @@ impl KeyIdentityTable {
             for (kind, claimed_index) in claims.into_iter().flatten() {
                 if let Some(index) = resolve_index(events, kind, claimed_index) {
                     matched_anything = true;
-                    identities[index] = Some(KeyIdentity(record.clone()));
+                    identities[index] = Some(record_index);
                     own[index] = Some(record.sides);
                 }
             }
@@ -184,6 +190,7 @@ impl KeyIdentityTable {
         }
 
         Self {
+            records: records.into_iter().map(KeyIdentity).collect(),
             identities,
             sides,
             final_sides: running,
@@ -213,7 +220,26 @@ impl KeyIdentityTable {
     /// matched it.
     #[must_use]
     pub fn identity_at(&self, index: usize) -> Option<&KeyIdentity> {
-        self.identities.get(index).and_then(Option::as_ref)
+        self.record_index_at(index)
+            .and_then(|record| self.records.get(record))
+    }
+
+    /// The position in this pass's record list of the record behind
+    /// `events[index]`, if one matched it. Two events with the same position
+    /// came from one winit event.
+    #[must_use]
+    pub fn record_index_at(&self, index: usize) -> Option<usize> {
+        self.identities.get(index).copied().flatten()
+    }
+
+    /// The indices of the events the record at `record_index` produced, in
+    /// event order.
+    pub fn events_of_record(&self, record_index: usize) -> impl Iterator<Item = usize> {
+        self.identities
+            .iter()
+            .enumerate()
+            .filter(move |(_, record)| **record == Some(record_index))
+            .map(|(event_index, _)| event_index)
     }
 
     /// The per-side modifier state `events[index]` is read under.
@@ -229,6 +255,7 @@ impl KeyIdentityTable {
     }
 
     /// Number of events the table covers.
+    #[cfg(test)]
     #[must_use]
     pub const fn len(&self) -> usize {
         self.identities.len()
@@ -236,6 +263,7 @@ impl KeyIdentityTable {
 
     /// Whether the table covers no events (a pass after the first, or a frame
     /// with no input).
+    #[cfg(test)]
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.identities.is_empty()
@@ -343,6 +371,55 @@ mod tests {
         let text = table.identity_at(1).expect("text identity");
         assert_eq!(key, text);
         assert_eq!(key.record().physical_key, PhysicalKey::Code(KeyCode::KeyA));
+    }
+
+    #[test]
+    fn the_events_of_one_record_share_its_record_index() {
+        let events = [
+            key_event(egui::Key::A, true),
+            egui::Event::Text("a".into()),
+            key_event(egui::Key::B, true),
+            egui::Event::PointerGone,
+        ];
+        let first = EmittedEvents {
+            key: Some(idx(0)),
+            text: Some(idx(1)),
+            clipboard: None,
+        };
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![
+                letter(SideModifiers::default(), first),
+                letter(SideModifiers::default(), key_at(2)),
+            ],
+        );
+        assert_eq!(table.record_index_at(0), Some(0));
+        assert_eq!(table.record_index_at(1), Some(0));
+        assert_eq!(table.record_index_at(2), Some(1));
+        assert_eq!(table.record_index_at(3), None, "an event no record made");
+        assert_eq!(table.record_index_at(9), None, "past the events");
+        assert_eq!(table.events_of_record(0).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(table.events_of_record(1).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(table.events_of_record(2).count(), 0);
+    }
+
+    #[test]
+    fn an_identity_is_the_record_the_index_names_not_a_copy_per_event() {
+        let events = [key_event(egui::Key::A, true), egui::Event::Text("a".into())];
+        let emitted = EmittedEvents {
+            key: Some(idx(0)),
+            text: Some(idx(1)),
+            clipboard: None,
+        };
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![letter(SideModifiers::default(), emitted)],
+        );
+        let key = table.identity_at(0).expect("key identity");
+        let text = table.identity_at(1).expect("text identity");
+        assert!(std::ptr::eq(key, text), "one stored record serves both");
     }
 
     #[test]
