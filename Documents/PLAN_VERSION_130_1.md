@@ -5841,6 +5841,8 @@ Verification: `cargo xtask lint-markdown`.
   it in `debug_assert_invariants`.
 - **Verification:** `image_store_insert_at_quota` improves or holds; quota tests unchanged.
 - **Scheduling:** 136.18.
+- **Done in 136.18:** running `base_bytes` and `animation_total`, kept by every mutator (the store
+  hands out no `&mut InlineImage`), checked against a recount in debug builds.
 
 #### 136.C6 — Stale eviction bench comment
 

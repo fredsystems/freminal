@@ -632,6 +632,18 @@ pub struct ImageStore {
     /// Defaults to [`KITTY_IMAGE_ANIM_QUOTA_BYTES`].
     animation_pool_cap: usize,
 
+    /// Running total of every stored image's root-frame pixel bytes, the figure
+    /// the base quota is enforced against. Kept equal to a recount by every
+    /// method that adds, replaces, removes or evicts an image: the store hands
+    /// out only shared references to its images, so those methods are the only
+    /// way a stored image's pixel sizes can change.
+    base_bytes: usize,
+
+    /// Running total of the animation frame bytes (frames 2..N) of every stored
+    /// image, the figure the animation pool is checked against. Maintained
+    /// exactly like `base_bytes`.
+    animation_total: usize,
+
     /// Every stored image that has a kitty image *number* (`I=`), as that
     /// number and the order in which the number was assigned. The reverse of
     /// `by_number`.
@@ -682,6 +694,8 @@ impl ImageStore {
         Self {
             images: HashMap::new(),
             animation_pool_cap: KITTY_IMAGE_ANIM_QUOTA_BYTES,
+            base_bytes: 0,
+            animation_total: 0,
             number_of: HashMap::new(),
             by_number: HashMap::new(),
             next_number_order: 0,
@@ -707,7 +721,10 @@ impl ImageStore {
     /// refuse-don't-evict pool.
     pub fn insert(&mut self, image: InlineImage) {
         let id = image.id;
-        self.images.insert(id, image);
+        self.account_added(&image);
+        if let Some(replaced) = self.images.insert(id, image) {
+            self.account_removed(&replaced);
+        }
         // Stamp/refresh the insertion sequence (a replace refreshes age — the
         // image was just (re)transmitted, so it is "newest").
         let seq = self.next_seq;
@@ -744,22 +761,68 @@ impl ImageStore {
     /// and so would otherwise rank first; the "never evict to zero" floor
     /// below keeps the store from emptying.
     fn enforce_base_quota(&mut self, base_cap: usize, protected_id: Option<u64>) {
-        let mut base_bytes: usize = 0;
-        for image in self.images.values() {
-            base_bytes = base_bytes.saturating_add(image.pixels.len());
-        }
-
-        while base_bytes > base_cap && self.images.len() > 1 {
+        while self.base_bytes > base_cap && self.images.len() > 1 {
             let Some(victim) = self.pick_eviction_victim(protected_id) else {
                 break;
             };
 
             if let Some(removed) = self.images.remove(&victim) {
-                base_bytes = base_bytes.saturating_sub(removed.pixels.len());
+                self.account_removed(&removed);
             }
             self.seq.remove(&victim);
             self.placed.remove(&victim);
             self.forget_number(victim);
+        }
+        self.debug_assert_totals();
+    }
+
+    /// Add `image`'s bytes to the running totals. Call when it enters `images`.
+    fn account_added(&mut self, image: &InlineImage) {
+        self.base_bytes = self.base_bytes.saturating_add(image.pixels.len());
+        self.animation_total = self.animation_total.saturating_add(image.animation_bytes());
+    }
+
+    /// Take `image`'s bytes out of the running totals. Call when it leaves
+    /// `images`, by removal or by being replaced.
+    fn account_removed(&mut self, image: &InlineImage) {
+        self.base_bytes = self.base_bytes.saturating_sub(image.pixels.len());
+        self.animation_total = self.animation_total.saturating_sub(image.animation_bytes());
+    }
+
+    /// Root-frame bytes of every stored image, summed from scratch. Only the
+    /// invariant check and the tests use it: the quota reads the running total.
+    #[cfg(any(test, debug_assertions))]
+    fn recount_base_bytes(&self) -> usize {
+        self.images.values().fold(0usize, |total, image| {
+            total.saturating_add(image.pixels.len())
+        })
+    }
+
+    /// Animation frame bytes of every stored image, summed from scratch. Only
+    /// the invariant check and the tests use it.
+    #[cfg(any(test, debug_assertions))]
+    fn recount_animation_bytes(&self) -> usize {
+        self.images.values().fold(0usize, |total, image| {
+            total.saturating_add(image.animation_bytes())
+        })
+    }
+
+    /// Debug-build check that both running totals equal a recount. Called at
+    /// the end of every method that changes `images`; compiled out of release
+    /// builds.
+    fn debug_assert_totals(&self) {
+        #[cfg(debug_assertions)]
+        {
+            debug_assert_eq!(
+                self.base_bytes,
+                self.recount_base_bytes(),
+                "base byte total drifted from the stored images"
+            );
+            debug_assert_eq!(
+                self.animation_total,
+                self.recount_animation_bytes(),
+                "animation byte total drifted from the stored images"
+            );
         }
     }
 
@@ -777,10 +840,8 @@ impl ImageStore {
 
     /// Bytes of animation frame data (frames 2..N) held by every stored image.
     #[must_use]
-    pub fn animation_bytes(&self) -> usize {
-        self.images.values().fold(0usize, |total, image| {
-            total.saturating_add(image.animation_bytes())
-        })
+    pub const fn animation_bytes(&self) -> usize {
+        self.animation_total
     }
 
     /// Whether storing `image` in place of the stored image with the same id
@@ -815,7 +876,12 @@ impl ImageStore {
         let Some(slot) = self.images.get_mut(&image.id) else {
             return false;
         };
-        *slot = image;
+        let (base, animation) = (image.pixels.len(), image.animation_bytes());
+        let replaced = std::mem::replace(slot, image);
+        self.account_removed(&replaced);
+        self.base_bytes = self.base_bytes.saturating_add(base);
+        self.animation_total = self.animation_total.saturating_add(animation);
+        self.debug_assert_totals();
         true
     }
 
@@ -855,11 +921,13 @@ impl ImageStore {
     /// it, and the kitty delete family calls it for an uppercase delete.
     pub fn remove(&mut self, id: u64) -> Option<InlineImage> {
         let removed = self.images.remove(&id);
-        if removed.is_some() {
+        if let Some(image) = &removed {
+            self.account_removed(image);
             self.forget_number(id);
             self.seq.remove(&id);
             self.placed.remove(&id);
         }
+        self.debug_assert_totals();
         removed
     }
 
@@ -987,6 +1055,8 @@ impl ImageStore {
     /// Remove all stored images.
     pub fn clear(&mut self) {
         self.images.clear();
+        self.base_bytes = 0;
+        self.animation_total = 0;
         self.number_of.clear();
         self.by_number.clear();
         self.next_number_order = 0;
@@ -994,6 +1064,7 @@ impl ImageStore {
         self.placed.clear();
         self.placed_for = None;
         self.next_seq = 0;
+        self.debug_assert_totals();
     }
 }
 
@@ -2162,5 +2233,120 @@ mod tests {
             10,
             "inserts well under the real quota must not trigger eviction"
         );
+    }
+
+    // -------------------------------------------------------------------
+    // Running byte totals
+    // -------------------------------------------------------------------
+
+    /// Assert both running totals equal a from-scratch recount and the
+    /// expected figures.
+    fn assert_totals(store: &ImageStore, base: usize, animation: usize) {
+        assert_eq!(store.recount_base_bytes(), base, "recounted base bytes");
+        assert_eq!(store.base_bytes, base, "running base bytes");
+        assert_eq!(
+            store.recount_animation_bytes(),
+            animation,
+            "recounted animation bytes"
+        );
+        assert_eq!(store.animation_total, animation, "running animation bytes");
+        assert_eq!(store.animation_bytes(), animation);
+    }
+
+    #[test]
+    fn totals_of_an_empty_store_are_zero() {
+        assert_totals(&ImageStore::new(), 0, 0);
+    }
+
+    #[test]
+    fn totals_follow_insert_and_replace_by_insert() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_frame(1, 100, 30));
+        store.insert(make_test_image_with_frame(2, 200, 50));
+        assert_totals(&store, 300, 80);
+
+        // Inserting an id that already exists replaces it: the old bytes go.
+        store.insert(make_test_image_with_frame(1, 40, 10));
+        assert_eq!(store.len(), 2);
+        assert_totals(&store, 240, 60);
+    }
+
+    #[test]
+    fn totals_follow_remove() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_frame(1, 100, 30));
+        store.insert(make_test_image_with_frame(2, 200, 50));
+
+        assert!(store.remove(1).is_some());
+        assert_totals(&store, 200, 50);
+
+        // Removing an absent id changes nothing.
+        assert!(store.remove(1).is_none());
+        assert_totals(&store, 200, 50);
+
+        assert!(store.remove(2).is_some());
+        assert_totals(&store, 0, 0);
+    }
+
+    #[test]
+    fn totals_follow_quota_eviction() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_frame(1, 100, 30));
+        store.insert(make_test_image_with_frame(2, 100, 50));
+        store.insert(make_test_image_with_frame(3, 100, 70));
+
+        // 300 base bytes against a 150 cap evicts the two oldest unplaced.
+        store.enforce_base_quota(150, None);
+        assert_eq!(store.len(), 1);
+        assert!(store.contains(3));
+        assert_totals(&store, 100, 70);
+    }
+
+    #[test]
+    fn totals_follow_replace_image() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_frame(1, 100, 30));
+        store.insert(make_test_image_with_frame(2, 200, 50));
+
+        // Growing the frames, shrinking the root frame.
+        assert!(store.replace_image(make_test_image_with_frame(1, 60, 90)));
+        assert_totals(&store, 260, 140);
+
+        // Dropping every additional frame, as a frame deletion does.
+        assert!(store.replace_image(make_test_image_with_pixel_bytes(2, 200)));
+        assert_totals(&store, 260, 90);
+
+        // Replacing an id that is not stored stores nothing and counts nothing.
+        assert!(!store.replace_image(make_test_image_with_frame(9, 500, 500)));
+        assert_totals(&store, 260, 90);
+    }
+
+    #[test]
+    fn totals_follow_clear() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_frame(1, 100, 30));
+        store.insert(make_test_image_with_frame(2, 200, 50));
+        store.clear();
+        assert_totals(&store, 0, 0);
+
+        store.insert(make_test_image_with_frame(3, 10, 5));
+        assert_totals(&store, 10, 5);
+    }
+
+    #[test]
+    fn admits_animation_change_reads_the_running_total() {
+        let mut store = ImageStore::new();
+        store.set_animation_pool_cap(100);
+        store.insert(make_test_image_with_frame(1, 10, 60));
+        store.insert(make_test_image_with_frame(2, 10, 30));
+
+        // 90 of 100 held: growing image 2 by 10 fits, by 11 does not.
+        assert!(store.admits_animation_change(&make_test_image_with_frame(2, 10, 40)));
+        assert!(!store.admits_animation_change(&make_test_image_with_frame(2, 10, 41)));
+
+        // After removing image 1 the room it held is available again.
+        store.remove(1);
+        assert!(store.admits_animation_change(&make_test_image_with_frame(2, 10, 100)));
+        assert!(!store.admits_animation_change(&make_test_image_with_frame(2, 10, 101)));
     }
 }
