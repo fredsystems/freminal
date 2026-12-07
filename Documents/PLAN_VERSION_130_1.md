@@ -7167,6 +7167,8 @@ from 11,976 to 11,620 tests.
   past the gate is a stop: profile, and record a cleanup entry or
   a fix subtask.
 
+**Done** (2026-12-07). Gate passed; see "137 benchmark record".
+
 ##### 137.25 — K12: documentation
 
 - **Scope:**
@@ -7186,6 +7188,8 @@ from 11,976 to 11,620 tests.
   - AltGr.
 
   The results are recorded here when they are run.
+
+  Status: not yet run (maintainer).
 
 ##### 137.26 — Direct tests for the windowing paste paths (137.C14)
 
@@ -7376,6 +7380,24 @@ so no run was marked contaminated. Per-sample spread is now 0.7–4.0% (it was 1
 intervals under ±1%. The size of the speed-up (−12% on `80x24_dirty`, where 137.13 and 137.C9
 change nothing that is timed) says code placement still moves these IDs by several percent
 in either direction; it is recorded, not claimed as an improvement.
+
+**137.24 gate** (2026-12-07; quiet slot granted, Task 136 idle and Task 158 paused). Base: a
+`/tmp` export of `f6ac8199` (the `before_137_phase2` commit, the 137.7 adapter); after: HEAD
+`84ef1a6b` (the native encoder); the `bench_encode_key` event lists are identical in both. Two
+interleaved pairs (`g24_1`, `g24_2`), `uptime`, CPU PSI and `vmstat` logged before and after
+each run: 1-minute load 3.5 → 2.8 and falling, PSI `some avg10` 0.00–0.12, 96–97% idle in every
+after-state (one 85%-idle sample just before pair 2's HEAD run; its after-state was clean). The
+base runs reproduce the 137.9 baseline (228.8 / 283.7 / 1210 ns against 228.7 / 276.8 /
+1241 ns).
+
+| ID             | After, pair 1 | Change, pair 1         | Change, pair 2         |
+| -------------- | ------------- | ---------------------- | ---------------------- |
+| `legacy_mix`   | 175.31 ns     | [−24.6% −23.9% −23.4%] | [−23.3% −22.9% −22.5%] |
+| `kkp_mix`      | 196.72 ns     | [−31.1% −30.4% −29.8%] | [−30.1% −29.9% −29.7%] |
+| `kkp_full_mix` | 643.81 ns     | [−47.2% −46.9% −46.7%] | [−46.0% −45.8% −45.6%] |
+
+**Result: the 137.24 gate passes.** Every ID is faster than the adapter baseline in both pairs,
+with intervals under ±0.6%.
 
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
