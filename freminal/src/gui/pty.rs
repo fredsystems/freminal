@@ -28,8 +28,8 @@ use freminal_common::send_or_log;
 use freminal_common::term_name::TermName;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::{
-    InputEvent, PaneProgram, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo, TermProgramEnv,
-    WindowCommand,
+    ChildExitStatus, InputEvent, PaneProgram, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo,
+    TermProgramEnv, WindowCommand,
 };
 use freminal_terminal_emulator::recording::{
     EventPayload, PtyEchoState, RecordingSwap, redact_input_for_echo,
@@ -490,10 +490,11 @@ pub struct TabChannels {
 
     /// Signals that the PTY process has exited.
     ///
-    /// The PTY consumer thread sends `()` on this channel when the child
-    /// process exits or the PTY read channel closes.  The GUI polls this
-    /// to close the tab (or the whole app if it was the last tab).
-    pub pty_dead_rx: Receiver<()>,
+    /// The PTY consumer thread sends a [`PaneDeath`] on this channel when the
+    /// child process exits or the PTY read channel closes.  The GUI polls this
+    /// to close the pane ([`PaneDeath::Closed`]) or to keep it open showing
+    /// the child's last output ([`PaneDeath::Held`]).
+    pub pty_dead_rx: Receiver<PaneDeath>,
 
     /// Receiver for [`CommandFinishedEvent`]s produced by OSC 133 D markers.
     ///
@@ -842,7 +843,7 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
 /// (non-layout) pane.
 pub struct PtyTabConfig<'a> {
     /// What the child runs: the command-line command, or the shell.  Only the
-    /// startup pane gets the command; see [`startup_pane_program`].
+    /// startup pane gets the command; see `startup_pane_program`.
     pub program: PaneProgram<'a>,
     /// Working directory for the child process.
     pub cwd: Option<&'a Path>,
@@ -866,6 +867,94 @@ pub struct PtyTabConfig<'a> {
     /// [`TermName::resolve`] (a `TERM` in `extra_env` wins over `[shell] term`).
     /// It is the child's `TERM` and what XTGETTCAP `TN` reports.
     pub term: TermName,
+    /// What the pane does when its child exits.  Only the startup pane can be
+    /// held; see `startup_pane_exit_policy`.
+    pub exit_policy: PaneExitPolicy,
+}
+
+/// What a pane does when its child process exits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneExitPolicy {
+    /// The pane closes (its tab closes when it was the last pane).
+    Close,
+    /// The pane stays open with the child's last output and a dim line saying
+    /// how the child ended; the next key or paste that would go to the child
+    /// closes it instead.
+    Hold,
+}
+
+/// How the pane's child ended, as the PTY consumer thread reports it to the
+/// GUI on the `pty_dead` channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneDeath {
+    /// The pane had [`PaneExitPolicy::Close`]: the GUI closes it.
+    Closed,
+    /// The pane had [`PaneExitPolicy::Hold`]: the GUI keeps it open.  The PTY
+    /// thread keeps serving the pane's other input (resize, scroll, search,
+    /// selection) after sending this.
+    Held,
+}
+
+/// What the PTY consumer thread knows about its pane's child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildLife {
+    /// The child may still read what is written to the PTY.
+    Running,
+    /// The child has ended (a held pane): writes to the PTY have no reader.
+    Ended,
+}
+
+/// How long a held pane whose read channel closed first waits for the
+/// child-watcher's status before settling for "unknown".  The watcher reaps the
+/// child as soon as it exits, so the wait ends at once in practice; the bound
+/// only covers a status that never comes.
+const HELD_STATUS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The bytes a held pane feeds its own emulator when the child ends.
+///
+/// The line must read the same whatever state the program left behind, so it
+/// is written in a known one:
+///
+/// - CAN (`0x18`) abandons a control, string or escape sequence the program
+///   died in the middle of (it is ignored in the ground state), so the bytes
+///   after it are not swallowed by it;
+/// - a line break;
+/// - SGR 0, so leftover reverse video, colours or other attributes do not
+///   combine with the dim;
+/// - `ESC ( B` designates US-ASCII into G0 and SI (`0x0F`) invokes G0 into GL,
+///   so a program that left DEC special graphics (or the UK set) designated or
+///   shifted out does not turn the letters into line-drawing glyphs;
+/// - the status line dimmed with SGR 2, then SGR 0.
+///
+/// They are local output, written to the emulator and never to the PTY, so the
+/// program cannot see them (and the recorder, which captures what the child
+/// wrote, does not either).
+#[must_use]
+fn held_exit_bytes(status: ChildExitStatus) -> Vec<u8> {
+    format!(
+        "\x18\r\n\x1b[0m\x1b(B\x0f\x1b[2m{}\x1b[0m",
+        status.status_line()
+    )
+    .into_bytes()
+}
+
+/// Which pane of a launch is held when `--hold` is given: the first pane
+/// spawned at startup (the first pane of the first tab of the first window),
+/// whatever started it: the command-line command, the shell, a layout or a
+/// restored session.  Every other pane closes when its child exits.
+#[must_use]
+pub(super) const fn startup_pane_exit_policy(args: &Args) -> PaneExitPolicy {
+    if args.hold {
+        PaneExitPolicy::Hold
+    } else {
+        PaneExitPolicy::Close
+    }
+}
+
+/// What every pane other than the startup pane does when its child exits.
+#[must_use]
+pub(super) const fn additional_pane_exit_policy() -> PaneExitPolicy {
+    PaneExitPolicy::Close
 }
 
 /// What the first pane of a launch runs.
@@ -976,7 +1065,7 @@ pub fn spawn_pty_tab(
     let window_cmd_budget = WindowCommandBudget::default();
     let (clipboard_tx, clipboard_rx) = clipboard_channel();
     let (search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-    let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<()>(1);
+    let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
     let (command_event_tx, command_event_rx) = unbounded::<CommandFinishedEvent>();
 
     let repaint_handle_pty = Arc::clone(repaint_handle);
@@ -1037,6 +1126,7 @@ pub fn spawn_pty_tab(
         pty_dead_tx,
         tab_cfg.recording_swap,
         tab_cfg.recording_pane_id,
+        tab_cfg.exit_policy,
         command_event_tx,
         reader_shutdown,
         Arc::clone(&echo_off),
@@ -1067,8 +1157,10 @@ pub fn spawn_pty_tab(
 /// - Publishes snapshots via `ArcSwap` after each batch
 /// - Sends window commands back to the GUI
 ///
-/// The thread exits when the input channel closes (GUI exited), the PTY
-/// read channel closes (shell exited), or the child-exit signal fires.
+/// The thread exits when the input channel closes (GUI exited).  For a pane
+/// that closes on exit it also exits when the PTY read channel closes (shell
+/// exited) or the child-exit signal fires; a held pane instead shows how the
+/// child ended and keeps serving input until the input channel closes.
 // Inherently large: the PTY consumer thread event loop. Each section handles a different
 // signal (PTY read, GUI input, child exit) and must remain together for clarity.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -1079,12 +1171,13 @@ fn spawn_pty_consumer_thread(
     window_cmd_tx: Sender<WindowCommand>,
     clipboard_tx: Sender<String>,
     search_buffer_tx: Sender<SearchCorpus>,
-    child_exit_rx: Option<Receiver<()>>,
+    child_exit_rx: Option<Receiver<ChildExitStatus>>,
     arc_swap: Arc<ArcSwap<TerminalSnapshot>>,
     repaint_handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
-    pty_dead_tx: Sender<()>,
+    pty_dead_tx: Sender<PaneDeath>,
     recording_swap: RecordingSwap,
     recording_pane_id: u32,
+    exit_policy: PaneExitPolicy,
     command_event_tx: Sender<CommandFinishedEvent>,
     reader_shutdown: Arc<AtomicBool>,
     echo_off: Arc<AtomicBool>,
@@ -1178,7 +1271,13 @@ fn spawn_pty_consumer_thread(
 
             let mut emulator = terminal;
 
-            let child_exit = child_exit_rx.unwrap_or_else(crossbeam_channel::never::<()>);
+            // Both are replaced by `never()` once a held pane's child has
+            // ended, so the loop keeps serving `input_rx` without spinning on
+            // exhausted channels.
+            let mut pty_read_rx = pty_read_rx;
+            let mut child_exit =
+                child_exit_rx.unwrap_or_else(crossbeam_channel::never::<ChildExitStatus>);
+            let mut child_life = ChildLife::Running;
 
             // Window commands dropped at their class cap; only
             // used to rate-limit the warning, one total per class.
@@ -1274,12 +1373,30 @@ fn spawn_pty_consumer_thread(
                 }
             };
 
+            // Helper closure: a held pane's child has ended.  Show how it
+            // ended, locally, publish that, and tell the GUI to keep the pane.
+            let hold_pane = |emulator: &mut TerminalEmulator, status: ChildExitStatus| {
+                emulator.handle_incoming_data(&held_exit_bytes(status));
+                post_event(
+                    emulator,
+                    &window_cmd_tx,
+                    &arc_swap,
+                    &repaint_handle,
+                    RepaintRequest::Requested,
+                );
+                let _ = pty_dead_tx.send(PaneDeath::Held);
+                if let Some((proxy, wid)) = repaint_handle.get() {
+                    proxy.request_repaint(*wid);
+                }
+            };
+
             // Helper closure: process a single InputEvent.
             let handle_input =
                 |emulator: &mut TerminalEmulator,
                  msg: std::result::Result<InputEvent, crossbeam_channel::RecvError>,
                  clipboard_tx: &crossbeam_channel::Sender<String>,
-                 search_buffer_tx: &crossbeam_channel::Sender<SearchCorpus>|
+                 search_buffer_tx: &crossbeam_channel::Sender<SearchCorpus>,
+                 child_life: ChildLife|
                  -> InputOutcome {
                     let Ok(event) = msg else {
                         info!("Input channel closed; consumer thread exiting");
@@ -1296,6 +1413,12 @@ fn spawn_pty_consumer_thread(
                     };
 
                     match event {
+                        // The child has ended: nothing reads these, and the
+                        // GUI already closes the pane on input meant for it,
+                        // so one that still arrives is dropped without a PTY
+                        // write or an error.
+                        InputEvent::Key(_) | InputEvent::Reply(_) | InputEvent::FocusChange(_)
+                            if child_life == ChildLife::Ended => {}
                         InputEvent::Resize(w, h, pw, ph) => {
                             // Only ever the last of a run of queued resizes
                             // (`coalesce_queued_resizes`), so the
@@ -1491,17 +1614,37 @@ fn spawn_pty_consumer_thread(
                                 // trailing `post_event` at the bottom of the loop.
                                 None
                             } else {
-                                info!("PTY read channel closed; signaling tab death");
-                                post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
-                                let _ = pty_dead_tx.send(());
-                                if let Some((proxy, wid)) = repaint_handle.get() {
-                                    proxy.request_repaint(*wid);
+                                match exit_policy {
+                                    PaneExitPolicy::Close => {
+                                        info!("PTY read channel closed; signaling tab death");
+                                        post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
+                                        let _ = pty_dead_tx.send(PaneDeath::Closed);
+                                        if let Some((proxy, wid)) = repaint_handle.get() {
+                                            proxy.request_repaint(*wid);
+                                        }
+                                        return;
+                                    }
+                                    PaneExitPolicy::Hold => {
+                                        info!("PTY read channel closed; holding the pane");
+                                        let status = child_exit
+                                            .recv_timeout(HELD_STATUS_WAIT)
+                                            .unwrap_or(ChildExitStatus::Unknown);
+                                        hold_pane(&mut emulator, status);
+                                        pty_read_rx = crossbeam_channel::never::<PtyRead>();
+                                        child_exit = crossbeam_channel::never::<ChildExitStatus>();
+                                        child_life = ChildLife::Ended;
+                                        idle_deadline = idle_deadline_for(
+                                            &emulator,
+                                            CompactionBacklog::Pending,
+                                            IDLE_COMPACTION_INTERVAL,
+                                        );
+                                        continue;
+                                    }
                                 }
-                                return;
                             }
                         }
                         recv(input_rx) -> msg => Some(msg),
-                        recv(child_exit) -> _ => {
+                        recv(child_exit) -> status => {
                             info!("Child process exited; draining remaining PTY output");
                             let drain_deadline = std::time::Duration::from_millis(200);
                             while let Ok(read) = pty_read_rx.recv_timeout(drain_deadline) {
@@ -1510,13 +1653,33 @@ fn spawn_pty_consumer_thread(
                                 );
                             }
 
-                            info!("PTY drain complete; signaling tab death");
-                            post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
-                            let _ = pty_dead_tx.send(());
-                            if let Some((proxy, wid)) = repaint_handle.get() {
-                                proxy.request_repaint(*wid);
+                            match exit_policy {
+                                PaneExitPolicy::Close => {
+                                    info!("PTY drain complete; signaling tab death");
+                                    post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
+                                    let _ = pty_dead_tx.send(PaneDeath::Closed);
+                                    if let Some((proxy, wid)) = repaint_handle.get() {
+                                        proxy.request_repaint(*wid);
+                                    }
+                                    return;
+                                }
+                                PaneExitPolicy::Hold => {
+                                    info!("PTY drain complete; holding the pane");
+                                    hold_pane(
+                                        &mut emulator,
+                                        status.unwrap_or(ChildExitStatus::Unknown),
+                                    );
+                                    pty_read_rx = crossbeam_channel::never::<PtyRead>();
+                                    child_exit = crossbeam_channel::never::<ChildExitStatus>();
+                                    child_life = ChildLife::Ended;
+                                    idle_deadline = idle_deadline_for(
+                                        &emulator,
+                                        CompactionBacklog::Pending,
+                                        IDLE_COMPACTION_INTERVAL,
+                                    );
+                                    continue;
+                                }
                             }
-                            return;
                         }
                         recv(idle_deadline) -> _ => {
                             // Snapshot content is byte-identical after compaction
@@ -1640,7 +1803,13 @@ fn spawn_pty_consumer_thread(
                     // resize, in its original order, through this same path.
                     let CoalescedInput { now, next } = coalesce_queued_resizes(msg, &input_rx);
                     carried_input = next;
-                    match handle_input(&mut emulator, now, &clipboard_tx, &search_buffer_tx) {
+                    match handle_input(
+                        &mut emulator,
+                        now,
+                        &clipboard_tx,
+                        &search_buffer_tx,
+                        child_life,
+                    ) {
                         InputOutcome::Closed => {
                             // The GUI dropped the pane's input channel — the
                             // pane/tab/window is being torn down while the
@@ -2209,7 +2378,7 @@ mod tests {
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
         let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-        let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<()>(1);
+        let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
 
         for event in events {
@@ -2230,6 +2399,7 @@ mod tests {
             pty_dead_tx,
             recording_swap,
             7,
+            PaneExitPolicy::Close,
             command_event_tx,
             Arc::new(AtomicBool::new(false)),
             echo_off,
@@ -2383,6 +2553,291 @@ mod tests {
                 .collect();
             assert_eq!(inputs, vec![(7, expected_recorded)], "echo_off={echo_off}");
         }
+    }
+
+    /// Every endpoint a test needs to drive a headless consumer thread through
+    /// a child exit.
+    struct ExitHarness {
+        input_tx: Sender<InputEvent>,
+        pty_read_tx: Sender<PtyRead>,
+        child_exit_tx: Sender<ChildExitStatus>,
+        arc_swap: Arc<ArcSwap<TerminalSnapshot>>,
+        pty_dead_rx: Receiver<PaneDeath>,
+        write_rx: Receiver<PtyWrite>,
+    }
+
+    /// Start a headless consumer thread with a fake child-exit channel.
+    fn exit_harness(exit_policy: PaneExitPolicy) -> ExitHarness {
+        let (terminal, write_rx) = TerminalEmulator::new_headless(None);
+        let (pty_read_tx, pty_read_rx) = unbounded::<PtyRead>();
+        let (input_tx, input_rx) = unbounded::<InputEvent>();
+        let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
+        let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
+        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
+        let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
+        let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<ChildExitStatus>(1);
+        let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
+
+        spawn_pty_consumer_thread(
+            terminal,
+            pty_read_rx,
+            input_rx,
+            window_cmd_tx,
+            clipboard_tx,
+            search_buffer_tx,
+            Some(child_exit_rx),
+            Arc::clone(&arc_swap),
+            Arc::new(OnceLock::new()),
+            pty_dead_tx,
+            freminal_terminal_emulator::recording::empty_recording_swap(),
+            7,
+            exit_policy,
+            command_event_tx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            WindowCommandBudget::default(),
+        );
+
+        ExitHarness {
+            input_tx,
+            pty_read_tx,
+            child_exit_tx,
+            arc_swap,
+            pty_dead_rx,
+            write_rx,
+        }
+    }
+
+    fn pty_read(text: &str) -> PtyRead {
+        PtyRead {
+            buf: text.as_bytes().to_vec(),
+            read_amount: text.len(),
+        }
+    }
+
+    /// The visible text of a snapshot: every ASCII glyph, in order, with row
+    /// breaks and padding dropped.
+    fn visible_text(snap: &TerminalSnapshot) -> String {
+        snap.visible_chars
+            .iter()
+            .filter_map(|c| match c {
+                freminal_common::buffer_states::tchar::TChar::Ascii(b) if *b != b' ' => {
+                    Some(char::from(*b))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// A held pane drains the child's output, shows the status line in the
+    /// published snapshot, signals `Held`, drops input meant for the child
+    /// (nothing reaches the PTY, the status line included), keeps applying
+    /// resizes, and ends only when the input channel closes.
+    #[test]
+    fn held_pane_shows_the_status_line_and_keeps_serving_input() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        h.pty_read_tx.send(pty_read("hello")).unwrap();
+        h.child_exit_tx.send(ChildExitStatus::Exited(3)).unwrap();
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("hello"), "the final output stays: {text}");
+        assert!(
+            text.contains("[processexitedwithstatus3]"),
+            "the status line is shown: {text}"
+        );
+
+        // Input meant for the child is dropped; the resize behind it is not.
+        h.input_tx.send(InputEvent::Key(b"x".to_vec())).unwrap();
+        h.input_tx
+            .send(InputEvent::Reply(GuiReply::WindowState(
+                WindowStateReport::Normal,
+            )))
+            .unwrap();
+        h.input_tx.send(InputEvent::FocusChange(true)).unwrap();
+        h.input_tx.send(resize(100)).unwrap();
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Resize(size)) => {
+                    assert_eq!(size.width, 100);
+                    break;
+                }
+                Ok(PtyWrite::ApplyPendingResize) => {}
+                other => panic!("a held pane must write nothing but the resize: {other:?}"),
+            }
+        }
+
+        // No second death signal, and the thread ends with the input channel.
+        assert!(h.pty_dead_rx.try_recv().is_err());
+        drop(h.input_tx);
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    panic!("the held pane's thread must end when the input channel closes")
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// When the read channel closes before the child-exit message, the held
+    /// pane waits for the status instead of reporting it unknown.
+    #[test]
+    fn held_pane_waits_for_the_status_when_the_read_channel_closes_first() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        h.pty_read_tx.send(pty_read("bye")).unwrap();
+        drop(h.pty_read_tx);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        h.child_exit_tx.send(ChildExitStatus::Exited(9)).unwrap();
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("bye"), "{text}");
+        assert!(text.contains("[processexitedwithstatus9]"), "{text}");
+    }
+
+    /// With no status arriving, the held pane falls back to the unknown line
+    /// after its bounded wait.
+    #[test]
+    fn held_pane_without_a_status_shows_the_unknown_line() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        drop(h.pty_read_tx);
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("[processexited]"), "{text}");
+        // Keeps the sender alive until here so the wait really timed out.
+        drop(h.child_exit_tx);
+    }
+
+    /// The status line is readable and dim whatever the program left behind:
+    /// reverse video, colour, concealed text, DEC special graphics designated
+    /// and shifted out, and a control sequence cut off in the middle.
+    #[test]
+    fn held_line_is_plain_dim_ascii_after_a_program_leaves_a_messy_state() {
+        use freminal_common::buffer_states::cursor::StateColors;
+        use freminal_common::buffer_states::fonts::{
+            BlinkState, FontDecorationFlags, FontDecorations, FontWeight,
+        };
+        use freminal_common::buffer_states::tchar::TChar;
+
+        let h = exit_harness(PaneExitPolicy::Hold);
+        // Reverse, red, concealed, DEC special graphics in G0 and G1 with G1
+        // shifted out (so letters would become line-drawing glyphs), a glyph,
+        // then the start of a CSI sequence that is never finished.
+        h.pty_read_tx
+            .send(pty_read("\x1b[7m\x1b[31m\x1b[8m\x1b(0\x1b)0\x0eqq\x1b[3"))
+            .unwrap();
+        h.child_exit_tx.send(ChildExitStatus::Exited(3)).unwrap();
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+
+        let snap = h.arc_swap.load();
+        let text = visible_text(&snap);
+        assert!(
+            text.ends_with("[processexitedwithstatus3]"),
+            "the line reads as plain ASCII: {text}"
+        );
+
+        let ascii = |c: &TChar, want: u8| matches!(c, TChar::Ascii(b) if *b == want);
+        let start = snap
+            .visible_chars
+            .iter()
+            .position(|c| ascii(c, b'['))
+            .expect("the status line is on screen");
+        let end = snap
+            .visible_chars
+            .iter()
+            .position(|c| ascii(c, b']'))
+            .expect("the status line is on screen");
+
+        let mut dim = FontDecorationFlags::empty();
+        dim.insert(FontDecorations::Faint);
+        for index in start..=end {
+            let tag = snap
+                .visible_tags
+                .iter()
+                .find(|t| t.start <= index && index < t.end)
+                .expect("every cell has a tag");
+            assert_eq!(tag.colors, StateColors::default(), "cell {index}");
+            assert_eq!(tag.font_weight, FontWeight::Normal, "cell {index}");
+            assert_eq!(tag.font_decorations, dim, "cell {index}: only dim");
+            assert_eq!(tag.blink, BlinkState::None, "cell {index}");
+        }
+    }
+
+    /// A signal death is shown with the signal's name.
+    #[cfg(unix)]
+    #[test]
+    fn held_pane_names_the_signal() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        h.child_exit_tx
+            .send(ChildExitStatus::Signalled(15))
+            .unwrap();
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("[processexitedwithsignalSIGTERM]"), "{text}");
+    }
+
+    /// A `Close` pane behaves as before: `Closed` is signalled, the thread
+    /// ends without waiting for the input channel, and no status line is added.
+    #[test]
+    fn closing_pane_signals_closed_and_ends_on_child_exit() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.pty_read_tx.send(pty_read("hello")).unwrap();
+        h.child_exit_tx.send(ChildExitStatus::Exited(3)).unwrap();
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Closed));
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("hello"), "{text}");
+        assert!(!text.contains("processexited"), "{text}");
+        // The thread ended with the input channel still open.
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    panic!("a closing pane's thread must end on child exit")
+                }
+                Ok(_) => {}
+            }
+        }
+        drop(h.input_tx);
+    }
+
+    /// Same, when the read channel closes first.
+    #[test]
+    fn closing_pane_signals_closed_when_the_read_channel_closes() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        drop(h.pty_read_tx);
+
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Closed));
+        drop(h.child_exit_tx);
+        drop(h.input_tx);
+    }
+
+    #[test]
+    fn startup_exit_policy_follows_hold() {
+        assert_eq!(
+            startup_pane_exit_policy(&parsed_args(&["freminal"])),
+            PaneExitPolicy::Close
+        );
+        assert_eq!(
+            startup_pane_exit_policy(&parsed_args(&["freminal", "--hold"])),
+            PaneExitPolicy::Hold
+        );
+        assert_eq!(
+            startup_pane_exit_policy(&parsed_args(&["freminal", "--hold", "-e", "btop"])),
+            PaneExitPolicy::Hold
+        );
+        assert_eq!(
+            startup_pane_exit_policy(&parsed_args(&["freminal", "btop"])),
+            PaneExitPolicy::Close
+        );
+        assert_eq!(additional_pane_exit_policy(), PaneExitPolicy::Close);
     }
 
     fn report_command() -> WindowCommand {
@@ -2634,7 +3089,7 @@ mod tests {
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
         let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-        let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<()>(1);
+        let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
         let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
         let budget = WindowCommandBudget::default();
 
@@ -2651,6 +3106,7 @@ mod tests {
             pty_dead_tx,
             freminal_terminal_emulator::recording::empty_recording_swap(),
             7,
+            PaneExitPolicy::Close,
             command_event_tx,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),

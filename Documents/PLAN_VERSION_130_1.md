@@ -6494,6 +6494,15 @@ is unchanged; the GUI gate closes a held pane on a typed key and a paste, keeps 
 working, and drops a mouse report without closing; `--hold` parse tests including the
 xdg-terminal-exec order; without `--hold` behaviour is unchanged.
 
+Done (2026-12-06): `ChildExitStatus` (watcher -> consumer thread, `signal_number` in
+portable-pty, nix `signal` unix-only), `PaneExitPolicy` / `PaneDeath` / `PaneLife` with one
+gate (`PaneLife::gate_input`); the held pane is the first pane of the first tab of the startup
+window whatever the startup source. Review fixes: close requests a follow-up frame; the status
+line resets SGR and charset (CAN, SGR 0, `ESC ( B`, SI) before SGR 2; a held pane's mouse
+tracking is treated as off (local selection works); alternate-screen wheel arrows are dropped
+on a held pane without closing it. A program that exits on the alternate screen leaves it
+shown: that is the final output the maintainer decision keeps.
+
 #### 154.C1 — `--layout` positionals become the command (pre-existing)
 
 Surface: 154.2 recon (2026-12-06). Impact: `freminal --layout dev ~/proj` runs `~/proj` as the

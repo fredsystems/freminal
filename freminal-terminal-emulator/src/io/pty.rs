@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{collections::HashMap, io::Write, path::Path, path::PathBuf};
 
+use super::child_exit_status::ChildExitStatus;
 use super::shell_features::{SudoTerminfo, apply_shell_features_env};
 use super::term_program_env::TermProgramEnv;
 use super::{PtyRead, PtyWrite};
@@ -78,9 +79,9 @@ pub struct FreminalPtyInputOutput {
     /// drops the `PtyRead` sender, which is sufficient.  On Windows the `ConPTY`
     /// keeps the read pipe open after the child exits, so the reader thread
     /// blocks indefinitely.  A dedicated watcher thread calls `child.wait()`
-    /// and sends `()` here when the child exits, giving the consumer thread a
-    /// reliable cross-platform shutdown signal.
-    pub child_exit_rx: Receiver<()>,
+    /// and sends the child's [`ChildExitStatus`] here when it exits, giving the consumer thread a
+    /// reliable cross-platform shutdown signal, carrying how the child ended.
+    pub child_exit_rx: Receiver<ChildExitStatus>,
     /// Shared atomic flag reflecting whether the PTY slave currently has
     /// `ECHO` disabled (i.e. a password prompt is active).
     ///
@@ -360,8 +361,8 @@ pub enum PtyInitError {
 /// The result of [`run_terminal`], bundling all values that the caller
 /// needs after the PTY threads are launched.
 pub struct RunTerminalResult {
-    /// Receives `()` when the child process exits.
-    pub child_exit_rx: Receiver<()>,
+    /// Receives how the child ended when the child process exits.
+    pub child_exit_rx: Receiver<ChildExitStatus>,
     /// Shared atomic flag reflecting whether the PTY slave currently has
     /// `ECHO` disabled.
     ///
@@ -983,20 +984,22 @@ pub fn run_terminal(
     // ConPTY keeps the read pipe open after the child exits so the
     // reader blocks indefinitely.  This watcher provides a reliable
     // cross-platform "child exited" signal.
-    let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<()>(1);
+    let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<ChildExitStatus>(1);
     std::thread::Builder::new()
         .name(format!("freminal-child-watcher-{pane_id}"))
         .spawn(move || {
             // `child.wait()` blocks until the child process exits.
-            match child.wait() {
+            let exit = match child.wait() {
                 Ok(status) => {
                     info!("Child process exited with status: {status:?}");
+                    ChildExitStatus::from_exit_status(&status)
                 }
                 Err(e) => {
                     error!("Failed to wait on child process: {e}");
+                    ChildExitStatus::Unknown
                 }
-            }
-            let _ = child_exit_tx.send(());
+            };
+            let _ = child_exit_tx.send(exit);
         })
         .map_err(|e| PtyInitError::Spawn(format!("spawn child-watcher thread: {e}")))?;
 
@@ -2051,7 +2054,7 @@ mod shell_integration_injection_tests {
 #[cfg(all(test, unix))]
 mod echo_off_event_driven_tests {
     use super::{PtySpawnConfig, PtyWrite, ReplyQueue, RunTerminalResult, run_terminal};
-    use crate::io::{PtyRead, SudoTerminfo, TermProgramEnv};
+    use crate::io::{ChildExitStatus, PtyRead, SudoTerminfo, TermProgramEnv};
     use freminal_common::{pty_write::FreminalTerminalSize, term_name::TermName};
     use nix::errno::Errno;
     use nix::sys::signal::{Signal, kill};
@@ -2083,7 +2086,7 @@ mod echo_off_event_driven_tests {
     // replaced by the sleeper and the pid this signals is the sleeper's.
     struct SpawnedChild {
         pid: Pid,
-        exit_rx: crossbeam_channel::Receiver<()>,
+        exit_rx: crossbeam_channel::Receiver<ChildExitStatus>,
         reaped: bool,
     }
 

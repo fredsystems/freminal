@@ -19,6 +19,9 @@
 //! snapshots via `ArcSwap`.
 
 pub(crate) mod copy_request;
+mod pane_life;
+
+pub use pane_life::{PaneExit, PaneInputGate, PaneLife};
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -33,7 +36,7 @@ use freminal_common::geometry::{Point, Rect, point};
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
-use super::pty::{CommandFinishedEvent, WindowCommandBudget};
+use super::pty::{CommandFinishedEvent, PaneDeath, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
 use super::terminal::RenderState;
 use super::title_stack::TitleStack;
@@ -164,10 +167,15 @@ pub struct Pane {
 
     /// Signals that this pane's PTY process has exited.
     ///
-    /// The PTY consumer thread sends `()` when the child exits or the PTY read
-    /// channel closes. The GUI polls this to close the pane (or the whole
-    /// tab when it is the last remaining pane).
-    pub pty_dead_rx: Receiver<()>,
+    /// The PTY consumer thread sends a [`PaneDeath`] when the child exits or
+    /// the PTY read channel closes. The GUI polls this (through
+    /// [`Pane::poll_exit`]) to close the pane (or the whole tab when it is the
+    /// last remaining pane), or to keep it open when it is held.
+    pub pty_dead_rx: Receiver<PaneDeath>,
+
+    /// Whether the pane's child is running, ended with the pane held open, or
+    /// the user asked to close a held pane.  See [`PaneLife`].
+    pub life: PaneLife,
 
     /// Pane title, set by OSC 0/2 escape sequences.
     ///
@@ -325,6 +333,7 @@ impl Pane {
             clipboard_rx: channels.clipboard_rx,
             search_buffer_rx: channels.search_buffer_rx,
             pty_dead_rx: channels.pty_dead_rx,
+            life: PaneLife::Running,
             title,
             bell_active: false,
             title_stack: TitleStack::new(),
@@ -1754,6 +1763,7 @@ mod tests {
             clipboard_rx,
             search_buffer_rx,
             pty_dead_rx,
+            life: PaneLife::Running,
             title: title.to_owned(),
             bell_active: false,
             title_stack: TitleStack::new(),

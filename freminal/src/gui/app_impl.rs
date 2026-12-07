@@ -1058,6 +1058,7 @@ impl freminal_windowing::App for FreminalGui {
                 &repaint_handle,
                 initial_size,
                 super::pty::PtyTabConfig {
+                    exit_policy: super::pty::additional_pane_exit_policy(),
                     program: super::pty::additional_pane_program(),
                     cwd: None,
                     shell_override: None,
@@ -3220,6 +3221,7 @@ impl freminal_windowing::App for FreminalGui {
                             &key_broadcast_targets,
                             &present_region_for_panes,
                             split_border_hover,
+                            &mut pane.life,
                         )
                     });
                 #[cfg(feature = "frame-profiling")]
@@ -3304,6 +3306,7 @@ impl freminal_windowing::App for FreminalGui {
                             &pane_snap,
                             super_pressed,
                             &key_broadcast_targets,
+                            &mut pane.life,
                         );
                     }
                 }
@@ -3343,18 +3346,28 @@ impl freminal_windowing::App for FreminalGui {
                         }
                         PaletteAction::Submit(text) => {
                             let len = text.len();
-                            let ok = crate::gui::command_history::send_command_text(
-                                &pane.input_tx,
-                                &text,
-                            );
-                            if !ok {
-                                crate::gui::command_history::log_submit_failure(pane_id, len);
+                            // A recalled command is input meant for the
+                            // program: a held pane closes instead of
+                            // receiving it.
+                            if pane.gate_input() == crate::gui::panes::PaneInputGate::Send {
+                                let ok = crate::gui::command_history::send_command_text(
+                                    &pane.input_tx,
+                                    &text,
+                                );
+                                if !ok {
+                                    crate::gui::command_history::log_submit_failure(pane_id, len);
+                                }
                             }
                             pane.view_state.command_history.close();
                             crate::gui::command_history::log_close(pane_id);
                         }
                     }
                 }
+
+                // A key, drop or recalled command for a held pane's ended
+                // program marked it to close above; the next frame closes it,
+                // so make sure that frame runs.
+                win.follow_up.request_for_held_close(pane.life);
 
                 // Focus transfer: a non-active pane is focused either
                 // by an explicit left-click or (when focus-follows-mouse is
@@ -4687,6 +4700,11 @@ impl freminal_windowing::App for FreminalGui {
         let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(pane_id) else {
             return;
         };
+        // A held pane's child has ended: motion reports are dropped, and
+        // unlike keys they never close the pane.
+        if !pane.life.accepts_reports() {
+            return;
+        }
         let snap = pane.arc_swap.load();
         crate::gui::terminal::pty_mouse_report::maybe_send_immediate_motion_report(
             &mut pane.view_state,
@@ -4966,6 +4984,7 @@ impl FreminalGui {
             &repaint_handle,
             initial_size,
             super::pty::PtyTabConfig {
+                exit_policy: super::pty::startup_pane_exit_policy(&self.args),
                 program: super::pty::startup_pane_program(&self.args),
                 cwd: first_tab_cwd.as_deref(),
                 shell_override: None,

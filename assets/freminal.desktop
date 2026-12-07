@@ -11,3 +11,4 @@ StartupWMClass=freminal
 X-TerminalArgExec=-e
 X-TerminalArgDir=--working-directory
 X-TerminalArgAppId=--app-id
+X-TerminalArgHold=--hold

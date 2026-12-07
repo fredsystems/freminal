@@ -136,7 +136,7 @@ fn make_bench_pane(id: PaneId) -> Pane {
     let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded::<WindowCommand>();
     let (_clipboard_tx, clipboard_rx) = crossbeam_channel::unbounded::<String>();
     let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::unbounded::<SearchCorpus>();
-    let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::unbounded::<()>();
+    let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::unbounded();
     let (_command_event_tx, command_event_rx) =
         crossbeam_channel::unbounded::<CommandFinishedEvent>();
 

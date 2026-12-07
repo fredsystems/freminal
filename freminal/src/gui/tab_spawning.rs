@@ -96,6 +96,7 @@ impl FreminalGui {
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                exit_policy: pty::additional_pane_exit_policy(),
                 program: pty::additional_pane_program(),
                 cwd: cwd_path,
                 shell_override: None,
@@ -227,6 +228,7 @@ impl FreminalGui {
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                exit_policy: pty::additional_pane_exit_policy(),
                 program: pty::additional_pane_program(),
                 cwd: cwd_path,
                 shell_override: None,
@@ -335,6 +337,7 @@ impl FreminalGui {
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
         initial_size: freminal_common::pty_write::FreminalTerminalSize,
+        exit_policy: pty::PaneExitPolicy,
     ) -> Option<panes::Pane> {
         let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(false))
             .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
@@ -392,6 +395,7 @@ impl FreminalGui {
             repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                exit_policy,
                 program: pty::additional_pane_program(),
                 cwd,
                 shell_override,

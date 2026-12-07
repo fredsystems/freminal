@@ -3156,6 +3156,9 @@ impl FreminalTerminalWidget {
     /// - `key_broadcast_targets` — input senders of the other panes to mirror
     ///   keyboard input to when broadcast mode is active; empty when
     ///   broadcast is off or this is not the active pane.
+    /// - `pane_life` — the pane's life state. Input meant for the child (keys,
+    ///   text, dropped files) goes through its `gate_input`, so a held pane
+    ///   (child ended) is marked to close instead of being sent anything.
     ///
     /// Returns `(left_mouse_button_pressed, copy_notice, deferred_actions)`.
     /// `copy_notice` is `CopyNotice::Copied` iff a link was copied to the
@@ -3199,6 +3202,7 @@ impl FreminalTerminalWidget {
         key_broadcast_targets: &[Sender<InputEvent>],
         present_region: &Arc<Mutex<freminal_windowing::PresentRegion>>,
         split_border_hover: SplitBorderHover,
+        pane_life: &mut crate::gui::panes::PaneLife,
     ) -> (
         bool,
         CopyNotice,
@@ -3548,6 +3552,7 @@ impl FreminalTerminalWidget {
                     snap,
                     input_tx,
                     view_state,
+                    pane_life,
                     character_size_x: logical_cell_w,
                     character_size_y: logical_cell_h,
                     pixels_per_point: ppp,
@@ -5344,7 +5349,7 @@ impl FreminalTerminalWidget {
         }
 
         // ── Drag-and-drop ────────────────────────────────────────────
-        handle_file_drop(ui, terminal_rect, input_tx);
+        handle_file_drop(ui, terminal_rect, input_tx, pane_life);
 
         // ── Right-click context menu ─────────────────────────────────
         render_context_menu(
@@ -5918,7 +5923,12 @@ fn dropped_files_payload<'a>(paths: impl IntoIterator<Item = &'a std::path::Path
 ///
 /// **Hover:** Draws a semi-transparent overlay with a "Drop files here" label
 /// while files are being dragged over the terminal area.
-fn handle_file_drop(ui: &Ui, terminal_rect: Rect, input_tx: &Sender<InputEvent>) {
+fn handle_file_drop(
+    ui: &Ui,
+    terminal_rect: Rect,
+    input_tx: &Sender<InputEvent>,
+    pane_life: &mut crate::gui::panes::PaneLife,
+) {
     // Only handle drops/hovers when the pointer is over the terminal area.
     // `raw.dropped_files` / `raw.hovered_files` are window-global, so without
     // this gate a drop on the menu bar or settings modal would inject paths.
@@ -5932,7 +5942,9 @@ fn handle_file_drop(ui: &Ui, terminal_rect: Rect, input_tx: &Sender<InputEvent>)
     let dropped_files = ui.ctx().input(|i| i.raw.dropped_files.clone());
     if pointer_over_terminal && !dropped_files.is_empty() {
         let payload = dropped_files_payload(dropped_files.iter().map(|file| file.path()));
-        if !payload.is_empty() {
+        // Dropped paths are input meant for the program: a held pane closes
+        // instead of receiving them.
+        if !payload.is_empty() && pane_life.gate_input() == crate::gui::panes::PaneInputGate::Send {
             send_or_log!(
                 input_tx,
                 InputEvent::Key(payload.into_bytes()),

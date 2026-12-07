@@ -222,6 +222,7 @@ freminal [OPTIONS] [COMMAND]...
 | `--working-directory <DIR>`   | Directory the first tab starts in                                       |
 | `--layout <NAME>`             | Layout to load on startup; trailing arguments are its `$1`, `$2`        |
 | `--app-id <ID>`               | Window app id / WM_CLASS of every terminal window (default: `freminal`) |
+| `--hold`                      | Keep the first pane open after its program exits; any key closes it     |
 | `--shell <PATH>`              | Shell to run (overrides config file and default shell)                  |
 | `--config <PATH>`             | Path to a TOML config file (overrides default config search)            |
 | `--recording-path <PATH>`     | Path to write a session recording                                       |
@@ -240,21 +241,31 @@ freminal -e nvim -u NONE file.txt     # same, in the form launchers use
 freminal --shell /bin/zsh             # override shell
 freminal --layout dev ~/proj          # load the "dev" layout; ~/proj is its $1
 freminal --app-id btop -e btop        # window class "btop" for compositor rules
+freminal --hold -e make test          # keep the output on screen after make exits
 freminal --recording-path ~/rec.frec  # record this session to disk
 ```
 
 `-e` is the form application launchers, `$TERMINAL` and `x-terminal-emulator`
 callers use to open `Terminal=true` desktop entries (btop, yazi, nvim, ...). The
 desktop entry also declares `X-TerminalArgExec=-e`,
-`X-TerminalArgDir=--working-directory` and `X-TerminalArgAppId=--app-id`, so
-launchers that follow the
+`X-TerminalArgDir=--working-directory`, `X-TerminalArgAppId=--app-id` and
+`X-TerminalArgHold=--hold`, so launchers that follow the
 [xdg-terminal-exec](https://github.com/Vladimir-csp/xdg-terminal-exec) spec
-know how to pass a command, a start directory and a window app id to Freminal.
+know how to pass a command, a start directory, a window app id and a request to
+keep the terminal open to Freminal.
 
 `--app-id` sets the Wayland `app_id` and the X11 `WM_CLASS` of every terminal
 window Freminal opens (the Settings window keeps its own id). Compositor window
 rules and taskbar grouping can then treat each TUI application, such as btop,
 as its own application. It has no effect on macOS or Windows.
+
+`--hold` keeps the first pane open after its program exits: the pane keeps its
+final output and shows a dim `[process exited with status N]` line (or the
+signal that ended the program, such as `SIGTERM`). Any key or paste then closes
+the pane; Freminal's own shortcuts (copy, scroll, search, new tab, ...) keep
+working while it is held. No shell is started in its place. It applies to the
+first pane only, so new tabs, splits and new windows close when their program
+exits.
 
 A command runs only in the first pane. New tabs, splits and new windows open
 your shell (honouring `--shell` and the config) rather than running the command

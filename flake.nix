@@ -117,13 +117,14 @@
             };
 
             # xdg-terminal-exec spec: the flags launchers opening Terminal=true
-            # entries use for the command, the start directory and the window
-            # app id (vicinae, xdg-terminal-exec, GLib). Keep in sync with
-            # assets/freminal.desktop.
+            # entries use for the command, the start directory, the window
+            # app id and keeping the terminal open (vicinae, xdg-terminal-exec,
+            # GLib). Keep in sync with assets/freminal.desktop.
             extraConfig = {
               "X-TerminalArgExec" = "-e";
               "X-TerminalArgDir" = "--working-directory";
               "X-TerminalArgAppId" = "--app-id";
+              "X-TerminalArgHold" = "--hold";
             };
           };
 

@@ -107,6 +107,7 @@ pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<In
         clipboard_rx,
         search_buffer_rx,
         pty_dead_rx,
+        life: crate::gui::panes::PaneLife::Running,
         command_event_rx,
         recent_commands: std::collections::VecDeque::new(),
         history_seed: crate::gui::shell_history::new_seeded_history(),

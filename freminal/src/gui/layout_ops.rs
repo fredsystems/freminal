@@ -23,6 +23,27 @@ pub(super) type FirstWindowPrealloc = (
     Arc<Mutex<renderer::WindowPostRenderer>>,
 );
 
+/// Which tab a layout builds and what its first pane does when its program
+/// exits.  Only the startup tab's first pane can be held.
+pub(super) struct NewTabSpec {
+    pub(super) id: tabs::TabId,
+    pub(super) first_pane_exit: super::pty::PaneExitPolicy,
+}
+
+/// What the first pane of a layout window does when its program exits.
+///
+/// Only the startup window, the one built from the pre-allocated handles, can
+/// hold its first pane (`--hold`); every other window built from a layout
+/// closes its panes on exit.
+fn first_pane_exit_policy(
+    args: &freminal_common::args::Args,
+    prealloc: Option<&FirstWindowPrealloc>,
+) -> super::pty::PaneExitPolicy {
+    prealloc.map_or_else(super::pty::additional_pane_exit_policy, |_| {
+        super::pty::startup_pane_exit_policy(args)
+    })
+}
+
 // ── Layout helpers ────────────────────────────────────────────────────────────
 
 /// Convert a `LayoutSplitDirection` to a `panes::SplitDirection`.
@@ -104,6 +125,7 @@ impl FreminalGui {
                     repaint_handle,
                     window_post,
                     initial_size.clone(),
+                    super::pty::additional_pane_exit_policy(),
                 )?;
                 let id = pane.id;
                 if leaf.active {
@@ -172,7 +194,7 @@ impl FreminalGui {
     pub(super) fn build_tab_from_resolved(
         &self,
         resolved_tab: &freminal_common::layout::ResolvedTab,
-        tab_id: tabs::TabId,
+        spec: &NewTabSpec,
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
         initial_size: &freminal_common::pty_write::FreminalTerminalSize,
@@ -188,6 +210,7 @@ impl FreminalGui {
             repaint_handle,
             window_post,
             initial_size.clone(),
+            spec.first_pane_exit,
         )?;
 
         let root_id = root_spawned.id;
@@ -206,7 +229,7 @@ impl FreminalGui {
         );
 
         // Build the tab with the root pane.
-        let mut tab = tabs::Tab::new(tab_id, root_spawned);
+        let mut tab = tabs::Tab::new(spec.id, root_spawned);
         if let Some(title) = resolved_tab.title.as_deref() {
             // `title` is an author seed for the OSC (shell-asserted) title; it
             // is overridden once the PTY asserts a real title.
@@ -538,6 +561,7 @@ impl FreminalGui {
                 &repaint_handle,
                 &window_post,
                 &initial_size,
+                super::pty::additional_pane_exit_policy(),
             );
             all_commands.extend(cmds);
 
@@ -580,6 +604,7 @@ impl FreminalGui {
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
         initial_size: &freminal_common::pty_write::FreminalTerminalSize,
+        first_pane_exit: super::pty::PaneExitPolicy,
     ) -> (Option<tabs::TabManager>, Vec<(panes::PaneId, String)>) {
         let mut commands: Vec<(panes::PaneId, String)> = Vec::new();
 
@@ -596,9 +621,18 @@ impl FreminalGui {
             } else {
                 tabs::TabId::offset(u64::try_from(i).unwrap_or(u64::MAX))
             };
+            // Only the first pane of the first tab can be held.
+            let spec = NewTabSpec {
+                id: tab_id,
+                first_pane_exit: if i == 0 {
+                    first_pane_exit
+                } else {
+                    super::pty::additional_pane_exit_policy()
+                },
+            };
             if let Some((mut tab, active_pane)) = self.build_tab_from_resolved(
                 resolved_tab,
-                tab_id,
+                &spec,
                 repaint_handle,
                 window_post,
                 initial_size,
@@ -663,6 +697,7 @@ impl FreminalGui {
         );
 
         let is_first_window = prealloc.is_some();
+        let first_pane_exit = first_pane_exit_policy(&self.args, prealloc.as_ref());
         let (repaint_handle, window_post) = if let Some((rh, wp)) = prealloc {
             // First window: the repaint handle was allocated before the
             // event loop started and has not yet been populated.  Install
@@ -696,6 +731,7 @@ impl FreminalGui {
             &repaint_handle,
             &window_post,
             &initial_size,
+            first_pane_exit,
         );
         let tab_mgr = tab_mgr_opt?;
 
@@ -795,11 +831,47 @@ impl FreminalGui {
 
 #[cfg(test)]
 mod tests {
-    use super::{FreminalGui, send_startup_command};
+    use super::{FirstWindowPrealloc, FreminalGui, first_pane_exit_policy, send_startup_command};
     use crate::gui::panes::PaneId;
+    use crate::gui::pty::PaneExitPolicy;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::config::Config;
     use freminal_terminal_emulator::io::InputEvent;
+
+    fn startup_window_handles() -> FirstWindowPrealloc {
+        (
+            std::sync::Arc::new(std::sync::OnceLock::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                crate::gui::renderer::WindowPostRenderer::new(),
+            )),
+        )
+    }
+
+    fn args(argv: &[&str]) -> freminal_common::args::Args {
+        use clap::Parser;
+        freminal_common::args::Args::parse_from(argv)
+    }
+
+    /// Only the startup window (built from the pre-allocated handles) holds
+    /// its first pane under `--hold`; a later layout window never does, and
+    /// without `--hold` nothing is held.
+    #[test]
+    fn only_the_startup_layout_window_holds_its_first_pane() {
+        let held = args(&["freminal", "--hold"]);
+        let plain = args(&["freminal"]);
+        let handles = startup_window_handles();
+
+        assert_eq!(
+            first_pane_exit_policy(&held, Some(&handles)),
+            PaneExitPolicy::Hold
+        );
+        assert_eq!(first_pane_exit_policy(&held, None), PaneExitPolicy::Close);
+        assert_eq!(
+            first_pane_exit_policy(&plain, Some(&handles)),
+            PaneExitPolicy::Close
+        );
+        assert_eq!(first_pane_exit_policy(&plain, None), PaneExitPolicy::Close);
+    }
 
     /// A startup command reaches the pane's input channel as a single
     /// `InputEvent::Key` carrying the exact bytes plus a trailing newline.

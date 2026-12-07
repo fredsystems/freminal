@@ -433,6 +433,63 @@ fn xdg_terminal_exec_order_with_app_id() {
 }
 
 #[test]
+fn hold_defaults_to_off() {
+    let args = parse_from(["freminal"]).unwrap();
+    assert!(!args.hold);
+}
+
+#[test]
+fn hold_flag_is_parsed() {
+    let args = parse_from(["freminal", "--hold"]).unwrap();
+    assert!(args.hold);
+}
+
+#[test]
+fn hold_rejects_a_value() {
+    assert!(parse_from(["freminal", "--hold=true"]).is_err());
+}
+
+#[test]
+fn xdg_terminal_exec_order_with_hold() {
+    // The order xdg-terminal-exec builds with every key present: app id, dir,
+    // hold, then the -e command.
+    let args = parse_folded([
+        "freminal",
+        "--app-id",
+        "x",
+        "--working-directory",
+        "/tmp",
+        "--hold",
+        "-e",
+        "btop",
+    ])
+    .unwrap();
+    assert!(args.hold);
+    assert_eq!(args.window_app_id(), "x");
+    assert_eq!(
+        args.working_directory.as_deref(),
+        Some(std::path::Path::new("/tmp"))
+    );
+    assert_eq!(args.command, vec!["btop"]);
+}
+
+#[test]
+fn hold_after_execute_belongs_to_the_command() {
+    // `-e` swallows everything after it, so a trailing `--hold` is part of the
+    // command and does not hold the pane.
+    let args = parse_folded(["freminal", "-e", "cmd", "--hold"]).unwrap();
+    assert_eq!(args.command, vec!["cmd", "--hold"]);
+    assert!(!args.hold);
+}
+
+#[test]
+fn hold_combines_with_a_positional_command() {
+    let args = parse_from(["freminal", "--hold", "btop"]).unwrap();
+    assert!(args.hold);
+    assert_eq!(args.command, vec!["btop"]);
+}
+
+#[test]
 fn app_id_after_execute_belongs_to_the_command() {
     // `-e` swallows everything after it, so a trailing `--app-id` is part of
     // the command and does not set the window app id.

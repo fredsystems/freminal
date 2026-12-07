@@ -495,14 +495,14 @@ impl TerminalEmulator {
 
     /// Return the child-exit receiver from the PTY I/O layer.
     ///
-    /// Returns `Some(Receiver<()>)` in normal mode (where a real PTY child
+    /// Returns `Some(Receiver<ChildExitStatus>)` in normal mode (where a real PTY child
     /// process exists) or `None` in headless/benchmark/playback mode.
     ///
     /// Used by `main.rs` to add a third arm to the `select!` loop so the
     /// consumer thread can detect child exit on platforms (Windows) where the
     /// PTY read pipe does not close when the child exits.
     #[must_use]
-    pub fn child_exit_rx(&self) -> Option<crossbeam_channel::Receiver<()>> {
+    pub fn child_exit_rx(&self) -> Option<crossbeam_channel::Receiver<crate::io::ChildExitStatus>> {
         self.pty_io.as_ref().map(|io| io.child_exit_rx.clone())
     }
 

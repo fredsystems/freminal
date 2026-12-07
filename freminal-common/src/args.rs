@@ -63,6 +63,17 @@ pub struct Args {
     #[arg(long = "app-id", value_name = "ID")]
     pub app_id: Option<String>,
 
+    /// Keep the first pane open after its program exits.
+    ///
+    /// The pane keeps its final output and shows a dim
+    /// `[process exited with status N]` line (or the signal that ended the
+    /// program); any key or paste then closes it. No shell is started in its
+    /// place. Applies to the first pane only: new tabs, splits and windows close
+    /// when their program exits. Launchers that follow xdg-terminal-exec pass
+    /// it for desktop entries that ask to keep the terminal open.
+    #[arg(long = "hold")]
+    pub hold: bool,
+
     /// Path to write a FREC v2 recording file.
     ///
     /// When specified, all PTY I/O, keyboard/mouse input, and topology events

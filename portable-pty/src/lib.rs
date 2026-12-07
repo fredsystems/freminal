@@ -237,13 +237,18 @@ pub trait SlavePty {
 pub struct ExitStatus {
     code: u32,
     signal: Option<String>,
+    signal_number: Option<i32>,
 }
 
 impl ExitStatus {
     /// Construct an `ExitStatus` from a process return code
     #[must_use]
     pub const fn with_exit_code(code: u32) -> Self {
-        Self { code, signal: None }
+        Self {
+            code,
+            signal: None,
+            signal_number: None,
+        }
     }
 
     /// Construct an `ExitStatus` from a signal name
@@ -252,6 +257,7 @@ impl ExitStatus {
         Self {
             code: 1,
             signal: Some(signal.to_string()),
+            signal_number: None,
         }
     }
 
@@ -275,6 +281,18 @@ impl ExitStatus {
     pub fn signal(&self) -> Option<&str> {
         self.signal.as_deref()
     }
+
+    /// Returns the number of the signal that terminated the process, when it
+    /// is known.
+    ///
+    /// Only a status converted from a Unix [`std::process::ExitStatus`] that
+    /// reports a signal carries one; statuses built with
+    /// [`ExitStatus::with_exit_code`] or [`ExitStatus::with_signal`], and every
+    /// status on other platforms, return `None`.
+    #[must_use]
+    pub const fn signal_number(&self) -> Option<i32> {
+        self.signal_number
+    }
 }
 
 impl From<std::process::ExitStatus> for ExitStatus {
@@ -284,6 +302,7 @@ impl From<std::process::ExitStatus> for ExitStatus {
             use std::os::unix::process::ExitStatusExt;
 
             if let Some(signal) = status.signal() {
+                let signal_number = signal;
                 let signame = unsafe { libc::strsignal(signal) };
                 let signal = if signame.is_null() {
                     format!("Signal {signal}")
@@ -295,6 +314,7 @@ impl From<std::process::ExitStatus> for ExitStatus {
                 return Self {
                     code: status.code().map_or(1, i32::cast_unsigned),
                     signal: Some(signal),
+                    signal_number: Some(signal_number),
                 };
             }
         }
@@ -303,7 +323,11 @@ impl From<std::process::ExitStatus> for ExitStatus {
             .code()
             .map_or_else(|| u32::from(!status.success()), i32::cast_unsigned);
 
-        Self { code, signal: None }
+        Self {
+            code,
+            signal: None,
+            signal_number: None,
+        }
     }
 }
 
@@ -485,3 +509,37 @@ pub fn native_pty_system() -> Box<dyn PtySystem + Send> {
 pub type NativePtySystem = unix::UnixPtySystem;
 #[cfg(windows)]
 pub type NativePtySystem = win::conpty::ConPtySystem;
+
+#[cfg(test)]
+mod exit_status_tests {
+    use super::ExitStatus;
+
+    #[test]
+    fn constructors_carry_no_signal_number() {
+        assert_eq!(ExitStatus::with_exit_code(3).signal_number(), None);
+        assert_eq!(ExitStatus::with_signal("Terminated").signal_number(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_signal_death_reports_its_number() {
+        use std::os::unix::process::ExitStatusExt;
+
+        // A raw wait status whose low seven bits hold the terminating signal.
+        let status = ExitStatus::from(std::process::ExitStatus::from_raw(libc::SIGTERM));
+        assert_eq!(status.signal_number(), Some(libc::SIGTERM));
+        assert!(status.signal().is_some());
+        assert!(!status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_normal_exit_has_no_signal_number() {
+        use std::os::unix::process::ExitStatusExt;
+
+        // A raw wait status for a normal exit carries the code in bits 8..16.
+        let status = ExitStatus::from(std::process::ExitStatus::from_raw(7 << 8));
+        assert_eq!(status.signal_number(), None);
+        assert_eq!(status.exit_code(), 7);
+    }
+}

@@ -1069,6 +1069,9 @@ impl super::FreminalGui {
             return;
         };
         Self::send_paste_to_pane_ref(pane, payload);
+        // A paste for a held pane's ended program marks it to close; the next
+        // frame closes it, so make sure that frame runs.
+        win.follow_up.request_for_held_close(pane.life);
     }
 
     /// Send `payload` to the specific pane identified by `target`, regardless
@@ -1093,11 +1096,18 @@ impl super::FreminalGui {
             return;
         };
         Self::send_paste_to_pane_ref(pane, payload);
+        win.follow_up.request_for_held_close(pane.life);
     }
 
     /// Wrap `payload` for bracketed paste (when `pane` has it enabled) and
     /// send it to `pane`'s PTY. Shared by the active-pane and targeted paths.
-    fn send_paste_to_pane_ref(pane: &super::panes::Pane, payload: String) {
+    ///
+    /// A held pane (its child has ended) is marked to close instead and the
+    /// paste is not sent.
+    fn send_paste_to_pane_ref(pane: &mut super::panes::Pane, payload: String) {
+        if pane.gate_input() == super::panes::PaneInputGate::CloseHeldPane {
+            return;
+        }
         let snap = pane.arc_swap.load();
         let wrapped = wrap_bracketed_paste(payload, &snap.bracketed_paste, snap.s8c1t);
         if let Err(e) = pane.input_tx.send(InputEvent::Key(wrapped)) {
@@ -1211,6 +1221,7 @@ mod tests {
             clipboard_rx,
             search_buffer_rx,
             pty_dead_rx,
+            life: crate::gui::panes::PaneLife::Running,
             command_event_rx,
             recent_commands: std::collections::VecDeque::new(),
             history_seed: crate::gui::shell_history::new_seeded_history(),
@@ -1796,6 +1807,7 @@ mod menu_copy_tests {
     use crate::gui::panes::copy_request::{CopyPoll, PaneCopyOutcome, poll_all_panes};
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::view_state::{LogicalCell, SelectionState};
+    use crate::gui::window::PerWindowState;
 
     fn selection(anchor_row: u64, end_row: u64) -> SelectionState {
         SelectionState {
@@ -1894,5 +1906,91 @@ mod menu_copy_tests {
 
         let pane = win.tabs.active_tab().active_pane().expect("active pane");
         assert!(!pane.view_state.selection.has_selection());
+    }
+
+    /// The window's only pane, with its life state forced to `life`.
+    fn set_active_pane_life(win: &mut PerWindowState, life: crate::gui::panes::PaneLife) {
+        win.tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane")
+            .life = life;
+    }
+
+    #[test]
+    fn paste_to_a_running_pane_is_sent() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_pane_id, input_rx) = &panes[0][0];
+
+        FreminalGui::send_paste_to_active_pane(&mut win, "ls".to_owned());
+
+        assert!(matches!(
+            input_rx.try_recv(),
+            Ok(InputEvent::Key(bytes)) if bytes == b"ls"
+        ));
+        assert_eq!(
+            win.follow_up,
+            crate::gui::follow_up_frame::FollowUpFrame::NotNeeded,
+            "a delivered paste owes no extra frame"
+        );
+    }
+
+    #[test]
+    fn paste_to_a_held_pane_closes_it_and_sends_nothing() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_pane_id, input_rx) = &panes[0][0];
+        set_active_pane_life(&mut win, crate::gui::panes::PaneLife::Held);
+
+        FreminalGui::send_paste_to_active_pane(&mut win, "ls".to_owned());
+
+        assert!(input_rx.try_recv().is_err(), "nothing reaches the PTY");
+        let pane = win.tabs.active_tab().active_pane().expect("active pane");
+        assert_eq!(pane.life, crate::gui::panes::PaneLife::CloseRequested);
+        assert_eq!(
+            win.follow_up,
+            crate::gui::follow_up_frame::FollowUpFrame::Needed,
+            "the frame that closes the pane is requested"
+        );
+    }
+
+    #[test]
+    fn a_bound_action_still_dispatches_on_a_held_pane() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_pane_id, input_rx) = &panes[0][0];
+        set_active_pane_life(&mut win, crate::gui::panes::PaneLife::Held);
+        win.tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("active pane")
+            .view_state
+            .selection = selection(1, 2);
+
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::Copy, &mut Vec::new());
+
+        let events: Vec<InputEvent> = input_rx.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, InputEvent::ExtractSelection { .. })),
+            "copy still asks the PTY thread for the selection: {events:?}"
+        );
+        let pane = win.tabs.active_tab().active_pane().expect("active pane");
+        assert_eq!(
+            pane.life,
+            crate::gui::panes::PaneLife::Held,
+            "a bound action does not close the pane"
+        );
     }
 }
