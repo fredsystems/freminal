@@ -5982,6 +5982,9 @@ through `images()` (a static empty map when `None`), `image_placements()` and
 `Arc`. `buffer_benches.rs`'s assertion helpers use the accessors (outside timing; the base side keeps
 its fields).
 
+**136.20d done.** `ImageKey` hashes with one `write_u64(id ^ screen bit)` (the alternate screen sets
+bit 63); derived `Eq` unchanged; tests cover equal-key hashing and a colliding pair staying distinct.
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"

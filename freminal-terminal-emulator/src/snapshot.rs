@@ -13,6 +13,7 @@
 
 use std::{
     collections::HashMap,
+    hash::{Hash, Hasher},
     path::PathBuf,
     sync::{Arc, LazyLock},
 };
@@ -80,12 +81,33 @@ pub struct BufferExtent {
 /// image's state its own. `TerminalSnapshot::images` holds the images of
 /// [`TerminalSnapshot::active_screen`] only, so a key for the other screen is
 /// never present in the current snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageKey {
     /// The screen the image lives on.
     pub screen: BufferType,
     /// The client image id on that screen.
     pub id: u64,
+}
+
+/// The bit of the folded hash input that carries the alternate screen.
+const ALTERNATE_SCREEN_HASH_BIT: u64 = 1 << 63;
+
+/// Feeds the hasher one `u64`: the id with the screen folded into its top bit.
+///
+/// Image keys are looked up once per animated image per frame, and the derived
+/// impl hashes the screen and the id as two separate writes. Equal keys hash
+/// equal because `Eq` compares both fields and the fold is a function of both.
+/// Distinct keys may collide (an id with its top bit set on the primary screen
+/// folds to the same value as the alternate screen's id without it), which a
+/// `HashMap` allows: equality, not the hash, decides a match.
+impl Hash for ImageKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let screen_bit = match self.screen {
+            BufferType::Primary => 0,
+            BufferType::Alternate => ALTERNATE_SCREEN_HASH_BIT,
+        };
+        state.write_u64(self.id ^ screen_bit);
+    }
 }
 
 impl ImageKey {
@@ -662,6 +684,62 @@ mod tests {
         map.insert(primary, "primary");
         map.insert(alternate, "alternate");
         assert_eq!(map.len(), 2, "both screens' image 7 coexist as map keys");
+        assert_eq!(map.get(&primary), Some(&"primary"));
+        assert_eq!(map.get(&alternate), Some(&"alternate"));
+    }
+
+    #[test]
+    fn equal_image_keys_hash_equal() {
+        use std::hash::BuildHasher;
+
+        let state = std::collections::hash_map::RandomState::new();
+        for screen in [BufferType::Primary, BufferType::Alternate] {
+            for id in [0, 1, 7, u64::MAX, 1 << 63] {
+                let a = ImageKey::new(screen, id);
+                let b = ImageKey::new(screen, id);
+                assert_eq!(a, b);
+                assert_eq!(state.hash_one(a), state.hash_one(b));
+            }
+        }
+    }
+
+    #[test]
+    fn image_key_map_holds_both_screens_and_finds_each() {
+        let mut map = HashMap::new();
+        for id in 1..=8_u64 {
+            map.insert(
+                ImageKey::new(BufferType::Primary, id),
+                (BufferType::Primary, id),
+            );
+            map.insert(
+                ImageKey::new(BufferType::Alternate, id),
+                (BufferType::Alternate, id),
+            );
+        }
+        assert_eq!(map.len(), 16);
+        for id in 1..=8_u64 {
+            for screen in [BufferType::Primary, BufferType::Alternate] {
+                assert_eq!(
+                    map.get(&ImageKey::new(screen, id)),
+                    Some(&(screen, id)),
+                    "{screen:?} image {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn colliding_image_keys_remain_distinct_map_keys() {
+        // Primary with the top bit set and alternate without it fold to the
+        // same hash input; equality must still tell them apart.
+        let primary = ImageKey::new(BufferType::Primary, 1 << 63);
+        let alternate = ImageKey::new(BufferType::Alternate, 0);
+        assert_ne!(primary, alternate);
+
+        let mut map = HashMap::new();
+        map.insert(primary, "primary");
+        map.insert(alternate, "alternate");
+        assert_eq!(map.len(), 2);
         assert_eq!(map.get(&primary), Some(&"primary"));
         assert_eq!(map.get(&alternate), Some(&"alternate"));
     }
