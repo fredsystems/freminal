@@ -1749,42 +1749,9 @@ mod tests {
     /// Uses disconnected channels that will fail on send/recv, which is fine
     /// for testing the pane data model.
     fn dummy_pane(id: PaneId, title: &str) -> Pane {
-        let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
-        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
-        let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
-        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
-        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-        let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
-        let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
-
-        Pane {
-            id,
-            arc_swap,
-            reply_tx: Arc::new(input_tx.clone()),
-            input_tx,
-            window_cmd_rx,
-            clipboard_rx,
-            search_buffer_rx,
-            pty_dead_rx,
-            life: PaneLife::Running,
-            title: title.to_owned(),
-            bell_active: false,
-            title_stack: TitleStack::new(),
-            view_state: ViewState::new(),
-            echo_off: Arc::new(AtomicBool::new(false)),
-            window_cmd_budget: WindowCommandBudget::default(),
-            child_pid: None,
-            render_state: crate::gui::terminal::new_render_state(Arc::new(std::sync::Mutex::new(
-                crate::gui::renderer::WindowPostRenderer::new(),
-            ))),
-            render_cache: crate::gui::terminal::PaneRenderCache::new(),
-            command_event_rx,
-            recent_commands: VecDeque::new(),
-            history_seed: crate::gui::shell_history::new_seeded_history(),
-            shell_program: None,
-            shell_histfile_last_seen: None,
-            command_texts: HashMap::new(),
-        }
+        let (mut pane, _input_rx) = crate::gui::app_impl::window_bench::detached_pane(id);
+        title.clone_into(&mut pane.title);
+        pane
     }
 
     /// Create a dummy pane from a `PaneId` (for use as a `make_pane` closure).

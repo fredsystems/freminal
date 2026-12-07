@@ -68,37 +68,29 @@
 //!
 //! ## Headless `Pane` construction
 //!
-//! Benches are an external crate, so the in-crate `dummy_pane` test helper
-//! (`panes/mod.rs`) — a struct literal touching `pub(crate)` fields — is
-//! unavailable. [`make_bench_pane`] instead uses the public
-//! `Pane::from_channels` constructor with hand-built, disconnected
-//! `TabChannels`. This is safe because none of the six functions
+//! Benches are an external crate, so the in-crate test helpers cannot build a
+//! `Pane`. [`make_bench_pane`] instead uses the shared
+//! `window_bench::detached_pane` seam, which returns a pane with disconnected
+//! channels. This is safe because none of the six functions
 //! benchmarked in this file send or receive on any channel — they only walk
 //! the pane tree or compute geometry — so a channel whose counterpart
 //! endpoint has already been dropped is indistinguishable, for this
-//! purpose, from a live one. `WindowPostRenderer::new()`
+//! purpose, from a live one. The pane's `WindowPostRenderer::new()`
 //! (`renderer/gpu.rs:1867`) allocates no GPU resources — its own doc says
 //! they are created lazily on the first `init()` call, which this file never
 //! makes — so no GL context is required.
 
 use std::hint::black_box;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
 use conv2::ApproxFrom;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use freminal::gui::panes::{
     ActiveSubtree, Pane, PaneId, PaneIdGenerator, PaneTree, SplitBorder, SplitDirection,
     active_highlight_segment, pane_at_pos,
 };
-use freminal::gui::pty::{CommandFinishedEvent, TabChannels, WindowCommandBudget};
-use freminal::gui::renderer::WindowPostRenderer;
-use freminal::gui::shell_history::new_seeded_history;
+use freminal::gui::window_bench::detached_pane;
 use freminal_common::geometry::{Rect, point};
-use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
-use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 /// Pane counts benchmarked for every pane-count-parameterised case.
 const PANE_COUNTS: [usize; 5] = [1, 2, 4, 8, 16];
@@ -130,34 +122,7 @@ fn configure() -> Criterion {
 /// PTY I/O or GPU resources. See the module doc for why dropping the
 /// counterpart endpoints is safe here.
 fn make_bench_pane(id: PaneId) -> Pane {
-    let arc_swap: Arc<ArcSwap<TerminalSnapshot>> =
-        Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
-    let (input_tx, _input_rx) = crossbeam_channel::unbounded::<InputEvent>();
-    let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded::<WindowCommand>();
-    let (_clipboard_tx, clipboard_rx) = crossbeam_channel::unbounded::<String>();
-    let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::unbounded::<SearchCorpus>();
-    let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::unbounded();
-    let (_command_event_tx, command_event_rx) =
-        crossbeam_channel::unbounded::<CommandFinishedEvent>();
-
-    let channels = TabChannels {
-        arc_swap,
-        input_tx,
-        window_cmd_rx,
-        clipboard_rx,
-        search_buffer_rx,
-        pty_dead_rx,
-        command_event_rx,
-        echo_off: Arc::new(AtomicBool::new(false)),
-        window_cmd_budget: WindowCommandBudget::default(),
-        child_pid: None,
-        history_seed: new_seeded_history(),
-        shell_program: None,
-        spawn_grid: (0, 0),
-    };
-
-    let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
-    Pane::from_channels(id, channels, window_post, "bench-pane".to_owned())
+    detached_pane(id).0
 }
 
 // ---------------------------------------------------------------

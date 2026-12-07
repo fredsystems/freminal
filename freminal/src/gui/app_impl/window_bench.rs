@@ -8,7 +8,8 @@
 //! chrome-damage snapshot on a frame that changed nothing, and the
 //! pointer-motion repaint gate for one `CursorMoved`. A second fixture,
 //! [`HiddenSizingFixture`], does the same for the hidden-pane sizing every
-//! frame runs.
+//! frame runs. [`detached_pane`] is the one constructor for a PTY-less
+//! `Pane`, shared with the benches and the GUI unit tests.
 //!
 //! Both read a real `PerWindowState` and call private functions of
 //! `app_impl`, so the seam is a child of `app_impl`. [`WindowFixture`] builds
@@ -463,12 +464,19 @@ const fn quiet_inputs() -> ChromeSignalInputs {
 /// A pane with no PTY behind it: its channel ends are dropped, its snapshot is
 /// the empty one, and nothing in it is selecting or showing a popup.
 fn make_pane(id: PaneId) -> Pane {
-    make_pane_with_input(id).0
+    detached_pane(id).0
 }
 
-/// [`make_pane`], also returning the receiving end of the pane's input
-/// channel so the caller can read what the window sends it.
-fn make_pane_with_input(id: PaneId) -> (Pane, Receiver<InputEvent>) {
+/// The one constructor for a `Pane` with no PTY behind it, shared by the
+/// fixtures here, the benches and the GUI unit tests.
+///
+/// The pane has the title `pane-<id>`, an empty snapshot and
+/// `PaneLife::Running`; every channel end it does not own is dropped. The
+/// receiving end of the pane's input channel is returned with it so a caller
+/// can read what the window sends the pane. A caller that needs another title,
+/// snapshot or channel end sets that field on the returned pane.
+#[must_use]
+pub fn detached_pane(id: PaneId) -> (Pane, Receiver<InputEvent>) {
     let (input_tx, input_rx) = crossbeam_channel::unbounded();
     let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
     let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
@@ -626,7 +634,7 @@ impl HiddenSizingFixture {
                 TabId::offset(u64::try_from(offset).ok()?)
             };
             let first_pane = ids.next_id();
-            let (pane, rx) = make_pane_with_input(first_pane);
+            let (pane, rx) = detached_pane(first_pane);
             channels.push(PaneChannel {
                 pane: first_pane,
                 input_rx: rx,
@@ -636,7 +644,7 @@ impl HiddenSizingFixture {
             let mut last_pane = first_pane;
             for split in 1..shape.panes_per_tab {
                 let new_pane = ids.next_id();
-                let (pane, rx) = make_pane_with_input(new_pane);
+                let (pane, rx) = detached_pane(new_pane);
                 channels.push(PaneChannel {
                     pane: new_pane,
                     input_rx: rx,

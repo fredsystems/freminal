@@ -7709,15 +7709,25 @@ spawns at the window grid, not 100×100. Scheduled: 158.8, after 158.5.
 computes it), else `compute_initial_size` over the last known inner size, else the default; five
 tests.
 
-#### 158.C4 — Four copies of the detached test pane constructor
+#### 158.C4 — Copies of the detached test pane constructor
 
-Surface: 158.3 review. Impact: `pane_grid.rs` tests, `panes/mod.rs` tests, `test_support.rs`
-(`tab_with_input_rx`) and `app_impl/window_bench.rs` each build a PTY-less `Pane` field by field,
-so a new `Pane` field must be added four times. Scope of fix: one shared constructor reachable from both `cfg(test)` code
-and the bench seam (the bench seam is compiled without `cfg(test)`, so the constructor lives
-beside it or behind the same visibility). Approach: move the constructor to one place and call it
-from all of them. Verification: every site uses it; `cargo xtask test`, clippy, bench compile.
-Scheduled: 158.8 (158.5b tests add another user, so it is done after them).
+Surface: 158.3 review; re-counted at 158.8. Impact: PTY-less `Pane`s are built field by field in
+`pane_grid.rs` tests, `panes/mod.rs` tests (`dummy_pane`), `test_support.rs` (`tab_with_input_rx`),
+`actions.rs` tests (`tab_with_input_rx`), `frame_drain.rs` tests, `app_impl/window_bench.rs`
+(`make_pane_with_input`) and `benches/pane_resolution_bench.rs` (`make_bench_pane`), so a new
+`Pane` field must be added in every one. Scope of fix: those files only. Approach: one constructor,
+`window_bench::detached_pane(id) -> (Pane, Receiver<InputEvent>)` (the seam is compiled without
+`cfg(test)` and is reachable from the bench crate), used by every site; a site that needs a
+non-default field (title, snapshot, life, channel ends) calls it and then sets that field, or keeps
+its own construction only where it must own a channel end the shared constructor drops (listed in
+the commit). Verification: a grep for `Pane {` struct literals outside `panes/mod.rs` production
+code and the shared constructor finds none (or only the listed exceptions); `cargo xtask test`,
+clippy, bench compile. Scheduled: 158.8 (after 158.5b's tests, which use `test_support`).
+
+**Fixed (2026-12-07, 158.8).** `window_bench::detached_pane` is the one PTY-less constructor;
+`test_support`, the `pane_grid`, `panes`, `actions` (duplicate `tab_with_input_rx` deleted),
+`frame_drain` and `tabs` tests and the bench use it. Kept on purpose: `pane_from_channels_with_spawn_grid`
+(it tests `Pane::from_channels`).
 
 #### 158.C5 — `spawn_pty_tab`'s `spawn_grid` capture is untested
 

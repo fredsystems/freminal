@@ -9,27 +9,23 @@
 //!
 //! None of it spawns a PTY or a notification service.
 
-use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use arc_swap::ArcSwap;
 use clap::Parser;
 use crossbeam_channel::Receiver;
 use freminal_common::args::Args;
 use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
 use freminal_common::config::Config;
-use freminal_terminal_emulator::io::{InputEvent, SearchCorpus};
-use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::WindowId;
 
+use super::app_impl::window_bench::detached_pane;
 use super::font_manager::{FaceId, FontManager, GlyphStyle};
-use super::panes::{Pane, PaneId, PaneIdGenerator};
-use super::pty::WindowCommandBudget;
+use super::panes::{PaneId, PaneIdGenerator};
 use super::renderer::WindowPostRenderer;
 use super::shaping::TextRun;
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::FreminalTerminalWidget;
-use super::title_stack::TitleStack;
-use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
 
 /// A [`RepaintSink`](super::follow_up_frame::RepaintSink) that records the
@@ -90,43 +86,7 @@ pub(super) fn text_run(text: &str, widths: &[usize]) -> TextRun {
 
 /// A tab with one pane whose input receiver is returned.
 pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<InputEvent>) {
-    let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
-    let (input_tx, input_rx) = crossbeam_channel::unbounded();
-    let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
-    let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
-    let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-    let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
-    let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
-
-    let pane = Pane {
-        id: pane_id,
-        arc_swap,
-        reply_tx: Arc::new(input_tx.clone()),
-        input_tx,
-        window_cmd_rx,
-        clipboard_rx,
-        search_buffer_rx,
-        pty_dead_rx,
-        life: crate::gui::panes::PaneLife::Running,
-        command_event_rx,
-        recent_commands: std::collections::VecDeque::new(),
-        history_seed: crate::gui::shell_history::new_seeded_history(),
-        shell_program: None,
-        shell_histfile_last_seen: None,
-        command_texts: std::collections::HashMap::new(),
-        title: format!("pane-{pane_id}"),
-        bell_active: false,
-        title_stack: TitleStack::new(),
-        view_state: ViewState::new(),
-        echo_off: Arc::new(AtomicBool::new(false)),
-        window_cmd_budget: WindowCommandBudget::default(),
-        child_pid: None,
-        render_state: crate::gui::terminal::new_render_state(Arc::new(std::sync::Mutex::new(
-            crate::gui::renderer::WindowPostRenderer::new(),
-        ))),
-        render_cache: crate::gui::terminal::PaneRenderCache::new(),
-    };
-
+    let (pane, input_rx) = detached_pane(pane_id);
     (Tab::new(id, pane), input_rx)
 }
 
