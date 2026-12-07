@@ -519,6 +519,7 @@ fn store_child_of(
         ..placement(child, RowNumber::ZERO, size.rows)
     })
     .expect("a relative-to-virtual anchor is always accepted")
+    .instance
 }
 
 /// Register the virtual placement `(image_id, placement_id)` and store a
@@ -531,7 +532,7 @@ fn store_child_of_virtual(
     rows: u32,
 ) -> PlacementInstance {
     let (key, size) = virtual_parent(image_id, placement_id, rows);
-    let parent = buf.register_virtual_placement(key, size, 0);
+    let parent = buf.register_virtual_placement(key, size, 0).instance;
     store_child_of(buf, child, (parent, size), (h, v))
 }
 
@@ -570,7 +571,7 @@ fn a_child_follows_the_virtual_placement_it_was_anchored_to_not_the_newest_of_it
     write_placeholders(&mut buf, (50, 5), (3, 1), (1, 1));
     write_placeholders(&mut buf, (50, 6), (1, 0), (1, 1));
     let (older_key, size) = virtual_parent(50, 5, 1);
-    let older = buf.register_virtual_placement(older_key, size, 0);
+    let older = buf.register_virtual_placement(older_key, size, 0).instance;
     let (newer_key, _) = virtual_parent(50, 6, 1);
     let _ = buf.register_virtual_placement(newer_key, size, 0);
     let child = store_child_of(&mut buf, 9, (older, size), (0, 0));

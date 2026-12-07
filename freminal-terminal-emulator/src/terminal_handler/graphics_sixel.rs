@@ -26,6 +26,7 @@ use freminal_buffer::placement_store::PlacementSize;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 use super::TerminalHandler;
+use super::placement_evictions::log_placement_evictions;
 
 impl TerminalHandler {
     /// Check whether a DCS inner payload is a Sixel sequence.
@@ -121,7 +122,7 @@ impl TerminalHandler {
         } else {
             ImagePlacementMode::Inline
         };
-        self.buffer.place_image_with_cursor(
+        let placed = self.buffer.place_image_with_cursor(
             inline_image,
             0,
             PlaceImageRequest {
@@ -147,6 +148,7 @@ impl TerminalHandler {
             // fixed-origin mode never moves the cursor.
             PlacementCursor::BelowImage,
         );
+        log_placement_evictions(placed.evictions);
     }
 }
 

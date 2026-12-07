@@ -26,6 +26,7 @@ use freminal_buffer::placement_store::PlacementSize;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
+use super::placement_evictions::log_placement_evictions;
 use super::{MultipartImageState, TerminalHandler};
 use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
 
@@ -156,7 +157,7 @@ impl TerminalHandler {
         } else {
             PlacementCursor::BelowImage
         };
-        let _ = self.buffer.place_image_with_cursor(
+        let placed = self.buffer.place_image_with_cursor(
             inline_image,
             0,
             PlaceImageRequest {
@@ -176,6 +177,7 @@ impl TerminalHandler {
             },
             cursor,
         );
+        log_placement_evictions(placed.evictions);
     }
 
     /// Handle `OSC 1337 ; MultipartFile = [args]` — begin a multipart transfer.

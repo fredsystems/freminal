@@ -6394,6 +6394,15 @@ were green at review time.
   children) go through the same image-freeing rule as deletes.
 - **Verification:** tests that an image left without placements by eviction is freed, and that a
   cascaded child's image is freed too.
+- **Done:** `freminal-buffer` stays log-free. Its placement entry points return a
+  `PlacementEvictions` summary (counts of evicted real and virtual placements and of cascaded
+  children), and the emulator's `log_placement_evictions` emits one payload-free `debug!` per
+  evicting put (kitty, sixel, iTerm2), pinned through `log_capture`. `InsertOutcome` separates
+  `evicted` from `cascaded` the way `VirtualInsertOutcome` does. Evictions free images by the
+  lowercase-delete rule (an auto-id image with no placement, or a cascaded child's image whatever
+  its name). The emulator's `settle_deleted_images` now calls the buffer's
+  `free_images_left_without_placements`, so the rule is written once. Mutation checks: freeing no-op
+  (5 tests fail), log no-op (4 fail), cause swapped (10 fail).
 
 #### 136.C21 — Damage and list extent miss a native-size image after the cell size changes (R6)
 

@@ -101,6 +101,7 @@ fn child_of_virtual(buf: &mut Buffer, (h, v): (i32, i32)) -> PlacementInstance {
         one_cell(),
         0,
     );
+    let parent = parent.instance;
     buf.place_relative_image(Placement {
         key: PlacementKey {
             image_id: 9,
@@ -118,6 +119,7 @@ fn child_of_virtual(buf: &mut Buffer, (h, v): (i32, i32)) -> PlacementInstance {
         revision: PlacementsGeneration::default(),
     })
     .expect("a relative-to-virtual anchor is always accepted")
+    .instance
 }
 
 /// Store a real, absolutely anchored one-cell placement of image `image_id`
@@ -171,6 +173,7 @@ fn child_of_real(
         revision: PlacementsGeneration::default(),
     })
     .expect("a relative anchor to a stored parent is accepted")
+    .instance
 }
 
 fn delete(buf: &mut Buffer, selector: PlacementSelector) -> Vec<PlacementInstance> {

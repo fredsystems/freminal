@@ -26,10 +26,11 @@ use crate::{
         FIRST_AUTO_IMAGE_ID, ImageProtocol, ImageStore, InlineImage, SourceCrop, SubCellOffset,
     },
     placement_store::{
-        PlaceholderRun, Placement, PlacementAnchor, PlacementError, PlacementInstance,
-        PlacementKey as StorePlacementKey, PlacementSelector, PlacementSize, PlacementStore,
-        PlacementsGeneration, RemovalCause, RemovedPlacement, RemovedPlacements, RemovedVirtuals,
-        ResolvedPlacement, RowClip, VirtualPlacement, VirtualPolicy,
+        InsertOutcome, PlaceholderRun, Placement, PlacementAnchor, PlacementError,
+        PlacementEvictions, PlacementInstance, PlacementKey as StorePlacementKey,
+        PlacementSelector, PlacementSize, PlacementStore, PlacementsGeneration, RemovalCause,
+        RemovedPlacement, RemovedPlacements, RemovedVirtuals, ResolvedPlacement, RowClip,
+        StoredPlacement, VirtualPlacement, VirtualPolicy,
     },
     row::{RowJoin, RowOrigin},
 };
@@ -172,6 +173,10 @@ pub struct PlaceImageResult {
     /// the caller can refer to the placement without keeping a second copy
     /// around.
     pub placement_instance: u64,
+    /// How many placements recording this one evicted to stay within the
+    /// store's cap. Zero when the call recorded nothing or nothing was over
+    /// the cap.
+    pub evictions: PlacementEvictions,
 }
 
 /// The virtual placement a placeholder names, as a run needs it: its instance
@@ -808,24 +813,28 @@ impl Buffer {
     /// its instance, so placeholder cells stamped earlier stay matched with it;
     /// an unnamed key (placement id 0) always adds a new virtual placement.
     /// The store's cap on virtual placements applies (the oldest is evicted,
-    /// with the placements relative to it). The returned instance is the one
-    /// placeholder cells of this placement must carry.
+    /// with the placements relative to it), and the result says how many it
+    /// evicted. The returned instance is the one placeholder cells of this
+    /// placement must carry.
     pub fn register_virtual_placement(
         &mut self,
         key: StorePlacementKey,
         size: PlacementSize,
         z_index: i32,
-    ) -> PlacementInstance {
-        self.keep_placed_current(key.image_id, |buf| {
-            buf.placements
-                .insert_virtual(VirtualPlacement {
-                    key,
-                    instance: PlacementInstance::new(),
-                    size,
-                    z_index,
-                })
-                .instance
-        })
+    ) -> StoredPlacement {
+        let outcome = self.keep_placed_current(key.image_id, |buf| {
+            buf.placements.insert_virtual(VirtualPlacement {
+                key,
+                instance: PlacementInstance::new(),
+                size,
+                z_index,
+            })
+        });
+        self.settle_evicted_placements(&[], &outcome.evicted, &outcome.cascaded);
+        StoredPlacement {
+            instance: outcome.instance,
+            evictions: outcome.evictions(),
+        }
     }
 
     /// The virtual placement a Unicode placeholder of `image_id` with
@@ -936,10 +945,15 @@ impl Buffer {
     /// The store replaces a named placement in place and keeps its instance,
     /// so `placement.instance` must be the one [`Self::instance_for_put`]
     /// chose. An unnamed key never collides.
-    pub(in crate::buffer) fn record_placement(&mut self, placement: Placement) {
+    ///
+    /// Returns how many placements the cap evicted to make room.
+    pub(in crate::buffer) fn record_placement(
+        &mut self,
+        placement: Placement,
+    ) -> PlacementEvictions {
         // A placement with no row left shows nothing and is never stored.
         if placement.clip.covers_all_of(placement.size.rows) {
-            return;
+            return PlacementEvictions::default();
         }
         // An absolute anchor is always accepted; only a relative one can be
         // refused.
@@ -947,18 +961,24 @@ impl Buffer {
             buf.placements.insert(placement)
         });
         debug_assert!(inserted.is_ok(), "an absolute placement is always valid");
+        inserted
+            .ok()
+            .map_or_else(PlacementEvictions::default, |outcome| {
+                self.settle_insert_evictions(&outcome)
+            })
     }
 
     /// Record the placement `request` made of image `image_id`, anchored at
     /// `origin` (the origin row's number and the origin column) and `size`
-    /// cells large, under the instance the put chose.
+    /// cells large, under the instance the put chose. Returns how many
+    /// placements the cap evicted to make room.
     fn record_put(
         &mut self,
         request: &PlaceImageRequest,
         image_id: u64,
         (origin_row, origin_col): (RowNumber, usize),
         size: PlacementSize,
-    ) {
+    ) -> PlacementEvictions {
         self.record_placement(Placement {
             key: StorePlacementKey {
                 image_id,
@@ -977,7 +997,7 @@ impl Buffer {
             subcell_offset: request.subcell_offset,
             clip: RowClip::default(),
             revision: PlacementsGeneration::default(),
-        });
+        })
     }
 
     /// Remove every placement of one of `image_ids`.
@@ -1015,16 +1035,64 @@ impl Buffer {
     /// unnameable, so it goes with its last placement; a kitty image the
     /// client named stays addressable and is freed only by an explicit delete.
     fn free_unnameable_images_without_placements(&mut self, removed: &[Placement]) {
-        let mut candidates: Vec<u64> = removed
+        let lost: Vec<u64> = removed.iter().map(|p| p.key.image_id).collect();
+        self.free_images_left_without_placements(&lost, &[]);
+    }
+
+    /// Free the images among `lost` and `cascaded` that no placement of the
+    /// active screen refers to any more, real or virtual.
+    ///
+    /// `lost` are the images of placements removed on their own account, and
+    /// `cascaded` the images of placements that went only because the placement
+    /// they are relative to did. This is the rule a kitty delete without the
+    /// uppercase "free the data" form applies: an image the client cannot name
+    /// (an id from the terminal's own counter) is freed with its last
+    /// placement, an image the client named stays addressable, and an image
+    /// that lost a placement as a cascaded child is freed whatever its name.
+    pub fn free_images_left_without_placements(&mut self, lost: &[u64], cascaded: &[u64]) {
+        let mut candidates: Vec<u64> = lost
             .iter()
-            .map(|p| p.key.image_id)
+            .copied()
             .filter(|&id| id >= FIRST_AUTO_IMAGE_ID)
+            .chain(cascaded.iter().copied())
             .collect();
         candidates.sort_unstable();
         candidates.dedup();
         for id in self.images_without_placements(&candidates) {
             let _ = self.image_store.remove(id);
         }
+    }
+
+    /// Settle the images of the placements a cap eviction took out of the
+    /// store: `evicted` and `evicted_virtuals` were removed to make room, and
+    /// `cascaded` went with them as their relative children.
+    ///
+    /// Eviction asks for no image data to be freed, so the images follow the
+    /// rule of a delete that does not ask either
+    /// ([`Self::free_images_left_without_placements`]).
+    fn settle_evicted_placements(
+        &mut self,
+        evicted: &[Placement],
+        evicted_virtuals: &[VirtualPlacement],
+        cascaded: &[Placement],
+    ) {
+        if evicted.is_empty() && evicted_virtuals.is_empty() && cascaded.is_empty() {
+            return;
+        }
+        let lost: Vec<u64> = evicted
+            .iter()
+            .map(|p| p.key.image_id)
+            .chain(evicted_virtuals.iter().map(|v| v.key.image_id))
+            .collect();
+        let cascaded: Vec<u64> = cascaded.iter().map(|p| p.key.image_id).collect();
+        self.free_images_left_without_placements(&lost, &cascaded);
+    }
+
+    /// Settle the images of a real placement insert's evictions, and say how
+    /// many placements it evicted.
+    fn settle_insert_evictions(&mut self, outcome: &InsertOutcome) -> PlacementEvictions {
+        self.settle_evicted_placements(&outcome.evicted, &[], &outcome.cascaded);
+        outcome.evictions()
     }
 
     /// Free every image of the active screen's store that no placement refers
@@ -1853,9 +1921,11 @@ impl Buffer {
 
         // Record the placement before any eviction below, so a drain that
         // takes the image's rows takes the placement with them.
-        if fits {
-            self.record_put(&request, image_id, (origin_row, start_col), size);
-        }
+        let evictions = if fits {
+            self.record_put(&request, image_id, (origin_row, start_col), size)
+        } else {
+            PlacementEvictions::default()
+        };
 
         // Nothing grew past the screen and the cursor never moved: there is
         // nothing to trim or park.
@@ -1866,6 +1936,7 @@ impl Buffer {
                 origin_row,
                 origin_col: start_col,
                 placement_instance,
+                evictions,
             };
         }
 
@@ -1902,6 +1973,7 @@ impl Buffer {
             origin_row,
             origin_col: start_col,
             placement_instance,
+            evictions,
         }
     }
 
@@ -2109,8 +2181,8 @@ impl Buffer {
             ));
         }
 
-        if display_cols > 0 && display_rows > 0 {
-            self.place_image_at(
+        let evictions = if display_cols > 0 && display_rows > 0 {
+            let evictions = self.place_image_at(
                 image_id,
                 first_row,
                 0,
@@ -2134,9 +2206,13 @@ impl Buffer {
                 .update(PlacementInstance::from_raw(placement_instance), |p| {
                     p.size = size;
                 });
-        } else if protocol != ImageProtocol::Kitty {
-            let _ = self.image_store.remove(image_id);
-        }
+            evictions
+        } else {
+            if protocol != ImageProtocol::Kitty {
+                let _ = self.image_store.remove(image_id);
+            }
+            PlacementEvictions::default()
+        };
 
         self.debug_assert_invariants();
         PlaceImageResult {
@@ -2144,6 +2220,7 @@ impl Buffer {
             origin_row: self.rows.number_of(first_row),
             origin_col: 0,
             placement_instance,
+            evictions,
         }
     }
 
@@ -2201,6 +2278,8 @@ impl Buffer {
     /// [`Self::placements`], anchored at the origin row's number. A named
     /// placement that is already on screen keeps its instance
     /// (`placement_instance` is used only for a new placement).
+    ///
+    /// Returns how many placements the store's cap evicted to make room.
     #[allow(clippy::too_many_arguments)]
     // All parameters are required image placement inputs; grouping into a
     // struct would obscure the data flow without reducing coupling, matching
@@ -2218,7 +2297,7 @@ impl Buffer {
         source_crop: Option<SourceCrop>,
         placement_instance: u64,
         subcell_offset: Option<SubCellOffset>,
-    ) {
+    ) -> PlacementEvictions {
         let placement_instance = self.instance_for_put(image_id, placement_id, placement_instance);
         let covered = (
             usize::value_from(size.cols).unwrap_or(usize::MAX),
@@ -2232,7 +2311,7 @@ impl Buffer {
         // An image that is not in the store has nothing to show, so it is not
         // recorded.
         if !self.image_store.contains(image_id) {
-            return;
+            return PlacementEvictions::default();
         }
         if fits {
             let origin_row = self.rows.number_of(origin_row);
@@ -2254,13 +2333,15 @@ impl Buffer {
                 subcell_offset,
                 clip: RowClip::default(),
                 revision: PlacementsGeneration::default(),
-            });
+            })
+        } else {
+            PlacementEvictions::default()
         }
     }
 
     /// Place an image positioned from another placement, without moving the
     /// cursor or scrolling the buffer, and return the instance it is stored
-    /// under.
+    /// under with how many placements the store's cap evicted to make room.
     ///
     /// `placement` carries the anchor (relative to a placement or to a virtual
     /// placement), the size and the rest of what is stored; its `instance` is
@@ -2289,16 +2370,19 @@ impl Buffer {
     pub fn place_relative_image(
         &mut self,
         placement: Placement,
-    ) -> Result<PlacementInstance, PlacementError> {
+    ) -> Result<StoredPlacement, PlacementError> {
         let outcome = self.keep_placed_current(placement.key.image_id, |buf| {
             buf.placements.insert(Placement {
                 clip: RowClip::default(),
                 ..placement
             })
         })?;
-        let instance = outcome.instance;
+        let evictions = self.settle_insert_evictions(&outcome);
         self.debug_assert_invariants();
         self.debug_assert_placements();
-        Ok(instance)
+        Ok(StoredPlacement {
+            instance: outcome.instance,
+            evictions,
+        })
     }
 }

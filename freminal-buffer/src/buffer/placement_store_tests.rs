@@ -1097,7 +1097,9 @@ fn registering_a_virtual_placement_stores_it_and_returns_its_instance() {
     let mut buf = Buffer::new(20, 5);
     assert!(!buf.has_virtual_placements());
 
-    let instance = buf.register_virtual_placement(key(9, 2), virtual_size(), -5);
+    let instance = buf
+        .register_virtual_placement(key(9, 2), virtual_size(), -5)
+        .instance;
 
     assert!(buf.has_virtual_placements());
     let stored = buf.virtual_placement_for(9, 2).expect("registered");
@@ -1114,13 +1116,17 @@ fn registering_a_virtual_placement_stores_it_and_returns_its_instance() {
 #[test]
 fn a_named_virtual_re_registration_replaces_in_place_and_keeps_the_instance() {
     let mut buf = Buffer::new(20, 5);
-    let first = buf.register_virtual_placement(key(9, 2), virtual_size(), 0);
+    let first = buf
+        .register_virtual_placement(key(9, 2), virtual_size(), 0)
+        .instance;
     let bigger = PlacementSize {
         cols: 8,
         ..virtual_size()
     };
 
-    let second = buf.register_virtual_placement(key(9, 2), bigger, 3);
+    let second = buf
+        .register_virtual_placement(key(9, 2), bigger, 3)
+        .instance;
 
     assert_eq!(second, first, "the instance survives a replace");
     assert_eq!(buf.placements().virtual_len(), 1);
@@ -1132,9 +1138,15 @@ fn a_named_virtual_re_registration_replaces_in_place_and_keeps_the_instance() {
 #[test]
 fn unnamed_virtual_registrations_coexist_and_id_zero_finds_the_newest() {
     let mut buf = Buffer::new(20, 5);
-    let older = buf.register_virtual_placement(key(9, 0), virtual_size(), 0);
-    let newer = buf.register_virtual_placement(key(9, 0), virtual_size(), 0);
-    let named = buf.register_virtual_placement(key(9, 4), virtual_size(), 0);
+    let older = buf
+        .register_virtual_placement(key(9, 0), virtual_size(), 0)
+        .instance;
+    let newer = buf
+        .register_virtual_placement(key(9, 0), virtual_size(), 0)
+        .instance;
+    let named = buf
+        .register_virtual_placement(key(9, 4), virtual_size(), 0)
+        .instance;
 
     assert_ne!(older, newer);
     assert_eq!(buf.placements().virtual_len(), 3);
@@ -1324,7 +1336,8 @@ fn parent_and_child(
     store_image(buf, child_image, 1, 1);
     let child = buf
         .place_relative_image(relative(child_image, 0, parent, offset))
-        .expect("the parent is stored");
+        .expect("the parent is stored")
+        .instance;
     (parent, child)
 }
 
@@ -1372,12 +1385,14 @@ fn a_relative_re_put_replaces_in_place_and_resolves_at_the_new_offset() {
     // A named child, so a second put names the same placement.
     let named = buf
         .place_relative_image(relative(child_id, 6, parent, (1, 1)))
-        .expect("stored");
+        .expect("stored")
+        .instance;
     assert_ne!(named, first, "an unnamed child is a placement of its own");
 
     let again = buf
         .place_relative_image(relative(child_id, 6, parent, (5, 4)))
-        .expect("stored");
+        .expect("stored")
+        .instance;
 
     assert_eq!(again, named, "a named re-put keeps its instance");
     assert_eq!(
@@ -1420,7 +1435,8 @@ fn a_relative_placement_with_a_missing_parent_or_a_cycle_is_refused_and_changes_
     let root = buf.placements().iter().next().unwrap().instance;
     let child = buf
         .place_relative_image(relative(id + 1, 2, root, (1, 1)))
-        .expect("stored");
+        .expect("stored")
+        .instance;
     let generation = buf.placements().generation();
     assert_eq!(
         buf.place_relative_image(relative(id, 1, child, (0, 0))),

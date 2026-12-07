@@ -94,6 +94,7 @@ mod notify_99;
 mod osc;
 mod osc_colors;
 mod osc_pointer;
+mod placement_evictions;
 mod pointer_shape_stack;
 mod pty_writer;
 mod reports;
@@ -5448,6 +5449,7 @@ mod tests {
                 },
                 0,
             )
+            .instance
             .get()
     }
 

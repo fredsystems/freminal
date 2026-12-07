@@ -548,10 +548,27 @@ pub struct InsertOutcome {
     pub instance: PlacementInstance,
     /// The placement that was replaced in place, if any.
     pub replaced: Option<Placement>,
-    /// Placements removed to stay within [`MAX_PLACEMENTS_PER_SCREEN`],
-    /// including relative children removed with them. Never contains the
+    /// The placements removed in their own right to stay within
+    /// [`MAX_PLACEMENTS_PER_SCREEN`]: the oldest ones. Never contains the
     /// inserted placement.
     pub evicted: Vec<Placement>,
+    /// The placements removed only because the placement they were relative to
+    /// was evicted, with their own relative children. A placement that was
+    /// itself the oldest is in `evicted`, never here, whatever it is relative
+    /// to. Never contains the inserted placement.
+    pub cascaded: Vec<Placement>,
+}
+
+impl InsertOutcome {
+    /// How many placements this insert evicted.
+    #[must_use]
+    pub const fn evictions(&self) -> PlacementEvictions {
+        PlacementEvictions {
+            evicted: self.evicted.len(),
+            evicted_virtual: 0,
+            cascaded: self.cascaded.len(),
+        }
+    }
 }
 
 /// What [`PlacementStore::insert_virtual`] did.
@@ -567,6 +584,50 @@ pub struct VirtualInsertOutcome {
     /// The placements removed because the virtual placement they were
     /// relative to was evicted, with their own relative children.
     pub cascaded: Vec<Placement>,
+}
+
+impl VirtualInsertOutcome {
+    /// How many placements this insert evicted.
+    #[must_use]
+    pub const fn evictions(&self) -> PlacementEvictions {
+        PlacementEvictions {
+            evicted: 0,
+            evicted_virtual: self.evicted.len(),
+            cascaded: self.cascaded.len(),
+        }
+    }
+}
+
+/// How many placements a placement the store took in pushed out to stay within
+/// its caps: a structured description of the eviction, counts only, for the
+/// caller to report. It names no image and no id.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlacementEvictions {
+    /// Real placements evicted in their own right (the oldest).
+    pub evicted: usize,
+    /// Virtual placements evicted (the oldest).
+    pub evicted_virtual: usize,
+    /// Placements removed only because the placement they were relative to
+    /// was evicted.
+    pub cascaded: usize,
+}
+
+impl PlacementEvictions {
+    /// Whether nothing was evicted.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.evicted == 0 && self.evicted_virtual == 0 && self.cascaded == 0
+    }
+}
+
+/// A placement the store took in: the instance it is stored under, and what it
+/// pushed out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredPlacement {
+    /// The instance the placement is stored under.
+    pub instance: PlacementInstance,
+    /// What storing it evicted.
+    pub evictions: PlacementEvictions,
 }
 
 /// What [`PlacementStore::remove_virtual_where`] took out of the store.
@@ -816,7 +877,8 @@ impl PlacementStore {
     ///
     /// If the store then holds more than [`MAX_PLACEMENTS_PER_SCREEN`]
     /// placements, the oldest are evicted, with their relative children, until
-    /// it does not. The inserted placement and its ancestors are never chosen
+    /// it does not. The outcome reports the oldest as `evicted` and their
+    /// children as `cascaded`. The inserted placement and its ancestors are never chosen
     /// (evicting an ancestor would remove the placement just inserted).
     ///
     /// # Errors
@@ -855,6 +917,7 @@ impl PlacementStore {
 
         let protected = self.ancestors_of(target);
         let mut evicted = Vec::new();
+        let mut cascaded = Vec::new();
         while self.placements.len() > MAX_PLACEMENTS_PER_SCREEN {
             let Some(victim) = self
                 .placements
@@ -864,13 +927,17 @@ impl PlacementStore {
             else {
                 break;
             };
-            evicted.extend(self.cascade_remove(vec![victim]));
+            // The victim comes out first, its relative descendants after it.
+            let mut removed = self.cascade_remove(vec![victim]).into_iter();
+            evicted.extend(removed.next());
+            cascaded.extend(removed);
         }
 
         Ok(InsertOutcome {
             instance: target,
             replaced,
             evicted,
+            cascaded,
         })
     }
 
@@ -1972,9 +2039,57 @@ mod tests {
         assert_eq!(store.len(), MAX_PLACEMENTS_PER_SCREEN);
 
         let out = insert_ok(&mut store, put(3, 0, abs(0, 0)));
-        let gone: Vec<PlacementInstance> = out.evicted.iter().map(|p| p.instance).collect();
-        assert_eq!(gone, vec![oldest.instance, child.instance]);
+        let evicted: Vec<PlacementInstance> = out.evicted.iter().map(|p| p.instance).collect();
+        let cascaded: Vec<PlacementInstance> = out.cascaded.iter().map(|p| p.instance).collect();
+        assert_eq!(
+            evicted,
+            vec![oldest.instance],
+            "the oldest, in its own right"
+        );
+        assert_eq!(cascaded, vec![child.instance], "its child went with it");
+        assert_eq!(
+            out.evictions(),
+            PlacementEvictions {
+                evicted: 1,
+                evicted_virtual: 0,
+                cascaded: 1,
+            }
+        );
         assert_eq!(store.len(), MAX_PLACEMENTS_PER_SCREEN - 1);
+    }
+
+    #[test]
+    fn a_child_that_is_the_oldest_placement_is_evicted_not_cascaded() {
+        let mut store = PlacementStore::new();
+        // `child` is stored first, then re-anchored on `parent`, which is
+        // newer: the child is the oldest placement and hangs off a younger one.
+        let child = put(1, 0, abs(0, 0));
+        insert_ok(&mut store, child);
+        let parent = put(2, 0, abs(0, 0));
+        insert_ok(&mut store, parent);
+        assert!(
+            store
+                .update(child.instance, |p| p.anchor = rel(parent.instance, 1, 0))
+                .is_some()
+        );
+        for _ in 2..MAX_PLACEMENTS_PER_SCREEN {
+            insert_ok(&mut store, put(3, 0, abs(0, 0)));
+        }
+
+        let out = insert_ok(&mut store, put(3, 0, abs(0, 0)));
+
+        let evicted: Vec<PlacementInstance> = out.evicted.iter().map(|p| p.instance).collect();
+        assert_eq!(evicted, vec![child.instance], "removed in its own right");
+        assert!(out.cascaded.is_empty(), "its parent was not evicted");
+        assert!(store.get(parent.instance).is_some());
+    }
+
+    #[test]
+    fn an_insert_that_evicts_nothing_reports_no_evictions() {
+        let mut store = PlacementStore::new();
+        let out = insert_ok(&mut store, put(1, 0, abs(0, 0)));
+        assert!(out.evictions().is_empty());
+        assert_eq!(out.evictions(), PlacementEvictions::default());
     }
 
     #[test]
@@ -2375,6 +2490,14 @@ mod tests {
         assert_eq!(
             out.cascaded.iter().map(|p| p.instance).collect::<Vec<_>>(),
             vec![child.instance, grandchild.instance]
+        );
+        assert_eq!(
+            out.evictions(),
+            PlacementEvictions {
+                evicted: 0,
+                evicted_virtual: 1,
+                cascaded: 2,
+            }
         );
         assert!(store.get(child.instance).is_none());
         assert!(store.get(grandchild.instance).is_none());

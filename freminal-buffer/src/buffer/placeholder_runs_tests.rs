@@ -117,6 +117,7 @@ fn register(
         },
         0,
     )
+    .instance
 }
 
 fn runs(buf: &Buffer) -> Vec<PlaceholderRun> {
@@ -398,7 +399,7 @@ fn store_child(buf: &mut Buffer, (h, v): (i32, i32), rows: u32) -> PlacementInst
         rows,
         mode: ImageSizeMode::ExplicitCells,
     };
-    let parent = buf.register_virtual_placement(parent, size, 0);
+    let parent = buf.register_virtual_placement(parent, size, 0).instance;
     buf.place_relative_image(Placement {
         key: PlacementKey {
             image_id: 9,
@@ -416,6 +417,7 @@ fn store_child(buf: &mut Buffer, (h, v): (i32, i32), rows: u32) -> PlacementInst
         revision: PlacementsGeneration::default(),
     })
     .expect("a relative-to-virtual anchor is always accepted")
+    .instance
 }
 
 const PARENT_FG: TerminalColor = TerminalColor::PaletteIndex(50);

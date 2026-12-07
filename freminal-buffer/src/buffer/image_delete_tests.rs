@@ -18,11 +18,15 @@ use std::sync::Arc;
 use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
-    image_store::{AnimationControl, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage},
+    image_store::{
+        AnimationControl, FIRST_AUTO_IMAGE_ID, ImagePixelFormat, ImageProtocol, ImageSizeMode,
+        InlineImage,
+    },
     placement_store::{
-        Placement, PlacementAnchor, PlacementInstance, PlacementKey, PlacementSelector,
-        PlacementSize, PlacementsGeneration, RemovalCause, RemovedPlacement, RemovedPlacements,
-        RowClip, VirtualPolicy,
+        MAX_PLACEMENTS_PER_SCREEN, MAX_VIRTUAL_PLACEMENTS_PER_SCREEN, Placement, PlacementAnchor,
+        PlacementEvictions, PlacementInstance, PlacementKey, PlacementSelector, PlacementSize,
+        PlacementsGeneration, RemovalCause, RemovedPlacement, RemovedPlacements, RowClip,
+        VirtualPolicy,
     },
 };
 use freminal_common::buffer_states::{
@@ -486,7 +490,8 @@ fn removing_a_parent_reports_its_children_as_cascaded() {
             clip: RowClip::default(),
             revision: PlacementsGeneration::default(),
         })
-        .unwrap();
+        .unwrap()
+        .instance;
     assert_eq!(buf.placements().len(), 2, "the parent and its child");
 
     let removed = remove(&mut buf, PlacementSelector::Image(7));
@@ -663,6 +668,7 @@ fn put_child_of_virtual(
         revision: PlacementsGeneration::default(),
     })
     .unwrap()
+    .instance
 }
 
 /// What an identity selector with `AlsoRemove` takes out of a buffer holding
@@ -832,15 +838,16 @@ fn a_virtual_placement_registered_again_under_the_removed_key_does_not_take_back
         0,
     );
 
-    assert_ne!(again, parent, "a new virtual placement is a new instance");
+    assert_ne!(
+        again.instance, parent,
+        "a new virtual placement is a new instance"
+    );
     assert!(buf.placements().is_empty());
     assert!(buf.resolved_placements().is_empty());
 }
 
 #[test]
 fn registering_past_the_virtual_cap_removes_the_children_of_the_evicted_placement() {
-    use crate::placement_store::MAX_VIRTUAL_PLACEMENTS_PER_SCREEN;
-
     let mut buf = alt_buf(10, 6);
     let size = PlacementSize {
         cols: 1,
@@ -851,7 +858,7 @@ fn registering_past_the_virtual_cap_removes_the_children_of_the_evicted_placemen
         image_id,
         placement_id: 0,
     };
-    let oldest = buf.register_virtual_placement(key(7), size, 0);
+    let oldest = buf.register_virtual_placement(key(7), size, 0).instance;
     let doomed = put_child_of_virtual(&mut buf, 20, oldest);
     for _ in 1..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
         let _ = buf.register_virtual_placement(key(8), size, 0);
@@ -869,4 +876,497 @@ fn registering_past_the_virtual_cap_removes_the_children_of_the_evicted_placemen
     );
     assert!(buf.placements().get(kept).is_some());
     buf.placements().debug_assert_invariants();
+}
+
+// ----- images left without a placement by cap eviction -----------------------
+
+/// An image of a single pixel, held by the image store under `id`.
+fn store_tiny_image(buf: &mut Buffer, id: u64) {
+    buf.image_store_mut().insert(InlineImage {
+        id,
+        pixels: Arc::from(vec![0u8; 4]),
+        pixel_format: ImagePixelFormat::Rgba8,
+        width_px: 1,
+        height_px: 1,
+        frames: Vec::new(),
+        root_gap_ms: 0,
+        animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
+    });
+}
+
+/// Store image `id` (when it is not stored yet) and put one unnamed kitty
+/// placement of it at the top-left cell. Nothing scrolls and no cell is
+/// stamped, so any number of these can be put.
+fn put_unnamed_placement(buf: &mut Buffer, id: u64) {
+    if !buf.image_store().contains(id) {
+        store_tiny_image(buf, id);
+    }
+    buf.place_image_at(
+        id,
+        0,
+        0,
+        PlacementSize {
+            cols: 1,
+            rows: 1,
+            mode: ImageSizeMode::ExplicitCells,
+        },
+        ImageProtocol::Kitty,
+        None,
+        None,
+        0,
+        None,
+        PlacementInstance::new().get(),
+        None,
+    );
+}
+
+/// [`put_unnamed_placement`], returning what the put evicted.
+fn put_unnamed_placement_reporting(buf: &mut Buffer, id: u64) -> PlacementEvictions {
+    if !buf.image_store().contains(id) {
+        store_tiny_image(buf, id);
+    }
+    buf.place_image_at(
+        id,
+        0,
+        0,
+        tiny_virtual_size(),
+        ImageProtocol::Kitty,
+        None,
+        None,
+        0,
+        None,
+        PlacementInstance::new().get(),
+        None,
+    )
+}
+
+/// Put one unnamed placement of image `filler` until the store holds
+/// `count` placements in all.
+fn fill_placements_to(buf: &mut Buffer, count: usize, filler: u64) {
+    while buf.placements().len() < count {
+        put_unnamed_placement(buf, filler);
+    }
+}
+
+fn tiny_virtual_size() -> PlacementSize {
+    PlacementSize {
+        cols: 1,
+        rows: 1,
+        mode: ImageSizeMode::ExplicitCells,
+    }
+}
+
+fn unnamed_key(image_id: u64) -> PlacementKey {
+    PlacementKey {
+        image_id,
+        placement_id: 0,
+    }
+}
+
+#[test]
+fn an_unnameable_image_is_freed_when_cap_eviction_takes_its_last_placement() {
+    let mut buf = alt_buf(10, 6);
+    let unnameable = FIRST_AUTO_IMAGE_ID;
+    put_unnamed_placement(&mut buf, unnameable);
+    fill_placements_to(&mut buf, MAX_PLACEMENTS_PER_SCREEN, FIRST_AUTO_IMAGE_ID + 1);
+    assert!(buf.image_store().contains(unnameable), "setup: at the cap");
+
+    put_unnamed_placement(&mut buf, FIRST_AUTO_IMAGE_ID + 1);
+
+    assert_eq!(buf.placements().len(), MAX_PLACEMENTS_PER_SCREEN);
+    assert!(
+        !buf.image_store().contains(unnameable),
+        "nothing can place it again, so it goes with its last placement"
+    );
+    assert!(buf.image_store().contains(FIRST_AUTO_IMAGE_ID + 1));
+}
+
+#[test]
+fn a_client_named_image_stays_when_cap_eviction_takes_its_last_placement() {
+    let mut buf = alt_buf(10, 6);
+    put_unnamed_placement(&mut buf, 7);
+    fill_placements_to(&mut buf, MAX_PLACEMENTS_PER_SCREEN, 8);
+
+    put_unnamed_placement(&mut buf, 8);
+
+    assert!(
+        buf.placements().iter().all(|p| p.key.image_id != 7),
+        "setup: its only placement was evicted"
+    );
+    assert!(
+        buf.image_store().contains(7),
+        "the client can still place it, as after a delete without the free-data form"
+    );
+}
+
+#[test]
+fn an_image_that_keeps_another_placement_survives_cap_eviction() {
+    let mut buf = alt_buf(10, 6);
+    let shared = FIRST_AUTO_IMAGE_ID;
+    put_unnamed_placement(&mut buf, shared);
+    fill_placements_to(
+        &mut buf,
+        MAX_PLACEMENTS_PER_SCREEN - 1,
+        FIRST_AUTO_IMAGE_ID + 1,
+    );
+    put_unnamed_placement(&mut buf, shared);
+
+    put_unnamed_placement(&mut buf, FIRST_AUTO_IMAGE_ID + 1);
+
+    assert_eq!(
+        buf.placements()
+            .iter()
+            .filter(|p| p.key.image_id == shared)
+            .count(),
+        1,
+        "setup: the oldest placement of the image was evicted, the newer one stays"
+    );
+    assert!(buf.image_store().contains(shared));
+}
+
+#[test]
+fn the_image_of_a_child_cascaded_by_real_cap_eviction_is_freed_even_when_named() {
+    let mut buf = alt_buf(10, 6);
+    put_unnamed_placement(&mut buf, 7);
+    let parent = buf.placements().iter().next().unwrap().instance;
+    store_tiny_image(&mut buf, 20);
+    let _ = buf
+        .place_relative_image(Placement {
+            key: unnamed_key(20),
+            instance: PlacementInstance::new(),
+            protocol: ImageProtocol::Kitty,
+            image_number: None,
+            anchor: PlacementAnchor::RelativeToPlacement { parent, h: 1, v: 0 },
+            size: tiny_virtual_size(),
+            z_index: 0,
+            source_crop: None,
+            subcell_offset: None,
+            clip: RowClip::default(),
+            revision: PlacementsGeneration::default(),
+        })
+        .unwrap();
+    fill_placements_to(&mut buf, MAX_PLACEMENTS_PER_SCREEN, 8);
+
+    put_unnamed_placement(&mut buf, 8);
+
+    assert!(
+        buf.placements().get(parent).is_none(),
+        "setup: parent evicted"
+    );
+    assert!(
+        buf.placements().iter().all(|p| p.key.image_id != 20),
+        "setup: the child went with it"
+    );
+    assert!(
+        !buf.image_store().contains(20),
+        "an image that lost a placement as a cascaded child is freed"
+    );
+    assert!(
+        buf.image_store().contains(7),
+        "the evicted parent's named image follows the lowercase-delete rule and stays"
+    );
+}
+
+#[test]
+fn the_image_of_a_child_cascaded_by_a_relative_insert_that_evicts_is_freed() {
+    let mut buf = alt_buf(10, 6);
+    put_unnamed_placement(&mut buf, 7);
+    let parent = buf.placements().iter().next().unwrap().instance;
+    store_tiny_image(&mut buf, 20);
+    let child = |buf: &mut Buffer, image_id, parent| {
+        buf.place_relative_image(Placement {
+            key: unnamed_key(image_id),
+            instance: PlacementInstance::new(),
+            protocol: ImageProtocol::Kitty,
+            image_number: None,
+            anchor: PlacementAnchor::RelativeToPlacement { parent, h: 1, v: 0 },
+            size: tiny_virtual_size(),
+            z_index: 0,
+            source_crop: None,
+            subcell_offset: None,
+            clip: RowClip::default(),
+            revision: PlacementsGeneration::default(),
+        })
+        .unwrap()
+    };
+    let _ = child(&mut buf, 20, parent);
+    fill_placements_to(&mut buf, MAX_PLACEMENTS_PER_SCREEN, 8);
+    let newest = buf.placements().iter().last().unwrap().instance;
+    store_tiny_image(&mut buf, 21);
+
+    // The insert is itself a relative one: it evicts the parent, whose child
+    // goes with it, and its own parent is protected.
+    let _ = child(&mut buf, 21, newest);
+
+    assert!(
+        buf.placements().get(parent).is_none(),
+        "setup: parent evicted"
+    );
+    assert!(!buf.image_store().contains(20));
+    assert!(buf.image_store().contains(21), "the new child is placed");
+}
+
+#[test]
+fn an_insert_below_the_cap_frees_no_image() {
+    let mut buf = alt_buf(10, 6);
+    put_unnamed_placement(&mut buf, FIRST_AUTO_IMAGE_ID);
+    put_unnamed_placement(&mut buf, FIRST_AUTO_IMAGE_ID + 1);
+
+    assert!(buf.image_store().contains(FIRST_AUTO_IMAGE_ID));
+    assert!(buf.image_store().contains(FIRST_AUTO_IMAGE_ID + 1));
+}
+
+#[test]
+fn an_unnameable_image_is_freed_when_the_virtual_cap_evicts_its_last_placement() {
+    let mut buf = alt_buf(10, 6);
+    let unnameable = FIRST_AUTO_IMAGE_ID;
+    store_tiny_image(&mut buf, unnameable);
+    let _ = buf.register_virtual_placement(unnamed_key(unnameable), tiny_virtual_size(), 0);
+    for _ in 1..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+        let _ = buf.register_virtual_placement(unnamed_key(8), tiny_virtual_size(), 0);
+    }
+    assert!(buf.image_store().contains(unnameable), "setup: at the cap");
+
+    let _ = buf.register_virtual_placement(unnamed_key(8), tiny_virtual_size(), 0);
+
+    assert!(buf.virtual_placement_for(unnameable, 0).is_none(), "setup");
+    assert!(!buf.image_store().contains(unnameable));
+}
+
+#[test]
+fn an_image_with_another_virtual_placement_survives_the_virtual_cap() {
+    let mut buf = alt_buf(10, 6);
+    let shared = FIRST_AUTO_IMAGE_ID;
+    store_tiny_image(&mut buf, shared);
+    let _ = buf.register_virtual_placement(unnamed_key(shared), tiny_virtual_size(), 0);
+    for _ in 2..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+        let _ = buf.register_virtual_placement(unnamed_key(8), tiny_virtual_size(), 0);
+    }
+    let _ = buf.register_virtual_placement(unnamed_key(shared), tiny_virtual_size(), 0);
+
+    let _ = buf.register_virtual_placement(unnamed_key(8), tiny_virtual_size(), 0);
+
+    assert_eq!(
+        buf.placements().virtual_len(),
+        MAX_VIRTUAL_PLACEMENTS_PER_SCREEN
+    );
+    assert!(buf.image_store().contains(shared));
+}
+
+#[test]
+fn the_image_of_a_child_cascaded_by_the_virtual_cap_is_freed_even_when_named() {
+    let mut buf = alt_buf(10, 6);
+    let oldest = buf
+        .register_virtual_placement(unnamed_key(7), tiny_virtual_size(), 0)
+        .instance;
+    store_tiny_image(&mut buf, 7);
+    store_tiny_image(&mut buf, 20);
+    let _ = put_child_of_virtual(&mut buf, 20, oldest);
+    for _ in 1..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+        let _ = buf.register_virtual_placement(unnamed_key(8), tiny_virtual_size(), 0);
+    }
+    assert!(buf.image_store().contains(20), "setup: at the cap");
+
+    let _ = buf.register_virtual_placement(unnamed_key(8), tiny_virtual_size(), 0);
+
+    assert!(buf.virtual_placement_for(7, 0).is_none(), "setup: evicted");
+    assert!(
+        buf.placements().iter().all(|p| p.key.image_id != 20),
+        "setup: the child went with it"
+    );
+    assert!(
+        !buf.image_store().contains(20),
+        "the cascaded child's image has no placement left and is freed"
+    );
+    assert!(
+        buf.image_store().contains(7),
+        "the evicted virtual placement's named image stays, as after a lowercase delete"
+    );
+}
+
+// ----- the eviction summary the placement entry points return ----------------
+
+/// A placement of image `image_id`, relative to the placement `parent`.
+fn relative_to_placement(image_id: u64, parent: PlacementInstance) -> Placement {
+    Placement {
+        key: unnamed_key(image_id),
+        instance: PlacementInstance::new(),
+        protocol: ImageProtocol::Kitty,
+        image_number: None,
+        anchor: PlacementAnchor::RelativeToPlacement { parent, h: 1, v: 0 },
+        size: tiny_virtual_size(),
+        z_index: 0,
+        source_crop: None,
+        subcell_offset: None,
+        clip: RowClip::default(),
+        revision: PlacementsGeneration::default(),
+    }
+}
+
+#[test]
+fn placing_at_the_cap_reports_the_evicted_placement_and_below_it_reports_none() {
+    let mut buf = alt_buf(10, 6);
+    for _ in 0..MAX_PLACEMENTS_PER_SCREEN {
+        assert_eq!(
+            put_unnamed_placement_reporting(&mut buf, 8),
+            PlacementEvictions::default()
+        );
+    }
+
+    assert_eq!(
+        put_unnamed_placement_reporting(&mut buf, 8),
+        PlacementEvictions {
+            evicted: 1,
+            evicted_virtual: 0,
+            cascaded: 0,
+        }
+    );
+}
+
+#[test]
+fn place_image_reports_what_recording_its_placement_evicted() {
+    let mut buf = alt_buf(10, 6);
+    fill_placements_to(&mut buf, MAX_PLACEMENTS_PER_SCREEN, 8);
+
+    let request = |instance| PlaceImageRequest {
+        protocol: ImageProtocol::Kitty,
+        image_number: None,
+        placement_id: None,
+        z_index: 0,
+        source_crop: None,
+        placement_instance: instance,
+        subcell_offset: None,
+        mode: ImagePlacementMode::Inline,
+        size: native_size(1, 1),
+    };
+    let image = |id| InlineImage {
+        id,
+        pixels: Arc::from(vec![0u8; 4]),
+        pixel_format: ImagePixelFormat::Rgba8,
+        width_px: 1,
+        height_px: 1,
+        frames: Vec::new(),
+        root_gap_ms: 0,
+        animation: AnimationControl::default(),
+        usage_hint: ImageUsageHint::Persistent,
+    };
+    buf.set_cursor_pos(Some(0), Some(0));
+    let fixed = buf.place_image(image(9), 0, request(PlacementInstance::new().get()));
+
+    assert_eq!(fixed.evictions.evicted, 1);
+    assert_eq!(fixed.evictions.cascaded, 0);
+    assert_eq!(buf.placements().len(), MAX_PLACEMENTS_PER_SCREEN);
+}
+
+#[test]
+fn a_relative_placement_reports_the_parent_it_evicted_and_that_parents_child() {
+    let mut buf = alt_buf(10, 6);
+    put_unnamed_placement(&mut buf, 7);
+    let parent = buf.placements().iter().next().unwrap().instance;
+    store_tiny_image(&mut buf, 20);
+    let _ = buf
+        .place_relative_image(relative_to_placement(20, parent))
+        .unwrap();
+    fill_placements_to(&mut buf, MAX_PLACEMENTS_PER_SCREEN, 8);
+    let newest = buf.placements().iter().last().unwrap().instance;
+    store_tiny_image(&mut buf, 21);
+
+    let stored = buf
+        .place_relative_image(relative_to_placement(21, newest))
+        .unwrap();
+
+    assert_eq!(
+        stored.evictions,
+        PlacementEvictions {
+            evicted: 1,
+            evicted_virtual: 0,
+            cascaded: 1,
+        },
+        "the oldest placement in its own right, its child as a cascade"
+    );
+    assert!(buf.placements().get(stored.instance).is_some());
+}
+
+#[test]
+fn registering_a_virtual_placement_reports_what_the_cap_evicted() {
+    let mut buf = alt_buf(10, 6);
+    for _ in 0..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+        let stored = buf.register_virtual_placement(unnamed_key(8), tiny_virtual_size(), 0);
+        assert_eq!(stored.evictions, PlacementEvictions::default());
+    }
+
+    let stored = buf.register_virtual_placement(unnamed_key(8), tiny_virtual_size(), 0);
+
+    assert_eq!(
+        stored.evictions,
+        PlacementEvictions {
+            evicted: 0,
+            evicted_virtual: 1,
+            cascaded: 0,
+        }
+    );
+}
+
+#[test]
+fn a_virtual_registration_reports_the_children_of_the_placement_it_evicted() {
+    let mut buf = alt_buf(10, 6);
+    let oldest = buf
+        .register_virtual_placement(unnamed_key(7), tiny_virtual_size(), 0)
+        .instance;
+    let _ = put_child_of_virtual(&mut buf, 20, oldest);
+    for _ in 1..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+        let _ = buf.register_virtual_placement(unnamed_key(8), tiny_virtual_size(), 0);
+    }
+
+    let stored = buf.register_virtual_placement(unnamed_key(8), tiny_virtual_size(), 0);
+
+    assert_eq!(
+        stored.evictions,
+        PlacementEvictions {
+            evicted: 0,
+            evicted_virtual: 1,
+            cascaded: 1,
+        }
+    );
+}
+
+#[test]
+fn a_child_older_than_its_parent_is_evicted_in_its_own_right_so_its_named_image_stays() {
+    let mut buf = alt_buf(10, 6);
+    // Image 20 is placed first, then re-anchored on the younger placement of
+    // image 7: the child is the oldest placement, and the cap takes it as
+    // such, not as a cascade from its parent.
+    put_unnamed_placement(&mut buf, 20);
+    let child = buf.placements().iter().next().unwrap().instance;
+    put_unnamed_placement(&mut buf, 7);
+    let parent = buf.placements().iter().last().unwrap().instance;
+    assert!(
+        buf.placements
+            .update(child, |p| {
+                p.anchor = PlacementAnchor::RelativeToPlacement { parent, h: 1, v: 0 };
+            })
+            .is_some()
+    );
+    fill_placements_to(&mut buf, MAX_PLACEMENTS_PER_SCREEN, 8);
+
+    let evictions = put_unnamed_placement_reporting(&mut buf, 8);
+
+    assert_eq!(
+        evictions,
+        PlacementEvictions {
+            evicted: 1,
+            evicted_virtual: 0,
+            cascaded: 0,
+        }
+    );
+    assert!(
+        buf.placements().get(child).is_none(),
+        "setup: child evicted"
+    );
+    assert!(buf.placements().get(parent).is_some(), "setup: parent kept");
+    assert!(
+        buf.image_store().contains(20),
+        "evicted in its own right, a client-named image stays, as after a lowercase delete"
+    );
 }

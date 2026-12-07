@@ -34,8 +34,8 @@ use freminal_common::buffer_states::kitty_graphics::{
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest, PlacementCursor};
 use freminal_buffer::image_store::{
-    AnimationRunMode, FIRST_AUTO_IMAGE_ID, FrameSeek, ImagePixelFormat, ImageProtocol, InlineImage,
-    SourceCrop, SubCellOffset, next_image_id, next_placement_instance_id,
+    AnimationRunMode, FrameSeek, ImagePixelFormat, ImageProtocol, InlineImage, SourceCrop,
+    SubCellOffset, next_image_id, next_placement_instance_id,
 };
 use freminal_buffer::placement_store::{
     MAX_RELATIVE_PLACEMENT_DEPTH, Placement, PlacementAnchor, PlacementError, PlacementInstance,
@@ -50,6 +50,7 @@ use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
 use super::kitty_placement_size::{
     KittyPlacementBasis, kitty_placement_size, kitty_virtual_placement_size,
 };
+use super::placement_evictions::log_placement_evictions;
 use super::{KittyImageState, KittyTransfer};
 use crate::ansi_components::apc::MAX_APC_BYTES;
 use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
@@ -2141,7 +2142,7 @@ impl TerminalHandler {
             cell_px: (self.cell_pixel_width, self.cell_pixel_height),
             terminal: self.win_size(),
         });
-        self.buffer.register_virtual_placement(
+        let stored = self.buffer.register_virtual_placement(
             PlacementKey {
                 image_id,
                 placement_id: control.placement_id.unwrap_or(0),
@@ -2149,6 +2150,7 @@ impl TerminalHandler {
             size,
             control.z_index.unwrap_or(0),
         );
+        log_placement_evictions(stored.evictions);
     }
 
     /// Handle `a=p` (Put) — display a previously transmitted image.
@@ -2277,7 +2279,7 @@ impl TerminalHandler {
         // unspecified one that shares an image id with another placement. A
         // re-put of a named placement keeps the instance the buffer holds.
         let placement_instance = next_placement_instance_id();
-        let _ = self.buffer.place_stored_image_with_cursor(
+        let placed = self.buffer.place_stored_image_with_cursor(
             id,
             0,
             PlaceImageRequest {
@@ -2293,6 +2295,9 @@ impl TerminalHandler {
             },
             kitty_placement_cursor(&cmd.control),
         );
+        if let Some(placed) = placed {
+            log_placement_evictions(placed.evictions);
+        }
     }
 
     /// Decode a Kitty graphics payload into pixel data.
@@ -3037,7 +3042,7 @@ impl TerminalHandler {
         // `p=0`/unspecified one that shares an image id with another
         // placement.
         let placement_instance = next_placement_instance_id();
-        let _ = self.buffer.place_stored_image_with_cursor(
+        let placed = self.buffer.place_stored_image_with_cursor(
             assigned_id,
             0,
             PlaceImageRequest {
@@ -3053,6 +3058,9 @@ impl TerminalHandler {
             },
             kitty_placement_cursor(control),
         );
+        if let Some(placed) = placed {
+            log_placement_evictions(placed.evictions);
+        }
     }
 
     /// Handle a Kitty relative placement (`P=`/`Q=`/`H=`/`V=` present on
@@ -3167,7 +3175,10 @@ impl TerminalHandler {
             revision: PlacementsGeneration::default(),
         });
         match placed {
-            Ok(_) => Ok(()),
+            Ok(stored) => {
+                log_placement_evictions(stored.evictions);
+                Ok(())
+            }
             // Both were checked above; the store's own refusal is the same
             // answer should the two ever disagree.
             Err(PlacementError::MissingParent) => Err(KittyGraphicsError::ParentPlacementNotFound),
@@ -3811,11 +3822,14 @@ impl TerminalHandler {
             candidates.extend(named.iter().copied().filter(|id| seen.insert(*id)));
         }
         candidates.retain(|id| self.buffer.image_store().contains(*id));
-        let cascaded = removed.cascaded_image_ids();
-        for id in self.buffer.images_without_placements(&candidates) {
-            if free_data.frees_data() || id >= FIRST_AUTO_IMAGE_ID || cascaded.contains(&id) {
+        if free_data.frees_data() {
+            for id in self.buffer.images_without_placements(&candidates) {
                 self.buffer.image_store_mut().remove(id);
             }
+        } else {
+            let cascaded: Vec<u64> = removed.cascaded_image_ids().into_iter().collect();
+            self.buffer
+                .free_images_left_without_placements(&candidates, &cascaded);
         }
     }
 
@@ -8724,6 +8738,7 @@ mod tests {
                 revision: PlacementsGeneration::default(),
             })
             .expect("a relative-to-virtual anchor is always accepted")
+            .instance
     }
 
     #[test]
