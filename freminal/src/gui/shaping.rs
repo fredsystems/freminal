@@ -917,16 +917,26 @@ fn tchar_to_char(tch: &TChar, clusters: &impl ClusterLookup) -> char {
         TChar::Ascii(b) => char::from(*b),
         TChar::Space => ' ',
         TChar::NewLine => '\n',
-        TChar::Utf8(..) | TChar::Cluster(_) => {
-            if is_placeholder_cell(tch, clusters) {
-                return ' ';
-            }
-            std::str::from_utf8(tch.as_bytes_with(clusters))
-                .ok()
-                .and_then(|s| s.chars().next())
-                .unwrap_or('\u{FFFD}') // replacement character
-        }
+        TChar::Utf8(..) | TChar::Cluster(_) => non_ascii_cell_char(tch, clusters),
     }
+}
+
+/// The first code point of a `Utf8` or `Cluster` cell, or a space for a
+/// Unicode placeholder cell, or U+FFFD for bytes that are not valid UTF-8.
+///
+/// Out of line so [`tchar_to_char`], called once per cell, stays a few
+/// instructions for ASCII, spaces and newlines.  Deliberately not `#[cold]`:
+/// non-ASCII text (CJK, accents, symbols) is ordinary output, and only the
+/// placeholder test's taken branch is rare.
+#[inline(never)]
+fn non_ascii_cell_char(tch: &TChar, clusters: &impl ClusterLookup) -> char {
+    if is_placeholder_cell(tch, clusters) {
+        return ' ';
+    }
+    std::str::from_utf8(tch.as_bytes_with(clusters))
+        .ok()
+        .and_then(|s| s.chars().next())
+        .unwrap_or('\u{FFFD}') // replacement character
 }
 
 /// Append every code point of one cell to the run text and its column widths.
@@ -947,25 +957,40 @@ fn push_cell_to_run(
 ) {
     match tch {
         TChar::Utf8(..) | TChar::Cluster(_) => {
-            let cell = std::str::from_utf8(tch.as_bytes_with(clusters))
-                .ok()
-                .filter(|s| !s.is_empty());
-            if is_placeholder_cell(tch, clusters) {
-                text.push(' ');
-                widths.push(width);
-            } else if let Some(cell) = cell {
-                text.push_str(cell);
-                widths.push(width);
-                widths.extend(cell.chars().skip(1).map(|_| 0));
-            } else {
-                text.push('\u{FFFD}');
-                widths.push(width);
-            }
+            push_non_ascii_cell_to_run(text, widths, tch, width, clusters);
         }
         TChar::Ascii(_) | TChar::Space | TChar::NewLine => {
             text.push(tchar_to_char(tch, clusters));
             widths.push(width);
         }
+    }
+}
+
+/// The `Utf8` / `Cluster` case of [`push_cell_to_run`].
+///
+/// Out of line for the same reason as [`non_ascii_cell_char`]: the ASCII path
+/// stays small, and this is not `#[cold]` because non-ASCII text is ordinary.
+#[inline(never)]
+fn push_non_ascii_cell_to_run(
+    text: &mut String,
+    widths: &mut Vec<usize>,
+    tch: &TChar,
+    width: usize,
+    clusters: &impl ClusterLookup,
+) {
+    let cell = std::str::from_utf8(tch.as_bytes_with(clusters))
+        .ok()
+        .filter(|s| !s.is_empty());
+    if is_placeholder_cell(tch, clusters) {
+        text.push(' ');
+        widths.push(width);
+    } else if let Some(cell) = cell {
+        text.push_str(cell);
+        widths.push(width);
+        widths.extend(cell.chars().skip(1).map(|_| 0));
+    } else {
+        text.push('\u{FFFD}');
+        widths.push(width);
     }
 }
 
@@ -3247,6 +3272,56 @@ mod tests {
         assert!(!is_placeholder_cell(&TChar::Ascii(b'a'), &table));
         assert!(!is_placeholder_cell(&TChar::Space, &table));
         assert_eq!(tchar_to_char(&other, &table), '\u{00E9}');
+    }
+
+    /// Every kind of cell through both per-cell functions: the text a cell adds
+    /// to a run and the widths recorded for it, for ASCII, a space, a newline,
+    /// wide CJK text, an accented cluster, a Unicode placeholder (with marks,
+    /// inline and in the cluster table) and an unresolvable cluster.
+    #[test]
+    fn cells_of_every_kind_push_the_same_text_and_widths_as_their_first_char() {
+        // Each check: the cell, its cluster lookup, the first char, the text
+        // pushed and the widths pushed for a stored width of 2.
+        fn check(
+            cell: &TChar,
+            clusters: &impl ClusterLookup,
+            first: char,
+            text: &str,
+            widths: &[usize],
+        ) {
+            assert_eq!(tchar_to_char(cell, clusters), first, "{cell:?}");
+            let (mut got_text, mut got_widths) = (String::new(), Vec::new());
+            push_cell_to_run(&mut got_text, &mut got_widths, cell, 2, clusters);
+            assert_eq!(got_text, text, "{cell:?}");
+            assert_eq!(got_widths, widths, "{cell:?}");
+        }
+
+        let mut table = ClusterTable::new();
+        let accented = TChar::from_cluster("e\u{0301}", &mut table);
+        let placeholder = TChar::from_cluster("\u{10EEEE}\u{0305}\u{030D}", &mut table);
+        let long_placeholder =
+            TChar::from_cluster("\u{10EEEE}\u{1D242}\u{1D243}\u{1D244}", &mut table);
+        assert!(matches!(long_placeholder, TChar::Cluster(_)));
+        let unresolvable = TChar::from_cluster(
+            "e\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}\u{0301}",
+            &mut table,
+        );
+        assert!(matches!(unresolvable, TChar::Cluster(_)));
+
+        check(&TChar::Ascii(b'a'), &table, 'a', "a", &[2]);
+        check(&TChar::Space, &table, ' ', " ", &[2]);
+        check(&TChar::NewLine, &table, '\n', "\n", &[2]);
+        check(&TChar::from('中'), &table, '中', "中", &[2]);
+        check(&accented, &table, 'e', "e\u{0301}", &[2, 0]);
+        check(&placeholder, &table, ' ', " ", &[2]);
+        check(&long_placeholder, &table, ' ', " ", &[2]);
+        check(
+            &unresolvable,
+            &ClusterTableView::default(),
+            '\u{FFFD}',
+            "\u{FFFD}",
+            &[2],
+        );
     }
 
     /// A grapheme of more than 14 bytes is a `Cluster`; shaping must see its
