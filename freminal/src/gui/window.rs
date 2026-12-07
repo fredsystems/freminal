@@ -464,18 +464,12 @@ pub(super) struct PerWindowState {
     ///
     /// Encoding cannot happen inside `on_raw_key_event` itself — that
     /// callback fires outside the render/`update()` path, where the active
-    /// pane, its snapshot, and the window's current per-side modifier state
-    /// are not in scope (the state is refreshed from the key records at the
-    /// top of `update()`, so encoding at event time risks a stale-super
-    /// hazard for chorded keys).
-    /// Instead, events are pushed here and drained once per frame on the
-    /// render path — mirroring the `pending_menu_actions` /
-    /// `pending_close_pane` deferred-queue precedent on this struct — at the
-    /// point where the window's fresh `key_side_modifiers` are available.
-    pub(super) pending_raw_keys: Vec<(
-        freminal_windowing::RawKeyEvent,
-        freminal_windowing::RawKeyMods,
-    )>,
+    /// pane and its snapshot are not in scope. Instead, events are pushed here
+    /// and drained once per frame on the render path — mirroring the
+    /// `pending_menu_actions` / `pending_close_pane` deferred-queue precedent
+    /// on this struct. Each event carries its own key record, so the per-side
+    /// modifier state it is encoded under is the one the event arrived with.
+    pub(super) pending_raw_keys: Vec<freminal_windowing::RawKeyEvent>,
 
     /// Key records queued by `App::on_key_record`, one per keyboard event
     /// forwarded to egui-winit, in order.
@@ -491,8 +485,7 @@ pub(super) struct PerWindowState {
     /// The window's per-side modifier state as of the last resolved `update`
     /// pass, advanced from every key record whether or not the frame's input
     /// path ran for any pane. It is the single source of "is Super held":
-    /// panes read it through the pass's `KeyIdentityTable`, and the raw-key
-    /// drain reads it directly.
+    /// panes read it through the pass's `KeyIdentityTable`.
     pub(super) key_side_modifiers: freminal_windowing::SideModifiers,
 
     /// Frame-damage report for the most recent `update()` of this window,

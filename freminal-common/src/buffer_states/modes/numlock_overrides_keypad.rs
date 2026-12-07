@@ -12,10 +12,13 @@ use crate::buffer_states::{mode::SetMode, modes::ReportMode};
 /// In xterm, enabling it makes the `NumLock` state take precedence over the
 /// application-keypad mode.
 ///
-/// Freminal recognises `?1035` and does not implement it: the request is
-/// logged and nothing changes. winit exposes no `NumLock` state, so the
-/// mode cannot be honoured. Because the mode is not implemented,
-/// DECRQM answers `Ps = 0` (not recognised) whatever the variant.
+/// Freminal's keypad always behaves as xterm's default with this mode set: the
+/// numeric keypad keys that `NumLock` turns into characters send their
+/// character even while the application keypad is on, and the `NumLock` state
+/// is read per key from what the keyboard layout says the key means. The mode
+/// therefore cannot be changed: `CSI ? 1035 h` and `CSI ? 1035 l` are logged and
+/// change nothing, and DECRQM answers `Ps = 3` (permanently set) whatever the
+/// variant.
 #[derive(Debug, Eq, PartialEq, Default, Clone, Copy)]
 pub enum NumLockOverridesKeypad {
     /// `CSI ? 1035 h`.
@@ -40,7 +43,7 @@ impl NumLockOverridesKeypad {
 
 impl ReportMode for NumLockOverridesKeypad {
     fn report(&self, _override_mode: Option<SetMode>) -> String {
-        String::from("?1035;0$y")
+        String::from("?1035;3$y")
     }
 }
 
@@ -83,16 +86,16 @@ mod tests {
     }
 
     #[test]
-    fn report_is_not_recognised_for_every_variant_and_override() {
+    fn report_is_permanently_set_for_every_variant_and_override() {
         for mode in [
             NumLockOverridesKeypad::Enabled,
             NumLockOverridesKeypad::Disabled,
             NumLockOverridesKeypad::Query,
         ] {
-            assert_eq!(mode.report(None), "?1035;0$y");
-            assert_eq!(mode.report(Some(SetMode::DecSet)), "?1035;0$y");
-            assert_eq!(mode.report(Some(SetMode::DecRst)), "?1035;0$y");
-            assert_eq!(mode.report(Some(SetMode::DecQuery)), "?1035;0$y");
+            assert_eq!(mode.report(None), "?1035;3$y");
+            assert_eq!(mode.report(Some(SetMode::DecSet)), "?1035;3$y");
+            assert_eq!(mode.report(Some(SetMode::DecRst)), "?1035;3$y");
+            assert_eq!(mode.report(Some(SetMode::DecQuery)), "?1035;3$y");
         }
     }
 

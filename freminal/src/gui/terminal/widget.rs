@@ -1534,9 +1534,6 @@ fn maybe_log_live_render_profile_flush(
 pub struct PaneRenderCache {
     /// Mouse state from the most recently rendered frame.
     pub(super) previous_mouse_state: Option<PreviousMouseState>,
-    /// The physical keys whose press the binding map consumed and whose
-    /// release has not arrived (`InputCarryState`).
-    pub(super) bound_keys: Vec<winit::keyboard::PhysicalKey>,
     /// Last scroll amount processed.
     pub(super) previous_scroll_amount: f32,
     /// The effective cursor blink phase from the most recently rendered
@@ -1859,7 +1856,6 @@ impl PaneRenderCache {
     pub fn new() -> Self {
         Self {
             previous_mouse_state: None,
-            bound_keys: Vec::new(),
             previous_scroll_amount: 0.0,
             previous_cursor_blink_phase: CursorBlinkPhase::On,
             previous_cursor_focus: CursorFocus::Focused,
@@ -2853,6 +2849,14 @@ pub struct FreminalTerminalWidget {
     /// pane is shown, and the active pane takes it out in `show`, so `show`
     /// never reads a previous pass's table.
     key_identities: KeyIdentityTable,
+    /// The physical keys whose press the binding map consumed and whose
+    /// release has not arrived (`InputCarryState`).
+    ///
+    /// It belongs to the window, not to a pane: a binding can change which
+    /// pane is active, and the key's release then reaches the new active pane,
+    /// which never saw the press. Every pane's input path reads this one
+    /// list, so that release is still not forwarded.
+    bound_keys: Vec<winit::keyboard::PhysicalKey>,
 }
 
 /// Hot-reloadable feature toggles [`FreminalTerminalWidget`] caches from
@@ -2938,6 +2942,7 @@ impl FreminalTerminalWidget {
             base_font_defs,
             egui_fonts_dirty: false,
             key_identities: KeyIdentityTable::default(),
+            bound_keys: Vec::new(),
         })
     }
 
@@ -3405,8 +3410,11 @@ impl FreminalTerminalWidget {
 
             // A key held through a suppressed frame is forgotten with the
             // rest of the frame's input: its release never reaches this
-            // path.
-            cache.bound_keys.clear();
+            // path. Only the active pane's input is the window's keyboard
+            // input, so only its suppression forgets the window's keys.
+            if is_active_pane {
+                self.bound_keys.clear();
+            }
             cache.previous_mouse_state = None;
             if border_drag_active {
                 // A pane-border drag geometrically overlaps the adjacent
@@ -3455,14 +3463,14 @@ impl FreminalTerminalWidget {
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         scroll_amount: cache.previous_scroll_amount,
-                        bound_keys: std::mem::take(&mut cache.bound_keys),
+                        bound_keys: std::mem::take(&mut self.bound_keys),
                     },
                 })
             });
             left_mouse_button_pressed |= result.left_mouse_button_pressed;
             cache.previous_mouse_state = result.carry.last_reported_mouse_pos;
             cache.previous_scroll_amount = result.carry.scroll_amount;
-            cache.bound_keys = result.carry.bound_keys;
+            self.bound_keys = result.carry.bound_keys;
             let clipboard_pending = result.clipboard_pending;
             deferred_actions = result.deferred_actions;
 
@@ -9965,6 +9973,156 @@ mod show_frame_tests {
             "the active pane still reads the Super record"
         );
         assert!(harness.widget.key_identities().is_empty());
+    }
+
+    /// The record of the `Ctrl+Shift+H` key (the default binding for
+    /// "focus pane left") going `transition`, with its egui key event at 0.
+    fn ctrl_shift_h_record(transition: KeyTransition) -> KeyRecord {
+        let held = SideModifiers {
+            control: ModifierSide::Left,
+            shift: ModifierSide::Left,
+            ..SideModifiers::default()
+        };
+        KeyRecord {
+            physical_key: PhysicalKey::Code(KeyCode::KeyH),
+            location: KeyLocation::Standard,
+            logical_key: winit::keyboard::Key::Character("H".into()),
+            key_without_modifiers: winit::keyboard::Key::Character("h".into()),
+            text: None,
+            text_with_all_modifiers: None,
+            transition,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides: held,
+            emitted: EmittedEvents {
+                key: Some(EventIndex::new(0)),
+                ..EmittedEvents::default()
+            },
+            queued_at: EventIndex::new(0),
+        }
+    }
+
+    fn ctrl_shift_h_events(pressed: bool) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key: egui::Key::H,
+            physical_key: Some(egui::Key::H),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                ctrl: true,
+                shift: true,
+                command: true,
+                ..egui::Modifiers::NONE
+            },
+        }]
+    }
+
+    /// Show one pass of the window whose key record is `record` over `events`.
+    fn show_pass(
+        harness: &mut ShowHarness,
+        snap: &TerminalSnapshot,
+        events: Vec<egui::Event>,
+        record: KeyRecord,
+    ) {
+        let mut pending = vec![record];
+        let mut window_sides = SideModifiers::default();
+        let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window_sides);
+        harness.widget.set_key_identities(table);
+        harness.show_frame(snap, events);
+    }
+
+    /// A binding press that changes the active pane leaves the release to
+    /// reach the pane that became active. The bound-key list is the window's,
+    /// so that pane, which never saw the press, still does not forward the
+    /// release (under kitty flag 2 a release is otherwise reported).
+    #[test]
+    fn a_bound_keys_release_is_not_forwarded_by_the_pane_that_became_active() {
+        let mut harness = ShowHarness::new();
+        let _ = first_frame(&mut harness);
+        let snap = harness.feed(b"\x1b[=2;1u");
+        assert_eq!(snap.kitty_keyboard_flags, 2);
+        let _ = sent_keys(&harness);
+
+        // Pane 1: the press is a binding; nothing is sent.
+        show_pass(
+            &mut harness,
+            &snap,
+            ctrl_shift_h_events(true),
+            ctrl_shift_h_record(KeyTransition::Press),
+        );
+        assert_eq!(sent_keys(&harness), Vec::<Vec<u8>>::new());
+
+        // The binding made another pane active: its own cache, the window's
+        // widget.
+        harness.cache = crate::gui::terminal::PaneRenderCache::new();
+        show_pass(
+            &mut harness,
+            &snap,
+            ctrl_shift_h_events(false),
+            ctrl_shift_h_record(KeyTransition::Release),
+        );
+        assert_eq!(
+            sent_keys(&harness),
+            Vec::<Vec<u8>>::new(),
+            "pane 2 must not forward the release of a key pane 1 consumed"
+        );
+    }
+
+    /// The bound-key list does not swallow other keys: the release of a key
+    /// whose press was not a binding is still forwarded under flag 2, by
+    /// whichever pane is active.
+    #[test]
+    fn the_release_of_an_unbound_key_is_forwarded_by_another_pane() {
+        let mut harness = ShowHarness::new();
+        let _ = first_frame(&mut harness);
+        let snap = harness.feed(b"\x1b[=2;1u");
+        let _ = sent_keys(&harness);
+
+        show_pass(
+            &mut harness,
+            &snap,
+            ctrl_shift_h_events(true),
+            ctrl_shift_h_record(KeyTransition::Press),
+        );
+        harness.cache = crate::gui::terminal::PaneRenderCache::new();
+
+        // The release of a different key.
+        let mut release = ctrl_shift_h_record(KeyTransition::Release);
+        release.physical_key = PhysicalKey::Code(KeyCode::ArrowUp);
+        release.logical_key = winit::keyboard::Key::Named(NamedKey::ArrowUp);
+        release.key_without_modifiers = release.logical_key.clone();
+        let events = vec![egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: Some(egui::Key::ArrowUp),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        show_pass(&mut harness, &snap, events, release);
+        assert_eq!(sent_keys(&harness).len(), 1);
+    }
+
+    /// Losing window focus forgets the bound keys: the release of a key held
+    /// while the window lost focus goes to another window.
+    #[test]
+    fn window_focus_loss_clears_the_window_bound_keys() {
+        let mut harness = ShowHarness::new();
+        let _ = first_frame(&mut harness);
+        let snap = harness.feed(b"\x1b[=2;1u");
+
+        show_pass(
+            &mut harness,
+            &snap,
+            ctrl_shift_h_events(true),
+            ctrl_shift_h_record(KeyTransition::Press),
+        );
+        assert_eq!(
+            harness.widget.bound_keys,
+            vec![PhysicalKey::Code(KeyCode::KeyH)]
+        );
+
+        harness.show_frame(&snap, vec![egui::Event::WindowFocused(false)]);
+        assert_eq!(harness.widget.bound_keys, Vec::<PhysicalKey>::new());
     }
 
     /// A second `show` with no `set_key_identities` between the two (no

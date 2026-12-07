@@ -968,6 +968,23 @@ impl EguiState {
         response
     }
 
+    /// Build the key record of a keyboard event the windowing layer
+    /// intercepts before egui-winit sees it.
+    ///
+    /// The record comes from the same recorder as the records of forwarded
+    /// keys, so its per-side modifier state is the window's own, and the event
+    /// is positioned at the current end of the frame's event list. Nothing is
+    /// appended to that list and the record is not buffered for the frame:
+    /// the caller delivers it. `None` for an event that is not a key.
+    pub(crate) fn record_intercepted_key(
+        &mut self,
+        event: &winit::event::WindowEvent,
+    ) -> Option<KeyRecord> {
+        let draft = KeyRecord::from_window_event(event)?;
+        let offset = self.winit_state.egui_input().events.len();
+        Some(self.key_recorder.record_intercepted_key(draft, offset))
+    }
+
     /// Inject a paste event directly into egui's input queue.
     ///
     /// Appends only. Key records index into the pending events, so nothing may

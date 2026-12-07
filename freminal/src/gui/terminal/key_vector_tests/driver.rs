@@ -40,9 +40,9 @@ use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
-    Modes, Mods, Outcome, Subject, Vector, Vt52Mode,
+    Modes, Outcome, Subject, Vector, Vt52Mode,
 };
-use freminal_windowing::{KeyRecord, RawKeyEvent, RawKeyMods, SideModifiers};
+use freminal_windowing::{KeyRecord, RawKeyEvent, SideModifiers};
 
 use super::emission::{Delivery, deliver};
 use crate::gui::terminal::alt_text::HostPlatform;
@@ -154,15 +154,10 @@ fn run_frame(
 }
 
 /// Give a raw key to the active pane the way the frame's raw-key drain does.
-fn run_raw(
-    event: RawKeyEvent,
-    mods: RawKeyMods,
-    super_pressed: bool,
-    snap: &TerminalSnapshot,
-) -> Vec<u8> {
+fn run_raw(event: RawKeyEvent, snap: &TerminalSnapshot) -> Vec<u8> {
     let (input_tx, input_rx) = crossbeam_channel::unbounded();
-    let mut pending = vec![(event, mods)];
-    drain_pending_raw_keys(&mut pending, &input_tx, snap, super_pressed, &[]);
+    let mut pending = vec![event];
+    drain_pending_raw_keys(&mut pending, &input_tx, snap, &[], MacosOptionAsAlt::None);
     sent_bytes(&input_rx)
 }
 
@@ -178,9 +173,7 @@ pub(super) fn run(vector: &Vector) -> Outcome {
     let bytes = match deliver(event) {
         Delivery::Unrepresentable(reason) => return Outcome::Unrepresentable(reason),
         Delivery::Egui { events, record } => run_frame(events, record, &snap),
-        Delivery::Raw { event: raw, mods } => {
-            run_raw(raw, mods, event.mods.has(Mods::SUPER), &snap)
-        }
+        Delivery::Raw(raw) => run_raw(raw, &snap),
     };
     if bytes.is_empty() {
         Outcome::Dropped("the GUI sent no bytes")

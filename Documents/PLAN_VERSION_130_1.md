@@ -6861,6 +6861,37 @@ doc comment no longer names `CHECKED_IN_GUI`.
 - Includes 137.C11 (window-level bound-key list).
 - **Verification** includes `cargo xtask check-windows`.
 
+**Done** (2026-12-06). The blocked-key intercept delivers `RawKeyEvent { record }` built by the
+window's own recorder (`EguiState::record_intercepted_key`, emitted empty); `RawKeyMods` and
+the `mods` argument of `App::on_raw_key_event` are gone. `drain_pending_raw_keys` builds a
+`KeyEvent` and sends it through `KeySender`, shared with the egui path (encoding, DECARM,
+broadcast); raw keys are still not recorded to FREC, still skip the binding map, and are still
+drained after the active pane's other input. A press synthesized at focus-in is skipped (as
+egui-winit does); a synthetic release is forwarded. `kitty_keycode_to_codepoint`,
+`legacy_keypad_byte(s)`, `application_keypad_final` and `raw_mods_to_key_modifiers` are
+deleted. P2-D4 is live: DECRQM `?1035` answers `CSI ? 1035 ; 3 $ y` (7- and 8-bit tested;
+`freminal-terminal-emulator/tests/decrpm_integration.rs`), DECSET/DECRST `?1035` change nothing.
+137.C11: the bound-key list is a window-level field on `FreminalTerminalWidget`, tested with a
+pane-switching binding. Out-of-scope edits accepted: `egui_integration.rs` (the accessor) and
+`decrpm_integration.rs`.
+
+- GUI ratchet: 35 entries flipped (B11 ×29, KEYPAD-MODIFIER ×3, LEGACY-CSI-U ×7, N4 ×2).
+- Tests whose asserted bytes changed (`gui/terminal/input.rs`):
+  `application_mode_sends_ss3_for_every_keypad_key` (split into
+  `numlock_on_keys_send_their_character_in_application_mode` and
+  `operators_and_enter_send_ss3_in_application_mode`; digits and Decimal → their character),
+  `application_mode_uses_the_eight_bit_ss3_after_s8c1t` (digits and Decimal → their character),
+  `deckpam_then_deckpnm_switches_the_encoding` (renamed `…_of_the_operators`, uses `+`),
+  `kitty_mode_is_unchanged_in_application_mode` (now flag 8; flag 1 KP1 is `1`),
+  `unmapped_key_sends_nothing_in_application_mode` (replaced: Menu is `CSI 29~`),
+  `drain_produces_no_bytes_when_kkp_is_off` (replaced: a media key at flag 0 is `CSI 57430u`),
+  `drain_reports_a_distinguishable_release_when_event_types_are_on` (flags 3 → 10),
+  `drain_ignores_unmapped_key` (replaced by `a_keypad_key_with_no_identity_is_skipped`),
+  `kitty_csi_u_follows_s8c1t_through_the_raw_key_path` (flag 1 → 8). Deleted with the removed
+  helpers: the four `kitty_keycode_to_codepoint` table tests and
+  `legacy_keypad_byte_maps_operators_and_enter`.
+- Behaviour change: raw-key repeats are dropped while DECARM is reset, as every other key's.
+
 ##### 137.19 — K11: missing keys and lock-key events
 
 - **Scope:** `freminal-windowing/src/modifier_tracker.rs` (Hyper and Meta),

@@ -2409,10 +2409,15 @@ impl TerminalHandler {
                     self.insert_mode = *irm;
                 }
 
-                // ── KAM (2), SRM (12), ?1001, ?1034, ?1035 — recognised, ──
-                // not implemented. Set and reset are logged and change
-                // nothing; DECRQM answers Ps=0 (not recognised), in the
-                // ANSI form for KAM/SRM and the DEC form for the rest.
+                // ── KAM (2), SRM (12), ?1001, ?1034 — recognised, not ──
+                // implemented; ?1035 — permanently set ──────────────────
+                // DECRQM answers each mode's own report: Ps=0 (not
+                // recognised) for the modes that are recognised but not
+                // implemented, in the ANSI form for KAM/SRM and the DEC form
+                // for the rest. ?1035 (NumLock overrides keypad) is reported
+                // as Ps=3 (permanently set) because the keypad's NumLock-on
+                // keys always send their character, even under the
+                // application keypad.
                 Mode::Kam(Kam::Query)
                 | Mode::Srm(Srm::Query)
                 | Mode::HiliteMouseTracking(HiliteMouseTracking::Query)
@@ -2420,12 +2425,19 @@ impl TerminalHandler {
                 | Mode::NumLockOverridesKeypad(NumLockOverridesKeypad::Query) => {
                     self.write_csi_response(&mode.report(None));
                 }
+                // Set and reset of the modes that are not implemented are
+                // logged and change nothing.
                 Mode::Kam(_)
                 | Mode::Srm(_)
                 | Mode::HiliteMouseTracking(_)
-                | Mode::MetaSendsEighthBit(_)
-                | Mode::NumLockOverridesKeypad(_) => {
+                | Mode::MetaSendsEighthBit(_) => {
                     tracing::debug!("Recognised but not implemented mode ignored: {mode}");
+                }
+                // Set and reset of ?1035 are logged and change nothing: the
+                // NumLock-on keys always send their character, so there is
+                // nothing to switch.
+                Mode::NumLockOverridesKeypad(_) => {
+                    tracing::debug!("Permanently set mode left unchanged: {mode}");
                 }
 
                 // ── Scroll Mode (DECSCLM, ?4) — recognised, never settable ──

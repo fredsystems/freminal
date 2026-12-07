@@ -22,8 +22,8 @@ use crate::gl_context::GlState;
 use crate::monitor_size::RefreshCause;
 use crate::{
     App, FrameSignals, GlContextState, PointerButton, PointerButtonAction, PointerButtonEvent,
-    PointerMotionEvent, PointerMotionPositions, PointerPresenceLoss, RawKeyEvent, RawKeyMods,
-    UserEvent, WindowConfig, WindowGeometry, WindowHandle, WindowId, WindowOp,
+    PointerMotionEvent, PointerMotionPositions, PointerPresenceLoss, RawKeyEvent, UserEvent,
+    WindowConfig, WindowGeometry, WindowHandle, WindowId, WindowOp,
 };
 
 use conv2::{ApproxFrom, ConvUtil, RoundToZero};
@@ -956,12 +956,14 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
         // BEFORE egui-winit sees them, and route them to
         // `App::on_raw_key_event` instead. Every other key falls through to
         // egui unchanged — this must stay narrow (see `is_blocked_key`).
+        //
+        // The app receives the key's record, built by the window's own key
+        // recorder so the per-side modifier state is applied; it has no egui
+        // events. No policy is decided here.
         if let winit::event::WindowEvent::KeyboardInput {
             event:
                 winit::event::KeyEvent {
                     physical_key: winit::keyboard::PhysicalKey::Code(key_code),
-                    state: key_state,
-                    repeat,
                     ..
                 },
             ..
@@ -969,20 +971,10 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
             && is_blocked_key(key_code)
         {
             if let Some(state) = self.windows.get_mut(&winit_id) {
-                let mods = state.egui.modifiers();
-                let raw_event = RawKeyEvent {
-                    key_code,
-                    pressed: key_state == winit::event::ElementState::Pressed,
-                    repeat,
-                };
-                let raw_mods = RawKeyMods {
-                    shift: mods.shift,
-                    ctrl: mods.ctrl,
-                    alt: mods.alt,
-                    super_key: mods.command,
-                };
-                self.app
-                    .on_raw_key_event(WindowId(winit_id), raw_event, raw_mods);
+                if let Some(record) = state.egui.record_intercepted_key(&event) {
+                    self.app
+                        .on_raw_key_event(WindowId(winit_id), RawKeyEvent { record });
+                }
                 state.repaint_at = Some(Instant::now());
                 // Real input scheduled a frame — see the pointer fast path for
                 // why this invalidates the suppression premise.

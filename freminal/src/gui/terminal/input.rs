@@ -17,39 +17,27 @@ use conv2::ConvUtil;
 use crossbeam_channel::Sender;
 use egui::{Event, InputState, Key, Modifiers, PointerButton, Rect};
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
-use freminal_common::buffer_states::modes::{
-    decarm::Decarm, keypad::KeypadMode, mouse::MouseTrack, s8c1t::S8c1t,
-};
+use freminal_common::buffer_states::modes::{decarm::Decarm, mouse::MouseTrack};
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::config::MacosOptionAsAlt;
 use freminal_common::keybindings::{BindingKey, BindingMap, BindingModifiers, KeyAction};
 use freminal_common::send_or_log;
 use freminal_terminal_emulator::{
-    input::{
-        EncodeModes, Introducer, KKP_KP_0_CODEPOINT, KKP_KP_1_CODEPOINT, KKP_KP_2_CODEPOINT,
-        KKP_KP_3_CODEPOINT, KKP_KP_4_CODEPOINT, KKP_KP_5_CODEPOINT, KKP_KP_6_CODEPOINT,
-        KKP_KP_7_CODEPOINT, KKP_KP_8_CODEPOINT, KKP_KP_9_CODEPOINT, KKP_KP_ADD_CODEPOINT,
-        KKP_KP_DECIMAL_CODEPOINT, KKP_KP_DIVIDE_CODEPOINT, KKP_KP_ENTER_CODEPOINT,
-        KKP_KP_EQUAL_CODEPOINT, KKP_KP_MULTIPLY_CODEPOINT, KKP_KP_SEPARATOR_CODEPOINT,
-        KKP_KP_SUBTRACT_CODEPOINT, KKP_LOWER_VOLUME_CODEPOINT, KKP_MEDIA_PLAY_PAUSE_CODEPOINT,
-        KKP_MEDIA_STOP_CODEPOINT, KKP_MEDIA_TRACK_NEXT_CODEPOINT,
-        KKP_MEDIA_TRACK_PREVIOUS_CODEPOINT, KKP_MENU_CODEPOINT, KKP_MUTE_VOLUME_CODEPOINT,
-        KKP_PAUSE_CODEPOINT, KKP_PRINT_SCREEN_CODEPOINT, KKP_RAISE_VOLUME_CODEPOINT, KeyEventMeta,
-        KeyEventType, KeyModifiers, TerminalInput, TerminalInputPayload,
-    },
+    input::{EncodeModes, KeyEventMeta, KeyModifiers, TerminalInput, TerminalInputPayload},
     io::InputEvent,
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
 };
-use freminal_windowing::SideModifiers;
+use freminal_windowing::{KeyOrigin, KeyTransition, SideModifiers};
 use winit::keyboard::PhysicalKey;
 
 use super::alt_text::HostPlatform;
 use super::coords::{
     cursor_buffer_row, encode_egui_mouse_pos, visible_window_start, visible_window_start_for,
 };
+use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
-use super::key_input::{KeyInput, KeyOutcome};
+use super::key_input::{KeyInput, KeyOutcome, KeySender};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
@@ -165,210 +153,36 @@ pub(super) fn resend_scroll_window(
     );
 }
 
-/// Map a blocked physical `winit` [`KeyCode`](winit::keyboard::KeyCode) (the
-/// intercepted set) to its Kitty Keyboard Protocol codepoint.
+/// Drain queued raw key events for the active pane, describing each as a
+/// [`KeyEvent`](freminal_terminal_emulator::input::KeyEvent) with
+/// [`build_key_event`] and sending it through the same [`KeySender`] as the
+/// egui keys.
 ///
-/// Returns `None` for any key outside the blocked set (defensive — the
-/// `on_raw_key_event` intercept in `freminal-windowing` already filters to
-/// exactly this set, but this function stays total rather than assuming
-/// that invariant holds forever).
-///
-/// `NumpadStar` maps to the same `KKP_KP_MULTIPLY_CODEPOINT` as
-/// `NumpadMultiply` — the kitty spec has one "keypad multiply" codepoint and
-/// winit's `NumpadStar`/`NumpadMultiply` distinction (layout-dependent
-/// physical labeling) collapses to it.
-///
-/// `ISO_Level3_Shift`/`ISO_Level5_Shift` have no `winit::keyboard::KeyCode`
-/// variant at all and are therefore not representable here —
-/// they remain a documented permanent gap, same tier as
-/// hyper/meta.
-#[must_use]
-pub const fn kitty_keycode_to_codepoint(key: winit::keyboard::KeyCode) -> Option<u32> {
-    use winit::keyboard::KeyCode;
-    match key {
-        // System keys.
-        KeyCode::PrintScreen => Some(KKP_PRINT_SCREEN_CODEPOINT),
-        KeyCode::Pause => Some(KKP_PAUSE_CODEPOINT),
-        KeyCode::ContextMenu => Some(KKP_MENU_CODEPOINT),
-        // Keypad operators.
-        KeyCode::NumpadDivide => Some(KKP_KP_DIVIDE_CODEPOINT),
-        KeyCode::NumpadMultiply | KeyCode::NumpadStar => Some(KKP_KP_MULTIPLY_CODEPOINT),
-        KeyCode::NumpadSubtract => Some(KKP_KP_SUBTRACT_CODEPOINT),
-        KeyCode::NumpadAdd => Some(KKP_KP_ADD_CODEPOINT),
-        KeyCode::NumpadEnter => Some(KKP_KP_ENTER_CODEPOINT),
-        KeyCode::NumpadEqual => Some(KKP_KP_EQUAL_CODEPOINT),
-        KeyCode::NumpadComma => Some(KKP_KP_SEPARATOR_CODEPOINT),
-        KeyCode::NumpadDecimal => Some(KKP_KP_DECIMAL_CODEPOINT),
-        // Keypad digits.
-        KeyCode::Numpad0 => Some(KKP_KP_0_CODEPOINT),
-        KeyCode::Numpad1 => Some(KKP_KP_1_CODEPOINT),
-        KeyCode::Numpad2 => Some(KKP_KP_2_CODEPOINT),
-        KeyCode::Numpad3 => Some(KKP_KP_3_CODEPOINT),
-        KeyCode::Numpad4 => Some(KKP_KP_4_CODEPOINT),
-        KeyCode::Numpad5 => Some(KKP_KP_5_CODEPOINT),
-        KeyCode::Numpad6 => Some(KKP_KP_6_CODEPOINT),
-        KeyCode::Numpad7 => Some(KKP_KP_7_CODEPOINT),
-        KeyCode::Numpad8 => Some(KKP_KP_8_CODEPOINT),
-        KeyCode::Numpad9 => Some(KKP_KP_9_CODEPOINT),
-        // Media keys.
-        KeyCode::MediaPlayPause => Some(KKP_MEDIA_PLAY_PAUSE_CODEPOINT),
-        KeyCode::MediaStop => Some(KKP_MEDIA_STOP_CODEPOINT),
-        KeyCode::MediaTrackNext => Some(KKP_MEDIA_TRACK_NEXT_CODEPOINT),
-        KeyCode::MediaTrackPrevious => Some(KKP_MEDIA_TRACK_PREVIOUS_CODEPOINT),
-        KeyCode::AudioVolumeUp => Some(KKP_RAISE_VOLUME_CODEPOINT),
-        KeyCode::AudioVolumeDown => Some(KKP_LOWER_VOLUME_CODEPOINT),
-        KeyCode::AudioVolumeMute => Some(KKP_MUTE_VOLUME_CODEPOINT),
-        _ => None,
-    }
-}
-
-/// Legacy (non-KKP) byte encoding for an egui-blocked keypad key in numeric
-/// keypad mode (DECKPNM).
-///
-/// The `is_blocked_key` intercept in `freminal-windowing` removes keypad
-/// digits/operators/Enter from egui unconditionally and routes them through
-/// the raw-key path, which normally emits `KittyFunctional` bytes. When the
-/// active screen has **no** relevant `kitty_keyboard_flags` bit set, that
-/// KKP encoding is empty and these keys would silently become no-ops. This
-/// provides the plain-terminal fallback so keypad input still reaches the
-/// PTY, matching xterm/kitty behaviour when the progressive keyboard
-/// protocol is disabled. Application keypad mode is handled by
-/// [`legacy_keypad_bytes`].
-///
-/// Returns `None` for keys that have no legacy encoding (media,
-/// print/pause/menu) — those correctly stay no-ops without KKP.
-const fn legacy_keypad_byte(key: winit::keyboard::KeyCode) -> Option<u8> {
-    use winit::keyboard::KeyCode;
-    match key {
-        KeyCode::Numpad0 => Some(b'0'),
-        KeyCode::Numpad1 => Some(b'1'),
-        KeyCode::Numpad2 => Some(b'2'),
-        KeyCode::Numpad3 => Some(b'3'),
-        KeyCode::Numpad4 => Some(b'4'),
-        KeyCode::Numpad5 => Some(b'5'),
-        KeyCode::Numpad6 => Some(b'6'),
-        KeyCode::Numpad7 => Some(b'7'),
-        KeyCode::Numpad8 => Some(b'8'),
-        KeyCode::Numpad9 => Some(b'9'),
-        KeyCode::NumpadDivide => Some(b'/'),
-        KeyCode::NumpadMultiply | KeyCode::NumpadStar => Some(b'*'),
-        KeyCode::NumpadSubtract => Some(b'-'),
-        KeyCode::NumpadAdd => Some(b'+'),
-        KeyCode::NumpadDecimal => Some(b'.'),
-        KeyCode::NumpadComma => Some(b','),
-        KeyCode::NumpadEqual => Some(b'='),
-        KeyCode::NumpadEnter => Some(b'\r'),
-        _ => None,
-    }
-}
-
-/// Final byte of the VT220 application-keypad `SS3` sequence for a keypad key
-/// (xterm `ctlseqs`, "VT220-style function keys" keypad table).
-///
-/// `None` for keys that are not on the keypad table (media, print/pause/menu).
-const fn application_keypad_final(key: winit::keyboard::KeyCode) -> Option<u8> {
-    use winit::keyboard::KeyCode;
-    match key {
-        KeyCode::Numpad0 => Some(b'p'),
-        KeyCode::Numpad1 => Some(b'q'),
-        KeyCode::Numpad2 => Some(b'r'),
-        KeyCode::Numpad3 => Some(b's'),
-        KeyCode::Numpad4 => Some(b't'),
-        KeyCode::Numpad5 => Some(b'u'),
-        KeyCode::Numpad6 => Some(b'v'),
-        KeyCode::Numpad7 => Some(b'w'),
-        KeyCode::Numpad8 => Some(b'x'),
-        KeyCode::Numpad9 => Some(b'y'),
-        KeyCode::NumpadDivide => Some(b'o'),
-        KeyCode::NumpadMultiply | KeyCode::NumpadStar => Some(b'j'),
-        KeyCode::NumpadSubtract => Some(b'm'),
-        KeyCode::NumpadAdd => Some(b'k'),
-        KeyCode::NumpadDecimal => Some(b'n'),
-        KeyCode::NumpadComma => Some(b'l'),
-        KeyCode::NumpadEqual => Some(b'X'),
-        KeyCode::NumpadEnter => Some(b'M'),
-        _ => None,
-    }
-}
-
-/// Legacy (non-KKP) bytes for an egui-blocked keypad key, honouring DECKPAM.
-///
-/// Numeric keypad mode sends the plain byte ([`legacy_keypad_byte`]).
-/// Application keypad mode sends the VT220 `SS3 <final>` form
-/// ([`application_keypad_final`]), with the `SS3` introducer chosen by S8C1T.
-fn legacy_keypad_bytes(
-    key: winit::keyboard::KeyCode,
-    keypad_mode: KeypadMode,
-    s8c1t: S8c1t,
-) -> Option<Vec<u8>> {
-    match keypad_mode {
-        KeypadMode::Numeric => legacy_keypad_byte(key).map(|b| vec![b]),
-        KeypadMode::Application => {
-            application_keypad_final(key).map(|f| Introducer::Ss3.frame(s8c1t, &[f]))
-        }
-    }
-}
-
-/// Convert a queued [`RawKeyMods`](freminal_windowing::RawKeyMods) into
-/// [`KeyModifiers`] for encoding a raw (egui-blocked) key event.
-///
-/// Mirrors [`egui_mods_to_key_modifiers`], but for the raw-key path: `shift`,
-/// `ctrl`, and `alt` come from the queued `RawKeyMods` (reliable — sourced
-/// from `state.egui.modifiers()` at intercept time). `super_key` deliberately
-/// does NOT come from `RawKeyMods.super_key` — that field is
-/// `egui::Modifiers::command`, which equals `ctrl` on Linux/Windows and so
-/// over-reports super. Instead it comes from the
-/// caller-supplied `super_pressed`, the window's real physical
-/// Super/Command hold-state (see [`SideModifiers`]), read fresh on the render
-/// path where this is called. `hyper`/`meta` remain `false` (permanent gap,
-/// same as `egui_mods_to_key_modifiers`); `caps_lock`/`num_lock` are
-/// likewise hardcoded `false` — not sourced (ambient lock-key state cannot
-/// be read correctly across platforms; see winit#1426, egui#3653).
-#[must_use]
-pub const fn raw_mods_to_key_modifiers(
-    mods: freminal_windowing::RawKeyMods,
-    super_pressed: bool,
-) -> KeyModifiers {
-    KeyModifiers {
-        shift: mods.shift,
-        ctrl: mods.ctrl,
-        alt: mods.alt,
-        super_key: super_pressed,
-        hyper: false,
-        meta: false,
-        caps_lock: false,
-        num_lock: false,
-    }
-}
-
-/// Drain queued raw key events for the active pane, encoding
-/// each into a [`TerminalInput::KittyFunctional`] and sending it through the
-/// existing [`send_terminal_inputs`] funnel.
+/// A raw key is one of the keys the windowing layer intercepts before egui
+/// can see it: keypad keys, media keys, and print, pause and menu. The queue
+/// holds the key's [`KeyRecord`](freminal_windowing::KeyRecord), so the key is
+/// identified exactly as an egui key is, with the per-side modifier state of
+/// the event itself.
 ///
 /// ## Why this runs on the render path, not inside `on_raw_key_event`
 ///
-/// `App::on_raw_key_event` fires at winit-event time, before the window's
-/// per-side modifier state has been refreshed for the current frame (that
-/// happens at the top of `update`, from the key records). Encoding
-/// immediately would risk reading a stale `super_pressed` for a
-/// Super+blocked-key chord. Instead, the raw events are queued on
-/// `PerWindowState::pending_raw_keys` and this function is called once per
-/// frame. `super_pressed` is already final for the frame when `update` begins,
-/// so the call does not need to wait for `show()` on its account; it runs
-/// after the active pane's `show()` because it needs that pane's snapshot and
-/// the overlay and border-drag suppression state `show()` was handed.
+/// `App::on_raw_key_event` fires at winit-event time, outside the render path
+/// where the active pane and its snapshot are in scope. The raw events are
+/// queued on `PerWindowState::pending_raw_keys` and this function is called
+/// once per frame, after the active pane's `show()` (it needs that pane's
+/// snapshot and the overlay and border-drag suppression state `show()` was
+/// handed). A raw key is therefore sent after the pane's other input of the
+/// same frame, not at its position among that input.
 ///
-/// ## KKP gating and legacy fallback
+/// ## Encoding
 ///
-/// When a relevant `kitty_keyboard_flags` bit is set,
-/// `TerminalInput::KittyFunctional`'s `to_payload` produces the KKP `CSI u`
-/// encoding. When KKP is off, that encoding is empty; for keypad
-/// digits/operators/Enter this function then falls back to their plain
-/// legacy encoding (see [`legacy_keypad_bytes`], which honours DECKPAM) so
-/// keypad input still reaches the PTY (the windowing intercept already
-/// removed them from egui, so without this they would be dropped entirely).
-/// Media/print/pause/menu keys have no legacy encoding and correctly stay
-/// no-ops without KKP.
+/// The pane's modes decide the bytes (kitty flags, DECKPAM, DECCKM, S8C1T,
+/// VT52). `NumLock` is read per keypad key from what the layout says the key
+/// means: a digit is a digit and `Home` is `Home`, so a `NumLock`-on keypad
+/// digit sends the digit even in application keypad mode.
+///
+/// A release the pane's kitty flags do not report encodes as nothing, and a
+/// repeat is dropped while DECARM is reset, as for every other key.
 ///
 /// ## Input suppression
 ///
@@ -387,94 +201,54 @@ pub const fn raw_mods_to_key_modifiers(
 /// click, which is why that path carries a tail). Gating on the
 /// current-frame `border_drag_active` is therefore sufficient.
 ///
+/// ## Focus-synthesized keys
+///
+/// A press winit generates when the window gains focus, to describe a key
+/// already held, is skipped: egui-winit ignores such presses, and sending one
+/// would type a key the user did not press. A synthetic release is sent.
+///
+/// ## Bindings and recording
+///
+/// The binding map is not consulted: a raw key is never a binding. A raw key
+/// is not recorded to a FREC recording.
+///
 /// ## Broadcast
 ///
 /// Mirrors the encoded bytes to `key_broadcast_targets` when broadcast input
 /// is active, matching how other genuine keyboard input is fanned out
 /// elsewhere in this module.
 pub fn drain_pending_raw_keys(
-    pending: &mut Vec<(
-        freminal_windowing::RawKeyEvent,
-        freminal_windowing::RawKeyMods,
-    )>,
+    pending: &mut Vec<freminal_windowing::RawKeyEvent>,
     input_tx: &Sender<InputEvent>,
     snap: &TerminalSnapshot,
-    super_pressed: bool,
     key_broadcast_targets: &[Sender<InputEvent>],
+    option_policy: MacosOptionAsAlt,
 ) {
     if pending.is_empty() {
         return;
     }
-    let modes = EncodeModes::from_snapshot(snap);
-    // Kitty keyboard protocol: key *releases* are reported only when
-    // `REPORT_EVENT_TYPES` (bit 1) is set. Without it the encoder falls back
-    // to the legacy press encoding for a release, so forwarding one emits a
-    // second, byte-identical copy of the key and the application sees two
-    // presses. The egui key path already gates on exactly this
-    // (`kkp & 2 != 0`, see the release block in `write_input_to_terminal`);
-    // the raw-key path was missing the same guard.
-    let report_event_types = snap.kitty_keyboard_flags & 2 != 0;
-    for (event, mods) in pending.drain(..) {
-        let Some(codepoint) = kitty_keycode_to_codepoint(event.key_code) else {
-            continue;
-        };
-
-        // A release with no way to mark it as such would be indistinguishable
-        // from a press. Drop it rather than duplicate the key.
-        if !event.pressed && !report_event_types {
-            continue;
-        }
-
-        let key_mods = raw_mods_to_key_modifiers(mods, super_pressed);
-        let meta = if !event.pressed {
-            KeyEventMeta {
-                event_type: KeyEventType::Release,
-                associated_text: None,
-            }
-        } else if event.repeat {
-            KeyEventMeta {
-                event_type: KeyEventType::Repeat,
-                associated_text: None,
-            }
-        } else {
-            KeyEventMeta::PRESS
-        };
-
-        let input = TerminalInput::KittyFunctional {
-            codepoint,
-            mods: key_mods,
-        };
-        let bytes = encode_terminal_inputs(std::slice::from_ref(&input), &modes, &meta);
-
-        // Legacy fallback: when KKP produced nothing (no relevant
-        // `kitty_keyboard_flags` bit is set on this screen), these
-        // egui-blocked keypad keys would otherwise be dropped entirely,
-        // since the windowing intercept already removed them from egui.
-        // Emit their plain-terminal encoding on press/repeat so keypad
-        // input still reaches the PTY. Releases have no legacy encoding.
-        let bytes = if bytes.is_empty() {
-            if event.pressed {
-                legacy_keypad_bytes(event.key_code, modes.keypad_app_mode, modes.s8c1t)
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            }
-        } else {
-            bytes
-        };
-
-        if bytes.is_empty() {
+    let sender = KeySender {
+        modes: EncodeModes::from_snapshot(snap),
+        input_tx,
+        broadcast_targets: key_broadcast_targets,
+        recording_ctx: None,
+        repeat_characters: snap.repeat_keys,
+    };
+    for event in pending.drain(..) {
+        let record = event.record;
+        // winit generates a press at focus-in for each key already held.
+        // egui-winit ignores it, and so does this path: the key was not
+        // pressed now, and sending it would type a spurious key into the
+        // application. A synthetic release is forwarded, as egui-winit
+        // forwards it.
+        if record.origin == KeyOrigin::FocusSynthesized && record.transition == KeyTransition::Press
+        {
             continue;
         }
-
-        send_or_log!(
-            input_tx,
-            InputEvent::Key(bytes.clone()),
-            "Failed to send key input to PTY consumer"
-        );
-
-        if !key_broadcast_targets.is_empty() {
-            broadcast_key_bytes(key_broadcast_targets, &bytes);
+        if let Some(key_event) =
+            build_key_event(&record, record.sides, HostPlatform::CURRENT, option_policy)
+        {
+            let _ = sender.send(&key_event, None);
         }
     }
 }
@@ -1236,15 +1010,14 @@ pub enum PaneFocus {
 /// [`WriteInputResult::carry`]).
 ///
 /// **Invariant:** every field here round-trips. The caller reads each field
-/// off `PaneRenderCache` before the call and writes the (possibly updated)
-/// value in the result back onto the *same* `PaneRenderCache` field
-/// afterwards, ready for the next frame:
+/// off its owner before the call and writes the (possibly updated) value in
+/// the result back onto the *same* field afterwards, ready for the next frame:
 ///
-/// | Field                   | `PaneRenderCache` field           |
-/// |--------------------------|-----------------------------------|
-/// | `last_reported_mouse_pos` | `previous_mouse_state`           |
-/// | `scroll_amount`           | `previous_scroll_amount`          |
-/// | `bound_keys`              | `bound_keys`                     |
+/// | Field                   | Owner and field                                   |
+/// |--------------------------|---------------------------------------------------|
+/// | `last_reported_mouse_pos` | `PaneRenderCache::previous_mouse_state`          |
+/// | `scroll_amount`           | `PaneRenderCache::previous_scroll_amount`         |
+/// | `bound_keys`              | `FreminalTerminalWidget::bound_keys` (the window) |
 ///
 /// Grouping them into one struct — appearing in both the params and result
 /// types under the same name — states that invariant in the type rather
@@ -2752,10 +2525,10 @@ mod key_modifiers_tests {
 mod input_modes_s8c1t_tests {
     //! S8C1T reaches `EncodeModes` through the snapshot.
 
+    use super::raw_key_fixtures::numlock_on_key;
     use super::*;
-    use freminal_common::buffer_states::modes::mouse::MouseEncoding;
+    use freminal_common::buffer_states::modes::{mouse::MouseEncoding, s8c1t::S8c1t};
     use freminal_terminal_emulator::interface::TerminalEmulator;
-    use freminal_windowing::{RawKeyEvent, RawKeyMods};
     use winit::keyboard::KeyCode;
 
     #[test]
@@ -2853,18 +2626,11 @@ mod input_modes_s8c1t_tests {
     #[test]
     fn kitty_csi_u_follows_s8c1t_through_the_raw_key_path() {
         let mut snap = snapshot_after(b"\x1b G");
-        snap.kitty_keyboard_flags = 1;
+        snap.kitty_keyboard_flags = 8;
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = vec![(
-            RawKeyEvent {
-                key_code: KeyCode::Numpad1,
-                pressed: true,
-                repeat: false,
-            },
-            RawKeyMods::default(),
-        )];
+        let mut pending = vec![numlock_on_key(KeyCode::Numpad1, "1")];
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+        drain_pending_raw_keys(&mut pending, &tx, &snap, &[], MacosOptionAsAlt::None);
 
         let Ok(InputEvent::Key(bytes)) = rx.try_recv() else {
             panic!("expected one key report");
@@ -2874,44 +2640,94 @@ mod input_modes_s8c1t_tests {
 }
 
 #[cfg(test)]
+mod raw_key_fixtures {
+    //! The records the windowing layer builds for the keys it intercepts, as
+    //! the raw-key tests queue them.
+
+    use freminal_windowing::{
+        EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition, RawKeyEvent,
+        SideModifiers,
+    };
+    use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey, SmolStr};
+
+    fn raw_key(
+        code: KeyCode,
+        location: KeyLocation,
+        logical_key: Key,
+        text: Option<&str>,
+    ) -> RawKeyEvent {
+        RawKeyEvent {
+            record: KeyRecord {
+                physical_key: PhysicalKey::Code(code),
+                location,
+                key_without_modifiers: logical_key.clone(),
+                logical_key,
+                text: text.map(SmolStr::new),
+                text_with_all_modifiers: text.map(SmolStr::new),
+                transition: KeyTransition::Press,
+                repeat: KeyRepeat::First,
+                origin: KeyOrigin::Physical,
+                sides: SideModifiers::default(),
+                emitted: EmittedEvents::default(),
+                queued_at: EventIndex::new(0),
+            },
+        }
+    }
+
+    /// A keypad key with `NumLock` on: the layout's meaning is the character
+    /// `typed`, which the key also produces as text.
+    pub(super) fn numlock_on_key(code: KeyCode, typed: &str) -> RawKeyEvent {
+        raw_key(
+            code,
+            KeyLocation::Numpad,
+            Key::Character(SmolStr::new(typed)),
+            Some(typed),
+        )
+    }
+
+    /// A keypad key whose layout meaning is a named key and which produces no
+    /// text: Enter, or a navigation key with `NumLock` off.
+    pub(super) fn numpad_named_key(code: KeyCode, named: NamedKey) -> RawKeyEvent {
+        raw_key(code, KeyLocation::Numpad, Key::Named(named), None)
+    }
+
+    /// A key that is not on the keypad and produces no text (a media key, or
+    /// print, pause and menu).
+    pub(super) fn system_key(code: KeyCode, named: NamedKey) -> RawKeyEvent {
+        raw_key(code, KeyLocation::Standard, Key::Named(named), None)
+    }
+
+    /// The release of `event`'s key.
+    pub(super) fn released(mut event: RawKeyEvent) -> RawKeyEvent {
+        event.record.transition = KeyTransition::Release;
+        event
+    }
+
+    /// An auto-repeat of `event`'s key.
+    pub(super) fn repeated(mut event: RawKeyEvent) -> RawKeyEvent {
+        event.record.repeat = KeyRepeat::Repeat;
+        event
+    }
+
+    /// `event`'s key with `sides` held.
+    pub(super) fn with_sides(mut event: RawKeyEvent, sides: SideModifiers) -> RawKeyEvent {
+        event.record.sides = sides;
+        event
+    }
+}
+
+#[cfg(test)]
 mod raw_key_tests {
-    //! Tests for the egui-blocked raw-key delivery path:
-    //! [`kitty_keycode_to_codepoint`]'s codepoint table and
-    //! [`drain_pending_raw_keys`]'s end-to-end encoding through
-    //! `send_terminal_inputs`.
+    //! Tests for the egui-blocked raw-key delivery path: what
+    //! [`drain_pending_raw_keys`] sends for the keys the windowing layer
+    //! intercepts, identified by their key records.
 
+    use super::raw_key_fixtures::{
+        numlock_on_key, numpad_named_key, released, repeated, system_key, with_sides,
+    };
     use super::*;
-    use freminal_windowing::{RawKeyEvent, RawKeyMods};
-    use winit::keyboard::KeyCode;
-
-    #[test]
-    fn maps_numpad_enter_to_its_codepoint() {
-        assert_eq!(
-            kitty_keycode_to_codepoint(KeyCode::NumpadEnter),
-            Some(KKP_KP_ENTER_CODEPOINT)
-        );
-    }
-
-    #[test]
-    fn maps_numpad_5_to_its_codepoint() {
-        assert_eq!(
-            kitty_keycode_to_codepoint(KeyCode::Numpad5),
-            Some(KKP_KP_5_CODEPOINT)
-        );
-    }
-
-    #[test]
-    fn maps_audio_volume_mute_to_its_codepoint() {
-        assert_eq!(
-            kitty_keycode_to_codepoint(KeyCode::AudioVolumeMute),
-            Some(KKP_MUTE_VOLUME_CODEPOINT)
-        );
-    }
-
-    #[test]
-    fn unblocked_key_maps_to_none() {
-        assert_eq!(kitty_keycode_to_codepoint(KeyCode::KeyA), None);
-    }
+    use freminal_windowing::{KeyRepeat, KeyTransition, ModifierSide};
+    use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, NamedKey, PhysicalKey};
 
     fn snap_with_kkp_flags(flags: u32) -> TerminalSnapshot {
         let mut s = TerminalSnapshot::empty();
@@ -2919,33 +2735,71 @@ mod raw_key_tests {
         s
     }
 
-    #[test]
-    fn drain_produces_no_bytes_when_kkp_is_off() {
-        // Flags 0: `KittyFunctional` has no legacy encoding, so nothing is
-        // sent to the PTY -- matches how all other KKP-only keys behave.
-        let snap = snap_with_kkp_flags(0);
+    /// Every message the drain sent for `events`, in order.
+    fn drained(
+        snap: &TerminalSnapshot,
+        events: Vec<freminal_windowing::RawKeyEvent>,
+    ) -> Vec<Vec<u8>> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = vec![(
-            RawKeyEvent {
-                key_code: KeyCode::MediaPlayPause,
-                pressed: true,
-                repeat: false,
-            },
-            RawKeyMods::default(),
-        )];
+        let mut pending = events;
+        drain_pending_raw_keys(&mut pending, &tx, snap, &[], MacosOptionAsAlt::None);
+        assert!(pending.is_empty(), "the drain empties the queue");
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::Key(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    }
 
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
+    fn held(side: ModifierSide) -> SideModifiers {
+        SideModifiers {
+            shift: ModifierSide::None,
+            control: ModifierSide::None,
+            alt: ModifierSide::None,
+            super_key: side,
+        }
+    }
 
-        assert!(
-            rx.try_recv().is_err(),
-            "no bytes should be sent when KKP is off"
+    #[test]
+    fn a_media_key_without_a_kitty_flag_is_sent_as_csi_u() {
+        // A media key has no legacy form; the spec's legacy rule sends such a
+        // key as `CSI u`, so the key is no longer dropped.
+        let snap = snap_with_kkp_flags(0);
+        let sent = drained(
+            &snap,
+            vec![system_key(
+                KeyCode::MediaPlayPause,
+                NamedKey::MediaPlayPause,
+            )],
         );
+        assert_eq!(sent, vec![b"\x1b[57430u".to_vec()]);
+    }
+
+    #[test]
+    fn menu_without_a_kitty_flag_is_the_legacy_tilde_key() {
+        let snap = snap_with_kkp_flags(0);
+        let sent = drained(
+            &snap,
+            vec![system_key(KeyCode::ContextMenu, NamedKey::ContextMenu)],
+        );
+        assert_eq!(sent, vec![b"\x1b[29~".to_vec()]);
+    }
+
+    #[test]
+    fn print_screen_is_reported_under_a_kitty_flag() {
+        let snap = snap_with_kkp_flags(1);
+        let sent = drained(
+            &snap,
+            vec![system_key(KeyCode::PrintScreen, NamedKey::PrintScreen)],
+        );
+        assert_eq!(sent, vec![b"\x1b[57361u".to_vec()]);
     }
 
     /// Kitty keyboard protocol: a release is reported only when
     /// `REPORT_EVENT_TYPES` (bit 1) is set. Without it the encoder falls back
-    /// to the legacy press encoding, so forwarding the release emits a second
-    /// byte-identical copy and the application sees the key twice.
+    /// to the legacy press encoding, so forwarding the release would emit a
+    /// second byte-identical copy and the application would see the key twice.
     #[test]
     fn drain_does_not_duplicate_a_key_when_event_types_are_not_reported() {
         // Flag sets that enable KKP but leave bit 1 clear. Flag 1
@@ -2953,32 +2807,8 @@ mod raw_key_tests {
         // configuration.
         for flags in [1u32, 8, 9] {
             let snap = snap_with_kkp_flags(flags);
-            let (tx, rx) = crossbeam_channel::unbounded();
-            let mut pending = vec![
-                (
-                    RawKeyEvent {
-                        key_code: KeyCode::Numpad1,
-                        pressed: true,
-                        repeat: false,
-                    },
-                    RawKeyMods::default(),
-                ),
-                (
-                    RawKeyEvent {
-                        key_code: KeyCode::Numpad1,
-                        pressed: false,
-                        repeat: false,
-                    },
-                    RawKeyMods::default(),
-                ),
-            ];
-
-            drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
-
-            let mut sent = Vec::new();
-            while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
-                sent.push(bytes);
-            }
+            let key = numlock_on_key(KeyCode::Numpad1, "1");
+            let sent = drained(&snap, vec![key.clone(), released(key)]);
             assert_eq!(
                 sent.len(),
                 1,
@@ -2991,40 +2821,13 @@ mod raw_key_tests {
     /// distinguishable from the press by its `:3` event-type field.
     #[test]
     fn drain_reports_a_distinguishable_release_when_event_types_are_on() {
-        let snap = snap_with_kkp_flags(3);
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = vec![
-            (
-                RawKeyEvent {
-                    key_code: KeyCode::Numpad1,
-                    pressed: true,
-                    repeat: false,
-                },
-                RawKeyMods::default(),
-            ),
-            (
-                RawKeyEvent {
-                    key_code: KeyCode::Numpad1,
-                    pressed: false,
-                    repeat: false,
-                },
-                RawKeyMods::default(),
-            ),
-        ];
-
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
-
-        let mut sent = Vec::new();
-        while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
-            sent.push(bytes);
-        }
-        assert_eq!(sent.len(), 2, "press and release are both reported");
-        assert_ne!(
-            sent[0], sent[1],
-            "the release must not be byte-identical to the press"
+        let snap = snap_with_kkp_flags(10);
+        let key = numlock_on_key(KeyCode::Numpad1, "1");
+        let sent = drained(&snap, vec![key.clone(), released(key)]);
+        assert_eq!(
+            sent,
+            vec![b"\x1b[57400u".to_vec(), b"\x1b[57400;1:3u".to_vec()]
         );
-        assert_eq!(sent[0], b"\x1b[57400u");
-        assert_eq!(sent[1], b"\x1b[57400;1:3u");
     }
 
     /// With KKP off entirely the legacy keypad byte is emitted once, on press
@@ -3032,118 +2835,159 @@ mod raw_key_tests {
     #[test]
     fn drain_emits_one_legacy_byte_per_keypad_press() {
         let snap = snap_with_kkp_flags(0);
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = vec![
-            (
-                RawKeyEvent {
-                    key_code: KeyCode::Numpad1,
-                    pressed: true,
-                    repeat: false,
-                },
-                RawKeyMods::default(),
-            ),
-            (
-                RawKeyEvent {
-                    key_code: KeyCode::Numpad1,
-                    pressed: false,
-                    repeat: false,
-                },
-                RawKeyMods::default(),
-            ),
-        ];
-
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
-
-        let mut sent = Vec::new();
-        while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
-            sent.push(bytes);
-        }
+        let key = numlock_on_key(KeyCode::Numpad1, "1");
+        let sent = drained(&snap, vec![key.clone(), released(key)]);
         assert_eq!(sent, vec![b"1".to_vec()]);
     }
 
     #[test]
-    fn drain_ignores_unmapped_key() {
-        // A blocked-set-adjacent key with no codepoint mapping (defensive
-        // path) must be skipped without panicking or sending bytes.
+    fn a_keypad_key_with_no_identity_is_skipped() {
+        // A keypad key the layout gives no meaning to has no identity in the
+        // protocol; it is dropped without sending anything, and the queue
+        // still empties.
+        let mut key = numlock_on_key(KeyCode::Numpad7, "7");
+        key.record.logical_key = WinitKey::Unidentified(winit::keyboard::NativeKey::Unidentified);
+        key.record.key_without_modifiers = key.record.logical_key.clone();
+        key.record.text = None;
         let snap = snap_with_kkp_flags(8);
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = vec![(
-            RawKeyEvent {
-                key_code: KeyCode::KeyA,
-                pressed: true,
-                repeat: false,
-            },
-            RawKeyMods::default(),
-        )];
-
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
-
-        assert_eq!(pending, []);
-        assert!(rx.try_recv().is_err());
+        assert_eq!(drained(&snap, vec![key]), Vec::<Vec<u8>>::new());
     }
 
     #[test]
     fn empty_queue_is_a_noop() {
         let snap = snap_with_kkp_flags(8);
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending: Vec<(RawKeyEvent, RawKeyMods)> = Vec::new();
-
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
-
-        assert!(rx.try_recv().is_err());
+        assert_eq!(drained(&snap, Vec::new()), Vec::<Vec<u8>>::new());
     }
 
     #[test]
     fn drain_emits_legacy_keypad_byte_when_kkp_off() {
         // With KKP off, a keypad key that the windowing intercept removed
-        // from egui must still reach the PTY via its legacy encoding, not
-        // become a no-op.
+        // from egui must still reach the PTY, not become a no-op.
         let snap = snap_with_kkp_flags(0);
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = vec![(
-            RawKeyEvent {
-                key_code: KeyCode::Numpad7,
-                pressed: true,
-                repeat: false,
-            },
-            RawKeyMods::default(),
-        )];
-
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
-
-        match rx.try_recv() {
-            Ok(InputEvent::Key(bytes)) => assert_eq!(bytes, b"7"),
-            other => panic!("expected legacy '7' byte, got {other:?}"),
-        }
+        let sent = drained(&snap, vec![numlock_on_key(KeyCode::Numpad7, "7")]);
+        assert_eq!(sent, vec![b"7".to_vec()]);
     }
 
     #[test]
     fn drain_legacy_fallback_ignores_key_release() {
-        // Releases have no legacy encoding; only presses fall back.
+        // Releases have no legacy encoding.
         let snap = snap_with_kkp_flags(0);
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = vec![(
-            RawKeyEvent {
-                key_code: KeyCode::NumpadEnter,
-                pressed: false,
-                repeat: false,
-            },
-            RawKeyMods::default(),
-        )];
-
-        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[]);
-        assert!(rx.try_recv().is_err());
+        let enter = released(numpad_named_key(KeyCode::NumpadEnter, NamedKey::Enter));
+        assert_eq!(drained(&snap, vec![enter]), Vec::<Vec<u8>>::new());
     }
 
     #[test]
-    fn legacy_keypad_byte_maps_operators_and_enter() {
-        assert_eq!(legacy_keypad_byte(KeyCode::NumpadAdd), Some(b'+'));
-        assert_eq!(legacy_keypad_byte(KeyCode::NumpadEnter), Some(b'\r'));
-        assert_eq!(legacy_keypad_byte(KeyCode::NumpadStar), Some(b'*'));
-        assert_eq!(legacy_keypad_byte(KeyCode::Numpad0), Some(b'0'));
-        // Media/system keys have no legacy encoding.
-        assert_eq!(legacy_keypad_byte(KeyCode::MediaPlayPause), None);
-        assert_eq!(legacy_keypad_byte(KeyCode::PrintScreen), None);
+    fn numlock_is_read_from_the_logical_key_of_each_keypad_key() {
+        // The same physical key is a digit with NumLock on and a navigation
+        // key with it off; the record's logical key says which.
+        let snap = snap_with_kkp_flags(0);
+        let sent = drained(
+            &snap,
+            vec![
+                numlock_on_key(KeyCode::Numpad7, "7"),
+                numpad_named_key(KeyCode::Numpad7, NamedKey::Home),
+                numlock_on_key(KeyCode::NumpadDecimal, "."),
+                numpad_named_key(KeyCode::NumpadDecimal, NamedKey::Delete),
+            ],
+        );
+        assert_eq!(
+            sent,
+            vec![
+                b"7".to_vec(),
+                b"\x1b[H".to_vec(),
+                b".".to_vec(),
+                b"\x1b[3~".to_vec(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_modifiers_are_the_record_sides_not_the_window_state() {
+        let snap = snap_with_kkp_flags(8);
+        let plain = numpad_named_key(KeyCode::NumpadEnter, NamedKey::Enter);
+        let super_held = with_sides(plain.clone(), held(ModifierSide::Left));
+        let sent = drained(&snap, vec![plain, super_held]);
+        assert_eq!(
+            sent,
+            vec![b"\x1b[57414u".to_vec(), b"\x1b[57414;9u".to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_repeat_is_dropped_while_decarm_is_reset_and_sent_while_it_is_set() {
+        let key = repeated(numlock_on_key(KeyCode::Numpad1, "1"));
+
+        let mut set = snap_with_kkp_flags(0);
+        set.repeat_keys = Decarm::RepeatKey;
+        assert_eq!(drained(&set, vec![key.clone()]), vec![b"1".to_vec()]);
+
+        let mut reset = snap_with_kkp_flags(0);
+        reset.repeat_keys = Decarm::NoRepeatKey;
+        assert_eq!(drained(&reset, vec![key]), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn the_bytes_are_replayed_to_the_broadcast_targets_as_sent() {
+        let snap = snap_with_kkp_flags(0);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (target_tx, target_rx) = crossbeam_channel::unbounded();
+        let mut pending = vec![numlock_on_key(KeyCode::Numpad1, "1")];
+
+        drain_pending_raw_keys(
+            &mut pending,
+            &tx,
+            &snap,
+            std::slice::from_ref(&target_tx),
+            MacosOptionAsAlt::None,
+        );
+
+        assert!(matches!(rx.try_recv(), Ok(InputEvent::Key(bytes)) if bytes == b"1"));
+        assert!(matches!(target_rx.try_recv(), Ok(InputEvent::Key(bytes)) if bytes == b"1"));
+    }
+
+    #[test]
+    fn a_press_synthesized_at_focus_in_is_not_sent_but_a_synthetic_release_is() {
+        // Under flag 10 a release is reported, so the release is visible.
+        let snap = snap_with_kkp_flags(10);
+        let mut press = numlock_on_key(KeyCode::Numpad1, "1");
+        press.record.origin = KeyOrigin::FocusSynthesized;
+        let release = released(press.clone());
+        let physical = numlock_on_key(KeyCode::Numpad1, "1");
+
+        assert_eq!(
+            drained(&snap, vec![press.clone()]),
+            Vec::<Vec<u8>>::new(),
+            "a synthetic press is not a keystroke"
+        );
+        assert_eq!(
+            drained(&snap, vec![release]),
+            vec![b"\x1b[57400;1:3u".to_vec()],
+            "a synthetic release is forwarded"
+        );
+        // The same press from the keyboard is sent.
+        assert_eq!(
+            drained(&snap_with_kkp_flags(0), vec![physical]),
+            vec![b"1".to_vec()]
+        );
+        // And a synthetic press is dropped at flag 0 too.
+        assert_eq!(
+            drained(&snap_with_kkp_flags(0), vec![press]),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
+    #[test]
+    fn a_record_is_read_whatever_its_origin_and_position() {
+        // The drain reads the identity of the record, nothing of the frame's
+        // event list: a record positioned anywhere is encoded the same.
+        let snap = snap_with_kkp_flags(0);
+        let mut key = numlock_on_key(KeyCode::Numpad3, "3");
+        key.record.queued_at = freminal_windowing::EventIndex::new(41);
+        assert_eq!(key.record.repeat, KeyRepeat::First);
+        assert_eq!(key.record.transition, KeyTransition::Press);
+        assert_eq!(key.record.location, KeyLocation::Numpad);
+        assert_eq!(key.record.physical_key, PhysicalKey::Code(KeyCode::Numpad3));
+        assert_eq!(drained(&snap, vec![key]), vec![b"3".to_vec()]);
     }
 
     #[test]
@@ -3164,27 +3008,23 @@ mod raw_key_tests {
 
 #[cfg(test)]
 mod application_keypad_tests {
-    //! Application keypad mode (DECKPAM) sends the VT220 `SS3`
-    //! form on the live raw-key path, honouring S8C1T.
+    //! Application keypad mode (DECKPAM) on the live raw-key path, honouring
+    //! S8C1T. A `NumLock`-on digit and the decimal point send their character
+    //! even under DECKPAM (xterm's default); the operators and Enter send the
+    //! VT220 `SS3` form.
 
+    use super::raw_key_fixtures::{numlock_on_key, numpad_named_key, system_key};
     use super::*;
     use freminal_common::terminfo_source::{FREMINAL_TI, parse_terminfo_entry};
     use freminal_terminal_emulator::interface::TerminalEmulator;
-    use freminal_windowing::{RawKeyEvent, RawKeyMods};
-    use winit::keyboard::KeyCode;
+    use freminal_windowing::RawKeyEvent;
+    use winit::keyboard::{KeyCode, NamedKey};
 
     /// One press of `key` drained against `snap`; the bytes sent to the PTY.
-    fn press(snap: &TerminalSnapshot, key: KeyCode) -> Vec<u8> {
+    fn press(snap: &TerminalSnapshot, key: RawKeyEvent) -> Vec<u8> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut pending = vec![(
-            RawKeyEvent {
-                key_code: key,
-                pressed: true,
-                repeat: false,
-            },
-            RawKeyMods::default(),
-        )];
-        drain_pending_raw_keys(&mut pending, &tx, snap, false, &[]);
+        let mut pending = vec![key];
+        drain_pending_raw_keys(&mut pending, &tx, snap, &[], MacosOptionAsAlt::None);
         let mut sent = Vec::new();
         while let Ok(InputEvent::Key(bytes)) = rx.try_recv() {
             sent.extend(bytes);
@@ -3198,73 +3038,152 @@ mod application_keypad_tests {
         emu.build_snapshot()
     }
 
-    /// Every keypad key with its numeric byte and its application `SS3` final.
-    const KEYS: [(KeyCode, u8, u8); 18] = [
-        (KeyCode::Numpad0, b'0', b'p'),
-        (KeyCode::Numpad1, b'1', b'q'),
-        (KeyCode::Numpad2, b'2', b'r'),
-        (KeyCode::Numpad3, b'3', b's'),
-        (KeyCode::Numpad4, b'4', b't'),
-        (KeyCode::Numpad5, b'5', b'u'),
-        (KeyCode::Numpad6, b'6', b'v'),
-        (KeyCode::Numpad7, b'7', b'w'),
-        (KeyCode::Numpad8, b'8', b'x'),
-        (KeyCode::Numpad9, b'9', b'y'),
-        (KeyCode::NumpadDecimal, b'.', b'n'),
-        (KeyCode::NumpadSubtract, b'-', b'm'),
-        (KeyCode::NumpadComma, b',', b'l'),
-        (KeyCode::NumpadAdd, b'+', b'k'),
-        (KeyCode::NumpadMultiply, b'*', b'j'),
-        (KeyCode::NumpadDivide, b'/', b'o'),
-        (KeyCode::NumpadEqual, b'=', b'X'),
-        (KeyCode::NumpadEnter, b'\r', b'M'),
+    /// The `NumLock`-on keys: the digits and the decimal point, with the
+    /// character each types.
+    const NUMLOCK_ON: [(KeyCode, &str); 11] = [
+        (KeyCode::Numpad0, "0"),
+        (KeyCode::Numpad1, "1"),
+        (KeyCode::Numpad2, "2"),
+        (KeyCode::Numpad3, "3"),
+        (KeyCode::Numpad4, "4"),
+        (KeyCode::Numpad5, "5"),
+        (KeyCode::Numpad6, "6"),
+        (KeyCode::Numpad7, "7"),
+        (KeyCode::Numpad8, "8"),
+        (KeyCode::Numpad9, "9"),
+        (KeyCode::NumpadDecimal, "."),
     ];
 
+    /// The operators, with the character each types and its application
+    /// `SS3` final.
+    const OPERATORS: [(KeyCode, &str, u8); 7] = [
+        (KeyCode::NumpadSubtract, "-", b'm'),
+        (KeyCode::NumpadComma, ",", b'l'),
+        (KeyCode::NumpadAdd, "+", b'k'),
+        (KeyCode::NumpadMultiply, "*", b'j'),
+        (KeyCode::NumpadDivide, "/", b'o'),
+        (KeyCode::NumpadEqual, "=", b'X'),
+        (KeyCode::NumpadStar, "*", b'j'),
+    ];
+
+    fn enter() -> RawKeyEvent {
+        numpad_named_key(KeyCode::NumpadEnter, NamedKey::Enter)
+    }
+
     #[test]
-    fn application_mode_sends_ss3_for_every_keypad_key() {
+    fn numlock_on_keys_send_their_character_in_application_mode() {
         let snap = snapshot_after(b"\x1b=");
-        for (key, _, fin) in KEYS {
-            assert_eq!(press(&snap, key), [0x1b, b'O', fin], "{key:?}");
+        for (code, typed) in NUMLOCK_ON {
+            assert_eq!(
+                press(&snap, numlock_on_key(code, typed)),
+                typed.as_bytes(),
+                "{code:?}"
+            );
         }
-        // The other physical spelling of `*`.
-        assert_eq!(press(&snap, KeyCode::NumpadStar), b"\x1bOj");
+    }
+
+    #[test]
+    fn operators_and_enter_send_ss3_in_application_mode() {
+        let snap = snapshot_after(b"\x1b=");
+        for (code, typed, fin) in OPERATORS {
+            assert_eq!(
+                press(&snap, numlock_on_key(code, typed)),
+                [0x1b, b'O', fin],
+                "{code:?}"
+            );
+        }
+        assert_eq!(press(&snap, enter()), b"\x1bOM");
     }
 
     #[test]
     fn application_mode_uses_the_eight_bit_ss3_after_s8c1t() {
         let snap = snapshot_after(b"\x1b G\x1b=");
-        for (key, _, fin) in KEYS {
-            assert_eq!(press(&snap, key), [0x8f, fin], "{key:?}");
+        for (code, typed, fin) in OPERATORS {
+            assert_eq!(
+                press(&snap, numlock_on_key(code, typed)),
+                [0x8f, fin],
+                "{code:?}"
+            );
+        }
+        assert_eq!(press(&snap, enter()), b"\x8fM");
+        // A NumLock-on digit has no introducer to frame.
+        assert_eq!(press(&snap, numlock_on_key(KeyCode::Numpad5, "5")), b"5");
+    }
+
+    #[test]
+    fn numeric_mode_sends_the_character_of_every_keypad_key() {
+        for snap in [snapshot_after(b""), snapshot_after(b"\x1b G")] {
+            for (code, typed) in NUMLOCK_ON {
+                assert_eq!(
+                    press(&snap, numlock_on_key(code, typed)),
+                    typed.as_bytes(),
+                    "{code:?}"
+                );
+            }
+            for (code, typed, _) in OPERATORS {
+                assert_eq!(
+                    press(&snap, numlock_on_key(code, typed)),
+                    typed.as_bytes(),
+                    "{code:?}"
+                );
+            }
+            assert_eq!(press(&snap, enter()), b"\r");
         }
     }
 
     #[test]
-    fn numeric_mode_is_unchanged() {
-        for snap in [snapshot_after(b""), snapshot_after(b"\x1b G")] {
-            for (key, byte, _) in KEYS {
-                assert_eq!(press(&snap, key), [byte], "{key:?}");
-            }
+    fn numlock_off_navigation_keys_ignore_the_application_keypad() {
+        // xterm folds the NumLock-off keys into the cursor and editing keys
+        // before the keypad branch, so DECKPAM does not change them.
+        for input in [&b""[..], b"\x1b="] {
+            let snap = snapshot_after(input);
+            assert_eq!(
+                press(&snap, numpad_named_key(KeyCode::Numpad7, NamedKey::Home)),
+                b"\x1b[H"
+            );
+            assert_eq!(
+                press(
+                    &snap,
+                    numpad_named_key(KeyCode::NumpadDecimal, NamedKey::Delete)
+                ),
+                b"\x1b[3~"
+            );
         }
     }
 
     #[test]
     fn kitty_mode_is_unchanged_in_application_mode() {
         let mut snap = snapshot_after(b"\x1b=");
-        snap.kitty_keyboard_flags = 1;
-        assert_eq!(press(&snap, KeyCode::Numpad1), b"\x1b[57400u");
-        assert_eq!(press(&snap, KeyCode::NumpadEnter), b"\x1b[57414u");
+        snap.kitty_keyboard_flags = 8;
+        assert_eq!(
+            press(&snap, numlock_on_key(KeyCode::Numpad1, "1")),
+            b"\x1b[57400u"
+        );
+        assert_eq!(press(&snap, enter()), b"\x1b[57414u");
     }
 
     #[test]
-    fn deckpam_then_deckpnm_switches_the_encoding() {
+    fn disambiguate_sends_the_text_of_a_text_producing_keypad_key() {
+        // Under flag 1 a keypad key that types text sends the text, not
+        // `CSI 57413u`.
+        let mut snap = snapshot_after(b"");
+        snap.kitty_keyboard_flags = 1;
+        assert_eq!(press(&snap, numlock_on_key(KeyCode::NumpadAdd, "+")), b"+");
+        assert_eq!(press(&snap, numlock_on_key(KeyCode::Numpad1, "1")), b"1");
+        assert_eq!(press(&snap, enter()), b"\x1b[57414u");
+    }
+
+    #[test]
+    fn deckpam_then_deckpnm_switches_the_encoding_of_the_operators() {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        assert_eq!(press(&emu.build_snapshot(), KeyCode::Numpad5), b"5");
+        let plus = || numlock_on_key(KeyCode::NumpadAdd, "+");
+        assert_eq!(press(&emu.build_snapshot(), plus()), b"+");
 
         emu.handle_incoming_data(b"\x1b=");
-        assert_eq!(press(&emu.build_snapshot(), KeyCode::Numpad5), b"\x1bOu");
+        assert_eq!(press(&emu.build_snapshot(), plus()), b"\x1bOk");
 
         emu.handle_incoming_data(b"\x1b>");
-        assert_eq!(press(&emu.build_snapshot(), KeyCode::Numpad5), b"5");
+        assert_eq!(press(&emu.build_snapshot(), plus()), b"+");
     }
 
     /// The table-of-truth check for terminfo's `kent`: keypad Enter in
@@ -3282,14 +3201,21 @@ mod application_keypad_tests {
 
         let snap = snapshot_after(b"\x1b=");
         assert_eq!(snap.kitty_keyboard_flags, 0, "legacy (non-kitty) encoding");
-        assert_eq!(press(&snap, KeyCode::NumpadEnter), kent.as_bytes());
+        assert_eq!(press(&snap, enter()), kent.as_bytes());
     }
 
     #[test]
-    fn unmapped_key_sends_nothing_in_application_mode() {
+    fn a_system_key_without_a_kitty_flag_is_not_a_keypad_key() {
+        // Application keypad mode does not touch the non-keypad keys the raw
+        // path carries.
         let snap = snapshot_after(b"\x1b=");
-        assert_eq!(press(&snap, KeyCode::MediaPlayPause), Vec::<u8>::new());
-        assert_eq!(press(&snap, KeyCode::PrintScreen), Vec::<u8>::new());
+        assert_eq!(
+            press(
+                &snap,
+                system_key(KeyCode::ContextMenu, NamedKey::ContextMenu)
+            ),
+            b"\x1b[29~"
+        );
     }
 }
 

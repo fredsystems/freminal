@@ -516,10 +516,14 @@ pub trait App {
     /// Delivered BEFORE egui-winit and only for that narrow blocked set; all
     /// other keys reach the app through egui as usual.
     ///
-    /// `event` carries the physical key code, press/release state, and
-    /// auto-repeat flag. `mods` is the current chorded modifier state. The
-    /// default implementation does nothing.
-    fn on_raw_key_event(&mut self, _window_id: WindowId, _event: RawKeyEvent, _mods: RawKeyMods) {}
+    /// `event` carries the key's [`KeyRecord`], built by the same recorder as
+    /// the records of forwarded keys: the physical key, location, logical key,
+    /// key without modifiers, text, transition, repeat, origin and the
+    /// per-side modifier state after the event. Its [`KeyRecord::emitted`] is
+    /// empty (egui-winit never saw the event) and its
+    /// [`KeyRecord::queued_at`] is the length of the frame's event list when
+    /// the key arrived. The default implementation does nothing.
+    fn on_raw_key_event(&mut self, _window_id: WindowId, _event: RawKeyEvent) {}
 
     /// Called with the identity of every key event forwarded to egui-winit,
     /// in order, immediately before the [`App::update`] pass whose
@@ -733,33 +737,16 @@ pub struct PointerButtonEvent {
     pub modifiers: egui::Modifiers,
 }
 
-/// Chorded modifier state accompanying a raw key event delivered via
+/// A keyboard event for a key egui cannot deliver, delivered via
 /// [`App::on_raw_key_event`].
 ///
-/// These are the "held-for-decoration" modifiers: Shift/Ctrl/Alt/Super,
-/// chorded at the time of the raw key event.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // Four independent chorded-modifier flags mirroring egui::Modifiers; a state machine would add noise, not clarity.
-pub struct RawKeyMods {
-    /// `Shift` held.
-    pub shift: bool,
-    /// `Ctrl` held.
-    pub ctrl: bool,
-    /// `Alt` held.
-    pub alt: bool,
-    /// `Super`/`Cmd`/`Windows` held.
-    pub super_key: bool,
-}
-
-/// A raw keyboard event for a key egui cannot deliver.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// It is the key's [`KeyRecord`] and nothing else: the windowing layer reports
+/// what winit said and makes no decision about the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawKeyEvent {
-    /// The physical key code (winit's `KeyCode`).
-    pub key_code: winit::keyboard::KeyCode,
-    /// True on press/repeat, false on release.
-    pub pressed: bool,
-    /// True if this is an auto-repeat.
-    pub repeat: bool,
+    /// The identity of the key event, built like the record of a forwarded
+    /// key but with no egui events emitted.
+    pub record: KeyRecord,
 }
 
 /// Last-known geometry for a window, tracked by the windowing layer.
@@ -1317,6 +1304,33 @@ mod tests {
 
         // An app that does not opt in is unaffected by the hook existing.
         app.on_key_record(window_id, record);
+    }
+
+    // ── `App::on_raw_key_event` ──────────────────────────────────────────
+
+    #[test]
+    fn on_raw_key_event_defaults_to_a_no_op() {
+        let mut app = DummyApp::default();
+        let window_id = WindowId(winit::window::WindowId::dummy());
+        let record = KeyRecord {
+            physical_key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Numpad5),
+            location: winit::keyboard::KeyLocation::Numpad,
+            logical_key: winit::keyboard::Key::Character(winit::keyboard::SmolStr::new("5")),
+            key_without_modifiers: winit::keyboard::Key::Character(winit::keyboard::SmolStr::new(
+                "5",
+            )),
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides: SideModifiers::default(),
+            emitted: EmittedEvents::default(),
+            queued_at: EventIndex::new(0),
+        };
+
+        // An app that does not opt in is unaffected by the hook existing.
+        app.on_raw_key_event(window_id, RawKeyEvent { record });
     }
 
     // ── `App::on_pointer_presence_lost` ──────────────────────────────────

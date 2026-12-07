@@ -200,6 +200,40 @@ impl KeyInput<'_> {
 
     /// Encode `key_event` under the pane's modes and send the bytes.
     fn send(&self, key_event: &KeyEvent, source: &Event) -> KeyOutcome {
+        KeySender {
+            modes: self.modes,
+            input_tx: self.input_tx,
+            broadcast_targets: self.broadcast_targets,
+            recording_ctx: self.recording_ctx,
+            repeat_characters: self.repeat_characters,
+        }
+        .send(key_event, Some(source))
+    }
+}
+
+/// Where one key event goes, and under which modes: the pane's PTY, the
+/// broadcast targets and the recording.
+///
+/// The egui path and the raw-key path both send through this, so a key is
+/// gated by DECARM, encoded, recorded, sent and broadcast the same way
+/// whichever way it reached the GUI.
+pub(super) struct KeySender<'a> {
+    /// The pane's modes, as the encoder reads them.
+    pub(super) modes: EncodeModes,
+    pub(super) input_tx: &'a Sender<InputEvent>,
+    /// The other panes of the tab while broadcast input is on, otherwise empty.
+    pub(super) broadcast_targets: &'a [Sender<InputEvent>],
+    pub(super) recording_ctx: Option<&'a RecordingContext<'a>>,
+    /// DECARM: whether a key that is held repeats.
+    pub(super) repeat_characters: Decarm,
+}
+
+impl KeySender<'_> {
+    /// Encode `key_event` under the pane's modes and send the bytes.
+    ///
+    /// `source` is the egui event the key came from, which names it in the
+    /// recording. A key with no egui event (a raw key) is not recorded.
+    pub(super) fn send(&self, key_event: &KeyEvent, source: Option<&Event>) -> KeyOutcome {
         if key_event.event == KeyEventType::Repeat && self.repeat_characters != Decarm::RepeatKey {
             return KeyOutcome::Dropped;
         }
@@ -207,7 +241,7 @@ impl KeyInput<'_> {
         // A press or repeat is recorded whatever its encoding is, even an
         // empty one (a modifier key under no kitty flag): the recording says
         // what was typed. A release never was.
-        if let Some(ctx) = self.recording_ctx
+        if let (Some(ctx), Some(source)) = (self.recording_ctx, source)
             && key_event.event != KeyEventType::Release
         {
             record_key_input(ctx, source, bytes.clone());

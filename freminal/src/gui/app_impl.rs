@@ -2977,13 +2977,13 @@ impl freminal_windowing::App for FreminalGui {
 
                 // Drain any egui-blocked raw key events queued
                 // this frame (keypad operators/directional, media,
-                // print/pause/menu keys) for the active pane. The Super state
-                // (`win.key_side_modifiers`) is already final for the frame
-                // from the top of `update`; the drain runs here only because it
-                // needs this pane's snapshot and the same overlay and
-                // border-drag gates `show()` used. Draining inside
-                // `on_raw_key_event` itself would encode before that state is
-                // refreshed.
+                // print/pause/menu keys) for the active pane. Each carries its
+                // own key record, with the per-side modifier state of the
+                // event, so nothing here reads the window's state; the drain
+                // runs here because it needs this pane's snapshot and the
+                // same overlay and border-drag gates `show()` used. It runs
+                // after `show()`, so a raw key is sent after the pane's other
+                // input of the frame.
                 if is_active && !win.pending_raw_keys.is_empty() {
                     // Per-pane overlays (search, command-history palette,
                     // right-click context menu) also own keyboard input and
@@ -3010,13 +3010,12 @@ impl freminal_windowing::App for FreminalGui {
                         // cannot bypass the overlay or leak during a resize.
                         win.pending_raw_keys.clear();
                     } else {
-                        let super_pressed = win.key_side_modifiers.super_key.is_held();
                         crate::gui::terminal::input::drain_pending_raw_keys(
                             &mut win.pending_raw_keys,
                             &pane.input_tx,
                             &pane_snap,
-                            super_pressed,
                             &key_broadcast_targets,
+                            self.config.keyboard.macos_option_as_alt,
                         );
                     }
                 }
@@ -4305,17 +4304,12 @@ impl freminal_windowing::App for FreminalGui {
         raw_input.predicted_dt = 0.0;
     }
 
-    fn on_raw_key_event(
-        &mut self,
-        window_id: WindowId,
-        event: freminal_windowing::RawKeyEvent,
-        mods: freminal_windowing::RawKeyMods,
-    ) {
+    fn on_raw_key_event(&mut self, window_id: WindowId, event: freminal_windowing::RawKeyEvent) {
         // Queue only -- do NOT encode here. This callback fires
         // at winit-event time, outside the render/`update()` path where the
-        // active pane, its snapshot, and the window's current per-side
-        // modifier state are in scope. The queue is drained and encoded on the render path
-        // in `update()` (see `terminal::input::drain_pending_raw_keys`).
+        // active pane and its snapshot are in scope. The queue is drained and
+        // encoded on the render path in `update()` (see
+        // `terminal::input::drain_pending_raw_keys`).
         //
         // No explicit repaint request is needed here: `event_loop.rs`'s
         // `KeyboardInput` intercept already sets `state.repaint_at =
@@ -4325,7 +4319,7 @@ impl freminal_windowing::App for FreminalGui {
             trace!(?window_id, "raw key event for unknown window; dropping");
             return;
         };
-        win.pending_raw_keys.push((event, mods));
+        win.pending_raw_keys.push(event);
     }
 
     fn on_key_record(&mut self, window_id: WindowId, record: freminal_windowing::KeyRecord) {

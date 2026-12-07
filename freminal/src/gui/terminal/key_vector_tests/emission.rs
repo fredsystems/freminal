@@ -15,7 +15,8 @@
 //! 2. The windowing layer's two intercepts run first. A paste shortcut is read
 //!    from the clipboard and injected as `Event::Paste`, and a physical key in
 //!    its blocked set (keypad, media, print, pause, menu) goes to the raw-key
-//!    queue; neither reaches egui-winit, so neither has a key record.
+//!    queue; neither reaches egui-winit. The paste has no key record; the raw
+//!    key's record is built like a forwarded key's, with no egui event emitted.
 //! 3. [`egui_events`] is egui-winit 0.37's `on_keyboard_input`: an `Event::Key`
 //!    when the key has an egui name, then an `Event::Text` for printable text,
 //!    except that a lone Ctrl+C or Ctrl+X becomes a clipboard event and Ctrl
@@ -32,7 +33,7 @@ use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
 };
 use freminal_windowing::{
     ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
-    ModifierSide, RawKeyEvent, RawKeyMods, SideModifiers,
+    ModifierSide, RawKeyEvent, SideModifiers,
 };
 use winit::keyboard::{
     Key as WinitKey, KeyCode, KeyLocation, NamedKey, NativeKeyCode, PhysicalKey, SmolStr,
@@ -48,11 +49,9 @@ pub(super) enum Delivery {
         events: Vec<Event>,
         record: Option<KeyRecord>,
     },
-    /// The key is intercepted before egui and queued as a raw key.
-    Raw {
-        event: RawKeyEvent,
-        mods: RawKeyMods,
-    },
+    /// The key is intercepted before egui and queued as a raw key. Its record
+    /// is the one a forwarded key would have, with no egui event emitted.
+    Raw(RawKeyEvent),
     /// winit has no name for the key, so no event can be built for it.
     Unrepresentable(&'static str),
 }
@@ -765,39 +764,30 @@ pub(super) fn deliver(event: &KeyEvent) -> Delivery {
             record: None,
         };
     }
-    if let PhysicalKey::Code(code) = winit.physical_key
-        && is_blocked_key(code)
-    {
-        return Delivery::Raw {
-            event: RawKeyEvent {
-                key_code: code,
-                pressed: transition == KeyTransition::Press,
-                repeat: repeat == KeyRepeat::Repeat,
-            },
-            mods: RawKeyMods {
-                shift: mods.shift,
-                ctrl: mods.ctrl,
-                alt: mods.alt,
-                super_key: mods.command,
-            },
-        };
-    }
-
-    let events = egui_events(&winit, transition, repeat, mods);
-    let record = KeyRecord {
+    let record = |emitted: EmittedEvents| KeyRecord {
         physical_key: winit.physical_key,
         location: winit.location,
-        logical_key: winit.logical_key,
-        key_without_modifiers: winit.key_without_modifiers,
+        logical_key: winit.logical_key.clone(),
+        key_without_modifiers: winit.key_without_modifiers.clone(),
         text: winit.text.clone(),
-        text_with_all_modifiers: winit.text,
+        text_with_all_modifiers: winit.text.clone(),
         transition,
         repeat,
         origin: KeyOrigin::Physical,
         sides: sides_after(event),
-        emitted: emitted(&events),
+        emitted,
         queued_at: EventIndex::new(0),
     };
+    if let PhysicalKey::Code(code) = winit.physical_key
+        && is_blocked_key(code)
+    {
+        return Delivery::Raw(RawKeyEvent {
+            record: record(EmittedEvents::default()),
+        });
+    }
+
+    let events = egui_events(&winit, transition, repeat, mods);
+    let record = record(emitted(&events));
     Delivery::Egui {
         events,
         record: Some(record),
@@ -933,13 +923,27 @@ mod tests {
             Key::Named(Named::Pause),
         ] {
             assert!(
-                matches!(
-                    deliver(&KeyEvent::press(key, Mods::NONE)),
-                    Delivery::Raw { .. }
-                ),
+                matches!(deliver(&KeyEvent::press(key, Mods::NONE)), Delivery::Raw(_)),
                 "{key:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_intercepted_key_carries_its_identity_and_emits_no_egui_event() {
+        // A keypad digit with NumLock off is the physical digit key with a
+        // navigation meaning; the record carries both.
+        let Delivery::Raw(raw) = deliver(&KeyEvent::press(Key::Keypad(Keypad::Home), Mods::SHIFT))
+        else {
+            panic!("the keypad Home key is intercepted");
+        };
+        let record = raw.record;
+        assert_eq!(record.physical_key, PhysicalKey::Code(KeyCode::Numpad7));
+        assert_eq!(record.location, KeyLocation::Numpad);
+        assert_eq!(record.logical_key, WinitKey::Named(NamedKey::Home));
+        assert_eq!(record.transition, KeyTransition::Press);
+        assert_eq!(record.emitted, EmittedEvents::default());
+        assert!(record.sides.shift.is_held());
     }
 
     #[test]
