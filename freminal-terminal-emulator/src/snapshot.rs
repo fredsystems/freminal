@@ -101,6 +101,7 @@ const ALTERNATE_SCREEN_HASH_BIT: u64 = 1 << 63;
 /// folds to the same value as the alternate screen's id without it), which a
 /// `HashMap` allows: equality, not the hash, decides a match.
 impl Hash for ImageKey {
+    #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         let screen_bit = match self.screen {
             BufferType::Primary => 0,

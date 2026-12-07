@@ -6053,6 +6053,8 @@ shim; data under `target/bench136/profile/h2` and the base worktree's `target/pr
   no-op once capacity suffices). The key stays (screen, id) with the keyed default hasher, because
   image ids are chosen by the application.
 
+**136.20h done.** `#[inline]` on `ImageKey`'s `hash`; body and tests unchanged.
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"
