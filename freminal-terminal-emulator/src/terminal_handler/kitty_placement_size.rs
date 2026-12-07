@@ -11,6 +11,7 @@
 //! arithmetic over those inputs; the handler gathers them
 //! (`TerminalHandler::kitty_display_size`).
 
+use conv2::ValueFrom;
 use freminal_buffer::image_store::ImageSizeMode;
 use freminal_buffer::placement_store::PlacementSize;
 
@@ -56,8 +57,11 @@ const fn given(value: Option<u32>) -> Option<u32> {
 
 /// A count of cells held to `1..=limit` (the terminal's extent on that axis).
 fn clamp_cells(cells: u128, limit: usize) -> u32 {
-    let cells = usize::try_from(cells).unwrap_or(usize::MAX);
-    u32::try_from(cells.min(limit).max(1)).unwrap_or(u32::MAX)
+    // conv2 has no `u128` conversions, so the narrowing from `u128` is the one
+    // step left to std; every other step is a `conv2` conversion.
+    let cells = u64::try_from(cells).unwrap_or(u64::MAX);
+    let limit = u64::value_from(limit).unwrap_or(u64::MAX);
+    u32::value_from(cells.min(limit).max(1)).unwrap_or(u32::MAX)
 }
 
 /// The size of a displayed (non-virtual) kitty placement, from which of

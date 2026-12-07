@@ -170,8 +170,8 @@ impl TerminalHandler {
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
                 size: PlacementSize {
-                    cols: u32::try_from(display_cols).unwrap_or(u32::MAX),
-                    rows: u32::try_from(display_rows).unwrap_or(u32::MAX),
+                    cols: u32::value_from(display_cols).unwrap_or(u32::MAX),
+                    rows: u32::value_from(display_rows).unwrap_or(u32::MAX),
                     mode: size_mode,
                 },
             },

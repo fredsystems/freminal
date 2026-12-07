@@ -139,8 +139,8 @@ impl TerminalHandler {
                 // always derived from the decoded image's native pixel size,
                 // so the mode is unconditionally `NativePixels`.
                 size: PlacementSize {
-                    cols: u32::try_from(display_cols).unwrap_or(u32::MAX),
-                    rows: u32::try_from(display_rows).unwrap_or(u32::MAX),
+                    cols: u32::value_from(display_cols).unwrap_or(u32::MAX),
+                    rows: u32::value_from(display_rows).unwrap_or(u32::MAX),
                     mode: ImageSizeMode::NativePixels,
                 },
             },

@@ -18,6 +18,7 @@
 //! Reference: <https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders>
 
 use crate::colors::TerminalColor;
+use conv2::ValueFrom;
 
 /// UTF-8 encoding of U+10EEEE: F4 8E BB AE (4 bytes).
 pub(crate) const PLACEHOLDER_UTF8: [u8; 4] = [0xF4, 0x8E, 0xBB, 0xAE];
@@ -67,7 +68,7 @@ pub(crate) fn diacritic_to_index(codepoint: u32) -> Option<u16> {
     DIACRITICS
         .binary_search(&codepoint)
         .ok()
-        .and_then(|i| u16::try_from(i).ok())
+        .and_then(|i| u16::value_from(i).ok())
 }
 
 /// The first UTF-8 byte of U+10EEEE. A caller that holds a cell's bytes
@@ -94,6 +95,9 @@ const PLACEHOLDER_CODEPOINT: char = '\u{10EEEE}';
 /// row, the column and the most significant byte of the image id. Marks after
 /// the third are ignored.
 const DIACRITIC_SLOTS: usize = 3;
+
+/// The position of the most significant image-id byte among the marks.
+const ID_MSB_SLOT: usize = 2;
 
 /// What the resolver reads from one cell: its whole grapheme cluster and the
 /// two colours that name the image.
@@ -182,6 +186,11 @@ impl CellMarks {
         for (slot, ch) in marks.indices.iter_mut().zip(chars) {
             *slot = diacritic_to_index(u32::from(ch)).map(u32::from);
         }
+        // The spec defines the third mark as one byte of the image id. The
+        // table is longer than a byte, so an index past 255 names no byte and
+        // leaves the slot absent, as a mark outside the table does.
+        marks.indices[ID_MSB_SLOT] =
+            marks.indices[ID_MSB_SLOT].filter(|&i| u8::value_from(i).is_ok());
         Some(marks)
     }
 }
@@ -422,11 +431,11 @@ mod tests {
         resolved.iter().map(|r| (r.tile_row, r.tile_col)).collect()
     }
 
-    /// Image 42 with most significant byte 2 (the spec's 33554474), and with
-    /// byte 296 (the last table index).
+    /// Image 42 with most significant byte 2 (the spec's 33554474), with
+    /// byte 1, and with byte 255 (the largest a byte holds).
     const BYTE_2_ID_42: u64 = 0x0200_002A;
     const BYTE_1_ID_42: u64 = 0x0100_002A;
-    const BYTE_296_ID_42: u64 = 0x1_2800_002A;
+    const BYTE_255_ID_42: u64 = 0xFF00_002A;
 
     const FG: TerminalColor = TerminalColor::PaletteIndex(42);
     const UL: TerminalColor = TerminalColor::DefaultUnderlineColor;
@@ -823,10 +832,38 @@ mod tests {
         // The spec's example: id 33554474 = 42 + (2 << 24).
         let resolved = resolve_same_colours(0, &[cluster(&[M0, M0, M2])], FG, UL);
         assert_eq!(resolved[0].image_id, 33_554_474);
-        // The byte can exceed one octet: the table has 297 entries.
-        let last = char::from_u32(0x1D244).unwrap();
-        let resolved = resolve_same_colours(0, &[cluster(&[M0, M0, last])], FG, UL);
-        assert_eq!(resolved[0].image_id, BYTE_296_ID_42);
+    }
+
+    /// The mark whose table index is `index`.
+    fn mark_at(index: usize) -> char {
+        char::from_u32(DIACRITICS[index]).unwrap()
+    }
+
+    #[test]
+    fn the_third_mark_at_index_255_is_byte_255() {
+        let resolved = resolve_same_colours(0, &[cluster(&[M0, M0, mark_at(255)])], FG, UL);
+        assert_eq!(resolved[0].image_id, BYTE_255_ID_42);
+    }
+
+    #[test]
+    fn a_third_mark_past_index_255_is_absent_and_keeps_the_id_below_2_pow_24() {
+        // Index 256 is the first past a byte; 296 is the last in the table.
+        for index in [256, DIACRITICS.len() - 1] {
+            let resolved = resolve_same_colours(0, &[cluster(&[M1, M2, mark_at(index)])], FG, UL);
+            assert_eq!(tiles(&resolved), vec![(1, 2)], "index {index}");
+            assert_eq!(resolved[0].image_id, 42, "index {index}");
+            assert!(resolved[0].image_id < 1 << 24, "index {index}");
+        }
+    }
+
+    #[test]
+    fn a_third_mark_past_index_255_inherits_the_byte_like_an_absent_mark() {
+        let left = cluster(&[M1, M2, M2]);
+        // Row 1, column 3 follows the left cell's column 2: rule 3 lends the byte.
+        let cells = [left, cluster(&[M1, mark_at(3), mark_at(256)])];
+        let resolved = resolve_same_colours(0, &cells, FG, UL);
+        assert_eq!(tiles(&resolved), vec![(1, 2), (1, 3)]);
+        assert_eq!(resolved[1].image_id, BYTE_2_ID_42);
     }
 
     #[test]
