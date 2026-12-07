@@ -6425,9 +6425,15 @@ release-notes file; GitHub generates release notes from pull-request titles).
 - A command on the command line skips a configured `[startup] layout`, as it already skipped
   session restore: `freminal -e btop` opens btop alone instead of running btop in every pane of
   the configured layout.
-- `--hold` keeps the command's pane open after it exits, with its output and a dim
-  `[process exited with status N]` line; any key or paste closes it. The desktop entry
+- `--hold` keeps the first pane open after its program exits (the command, or the shell or
+  the first layout pane when there is no command), with its output and a dim
+  `[process exited with status N]` line; any key or paste that would go to the program closes
+  it, while freminal's shortcuts, selection and scrollback keep working. The desktop entry
   declares `X-TerminalArgHold=--hold`.
+- `--layout <name> a b` now auto-saves the session like `--layout <name>` (the trailing
+  arguments used to be mistaken for a command, which skipped auto-save).
+- A `--var` value without `=` is ignored; it no longer becomes the layout's `$1` (that path was
+  undocumented; use trailing arguments after `--layout`).
 
 #### 154.2 — `--hold` with `X-TerminalArgHold`
 
@@ -6502,6 +6508,31 @@ line resets SGR and charset (CAN, SGR 0, `ESC ( B`, SI) before SGR 2; a held pan
 tracking is treated as off (local selection works); alternate-screen wheel arrows are dropped
 on a held pane without closing it. A program that exits on the alternate screen leaves it
 shown: that is the final output the maintainer decision keeps.
+Benchmarks (orchestrator ruling, 2026-12-06): no capture. The changed code runs per user
+input event (keys and pastes on the GUI side, one match guard per input event on the PTY
+thread) and once per child exit, not per byte or per frame, and no `freminal-bench-table` id
+exercises it; neighbouring ids would only measure unchanged code.
+
+#### 154.3 — Final-review fixes
+
+The branch review (2026-12-06) found no blocking defects and 14 should-fix items and nits,
+all fixed here:
+
+- R1/R2: a held pane's keyboard protocol is treated as legacy (kitty flags 0), as its mouse
+  tracking is treated as off, so key releases and modifier-only presses produce no bytes and
+  cannot close it before a shortcut completes.
+- R3: a held pane's reaped `child_pid` is cleared, so new tabs, splits and session saves never
+  read `/proc/<pid>/cwd` of a reused PID.
+- R4: each spawn path takes its program and exit policy from one pure function keyed by a
+  spawn-site enum, tested per site.
+- R5: a write to a PTY whose child has ended (in-band resize, theme reports) does not log at
+  error level on every write.
+- R6–R8: comments and tests: recording logs the gesture; broadcast into a held pane is dropped
+  without closing it; file drop, history submit and the immediate motion report are tested.
+- R9, R13, R14: documented limits (the read-closed-first test's timing; a failed first layout
+  tab holds nothing; a child that closes its PTY but keeps running shows `[process exited]`).
+- R10, R11: `[COMMAND]` help mentions `--hold`; release-notes material corrected.
+- R12: the exit types and helpers move from `gui/pty.rs` to `gui/pane_exit.rs`.
 
 #### 154.C1 — `--layout` positionals become the command (pre-existing)
 

@@ -5890,10 +5890,11 @@ fn shell_escape_path(path: &std::path::Path) -> String {
 /// entry would shell-escape to a literal `''` and inject an empty argument into
 /// the user's command line.
 ///
-/// Split out of [`handle_file_drop`] because that function needs a live
-/// `egui::Ui` and so cannot be called from a test, while this assembly step
-/// carries all the behaviour worth pinning (escaping, separator placement, the
-/// trailing space, and the empty-path skip).
+/// Split out of [`handle_file_drop`] so the assembly step that carries the
+/// behaviour worth pinning (escaping, separator placement, the trailing space,
+/// and the empty-path skip) is testable on plain paths; the gate that decides
+/// whether the payload is sent at all is tested through `handle_file_drop`
+/// itself, run on an `egui::Context` with a dropped file.
 fn dropped_files_payload<'a>(paths: impl IntoIterator<Item = &'a std::path::Path>) -> String {
     let mut payload = String::new();
     for path in paths {
@@ -10090,5 +10091,70 @@ mod pane_cursor_focus_geometry_tests {
         both.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
         widget.apply_config_changes(&ctx, &right, &both);
         assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Both);
+    }
+}
+
+/// A file dropped on a pane is input meant for the program: it is typed into a
+/// running pane and closes a held one, which receives nothing.
+#[cfg(test)]
+mod file_drop_gate_tests {
+    use super::*;
+    use crate::gui::panes::PaneLife;
+
+    /// A dropped file that only has a path, as a native integration reports one.
+    #[derive(Debug)]
+    struct DroppedPath(std::path::PathBuf);
+
+    impl egui::DroppedFile for DroppedPath {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err(String::from("not readable in tests"))
+        }
+    }
+
+    /// Drop one file on a terminal area under the pointer and run
+    /// `handle_file_drop` for a pane in `life`; return what the pane's PTY
+    /// thread was sent and the pane's life afterwards.
+    fn drop_file_on_pane(life: PaneLife) -> (Vec<InputEvent>, PaneLife) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut life = life;
+        let terminal_rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+
+        let mut input = egui::RawInput::default();
+        input
+            .events
+            .push(egui::Event::PointerMoved(egui::pos2(50.0, 50.0)));
+        input
+            .dropped_files
+            .push(std::sync::Arc::new(DroppedPath(std::path::PathBuf::from(
+                "/tmp/a file.txt",
+            ))));
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(input, |ui| {
+            handle_file_drop(ui, terminal_rect, &tx, &mut life);
+        });
+        output.drop_without_applying_deltas();
+
+        (rx.try_iter().collect(), life)
+    }
+
+    #[test]
+    fn a_dropped_file_is_typed_into_a_running_pane() {
+        let (sent, life) = drop_file_on_pane(PaneLife::Running);
+        assert!(
+            matches!(sent.as_slice(), [InputEvent::Key(b)] if !b.is_empty()),
+            "the escaped path is sent: {sent:?}"
+        );
+        assert_eq!(life, PaneLife::Running);
+    }
+
+    #[test]
+    fn a_dropped_file_closes_a_held_pane_and_sends_nothing() {
+        let (sent, life) = drop_file_on_pane(PaneLife::Held);
+        assert!(sent.is_empty(), "nothing is sent: {sent:?}");
+        assert_eq!(life, PaneLife::CloseRequested);
     }
 }

@@ -38,6 +38,10 @@ use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_terminal_emulator::terminal_handler::TerminalHandler;
 use freminal_windowing::{RepaintProxy, WindowId};
 
+use super::pane_exit::{
+    HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, PaneSpawnChoice, held_exit_bytes,
+};
+
 /// Ask the system allocator to release free heap pages back to the OS.
 ///
 /// After idle scrollback compaction frees a large number of small
@@ -842,9 +846,9 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
 /// directory.  The overrides are `None` / empty when spawning a regular
 /// (non-layout) pane.
 pub struct PtyTabConfig<'a> {
-    /// What the child runs: the command-line command, or the shell.  Only the
-    /// startup pane gets the command; see `startup_pane_program`.
-    pub program: PaneProgram<'a>,
+    /// What the child runs and what the pane does when it exits, chosen by
+    /// [`pane_spawn_choice`](super::pane_exit::pane_spawn_choice) for the site that spawns the pane.
+    pub spawn: PaneSpawnChoice<'a>,
     /// Working directory for the child process.
     pub cwd: Option<&'a Path>,
     /// Shell executable override (replaces the global `--shell` / default shell).
@@ -867,32 +871,6 @@ pub struct PtyTabConfig<'a> {
     /// [`TermName::resolve`] (a `TERM` in `extra_env` wins over `[shell] term`).
     /// It is the child's `TERM` and what XTGETTCAP `TN` reports.
     pub term: TermName,
-    /// What the pane does when its child exits.  Only the startup pane can be
-    /// held; see `startup_pane_exit_policy`.
-    pub exit_policy: PaneExitPolicy,
-}
-
-/// What a pane does when its child process exits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaneExitPolicy {
-    /// The pane closes (its tab closes when it was the last pane).
-    Close,
-    /// The pane stays open with the child's last output and a dim line saying
-    /// how the child ended; the next key or paste that would go to the child
-    /// closes it instead.
-    Hold,
-}
-
-/// How the pane's child ended, as the PTY consumer thread reports it to the
-/// GUI on the `pty_dead` channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaneDeath {
-    /// The pane had [`PaneExitPolicy::Close`]: the GUI closes it.
-    Closed,
-    /// The pane had [`PaneExitPolicy::Hold`]: the GUI keeps it open.  The PTY
-    /// thread keeps serving the pane's other input (resize, scroll, search,
-    /// selection) after sending this.
-    Held,
 }
 
 /// What the PTY consumer thread knows about its pane's child.
@@ -902,81 +880,6 @@ enum ChildLife {
     Running,
     /// The child has ended (a held pane): writes to the PTY have no reader.
     Ended,
-}
-
-/// How long a held pane whose read channel closed first waits for the
-/// child-watcher's status before settling for "unknown".  The watcher reaps the
-/// child as soon as it exits, so the wait ends at once in practice; the bound
-/// only covers a status that never comes.
-const HELD_STATUS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
-
-/// The bytes a held pane feeds its own emulator when the child ends.
-///
-/// The line must read the same whatever state the program left behind, so it
-/// is written in a known one:
-///
-/// - CAN (`0x18`) abandons a control, string or escape sequence the program
-///   died in the middle of (it is ignored in the ground state), so the bytes
-///   after it are not swallowed by it;
-/// - a line break;
-/// - SGR 0, so leftover reverse video, colours or other attributes do not
-///   combine with the dim;
-/// - `ESC ( B` designates US-ASCII into G0 and SI (`0x0F`) invokes G0 into GL,
-///   so a program that left DEC special graphics (or the UK set) designated or
-///   shifted out does not turn the letters into line-drawing glyphs;
-/// - the status line dimmed with SGR 2, then SGR 0.
-///
-/// They are local output, written to the emulator and never to the PTY, so the
-/// program cannot see them (and the recorder, which captures what the child
-/// wrote, does not either).
-#[must_use]
-fn held_exit_bytes(status: ChildExitStatus) -> Vec<u8> {
-    format!(
-        "\x18\r\n\x1b[0m\x1b(B\x0f\x1b[2m{}\x1b[0m",
-        status.status_line()
-    )
-    .into_bytes()
-}
-
-/// Which pane of a launch is held when `--hold` is given: the first pane
-/// spawned at startup (the first pane of the first tab of the first window),
-/// whatever started it: the command-line command, the shell, a layout or a
-/// restored session.  Every other pane closes when its child exits.
-#[must_use]
-pub(super) const fn startup_pane_exit_policy(args: &Args) -> PaneExitPolicy {
-    if args.hold {
-        PaneExitPolicy::Hold
-    } else {
-        PaneExitPolicy::Close
-    }
-}
-
-/// What every pane other than the startup pane does when its child exits.
-#[must_use]
-pub(super) const fn additional_pane_exit_policy() -> PaneExitPolicy {
-    PaneExitPolicy::Close
-}
-
-/// What the first pane of a launch runs.
-///
-/// The command-line command (`freminal btop`, `freminal -e btop`) runs here and
-/// nowhere else.  With `--layout` the trailing arguments are the layout's
-/// positionals, not a command, so the fallback pane that opens when the layout
-/// cannot be used runs the shell.
-#[must_use]
-pub(super) fn startup_pane_program(args: &Args) -> PaneProgram<'_> {
-    args.startup_command()
-        .map_or(PaneProgram::Shell, PaneProgram::Command)
-}
-
-/// What every pane other than the startup pane runs: the shell.
-///
-/// New tabs, splits, new windows, layout leaves (at startup, from the menu or
-/// on session restore) all open the user's shell and never repeat the
-/// command-line command.
-#[must_use]
-pub(super) const fn additional_pane_program() -> PaneProgram<'static> {
-    PaneProgram::Shell
 }
 
 /// Convert the `[shell_integration] set_term_program` TOML toggle into the typed
@@ -1032,7 +935,7 @@ pub fn spawn_pty_tab(
         initial_size,
         tab_cfg.recording_pane_id,
         PaneSpawnEnv {
-            program: tab_cfg.program,
+            program: tab_cfg.spawn.program,
             cwd: tab_cfg.cwd,
             extra_env: tab_cfg.extra_env,
             shell_override: tab_cfg.shell_override,
@@ -1085,7 +988,7 @@ pub fn spawn_pty_tab(
     let history_seed: crate::gui::shell_history::SharedSeededHistory =
         crate::gui::shell_history::new_seeded_history();
     let shell_program: Option<std::path::PathBuf> = if matches!(
-        tab_cfg.program,
+        tab_cfg.spawn.program,
         PaneProgram::Shell | PaneProgram::Command([])
     ) {
         let resolved_shell: Option<std::path::PathBuf> = tab_cfg
@@ -1126,7 +1029,7 @@ pub fn spawn_pty_tab(
         pty_dead_tx,
         tab_cfg.recording_swap,
         tab_cfg.recording_pane_id,
-        tab_cfg.exit_policy,
+        tab_cfg.spawn.exit_policy,
         command_event_tx,
         reader_shutdown,
         Arc::clone(&echo_off),
@@ -1625,6 +1528,11 @@ fn spawn_pty_consumer_thread(
                                         return;
                                     }
                                     PaneExitPolicy::Hold => {
+                                        // A child that closed its end of the
+                                        // PTY but keeps running shows as
+                                        // `[process exited]` once the bounded
+                                        // wait passes, and its later status is
+                                        // discarded with the receiver below.
                                         info!("PTY read channel closed; holding the pane");
                                         let status = child_exit
                                             .recv_timeout(HELD_STATUS_WAIT)
@@ -2632,6 +2540,36 @@ mod tests {
 
     const EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+    /// A key that reaches a held pane's PTY thread anyway (a running pane's
+    /// broadcast fan-out goes straight to `input_tx`) is dropped: nothing is
+    /// written to the PTY, the pane is not closed (no second death signal) and
+    /// the thread keeps serving the input behind it.
+    #[test]
+    fn a_key_arriving_on_a_held_pane_is_dropped_and_the_pane_stays_open() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+
+        h.input_tx
+            .send(InputEvent::Key(b"broadcast".to_vec()))
+            .unwrap();
+        h.input_tx.send(resize(90)).unwrap();
+        loop {
+            match h.write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Resize(size)) => {
+                    assert_eq!(size.width, 90, "the thread kept serving input");
+                    break;
+                }
+                Ok(PtyWrite::ApplyPendingResize) => {}
+                other => panic!("the key must not reach the PTY: {other:?}"),
+            }
+        }
+        assert!(
+            h.pty_dead_rx.try_recv().is_err(),
+            "the pane is not closed by a dropped key"
+        );
+    }
+
     /// A held pane drains the child's output, shows the status line in the
     /// published snapshot, signals `Held`, drops input meant for the child
     /// (nothing reaches the PTY, the status line included), keeps applying
@@ -2688,6 +2626,11 @@ mod tests {
     /// pane waits for the status instead of reporting it unknown.
     #[test]
     fn held_pane_waits_for_the_status_when_the_read_channel_closes_first() {
+        // Which branch this reaches is decided by timing: the 100 ms sleep
+        // makes the read-closed-first branch the likely one, but the thread
+        // may see the status first. The assertion holds on either branch (the
+        // line carries the real status, never "unknown"), so this pins the
+        // observable result and cannot flake.
         let h = exit_harness(PaneExitPolicy::Hold);
         h.pty_read_tx.send(pty_read("bye")).unwrap();
         drop(h.pty_read_tx);
@@ -2817,27 +2760,6 @@ mod tests {
         assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Closed));
         drop(h.child_exit_tx);
         drop(h.input_tx);
-    }
-
-    #[test]
-    fn startup_exit_policy_follows_hold() {
-        assert_eq!(
-            startup_pane_exit_policy(&parsed_args(&["freminal"])),
-            PaneExitPolicy::Close
-        );
-        assert_eq!(
-            startup_pane_exit_policy(&parsed_args(&["freminal", "--hold"])),
-            PaneExitPolicy::Hold
-        );
-        assert_eq!(
-            startup_pane_exit_policy(&parsed_args(&["freminal", "--hold", "-e", "btop"])),
-            PaneExitPolicy::Hold
-        );
-        assert_eq!(
-            startup_pane_exit_policy(&parsed_args(&["freminal", "btop"])),
-            PaneExitPolicy::Close
-        );
-        assert_eq!(additional_pane_exit_policy(), PaneExitPolicy::Close);
     }
 
     fn report_command() -> WindowCommand {
@@ -3533,48 +3455,5 @@ mod tests {
             deadline.try_recv().is_ok(),
             "a due timeout arms the idle timer for an immediate wake, not the 15 s cadence"
         );
-    }
-
-    fn parsed_args(argv: &[&str]) -> Args {
-        use clap::Parser as _;
-        Args::parse_from(argv).with_execute_folded()
-    }
-
-    #[test]
-    fn startup_pane_runs_the_command_line_command() {
-        let args = parsed_args(&["freminal", "btop", "--utf-force"]);
-        assert_eq!(
-            startup_pane_program(&args),
-            PaneProgram::Command(&["btop".to_owned(), "--utf-force".to_owned()])
-        );
-    }
-
-    #[test]
-    fn startup_pane_runs_the_command_given_with_dash_e() {
-        let args = parsed_args(&["freminal", "-e", "nvim", "notes.md"]);
-        assert_eq!(
-            startup_pane_program(&args),
-            PaneProgram::Command(&["nvim".to_owned(), "notes.md".to_owned()])
-        );
-    }
-
-    #[test]
-    fn startup_pane_without_a_command_runs_the_shell() {
-        let args = parsed_args(&["freminal", "--shell", "/bin/zsh"]);
-        assert_eq!(startup_pane_program(&args), PaneProgram::Shell);
-    }
-
-    #[test]
-    fn startup_pane_with_a_layout_runs_the_shell_not_the_positionals() {
-        // The trailing arguments after `--layout` are the layout's `$1`, `$2`;
-        // the fallback pane for an unusable layout must not run them.
-        let args = parsed_args(&["freminal", "--layout", "dev", "a", "b"]);
-        assert_eq!(args.command, vec!["a".to_owned(), "b".to_owned()]);
-        assert_eq!(startup_pane_program(&args), PaneProgram::Shell);
-    }
-
-    #[test]
-    fn additional_panes_run_the_shell() {
-        assert_eq!(additional_pane_program(), PaneProgram::Shell);
     }
 }

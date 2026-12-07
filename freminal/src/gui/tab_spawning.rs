@@ -14,6 +14,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{error, warn};
 
+use super::pane_exit::{PaneSpawnSite, pane_spawn_choice};
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
 use super::{FreminalGui, panes, pty, renderer, tabs};
@@ -96,8 +97,7 @@ impl FreminalGui {
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
-                exit_policy: pty::additional_pane_exit_policy(),
-                program: pty::additional_pane_program(),
+                spawn: pane_spawn_choice(PaneSpawnSite::NewTab, &self.args),
                 cwd: cwd_path,
                 shell_override: None,
                 extra_env: None,
@@ -228,8 +228,7 @@ impl FreminalGui {
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
-                exit_policy: pty::additional_pane_exit_policy(),
-                program: pty::additional_pane_program(),
+                spawn: pane_spawn_choice(PaneSpawnSite::Split, &self.args),
                 cwd: cwd_path,
                 shell_override: None,
                 extra_env: None,
@@ -337,7 +336,7 @@ impl FreminalGui {
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
         initial_size: freminal_common::pty_write::FreminalTerminalSize,
-        exit_policy: pty::PaneExitPolicy,
+        site: PaneSpawnSite,
     ) -> Option<panes::Pane> {
         let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(false))
             .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
@@ -395,8 +394,7 @@ impl FreminalGui {
             repaint_handle,
             initial_size,
             pty::PtyTabConfig {
-                exit_policy,
-                program: pty::additional_pane_program(),
+                spawn: pane_spawn_choice(site, &self.args),
                 cwd,
                 shell_override,
                 extra_env,

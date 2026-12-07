@@ -12,7 +12,7 @@
 //! text or paste to the child asks it first.
 
 use super::Pane;
-use crate::gui::pty::PaneDeath;
+use crate::gui::pane_exit::PaneDeath;
 
 /// Where a pane is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,11 @@ impl PaneLife {
     /// own bindings never reach it, and neither do mouse reports and focus
     /// events, which are dropped for a held pane without closing it (see
     /// [`PaneLife::accepts_reports`]).
+    ///
+    /// Input that does not come from the user's own gesture on this pane is
+    /// not gated here: a running pane's broadcast fan-out reaches a held pane's
+    /// `input_tx` directly, and the PTY thread drops it (the program is gone)
+    /// without closing the pane.
     pub const fn gate_input(&mut self) -> PaneInputGate {
         match *self {
             Self::Running => PaneInputGate::Send,
@@ -85,7 +90,8 @@ impl Pane {
     /// Poll this pane's death channel once and decide whether the pane closes.
     ///
     /// [`PaneDeath::Closed`] closes it.  [`PaneDeath::Held`] marks it held and
-    /// keeps it, unless the user already asked to close it.  A pane marked
+    /// keeps it, unless the user already asked to close it, and forgets the
+    /// reaped child's pid.  A pane marked
     /// [`PaneLife::CloseRequested`] closes.
     pub fn poll_exit(&mut self) -> PaneExit {
         match self.pty_dead_rx.try_recv() {
@@ -94,6 +100,11 @@ impl Pane {
                 if self.life == PaneLife::Running {
                     self.life = PaneLife::Held;
                 }
+                // The child has been reaped, so its pid may be reused by an
+                // unrelated process; nothing may read `/proc/<pid>/cwd` for it
+                // (new tabs, splits and layout saves start from the working
+                // directory the pane last reported instead).
+                self.child_pid = None;
             }
             Err(_) => {}
         }
@@ -165,6 +176,18 @@ mod tests {
         assert_eq!(pane.poll_exit(), PaneExit::Keep);
         tx.send(PaneDeath::Closed).unwrap();
         assert_eq!(pane.poll_exit(), PaneExit::Close);
+    }
+
+    #[test]
+    fn a_held_death_forgets_the_reaped_childs_pid() {
+        let (mut pane, tx) = pane_with_death_sender();
+        pane.child_pid = Some(4242);
+        assert_eq!(pane.poll_exit(), PaneExit::Keep);
+        assert_eq!(pane.child_pid, Some(4242), "a running pane keeps its pid");
+
+        tx.send(PaneDeath::Held).unwrap();
+        assert_eq!(pane.poll_exit(), PaneExit::Keep);
+        assert_eq!(pane.child_pid, None, "a held pane has no child to look up");
     }
 
     #[test]

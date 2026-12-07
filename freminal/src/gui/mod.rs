@@ -26,6 +26,7 @@ pub mod fonts;
 pub mod history_file_reader;
 pub mod ligature_shaping;
 pub mod mouse;
+pub mod pane_exit;
 pub mod panes;
 pub mod pty;
 pub mod renderer;

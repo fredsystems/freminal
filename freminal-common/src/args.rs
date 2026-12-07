@@ -119,10 +119,10 @@ pub struct Args {
     ///
     /// Everything after `--` (or the first non-option argument) is treated as
     /// a command and its arguments. When specified, freminal launches this
-    /// program in the first pane and that pane closes when it terminates. New
-    /// tabs, splits and windows open your shell, not this program. With
-    /// `--layout`, these trailing arguments are the layout's `$1`, `$2`
-    /// instead.
+    /// program in the first pane and that pane closes when it terminates
+    /// (`--hold` keeps it open). New tabs, splits and windows open your shell,
+    /// not this program. With `--layout`, these trailing arguments are the
+    /// layout's `$1`, `$2` instead.
     ///
     /// Examples:
     ///   freminal yazi

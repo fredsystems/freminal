@@ -26,6 +26,7 @@ use super::frame_drain::{
 };
 use super::geometry_interop;
 use super::menu_bar_visibility::MenuBarVisibility;
+use super::pane_exit::{PaneSpawnSite, pane_spawn_choice};
 use super::panes;
 use super::pointer_motion::{
     self, PaneSnapshotInputs, PointerMotionInputs, PointerObservations,
@@ -1058,8 +1059,7 @@ impl freminal_windowing::App for FreminalGui {
                 &repaint_handle,
                 initial_size,
                 super::pty::PtyTabConfig {
-                    exit_policy: super::pty::additional_pane_exit_policy(),
-                    program: super::pty::additional_pane_program(),
+                    spawn: pane_spawn_choice(PaneSpawnSite::NewWindow, &self.args),
                     cwd: None,
                     shell_override: None,
                     extra_env: None,
@@ -3349,14 +3349,10 @@ impl freminal_windowing::App for FreminalGui {
                             // A recalled command is input meant for the
                             // program: a held pane closes instead of
                             // receiving it.
-                            if pane.gate_input() == crate::gui::panes::PaneInputGate::Send {
-                                let ok = crate::gui::command_history::send_command_text(
-                                    &pane.input_tx,
-                                    &text,
-                                );
-                                if !ok {
-                                    crate::gui::command_history::log_submit_failure(pane_id, len);
-                                }
+                            if crate::gui::command_history::submit_command_text(pane, &text)
+                                == crate::gui::command_history::CommandSubmit::SendFailed
+                            {
+                                crate::gui::command_history::log_submit_failure(pane_id, len);
                             }
                             pane.view_state.command_history.close();
                             crate::gui::command_history::log_close(pane_id);
@@ -4984,8 +4980,7 @@ impl FreminalGui {
             &repaint_handle,
             initial_size,
             super::pty::PtyTabConfig {
-                exit_policy: super::pty::startup_pane_exit_policy(&self.args),
-                program: super::pty::startup_pane_program(&self.args),
+                spawn: pane_spawn_choice(PaneSpawnSite::Startup, &self.args),
                 cwd: first_tab_cwd.as_deref(),
                 shell_override: None,
                 extra_env: None,
@@ -7426,5 +7421,85 @@ mod chrome_snapshot_shortcut_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod held_pane_pointer_tests {
+    //! The out-of-frame pointer-motion report: a running pane's program is told
+    //! about the motion, a held pane's (ended) program is not.
+
+    use crate::gui::panes::PaneLife;
+    use crate::gui::published_frame_state::PanePointerReportInputs;
+    use crate::gui::test_support::gui_with_windows;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+    use freminal_common::config::Config;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::{App as _, PointerMotionEvent, WindowId};
+    use std::sync::Arc;
+
+    /// Move the pointer over the only pane of a one-pane window whose program
+    /// asked for all-motion reports, with the pane in `life`; return what the
+    /// pane's PTY thread was sent.
+    fn motion_over_pane(life: PaneLife) -> Vec<InputEvent> {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let window_id = WindowId::for_test(1);
+        let (pane_id, input_rx) = &panes[0][0];
+
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = MouseTrack::XtMseAny;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        let win = gui.windows.get_mut(&window_id).expect("window 1 exists");
+        let pane = win
+            .tabs
+            .active_tab_mut()
+            .pane_tree
+            .find_mut(*pane_id)
+            .expect("the pane exists");
+        pane.arc_swap.store(Arc::new(snap));
+        pane.life = life;
+        win.published.publish_pane_pointer_report_inputs(
+            *pane_id,
+            PanePointerReportInputs {
+                terminal_rect: egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(100.0, 100.0),
+                ),
+                cell_size: egui::vec2(8.0, 16.0),
+                pixels_per_point: 1.0,
+                modal_or_drag: false,
+                context_menu: false,
+                search_overlay: false,
+                command_history: false,
+                scrollbar_drag: false,
+                scrollbar_hit_rect: None,
+            },
+        );
+
+        gui.on_pointer_moved(
+            window_id,
+            PointerMotionEvent {
+                pos: egui::pos2(20.0, 20.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        );
+
+        input_rx.try_iter().collect()
+    }
+
+    #[test]
+    fn motion_is_reported_to_a_running_pane() {
+        let sent = motion_over_pane(PaneLife::Running);
+        assert!(
+            sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            "the motion is reported: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn motion_is_not_reported_to_a_held_pane() {
+        let sent = motion_over_pane(PaneLife::Held);
+        assert!(sent.is_empty(), "nothing is sent: {sent:?}");
     }
 }

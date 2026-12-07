@@ -36,7 +36,8 @@ use freminal_common::geometry::{Point, Rect, point};
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
-use super::pty::{CommandFinishedEvent, PaneDeath, WindowCommandBudget};
+use super::pane_exit::PaneDeath;
+use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
 use super::terminal::RenderState;
 use super::title_stack::TitleStack;

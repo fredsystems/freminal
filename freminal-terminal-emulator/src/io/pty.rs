@@ -560,19 +560,60 @@ fn apply_and_release(
     }
 }
 
+/// How loudly a failed PTY write is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteFailureReport {
+    /// The first failure of a run: an error, because something is wrong.
+    First,
+    /// A further failure in the same run: debug only. A pane whose child has
+    /// ended still has terminal-generated writes (in-band resize reports,
+    /// colour-scheme reports) that nobody can read, and one error per write
+    /// would flood the log.
+    Repeat,
+}
+
+/// Counts consecutive failed PTY writes so a PTY nobody reads is reported
+/// once, not once per write. A successful write starts a new run.
+#[derive(Debug, Default)]
+struct WriteFailures {
+    consecutive: u32,
+}
+
+impl WriteFailures {
+    /// Record one failed write and say how to report it.
+    const fn record(&mut self) -> WriteFailureReport {
+        self.consecutive = self.consecutive.saturating_add(1);
+        if self.consecutive == 1 {
+            WriteFailureReport::First
+        } else {
+            WriteFailureReport::Repeat
+        }
+    }
+
+    /// Record a successful write.
+    const fn record_success(&mut self) {
+        self.consecutive = 0;
+    }
+}
+
 /// Process a single `PtyWrite` message: either write data or resize the PTY.
 fn process_pty_write(
     writer: &mut Box<dyn std::io::Write + Send>,
     master: &dyn MasterPty,
     msg: &PtyWrite,
+    failures: &mut WriteFailures,
 ) {
     match msg {
-        PtyWrite::Write(data) if let Err(e) = writer.write_all(data) => {
-            error!("Failed to write to pty: {e}");
-        }
+        PtyWrite::Write(data) => match writer.write_all(data) {
+            Ok(()) => failures.record_success(),
+            Err(e) => match failures.record() {
+                WriteFailureReport::First => error!("Failed to write to pty: {e}"),
+                WriteFailureReport::Repeat => debug!("Failed to write to pty: {e}"),
+            },
+        },
         // `ApplyPendingResize` is resolved into a `Resize` by
         // `apply_and_release` before this runs, so there is nothing to do.
-        PtyWrite::Write(_) | PtyWrite::ApplyPendingResize => {}
+        PtyWrite::ApplyPendingResize => {}
         PtyWrite::Resize(size) => {
             let size: PtySize = match pty_size_from_terminal_size(size) {
                 Ok(size) => size,
@@ -1150,8 +1191,9 @@ pub fn run_terminal(
                 // an idle pane reach a true 0% CPU floor. Resize (`PtyWrite::Resize`)
                 // stays on this thread because it owns `pair.master`, keeping
                 // resize latency unaffected.
+                let mut failures = WriteFailures::default();
                 run_writer_loop(&write_rx, &replies, |msg| {
-                    process_pty_write(&mut writer, &*pair.master, msg);
+                    process_pty_write(&mut writer, &*pair.master, msg, &mut failures);
                 });
             })
             .map_err(|e| PtyInitError::Spawn(format!("spawn pty-write thread: {e}")))?;
@@ -1270,6 +1312,41 @@ fn normalize_locale(raw: &str) -> String {
             || format!("{normalised}.UTF-8"),
             |m| format!("{normalised}.UTF-8@{m}"),
         )
+    }
+}
+
+#[cfg(test)]
+mod write_failure_tests {
+    use super::{WriteFailureReport, WriteFailures};
+
+    /// The first failed write is an error; the rest of the run are debug, so
+    /// a PTY whose child has ended does not log an error per generated write.
+    #[test]
+    fn only_the_first_failure_of_a_run_is_reported_loudly() {
+        let mut failures = WriteFailures::default();
+        assert_eq!(failures.record(), WriteFailureReport::First);
+        for _ in 0..100 {
+            assert_eq!(failures.record(), WriteFailureReport::Repeat);
+        }
+    }
+
+    /// A write that succeeds ends the run, so a new failure is loud again.
+    #[test]
+    fn a_successful_write_starts_a_new_run() {
+        let mut failures = WriteFailures::default();
+        assert_eq!(failures.record(), WriteFailureReport::First);
+        assert_eq!(failures.record(), WriteFailureReport::Repeat);
+        failures.record_success();
+        assert_eq!(failures.record(), WriteFailureReport::First);
+    }
+
+    #[test]
+    fn the_failure_count_saturates() {
+        let mut failures = WriteFailures {
+            consecutive: u32::MAX,
+        };
+        assert_eq!(failures.record(), WriteFailureReport::Repeat);
+        assert_eq!(failures.consecutive, u32::MAX);
     }
 }
 

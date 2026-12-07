@@ -447,7 +447,7 @@ pub fn drain_pending_raw_keys(
     if pending.is_empty() {
         return;
     }
-    let modes = InputModes::from_snapshot(snap);
+    let modes = InputModes::for_pane(snap, *pane_life);
     // Kitty keyboard protocol: key *releases* are reported only when
     // `REPORT_EVENT_TYPES` (bit 1) is set. Without it the encoder falls back
     // to the legacy press encoding for a release, so forwarding one emits a
@@ -455,7 +455,7 @@ pub fn drain_pending_raw_keys(
     // presses. The egui key path already gates on exactly this
     // (`kkp & 2 != 0`, see the release block in `write_input_to_terminal`);
     // the raw-key path was missing the same guard.
-    let report_event_types = snap.kitty_keyboard_flags & 2 != 0;
+    let report_event_types = modes.kitty_keyboard_flags & 2 != 0;
     for (event, mods) in pending.drain(..) {
         let Some(codepoint) = kitty_keycode_to_codepoint(event.key_code) else {
             continue;
@@ -509,9 +509,11 @@ pub fn drain_pending_raw_keys(
             continue;
         }
 
-        // A held pane's child has ended: the key closes the pane instead of
-        // being sent.
-        if pane_life.gate_input() == PaneInputGate::CloseHeldPane {
+        // A held pane's child has ended: a key press closes the pane instead
+        // of being sent. A release never reaches this point for a held pane
+        // (its keyboard flags are 0, so no release is reported), and must not
+        // close it.
+        if event.pressed && pane_life.gate_input() == PaneInputGate::CloseHeldPane {
             continue;
         }
 
@@ -1171,6 +1173,22 @@ impl InputModes {
             s8c1t: snap.s8c1t,
             kitty_keyboard_flags: snap.kitty_keyboard_flags,
         }
+    }
+
+    /// The input-encoding modes in force for a pane in `life`.
+    ///
+    /// A held pane's program has ended, so the kitty keyboard flags it left
+    /// set have no listener: its keyboard protocol counts as legacy (flags 0),
+    /// as its mouse tracking counts as off. Key releases and modifier-only
+    /// presses then produce no bytes, so they cannot close the pane before a
+    /// shortcut such as Ctrl+Shift+C completes; only a key that would be typed
+    /// in a plain terminal does.
+    pub(super) const fn for_pane(snap: &TerminalSnapshot, life: PaneLife) -> Self {
+        let mut modes = Self::from_snapshot(snap);
+        if !life.accepts_reports() {
+            modes.kitty_keyboard_flags = 0;
+        }
+        modes
     }
 }
 
@@ -1955,7 +1973,10 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             ..
         } = event
         {
-            let kkp = snap.kitty_keyboard_flags;
+            // A held pane's flags are forced to 0 (see `InputModes::for_pane`),
+            // so a release is never reported for it and never closes it.
+            let release_modes = InputModes::for_pane(snap, *pane_life);
+            let kkp = release_modes.kitty_keyboard_flags;
             if kkp & 2 != 0
                 && kkp & (1 | 8) != 0
                 && let Some(ti) = egui_key_to_terminal_input(*key, *modifiers, super_pressed)
@@ -1964,11 +1985,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     event_type: KeyEventType::Release,
                     associated_text: None,
                 };
-                let modes = InputModes::from_snapshot(snap);
-                if pane_life.gate_input() == PaneInputGate::CloseHeldPane {
-                    state_changed = true;
-                    continue;
-                }
+                let modes = release_modes;
                 send_terminal_inputs(std::slice::from_ref(&ti), input_tx, &modes, &release_meta);
                 // Broadcast: mirror the KKP release sequence to the
                 // other panes. Each pane shares the same KKP mode here, so
@@ -3072,7 +3089,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
 
             // Capture encoded bytes for recording before sending.
             let encoded = raw_report.unwrap_or_else(|| {
-                let modes = InputModes::from_snapshot(snap);
+                let modes = InputModes::for_pane(snap, *pane_life);
                 encode_terminal_inputs(&inputs, &modes, &event_meta)
             });
 
@@ -3094,7 +3111,10 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 broadcast_key_bytes(key_broadcast_targets, &encoded);
             }
 
-            // Emit recording event for keyboard input.
+            // Emit recording event for keyboard input. This is emitted even
+            // when the input was gated above and not sent: the recording logs
+            // the user's gesture (which, for a held pane, closed it), not what
+            // reached the program.
             if let Some(ctx) = recording_ctx {
                 // For paste events, emit ClipboardPaste instead of KeyboardInput.
                 if let Event::Paste(text) = event {
@@ -7032,6 +7052,138 @@ mod held_pane_input_tests {
             "the binding still dispatches"
         );
         assert_eq!(life, PaneLife::Held, "and does not close the pane");
+    }
+
+    fn key_event(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn with_kitty_flags(flags: u32) -> TerminalSnapshot {
+        let mut snap = snapshot(MouseTrack::NoTracking);
+        snap.kitty_keyboard_flags = flags;
+        snap
+    }
+
+    /// A running program that asked for key releases gets them; the control
+    /// for the held-pane test below.
+    #[test]
+    fn a_running_pane_with_release_reporting_is_sent_the_release() {
+        let mut life = PaneLife::Running;
+        let driven = drive_on(
+            &with_kitty_flags(0b11),
+            vec![key_event(Key::A, false, Modifiers::NONE)],
+            &mut life,
+        );
+        assert!(
+            driven.sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            "the release is reported: {:?}",
+            driven.sent
+        );
+    }
+
+    /// The program that asked for key releases is gone: releasing the keys of
+    /// a shortcut after it ran must not close the pane.
+    #[test]
+    fn releasing_a_bound_key_does_not_close_a_held_pane() {
+        let mut life = PaneLife::Held;
+        let chord = Modifiers::CTRL | Modifiers::SHIFT;
+        let driven = drive_on(
+            &with_kitty_flags(0b11),
+            vec![
+                key_event(Key::C, true, chord),
+                key_event(Key::C, false, chord),
+                key_event(Key::C, false, Modifiers::NONE),
+            ],
+            &mut life,
+        );
+        assert!(driven.sent.is_empty(), "nothing is sent: {:?}", driven.sent);
+        assert_eq!(life, PaneLife::Held);
+    }
+
+    /// With report-all-keys a bare Ctrl or Shift press would encode as a key
+    /// of its own; for a held pane they encode nothing, so the chord that
+    /// follows still runs and the pane stays open.
+    #[test]
+    fn modifier_presses_before_a_chord_do_not_close_a_held_pane() {
+        let mut life = PaneLife::Held;
+        let driven = drive_on(
+            &with_kitty_flags(8),
+            vec![
+                key_event(Key::ControlLeft, true, Modifiers::CTRL),
+                key_event(Key::ShiftLeft, true, Modifiers::CTRL | Modifiers::SHIFT),
+                key_event(Key::T, true, Modifiers::CTRL | Modifiers::SHIFT),
+            ],
+            &mut life,
+        );
+        assert!(driven.sent.is_empty(), "nothing is sent: {:?}", driven.sent);
+        assert_eq!(driven.deferred, vec![KeyAction::NewTab]);
+        assert_eq!(life, PaneLife::Held);
+    }
+
+    /// The same bare modifier press is a key for a running program that asked
+    /// for it.
+    #[test]
+    fn a_running_pane_with_report_all_keys_is_sent_a_bare_modifier() {
+        let mut life = PaneLife::Running;
+        let driven = drive_on(
+            &with_kitty_flags(8),
+            vec![key_event(Key::ControlLeft, true, Modifiers::CTRL)],
+            &mut life,
+        );
+        assert!(
+            driven.sent.iter().any(|e| matches!(e, InputEvent::Key(_))),
+            "{:?}",
+            driven.sent
+        );
+    }
+
+    /// A key that a plain terminal would type still closes the held pane, the
+    /// kitty flags the dead program left notwithstanding.
+    #[test]
+    fn a_printable_key_still_closes_a_held_pane_whatever_flags_it_left() {
+        for flags in [0b11, 8] {
+            let mut life = PaneLife::Held;
+            let driven = drive_on(&with_kitty_flags(flags), vec![typed("x")], &mut life);
+            assert!(driven.sent.is_empty(), "flags {flags}: {:?}", driven.sent);
+            assert_eq!(life, PaneLife::CloseRequested, "flags {flags}");
+        }
+    }
+
+    /// The raw-key path (keys egui never sees) has the same rule: a release
+    /// and a modifier press close nothing; a key press does.
+    #[test]
+    fn raw_key_releases_and_modifier_presses_do_not_close_a_held_pane() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let snap = with_kitty_flags(0b1011);
+        let raw = |key_code, pressed| {
+            (
+                freminal_windowing::RawKeyEvent {
+                    key_code,
+                    pressed,
+                    repeat: false,
+                },
+                freminal_windowing::RawKeyMods::default(),
+            )
+        };
+        let mut pending = vec![
+            raw(winit::keyboard::KeyCode::Numpad1, false),
+            raw(winit::keyboard::KeyCode::ShiftLeft, true),
+        ];
+        let mut life = PaneLife::Held;
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut life);
+        assert!(rx.try_recv().is_err(), "nothing is sent");
+        assert_eq!(life, PaneLife::Held);
+
+        let mut pending = vec![raw(winit::keyboard::KeyCode::Numpad1, true)];
+        drain_pending_raw_keys(&mut pending, &tx, &snap, false, &[], &mut life);
+        assert!(rx.try_recv().is_err(), "nothing is sent");
+        assert_eq!(life, PaneLife::CloseRequested);
     }
 
     #[test]
