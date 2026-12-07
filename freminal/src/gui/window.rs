@@ -658,6 +658,11 @@ pub(super) struct PerWindowState {
     /// classes (a genuinely-unchanged redraw costs no CPU rebuild; a `Full`
     /// frame rebuilds the visible vertex data).
     pub(super) frame_stats: FrameStats,
+
+    /// Sizing of the panes in hidden tabs: keeps them at the size they would
+    /// have if shown, so the first switch to a tab shows no reflow. See
+    /// [`super::hidden_sizing`].
+    pub(super) hidden_sizing: super::hidden_sizing::HiddenSizing,
 }
 
 impl PerWindowState {

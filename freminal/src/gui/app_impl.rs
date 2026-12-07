@@ -25,6 +25,7 @@ use super::frame_drain::{
     drain_window_manipulation_commands, process_dead_panes,
 };
 use super::geometry_interop;
+use super::hidden_sizing;
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::pane_grid;
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
@@ -3447,6 +3448,28 @@ impl freminal_windowing::App for FreminalGui {
                 }
             }
 
+            // Keep the panes of hidden tabs at the size they would have if
+            // shown. Runs after the active pane loop so a tab that became
+            // active this frame has already been resized live (it leaves the
+            // hidden queue here), and with the same central rect, cell
+            // metrics and font size that loop used, so the two cannot
+            // disagree. Nothing hidden is drawn: this only sends resizes.
+            if let Some(wake) = win.hidden_sizing.frame(
+                &mut win.tabs,
+                now,
+                central_rect,
+                &grid_metrics,
+                (font_width, font_height),
+                hidden_sizing::FontSizes {
+                    base: self.config.font.size,
+                    active: effective,
+                },
+            ) {
+                let delay = wake.saturating_duration_since(now);
+                shortest_repaint_delay =
+                    Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
+            }
+
             // Resize overlay: show a transient cols×rows HUD only
             // on a genuine OS-window resize, not the last_sent_size churn from
             // new tabs/splits/pane-close/zoom (which reset last_sent_size to
@@ -5116,6 +5139,7 @@ impl FreminalGui {
             pending_terminal_requested_delay: None,
             follow_up: FollowUpFrame::default(),
             frame_stats: super::window::FrameStats::default(),
+            hidden_sizing: super::hidden_sizing::HiddenSizing::new(),
         }
     }
 

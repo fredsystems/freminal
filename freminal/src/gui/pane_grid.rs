@@ -188,12 +188,6 @@ pub(super) fn pane_grid(content_rect: Rect, metrics: &PaneGridMetrics) -> PaneGr
 
 /// The character grid of every visible pane of `tab` laid out in
 /// `central_rect`, in layout order.
-// Consumed by the hidden-tab sizing path; until that lands only the tests
-// call it.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "TODO(158.5): called by hidden-tab sizing")
-)]
 pub(super) fn tab_pane_grids(
     tab: &Tab,
     central_rect: Rect,

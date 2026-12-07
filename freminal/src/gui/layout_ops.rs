@@ -800,6 +800,7 @@ impl FreminalGui {
             pending_terminal_requested_delay: None,
             follow_up: super::follow_up_frame::FollowUpFrame::default(),
             frame_stats: super::window::FrameStats::default(),
+            hidden_sizing: super::hidden_sizing::HiddenSizing::new(),
         };
         self.insert_terminal_window(window_id, win);
 

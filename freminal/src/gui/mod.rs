@@ -56,6 +56,7 @@ mod frame_damage;
 mod frame_drain;
 mod geometry_interop;
 mod hidden_resize;
+mod hidden_sizing;
 mod host_capabilities;
 mod hot_reload;
 mod hover_cursor;

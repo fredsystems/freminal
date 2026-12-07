@@ -25,14 +25,6 @@
 //! caller supplies targets and observed grids and acts on the dispatches it
 //! returns.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "TODO(158.5): wired into the frame by hidden-tab sizing"
-    )
-)]
-
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -118,6 +110,11 @@ pub(super) enum RetargetUrgency {
     Settle,
     /// The size is final (startup sizing): dispatch on the next poll.
     Immediate,
+    /// The sizes are not moving, only the set of panes changed (a tab was
+    /// switched, opened or closed): replace the waiting set but leave the
+    /// current eligibility alone. A pending settle deadline keeps its instant,
+    /// and a queue that is already eligible stays eligible.
+    KeepEligibility,
 }
 
 /// Whether waiting panes may be dispatched yet.
@@ -207,8 +204,9 @@ impl HiddenResizeScheduler {
     ///
     /// [`RetargetUrgency::Settle`] sets the eligibility deadline to
     /// `now + SETTLE_DELAY`, restarting it on every call;
-    /// [`RetargetUrgency::Immediate`] makes the queue eligible at once. Once
-    /// eligible the queue stays eligible until the next `Settle` retarget.
+    /// [`RetargetUrgency::Immediate`] makes the queue eligible at once;
+    /// [`RetargetUrgency::KeepEligibility`] changes neither. Once eligible the
+    /// queue stays eligible until the next `Settle` retarget.
     pub(super) fn retarget(
         &mut self,
         now: Instant,
@@ -232,6 +230,7 @@ impl HiddenResizeScheduler {
                 Eligibility::SettlingUntil(now.checked_add(SETTLE_DELAY).unwrap_or(now))
             }
             RetargetUrgency::Immediate => Eligibility::Eligible,
+            RetargetUrgency::KeepEligibility => self.eligibility,
         };
     }
 
@@ -436,6 +435,7 @@ impl HiddenResizeScheduler {
     }
 
     /// Whether `pane` is waiting or in flight.
+    #[cfg(test)]
     pub(super) fn is_pending(&self, pane: PaneId) -> bool {
         self.entries.iter().any(|entry| entry.pane == pane)
     }
@@ -618,6 +618,67 @@ mod tests {
         );
         let deferred = poll(&mut scheduler, at(base, 900), &observed, &recency);
         assert_eq!(deferred.dispatch, no_dispatch());
+    }
+
+    #[test]
+    fn keep_eligibility_leaves_a_pending_settle_deadline_where_it_was() {
+        let base = Instant::now();
+        let ids = panes(2);
+        let observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
+        let recency = TabRecency::default();
+        let mut scheduler = HiddenResizeScheduler::new(4);
+        let size = grid(100, 30);
+        scheduler.retarget(
+            at(base, 0),
+            vec![target(tab(1), ids[0], size), target(tab(2), ids[1], size)],
+            RetargetUrgency::Settle,
+        );
+
+        // Only the set of panes changes, 100 ms into the wait.
+        scheduler.retarget(
+            at(base, 100),
+            vec![target(tab(2), ids[1], size)],
+            RetargetUrgency::KeepEligibility,
+        );
+
+        let early = poll(&mut scheduler, at(base, 149), &observed, &recency);
+        assert_eq!(early.dispatch, no_dispatch());
+        assert_eq!(
+            early.next_wake,
+            Some(at(base, 150)),
+            "the deadline keeps the instant the Settle retarget gave it"
+        );
+        let due = poll(&mut scheduler, at(base, 150), &observed, &recency);
+        assert_eq!(dispatched_panes(&due), vec![ids[1]]);
+    }
+
+    #[test]
+    fn keep_eligibility_leaves_an_eligible_queue_eligible() {
+        let base = Instant::now();
+        let ids = panes(3);
+        let mut observed: Observed = ids.iter().map(|&p| (p, grid(80, 24))).collect();
+        let recency = TabRecency::default();
+        let mut scheduler = HiddenResizeScheduler::new(1);
+        let size = grid(100, 30);
+        scheduler.retarget(
+            base,
+            ids.iter().map(|&p| target(tab(1), p, size)).collect(),
+            RetargetUrgency::Immediate,
+        );
+        let first = poll(&mut scheduler, base, &observed, &recency);
+        assert_eq!(dispatched_panes(&first), vec![ids[0]]);
+
+        // The set changes while a pane is still in flight.
+        scheduler.retarget(
+            at(base, 10),
+            vec![target(tab(1), ids[1], size), target(tab(1), ids[2], size)],
+            RetargetUrgency::KeepEligibility,
+        );
+
+        // As soon as the slot frees, the next pane goes: no settle wait.
+        observed.insert(ids[0], size);
+        let next = poll(&mut scheduler, at(base, 20), &observed, &recency);
+        assert_eq!(dispatched_panes(&next), vec![ids[1]]);
     }
 
     #[test]

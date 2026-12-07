@@ -7590,6 +7590,14 @@ damage triggers (a hidden pane's snapshot publish already wakes the window; noth
 drawn); no change to the active-tab live path; no egui types in `hidden_sizing.rs`; no `bool`
 fields or parameters.
 
+**Done (2026-12-07).** `gui/hidden_sizing.rs` (18 tests), called once per frame after the active
+pane loop; its wake is folded into the frame's repaint delay. Accepted deviations: a failed send
+also `forget`s the pane (frees its slot rather than waiting for the timeout); `is_pending` is
+`cfg(test)`. Review: a tab switch changed the key and restarted the settle wait for still-queued
+panes (including startup sizing); fixed with `RetargetUrgency::KeepEligibility`, used when the
+geometry (central rect, cell metrics, font sizes) is unchanged and only the set of hidden panes
+changed. Flaky test seen during the run: 158.C6.
+
 #### 158.6 — Absorbs 154.C2: each spawn site passes the right site
 
 Scope: `freminal/src/gui/pane_spawn_site.rs`, `freminal/src/gui/tab_spawning.rs`,
@@ -7597,7 +7605,7 @@ Scope: `freminal/src/gui/pane_spawn_site.rs`, `freminal/src/gui/tab_spawning.rs`
 What: a spawn seam: each GUI spawn entry point (`NewWindow`, `Startup`, `NewTab`, `Split`, leaf,
 `LayoutPane`, `StartupLayoutFirstPane`) derives its `PaneSpawnSite` through a named, testable
 function (or records it through a `cfg(test)` spawn recorder), and a test per site asserts the
-site and the resulting `pane_spawn_choice` program. Deliverable: the seam and one test per site,
+site and the resulting `pane_spawn_choice` program. Deliverable: the seam and one test per site, plus the 158.C5 `spawn_grid` capture test,
 each failing when its constant is changed. Verification: as 158.2, plus mutating each constant by
 hand once to confirm the test fails (recorded in the commit message). Prohibitions: no change to
 which site any entry point passes.
@@ -7648,6 +7656,28 @@ and the bench seam (the bench seam is compiled without `cfg(test)`, so the const
 beside it or behind the same visibility). Approach: move the constructor to one place and call it
 from all of them. Verification: every site uses it; `cargo xtask test`, clippy, bench compile.
 Scheduled: 158.8 (158.5b tests add another user, so it is done after them).
+
+#### 158.C5 — `spawn_pty_tab`'s `spawn_grid` capture is untested
+
+Surface: 158.5a review. Impact: `spawn_pty_tab` copies `initial_size.width`/`height` into
+`TabChannels::spawn_grid`; the tests cover only `Pane::from_channels`, so a capture of the wrong
+fields (or a swapped pair) would go unnoticed and every pane would get a redundant or missing first
+resize. Scope of fix: the 158.6 spawn seam. Approach: 158.6's seam observes what each spawn entry
+point hands to the PTY spawn; extend it (or a `spawn_pty_tab` test with a real PTY child, as
+158.2's emulator test does) to assert `spawn_grid == (initial_size.width, initial_size.height)`.
+Verification: the test fails when the two fields are swapped. Scheduled: folded into 158.6.
+
+#### 158.C6 — Flaky toast expiry test (pre-existing)
+
+Surface: 158.5b full-suite run (2026-12-07): `gui::toast::tests::kind_default_keyed_toast_expires_like_an_unkeyed_one`
+failed once under load and passed on rerun. Cause: the test pushes two toasts, each stamped with
+its own `Instant::now()`, then checks both against the first entry's `created` with a 1 ms margin;
+when more than 1 ms passes between the two pushes, the other toast's expiry falls outside the
+margin. Impact: a red suite at random (`flaky-tests-are-bugs`). Scope of fix:
+`freminal/src/gui/toast/mod.rs` (that test only). Approach: check each toast against its own
+`created`, and sweep at the latest `created` plus the lifetime plus the margin. Verification: the
+test holds with an artificial delay between the two pushes (checked once by hand), and passes in a
+loop of full-suite runs. Scheduled: next, right after 158.5b commits (before 158.6).
 
 #### 158.C3 — Hidden panes with their own font zoom are not pre-sized
 
