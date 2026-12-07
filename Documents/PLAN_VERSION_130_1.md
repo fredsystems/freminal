@@ -9323,7 +9323,15 @@ captured at the orchestrator's GO only.
 Done: `DrainFixture` (`window_bench.rs`; `drain_frame(window_id, queued_per_pane)` times only
 the drain call inside an egui pass; the id is passed in because `WindowId::for_test` exists
 only with `test-utils`), IDs `drain_window_commands_steady` / `drain_window_commands_reports`
-in `damage_decision`, catalog row. Baseline pending GO. Found: 157.C1.
+in `damage_decision`, catalog row. Found: 157.C1.
+
+Baseline (2026-12-07, at `9b1b8042`, release bench profile, quiet machine: CPU PSI some
+avg10 0.00 and vmstat idle 96-97% before and after each run; criterion 10 samples, 2 s):
+
+| ID                              | Run 1 (`before_157_drain`) | Run 2 (`before_157_drain_r2`) |
+| ------------------------------- | -------------------------- | ----------------------------- |
+| `drain_window_commands_steady`  | 282.41 ns                  | 283.84 ns                     |
+| `drain_window_commands_reports` | 1.4777 µs                  | 1.4825 µs                     |
 
 #### 157.4 — GUI: `ViewportFacts` / `ViewportEffects` and the frameless pass
 
