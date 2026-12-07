@@ -632,3 +632,241 @@ fn images_without_placements_counts_real_virtual_and_scrollback_placements() {
 
     assert_eq!(buf.images_without_placements(&[3, 1, 2]), vec![3]);
 }
+
+// ----- children of virtual placements ----------------------------------------
+
+/// Store a one-cell placement of image `image_id` relative to the virtual
+/// placement `parent`.
+fn put_child_of_virtual(
+    buf: &mut Buffer,
+    image_id: u64,
+    parent: PlacementInstance,
+) -> PlacementInstance {
+    buf.place_relative_image(Placement {
+        key: PlacementKey {
+            image_id,
+            placement_id: 0,
+        },
+        instance: PlacementInstance::new(),
+        protocol: ImageProtocol::Kitty,
+        image_number: None,
+        anchor: PlacementAnchor::RelativeToVirtual { parent, h: 0, v: 1 },
+        size: PlacementSize {
+            cols: 1,
+            rows: 1,
+            mode: ImageSizeMode::ExplicitCells,
+        },
+        z_index: 0,
+        source_crop: None,
+        subcell_offset: None,
+        clip: RowClip::default(),
+        revision: PlacementsGeneration::default(),
+    })
+    .unwrap()
+}
+
+/// What an identity selector with `AlsoRemove` takes out of a buffer holding
+/// the virtual placement `(7, 1)` with a child of image 20 (and that child's
+/// own child of image 21), `(7, 2)` with a child of image 22, and a bystander
+/// real placement of image 30.
+fn removing_virtuals_with_children(selector: PlacementSelector) -> (Buffer, RemovedPlacements) {
+    let mut buf = buffer_with_virtuals();
+    let first = buf.virtual_placement_for(7, 1).unwrap().instance;
+    let second = buf.virtual_placement_for(7, 2).unwrap().instance;
+    let child = put_child_of_virtual(&mut buf, 20, first);
+    let _ = buf
+        .place_relative_image(Placement {
+            key: PlacementKey {
+                image_id: 21,
+                placement_id: 0,
+            },
+            instance: PlacementInstance::new(),
+            protocol: ImageProtocol::Kitty,
+            image_number: None,
+            anchor: PlacementAnchor::RelativeToPlacement {
+                parent: child,
+                h: 1,
+                v: 0,
+            },
+            size: PlacementSize {
+                cols: 1,
+                rows: 1,
+                mode: ImageSizeMode::ExplicitCells,
+            },
+            z_index: 0,
+            source_crop: None,
+            subcell_offset: None,
+            clip: RowClip::default(),
+            revision: PlacementsGeneration::default(),
+        })
+        .unwrap();
+    let _ = put_child_of_virtual(&mut buf, 22, second);
+    place(&mut buf, ImageProtocol::Kitty, 30, 900_000, (5, 5), (1, 1));
+    let removed = buf.remove_placements_matching(selector, VirtualPolicy::AlsoRemove);
+    buf.placements().debug_assert_invariants();
+    (buf, removed)
+}
+
+/// The image ids of the real placements still stored, sorted.
+fn remaining_images(buf: &Buffer) -> Vec<u64> {
+    let mut ids: Vec<u64> = buf.placements().iter().map(|p| p.key.image_id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[test]
+fn removing_a_virtual_placement_by_key_takes_its_children_and_reports_them_as_cascaded() {
+    let (buf, removed) = removing_virtuals_with_children(PlacementSelector::Key(PlacementKey {
+        image_id: 7,
+        placement_id: 1,
+    }));
+
+    assert_eq!(removed.virtuals.len(), 1);
+    let mut cascaded: Vec<(u64, RemovalCause)> = removed
+        .real
+        .iter()
+        .map(|r| (r.placement.key.image_id, r.cause))
+        .collect();
+    cascaded.sort_by_key(|(image, _)| *image);
+    assert_eq!(
+        cascaded,
+        vec![(20, RemovalCause::Cascaded), (21, RemovalCause::Cascaded)],
+        "the child and the child's own child, neither of them selected"
+    );
+    assert_eq!(
+        removed.cascaded_image_ids(),
+        [20, 21].into_iter().collect(),
+        "so their images are settled as images that lost a placement to a cascade"
+    );
+    assert_eq!(
+        remaining_images(&buf),
+        vec![22, 30],
+        "the child of the other virtual placement and the bystander stay"
+    );
+    assert_consistent(&buf);
+}
+
+#[test]
+fn removing_the_virtual_placements_of_an_image_takes_the_children_of_each() {
+    let (buf, removed) = removing_virtuals_with_children(PlacementSelector::Image(7));
+
+    assert_eq!(removed.virtuals.len(), 2);
+    assert_eq!(removed.real.len(), 3);
+    assert!(
+        removed
+            .real
+            .iter()
+            .all(|r| r.cause == RemovalCause::Cascaded)
+    );
+    assert_eq!(remaining_images(&buf), vec![30]);
+}
+
+#[test]
+fn removing_an_image_range_takes_the_children_of_its_virtual_placements() {
+    let (buf, removed) =
+        removing_virtuals_with_children(PlacementSelector::ImagesInRange { first: 7, last: 8 });
+
+    assert_eq!(removed.virtuals.len(), 3);
+    assert_eq!(removed.real.len(), 3);
+    assert_eq!(remaining_images(&buf), vec![30]);
+}
+
+#[test]
+fn leaving_virtual_placements_in_place_leaves_their_children() {
+    let mut buf = buffer_with_virtuals();
+    let parent = buf.virtual_placement_for(7, 1).unwrap().instance;
+    let child = put_child_of_virtual(&mut buf, 20, parent);
+
+    let removed = buf.remove_placements_matching(PlacementSelector::Image(7), VirtualPolicy::Keep);
+
+    assert!(removed.is_empty());
+    assert!(buf.placements().get(child).is_some());
+    buf.placements().debug_assert_invariants();
+}
+
+#[test]
+fn a_child_the_selector_names_is_selected_not_cascaded() {
+    // `Image(20)` selects the child itself; only the virtual placements of
+    // image 20 would go with `AlsoRemove`, and there are none.
+    let (buf, removed) = removing_virtuals_with_children(PlacementSelector::Image(20));
+
+    assert_eq!(removed.virtuals.len(), 0);
+    let causes: Vec<(u64, RemovalCause)> = removed
+        .real
+        .iter()
+        .map(|r| (r.placement.key.image_id, r.cause))
+        .collect();
+    assert_eq!(
+        causes,
+        vec![(20, RemovalCause::Selected), (21, RemovalCause::Cascaded)],
+        "the child is selected; its own child goes with it"
+    );
+    assert_eq!(remaining_images(&buf), vec![22, 30]);
+    assert_eq!(buf.placements().virtual_len(), 3, "its parent stays");
+}
+
+#[test]
+fn a_virtual_placement_registered_again_under_the_removed_key_does_not_take_back_a_child() {
+    let mut buf = buffer_with_virtuals();
+    let parent = buf.virtual_placement_for(7, 1).unwrap().instance;
+    let child = put_child_of_virtual(&mut buf, 20, parent);
+    let _ = buf.remove_placements_matching(
+        PlacementSelector::Key(PlacementKey {
+            image_id: 7,
+            placement_id: 1,
+        }),
+        VirtualPolicy::AlsoRemove,
+    );
+    assert!(buf.placements().get(child).is_none(), "setup: it went");
+
+    let again = buf.register_virtual_placement(
+        PlacementKey {
+            image_id: 7,
+            placement_id: 1,
+        },
+        PlacementSize {
+            cols: 2,
+            rows: 2,
+            mode: ImageSizeMode::ExplicitCells,
+        },
+        0,
+    );
+
+    assert_ne!(again, parent, "a new virtual placement is a new instance");
+    assert!(buf.placements().is_empty());
+    assert!(buf.resolved_placements().is_empty());
+}
+
+#[test]
+fn registering_past_the_virtual_cap_removes_the_children_of_the_evicted_placement() {
+    use crate::placement_store::MAX_VIRTUAL_PLACEMENTS_PER_SCREEN;
+
+    let mut buf = alt_buf(10, 6);
+    let size = PlacementSize {
+        cols: 1,
+        rows: 1,
+        mode: ImageSizeMode::ExplicitCells,
+    };
+    let key = |image_id| PlacementKey {
+        image_id,
+        placement_id: 0,
+    };
+    let oldest = buf.register_virtual_placement(key(7), size, 0);
+    let doomed = put_child_of_virtual(&mut buf, 20, oldest);
+    for _ in 1..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+        let _ = buf.register_virtual_placement(key(8), size, 0);
+    }
+    let kept_parent = buf.virtual_placement_for(8, 0).unwrap().instance;
+    let kept = put_child_of_virtual(&mut buf, 21, kept_parent);
+    assert!(buf.placements().get(doomed).is_some(), "setup: at the cap");
+
+    let _ = buf.register_virtual_placement(key(8), size, 0);
+
+    assert!(buf.virtual_placement_for(7, 0).is_none(), "setup: evicted");
+    assert!(
+        buf.placements().get(doomed).is_none(),
+        "the evicted placement's child went with it"
+    );
+    assert!(buf.placements().get(kept).is_some());
+    buf.placements().debug_assert_invariants();
+}

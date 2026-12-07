@@ -3201,7 +3201,7 @@ impl TerminalHandler {
             .or_else(|| {
                 self.buffer
                     .virtual_placement_for(parent_img, parent_pid)
-                    .map(|virtual_placement| PlacementRef::Virtual(virtual_placement.key))
+                    .map(|virtual_placement| PlacementRef::Virtual(virtual_placement.instance))
             })
     }
 
@@ -7951,13 +7951,15 @@ mod tests {
         put_again(&mut handler, &rx, 1, (0, 1));
         let response = put_child_of_image_one_without_q(&mut handler, &rx);
         assert!(response.contains("OK"), "got {response:?}");
+        let virtual_parent = handler
+            .buffer()
+            .virtual_placement_for(1, 4)
+            .expect("registered")
+            .instance;
         assert_eq!(
             stored_placement(&handler, 2).expect("child stored").anchor,
             PlacementAnchor::RelativeToVirtual {
-                parent: PlacementKey {
-                    image_id: 1,
-                    placement_id: 4,
-                },
+                parent: virtual_parent,
                 h: 0,
                 v: 1,
             },
@@ -7982,6 +7984,94 @@ mod tests {
                 v: 1,
             },
             "the older real placement is the parent"
+        );
+    }
+
+    /// `Q` absent follows the parent image's OLDEST virtual placement, and the
+    /// child is positioned from the placeholders that show that one, not from
+    /// the ones that show the image's newest.
+    #[test]
+    fn kitty_relative_child_without_q_follows_the_oldest_virtual_placement() {
+        let (mut handler, rx) = kitty_handler();
+        grow_buffer_rows(&mut handler, 6);
+        transmit_only(&mut handler, 1);
+        let _ = recv_response(&rx);
+        register_virtual(&mut handler, 1, 4);
+        register_virtual(&mut handler, 1, 5);
+        // The older placement (4) is shown at row 2, column 5; the newer one
+        // (5) at row 4, column 0.
+        stamp_parent_placeholder_block(&mut handler, 1, 4, 2, 5, 1, 1);
+        stamp_parent_placeholder_block(&mut handler, 1, 5, 4, 0, 1, 1);
+
+        let response = put_child_of_image_one_without_q(&mut handler, &rx);
+
+        assert!(response.contains("OK"), "got {response:?}");
+        let older = handler
+            .buffer()
+            .virtual_placement_for(1, 4)
+            .expect("registered")
+            .instance;
+        assert_eq!(
+            stored_placement(&handler, 2).expect("child stored").anchor,
+            PlacementAnchor::RelativeToVirtual {
+                parent: older,
+                h: 0,
+                v: 1,
+            }
+        );
+        assert_eq!(
+            resolved_origin(&resolved_placement(&handler, 2).expect("child resolves")),
+            (RowNumber::new(3), 5),
+            "one row below the older placement's placeholder, not the newer one's"
+        );
+    }
+
+    /// Two unnamed virtual placements: `Q` absent takes the older. A
+    /// placeholder with no placement id names the NEWEST of an image, so
+    /// nothing shows the older one and the child draws nothing; it is not
+    /// moved onto the newer placement's placeholders.
+    #[test]
+    fn kitty_relative_child_without_q_follows_the_oldest_of_two_unnamed_virtual_placements() {
+        let (mut handler, rx) = kitty_handler();
+        grow_buffer_rows(&mut handler, 6);
+        transmit_only(&mut handler, 1);
+        let _ = recv_response(&rx);
+        register_virtual(&mut handler, 1, 0);
+        register_virtual(&mut handler, 1, 0);
+        stamp_parent_placeholder_block(&mut handler, 1, 0, 2, 5, 1, 1);
+        let mut instances: Vec<PlacementInstance> = handler
+            .buffer()
+            .placements()
+            .virtuals()
+            .map(|v| v.instance)
+            .collect();
+        instances.sort();
+        let [oldest, newest] = instances[..] else {
+            panic!("setup: two virtual placements, got {instances:?}");
+        };
+
+        let response = put_child_of_image_one_without_q(&mut handler, &rx);
+
+        assert!(response.contains("OK"), "got {response:?}");
+        assert_eq!(
+            stored_placement(&handler, 2).expect("child stored").anchor,
+            PlacementAnchor::RelativeToVirtual {
+                parent: oldest,
+                h: 0,
+                v: 1,
+            }
+        );
+        assert!(
+            handler
+                .buffer()
+                .placeholder_runs_in_window(0, 0)
+                .iter()
+                .all(|run| run.virtual_instance == newest),
+            "setup: the placeholders show the newest placement"
+        );
+        assert!(
+            resolved_placement(&handler, 2).is_none(),
+            "no placeholder shows the placement the child follows"
         );
     }
 
@@ -8029,7 +8119,13 @@ mod tests {
                     assert_eq!(parent, real.instance);
                 }
                 (PlacementAnchor::RelativeToVirtual { parent, .. }, true) => {
-                    assert_eq!(parent.placement_id, 8);
+                    assert_eq!(
+                        Some(parent),
+                        handler
+                            .buffer()
+                            .virtual_placement_for(1, 8)
+                            .map(|v| v.instance)
+                    );
                 }
                 other => panic!("Q={q}: unexpected anchor {other:?}"),
             }
@@ -8483,10 +8579,11 @@ mod tests {
         assert_eq!(
             child.anchor,
             PlacementAnchor::RelativeToVirtual {
-                parent: PlacementKey {
-                    image_id: 42,
-                    placement_id: 0,
-                },
+                parent: handler
+                    .buffer()
+                    .virtual_placement_for(42, 0)
+                    .expect("registered")
+                    .instance,
                 h: 0,
                 v: 0,
             }
@@ -8599,6 +8696,11 @@ mod tests {
         (parent_image, parent_placement): (u64, u32),
         (h, v): (i32, i32),
     ) -> PlacementInstance {
+        let parent = handler
+            .buffer()
+            .virtual_placement_for(parent_image, parent_placement)
+            .expect("the virtual parent is registered")
+            .instance;
         handler
             .buffer_mut()
             .place_relative_image(Placement {
@@ -8609,14 +8711,7 @@ mod tests {
                 instance: PlacementInstance::new(),
                 protocol: ImageProtocol::Kitty,
                 image_number: None,
-                anchor: PlacementAnchor::RelativeToVirtual {
-                    parent: PlacementKey {
-                        image_id: parent_image,
-                        placement_id: parent_placement,
-                    },
-                    h,
-                    v,
-                },
+                anchor: PlacementAnchor::RelativeToVirtual { parent, h, v },
                 size: PlacementSize {
                     cols: 1,
                     rows: 1,

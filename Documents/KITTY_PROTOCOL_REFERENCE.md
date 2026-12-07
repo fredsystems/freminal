@@ -1473,15 +1473,25 @@ As built:
   `ETOODEEP`. A virtual parent ends a chain and adds no link.
 - **Which parent placement.** `Q` non-zero names that placement (a real one,
   else a virtual one). `Q` absent or 0 takes the parent image's oldest placement,
-  real or virtual.
-- **A virtual parent's position** is the minimum row and minimum column over its
-  placeholder runs in the snapshot's window.
+  real or virtual. The child is tied to that one placement, not to the image or
+  to the `(P, Q)` name: a virtual parent is the virtual placement itself, so a
+  later virtual placement created under the same name is a different parent.
+- **A virtual parent's position** is the minimum row and minimum column over the
+  placeholder runs, in the snapshot's window, that show that virtual placement. A
+  placeholder with no placement id shows the image's newest virtual placement, so
+  a child of an older virtual placement that has no name is positioned only while
+  it is the newest, and draws nothing otherwise.
 - **Identity.** Re-putting the same non-zero `(i, p)` replaces the placement and
   keeps its identity, so its children keep following it and a re-put child leaves
-  no stale copy. A parent deleted and created again does not re-adopt children.
-- **Lifetime.** Removing a parent for any reason (a delete, eviction, a
-  re-transmit of its image) removes its children, transitively. An image whose
-  last placement went with a cascade is freed even by a lowercase delete.
+  no stale copy. The same holds for a virtual placement re-registered under the
+  same non-zero `(i, p)`. A parent deleted and created again does not re-adopt
+  children, whether the parent is real or virtual.
+- **Lifetime.** Removing a parent for any reason (a delete, eviction over the
+  cap, a re-transmit of its image) removes its children, transitively, and a
+  virtual parent is a parent in every one of those cases. An image whose last
+  placement went with a cascade is freed even by a lowercase delete, for a child
+  of a virtual placement as for a child of a real one. The replies are the same
+  as without a cascade: a delete sends none.
 - **Position for deletes.** A child is judged by its resolved position (see the
   differences list).
 
@@ -1524,7 +1534,8 @@ over it:
   virtual); without it, every placement of the image, virtual ones included. `n`
   and `N` act on the newest image that still exists with number `I`. `r` `R`:
   every placement, virtual included, of every image whose id is in `[x, y]`.
-- Removing a placement removes its relative children, transitively.
+- Removing a placement, real or virtual, removes its relative children,
+  transitively.
 - **Image data.** Only an image left with no placement at all (real or virtual,
   scrollback included) can be freed. The uppercase forms free every such image.
   The lowercase forms free only an image the client cannot name (its id came from
@@ -1851,8 +1862,8 @@ The placement model as built:
   replaces that placement in place and keeps its identity. Each placement has its
   own size and mode, so two puts of one image can differ.
 - **Caps.** At most 4096 real and 4096 virtual placements per screen. Over the
-  cap the oldest is evicted (with its relative children), never refused, with a
-  `debug!` log.
+  cap the oldest is evicted (real or virtual, with its relative children), never
+  refused, with a `debug!` log.
 - **Text and erases.** Text, EL, ED 0, ED 1, ECH, ICH, DCH, IL, DL and DECALN do
   nothing to a kitty placement. ED 2 removes every non-virtual placement not wholly
   in the scrollback; ED 3 removes every non-virtual placement, scrollback
@@ -2045,9 +2056,10 @@ Placement model:
   the window, or scanning the whole scrollback for placeholders on every
   resolution, which costs O(scrollback rows) per snapshot.
 - **`Q=0` (or absent) takes the parent image's oldest placement.** Real or virtual,
-  the lowest creation order. kitty takes the first placement in its per-image
-  hash table's iteration order, which is not a defined order, so nothing can be
-  matched; the spec leaves the choice open and a deterministic one is testable.
+  the lowest creation order, and the child follows that placement itself. kitty
+  takes the first placement in its per-image hash table's iteration order, which
+  is not a defined order, so nothing can be matched; the spec leaves the choice
+  open and a deterministic one is testable.
 - **Placement id 0 on a placeholder takes the newest virtual placement** of the
   image. kitty takes an arbitrary one; the spec allows any. A non-zero id with no
   match draws nothing (no fallback to id 0), as in kitty.

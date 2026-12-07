@@ -506,11 +506,11 @@ fn virtual_parent(image_id: u64, placement_id: u32, rows: u32) -> (PlacementKey,
 }
 
 /// Store a 1x`rows` placement of image `child` `(h, v)` from the placeholder
-/// cells of the virtual placement `parent` names, registering nothing.
+/// cells of the virtual placement `parent`, registering nothing.
 fn store_child_of(
     buf: &mut Buffer,
     child: u64,
-    (parent, size): (PlacementKey, PlacementSize),
+    (parent, size): (PlacementInstance, PlacementSize),
     (h, v): (i32, i32),
 ) -> PlacementInstance {
     buf.place_relative_image(Placement {
@@ -530,8 +530,8 @@ fn store_child_of_virtual(
     (h, v): (i32, i32),
     rows: u32,
 ) -> PlacementInstance {
-    let (parent, size) = virtual_parent(image_id, placement_id, rows);
-    let _ = buf.register_virtual_placement(parent, size, 0);
+    let (key, size) = virtual_parent(image_id, placement_id, rows);
+    let parent = buf.register_virtual_placement(key, size, 0);
     store_child_of(buf, child, (parent, size), (h, v))
 }
 
@@ -563,18 +563,17 @@ fn a_child_of_a_virtual_placement_is_listed_from_the_minimum_placeholder_cell() 
 }
 
 #[test]
-fn a_parent_with_placement_id_zero_follows_the_newest_virtual_placement_of_its_image() {
+fn a_child_follows_the_virtual_placement_it_was_anchored_to_not_the_newest_of_its_image() {
     let mut buf = screen(10, 8);
-    // Only `(50, 5)` is registered. Placeholders naming placement 7 name a
-    // virtual placement that does not exist, so they position nothing.
-    write_placeholders(&mut buf, (50, 7), (1, 0), (1, 1));
+    // Two virtual placements of image 50, the second one newer. The child is
+    // anchored to the first, so the second one's placeholders do not move it.
     write_placeholders(&mut buf, (50, 5), (3, 1), (1, 1));
-    let (registered, size) = virtual_parent(50, 5, 1);
-    let _ = buf.register_virtual_placement(registered, size, 0);
-    // The parent key `(50, 0)` names the image's newest virtual placement,
-    // which is `(50, 5)`; nothing named `(50, 0)` is registered.
-    let (unnamed, _) = virtual_parent(50, 0, 1);
-    let child = store_child_of(&mut buf, 9, (unnamed, size), (0, 0));
+    write_placeholders(&mut buf, (50, 6), (1, 0), (1, 1));
+    let (older_key, size) = virtual_parent(50, 5, 1);
+    let older = buf.register_virtual_placement(older_key, size, 0);
+    let (newer_key, _) = virtual_parent(50, 6, 1);
+    let _ = buf.register_virtual_placement(newer_key, size, 0);
+    let child = store_child_of(&mut buf, 9, (older, size), (0, 0));
 
     let listed = buf
         .placements_in_window(0, 0)
@@ -585,7 +584,7 @@ fn a_parent_with_placement_id_zero_follows_the_newest_virtual_placement_of_its_i
     assert_eq!(
         listed,
         Some((RowNumber::new(3), 1)),
-        "positioned from the placement-5 placeholders only, not the unregistered 7"
+        "positioned from the placement-5 placeholders only, not the newer placement 6"
     );
 }
 

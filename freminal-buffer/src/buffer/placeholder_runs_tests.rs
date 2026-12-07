@@ -398,7 +398,7 @@ fn store_child(buf: &mut Buffer, (h, v): (i32, i32), rows: u32) -> PlacementInst
         rows,
         mode: ImageSizeMode::ExplicitCells,
     };
-    let _ = buf.register_virtual_placement(parent, size, 0);
+    let parent = buf.register_virtual_placement(parent, size, 0);
     buf.place_relative_image(Placement {
         key: PlacementKey {
             image_id: 9,

@@ -4128,6 +4128,149 @@ mod delete_targets {
         assert!(term.has_image(2), "image 2 still has an absolute placement");
     }
 
+    /// A 20 x 10 terminal holding image 1 with the virtual placement `p=1`
+    /// and image 2 with the placement `p=2` relative to it.
+    fn virtual_parent_with_child() -> Term {
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+        store(&mut term, 2);
+        term.command("a=p,i=1,p=1,U=1,c=1,r=1");
+        term.command("a=p,i=2,p=2,P=1,Q=1,H=1,V=1,c=1,r=1");
+        assert_eq!(
+            placements(&term),
+            vec![(2, 2)],
+            "setup: the child is stored"
+        );
+        assert_eq!(
+            virtuals(&term),
+            vec![(1, 1)],
+            "setup: its parent is virtual"
+        );
+        term
+    }
+
+    #[test]
+    fn deleting_a_virtual_placement_by_id_takes_its_relative_child_and_frees_its_image() {
+        for (control, parent_data_freed) in [
+            ("a=d,d=i,i=1,p=1", false),
+            ("a=d,d=i,i=1", false),
+            ("a=d,d=I,i=1,p=1", true),
+            ("a=d,d=I,i=1", true),
+        ] {
+            let mut term = virtual_parent_with_child();
+
+            assert_silent(&term.command(control));
+
+            assert_eq!(virtuals(&term), vec![], "{control}");
+            assert_eq!(placements(&term), vec![], "{control}: the child went too");
+            assert_eq!(
+                term.has_image(1),
+                !parent_data_freed,
+                "{control}: the parent image follows the usual case rule"
+            );
+            assert!(
+                !term.has_image(2),
+                "{control}: the child's last placement went through a cascade"
+            );
+        }
+    }
+
+    #[test]
+    fn deleting_another_placement_id_leaves_a_virtual_placements_child() {
+        let mut term = virtual_parent_with_child();
+
+        assert_silent(&term.command("a=d,d=i,i=1,p=9"));
+
+        assert_eq!(placements(&term), vec![(2, 2)]);
+        assert_eq!(virtuals(&term), vec![(1, 1)]);
+        assert!(term.has_image(2));
+    }
+
+    #[test]
+    fn deleting_by_id_range_takes_the_relative_child_of_a_virtual_placement() {
+        let mut term = virtual_parent_with_child();
+
+        assert_silent(&term.command("a=d,d=r,x=1,y=1"));
+
+        assert_eq!(virtuals(&term), vec![]);
+        assert_eq!(placements(&term), vec![]);
+        assert!(!term.has_image(2));
+    }
+
+    #[test]
+    fn a_child_image_with_another_placement_survives_the_loss_of_its_virtual_parent() {
+        let mut term = virtual_parent_with_child();
+        term.feed(&cup(8, 8));
+        term.command("a=p,i=2,p=3,c=1,r=1,C=1");
+
+        assert_silent(&term.command("a=d,d=i,i=1,p=1"));
+
+        assert_eq!(placements(&term), vec![(2, 3)]);
+        assert!(term.has_image(2), "image 2 still has a placement");
+    }
+
+    #[test]
+    fn a_retransmit_takes_the_relative_children_of_the_images_virtual_placements() {
+        let mut term = virtual_parent_with_child();
+
+        assert_ok(&term.send("a=t,i=1,f=32,s=1,v=1", &PIXEL), "i=1");
+
+        assert_eq!(virtuals(&term), vec![]);
+        assert_eq!(placements(&term), vec![], "the child went with its parent");
+        assert!(term.has_image(1), "the replacement is stored");
+        assert!(
+            !term.has_image(2),
+            "the child's last placement went through a cascade"
+        );
+    }
+
+    #[test]
+    fn a_child_of_a_deleted_virtual_placement_is_not_taken_over_by_a_new_one_with_its_name() {
+        let mut term = virtual_parent_with_child();
+        assert_silent(&term.command("a=d,d=i,i=1,p=1"));
+        store(&mut term, 2);
+
+        term.command("a=p,i=1,p=1,U=1,c=1,r=1");
+
+        assert_eq!(virtuals(&term), vec![(1, 1)], "the name is in use again");
+        assert_eq!(placements(&term), vec![], "but it has no children");
+        assert!(
+            term.state.handler.buffer().resolved_placements().is_empty(),
+            "nothing is drawn from the new virtual placement's placeholders"
+        );
+    }
+
+    #[test]
+    fn evicting_a_virtual_placement_over_the_cap_takes_its_relative_child() {
+        use freminal_buffer::placement_store::MAX_VIRTUAL_PLACEMENTS_PER_SCREEN;
+
+        let mut term = sized(20, 10);
+        store(&mut term, 1);
+        store(&mut term, 2);
+        // `Q` is absent, so the child follows the image's oldest placement:
+        // the first unnamed virtual placement, the one eviction takes first.
+        term.command("a=p,i=1,U=1,c=1,r=1");
+        term.command("a=p,i=2,p=2,P=1,H=1,V=1,c=1,r=1");
+        assert_eq!(
+            placements(&term),
+            vec![(2, 2)],
+            "setup: the child is stored"
+        );
+        for _ in 1..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+            term.command("a=p,i=1,U=1,c=1,r=1");
+        }
+        assert_eq!(
+            placements(&term),
+            vec![(2, 2)],
+            "setup: the cap is reached, not passed"
+        );
+
+        term.command("a=p,i=1,U=1,c=1,r=1");
+
+        assert_eq!(placements(&term), vec![], "the child went with its parent");
+        assert_eq!(virtuals(&term).len(), MAX_VIRTUAL_PLACEMENTS_PER_SCREEN);
+    }
+
     #[test]
     fn a_delete_aborts_a_partial_upload() {
         // Without a delete the two chunks complete image 5.

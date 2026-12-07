@@ -28,8 +28,8 @@ use crate::{
     placement_store::{
         PlaceholderRun, Placement, PlacementAnchor, PlacementError, PlacementInstance,
         PlacementKey as StorePlacementKey, PlacementSelector, PlacementSize, PlacementStore,
-        PlacementsGeneration, RemovalCause, RemovedPlacement, RemovedPlacements, ResolvedPlacement,
-        RowClip, VirtualPlacement, VirtualPolicy,
+        PlacementsGeneration, RemovalCause, RemovedPlacement, RemovedPlacements, RemovedVirtuals,
+        ResolvedPlacement, RowClip, VirtualPlacement, VirtualPolicy,
     },
     row::{RowJoin, RowOrigin},
 };
@@ -468,6 +468,21 @@ impl Buffer {
         &self.placements
     }
 
+    /// Check the placement stores of the active screen and of every parked
+    /// screen: no relative placement outlives its parent, and the stores'
+    /// indexes agree with their contents (see
+    /// [`PlacementStore::debug_assert_invariants`]). Called after the
+    /// operations that remove or relate placements. A no-op in release builds.
+    fn debug_assert_placements(&self) {
+        self.placements.debug_assert_invariants();
+        for parked in [self.parked_primary.as_ref(), self.parked_alternate.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            parked.placements.debug_assert_invariants();
+        }
+    }
+
     /// Every placement of the active screen with its anchors followed, in
     /// creation order.
     ///
@@ -495,18 +510,16 @@ impl Buffer {
     /// basis both use, so they cannot disagree about where a placement is.
     /// `runs` are the placeholder runs of the span of retained rows the caller
     /// resolves for: a placement relative to a virtual placement is positioned
-    /// from the runs that name that virtual placement, at the minimum row and
-    /// the minimum column among them (for a parent with placement id 0, the
-    /// runs of the image's most recently created virtual placement, the one a
-    /// placeholder with no underline colour names).
+    /// from the runs that show that virtual placement (by instance), at the
+    /// minimum row and the minimum column among them.
     ///
-    /// When no run names its parent (none of its placeholders lie in that
+    /// When no run shows its parent (none of its placeholders lie in that
     /// span), the placement is left out.
     pub(in crate::buffer) fn resolve_placements(
         &self,
         runs: &[PlaceholderRun],
     ) -> Vec<ResolvedPlacement> {
-        let mut parents: Vec<StorePlacementKey> = Vec::new();
+        let mut parents: Vec<PlacementInstance> = Vec::new();
         for placement in self.placements.iter() {
             if let PlacementAnchor::RelativeToVirtual { parent, .. } = placement.anchor
                 && !parents.contains(&parent)
@@ -517,41 +530,35 @@ impl Buffer {
         if parents.is_empty() {
             return self.placements.resolve_all(|_| None);
         }
-        let origins = self.virtual_parent_origins(&parents, runs);
-        self.placements.resolve_all(|key| {
+        let origins = Self::virtual_parent_origins(&parents, runs);
+        self.placements.resolve_all(|instance| {
             origins
                 .iter()
-                .find(|(parent, _)| *parent == key)
+                .find(|(parent, _)| *parent == instance)
                 .and_then(|(_, origin)| *origin)
         })
     }
 
     /// The origin of each of the virtual placements `parents`: the minimum
-    /// row and minimum column of the placeholder runs that name it, or `None`
+    /// row and minimum column of the placeholder runs that show it, or `None`
     /// when none does.
     fn virtual_parent_origins(
-        &self,
-        parents: &[StorePlacementKey],
+        parents: &[PlacementInstance],
         runs: &[PlaceholderRun],
-    ) -> Vec<(StorePlacementKey, Option<(RowNumber, i64)>)> {
+    ) -> Vec<(PlacementInstance, Option<(RowNumber, i64)>)> {
         parents
             .iter()
-            .map(|parent| (*parent, self.origin_from_runs(*parent, runs)))
+            .map(|parent| (*parent, Self::origin_from_runs(*parent, runs)))
             .collect()
     }
 
-    /// The origin of virtual placement `parent` as its placeholder runs give
-    /// it: the minimum row, and the minimum column among all the runs. `None`
-    /// when `parent` names no virtual placement or no run names it.
+    /// The origin of the virtual placement `instance` as its placeholder runs
+    /// give it: the minimum row, and the minimum column among all the runs.
+    /// `None` when no run shows it.
     fn origin_from_runs(
-        &self,
-        parent: StorePlacementKey,
+        instance: PlacementInstance,
         runs: &[PlaceholderRun],
     ) -> Option<(RowNumber, i64)> {
-        let instance = self
-            .placements
-            .virtual_for(parent.image_id, parent.placement_id)?
-            .instance;
         let mut named = runs.iter().filter(|run| run.virtual_instance == instance);
         let first = named.next()?;
         let (row, col) = named.fold((first.origin_row, first.origin_col), |(row, col), run| {
@@ -720,9 +727,9 @@ impl Buffer {
     /// A named `key` that is already registered is replaced in place and keeps
     /// its instance, so placeholder cells stamped earlier stay matched with it;
     /// an unnamed key (placement id 0) always adds a new virtual placement.
-    /// The store's cap on virtual placements applies (the oldest is evicted).
-    /// The returned instance is the one placeholder cells of this placement
-    /// must carry.
+    /// The store's cap on virtual placements applies (the oldest is evicted,
+    /// with the placements relative to it). The returned instance is the one
+    /// placeholder cells of this placement must carry.
     pub fn register_virtual_placement(
         &mut self,
         key: StorePlacementKey,
@@ -783,10 +790,13 @@ impl Buffer {
     }
 
     /// Remove every virtual placement of `image_id` from the active screen,
-    /// named or not. Returns how many were removed.
+    /// named or not, and the placements relative to them. Returns how many
+    /// virtual placements were removed. Image data is not touched, so an
+    /// image whose last placement was one of those relatives stays stored.
     pub fn remove_virtual_placements_of_image(&mut self, image_id: u64) -> usize {
         self.placements
             .remove_virtual_where(|v| v.key.image_id == image_id)
+            .virtuals
             .len()
     }
 
@@ -800,10 +810,14 @@ impl Buffer {
         self.drop_placements_of_images(&[image_id]);
     }
 
-    /// Remove every virtual placement of the active screen. Returns how many
-    /// were removed.
+    /// Remove every virtual placement of the active screen, and the
+    /// placements relative to them. Returns how many virtual placements were
+    /// removed. Image data is not touched.
     pub fn remove_all_virtual_placements(&mut self) -> usize {
-        self.placements.remove_virtual_where(|_| true).len()
+        self.placements
+            .remove_virtual_where(|_| true)
+            .virtuals
+            .len()
     }
 
     /// The placement instance a put of `(image_id, placement_id)` is recorded
@@ -1209,7 +1223,9 @@ impl Buffer {
     ///
     /// The result reports every placement removed, each marked as selected or
     /// cascaded, and every virtual placement removed, so the caller can decide
-    /// what becomes of the image data. Image data is never touched here.
+    /// what becomes of the image data. A placement relative to a removed
+    /// virtual placement goes with it and is reported as cascaded, like one
+    /// relative to a removed real placement. Image data is never touched here.
     pub fn remove_placements_matching(
         &mut self,
         selector: PlacementSelector,
@@ -1223,23 +1239,32 @@ impl Buffer {
                 .remove_where(|p| selected.contains(&p.instance))
         };
         let removed_virtuals = match virtuals {
-            VirtualPolicy::Keep => Vec::new(),
+            VirtualPolicy::Keep => RemovedVirtuals::default(),
             VirtualPolicy::AlsoRemove => self.remove_selected_virtuals(selector),
         };
-        RemovedPlacements {
-            real: removed
-                .into_iter()
-                .map(|placement| RemovedPlacement {
-                    cause: if selected.contains(&placement.instance) {
-                        RemovalCause::Selected
-                    } else {
-                        RemovalCause::Cascaded
-                    },
-                    placement,
-                })
-                .collect(),
-            virtuals: removed_virtuals,
-        }
+        let removed =
+            RemovedPlacements {
+                real: removed
+                    .into_iter()
+                    .map(|placement| RemovedPlacement {
+                        cause: if selected.contains(&placement.instance) {
+                            RemovalCause::Selected
+                        } else {
+                            RemovalCause::Cascaded
+                        },
+                        placement,
+                    })
+                    .chain(removed_virtuals.cascaded.into_iter().map(|placement| {
+                        RemovedPlacement {
+                            placement,
+                            cause: RemovalCause::Cascaded,
+                        }
+                    }))
+                    .collect(),
+                virtuals: removed_virtuals.virtuals,
+            };
+        self.debug_assert_placements();
+        removed
     }
 
     /// The instances of the real placements `selector` selects, before any
@@ -1319,9 +1344,9 @@ impl Buffer {
             .collect()
     }
 
-    /// Remove the virtual placements an identity `selector` names. A geometric
-    /// selector names none.
-    fn remove_selected_virtuals(&mut self, selector: PlacementSelector) -> Vec<VirtualPlacement> {
+    /// Remove the virtual placements an identity `selector` names, with the
+    /// placements relative to them. A geometric selector names none.
+    fn remove_selected_virtuals(&mut self, selector: PlacementSelector) -> RemovedVirtuals {
         match selector {
             PlacementSelector::Key(key) if key.is_named() => {
                 self.placements.remove_virtual_where(|v| v.key == key)
@@ -1338,7 +1363,7 @@ impl Buffer {
             | PlacementSelector::AtCellWithZ { .. }
             | PlacementSelector::InColumn(_)
             | PlacementSelector::InRow(_)
-            | PlacementSelector::WithZ(_) => Vec::new(),
+            | PlacementSelector::WithZ(_) => RemovedVirtuals::default(),
         }
     }
 
@@ -2162,8 +2187,9 @@ impl Buffer {
     ///
     /// Only the store records the placement: a relative placement is a kitty
     /// one, and kitty placements stamp no cell. A child of a virtual placement
-    /// is positioned from the placeholder cells of the snapshot window when it
-    /// is resolved.
+    /// names it by instance: it is positioned from the placeholder cells that
+    /// show that virtual placement when it is resolved, and it is removed when
+    /// that virtual placement is, never taken over by a later one.
     ///
     /// # Errors
     ///
@@ -2183,6 +2209,7 @@ impl Buffer {
         })?;
         let instance = outcome.instance;
         self.debug_assert_invariants();
+        self.debug_assert_placements();
         Ok(instance)
     }
 }

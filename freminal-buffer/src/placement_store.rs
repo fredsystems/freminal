@@ -39,6 +39,12 @@
 //! The store therefore removes a placement's relative children, transitively,
 //! whenever it removes the placement, and refuses an anchor that would make a
 //! placement its own ancestor.
+//!
+//! The parent can be a virtual placement. Such a child names the virtual
+//! placement by its instance and goes with it however it leaves the store:
+//! a delete, a replacement of the image, or eviction over the cap. A virtual
+//! placement created afterwards under the same key has a new instance, so it
+//! never takes the children of the one it follows.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -185,12 +191,14 @@ pub enum PlacementAnchor {
         /// Rows below the parent's origin (negative is above).
         v: i32,
     },
-    /// Offset from the cell of a Unicode placeholder that names a virtual
-    /// placement. The parent is resolved when the placement is resolved, not
-    /// when it is stored.
+    /// Offset from the first cell of the Unicode placeholders that show a
+    /// virtual placement, and removed with it. The virtual placement is named by
+    /// its instance, not by its key, so a virtual placement created later under
+    /// the same key is a different parent; the origin is found when the
+    /// placement is resolved, not when it is stored.
     RelativeToVirtual {
-        /// The virtual placement the placeholder names.
-        parent: PlacementKey,
+        /// The virtual placement the placeholders show.
+        parent: PlacementInstance,
         /// Columns right of the placeholder cell (negative is left).
         h: i32,
         /// Rows below the placeholder cell (negative is above).
@@ -378,7 +386,8 @@ pub struct PlaceholderRun {
 /// Why the store refused a placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlacementError {
-    /// A relative anchor names a parent placement the store does not hold.
+    /// A relative anchor names a parent placement or virtual placement the
+    /// store does not hold.
     MissingParent,
     /// A relative anchor would make the placement its own ancestor.
     WouldCycle,
@@ -402,8 +411,8 @@ impl std::error::Error for PlacementError {}
 pub enum PlacementRef {
     /// A placement the store holds.
     Real(PlacementInstance),
-    /// A virtual placement, named by its key.
-    Virtual(PlacementKey),
+    /// A virtual placement the store holds.
+    Virtual(PlacementInstance),
 }
 
 /// Which placements a removal selects, by geometry or by identity.
@@ -555,6 +564,19 @@ pub struct VirtualInsertOutcome {
     /// Virtual placements removed to stay within
     /// [`MAX_VIRTUAL_PLACEMENTS_PER_SCREEN`]. Never contains the inserted one.
     pub evicted: Vec<VirtualPlacement>,
+    /// The placements removed because the virtual placement they were
+    /// relative to was evicted, with their own relative children.
+    pub cascaded: Vec<Placement>,
+}
+
+/// What [`PlacementStore::remove_virtual_where`] took out of the store.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemovedVirtuals {
+    /// The virtual placements removed.
+    pub virtuals: Vec<VirtualPlacement>,
+    /// The placements removed because the virtual placement they were relative
+    /// to went, with their own relative children.
+    pub cascaded: Vec<Placement>,
 }
 
 /// The placements and virtual placements of one screen, with a generation
@@ -686,16 +708,24 @@ impl PlacementStore {
         anchor: &PlacementAnchor,
         target: PlacementInstance,
     ) -> Result<(), PlacementError> {
-        let PlacementAnchor::RelativeToPlacement { parent, .. } = anchor else {
-            return Ok(());
-        };
-        if !self.placements.contains_key(parent) {
-            return Err(PlacementError::MissingParent);
-        }
-        if self.chain_reaches(*parent, target) {
-            Err(PlacementError::WouldCycle)
-        } else {
-            Ok(())
+        match anchor {
+            PlacementAnchor::Absolute { .. } => Ok(()),
+            PlacementAnchor::RelativeToVirtual { parent, .. } => {
+                if self.virtuals.contains_key(parent) {
+                    Ok(())
+                } else {
+                    Err(PlacementError::MissingParent)
+                }
+            }
+            PlacementAnchor::RelativeToPlacement { parent, .. } => {
+                if !self.placements.contains_key(parent) {
+                    Err(PlacementError::MissingParent)
+                } else if self.chain_reaches(*parent, target) {
+                    Err(PlacementError::WouldCycle)
+                } else {
+                    Ok(())
+                }
+            }
         }
     }
 
@@ -781,8 +811,8 @@ impl PlacementStore {
     /// adds a placement. The placement's `revision` is set to the new
     /// generation.
     ///
-    /// A relative anchor must name a placement the store holds and must not
-    /// make the placement its own ancestor.
+    /// A relative anchor must name a placement or virtual placement the store
+    /// holds and must not make the placement its own ancestor.
     ///
     /// If the store then holds more than [`MAX_PLACEMENTS_PER_SCREEN`]
     /// placements, the oldest are evicted, with their relative children, until
@@ -951,20 +981,53 @@ impl PlacementStore {
             let Some(victim) = self.virtuals.keys().copied().find(|i| *i != target) else {
                 break;
             };
-            if let Some(old) = self.virtuals.remove(&victim) {
-                self.unindex_virtual(old.key.image_id, victim);
-                if old.key.is_named() && self.virtual_by_key.get(&old.key) == Some(&victim) {
-                    self.virtual_by_key.remove(&old.key);
-                }
+            if let Some(old) = self.take_virtual(victim) {
                 evicted.push(old);
             }
         }
+        let cascaded = self.cascade_from_virtuals(&evicted);
 
         VirtualInsertOutcome {
             instance: target,
             replaced,
             evicted,
+            cascaded,
         }
+    }
+
+    /// Take the virtual placement `instance` out of the store and every index
+    /// that names it. Does not touch the generation or the placements relative
+    /// to it: callers pass what they took to [`Self::cascade_from_virtuals`].
+    fn take_virtual(&mut self, instance: PlacementInstance) -> Option<VirtualPlacement> {
+        let v = self.virtuals.remove(&instance)?;
+        self.unindex_virtual(v.key.image_id, instance);
+        if v.key.is_named() && self.virtual_by_key.get(&v.key) == Some(&instance) {
+            self.virtual_by_key.remove(&v.key);
+        }
+        Some(v)
+    }
+
+    /// Remove the placements relative to any of the virtual placements `gone`
+    /// (already taken out of the store) and, transitively, every placement
+    /// relative to one of those. Returns everything removed, in the order
+    /// [`Self::cascade_remove`] gives. Does not touch the generation.
+    fn cascade_from_virtuals(&mut self, gone: &[VirtualPlacement]) -> Vec<Placement> {
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        let gone: HashSet<PlacementInstance> = gone.iter().map(|v| v.instance).collect();
+        let roots: Vec<PlacementInstance> = self
+            .placements
+            .values()
+            .filter(|p| {
+                matches!(
+                    p.anchor,
+                    PlacementAnchor::RelativeToVirtual { parent, .. } if gone.contains(&parent)
+                )
+            })
+            .map(|p| p.instance)
+            .collect();
+        self.cascade_remove(roots)
     }
 
     /// Drop `instance` from `image_id`'s entry of the per-image index, and the
@@ -978,32 +1041,29 @@ impl PlacementStore {
         }
     }
 
-    /// Remove every virtual placement `pred` matches. Returns them; empty, with
-    /// the generation unchanged, if nothing matched.
+    /// Remove every virtual placement `pred` matches, and every placement
+    /// relative to a removed one (a relative placement's lifetime is tied to
+    /// its parent's). Returns everything removed; empty, with the generation
+    /// unchanged, if nothing matched.
     pub fn remove_virtual_where(
         &mut self,
         mut pred: impl FnMut(&VirtualPlacement) -> bool,
-    ) -> Vec<VirtualPlacement> {
+    ) -> RemovedVirtuals {
         let doomed: Vec<PlacementInstance> = self
             .virtuals
             .values()
             .filter(|v| pred(v))
             .map(|v| v.instance)
             .collect();
-        let mut removed = Vec::with_capacity(doomed.len());
-        for instance in doomed {
-            if let Some(v) = self.virtuals.remove(&instance) {
-                self.unindex_virtual(v.key.image_id, instance);
-                if v.key.is_named() && self.virtual_by_key.get(&v.key) == Some(&instance) {
-                    self.virtual_by_key.remove(&v.key);
-                }
-                removed.push(v);
-            }
-        }
-        if !removed.is_empty() {
+        let virtuals: Vec<VirtualPlacement> = doomed
+            .into_iter()
+            .filter_map(|instance| self.take_virtual(instance))
+            .collect();
+        let cascaded = self.cascade_from_virtuals(&virtuals);
+        if !virtuals.is_empty() {
             self.touch();
         }
-        removed
+        RemovedVirtuals { virtuals, cascaded }
     }
 
     /// The virtual placement a Unicode placeholder of `image_id` with
@@ -1048,15 +1108,15 @@ impl PlacementStore {
             .get(&image_id)
             .and_then(BTreeSet::first)
             .and_then(|instance| self.virtuals.get(instance))
-            .map(|v| (v.instance, v.key));
+            .map(|v| v.instance);
         match (real, virtual_) {
-            (Some(real), Some((instance, key))) => Some(if instance < real {
-                PlacementRef::Virtual(key)
+            (Some(real), Some(virtual_)) => Some(if virtual_ < real {
+                PlacementRef::Virtual(virtual_)
             } else {
                 PlacementRef::Real(real)
             }),
             (Some(real), None) => Some(PlacementRef::Real(real)),
-            (None, Some((_, key))) => Some(PlacementRef::Virtual(key)),
+            (None, Some(virtual_)) => Some(PlacementRef::Virtual(virtual_)),
             (None, None) => None,
         }
     }
@@ -1117,6 +1177,84 @@ impl PlacementStore {
         self.touch();
     }
 
+    /// Check the store's internal consistency: every relative anchor names a
+    /// parent the store holds (a placement for `RelativeToPlacement`, a
+    /// virtual placement for `RelativeToVirtual`), the name maps point at
+    /// placements that carry the name, the per-image virtual index and the
+    /// cell-owned count agree with a recount.
+    ///
+    /// A relative anchor whose parent is gone would be positioned from, or
+    /// re-adopted by, an unrelated placement, so every removal path has to take
+    /// the children with it; this is the check that catches one that does not.
+    #[cfg(debug_assertions)]
+    pub(crate) fn debug_assert_invariants(&self) {
+        for placement in self.placements.values() {
+            match placement.anchor {
+                PlacementAnchor::Absolute { .. } => {}
+                PlacementAnchor::RelativeToPlacement { parent, .. } => debug_assert!(
+                    self.placements.contains_key(&parent),
+                    "placement {:?} is relative to a placement that is gone",
+                    placement.instance
+                ),
+                PlacementAnchor::RelativeToVirtual { parent, .. } => debug_assert!(
+                    self.virtuals.contains_key(&parent),
+                    "placement {:?} is relative to a virtual placement that is gone",
+                    placement.instance
+                ),
+            }
+        }
+        for (key, instance) in &self.by_key {
+            debug_assert_eq!(
+                self.placements.get(instance).map(|p| p.key),
+                Some(*key),
+                "by_key names a placement that does not carry the key"
+            );
+        }
+        for (key, instance) in &self.virtual_by_key {
+            debug_assert_eq!(
+                self.virtuals.get(instance).map(|v| v.key),
+                Some(*key),
+                "virtual_by_key names a virtual placement that does not carry the key"
+            );
+        }
+        let mut indexed = 0;
+        for (image_id, instances) in &self.virtuals_by_image {
+            debug_assert!(
+                !instances.is_empty(),
+                "virtuals_by_image holds an empty entry"
+            );
+            for instance in instances {
+                debug_assert_eq!(
+                    self.virtuals.get(instance).map(|v| v.key.image_id),
+                    Some(*image_id),
+                    "virtuals_by_image names a virtual placement of another image"
+                );
+            }
+            indexed += instances.len();
+        }
+        debug_assert_eq!(
+            indexed,
+            self.virtuals.len(),
+            "virtuals_by_image disagrees with the virtual placements"
+        );
+        debug_assert_eq!(
+            self.cell_owned,
+            self.placements
+                .values()
+                .filter(|p| p.protocol.is_deleted_by_overwrite())
+                .count(),
+            "cell_owned disagrees with the placements"
+        );
+    }
+
+    /// In release builds the consistency check is a no-op, so tests that call
+    /// it still build.
+    #[cfg(not(debug_assertions))]
+    #[inline]
+    pub(crate) const fn debug_assert_invariants(&self) {
+        let _ = self;
+    }
+
     /// The absolute origin of `placement`, following relative anchors for at
     /// most `hops_left` parent hops.
     fn origin_of<F>(
@@ -1126,7 +1264,7 @@ impl PlacementStore {
         hops_left: usize,
     ) -> Option<(RowNumber, i64)>
     where
-        F: Fn(PlacementKey) -> Option<(RowNumber, i64)>,
+        F: Fn(PlacementInstance) -> Option<(RowNumber, i64)>,
     {
         let (base, h, v) = match placement.anchor {
             PlacementAnchor::Absolute {
@@ -1148,8 +1286,8 @@ impl PlacementStore {
     /// Follow `instance`'s anchors to an absolute origin.
     ///
     /// A relative placement is its parent's resolved origin plus its offset.
-    /// `virtual_origin` supplies the origin of the cell that names a virtual
-    /// placement, for `RelativeToVirtual` anchors. Returns `None` if the
+    /// `virtual_origin` supplies the origin of the placeholder cells that show
+    /// a virtual placement, for `RelativeToVirtual` anchors. Returns `None` if the
     /// placement is missing, a parent is missing or unresolvable, the chain is
     /// longer than [`MAX_RELATIVE_PLACEMENT_DEPTH`] `+ 1` hops, or an offset
     /// would take a row below the first row of its namespace.
@@ -1157,7 +1295,7 @@ impl PlacementStore {
     pub fn resolve(
         &self,
         instance: PlacementInstance,
-        virtual_origin: impl Fn(PlacementKey) -> Option<(RowNumber, i64)>,
+        virtual_origin: impl Fn(PlacementInstance) -> Option<(RowNumber, i64)>,
     ) -> Option<ResolvedPlacement> {
         self.resolve_with(instance, &virtual_origin)
     }
@@ -1168,7 +1306,7 @@ impl PlacementStore {
         virtual_origin: &F,
     ) -> Option<ResolvedPlacement>
     where
-        F: Fn(PlacementKey) -> Option<(RowNumber, i64)>,
+        F: Fn(PlacementInstance) -> Option<(RowNumber, i64)>,
     {
         let placement = self.placements.get(&instance)?;
         let (origin_row, origin_col) =
@@ -1193,7 +1331,7 @@ impl PlacementStore {
     #[must_use]
     pub fn resolve_all(
         &self,
-        virtual_origin: impl Fn(PlacementKey) -> Option<(RowNumber, i64)>,
+        virtual_origin: impl Fn(PlacementInstance) -> Option<(RowNumber, i64)>,
     ) -> Vec<ResolvedPlacement> {
         self.placements
             .keys()
@@ -1256,8 +1394,13 @@ mod tests {
         }
     }
 
-    fn no_virtuals(_: PlacementKey) -> Option<(RowNumber, i64)> {
+    fn no_virtuals(_: PlacementInstance) -> Option<(RowNumber, i64)> {
         None
+    }
+
+    /// A placement relative to the virtual placement `parent`.
+    fn rel_virtual(parent: PlacementInstance, h: i32, v: i32) -> PlacementAnchor {
+        PlacementAnchor::RelativeToVirtual { parent, h, v }
     }
 
     fn insert_ok(store: &mut PlacementStore, p: Placement) -> InsertOutcome {
@@ -1558,21 +1701,46 @@ mod tests {
     }
 
     #[test]
-    fn relative_to_virtual_parent_is_not_validated() {
+    fn relative_to_a_missing_virtual_parent_is_refused() {
         let mut store = PlacementStore::new();
-        let p = put(
-            1,
-            0,
-            PlacementAnchor::RelativeToVirtual {
-                parent: PlacementKey {
-                    image_id: 99,
-                    placement_id: 1,
-                },
-                h: 0,
-                v: 0,
-            },
+        let before = store.generation();
+        let orphan = put(1, 0, rel_virtual(PlacementInstance::new(), 0, 0));
+        assert_eq!(store.insert(orphan), Err(PlacementError::MissingParent));
+        assert!(store.is_empty());
+        assert_eq!(store.generation(), before, "a refusal changes nothing");
+
+        // A real placement's instance is not a virtual placement's.
+        let real = put(2, 0, abs(0, 0));
+        insert_ok(&mut store, real);
+        let wrong_kind = put(1, 0, rel_virtual(real.instance, 0, 0));
+        assert_eq!(store.insert(wrong_kind), Err(PlacementError::MissingParent));
+    }
+
+    #[test]
+    fn relative_to_a_stored_virtual_parent_is_accepted() {
+        let mut store = PlacementStore::new();
+        let parent = virt(99, 1);
+        store.insert_virtual(parent);
+        let child = put(1, 0, rel_virtual(parent.instance, 0, 0));
+        assert!(store.insert(child).is_ok());
+        store.debug_assert_invariants();
+    }
+
+    #[test]
+    fn update_to_a_missing_virtual_parent_is_refused() {
+        let mut store = PlacementStore::new();
+        let parent = virt(99, 1);
+        store.insert_virtual(parent);
+        let child = put(1, 0, rel_virtual(parent.instance, 0, 0));
+        insert_ok(&mut store, child);
+        let got = store.update(child.instance, |p| {
+            p.anchor = rel_virtual(PlacementInstance::new(), 0, 0);
+        });
+        assert_eq!(got, None);
+        assert_eq!(
+            store.get(child.instance).expect("kept").anchor,
+            child.anchor
         );
-        assert!(store.insert(p).is_ok());
     }
 
     // ----- update -------------------------------------------------------
@@ -2070,7 +2238,8 @@ mod tests {
         store.insert_virtual(virt(1, 2));
         store.insert_virtual(virt(2, 1));
         let removed = store.remove_virtual_where(|v| v.key.image_id == 1);
-        assert_eq!(removed.len(), 2);
+        assert_eq!(removed.virtuals.len(), 2);
+        assert_eq!(removed.cascaded, Vec::new());
         assert_eq!(store.virtual_len(), 1);
         assert!(store.virtual_for(1, 1).is_none());
         assert!(store.virtual_for(2, 1).is_some());
@@ -2083,8 +2252,146 @@ mod tests {
         let mut store = PlacementStore::new();
         store.insert_virtual(virt(1, 1));
         let before = store.generation();
-        assert_eq!(store.remove_virtual_where(|_| false), Vec::new());
+        assert_eq!(
+            store.remove_virtual_where(|_| false),
+            RemovedVirtuals::default()
+        );
         assert_eq!(store.generation(), before);
+    }
+
+    // ----- a virtual parent's children ------------------------------------
+
+    /// A virtual placement of image `image_id` with one placement relative to
+    /// it (and one relative to that), plus a bystander.
+    fn virtual_family(
+        store: &mut PlacementStore,
+        image_id: u64,
+        placement_id: u32,
+    ) -> (VirtualPlacement, Placement, Placement) {
+        let parent = virt(image_id, placement_id);
+        store.insert_virtual(parent);
+        let child = put(50, 0, rel_virtual(parent.instance, 1, 1));
+        insert_ok(store, child);
+        let grandchild = put(51, 0, rel(child.instance, 1, 1));
+        insert_ok(store, grandchild);
+        (parent, child, grandchild)
+    }
+
+    #[test]
+    fn removing_a_virtual_placement_removes_its_relative_descendants() {
+        let mut store = PlacementStore::new();
+        let (parent, child, grandchild) = virtual_family(&mut store, 5, 7);
+        let bystander = put(52, 0, abs(9, 9));
+        insert_ok(&mut store, bystander);
+        let other_parent = virt(6, 7);
+        store.insert_virtual(other_parent);
+        let other_child = put(53, 0, rel_virtual(other_parent.instance, 0, 0));
+        insert_ok(&mut store, other_child);
+
+        let removed = store.remove_virtual_where(|v| v.instance == parent.instance);
+
+        assert_eq!(
+            removed
+                .virtuals
+                .iter()
+                .map(|v| v.instance)
+                .collect::<Vec<_>>(),
+            vec![parent.instance]
+        );
+        let gone: Vec<PlacementInstance> = removed.cascaded.iter().map(|p| p.instance).collect();
+        assert_eq!(gone, vec![child.instance, grandchild.instance]);
+        assert!(store.get(child.instance).is_none());
+        assert!(store.get(grandchild.instance).is_none());
+        assert!(store.get(bystander.instance).is_some());
+        assert!(
+            store.get(other_child.instance).is_some(),
+            "a child of another virtual placement stays"
+        );
+        assert_count_matches(&store);
+        store.debug_assert_invariants();
+    }
+
+    #[test]
+    fn removing_a_virtual_placement_advances_the_generation_once_for_the_cascade() {
+        let mut store = PlacementStore::new();
+        let (parent, _, _) = virtual_family(&mut store, 5, 7);
+        let before = store.generation();
+        store.remove_virtual_where(|v| v.instance == parent.instance);
+        assert_ne!(store.generation(), before);
+    }
+
+    #[test]
+    fn a_recreated_virtual_placement_does_not_take_back_the_children() {
+        let mut store = PlacementStore::new();
+        let (parent, child, _) = virtual_family(&mut store, 5, 7);
+        store.remove_virtual_where(|v| v.instance == parent.instance);
+
+        let again = virt(5, 7);
+        assert_ne!(again.instance, parent.instance);
+        store.insert_virtual(again);
+
+        assert!(store.get(child.instance).is_none());
+        assert!(
+            store.resolve_all(|_| Some((RowNumber::ZERO, 0))).is_empty(),
+            "nothing is left to follow the new virtual placement"
+        );
+    }
+
+    #[test]
+    fn a_named_virtual_replacement_keeps_its_children() {
+        let mut store = PlacementStore::new();
+        let (parent, child, _) = virtual_family(&mut store, 5, 7);
+        let mut bigger = virt(5, 7);
+        bigger.z_index = 4;
+        let out = store.insert_virtual(bigger);
+        assert_eq!(out.instance, parent.instance, "the name keeps its instance");
+        assert_eq!(out.cascaded, Vec::new());
+        assert!(store.get(child.instance).is_some());
+        store.debug_assert_invariants();
+    }
+
+    #[test]
+    fn virtual_cap_eviction_removes_the_evicted_placements_children() {
+        let mut store = PlacementStore::new();
+        // The oldest virtual placement has a child (and a grandchild).
+        let (oldest, child, grandchild) = virtual_family(&mut store, 5, 7);
+        let mut newest_child_parent = None;
+        for _ in 1..MAX_VIRTUAL_PLACEMENTS_PER_SCREEN {
+            let v = virt(1, 0);
+            newest_child_parent = Some(v);
+            store.insert_virtual(v);
+        }
+        let survivor = newest_child_parent.expect("at least one more");
+        let survivor_child = put(54, 0, rel_virtual(survivor.instance, 0, 0));
+        insert_ok(&mut store, survivor_child);
+        assert_eq!(store.virtual_len(), MAX_VIRTUAL_PLACEMENTS_PER_SCREEN);
+
+        let out = store.insert_virtual(virt(1, 0));
+
+        assert_eq!(
+            out.evicted.iter().map(|v| v.instance).collect::<Vec<_>>(),
+            vec![oldest.instance]
+        );
+        assert_eq!(
+            out.cascaded.iter().map(|p| p.instance).collect::<Vec<_>>(),
+            vec![child.instance, grandchild.instance]
+        );
+        assert!(store.get(child.instance).is_none());
+        assert!(store.get(grandchild.instance).is_none());
+        assert!(
+            store.get(survivor_child.instance).is_some(),
+            "the child of a surviving virtual placement stays"
+        );
+        store.debug_assert_invariants();
+    }
+
+    #[test]
+    fn clear_removes_virtual_children_too() {
+        let mut store = PlacementStore::new();
+        virtual_family(&mut store, 5, 7);
+        store.clear();
+        assert!(store.is_empty());
+        store.debug_assert_invariants();
     }
 
     // ----- clear -----------------------------------------------------------
@@ -2295,24 +2602,14 @@ mod tests {
     #[test]
     fn resolve_relative_to_virtual_uses_the_callback() {
         let mut store = PlacementStore::new();
-        let parent_key = PlacementKey {
-            image_id: 50,
-            placement_id: 2,
-        };
-        let child = put(
-            1,
-            0,
-            PlacementAnchor::RelativeToVirtual {
-                parent: parent_key,
-                h: -3,
-                v: 4,
-            },
-        );
+        let parent = virt(50, 2);
+        store.insert_virtual(parent);
+        let child = put(1, 0, rel_virtual(parent.instance, -3, 4));
         insert_ok(&mut store, child);
 
         let r = store
-            .resolve(child.instance, |k| {
-                (k == parent_key).then_some((RowNumber::new(20), 7))
+            .resolve(child.instance, |instance| {
+                (instance == parent.instance).then_some((RowNumber::new(20), 7))
             })
             .expect("resolved");
         assert_eq!(r.origin_row, RowNumber::new(24));
@@ -2327,19 +2624,9 @@ mod tests {
     #[test]
     fn resolve_through_a_relative_parent_that_is_relative_to_virtual() {
         let mut store = PlacementStore::new();
-        let key = PlacementKey {
-            image_id: 50,
-            placement_id: 2,
-        };
-        let mid = put(
-            1,
-            0,
-            PlacementAnchor::RelativeToVirtual {
-                parent: key,
-                h: 1,
-                v: 1,
-            },
-        );
+        let parent = virt(50, 2);
+        store.insert_virtual(parent);
+        let mid = put(1, 0, rel_virtual(parent.instance, 1, 1));
         insert_ok(&mut store, mid);
         let leaf = put(1, 0, rel(mid.instance, 1, 1));
         insert_ok(&mut store, leaf);
@@ -2353,19 +2640,10 @@ mod tests {
     #[test]
     fn resolve_all_is_creation_order_and_skips_the_unresolvable() {
         let mut store = PlacementStore::new();
+        let parent = virt(9, 9);
+        store.insert_virtual(parent);
         let a = put(1, 0, abs(0, 0));
-        let dangling = put(
-            2,
-            0,
-            PlacementAnchor::RelativeToVirtual {
-                parent: PlacementKey {
-                    image_id: 9,
-                    placement_id: 9,
-                },
-                h: 0,
-                v: 0,
-            },
-        );
+        let dangling = put(2, 0, rel_virtual(parent.instance, 0, 0));
         let b = put(3, 0, abs(1, 1));
         insert_ok(&mut store, a);
         insert_ok(&mut store, dangling);
@@ -2445,14 +2723,14 @@ mod tests {
     #[test]
     fn oldest_of_image_compares_real_and_virtual_placements_together() {
         let mut store = PlacementStore::new();
-        let key = PlacementKey {
-            image_id: 1,
-            placement_id: 6,
-        };
         // A virtual placement made first is older than the real one after it.
-        store.insert_virtual(virt(1, 6));
+        let virtual_first = virt(1, 6);
+        store.insert_virtual(virtual_first);
         insert_ok(&mut store, put(1, 0, abs(0, 0)));
-        assert_eq!(store.oldest_of_image(1), Some(PlacementRef::Virtual(key)));
+        assert_eq!(
+            store.oldest_of_image(1),
+            Some(PlacementRef::Virtual(virtual_first.instance))
+        );
 
         // A real placement made first is older than the virtual one after it.
         let mut store = PlacementStore::new();
@@ -2481,19 +2759,9 @@ mod tests {
             assert_eq!(store.relative_depth(*instance), Some(depth));
         }
 
-        let key = PlacementKey {
-            image_id: 50,
-            placement_id: 2,
-        };
-        let on_virtual = put(
-            1,
-            0,
-            PlacementAnchor::RelativeToVirtual {
-                parent: key,
-                h: 0,
-                v: 0,
-            },
-        );
+        let virtual_parent = virt(50, 2);
+        store.insert_virtual(virtual_parent);
+        let on_virtual = put(1, 0, rel_virtual(virtual_parent.instance, 0, 0));
         insert_ok(&mut store, on_virtual);
         assert_eq!(
             store.relative_depth(on_virtual.instance),

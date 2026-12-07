@@ -6328,6 +6328,13 @@ were green at review time.
   frees their images. KITTY_PROTOCOL_REFERENCE and COVERAGE are revised to match (R15).
 - **Verification:** tests for `d=i`, `d=I,p=N`, a re-transmit, the virtual cap, no re-adoption by
   a re-created parent, and `Q=0` with two unnamed virtual placements following the oldest.
+- **Done:** `RelativeToVirtual { parent: PlacementInstance }` and `PlacementRef::Virtual(instance)`.
+  `remove_virtual_where` and cap eviction cascade through the children (`RemovedVirtuals`,
+  `VirtualInsertOutcome::cascaded`), and deletes report them as `Cascaded`, so their images are
+  freed. A re-transmit already went through `settle_deleted_images`. A child's origin comes from
+  the runs of its own virtual instance, so a child of an older unnamed virtual placement draws nothing
+  while pid-0 placeholders show the newest one. The store invariant check covers the new anchor.
+  Fourteen new tests fail with the cascade disabled, and three fail with `Q=0` taking the newest.
 
 #### 136.C18 — Placement resolution is O(P×V) under program control (R3)
 
@@ -6370,12 +6377,26 @@ were green at review time.
   and `row_clip_window` leaves them uncut, but the marks and the window filter use
   `resolved_touched_rows` (`size.rows`). After a font shrink, moving or deleting one repaints only its
   footprint rows. `ExplicitColumns` has the same problem when the cell aspect changes.
-- **Approach:** the drawn quad is clipped to the placement's footprint rows plus its spill row, so
-  the drawn extent and the reported extent are one region (`freminal-damage-model`). A placement
-  keeps the cells it was given, as kitty's placement rectangle does. A pixel test after a cell-size
-  change.
-- **Verification:** a GUI test that the quad never exceeds the footprint after a cell-size change,
-  and the pixel harness.
+- **Maintainer ruling (2026-12-07): do not clip.** As in the spec and kitty, an image placed without
+  `c`/`r` keeps its native pixel size. After a cell-size change, its covered columns and rows are
+  recomputed from the pixel size (plus the cell offsets) and the current cell size. Damage,
+  deletes-by-geometry, z and text interaction and the spill row all use the recomputed extent: one
+  region for draw, clip and damage (`freminal-damage-model`). Placements with explicit `c`/`r` keep
+  scaling to their cells. The recompute happens where the cell pixel size is already known (the PTY
+  thread: CSI 14/16 t and placement). If that needs a new path across a crate boundary, the design is
+  reported before implementation.
+- **Derived axis (orchestrator: spec first, kitty breaks ties; the spec is silent):** kitty keeps the
+  client's `c`/`r` as given, 0 meaning absent. On a cell-size change it re-derives every non-virtual
+  placement's extent from them:
+  - neither given: ceil((pixel size + cell offset) / cell);
+  - one given: the other axis from the image aspect at the new cell size, ceil((given cells × cell +
+    that axis's offset) × aspect / cell);
+  - both given: unchanged.
+  It also clamps `X`/`Y` to the new cell size minus one. Virtual placements are not rescaled; their
+  placeholders define them. Established from kitty's behaviour (its rescale path), clean room, no
+  text copied. freminal follows it: a derived axis follows the cell size.
+- **Verification:** pixel tests for a cell shrink and a cell grow; unit tests that the extent follows
+  the cell size for native placements and stays fixed for explicit ones.
 
 #### 136.C22 — A re-put mid-chain placement can push its descendants past the depth cap (R7)
 
@@ -6406,6 +6427,23 @@ were green at review time.
 - **Surfaced:** final review R12 and R13 (`placement_store.rs:742-752`). It runs on every line
   feed at scrollback capacity.
 - **Approach:** return early when `roots` is empty, and correct the doc comment.
+
+#### 136.C28 — Two virtual-removal helpers have no production caller
+
+- **Surfaced:** 136.C17 report. `Buffer::remove_virtual_placements_of_image` and
+  `remove_all_virtual_placements` (`buffer/images.rs:796`, `:816`) are called only from tests. They
+  cascade in the store, but they do not free image data.
+- **Approach:** delete them and move their tests to the store-level API they wrap; or keep them
+  `#[cfg(test)]` if only tests need the shape.
+- **Scheduling:** this task, with 136.C26.
+
+#### 136.C29 — `cargo clippy --release` flags `debug_assert_totals`
+
+- **Surfaced:** 136.C17 report (`image_store.rs:835`, `missing_const_for_fn` / `unused_self` in
+  release, where the body compiles out). Not part of CI, but it is a lint finding.
+- **Approach:** put the whole method behind `cfg(debug_assertions)`, with a release no-op that
+  clippy accepts (the same pattern as the placement store's invariant check).
+- **Scheduling:** this task, with 136.C26.
 
 #### 136.C27 — `kitty_graphics.py` steps 17–20 not run in freminal (R14)
 
