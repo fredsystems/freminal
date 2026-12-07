@@ -7434,18 +7434,39 @@ in (spawn cell size answers `CSI 14/16/18 t` before any resize).
 #### 158.3 — One pane-grid function for active and hidden panes (no behaviour change)
 
 Scope: new `freminal/src/gui/pane_grid.rs`, `freminal/src/gui/mod.rs` (module declaration),
-`freminal/src/gui/app_impl.rs` (the active pane loop only). What: move the grid maths out of the
-active pane loop into pure functions: `PaneGridMetrics { logical_char_w, logical_char_h,
-gutter_inset_logical, border_width }`, `PaneGrid { cols, rows }` (named struct, not a tuple),
-`fn pane_content_rect(pane_rect, available_rect, multiple: PaneMultiplicity, border_width) -> Rect`
-(`PaneMultiplicity::{Single, Multiple}`, no bool), `fn pane_grid(content_rect, &PaneGridMetrics) -> PaneGrid`,
-and `fn tab_pane_grids(tab: &Tab, central_rect, &PaneGridMetrics) -> Vec<(PaneId, PaneGrid)>`
-(lays out the tab's tree over `central_rect`, honours `zoomed_pane` exactly as the active loop does).
-The active loop calls `pane_content_rect` + `pane_grid`; `last_sent_size` and every other line stay
-as they are. Deliverable: the module, the loop rewired, unit tests for each function (single pane,
-splits, interior-edge shrink, gutter inset, zero/negative widths, `rows >= 1`, zoomed pane) and a
-test that `tab_pane_grids` on the active tab agrees with what the loop sends. Verification: as
-158.2. Prohibitions: no behaviour change; do not touch hidden tabs, startup, or the resize overlay.
+`freminal/src/gui/app_impl.rs` (the active pane layout and pane loop only). What: move the layout
+and grid maths out of `central_body` into pure, egui-free functions over
+`freminal_common::geometry::Rect`:
+
+- `PANE_BORDER_WIDTH: f32 = 1.0`; `PaneMultiplicity::{Single, Multiple}` (from the tree's pane
+  count, no bool).
+- `TabPaneLayout { panes: Vec<(PaneId, Rect)>, border_width: f32, multiplicity: PaneMultiplicity }`
+  and `fn tab_pane_layout(tab: &Tab, central_rect: Rect) -> TabPaneLayout`: the zoomed pane alone
+  at `central_rect` with border width 0, otherwise `pane_tree.layout(central_rect)` with
+  `PANE_BORDER_WIDTH` when multiple (0 when single), exactly as `central_body` does today.
+- `fn pane_content_rect(pane_rect, central_rect, multiplicity, border_width) -> Rect`: the
+  interior-edge half-border shrink.
+- `PaneGridMetrics { logical_char_w, logical_char_h, gutter_inset_logical }`, `PaneGrid { cols,
+  rows }` (named struct, not a tuple), `fn pane_grid(content_rect, &PaneGridMetrics) -> PaneGrid`
+  with today's exact arithmetic and error fallbacks (gutter removed from width and clamped at 0;
+  `floor`; a failed conversion logs and uses 10; `rows >= 1`).
+- `fn tab_pane_grids(tab, central_rect, &PaneGridMetrics) -> Vec<(PaneId, PaneGrid)>` composing
+  the three.
+
+`central_body` builds its `pane_layout` from `tab_pane_layout` (converted once through
+`geometry_interop`) and computes each pane's grid with `pane_content_rect` + `pane_grid`;
+`last_sent_size`, `has_multiple_panes`' other uses and every other line stay as they are.
+Deliverable: the module, `central_body` rewired, unit tests for each function (single pane,
+splits, interior-edge shrink, zoomed pane, gutter inset, zero/negative/degenerate widths and zero
+cell size fallbacks, `rows >= 1`) and a test that `tab_pane_grids` agrees with the per-pane
+`pane_content_rect` + `pane_grid` path for a split tab. Verification: as 158.2. Prohibitions: no
+behaviour change; do not touch hidden tabs, startup, the toast-stack layout copy or the resize
+overlay.
+
+**Done (2026-12-07).** `gui/pane_grid.rs` (23 tests); `central_body` uses `tab_pane_layout`,
+`pane_content_rect` and `pane_grid` with the arithmetic and fallbacks unchanged. `tab_pane_grids`
+carries a `TODO(158.5)` dead-code expectation until 158.5 calls it. Review: test pane helper
+triplicated, 158.C4.
 
 #### 158.4 — The hidden-pane resize scheduler (pure type, not wired)
 
@@ -7552,6 +7573,16 @@ size the spawn from the window's published central rect (or the window inner siz
 published yet) with the 158.3 grid function, as the startup sites do; hidden tabs it creates then
 go through the 158.5 scheduler like any other. Verification: a test that a runtime layout load
 spawns at the window grid, not 100×100. Scheduled: 158.8, after 158.5.
+
+#### 158.C4 — Three copies of the detached test pane constructor
+
+Surface: 158.3 review. Impact: `pane_grid.rs` tests, `panes/mod.rs` tests and
+`app_impl/window_bench.rs` each build a PTY-less `Pane` field by field, so a new `Pane` field must
+be added three times. Scope of fix: one shared constructor reachable from both `cfg(test)` code
+and the bench seam (the bench seam is compiled without `cfg(test)`, so the constructor lives
+beside it or behind the same visibility). Approach: move the constructor to one place and call it
+from all three. Verification: the three sites use it; `cargo xtask test`, clippy, bench compile.
+Scheduled: 158.8 (158.4/158.5 tests will be a fourth user, so it is done after them).
 
 #### 158.C3 — Hidden panes with their own font zoom are not pre-sized
 

@@ -66,6 +66,7 @@ mod menu_bar_visibility;
 mod notifications;
 mod notify_wake;
 mod osc99;
+mod pane_grid;
 pub mod paste_guard;
 mod platform;
 mod pointer_motion;

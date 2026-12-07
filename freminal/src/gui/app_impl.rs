@@ -26,6 +26,7 @@ use super::frame_drain::{
 };
 use super::geometry_interop;
 use super::menu_bar_visibility::MenuBarVisibility;
+use super::pane_grid;
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::panes;
 use super::pointer_motion::{
@@ -2451,25 +2452,23 @@ impl freminal_windowing::App for FreminalGui {
 
             // When a pane is zoomed, render only that pane at full size.
             // Borders are hidden during zoom since there is only one visible pane.
-            let (pane_layout, border_width) = if let Some(zoomed_id) = zoomed_pane {
-                (vec![(zoomed_id, available_rect)], 0.0)
-            } else {
-                // Width of the border drawn between adjacent panes (logical pixels).
-                let bw: f32 = if has_multiple_panes { 1.0 } else { 0.0 };
-                // `PaneTree::layout` takes/returns the toolkit-neutral
-                // `geometry::Rect`; `pane_layout` below is consumed by many
-                // egui-painting loops further down, so convert once here
-                // (eagerly) rather than at each of those use sites.
-                let layout = win
-                    .tabs
-                    .active_tab()
-                    .pane_tree
-                    .layout(geometry_interop::rect_from_egui(available_rect))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(id, r)| (id, geometry_interop::rect_to_egui(r)))
-                    .collect();
-                (layout, bw)
+            let central_rect = geometry_interop::rect_from_egui(available_rect);
+            let tab_layout = pane_grid::tab_pane_layout(win.tabs.active_tab(), central_rect);
+            let border_width = tab_layout.border_width;
+            let pane_multiplicity = tab_layout.multiplicity;
+            // `tab_pane_layout` works in the toolkit-neutral `geometry::Rect`;
+            // `pane_layout` below is consumed by many egui-painting loops
+            // further down, so convert once here (eagerly) rather than at
+            // each of those use sites.
+            let pane_layout: Vec<(panes::PaneId, egui::Rect)> = tab_layout
+                .panes
+                .into_iter()
+                .map(|(id, r)| (id, geometry_interop::rect_to_egui(r)))
+                .collect();
+            let grid_metrics = pane_grid::PaneGridMetrics {
+                logical_char_w,
+                logical_char_h,
+                gutter_inset_logical,
             };
 
             let mut all_deferred_actions = Vec::new();
@@ -2967,63 +2966,21 @@ impl freminal_windowing::App for FreminalGui {
             let history_wake_handle = Arc::clone(&win.repaint_handle);
 
             for (pane_id, pane_rect) in &pane_layout {
-                // Shrink the pane rect slightly to leave room for borders.
-                // Each pane edge that is interior (shared with another pane)
-                // gives up half the border width so the total gap equals
-                // `border_width`.
-                let content_rect = if has_multiple_panes {
-                    let half = border_width / 2.0;
-                    let shrink_left = if pane_rect.min.x > available_rect.min.x {
-                        half
-                    } else {
-                        0.0
-                    };
-                    let shrink_right = if pane_rect.max.x < available_rect.max.x {
-                        half
-                    } else {
-                        0.0
-                    };
-                    let shrink_top = if pane_rect.min.y > available_rect.min.y {
-                        half
-                    } else {
-                        0.0
-                    };
-                    let shrink_bottom = if pane_rect.max.y < available_rect.max.y {
-                        half
-                    } else {
-                        0.0
-                    };
-                    egui::Rect::from_min_max(
-                        egui::pos2(pane_rect.min.x + shrink_left, pane_rect.min.y + shrink_top),
-                        egui::pos2(
-                            pane_rect.max.x - shrink_right,
-                            pane_rect.max.y - shrink_bottom,
-                        ),
-                    )
-                } else {
-                    *pane_rect
-                };
-
-                // Per-pane character dimensions from this pane's content rect.
-                // The gutter inset is removed from the available width first so
-                // the column count matches the rendered cell grid (the widget
-                // shifts its terminal rect right by the same inset).
-                let pane_content_width = (content_rect.width() - gutter_inset_logical).max(0.0);
-                let pane_width_chars = (pane_content_width / logical_char_w)
-                    .floor()
-                    .approx_as::<usize>()
-                    .unwrap_or_else(|e| {
-                        error!("Failed to calculate pane width chars: {e}");
-                        10
-                    });
-                let pane_height_chars = (content_rect.height() / logical_char_h)
-                    .floor()
-                    .approx_as::<usize>()
-                    .unwrap_or_else(|e| {
-                        error!("Failed to calculate pane height chars: {e}");
-                        10
-                    })
-                    .max(1);
+                // Shrink the pane rect slightly to leave room for borders, then
+                // measure the character grid of what is left.
+                let content_rect = geometry_interop::rect_to_egui(pane_grid::pane_content_rect(
+                    geometry_interop::rect_from_egui(*pane_rect),
+                    central_rect,
+                    pane_multiplicity,
+                    border_width,
+                ));
+                let pane_grid::PaneGrid {
+                    cols: pane_width_chars,
+                    rows: pane_height_chars,
+                } = pane_grid::pane_grid(
+                    geometry_interop::rect_from_egui(content_rect),
+                    &grid_metrics,
+                );
 
                 // Look up the pane mutably for resize + render.
                 let pane_id = *pane_id;
