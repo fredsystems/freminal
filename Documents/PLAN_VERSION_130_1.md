@@ -9188,7 +9188,24 @@ Branch `task-157/hidden-window-replies`, cut from `v0.13.1-conformance` at `117c
 3. GUI: `on_frame_withheld` runs the command-finished drain, the dead-pane poll, the
    window-command drain and the routing, with the window's last-frame facts.
 
-**Decisions (open, for the orchestrator).**
+**Rulings (maintainer, 2026-12-07): all as recommended.** D1 (a) W = 50 ms. D2 (a) replies
+and GUI state at once, egui side effects queued in arrival order for the next frame. D3 (a)
+new `WindowHandle::request_close`, routed through `on_close_requested`. D4 (a) the windowing
+layer tracks focus and minimized state where the platform can tell. D5 accepted: Windows is
+compile-checked only, its runtime behaviour unverified.
+
+**Hidden-pane sizing (Task 158) outside a frame (orchestrator ruling).** `HiddenSizing::frame`
+needs the frame's layout (central rect, cell metrics, font size) to compute targets, and a
+window that gets no frames shows nothing whose size could be stale, so retargeting and new
+dispatches wait for the next frame: that is fine. One part is not: the resize batch is shared
+by every window (`other_windows_in_flight`, `app_impl.rs` 3462), and an in-flight resize is
+released only by its own window's frame (`complete_in_flight`, including the timeout). A
+window hidden with resizes in flight therefore holds batch slots until it is shown, stalling
+hidden-pane sizing in the visible windows. The frameless pass releases finished and timed-out
+in-flight resizes (a `HiddenSizing` method wrapping `complete_in_flight`; no retarget, no
+dispatch). Added to 157.4.
+
+**Decisions (as presented, ruled above).**
 
 - **D1 — watchdog interval W.** (a) 50 ms; (b) 100 ms; (c) 250 ms. Latency of a reply from a
   hidden window is W plus the PTY round trip; cost is one hook call per W per hidden window
@@ -9227,34 +9244,59 @@ Branch `task-157/hidden-window-replies`, cut from `v0.13.1-conformance` at `117c
 #### 157.1 — Reproduction (manual procedure, recorded here)
 
 Scope: this plan document. What: the manual Wayland procedure below, run by the maintainer
-before (expected: hangs) and after 157.5 (expected: replies within about W). The withheld
-`RedrawRequested` is winit behaviour on a real compositor and cannot be driven headless; the
-automated tests are the watchdog type (157.2) and the frameless hook driven without any egui
-frame (157.4). Done when the procedure is recorded.
+on the "before" build (expected: hangs) and the "after" build (expected: replies within about
+50 ms). The withheld `RedrawRequested` is winit behaviour on a real compositor and cannot be
+driven headless; the automated tests are the watchdog type (157.2) and the frameless hook
+driven without any egui frame (157.4). Done when the procedure is recorded.
 
 Procedure (Hyprland; any Wayland compositor that withholds frame callbacks from hidden
-surfaces):
+surfaces). Builds:
 
-1. Build: `nix develop --command cargo build --release`; run `target/release/freminal` under
-   Wayland (`WAYLAND_DISPLAY` set, not `--x11`/Xwayland).
-2. In freminal run (bash):
+- **before**: integration branch `v0.13.1-conformance` at `117cd0df` (the commit this task's
+  branch was cut from);
+- **after**: `task-157/hidden-window-replies` at the commit that completes 157.4 (named in
+  157.4's done note), or any later commit on the branch.
+
+Steps, once per build:
+
+1. Check out the build in its own worktree and build it:
+   `nix develop --command cargo build --release`. Run `target/release/freminal` from a Hyprland
+   session, natively on Wayland (`WAYLAND_DISPLAY` set; confirm with
+   `hyprctl clients | grep -A3 freminal` that `xwayland: 0`).
+2. In `config.toml` set `[security] allow_clipboard_read = true` (for check C only), and copy
+   some text to the clipboard first.
+3. **A — window reports.** In freminal's shell (bash) paste and run:
 
    ```bash
    sleep 5; for q in '\e[21t' '\e[11t' '\e[14t'; do
      printf "$q"
      if IFS= read -rs -t 3 -N 1 c; then IFS= read -rs -t 0.3 -d '' r; echo "ok $q"
      else echo "TIMEOUT $q"; fi
-   done > /tmp/opencode/157-repro.txt
+   done > /tmp/157-a.txt
    ```
 
-   (Only the arrival of the first reply byte within 3 s is judged; the rest is swallowed.)
-3. Within the 5 s, move the window to an empty workspace (`hyprctl dispatch
-   movetoworkspacesilent 9`) and wait 15 s; then bring it back.
-4. Expected before the fix: `TIMEOUT` for each query, and the replies typed into the shell
-   when the window is shown. After: three `ok` lines. Repeat with OSC 52 read
-   (`printf '\e]52;c;?\a'`, `allow_clipboard_read = true`) and with
-   `sleep 5; exit` in a second tab (the tab closes while hidden).
-5. Control: the same on X11 (`--x11` or an X session) passes before and after.
+   Within the 5 s run, from another terminal, `hyprctl dispatch movetoworkspacesilent 9`
+   (an empty workspace) with freminal focused, or minimise it to the special workspace. Wait
+   15 s, bring the window back, `cat /tmp/157-a.txt`. Only the arrival of the first reply
+   byte within 3 s is judged; the rest is swallowed.
+4. **B — the same with a title change first** (shells set one at every prompt): prefix the
+   loop body with `printf '\e]2;hidden-%s\a' "$q";`. After the window is shown again its
+   title is the last one set.
+5. **C — clipboard read:** as A with the single query `'\e]52;c;?\a'`.
+6. **D — exit while hidden:** open a second tab, run `sleep 5; exit` in it, switch back to the
+   first tab, hide the window as in A, wait 15 s, show it: the second tab is gone. Then with a
+   single tab, `sleep 5; exit` and hide: the window is gone while hidden (check with
+   `hyprctl clients`), and session auto-save ran (if enabled).
+7. **E — command-finished notification** (shell integration on; `[notifications]`
+   `enabled = true`, `command_finished_threshold_secs = 1.0`,
+   `routing_command_finished = "system_when_unfocused"`): run `sleep 8`, then hide the window
+   as in A: a desktop notification appears while it is hidden.
+
+Expected: on **before**, A, B and C print `TIMEOUT` (and the late replies appear as typed
+input when the window is shown), D closes only when shown, E shows nothing until shown. On
+**after**, A, B and C print `ok` for every query, D closes while hidden, E notifies while
+hidden. Control: on X11 (`WAYLAND_DISPLAY= target/release/freminal`, running under
+Xwayland) both builds pass every check.
 
 #### 157.2 — Windowing: frame watchdog, `on_frame_withheld`, live focus and minimized, `request_close`
 
@@ -9280,9 +9322,11 @@ captured at the orchestrator's GO only.
 
 #### 157.4 — GUI: `ViewportFacts` / `ViewportEffects` and the frameless pass
 
-Scope: `freminal/src/gui/{rendering.rs, frame_drain.rs, app_impl.rs, window.rs}` (and a new
-`gui/viewport_effects.rs` if the types need a home), tests. What: design 2 and 3, D2(a), the
-dead-pane close via `request_close`; `App::on_frame_withheld` implemented; the frame path
+Scope: `freminal/src/gui/{rendering.rs, frame_drain.rs, app_impl.rs, window.rs,
+hidden_sizing.rs}` (and a new `gui/viewport_effects.rs` if the types need a home), tests. What:
+design 2 and 3, D2(a), the dead-pane close via `request_close`, the hidden-sizing in-flight
+release (ruling above; test: a hidden window's finished in-flight resize frees its batch slot
+without a frame); `App::on_frame_withheld` implemented; the frame path
 unchanged in behaviour (existing tests unchanged). Tests, all without an egui frame: a queued
 `ReportTitle`, `ReportWindowSizeInPixels`, `ReportWindowState` and `QueryClipboard` are
 answered by the hook; a `SetTitleBarText` updates the tab title at once and its viewport
