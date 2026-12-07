@@ -73,9 +73,12 @@ pub(super) fn text_run(text: &str, widths: &[usize]) -> TextRun {
     }
 }
 
-/// A tab with one pane whose input receiver is returned.
-pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<InputEvent>) {
-    let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
+/// A pane publishing `snapshot`, with the receiver of its input channel.
+pub(super) fn pane_with_input_rx(
+    pane_id: PaneId,
+    snapshot: TerminalSnapshot,
+) -> (Pane, Receiver<InputEvent>) {
+    let arc_swap = Arc::new(ArcSwap::from_pointee(snapshot));
     let (input_tx, input_rx) = crossbeam_channel::unbounded();
     let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
     let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
@@ -112,6 +115,12 @@ pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<In
         render_cache: crate::gui::terminal::PaneRenderCache::new(),
     };
 
+    (pane, input_rx)
+}
+
+/// A tab with one pane whose input receiver is returned.
+pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<InputEvent>) {
+    let (pane, input_rx) = pane_with_input_rx(pane_id, TerminalSnapshot::empty());
     (Tab::new(id, pane), input_rx)
 }
 

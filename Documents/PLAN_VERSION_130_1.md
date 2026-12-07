@@ -5847,11 +5847,20 @@ The other findings:
   paste path broadcasts at all.
 - **Impact:** with broadcast on, a click or wheel in an application that tracks the mouse injects
   mouse reports into the other panes; a paste reaches only the active pane.
-- **Fix:** pending the maintainer's ruling (reported at 137.22): stop broadcasting mouse reports
-  (the design's pane-local rule), and either broadcast pastes per destination (bracketed-paste
-  wrapping decided by each target) or correct the design text to say pastes are pane-local.
+- **Fix (maintainer ruling, 2026-12-07):** mouse reports are not broadcast; they stay in their own
+  pane. With broadcast on, a paste goes to every broadcast target (the other leaf panes of the
+  same tab, the same set as typed keys, never a pane outside it), each wrapped for bracketed
+  paste from its own snapshot; the paste guard runs once on the active pane's paste and its
+  decision applies to every target. With broadcast off, a paste stays in the active pane.
 - **Verification:** tests for whichever rule is ruled.
 - **Scheduling:** 137.22b (directly after 137.22), once ruled.
+- **Done** in 137.22b (2026-12-07): the mouse-report broadcast and `broadcast_mouse_report` are
+  deleted; `send_paste_to_active_pane` and `send_paste_to_target` (now `&PerWindowState`) send
+  to `paste_destinations(tab, source)`: the source pane, then the tab's other leaf panes when
+  that tab has broadcast on at send time, each wrapped from its own snapshot. Ten tests (mouse
+  stays local; Safe, bypassed and confirmed pastes fan out per pane; broadcast off; never into
+  another tab; one dialog; a closed target), shown to fail with the fan-out or the old mouse
+  broadcast restored.
 
 ### Phase 2: activation (2026-12-06)
 
@@ -6189,6 +6198,14 @@ User-visible keyboard changes, collected for the v0.13.1 release notes as each l
   base-layout key sends `CSI <code point>;3u` / `;4u` instead of `ESC` and the typed character.
 - (137.14, sent from 137.17) Legacy Ctrl+Shift with a non-ASCII key sends
   `CSI <code point>;6u`.
+
+- (137.22) With broadcast input on, each pane receives a typed key encoded for its own modes
+  (cursor-key mode, kitty flags, 8-bit controls, auto-repeat), instead of the active pane's
+  bytes.
+- (137.22b) With broadcast input on, mouse clicks and wheel reports in an application that
+  tracks the mouse no longer reach the other panes.
+- (137.22b) With broadcast input on, a paste now reaches every pane in the tab, bracketed for
+  each pane's own mode; the paste guard asks once.
 
 #### Phase 2 subtasks
 

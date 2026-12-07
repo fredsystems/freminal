@@ -2227,7 +2227,7 @@ impl freminal_windowing::App for FreminalGui {
                     // the currently-active pane: focus-follows-mouse can change
                     // the active pane when the cursor moves onto the dialog
                     // buttons.
-                    Self::send_paste_to_target(&mut win, target, payload);
+                    Self::send_paste_to_target(&win, target, payload);
                 }
                 super::paste_guard::PasteDialogOutcome::Cancelled => {
                     self.route_freminal_toast(
@@ -3815,7 +3815,7 @@ impl freminal_windowing::App for FreminalGui {
                 match mode {
                     PasteGuardMode::Enforced => self.guarded_paste_text(&mut win, pending.text),
                     PasteGuardMode::Bypassed if !pending.text.is_empty() => {
-                        Self::send_paste_to_active_pane(&mut win, pending.text);
+                        Self::send_paste_to_active_pane(&win, pending.text);
                     }
                     PasteGuardMode::Bypassed => {}
                 }

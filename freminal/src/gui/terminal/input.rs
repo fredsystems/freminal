@@ -38,7 +38,7 @@ use super::coords::{
 use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
 pub use super::key_input::BroadcastTarget;
-use super::key_input::{KeyInput, KeyOutcome, KeySender, broadcast_mouse_report};
+use super::key_input::{KeyInput, KeyOutcome, KeySender};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
@@ -1211,10 +1211,10 @@ fn finalize_selection_drag(
 /// press/release, synthesized control sequences) is encoded once per target,
 /// under that target's own modes, and a repeat is gated by that target's
 /// DECARM; the active pane's modes play no part in what a target receives.
-/// Mouse reports are the exception: they are sent to every target as the
-/// active pane encoded them. Scroll-derived input, resize, focus, selection
-/// and paste events are not mirrored. The slice is empty when broadcast is off
-/// or this is not the active pane.
+/// Mouse reports, scroll-derived input, resize, focus, selection and paste
+/// events are not mirrored: a mouse report reaches only the pane the pointer
+/// is over, because its coordinates and mode mean nothing to another pane. The
+/// slice is empty when broadcast is off or this is not the active pane.
 pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> WriteInputResult {
     let WriteInputParams {
         input,
@@ -1907,10 +1907,6 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             error!("Failed to send mouse report to PTY consumer: {e}");
         }
 
-        // Broadcast: send the report, as encoded for this pane, to every
-        // other pane in the tab.
-        broadcast_mouse_report(key_broadcast_targets, &report);
-
         // Emit recording event for the report.
         if let Some(ctx) = recording_ctx {
             ctx.emit_input(EventPayload::KeyboardInput {
@@ -2418,64 +2414,86 @@ mod scroll_window_tests {
 }
 
 #[cfg(test)]
-mod broadcast_tests {
-    //! Tests for [`broadcast_mouse_report`]: a mouse report is replayed to
-    //! every target as the active pane encoded it, and a closed target does
-    //! not abort the fan-out to the remaining targets.
+mod mouse_report_scope_tests {
+    //! A mouse report goes to the pane the pointer is over and to no other
+    //! pane, even while keyboard broadcast has targets.
 
     use super::*;
-    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use crate::gui::terminal::key_input::BroadcastTarget;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
 
-    fn target() -> (BroadcastTarget, crossbeam_channel::Receiver<InputEvent>) {
-        BroadcastTarget::with_snapshot(TerminalSnapshot::empty())
+    fn tracking_snapshot() -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = MouseTrack::XtMseAny;
+        snap.mouse_encoding = MouseEncoding::Sgr;
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap
     }
 
-    #[test]
-    fn broadcasts_the_report_to_every_target_as_it_is() {
-        // A target in kitty flag 8 would turn every byte into a `CSI u` if the
-        // report went through its key encoder; it receives the raw bytes.
-        let mut reporting = TerminalSnapshot::empty();
-        reporting.kitty_keyboard_flags = 8;
-        let (tx1, rx1) = target();
-        let (tx2, rx2) = BroadcastTarget::with_snapshot(reporting);
-
-        broadcast_mouse_report(&[tx1, tx2], b"\x1b[<0;1;1M");
-
-        for rx in [&rx1, &rx2] {
-            match rx.try_recv() {
-                Ok(InputEvent::Key(bytes)) => assert_eq!(bytes, b"\x1b[<0;1;1M"),
-                other => panic!("expected the raw report, got {other:?}"),
-            }
+    /// Cell (4, 2) at 8x16 px cells, aimed at its centre.
+    fn click(pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: egui::pos2(36.0, 40.0),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
         }
     }
 
     #[test]
-    fn an_empty_report_sends_nothing() {
-        let (tx, rx) = target();
-        broadcast_mouse_report(std::slice::from_ref(&tx), b"");
-        assert!(rx.try_recv().is_err(), "empty payload must not be sent");
-    }
+    fn a_click_reaches_the_active_pane_only_while_broadcast_has_targets() {
+        let snap = tracking_snapshot();
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let (target, target_rx) = BroadcastTarget::with_snapshot(tracking_snapshot());
+        let mut view_state = ViewState::new();
+        let mut input_state = InputState::default();
+        input_state.raw.events.push(click(true));
+        input_state.raw.events.push(click(false));
+        let binding_map = BindingMap::default();
 
-    #[test]
-    fn empty_targets_is_a_noop() {
-        // Must not panic with no targets (the common broadcast-off case).
-        broadcast_mouse_report(&[], b"data");
-    }
+        let _ = write_input_to_terminal(WriteInputParams {
+            input: &input_state,
+            snap: &snap,
+            input_tx: &input_tx,
+            view_state: &mut view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: PaneFocus::Active,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: &[target],
+            key_identities: &KeyIdentityTable::default(),
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
 
-    #[test]
-    fn a_closed_target_does_not_abort_the_remaining_fanout() {
-        let (dead, dead_rx) = target();
-        drop(dead_rx); // Make the dead target's send fail.
-        let (live, rx_live) = target();
-
-        // Dead target first, live target second: the live target must still
-        // receive the bytes even though the first send errored.
-        broadcast_mouse_report(&[dead, live], b"x");
-
-        match rx_live.try_recv() {
-            Ok(InputEvent::Key(bytes)) => assert_eq!(bytes, b"x"),
-            other => panic!("expected InputEvent::Key(b\"x\"), got {other:?}"),
-        }
+        let own: Vec<Vec<u8>> = input_rx
+            .try_iter()
+            .map(|event| match event {
+                InputEvent::Key(bytes) => bytes,
+                other => panic!("unexpected input event: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            own,
+            vec![b"\x1b[<0;5;3M".to_vec(), b"\x1b[<0;5;3m".to_vec()],
+            "the active pane gets its own press and release reports"
+        );
+        assert!(
+            target_rx.try_recv().is_err(),
+            "no mouse report reaches another pane"
+        );
     }
 }
 

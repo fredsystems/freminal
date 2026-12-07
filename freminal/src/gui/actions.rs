@@ -8,8 +8,8 @@ use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_terminal_emulator::{input::Introducer, io::InputEvent};
 use tracing::{debug, error, trace, warn};
 
-use super::panes::PaneId;
-use super::tabs::TabManager;
+use super::panes::{Pane, PaneId};
+use super::tabs::{Tab, TabManager};
 use super::view_state::PasteGuardMode;
 use super::window::PerWindowState;
 
@@ -888,21 +888,26 @@ impl super::FreminalGui {
         }
     }
 
-    /// Wrap `payload` for bracketed paste (when the active pane has it enabled)
-    /// and send it to the active pane's PTY.
+    /// Send `payload` to the active pane's PTY, and to every other pane of the
+    /// same tab when that tab has broadcast input on.
     ///
-    /// Used both for the `Safe` fast path and when the user confirms a flagged
-    /// paste via the dialog. A send failure (dead PTY) is logged, not fatal.
-    pub(super) fn send_paste_to_active_pane(win: &mut PerWindowState, payload: String) {
-        let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() else {
+    /// Each destination wraps the payload for bracketed paste from its own
+    /// snapshot. Used both for the `Safe` fast path and when the user confirms
+    /// a flagged paste via the dialog. A send failure (dead PTY) is logged, not
+    /// fatal.
+    pub(super) fn send_paste_to_active_pane(win: &PerWindowState, payload: String) {
+        let tab = win.tabs.active_tab();
+        let destinations = paste_destinations(tab, tab.active_pane);
+        if destinations.is_empty() {
             warn!("Paste: active tab has no active pane");
             return;
-        };
-        Self::send_paste_to_pane_ref(pane, payload);
+        }
+        Self::send_paste_to_panes(&destinations, payload);
     }
 
     /// Send `payload` to the specific pane identified by `target`, regardless
-    /// of which pane is currently active.
+    /// of which pane is currently active, and to every other pane of that
+    /// pane's tab when that tab has broadcast input on at send time.
     ///
     /// Used to resolve a confirmed flagged paste: the target
     /// is captured when the dialog opens so that focus moving to the dialog
@@ -910,30 +915,62 @@ impl super::FreminalGui {
     /// the wrong pane. If the target pane no longer exists (it
     /// was closed while the dialog was open) the paste is dropped with a log.
     pub(super) fn send_paste_to_target(
-        win: &mut PerWindowState,
+        win: &PerWindowState,
         target: super::paste_guard::PasteTarget,
         payload: String,
     ) {
-        let Some(tab) = win.tabs.iter_mut().find(|t| t.id == target.tab_id) else {
+        let Some(tab) = win.tabs.iter().find(|t| t.id == target.tab_id) else {
             warn!("Paste: target tab no longer exists; dropping paste");
             return;
         };
-        let Some(pane) = tab.pane_tree.find_mut(target.pane_id) else {
+        let destinations = paste_destinations(tab, target.pane_id);
+        if destinations.is_empty() {
             warn!("Paste: target pane no longer exists; dropping paste");
             return;
+        }
+        Self::send_paste_to_panes(&destinations, payload);
+    }
+
+    /// Send `payload` to each of `panes`, every one wrapped for bracketed paste
+    /// from its own snapshot.
+    fn send_paste_to_panes(panes: &[&Pane], payload: String) {
+        let Some((last, rest)) = panes.split_last() else {
+            return;
         };
-        Self::send_paste_to_pane_ref(pane, payload);
+        for pane in rest {
+            Self::send_paste_to_pane(pane, payload.clone());
+        }
+        Self::send_paste_to_pane(last, payload);
     }
 
     /// Wrap `payload` for bracketed paste (when `pane` has it enabled) and
-    /// send it to `pane`'s PTY. Shared by the active-pane and targeted paths.
-    fn send_paste_to_pane_ref(pane: &super::panes::Pane, payload: String) {
+    /// send it to `pane`'s PTY.
+    fn send_paste_to_pane(pane: &Pane, payload: String) {
         let snap = pane.arc_swap.load();
         let wrapped = wrap_bracketed_paste(payload, &snap.bracketed_paste, snap.s8c1t);
         if let Err(e) = pane.input_tx.send(InputEvent::Key(wrapped)) {
             error!("Paste: failed to send paste to PTY: {e}");
         }
     }
+}
+
+/// The panes a paste headed for `source` is delivered to.
+///
+/// `source` comes first. When `tab` has broadcast input on, every other leaf
+/// pane of that same tab follows, the same set that receives typed keys; a
+/// pane of another tab is never a destination. Empty when `source` is not a
+/// pane of `tab`.
+fn paste_destinations(tab: &Tab, source: PaneId) -> Vec<&Pane> {
+    let Some(first) = tab.pane_tree.find(source) else {
+        return Vec::new();
+    };
+    let mut destinations = vec![first];
+    if tab.broadcast_input
+        && let Ok(leaves) = tab.pane_tree.iter_panes()
+    {
+        destinations.extend(leaves.into_iter().filter(|pane| pane.id != source));
+    }
+    destinations
 }
 
 /// Bracketed-paste start and end markers, in their 7-bit (`ESC [`) and 8-bit
@@ -1310,5 +1347,281 @@ mod tests {
         );
         assert_eq!(paste_mode_requested_by(KeyAction::Copy), None);
         assert_eq!(paste_mode_requested_by(KeyAction::NewTab), None);
+    }
+
+    // ── Paste fan-out under broadcast input ──────────────
+
+    mod paste_broadcast {
+        use super::*;
+        use crate::gui::panes::{PaneIdGenerator, SplitDirection};
+        use crate::gui::paste_guard::PasteTarget;
+        use crate::gui::test_support::{gui_with_windows, pane_with_input_rx};
+        use crate::gui::{FreminalGui, window::PerWindowState};
+        use crossbeam_channel::Receiver;
+        use freminal_common::buffer_states::modes::rl_bracket::RlBracket;
+        use freminal_common::config::Config;
+        use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+        use freminal_windowing::WindowId;
+
+        /// Text the paste guard passes without a prompt.
+        const SAFE: &str = "ls";
+        /// Text the paste guard flags (several lines).
+        const FLAGGED: &str = "echo a\necho b\n";
+
+        fn snapshot(bracketed: RlBracket, s8c1t: S8c1t) -> TerminalSnapshot {
+            let mut snap = TerminalSnapshot::empty();
+            snap.bracketed_paste = bracketed;
+            snap.s8c1t = s8c1t;
+            snap
+        }
+
+        /// A window of two tabs. Tab 0 holds four panes, `active` (the tab's
+        /// active pane, bracketed paste on), `plain` (bracketed paste on),
+        /// `raw` (bracketed paste off) and `eight_bit` (bracketed paste on,
+        /// S8C1T). Tab 1 holds one pane. Broadcast is off everywhere.
+        struct Fixture {
+            gui: FreminalGui,
+            win: PerWindowState,
+            active: (PaneId, Receiver<InputEvent>),
+            plain: (PaneId, Receiver<InputEvent>),
+            raw: (PaneId, Receiver<InputEvent>),
+            eight_bit: (PaneId, Receiver<InputEvent>),
+            other_tab: (PaneId, Receiver<InputEvent>),
+        }
+
+        impl Fixture {
+            fn new() -> Self {
+                let (mut gui, mut windows) = gui_with_windows(&Config::default(), &[2]);
+                let mut win = gui
+                    .windows
+                    .remove(&WindowId::for_test(1))
+                    .unwrap_or_else(|| panic!("window 1 exists"));
+                if let Err(e) = win.tabs.switch_to(0) {
+                    panic!("switch to tab 0: {e}");
+                }
+                let mut panes = windows.remove(0).into_iter();
+                let (active_id, active_rx) = panes.next().unwrap_or_else(|| panic!("tab 0 pane"));
+                let other_tab = panes.next().unwrap_or_else(|| panic!("tab 1 pane"));
+
+                let tab = win.tabs.active_tab_mut();
+                if let Some(pane) = tab.pane_tree.find(active_id) {
+                    pane.arc_swap
+                        .store(Arc::new(snapshot(RlBracket::Enabled, S8c1t::SevenBit)));
+                }
+                let mut ids = PaneIdGenerator::new(100);
+                let mut add = |bracketed: RlBracket, s8c1t: S8c1t| {
+                    let id = ids.next_id();
+                    let (pane, rx) = pane_with_input_rx(id, snapshot(bracketed, s8c1t));
+                    if let Err(e) =
+                        tab.pane_tree
+                            .split_with_id(active_id, SplitDirection::Horizontal, pane)
+                    {
+                        panic!("split: {e}");
+                    }
+                    (id, rx)
+                };
+                let plain = add(RlBracket::Enabled, S8c1t::SevenBit);
+                let raw = add(RlBracket::Disabled, S8c1t::SevenBit);
+                let eight_bit = add(RlBracket::Enabled, S8c1t::EightBit);
+
+                Self {
+                    gui,
+                    win,
+                    active: (active_id, active_rx),
+                    plain,
+                    raw,
+                    eight_bit,
+                    other_tab,
+                }
+            }
+
+            fn set_broadcast(&mut self, tab_index: usize) {
+                if let Some(tab) = self.win.tabs.iter_mut().nth(tab_index) {
+                    tab.broadcast_input = true;
+                }
+            }
+
+            fn target_in_tab(&self, tab_index: usize, pane_id: PaneId) -> PasteTarget {
+                let tab = self
+                    .win
+                    .tabs
+                    .iter()
+                    .nth(tab_index)
+                    .unwrap_or_else(|| panic!("tab {tab_index}"));
+                PasteTarget {
+                    tab_id: tab.id,
+                    pane_id,
+                }
+            }
+
+            /// Everything each tab-0 pane received, in the order
+            /// `active, plain, raw, eight_bit`.
+            fn tab_received(&self) -> [Vec<Vec<u8>>; 4] {
+                [
+                    received(&self.active.1),
+                    received(&self.plain.1),
+                    received(&self.raw.1),
+                    received(&self.eight_bit.1),
+                ]
+            }
+        }
+
+        fn received(rx: &Receiver<InputEvent>) -> Vec<Vec<u8>> {
+            rx.try_iter()
+                .map(|event| match event {
+                    InputEvent::Key(bytes) => bytes,
+                    other => panic!("unexpected input event: {other:?}"),
+                })
+                .collect()
+        }
+
+        /// What each tab-0 pane received when nothing was sent.
+        fn nothing_received() -> [Vec<Vec<u8>>; 4] {
+            [Vec::new(), Vec::new(), Vec::new(), Vec::new()]
+        }
+
+        /// What `ls` looks like to each tab-0 pane in fixture order.
+        fn ls_per_pane() -> [Vec<Vec<u8>>; 4] {
+            [
+                vec![b"\x1b[200~ls\x1b[201~".to_vec()],
+                vec![b"\x1b[200~ls\x1b[201~".to_vec()],
+                vec![b"ls".to_vec()],
+                vec![b"\x9b200~ls\x9b201~".to_vec()],
+            ]
+        }
+
+        #[test]
+        fn a_safe_paste_reaches_every_pane_of_the_tab_wrapped_per_pane() {
+            let mut f = Fixture::new();
+            f.set_broadcast(0);
+
+            f.gui.guarded_paste_text(&mut f.win, SAFE.to_owned());
+
+            assert!(!f.win.paste_dialog.is_open());
+            assert_eq!(f.tab_received(), ls_per_pane());
+            assert_eq!(
+                received(&f.other_tab.1),
+                Vec::<Vec<u8>>::new(),
+                "a pane of another tab gets nothing"
+            );
+        }
+
+        #[test]
+        fn without_broadcast_a_paste_reaches_only_the_active_pane() {
+            let mut f = Fixture::new();
+
+            f.gui.guarded_paste_text(&mut f.win, SAFE.to_owned());
+
+            let [active, plain, raw, eight_bit] = f.tab_received();
+            assert_eq!(active, vec![b"\x1b[200~ls\x1b[201~".to_vec()]);
+            assert!(plain.is_empty() && raw.is_empty() && eight_bit.is_empty());
+            assert_eq!(received(&f.other_tab.1), Vec::<Vec<u8>>::new());
+        }
+
+        #[test]
+        fn a_bypassed_paste_fans_out_without_the_guard() {
+            let mut f = Fixture::new();
+            f.set_broadcast(0);
+
+            FreminalGui::send_paste_to_active_pane(&f.win, FLAGGED.to_owned());
+
+            let [active, plain, raw, eight_bit] = f.tab_received();
+            assert_eq!(active, vec![b"\x1b[200~echo a\necho b\n\x1b[201~".to_vec()]);
+            assert_eq!(plain, active);
+            assert_eq!(raw, vec![b"echo a\necho b\n".to_vec()]);
+            assert_eq!(
+                eight_bit,
+                vec![b"\x9b200~echo a\necho b\n\x9b201~".to_vec()]
+            );
+            assert_eq!(received(&f.other_tab.1), Vec::<Vec<u8>>::new());
+        }
+
+        #[test]
+        fn a_flagged_paste_opens_one_dialog_and_sends_nothing_until_confirmed() {
+            let mut f = Fixture::new();
+            f.set_broadcast(0);
+
+            f.gui.guarded_paste_text(&mut f.win, FLAGGED.to_owned());
+
+            assert!(f.win.paste_dialog.is_open());
+            assert_eq!(f.tab_received(), nothing_received());
+
+            // A second paste while the dialog is open is ignored, not queued.
+            f.gui.guarded_paste_text(&mut f.win, SAFE.to_owned());
+            assert_eq!(f.tab_received(), nothing_received());
+            assert_eq!(received(&f.other_tab.1), Vec::<Vec<u8>>::new());
+        }
+
+        #[test]
+        fn a_confirmed_paste_reaches_the_target_and_the_other_panes_of_its_tab() {
+            let mut f = Fixture::new();
+            f.set_broadcast(0);
+            // The target is not the active pane: focus moved while the dialog
+            // was open.
+            let target = f.target_in_tab(0, f.raw.0);
+
+            FreminalGui::send_paste_to_target(&f.win, target, SAFE.to_owned());
+
+            assert_eq!(f.tab_received(), ls_per_pane());
+            assert_eq!(received(&f.other_tab.1), Vec::<Vec<u8>>::new());
+        }
+
+        #[test]
+        fn a_confirmed_paste_uses_the_broadcast_state_at_send_time() {
+            let f = Fixture::new();
+            let target = f.target_in_tab(0, f.raw.0);
+
+            FreminalGui::send_paste_to_target(&f.win, target, SAFE.to_owned());
+
+            let [active, plain, raw, eight_bit] = f.tab_received();
+            assert_eq!(raw, vec![b"ls".to_vec()]);
+            assert!(active.is_empty() && plain.is_empty() && eight_bit.is_empty());
+        }
+
+        #[test]
+        fn a_confirmed_paste_never_fans_out_into_another_tab() {
+            let mut f = Fixture::new();
+            // Broadcast is on for tab 0 only; the paste targets tab 1.
+            f.set_broadcast(0);
+            let target = f.target_in_tab(1, f.other_tab.0);
+
+            FreminalGui::send_paste_to_target(&f.win, target, SAFE.to_owned());
+
+            assert_eq!(f.tab_received(), nothing_received());
+            assert_eq!(
+                received(&f.other_tab.1),
+                vec![b"ls".to_vec()],
+                "the target pane's tab has broadcast off: only the target"
+            );
+        }
+
+        #[test]
+        fn a_confirmed_paste_to_a_closed_target_is_dropped() {
+            let mut f = Fixture::new();
+            f.set_broadcast(0);
+            let gone = PaneIdGenerator::new(900).next_id();
+            let target = f.target_in_tab(0, gone);
+
+            FreminalGui::send_paste_to_target(&f.win, target, SAFE.to_owned());
+
+            assert_eq!(f.tab_received(), nothing_received());
+        }
+
+        #[test]
+        fn destinations_put_the_source_first_and_exclude_other_tabs() {
+            let mut f = Fixture::new();
+            f.set_broadcast(0);
+            let tab = f.win.tabs.active_tab();
+
+            let ids: Vec<PaneId> = paste_destinations(tab, f.raw.0)
+                .into_iter()
+                .map(|pane| pane.id)
+                .collect();
+
+            assert_eq!(ids.first(), Some(&f.raw.0));
+            assert_eq!(ids.len(), 4);
+            assert!(!ids.contains(&f.other_tab.0));
+            assert!(paste_destinations(tab, f.other_tab.0).is_empty());
+        }
     }
 }

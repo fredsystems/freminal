@@ -415,29 +415,6 @@ impl BroadcastTarget {
         };
         (target, rx)
     }
-
-    /// Send already-encoded bytes to this target's PTY as they are.
-    fn send_raw(&self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        send_or_log!(
-            self.input_tx,
-            InputEvent::Key(bytes.to_vec()),
-            "Failed to broadcast input to a pane"
-        );
-    }
-}
-
-/// Send an already-framed mouse report to every broadcast target as it is.
-///
-/// A report is not a key event, so the targets' key encoders play no part: the
-/// bytes are the active pane's own encoding of its own mouse mode, and a
-/// target in a different mouse mode or encoding receives them regardless.
-pub(super) fn broadcast_mouse_report(targets: &[BroadcastTarget], report: &[u8]) {
-    for target in targets {
-        target.send_raw(report);
-    }
 }
 
 /// Emit the keyboard-input recording event for `encoded`, named after what the
