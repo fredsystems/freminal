@@ -31,6 +31,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Planned     | 155 (windowing scheduler)      |
 | 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | In progress | 154 (shared files)             |
+| 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | Planned     | 158 (same lane)                |
 
 ## Activation record (2026-11-21)
 
@@ -79,7 +80,7 @@ Lane B: 135 part A ─► 137.1–137.4 ─► 152 ─► 137 K2–K14 ───
                                       └──► 153 ─► 136 + 135 part B (after 134 merges)
 Lane C: 155 ─► 154 (after `main` is merged in)
 Quiet slots: 156 Phase 1 ─► 156 Phase 2 (decomposed from its findings)
-After 155 merges: 157; after 154: 158
+After 155 merges: 157; after 154: 158; after 158: 159
 ```
 
 Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
@@ -116,6 +117,7 @@ Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
 | `task-156/steady-load-cpu`       | 156                          |
 | `task-157/hidden-window-replies` | 157 (after 155 merges)       |
 | `task-158/hidden-tab-sizing`     | 158 (after 154)              |
+| `task-159/gui-reflow-anchors`    | 159 (after 158)              |
 
 ---
 
@@ -7361,3 +7363,25 @@ Decomposed when it starts (Lane C, after Task 154 merges; it shares `app_impl.rs
    match; during a drag hidden panes receive at most one resize; at most K resizes are in flight;
    switching to a queued tab resizes it first; switching to a sized tab sends no resize. Measure a
    simulated drag with many hidden panes (`freminal-bench-table` / `performance-benchmarks`).
+
+## Task 159 — GUI anchors follow a reflow (from 136.C16)
+
+**Goal.** When a width change reflows the buffer, the GUI's row anchors move with the text: the
+selection, the last click and the context-menu target. Added to v0.13.1 on 2026-12-07
+(maintainer decision), from the Task 136 audit entry 136.C16.
+
+**Finding (136.C16, see that entry for file:line evidence).** The buffer translates its own anchors
+through `ReflowRemap` at reflow time (prompt marks, command blocks, placements, the saved cursor).
+The GUI's selection, last click and context-menu cell hold row numbers but never receive a remap:
+after a width change their numbers fall below the new `row_base`, `SelectionState::reconcile`
+clears or clamps the selection, and the other two have no reconcile step. This predates v0.13.1 and
+contradicts `freminal-row-addressing` and `DESIGN_DECISIONS.md`.
+
+**Approach (decided at decomposition).** Carry the remap from the buffer to the GUI with the
+snapshot (the handler's take/pending path stays for this, per the 136.C11 withdrawal), and apply it
+to every GUI-side logical anchor before use. `freminal-row-addressing` and `freminal-architecture`
+apply (the GUI reads snapshots; nothing new is shared).
+
+**Placement.** Lane C, after Task 158 (same resize area). Decomposed when it starts. Tests:
+a selection, a last click and a context-menu target each survive a width change at the right
+cells, in both directions.
