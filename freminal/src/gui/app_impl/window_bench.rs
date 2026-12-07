@@ -6,7 +6,9 @@
 //! A narrow, hidden seam that exists only so benchmarks can time two
 //! per-window decisions `update()` and the pointer path run: staging the
 //! chrome-damage snapshot on a frame that changed nothing, and the
-//! pointer-motion repaint gate for one `CursorMoved`.
+//! pointer-motion repaint gate for one `CursorMoved`. A second fixture,
+//! [`HiddenSizingFixture`], does the same for the hidden-pane sizing every
+//! frame runs.
 //!
 //! Both read a real `PerWindowState` and call private functions of
 //! `app_impl`, so the seam is a child of `app_impl`. [`WindowFixture`] builds
@@ -37,6 +39,28 @@
 //!   it, and that test must keep passing. The toast
 //!   stack is assumed empty and no resize overlay is showing.
 //!
+//! # What [`HiddenSizingFixture`] covers
+//!
+//! It builds a `TabManager` of PTY-less panes (split trees, with their input
+//! receivers kept) and a real `HiddenSizing`, and exposes three timed
+//! operations:
+//!
+//! * [`HiddenSizingFixture::steady_frame`] is one `HiddenSizing::frame` in
+//!   which nothing changed: targets for every hidden pane, the comparison with
+//!   the last set, and a poll of the scheduler. This runs every frame.
+//! * [`HiddenSizingFixture::drag`] is a whole simulated drag: 120 frames at
+//!   different widths, the settle wait, then frames until every dispatched
+//!   resize has been answered. The PTY thread's answer is a snapshot stored
+//!   at the grid the pane was sent, so the timed work includes the simulated
+//!   round trip. Each drag runs the other way from the last, so every one has
+//!   work to do.
+//! * [`HiddenSizingFixture::active_grid_cells`] is the active pane loop's grid
+//!   computation for one tab, the cost the shared grid functions add to a
+//!   frame that was always paid.
+//!
+//! The batch size is `HiddenSizing::new()`'s, which depends on the machine's
+//! core count, so a drag's frame count differs between machines.
+//!
 //! # Why the window is built here and not by the test fixtures
 //!
 //! The existing window fixtures are `cfg(test)`. This module builds the
@@ -61,16 +85,23 @@
 //! contents may change whenever a benchmark needs them to.
 
 use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use crossbeam_channel::Receiver;
 use freminal_common::buffer_states::pointer_shape::PointerShape;
 use freminal_common::config::Config;
+use freminal_common::geometry::{Rect, point};
+use freminal_terminal_emulator::io::InputEvent;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use super::{ChromeSignalInputs, classify_selecting_panes, resolve_pointer_observations};
 use crate::gui::chrome_damage::{self, ChromeSignals};
 use crate::gui::frame_damage::PaneDamageInput;
 use crate::gui::geometry_interop;
+use crate::gui::hidden_resize::SETTLE_DELAY;
+use crate::gui::hidden_sizing::{FontSizes, HiddenSizing};
+use crate::gui::pane_grid::{PaneGridMetrics, pane_content_rect, pane_grid, tab_pane_layout};
 use crate::gui::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
 use crate::gui::pointer_motion::{
     self, PaneHoverTargets, PointerMotionInputs, animation_in_flight_composed,
@@ -78,7 +109,7 @@ use crate::gui::pointer_motion::{
 };
 use crate::gui::published_frame_state::PanePointerReportInputs;
 use crate::gui::renderer::{PaneFrameDamage, WindowPostRenderer};
-use crate::gui::tabs::{Tab, TabId};
+use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::{FreminalTerminalWidget, PaneRenderCache, new_render_state};
 use crate::gui::title_stack::TitleStack;
 use crate::gui::view_state::ViewState;
@@ -432,14 +463,20 @@ const fn quiet_inputs() -> ChromeSignalInputs {
 /// A pane with no PTY behind it: its channel ends are dropped, its snapshot is
 /// the empty one, and nothing in it is selecting or showing a popup.
 fn make_pane(id: PaneId) -> Pane {
-    let (input_tx, _input_rx) = crossbeam_channel::unbounded();
+    make_pane_with_input(id).0
+}
+
+/// [`make_pane`], also returning the receiving end of the pane's input
+/// channel so the caller can read what the window sends it.
+fn make_pane_with_input(id: PaneId) -> (Pane, Receiver<InputEvent>) {
+    let (input_tx, input_rx) = crossbeam_channel::unbounded();
     let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
     let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
     let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded(1);
     let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
     let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
 
-    Pane {
+    let pane = Pane {
         id,
         arc_swap: Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty())),
         reply_tx: Arc::new(input_tx.clone()),
@@ -464,6 +501,317 @@ fn make_pane(id: PaneId) -> Pane {
         child_pid: None,
         render_state: new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new()))),
         render_cache: PaneRenderCache::new(),
+    };
+    (pane, input_rx)
+}
+
+/// Cell size, in logical points, the hidden-sizing fixture measures grids in.
+const HIDDEN_CELL_LOGICAL: (f32, f32) = (8.0, 16.0);
+/// Cell size, in physical pixels, sent with every hidden-pane resize.
+const HIDDEN_CELL_PX: (usize, usize) = (8, 16);
+/// Font size every pane of the hidden-sizing fixture uses.
+const HIDDEN_FONT_SIZE: f32 = 14.0;
+/// Height of the central area in the hidden-sizing fixture, in logical points.
+const HIDDEN_CENTRAL_HEIGHT: f32 = 900.0;
+/// The narrow end of a simulated drag, in logical points.
+const HIDDEN_NARROW_WIDTH: f32 = 800.0;
+/// The wide end of a simulated drag, in logical points.
+const HIDDEN_WIDE_WIDTH: f32 = 1600.0;
+/// Frames in one simulated drag.
+const DRAG_FRAMES: u16 = 120;
+/// Time between two frames of a simulated drag (60 Hz).
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+/// Frames the settle phase may take before the fixture gives up; a queue that
+/// does not drain within this many frames is a bug, not a slow run.
+const SETTLE_FRAME_LIMIT: usize = 4096;
+
+/// The plain shape of the hidden-sizing window to build.
+#[derive(Debug, Clone, Copy)]
+pub struct HiddenSizingShape {
+    /// Number of tabs. The first is active; every other tab is hidden.
+    pub tabs: usize,
+    /// Number of panes in every tab, split alternately side by side and one
+    /// above the other.
+    pub panes_per_tab: usize,
+}
+
+/// Which way the next simulated drag moves the window's width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragDirection {
+    /// From the narrow width to the wide one.
+    Widen,
+    /// From the wide width back to the narrow one.
+    Narrow,
+}
+
+impl DragDirection {
+    /// The width this direction ends at.
+    const fn target_width(self) -> f32 {
+        match self {
+            Self::Widen => HIDDEN_WIDE_WIDTH,
+            Self::Narrow => HIDDEN_NARROW_WIDTH,
+        }
+    }
+
+    /// The direction of the drag after this one.
+    const fn reversed(self) -> Self {
+        match self {
+            Self::Widen => Self::Narrow,
+            Self::Narrow => Self::Widen,
+        }
+    }
+}
+
+/// What a simulated drag, or the settle that follows it, did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragOutcome {
+    /// Resizes sent to hidden panes.
+    pub resizes: usize,
+    /// Frames run after the drag itself until the queue was empty.
+    pub settle_frames: usize,
+}
+
+/// A hidden pane's input channel, kept so the fixture can see what the window
+/// sends it.
+struct PaneChannel {
+    /// The pane the channel belongs to.
+    pane: PaneId,
+    /// The receiving end of the pane's input channel.
+    input_rx: Receiver<InputEvent>,
+    /// Resizes read from it since the last [`HiddenSizingFixture`] reset.
+    resizes: usize,
+}
+
+/// A window of tabs of PTY-less panes and the hidden-pane sizing that keeps
+/// them at their real size, built once and driven repeatedly.
+///
+/// Every timed method calls the real [`HiddenSizing::frame`] with an injected
+/// clock; nothing is mocked. The fixture stands in for the two things around
+/// it: the PTY threads (a dispatched resize is read off the pane's input
+/// channel and answered by storing a snapshot at the requested grid) and the
+/// frame loop (the clock advances one frame interval per call).
+///
+/// The batch size is the machine's own, `HiddenSizing::new()`'s: half the
+/// available cores, between 1 and 8.
+pub struct HiddenSizingFixture {
+    /// The window's tabs; the first is active.
+    tabs: TabManager,
+    /// One channel per pane, in tab order then layout order.
+    channels: Vec<PaneChannel>,
+    /// The real hidden-pane sizing under measurement.
+    sizing: HiddenSizing,
+    /// The injected clock.
+    now: Instant,
+    /// The window's current width, in logical points.
+    width: f32,
+    /// Which way the next drag goes.
+    next_drag: DragDirection,
+}
+
+impl HiddenSizingFixture {
+    /// Build a window of `shape` at the narrow width and run the startup
+    /// sizing to the end, so the first timed operation starts from a settled
+    /// window.
+    ///
+    /// `None` if a split fails, which no benchmark can recover from.
+    #[must_use]
+    pub fn new(shape: HiddenSizingShape) -> Option<Self> {
+        let mut ids = PaneIdGenerator::new(0);
+        let mut channels = Vec::new();
+        let mut tabs: Option<TabManager> = None;
+        for offset in 0..shape.tabs {
+            let id = if offset == 0 {
+                TabId::first()
+            } else {
+                TabId::offset(u64::try_from(offset).ok()?)
+            };
+            let first_pane = ids.next_id();
+            let (pane, rx) = make_pane_with_input(first_pane);
+            channels.push(PaneChannel {
+                pane: first_pane,
+                input_rx: rx,
+                resizes: 0,
+            });
+            let mut tab = Tab::new(id, pane);
+            let mut last_pane = first_pane;
+            for split in 1..shape.panes_per_tab {
+                let new_pane = ids.next_id();
+                let (pane, rx) = make_pane_with_input(new_pane);
+                channels.push(PaneChannel {
+                    pane: new_pane,
+                    input_rx: rx,
+                    resizes: 0,
+                });
+                let direction = if split % 2 == 1 {
+                    SplitDirection::Horizontal
+                } else {
+                    SplitDirection::Vertical
+                };
+                tab.pane_tree
+                    .split_with_id(last_pane, direction, pane)
+                    .ok()?;
+                last_pane = new_pane;
+            }
+            match tabs.as_mut() {
+                None => tabs = Some(TabManager::new(tab)),
+                Some(manager) => manager.add_tab(tab),
+            }
+        }
+        let mut tabs = tabs?;
+        tabs.switch_to(0).ok()?;
+
+        let mut fixture = Self {
+            tabs,
+            channels,
+            sizing: HiddenSizing::new(),
+            now: Instant::now(),
+            width: HIDDEN_NARROW_WIDTH,
+            next_drag: DragDirection::Widen,
+        };
+        fixture.settle(fixture.width)?;
+        fixture.reset_counts();
+        Some(fixture)
+    }
+
+    /// The central area at `width`, tab bar excluded.
+    const fn central_rect(width: f32) -> Rect {
+        Rect::from_min_max(point(0.0, 0.0), point(width, HIDDEN_CENTRAL_HEIGHT))
+    }
+
+    /// The cell and gutter sizes every grid is measured in.
+    const fn metrics() -> PaneGridMetrics {
+        PaneGridMetrics {
+            logical_char_w: HIDDEN_CELL_LOGICAL.0,
+            logical_char_h: HIDDEN_CELL_LOGICAL.1,
+            gutter_inset_logical: 0.0,
+        }
+    }
+
+    /// Advance the clock one frame interval and run one frame of hidden-pane
+    /// sizing at `width`. Returns the instant the window asked to be woken at.
+    fn frame(&mut self, width: f32) -> Option<Instant> {
+        self.now = self.now.checked_add(FRAME_INTERVAL).unwrap_or(self.now);
+        self.sizing.frame(
+            &mut self.tabs,
+            self.now,
+            Self::central_rect(width),
+            &Self::metrics(),
+            HIDDEN_CELL_PX,
+            FontSizes {
+                base: HIDDEN_FONT_SIZE,
+                active: HIDDEN_FONT_SIZE,
+            },
+        )
+    }
+
+    /// Read every resize sent to a pane since the last read, publish a
+    /// snapshot at each one's grid (the PTY thread's answer), and return how
+    /// many there were.
+    fn complete_dispatched(&mut self) -> usize {
+        let mut found = 0;
+        for channel in &mut self.channels {
+            let mut latest = None;
+            for event in channel.input_rx.try_iter() {
+                if let InputEvent::Resize(cols, rows, _, _) = event {
+                    channel.resizes = channel.resizes.saturating_add(1);
+                    found += 1;
+                    latest = Some((cols, rows));
+                }
+            }
+            let Some((cols, rows)) = latest else {
+                continue;
+            };
+            let Some(pane) = self
+                .tabs
+                .iter()
+                .find_map(|tab| tab.pane_tree.find(channel.pane))
+            else {
+                continue;
+            };
+            let mut snapshot = TerminalSnapshot::empty();
+            snapshot.term_width = cols;
+            snapshot.term_height = rows;
+            pane.arc_swap.store(Arc::new(snapshot));
+        }
+        found
+    }
+
+    /// Run frames at `width`, answering every dispatched resize, until the
+    /// scheduler asks for no wake-up and a frame sent nothing.
+    fn settle(&mut self, width: f32) -> Option<DragOutcome> {
+        let mut resizes = 0;
+        for settle_frames in 1..=SETTLE_FRAME_LIMIT {
+            let wake = self.frame(width);
+            let found = self.complete_dispatched();
+            resizes += found;
+            if wake.is_none() && found == 0 {
+                return Some(DragOutcome {
+                    resizes,
+                    settle_frames,
+                });
+            }
+        }
+        None
+    }
+
+    /// Forget the resizes counted so far.
+    fn reset_counts(&mut self) {
+        for channel in &mut self.channels {
+            channel.resizes = 0;
+        }
+    }
+
+    /// One frame in which nothing changed: the per-frame cost of hidden-pane
+    /// sizing. Returns the instant the window asked to be woken at, if any.
+    pub fn steady_frame(&mut self) -> Option<Instant> {
+        self.frame(self.width)
+    }
+
+    /// A whole simulated drag: [`DRAG_FRAMES`] frames, each at a different
+    /// width, from the window's current width to the other end of its range
+    /// (alternating wide and narrow, so every drag moves every grid); then the
+    /// settle wait; then frames until every dispatched resize has been
+    /// answered and the queue is empty.
+    ///
+    /// Counts the simulated PTY threads' side of every resize too, so the
+    /// measurement covers the whole round trip. `None` if the queue never
+    /// drains.
+    pub fn drag(&mut self) -> Option<DragOutcome> {
+        let from = self.width;
+        let to = self.next_drag.target_width();
+        for step in 1..=DRAG_FRAMES {
+            let progress = f32::from(step) / f32::from(DRAG_FRAMES);
+            let width = (to - from).mul_add(progress, from);
+            self.frame(width);
+        }
+        self.width = to;
+        self.next_drag = self.next_drag.reversed();
+        self.now = self.now.checked_add(SETTLE_DELAY).unwrap_or(self.now);
+        self.settle(to)
+    }
+
+    /// The active tab's grid computation as the active pane loop runs it:
+    /// lay the tab out, then for each pane its content rectangle and grid.
+    /// Returns the total number of cells, so the work cannot be elided.
+    #[must_use]
+    pub fn active_grid_cells(&self) -> usize {
+        let central = Self::central_rect(self.width);
+        let metrics = Self::metrics();
+        let layout = tab_pane_layout(self.tabs.active_tab(), central);
+        layout
+            .panes
+            .iter()
+            .map(|(_, pane_rect)| {
+                let content = pane_content_rect(
+                    *pane_rect,
+                    central,
+                    layout.multiplicity,
+                    layout.border_width,
+                );
+                let grid = pane_grid(content, &metrics);
+                grid.cols.saturating_mul(grid.rows)
+            })
+            .fold(0, usize::saturating_add)
     }
 }
 
@@ -473,6 +821,7 @@ mod tests {
     //! the same state, so the seam cannot drift from production.
     use super::*;
     use crate::gui::chrome_damage::{ChromeLayoutSample, TabBarSample};
+    use crate::gui::pane_grid::tab_pane_grids;
     use crate::gui::test_support::gui_with_windows;
     use freminal_windowing::{App, PointerMotionPositions, WindowId};
 
@@ -562,6 +911,159 @@ mod tests {
             &quiet_inputs(),
         );
         signals
+    }
+
+    const HIDDEN_SHAPE: HiddenSizingShape = HiddenSizingShape {
+        tabs: 5,
+        panes_per_tab: 4,
+    };
+
+    fn hidden_fixture() -> HiddenSizingFixture {
+        HiddenSizingFixture::new(HIDDEN_SHAPE).expect("the window builds")
+    }
+
+    /// Every pane of every hidden tab.
+    fn hidden_panes(fixture: &HiddenSizingFixture) -> Vec<&Pane> {
+        fixture
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != fixture.tabs.active_index())
+            .flat_map(|(_, tab)| tab.pane_tree.iter_panes().expect("the tree has panes"))
+            .collect()
+    }
+
+    /// The grid `pane` was last sent and the grid its snapshot reports.
+    fn sent_and_observed(pane: &Pane) -> ((usize, usize), (usize, usize)) {
+        let snapshot = pane.arc_swap.load();
+        (
+            pane.view_state.last_sent_size,
+            (snapshot.term_width, snapshot.term_height),
+        )
+    }
+
+    /// What the real grid functions give every hidden pane at the fixture's
+    /// current width.
+    fn expected_hidden_grids(fixture: &HiddenSizingFixture) -> Vec<(PaneId, (usize, usize))> {
+        let central = HiddenSizingFixture::central_rect(fixture.width);
+        fixture
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != fixture.tabs.active_index())
+            .flat_map(|(_, tab)| {
+                tab_pane_grids(tab, central, &HiddenSizingFixture::metrics())
+                    .into_iter()
+                    .map(|(id, grid)| (id, (grid.cols, grid.rows)))
+            })
+            .collect()
+    }
+
+    /// The drag the benchmark times does what the real behaviour is: every
+    /// hidden pane is sent exactly one resize, to the final grid, and the
+    /// queue is empty afterwards. A second drag goes the other way and does
+    /// the same, so a repeated timed operation always has work to do.
+    #[test]
+    fn a_simulated_drag_resizes_every_hidden_pane_once_to_the_final_grid() {
+        let mut fixture = hidden_fixture();
+        let hidden = hidden_panes(&fixture).len();
+        assert_eq!(hidden, 16, "four hidden tabs of four panes");
+        assert!(
+            fixture.channels.iter().all(|channel| channel.resizes == 0),
+            "construction leaves the counts at zero"
+        );
+
+        for expected_width in [HIDDEN_WIDE_WIDTH, HIDDEN_NARROW_WIDTH, HIDDEN_WIDE_WIDTH] {
+            let before = expected_hidden_grids(&fixture);
+            let outcome = fixture.drag().expect("the queue drains");
+            assert!((fixture.width - expected_width).abs() < f32::EPSILON);
+            let after = expected_hidden_grids(&fixture);
+            assert!(
+                before
+                    .iter()
+                    .zip(&after)
+                    .all(|((_, from), (_, to))| from != to),
+                "every drag moves every hidden grid, so there is work to do"
+            );
+
+            assert_eq!(outcome.resizes, hidden, "one resize per hidden pane");
+            for channel in &fixture.channels {
+                let on_active_tab = fixture
+                    .tabs
+                    .active_tab()
+                    .pane_tree
+                    .find(channel.pane)
+                    .is_some();
+                let expected = usize::from(!on_active_tab);
+                assert_eq!(
+                    channel.resizes, expected,
+                    "pane {} received {} resizes",
+                    channel.pane, channel.resizes
+                );
+            }
+            for (id, grid) in after {
+                let pane = fixture
+                    .tabs
+                    .iter()
+                    .find_map(|tab| tab.pane_tree.find(id))
+                    .expect("the pane exists");
+                assert_eq!(
+                    sent_and_observed(pane),
+                    (grid, grid),
+                    "pane {id} ends at the final grid, sent and observed"
+                );
+            }
+            assert!(
+                fixture.steady_frame().is_none(),
+                "the scheduler is idle: nothing waiting, nothing in flight"
+            );
+            assert_eq!(fixture.complete_dispatched(), 0);
+            fixture.reset_counts();
+        }
+    }
+
+    /// A frame in which nothing changed sends nothing and asks for no wake-up,
+    /// which is what makes it the every-frame cost.
+    #[test]
+    fn a_steady_hidden_sizing_frame_sends_nothing_and_asks_for_no_wake() {
+        let mut fixture = hidden_fixture();
+
+        for _ in 0..3 {
+            assert!(fixture.steady_frame().is_none());
+            assert_eq!(fixture.complete_dispatched(), 0);
+        }
+    }
+
+    #[test]
+    fn the_hidden_sizing_window_has_the_requested_tabs_and_panes() {
+        let fixture = hidden_fixture();
+
+        assert_eq!(fixture.tabs.tab_count(), 5);
+        assert_eq!(fixture.tabs.active_index(), 0);
+        assert_eq!(fixture.channels.len(), 20);
+        assert!(
+            fixture
+                .tabs
+                .iter()
+                .all(|tab| tab.pane_tree.pane_count().expect("the tree has panes") == 4)
+        );
+    }
+
+    #[test]
+    fn the_active_grid_computation_covers_every_cell_of_the_active_tab() {
+        let fixture = hidden_fixture();
+        let central = HiddenSizingFixture::central_rect(fixture.width);
+        let expected: usize = tab_pane_grids(
+            fixture.tabs.active_tab(),
+            central,
+            &HiddenSizingFixture::metrics(),
+        )
+        .into_iter()
+        .map(|(_, grid)| grid.cols * grid.rows)
+        .sum();
+
+        assert_eq!(fixture.active_grid_cells(), expected);
+        assert!(expected > 0);
     }
 
     #[test]

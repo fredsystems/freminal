@@ -7635,15 +7635,26 @@ callback (needs a live event loop), so they use the fallback: `new_window_spawn_
 
 #### 158.7 — Measure a simulated drag with many hidden panes
 
-Scope: `freminal/src/gui/app_impl/window_bench.rs`, a new bench file
-`freminal/benches/hidden_resize_bench.rs`, `freminal/Cargo.toml` (`[[bench]]`),
-`.opencode/skills/freminal-bench-table/SKILL.md` (catalog row). What: a benchmark that runs the
-per-frame scheduler work of 158.5 (target computation + retarget + poll) on a window fixture with
-16 tabs × 4 panes across a 120-frame simulated drag and a settle, plus a single-tab baseline
-(`hidden_resize/drag_16x4`, `hidden_resize/drag_1x1`). Capture before/after on the hot paths the
-task touches (`instanced_*` unaffected; `chrome`, `layout`) per `performance-benchmarks`, 5% gate,
-two clean runs, in a quiet slot granted by the orchestrator. Deliverable: the bench and the
-recorded numbers here. Prohibitions: no tolerance loosening; a confirmed regression is a stop.
+Scope: `freminal/src/gui/app_impl/window_bench.rs` (a `#[doc(hidden)]` seam for `HiddenSizing`,
+in the existing seam's style), new `freminal/benches/hidden_sizing_bench.rs`, `freminal/Cargo.toml`
+(`[[bench]]`), `.opencode/skills/freminal-bench-table/SKILL.md` (catalog rows). What: a seam
+(`HiddenSizingFixture`) that builds a `TabManager` of `T` tabs × `P` PTY-less panes (split
+trees) plus a `HiddenSizing`, and exposes three timed operations that call the real
+`HiddenSizing::frame` with an injected clock: one steady frame (nothing changed: the every-frame
+cost), a whole simulated drag (120 frames, each with a different central rect, then the settle,
+then every dispatched pane's completion simulated by publishing a snapshot at its target, frame by
+frame, until the queue is empty), and the active-loop grid computation for one tab
+(`tab_pane_layout` + `pane_content_rect` + `pane_grid` per pane). Bench group `hidden_sizing`
+with IDs `steady/1x1`, `steady/16x4`, `drag/16x4`, `active_grid/4`. Capture (quiet slot, after
+the orchestrator's GO): the new group on the branch (two clean runs), and the existing per-frame
+window groups `chrome_frame_record` and `chrome` before (branch base `3ae7bca8`) and after, 5%
+gate, two clean runs; record all numbers here and state the steady-frame cost as a share of a
+16.7 ms frame. Deliverable: the seam, the bench, the catalog rows, then the recorded numbers.
+Prohibitions: no tolerance loosening; a confirmed regression is a stop; no production change.
+
+**Bench code done (2026-12-07).** `HiddenSizingFixture` in `window_bench.rs` (with tests that the
+drag resizes every hidden pane exactly once to the final grid), `benches/hidden_sizing_bench.rs`,
+catalog rows. K on the capture machine is 8 (32 cores). Numbers: pending the quiet-slot capture.
 
 #### 158.8 — Cleanup entries assigned to this task
 
@@ -7717,9 +7728,10 @@ because the function needs a `WindowHandle` (a live event loop). A call site pas
 instead would make a restored session's first pane miss `--hold` (or hold every first pane of
 later layout windows) with no failing test. Scope of fix: a test that drives
 `build_window_from_pending_layout` (or `on_window_created`) for the first and a later window and
-reads the 158.6 spawn recorder. Approach: the 137.5 `ShowHarness`, which builds windows without a
-real event loop, once it exists. Verification: the test fails when the hand-off is replaced by
-either constant. Scheduled: Task 137 Phase 2, with 137.5.
+reads the 158.6 spawn recorder. Approach: a harness that builds windows without a real event loop
+(137.5's `ShowHarness`, or a window-creation seam). Verification: the test fails when the hand-off is replaced by
+either constant. Scheduled: Task 159 — use 137.5's ShowHarness if Task 137 has merged by then,
+otherwise a window-creation seam.
 
 #### 158.C3 — Hidden panes with their own font zoom are not pre-sized
 
