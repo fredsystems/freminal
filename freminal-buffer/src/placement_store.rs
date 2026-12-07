@@ -830,11 +830,16 @@ impl PlacementStore {
     /// descendants breadth-first. Does not touch the generation: callers do,
     /// once per operation.
     ///
-    /// One pass over the placements builds a parent-to-children index, and only
-    /// when some placement is relative at all; otherwise there is nothing to
-    /// cascade to and no child lookup happens. The cost is therefore
+    /// With no roots there is nothing to remove, so it returns at once without
+    /// looking at the placements. Otherwise one pass over every placement
+    /// builds a parent-to-children index (it holds an entry only for each
+    /// placement that is relative to another placement), and the removals
+    /// then look their children up in it. The cost is therefore
     /// O(placements + removed) per call, not per removal.
     fn cascade_remove(&mut self, roots: Vec<PlacementInstance>) -> Vec<Placement> {
+        if roots.is_empty() {
+            return Vec::new();
+        }
         let mut children: HashMap<PlacementInstance, Vec<PlacementInstance>> = HashMap::new();
         for placement in self.placements.values() {
             if let PlacementAnchor::RelativeToPlacement { parent, .. } = placement.anchor {
@@ -3114,5 +3119,21 @@ mod tests {
 
         assert_eq!(store.cell_owned_len(), 0);
         assert_count_matches(&store);
+    }
+
+    #[test]
+    fn cascade_remove_with_no_roots_removes_nothing_and_leaves_the_generation() {
+        let mut store = PlacementStore::new();
+        let parent = put(1, 1, abs(0, 0));
+        let parent_instance = parent.instance;
+        insert_ok(&mut store, parent);
+        insert_ok(&mut store, put(2, 1, rel(parent_instance, 0, 0)));
+        let before = store.generation();
+
+        let removed = store.cascade_remove(Vec::new());
+
+        assert_eq!(removed, Vec::new());
+        assert_eq!(store.generation(), before);
+        assert_eq!(store.iter().count(), 2, "nothing was removed");
     }
 }
