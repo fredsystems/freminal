@@ -6043,15 +6043,15 @@ mode, when the modifiers are exactly Ctrl, Alt or Ctrl+Alt, the key is not a leg
 and its base-layout key (the key at the same position on the US layout) is one, the base-layout
 key is encoded instead; every other case is `CSI <code point>;<m>u`. freminal follows it fully:
 
-| Key (Russian layout, physical `c`) | Bytes        |
-| ---------------------------------- | ------------ |
-| Ctrl+с                             | `0x03`       |
-| Ctrl+Alt+с                         | `ESC 0x03`   |
-| Alt+с                              | `ESC c`      |
+| Key (Russian layout, physical `c`) | Bytes         |
+| ---------------------------------- | ------------- |
+| Ctrl+с                             | `0x03`        |
+| Ctrl+Alt+с                         | `ESC 0x03`    |
+| Alt+с                              | `ESC c`       |
 | Ctrl+Shift+с                       | `CSI 1089;6u` |
 | Super+с                            | `CSI 1089;9u` |
-| Ctrl+ä, no ASCII base-layout key   | `CSI 228;5u` |
-| Alt+ä, no ASCII base-layout key    | `CSI 228;3u` |
+| Ctrl+ä, no ASCII base-layout key   | `CSI 228;5u`  |
+| Alt+ä, no ASCII base-layout key    | `CSI 228;3u`  |
 | Alt+Shift+non-ASCII                | `CSI <cp>;4u` |
 
 This partly reverses Task 147.24's legacy Alt + non-ASCII rule (`ESC` + the typed text). With
