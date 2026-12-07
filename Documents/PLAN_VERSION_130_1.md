@@ -9255,8 +9255,9 @@ surfaces). Builds:
 
 - **before**: integration branch `v0.13.1-conformance` at `117cd0df` (the commit this task's
   branch was cut from);
-- **after**: `task-157/hidden-window-replies` at the commit that completes 157.4 (named in
-  157.4's done note), or any later commit on the branch.
+- **after**: `task-157/hidden-window-replies` at its head once the final-review fixes are
+  committed (157.4 is `c00e9dc1`; the review fixes refine the pre-first-frame and title
+  behaviour that checks A and B exercise, so use the head, not `c00e9dc1`).
 
 Steps, once per build:
 
@@ -9349,7 +9350,8 @@ order; a dead last pane requests a close; a command-finished event routes as unf
 the windowing layer says unfocused; the reply bound is unchanged (replies still go through
 `send_gui_reply`). After-capture of 157.3 at GO; 5% gate.
 
-Done: `viewport_effects.rs` (`ViewportFacts`, read once per frame under one egui lock by
+Done (`c00e9dc1`, the "after" build for 157.1; the final-review fixes refine it):
+`viewport_effects.rs` (`ViewportFacts`, read once per frame under one egui lock by
 `refresh_from_ui` into the window's remembered facts; `ViewportEffect`; `PendingViewportEffects`,
 capped at 256, a full queue drops the oldest effect the new one overrides, else the oldest);
 `handle_window_manipulation` and `drain_window_manipulation_commands` take facts and an effects
@@ -9410,6 +9412,33 @@ fixed. The maintainer's run of the 157.1 procedure on the after build is outstan
   (checks A-E plus the X11 control) on the "before" and "after" builds and records the result
   here. Verification: every check as "Expected" in 157.1. Scheduled: the maintainer, before
   `task-157/hidden-window-replies` merges into `v0.13.1-conformance`.
+- **157.C3** — OS window title and bell user-attention produced while a window is hidden were
+  applied only when it was next shown (useless for attention; a stale taskbar title). Surface:
+  final review (R6). Fix: a generic `WindowHandle::request_user_attention`; the frameless pass
+  applies a title at once through `WindowHandle::set_title` (and still queues it for egui's
+  state) and user attention at once instead of queueing it. Verification: tests for both.
+  Scheduled: this task, with the final-review fixes. Fixed with them: `UserAttention`,
+  `WindowHandle::request_user_attention`, `settle_frameless_effects` over a `FramelessHost`.
+
+#### Final review (adversarial, whole branch) — findings and dispositions
+
+| #   | Severity   | Finding                                                        | Disposition                                     |
+| --- | ---------- | -------------------------------------------------------------- | ----------------------------------------------- |
+| R1  | should-fix | Frameless-pass tests could reach the real notification service | Fixed: injectable sink, recording sink in tests |
+| R2  | should-fix | Before the first frame, size queries answered `0;0`            | Fixed (a): no window-command drain before facts |
+| R3  | should-fix | Title queries stale while hidden after a title change          | Fixed: the pass's last title folded into facts  |
+| R4  | should-fix | Windowing wiring (`RequestClose`, hook selection) untested     | Fixed: pure helpers with tests                  |
+| R5  | nit        | OSC 99 activation raise can repaint the window itself          | Fixed: documented as the one-shot exception     |
+| R6  | nit        | Title / user attention from a hidden window wait for a frame   | 157.C3, fixed in this task                      |
+| R7  | nit        | Stale function names in `window_bench.rs` docs                 | Fixed                                           |
+| R8  | nit        | Early-return comment describes one build's codegen             | Fixed: durable reason only                      |
+| R9  | nit        | `is_minimized` sampled on every `Resized` (X11 round trip)     | Fixed: sampled where it is consumed             |
+| R10 | nit        | Trait doc hard-codes 50 ms twice                               | Fixed                                           |
+| R11 | nit        | `on_frame_withheld` shim untested                              | Fixed: `withheld_frame_pass` over the host seam |
+| R12 | nit        | Docs imply `FollowUpFrame` delivers owed frames                | Fixed: wording (behaviour kept)                 |
+| R13 | nit        | 157.1 "after" build names no commit                            | Fixed: `c00e9dc1` named; 157.1 uses the head    |
+| R14 | nit        | `MASTER_PLAN.md` still `Planned` for Task 157                  | Orchestrator's (status at merge, by rule)       |
+| R15 | nit        | Uneven doc-comment line breaks                                 | Fixed                                           |
 
 ## Task 158 — Hidden tabs are kept at their real size (first tab-switch flash)
 

@@ -345,7 +345,7 @@ pub trait App {
     fn on_close_requested(&mut self, window_id: WindowId) -> bool;
 
     /// Called when the windowing layer asked for a frame for this window and
-    /// none arrived within 50 ms.
+    /// none arrived within a short interval (currently 50 ms).
     ///
     /// Some platforms withhold frames from a hidden or occluded window (on
     /// Wayland the compositor never sends the frame callback a redraw waits
@@ -353,7 +353,7 @@ pub trait App {
     /// as the window stays hidden. This hook is where the app does the work
     /// that must not wait for a frame and needs no egui pass.
     ///
-    /// It is called at most once per 50 ms interval per window, and only
+    /// It is called at most once per that interval per window, and only
     /// while repaint requests keep arriving without a frame: a window that
     /// receives frames normally, or no requests at all, never sees it. The
     /// next call needs a new repaint request that goes unanswered in turn.
@@ -835,6 +835,18 @@ pub enum WindowMinimizedState {
     NotMinimized,
 }
 
+/// How strongly a window asks the user's attention (a taskbar flash, a dock
+/// bounce) through [`WindowHandle::request_user_attention`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserAttention {
+    /// A request that is easy to ignore.
+    Informational,
+    /// A request that is hard to ignore.
+    Critical,
+    /// Cancel an earlier request.
+    Reset,
+}
+
 /// Handle for requesting window operations from the [`App`].
 ///
 /// Passed by reference during event loop callbacks. Operations are queued
@@ -895,6 +907,15 @@ impl WindowHandle<'_> {
         self.pending_ops
             .borrow_mut()
             .push(WindowOp::RequestRepaintAfter(id, delay));
+    }
+
+    /// Ask the user's attention to a window (a taskbar flash, a dock bounce),
+    /// as a window that is not in front or not visible would, or cancel an
+    /// earlier request with [`UserAttention::Reset`].
+    pub fn request_user_attention(&self, id: WindowId, kind: UserAttention) {
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::RequestUserAttention(id, kind));
     }
 
     /// Set the title of a window.
@@ -1017,6 +1038,7 @@ pub(crate) enum WindowOp {
     RequestRepaint(WindowId),
     RequestRepaintAfter(WindowId, Duration),
     SetTitle(WindowId, String),
+    RequestUserAttention(WindowId, UserAttention),
     SetOptionAsAlt(WindowId, OptionAsAlt),
     SetVisible(WindowId, bool),
     SetMinimized(WindowId, bool),

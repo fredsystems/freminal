@@ -895,7 +895,7 @@ struct DrainPane {
 /// A window of tabs of PTY-less panes whose window-command channels the
 /// fixture feeds, built once and drained repeatedly.
 ///
-/// The timed method calls the real `drain_window_manipulation_commands` for
+/// The timed method calls the real `drain_frame_window_commands` for
 /// every pane of every tab inside a real egui pass; the fixture stands in for
 /// the PTY threads (queueing commands, reading replies) and for the frame loop
 /// (one pass per call). Only the drain call is timed, not the pass around it.
@@ -946,7 +946,7 @@ impl DrainFixture {
     /// egui pass, drain every pane's commands inside it as one frame's drain
     /// does, and return how long that drain took.
     ///
-    /// Only the call to `drain_window_manipulation_commands` is timed: not the
+    /// Only the call to `drain_frame_window_commands` is timed: not the
     /// queueing, not the egui pass around the call, and not the reading of the
     /// replies, which is done afterwards so they cannot accumulate across
     /// calls. `window_id` is the id the window's OSC 99 requests are stamped

@@ -12,13 +12,14 @@ use freminal_common::config::{CommandBlocksConfig, ThemeMode};
 use freminal_common::geometry::Rect;
 use freminal_common::send_or_log;
 use freminal_common::term_name::{TermName, TermPlatform};
+use freminal_notify::PlainSink;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{GlContextState, WindowId};
 use tracing::{debug, error, trace, warn};
 
 use super::actions::PendingClosePane;
 use super::chrome_damage;
-use super::follow_up_frame::{FollowUpFrame, RepaintSink};
+use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
 use super::frame_drain::{
     CellPixels, DeadPaneOutcome, ViewportMemory, WindowFocus, WindowManipulationEvents,
@@ -50,6 +51,7 @@ use super::terminal::cursor_appearance::{
 use super::terminal::input::{BroadcastTarget, PaneFocus};
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
 use super::view_state::{self, PasteGuardMode};
+use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
 use super::{FreminalGui, PaneBorderDrag};
@@ -1348,26 +1350,27 @@ impl freminal_windowing::App for FreminalGui {
 
     /// A requested frame did not arrive: do the work that must not wait for it.
     ///
-    /// A thin shim over [`FreminalGui::run_frameless_pass`]: it adds the two
-    /// things that need the live [`WindowHandle`](freminal_windowing::WindowHandle),
-    /// the OSC 99 focus requests (frame-free: they switch panes and raise a
-    /// window) and the window's focus and minimized state, and turns the pass's
-    /// outcome into a close request that goes through [`Self::on_close_requested`].
-    /// The Settings window has nothing to do.
+    /// A thin shim over [`FreminalGui::withheld_frame_pass`]: it adds what needs
+    /// the concrete [`WindowHandle`](freminal_windowing::WindowHandle), the
+    /// OSC 99 focus requests (frame-free: they switch panes and raise a window,
+    /// which may request a repaint of this window, one-shot and user-initiated)
+    /// and the window's live focus and minimized state, and passes the live
+    /// desktop-notification destination.
     fn on_frame_withheld(
         &mut self,
         window_id: WindowId,
         handle: &freminal_windowing::WindowHandle<'_>,
     ) {
-        if self.settings_window_id == Some(window_id) {
-            return;
-        }
+        // First, as `update()` does before it looks at the window.
         self.drain_osc99_focus_requests(handle);
         let geometry = handle.window_geometry(window_id);
-        match self.run_frameless_pass(window_id, geometry, handle, std::time::Instant::now()) {
-            DeadPaneOutcome::Continue => {}
-            DeadPaneOutcome::CloseWindow => handle.request_close(window_id),
-        }
+        self.withheld_frame_pass(
+            window_id,
+            geometry,
+            handle,
+            std::time::Instant::now(),
+            Self::live_system_sink,
+        );
     }
 
     /// Free this window's GL objects while its context is current.
@@ -2432,6 +2435,7 @@ impl freminal_windowing::App for FreminalGui {
             self.route_window_manipulation_events(
                 WindowFocus::from_bool(window_focused),
                 window_manipulation_events,
+                || self.live_system_sink(),
             );
             self.wake_for_osc99_pending_work(&mut win.follow_up);
 
@@ -4915,10 +4919,16 @@ impl FreminalGui {
     /// (in arrival order); its controls write PTY responses through the
     /// effects they return. Do not fold the blocks into one. The OSC 99 routing
     /// itself lives in `gui::osc99::glue`.
+    ///
+    /// `system_notifications` makes the sink OSC 9 / OSC 777 notifications take
+    /// to the desktop; it is called at most once, and only when there is such a
+    /// notification to route. (OSC 99 requests go through the app's live
+    /// notification backends.)
     fn route_window_manipulation_events(
         &self,
         window_focus: WindowFocus,
         events: WindowManipulationEvents,
+        system_notifications: impl FnOnce() -> PlainSink,
     ) {
         // Route OSC 9 / OSC 777 notifications collected above.
         // `self.config` and the toast stack are borrowable here without
@@ -4926,10 +4936,7 @@ impl FreminalGui {
         if !events.osc_notifications.is_empty()
             && let Ok(mut toasts) = self.toasts.try_borrow_mut()
         {
-            let system_notifications = self.system_notify_sink(
-                &self.config.notifications,
-                super::host_capabilities::PlainNotifyEntry::Routed,
-            );
+            let system_notifications = system_notifications();
             for req in &events.osc_notifications {
                 crate::gui::notifications::NotificationRouter::route(
                     req,
@@ -4977,6 +4984,45 @@ impl FreminalGui {
         self.route_osc99_requests(window_focus, events.osc99_requests);
     }
 
+    /// Where a plain notification (OSC 9 / OSC 777 / command-finished) goes to
+    /// be shown in production: the desktop notification service, started on
+    /// demand.
+    ///
+    /// The `system_notifications` argument of [`Self::run_frameless_pass`] in
+    /// the running app; tests pass a recording sink instead.
+    fn live_system_sink(&self) -> PlainSink {
+        self.system_notify_sink(
+            &self.config.notifications,
+            super::host_capabilities::PlainNotifyEntry::Routed,
+        )
+    }
+
+    /// The whole of what a withheld frame owes a window, over the live
+    /// facts of the platform: [`App::on_frame_withheld`](freminal_windowing::App::on_frame_withheld)
+    /// minus what needs the concrete window handle.
+    ///
+    /// The Settings window has nothing to do. For every other window it runs
+    /// [`Self::run_frameless_pass`] and turns its outcome into a close request
+    /// on `host`, which goes through [`Self::on_close_requested`] like an OS
+    /// close. `geometry`, `host`, `now` and `system_notifications` are as for
+    /// [`Self::run_frameless_pass`].
+    pub(super) fn withheld_frame_pass(
+        &mut self,
+        window_id: WindowId,
+        geometry: Option<freminal_windowing::WindowGeometry>,
+        host: &impl FramelessHost,
+        now: std::time::Instant,
+        system_notifications: impl Fn(&Self) -> PlainSink,
+    ) {
+        if self.settings_window_id == Some(window_id) {
+            return;
+        }
+        match self.run_frameless_pass(window_id, geometry, host, now, system_notifications) {
+            DeadPaneOutcome::Continue => {}
+            DeadPaneOutcome::CloseWindow => host.request_close(window_id),
+        }
+    }
+
     /// The work of a window that is asked for frames and gets none, for
     /// [`App::on_frame_withheld`](freminal_windowing::App::on_frame_withheld).
     ///
@@ -4991,34 +5037,50 @@ impl FreminalGui {
     /// 2. the command-finished drain, routed with that focus;
     /// 3. the dead-pane poll; a [`DeadPaneOutcome::CloseWindow`] ends the pass
     ///    and is returned for the caller to request the window's close;
-    /// 4. the window-command drain: replies and GUI-state writes happen now
-    ///    (replies through the pane's own reply sender, as in a frame), egui
-    ///    effects queue on the window for its next frame; the drain answers
-    ///    from the last frame's viewport facts, or the documented fallbacks
-    ///    when no frame has run; the events it collected are routed;
+    /// 4. the window-command drain, once the window has had a frame to read
+    ///    facts from: replies and GUI-state writes happen now (replies through
+    ///    the pane's own reply sender, as in a frame), and the drain answers
+    ///    from the last frame's viewport facts. The egui effects it caused are
+    ///    settled by [`settle_frameless_effects`]: queued on the window for its
+    ///    next frame, except that the OS window title and a request for the
+    ///    user's attention are also applied at once through `host`, since a
+    ///    window that is not shown cannot wait for them. The title is also
+    ///    folded into the remembered facts, so a later query in a pass without
+    ///    a frame sees it. Before the window's first frame there are no facts
+    ///    to answer from (a reply would invent a window size), so its commands
+    ///    stay queued for that frame, as they were before frameless passes
+    ///    existed. The events the drain collected are routed;
     /// 5. the release of hidden-pane resizes that finished or timed out, so a
     ///    window that is not drawn does not hold slots of the batch every
     ///    window shares.
     ///
-    /// **This pass never requests a repaint of its own window.** A repaint
-    /// request for a window whose frames are withheld only re-arms the
-    /// watchdog that called this, so the pass would run again every interval
-    /// for no reason. A change that needs a frame (a tab title or bell the tab
-    /// bar has not drawn, OSC 99 work waiting for one) is recorded in the
-    /// window's [`FollowUpFrame`], which its next real frame delivers. Toasts
-    /// pushed by the pass wake the *other* windows: this one is out of
-    /// `self.windows` while the wake runs, and draws the stack when it next
-    /// gets a frame.
+    /// **This pass never requests a repaint of its own window**, with one
+    /// exception it does not control: raising the window for an activated
+    /// OSC 99 notification of this window, done by the caller before the pass,
+    /// is one-shot and user-initiated. A repaint request for a window whose
+    /// frames are withheld only re-arms the watchdog that called this, so the
+    /// pass would run again every interval for no reason. A change that needs
+    /// a frame (a tab title or bell the tab bar has not drawn, OSC 99 work
+    /// waiting for one) is recorded in the window's [`FollowUpFrame`]. The
+    /// window's first real frame re-samples the tab bar and OSC 99 state
+    /// itself, so the follow-up request is a belt-and-braces extra frame, not
+    /// what delivers the change. Toasts pushed by the pass wake the *other*
+    /// windows: this one is out of `self.windows` while the wake runs, and
+    /// draws the stack when it next gets a frame.
     ///
-    /// `sink` receives the wake-ups for other windows; the caller's
-    /// `WindowHandle` in production. `now` is the time the hidden-sizing
-    /// release is judged at.
+    /// `host` receives the wake-ups for other windows and the OS window
+    /// operations; the caller's `WindowHandle` in production. `now` is the
+    /// time the hidden-sizing release is judged at. `system_notifications`
+    /// makes the sink system (desktop) notifications go to, for the
+    /// command-finished and OSC 9 / OSC 777 routing; production passes
+    /// [`Self::live_system_sink`].
     pub(super) fn run_frameless_pass(
         &mut self,
         window_id: WindowId,
         geometry: Option<freminal_windowing::WindowGeometry>,
-        sink: &impl RepaintSink,
+        host: &impl FramelessHost,
         now: std::time::Instant,
+        system_notifications: impl Fn(&Self) -> PlainSink,
     ) -> DeadPaneOutcome {
         let Some(mut win) = self.windows.remove(&window_id) else {
             return DeadPaneOutcome::Continue;
@@ -5038,33 +5100,36 @@ impl FreminalGui {
             &self.config.bell,
             window_focus,
             &self.toasts,
-            || {
-                self.system_notify_sink(
-                    &self.config.notifications,
-                    super::host_capabilities::PlainNotifyEntry::Routed,
-                )
-            },
+            || system_notifications(self),
         );
 
         let outcome = process_dead_panes(&mut win, &self.recording_swap);
         if outcome == DeadPaneOutcome::Continue {
-            let (cell_w, cell_h) = win.terminal_widget.cell_size();
-            let events = drain_window_commands_without_frame(
-                ViewportMemory {
-                    last_facts: &mut win.last_viewport_facts,
-                    pending: &mut win.pending_viewport_effects,
-                },
-                &mut win.tabs,
-                CellPixels {
-                    width: usize::value_from(cell_w).unwrap_or(0),
-                    height: usize::value_from(cell_h).unwrap_or(0),
-                },
-                window_focus,
-                window_minimized,
-                window_id,
-                &self.config,
-            );
-            self.route_window_manipulation_events(window_focus, events);
+            if let Some(facts) = win.last_viewport_facts.as_mut() {
+                let (cell_w, cell_h) = win.terminal_widget.cell_size();
+                let (events, effects) = drain_window_commands_without_frame(
+                    facts,
+                    &mut win.tabs,
+                    CellPixels {
+                        width: usize::value_from(cell_w).unwrap_or(0),
+                        height: usize::value_from(cell_h).unwrap_or(0),
+                    },
+                    window_focus,
+                    window_minimized,
+                    window_id,
+                    &self.config,
+                );
+                settle_frameless_effects(
+                    effects,
+                    window_id,
+                    host,
+                    facts,
+                    &mut win.pending_viewport_effects,
+                );
+                self.route_window_manipulation_events(window_focus, events, || {
+                    system_notifications(self)
+                });
+            }
             self.wake_for_osc99_pending_work(&mut win.follow_up);
 
             // The drain writes OSC 0/2 titles and background-tab bells; the
@@ -5081,7 +5146,7 @@ impl FreminalGui {
         }
 
         // Before the window goes back into the map, so the wake skips it.
-        self.wake_toast_displays(sink);
+        self.wake_toast_displays(host);
         self.windows.insert(window_id, win);
         outcome
     }
@@ -7761,7 +7826,9 @@ mod frameless_pass_tests {
 
     use crate::gui::chrome_damage::TabBarSample;
     use crate::gui::follow_up_frame::FollowUpFrame;
-    use crate::gui::frame_drain::{DeadPaneOutcome, WindowFocus};
+    use crate::gui::frame_drain::{
+        CellPixels, DeadPaneOutcome, ViewportMemory, WindowFocus, drain_frame_window_commands,
+    };
     use crate::gui::osc99::WindowMinimized;
     use crate::gui::panes::{PaneId, PaneLife};
     use crate::gui::pty::CommandFinishedEvent;
@@ -7769,7 +7836,7 @@ mod frameless_pass_tests {
         RecordingSink, WindowCommandFeed, feed_command_events, feed_window_commands,
         gui_with_windows, pane_mut,
     };
-    use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts, ViewportFactsOrigin};
+    use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
     use crate::gui::{FreminalGui, app_impl::frameless_window_state};
     use crossbeam_channel::Receiver;
     use egui::ViewportCommand;
@@ -7777,6 +7844,7 @@ mod frameless_pass_tests {
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::buffer_states::window_manipulation::WindowManipulation;
     use freminal_common::config::{Config, NotificationsConfig};
+    use freminal_notify::{PlainNotification, PlainSink};
     use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand, WindowStateReport};
     use freminal_windowing::{WindowFocusState, WindowGeometry, WindowId, WindowMinimizedState};
     use std::time::{Duration, Instant, SystemTime};
@@ -7799,12 +7867,30 @@ mod frameless_pass_tests {
     }
 
     /// One pass of window 1 with the given geometry, judged at `Instant::now()`.
+    ///
+    /// System notifications go nowhere: no test reaches the desktop
+    /// notification service. [`pass_recording_notifications`] observes them.
     fn pass(
         gui: &mut FreminalGui,
         geometry: Option<WindowGeometry>,
         sink: &RecordingSink,
     ) -> DeadPaneOutcome {
-        gui.run_frameless_pass(window_id(WINDOW), geometry, sink, Instant::now())
+        gui.run_frameless_pass(window_id(WINDOW), geometry, sink, Instant::now(), |_| {
+            PlainSink::nowhere()
+        })
+    }
+
+    /// [`pass`], with the system notifications the pass sent returned.
+    fn pass_recording_notifications(
+        gui: &mut FreminalGui,
+        geometry: Option<WindowGeometry>,
+        sink: &RecordingSink,
+    ) -> Vec<PlainNotification> {
+        let (system, recorder) = PlainSink::recording();
+        gui.run_frameless_pass(window_id(WINDOW), geometry, sink, Instant::now(), |_| {
+            system.clone()
+        });
+        recorder.taken()
     }
 
     /// A one-window app and the feed of its only pane's window commands.
@@ -7825,7 +7911,6 @@ mod frameless_pass_tests {
                 egui::vec2(800.0, 600.0),
             )),
             pixels_per_point: 2.0,
-            origin: ViewportFactsOrigin::Frame,
             ..ViewportFacts::unknown()
         }
     }
@@ -7890,31 +7975,94 @@ mod frameless_pass_tests {
     }
 
     #[test]
-    fn a_query_is_answered_even_when_no_frame_has_ever_run() {
+    fn a_query_stays_queued_until_the_window_has_had_a_frame() {
         let (mut gui, input_rx, feed) = one_pane(&Config::default());
         feed.send(WindowCommand::Report(
             WindowManipulation::ReportWindowSizeInPixels,
         ));
         feed.send(WindowCommand::Report(WindowManipulation::ReportTitle));
 
+        // No frame has run, so there are no facts to answer from: a reply
+        // would invent a window of size zero.
+        pass(&mut gui, None, &RecordingSink::default());
+        assert_eq!(replies(&input_rx), [], "nothing is answered from nothing");
+
+        // The window's first frame has the facts and answers both, in order.
+        let ctx = egui::Context::default();
+        let Some(win) = gui.windows.get_mut(&window_id(WINDOW)) else {
+            panic!("window {WINDOW} exists");
+        };
+        let config = Config::default();
+        let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = drain_frame_window_commands(
+                ui,
+                ViewportMemory {
+                    last_facts: &mut win.last_viewport_facts,
+                    pending: &mut win.pending_viewport_effects,
+                },
+                &mut win.tabs,
+                CellPixels {
+                    width: 8,
+                    height: 16,
+                },
+                WindowFocus::Focused,
+                window_id(WINDOW),
+                &config,
+            );
+        });
+        full_output.textures_delta.clear();
+        let answered = replies(&input_rx);
+        assert!(
+            matches!(
+                answered.as_slice(),
+                [
+                    GuiReply::WindowSizePixels { .. },
+                    GuiReply::WindowTitle(title)
+                ] if title == "Freminal"
+            ),
+            "the frame answers what waited for it, in order: {answered:?}"
+        );
+        assert!(
+            win.last_viewport_facts.is_some(),
+            "the frame left its facts for the passes without one that follow"
+        );
+    }
+
+    #[test]
+    fn a_query_is_answered_by_a_pass_without_a_frame_once_a_frame_has_left_facts() {
+        let (mut gui, input_rx, feed) = one_pane(&Config::default());
+        feed.send(WindowCommand::Report(WindowManipulation::ReportTitle));
+        pass(&mut gui, None, &RecordingSink::default());
+        assert_eq!(replies(&input_rx), []);
+
+        set_cached_facts(&mut gui, cached_facts());
         pass(&mut gui, None, &RecordingSink::default());
 
         assert_eq!(
             replies(&input_rx),
-            vec![
-                GuiReply::WindowSizePixels {
-                    height: 0,
-                    width: 0
-                },
-                GuiReply::WindowTitle("Freminal".to_owned()),
-            ],
-            "the fallbacks answer: an unknown size and the default title"
+            vec![GuiReply::WindowTitle("cached title".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_other_work_of_a_pass_still_runs_before_the_first_frame() {
+        let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[1]);
+        let (pane_id, _rx) = panes.remove(0).remove(0);
+        pane_mut(&mut gui, window_id(WINDOW), pane_id).life = PaneLife::CloseRequested;
+
+        let outcome = pass(&mut gui, None, &RecordingSink::default());
+
+        assert_eq!(
+            outcome,
+            DeadPaneOutcome::CloseWindow,
+            "a window that never had a frame still closes when its shell ends"
         );
     }
 
     #[test]
     fn a_title_change_updates_the_tab_at_once_and_queues_its_viewport_effect() {
         let (mut gui, _input_rx, feed) = one_pane(&Config::default());
+        set_cached_facts(&mut gui, cached_facts());
         feed.send(WindowCommand::Viewport(
             WindowManipulation::SetTitleBarText("hello".to_owned()),
         ));
@@ -7936,7 +8084,89 @@ mod frameless_pass_tests {
             vec![ViewportEffect::Command(ViewportCommand::Title(
                 "hello".to_owned()
             ))],
-            "the egui side of the title waits for a frame"
+            "egui's record of the title is brought in line by a frame"
+        );
+    }
+
+    #[test]
+    fn a_title_set_while_hidden_reaches_the_os_window_at_once_and_is_also_queued() {
+        let (mut gui, _input_rx, feed) = one_pane(&Config::default());
+        set_cached_facts(&mut gui, cached_facts());
+        feed.send(WindowCommand::Viewport(
+            WindowManipulation::SetTitleBarText("first".to_owned()),
+        ));
+        feed.send(WindowCommand::Viewport(
+            WindowManipulation::SetTitleBarText("second".to_owned()),
+        ));
+        let host = RecordingSink::default();
+
+        pass(&mut gui, None, &host);
+
+        assert_eq!(
+            host.titles(),
+            vec![(window_id(WINDOW), "second".to_owned())],
+            "the OS window shows the title that won, without waiting for a frame"
+        );
+        let Some(win) = gui.windows.get_mut(&window_id(WINDOW)) else {
+            panic!("window {WINDOW} exists");
+        };
+        assert_eq!(
+            win.pending_viewport_effects.take(),
+            vec![
+                ViewportEffect::Command(ViewportCommand::Title("first".to_owned())),
+                ViewportEffect::Command(ViewportCommand::Title("second".to_owned())),
+            ],
+            "egui's record is still brought in line by the next frame"
+        );
+    }
+
+    #[test]
+    fn a_title_query_after_a_title_change_in_an_earlier_pass_answers_the_new_title() {
+        let (mut gui, input_rx, feed) = one_pane(&Config::default());
+        set_cached_facts(&mut gui, cached_facts());
+        feed.send(WindowCommand::Viewport(
+            WindowManipulation::SetTitleBarText("changed while hidden".to_owned()),
+        ));
+        pass(&mut gui, None, &RecordingSink::default());
+
+        feed.send(WindowCommand::Report(WindowManipulation::ReportTitle));
+        feed.send(WindowCommand::Report(WindowManipulation::ReportIconLabel));
+        pass(&mut gui, None, &RecordingSink::default());
+
+        assert_eq!(
+            replies(&input_rx),
+            vec![
+                GuiReply::WindowTitle("changed while hidden".to_owned()),
+                GuiReply::IconLabel("changed while hidden".to_owned()),
+            ],
+            "what the next frame would read back from egui, not the pre-hide title"
+        );
+    }
+
+    #[test]
+    fn a_bell_while_hidden_requests_attention_at_once_and_queues_nothing() {
+        let (mut gui, _input_rx, feed) = one_pane(&Config::default());
+        set_cached_facts(&mut gui, cached_facts());
+        feed.send(WindowCommand::Viewport(WindowManipulation::Bell));
+        let unfocused = WindowGeometry {
+            focus: WindowFocusState::Unfocused,
+            ..WindowGeometry::default()
+        };
+        let host = RecordingSink::default();
+
+        pass(&mut gui, Some(unfocused), &host);
+
+        assert_eq!(
+            host.attention_requests(),
+            vec![(window_id(WINDOW), egui::UserAttentionType::Informational)]
+        );
+        let Some(win) = gui.windows.get_mut(&window_id(WINDOW)) else {
+            panic!("window {WINDOW} exists");
+        };
+        assert_eq!(
+            win.pending_viewport_effects.take(),
+            vec![],
+            "attention asked for when the window is shown would be useless"
         );
     }
 
@@ -7945,6 +8175,7 @@ mod frameless_pass_tests {
         let mut config = Config::default();
         config.security.allow_window_ops = true;
         let (mut gui, _input_rx, feed) = one_pane(&config);
+        set_cached_facts(&mut gui, cached_facts());
         for command in [
             WindowManipulation::SetTitleBarText("a".to_owned()),
             WindowManipulation::MinimizeWindow,
@@ -7974,6 +8205,7 @@ mod frameless_pass_tests {
     fn the_pending_effects_never_grow_past_their_cap() {
         use crate::gui::viewport_effects::MAX_PENDING_VIEWPORT_EFFECTS;
         let (mut gui, _input_rx, feed) = one_pane(&Config::default());
+        set_cached_facts(&mut gui, cached_facts());
         // Passes without a frame, each draining a few titles, for far longer
         // than the cap allows.
         for round in 0..(MAX_PENDING_VIEWPORT_EFFECTS / 4) {
@@ -8090,14 +8322,16 @@ mod frameless_pass_tests {
             ..WindowGeometry::default()
         };
 
-        pass(&mut gui, Some(unfocused), &RecordingSink::default());
+        let system =
+            pass_recording_notifications(&mut gui, Some(unfocused), &RecordingSink::default());
 
         assert_eq!(
-            toast_count(&gui),
-            0,
-            "an unfocused window goes to the system leg, not an in-window toast, \
-             although the last frame saw it focused"
+            system.len(),
+            1,
+            "an unfocused window sends one desktop notification, although the \
+             last frame saw it focused"
         );
+        assert_eq!(toast_count(&gui), 0, "and shows no in-window toast");
     }
 
     #[test]
@@ -8108,22 +8342,71 @@ mod frameless_pass_tests {
             ..WindowGeometry::default()
         };
 
-        pass(&mut gui, Some(focused), &RecordingSink::default());
+        let system =
+            pass_recording_notifications(&mut gui, Some(focused), &RecordingSink::default());
 
         assert_eq!(toast_count(&gui), 1, "a focused window shows the toast");
+        assert_eq!(system, [], "and sends no desktop notification");
     }
 
     #[test]
     fn unknown_focus_falls_back_to_the_last_frame() {
         let mut gui = one_finished_command();
 
-        pass(&mut gui, None, &RecordingSink::default());
+        let system = pass_recording_notifications(&mut gui, None, &RecordingSink::default());
 
         assert_eq!(
             toast_count(&gui),
             1,
             "the last frame saw the window focused and nothing says otherwise"
         );
+        assert_eq!(system, []);
+    }
+
+    #[test]
+    fn the_settings_window_has_nothing_to_do_when_its_frame_is_withheld() {
+        let (mut gui, input_rx, feed) = one_pane(&Config::default());
+        set_cached_facts(&mut gui, cached_facts());
+        feed.send(WindowCommand::Report(WindowManipulation::ReportTitle));
+        gui.settings_window_id = Some(window_id(WINDOW));
+        let host = RecordingSink::default();
+
+        gui.withheld_frame_pass(window_id(WINDOW), None, &host, Instant::now(), |_| {
+            PlainSink::nowhere()
+        });
+
+        assert_eq!(replies(&input_rx), [], "its commands are not drained");
+        assert_eq!(host.close_requests(), []);
+    }
+
+    #[test]
+    fn a_withheld_frame_pass_asks_the_host_to_close_a_window_whose_last_pane_died() {
+        let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[1]);
+        let (pane_id, _rx) = panes.remove(0).remove(0);
+        pane_mut(&mut gui, window_id(WINDOW), pane_id).life = PaneLife::CloseRequested;
+        let host = RecordingSink::default();
+
+        gui.withheld_frame_pass(window_id(WINDOW), None, &host, Instant::now(), |_| {
+            PlainSink::nowhere()
+        });
+
+        assert_eq!(
+            host.close_requests(),
+            [window_id(WINDOW)],
+            "a close request, so the app's close guards and auto-save run"
+        );
+    }
+
+    #[test]
+    fn a_withheld_frame_pass_asks_for_no_close_while_a_pane_is_alive() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let host = RecordingSink::default();
+
+        gui.withheld_frame_pass(window_id(WINDOW), None, &host, Instant::now(), |_| {
+            PlainSink::nowhere()
+        });
+
+        assert_eq!(host.close_requests(), []);
     }
 
     #[test]
@@ -8202,6 +8485,7 @@ mod frameless_pass_tests {
         let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[1]);
         let (pane_id, _rx) = panes.remove(0).remove(0);
         let feed = feed_window_commands(&mut gui, window_id(WINDOW), pane_id);
+        set_cached_facts(&mut gui, cached_facts());
         settle_tab_bar(&mut gui);
         feed.send(WindowCommand::Viewport(
             WindowManipulation::SetTitleBarText("new".to_owned()),
@@ -8248,7 +8532,9 @@ mod frameless_pass_tests {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
         let sink = RecordingSink::default();
 
-        let outcome = gui.run_frameless_pass(window_id(9), None, &sink, Instant::now());
+        let outcome = gui.run_frameless_pass(window_id(9), None, &sink, Instant::now(), |_| {
+            PlainSink::nowhere()
+        });
 
         assert_eq!(outcome, DeadPaneOutcome::Continue);
         assert_eq!(sink.requests(), []);
@@ -8259,13 +8545,14 @@ mod frameless_pass_tests {
         let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[2]);
         let first: (PaneId, Receiver<InputEvent>) = panes.remove(0).remove(0);
         let feed = feed_window_commands(&mut gui, window_id(WINDOW), first.0);
+        set_cached_facts(&mut gui, cached_facts());
         feed.send(WindowCommand::Report(WindowManipulation::ReportTitle));
 
         pass(&mut gui, None, &RecordingSink::default());
 
         assert_eq!(
             replies(&first.1),
-            vec![GuiReply::WindowTitle("Freminal".to_owned())]
+            vec![GuiReply::WindowTitle("cached title".to_owned())]
         );
     }
 }

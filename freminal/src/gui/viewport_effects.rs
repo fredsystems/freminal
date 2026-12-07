@@ -13,7 +13,9 @@
 //! list. With both separated out the drain itself is egui-free, so it can run
 //! from a window that receives no frames, using the facts of the last frame
 //! that did, and leave its effects queued ([`PendingViewportEffects`]) for the
-//! next frame to apply.
+//! next frame to apply. What a window that is not shown cannot wait for (its
+//! OS title, a request for the user's attention) is applied at once through a
+//! [`FramelessHost`] ([`settle_frameless_effects`]).
 //!
 //! Invariants:
 //! * Facts are a snapshot. A drain that runs outside a frame sees the facts of
@@ -27,7 +29,9 @@
 use std::collections::VecDeque;
 
 use egui::{Rect, Vec2, ViewportCommand};
+use freminal_windowing::{UserAttention, WindowHandle, WindowId};
 
+use super::follow_up_frame::RepaintSink;
 use super::osc99::WindowMinimized;
 
 /// Everything the window-command drain reads from egui.
@@ -58,19 +62,6 @@ pub(super) struct ViewportFacts {
     pub(super) monitor_size: Option<Vec2>,
     /// The window title egui was given, if any.
     pub(super) title: Option<String>,
-    /// Whether these facts were read from a frame.
-    pub(super) origin: ViewportFactsOrigin,
-}
-
-/// Whether [`ViewportFacts`] were read from a frame or stand in for one that
-/// has never run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ViewportFactsOrigin {
-    /// Read from egui during a frame ([`ViewportFacts::from_ui`]).
-    Frame,
-    /// No frame has run yet ([`ViewportFacts::unknown`]); every value is the
-    /// documented fallback, so a missing value is expected, not a fault.
-    NoFrameYet,
 }
 
 impl ViewportFacts {
@@ -86,8 +77,9 @@ impl ViewportFacts {
     /// Overwrite these facts with the ones of the frame `ui` belongs to.
     ///
     /// This is the one place the drain's inputs are read from egui. Read under
-    /// a single lock of the egui context and written in place, so the title's buffer is reused
-    /// rather than reallocated: the frame loop does this once per frame.
+    /// a single lock of the egui context and written in place, so the title's
+    /// buffer is reused rather than reallocated: the frame loop does this once
+    /// per frame.
     pub(super) fn refresh_from_ui(&mut self, ui: &egui::Ui) {
         use egui::emath::GuiRounding as _;
 
@@ -107,11 +99,12 @@ impl ViewportFacts {
             self.content_rect = i.content_rect();
             self.pixels_per_point = i.pixels_per_point;
         });
-        self.origin = ViewportFactsOrigin::Frame;
     }
 
-    /// Facts for a window whose first frame has not run: nothing is known, so
-    /// every optional value is absent and the drain's fallbacks answer.
+    /// Facts with every optional value absent: the value a window's remembered
+    /// facts start as, to be overwritten by [`Self::refresh_from_ui`] before
+    /// any drain reads them, and the base from which tests build the facts
+    /// that exercise the drain's fallbacks.
     pub(super) const fn unknown() -> Self {
         Self {
             minimized: WindowMinimized::Restored,
@@ -124,7 +117,6 @@ impl ViewportFacts {
             native_pixels_per_point: None,
             monitor_size: None,
             title: None,
-            origin: ViewportFactsOrigin::NoFrameYet,
         }
     }
 
@@ -246,13 +238,6 @@ impl PendingViewportEffects {
         self.queue.push_back(effect);
     }
 
-    /// Queue every effect of `effects`, in order, leaving it empty.
-    pub(super) fn extend_from(&mut self, effects: &mut Vec<ViewportEffect>) {
-        for effect in effects.drain(..) {
-            self.push(effect);
-        }
-    }
-
     /// Take every queued effect, in arrival order.
     pub(super) fn take(&mut self) -> Vec<ViewportEffect> {
         self.queue.drain(..).collect()
@@ -277,9 +262,106 @@ impl PendingViewportEffects {
     }
 }
 
+/// What a pass without a frame does outside the window's own state: wake other
+/// windows, change the OS window, close it.
+///
+/// A trait so the pass is driven in tests without an event loop:
+/// [`WindowHandle`] is the live implementation, and tests use a recording one.
+/// Every operation is for a window that gets no frames, so each must take
+/// effect without one.
+pub(super) trait FramelessHost: RepaintSink {
+    /// Set the OS window's title now.
+    fn set_title(&self, window_id: WindowId, title: &str);
+
+    /// Ask for the user's attention to the window now: after the window is
+    /// shown the request would be pointless.
+    fn request_user_attention(&self, window_id: WindowId, kind: egui::UserAttentionType);
+
+    /// Ask for the window to be closed the way an OS close request would be.
+    fn request_close(&self, window_id: WindowId);
+}
+
+impl FramelessHost for WindowHandle<'_> {
+    fn set_title(&self, window_id: WindowId, title: &str) {
+        // Inherent method of the same name: this delegates, it does not recurse.
+        Self::set_title(self, window_id, title);
+    }
+
+    fn request_user_attention(&self, window_id: WindowId, kind: egui::UserAttentionType) {
+        let kind = match kind {
+            egui::UserAttentionType::Informational => UserAttention::Informational,
+            egui::UserAttentionType::Critical => UserAttention::Critical,
+            egui::UserAttentionType::Reset => UserAttention::Reset,
+        };
+        Self::request_user_attention(self, window_id, kind);
+    }
+
+    fn request_close(&self, window_id: WindowId) {
+        Self::request_close(self, window_id);
+    }
+}
+
+/// Settle the effects one drain without a frame produced: apply at once what a
+/// window that is not shown cannot wait for, queue the rest for its next frame.
+///
+/// * The last [`ViewportCommand::Title`] is applied to the OS window at once
+///   through `host`, so a hidden window's title (shown by a taskbar or a
+///   workspace overview) follows the shell. It is queued as well: egui keeps
+///   its own record of the title, and the next frame must bring it in line with
+///   the OS window's. Earlier titles of the same drain are overridden and only
+///   queued.
+/// * The same title is folded into `facts`, the facts the next pass without a
+///   frame answers from. Only the title: it is what the next frame would read
+///   back from egui once the queued title is applied, so a `ReportTitle`,
+///   `ReportIconLabel` or `SaveWindowTitleToStack` after a title change sees
+///   the new one. Every other fact can only be read by a frame and stays the
+///   last frame's.
+/// * The last [`ViewportCommand::RequestUserAttention`] is applied at once
+///   through `host` and is **not** queued: attention asked for when the window
+///   is finally shown is useless.
+/// * Every other effect is queued, in arrival order.
+pub(super) fn settle_frameless_effects(
+    effects: Vec<ViewportEffect>,
+    window_id: WindowId,
+    host: &impl FramelessHost,
+    facts: &mut ViewportFacts,
+    pending: &mut PendingViewportEffects,
+) {
+    let last_title = effects
+        .iter()
+        .rposition(|effect| matches!(effect, ViewportEffect::Command(ViewportCommand::Title(_))));
+    let last_attention = effects.iter().rposition(|effect| {
+        matches!(
+            effect,
+            ViewportEffect::Command(ViewportCommand::RequestUserAttention(_))
+        )
+    });
+    for (index, effect) in effects.into_iter().enumerate() {
+        match effect {
+            ViewportEffect::Command(ViewportCommand::RequestUserAttention(kind)) => {
+                if Some(index) == last_attention {
+                    host.request_user_attention(window_id, kind);
+                }
+            }
+            ViewportEffect::Command(ViewportCommand::Title(title)) => {
+                if Some(index) == last_title {
+                    host.set_title(window_id, &title);
+                    match &mut facts.title {
+                        Some(remembered) => remembered.clone_from(&title),
+                        none => *none = Some(title.clone()),
+                    }
+                }
+                pending.push(ViewportEffect::Command(ViewportCommand::Title(title)));
+            }
+            other => pending.push(other),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::test_support::RecordingSink;
 
     fn title(text: &str) -> ViewportEffect {
         ViewportEffect::Command(ViewportCommand::Title(text.to_owned()))
@@ -297,16 +379,6 @@ mod tests {
 
         assert_eq!(pending.take(), vec![first, second, third]);
         assert!(pending.is_empty(), "taking empties the queue");
-    }
-
-    #[test]
-    fn extend_from_moves_every_effect_in_order() {
-        let mut pending = PendingViewportEffects::default();
-        let mut effects = vec![title("a"), title("b")];
-        pending.extend_from(&mut effects);
-
-        assert_eq!(effects.len(), 0);
-        assert_eq!(pending.take(), vec![title("a"), title("b")]);
     }
 
     #[test]
@@ -379,7 +451,6 @@ mod tests {
     #[test]
     fn unknown_facts_have_no_optional_values() {
         let facts = ViewportFacts::unknown();
-        assert_eq!(facts.origin, ViewportFactsOrigin::NoFrameYet);
         assert_eq!(facts.minimized, WindowMinimized::Restored);
         assert!(facts.outer_rect.is_none());
         assert!(facts.inner_rect.is_none());
@@ -390,10 +461,12 @@ mod tests {
     #[test]
     fn with_minimized_replaces_only_the_minimized_state() {
         let facts = ViewportFacts::unknown().with_minimized(WindowMinimized::Minimized);
-        assert_eq!(facts.minimized, WindowMinimized::Minimized);
         assert_eq!(
-            facts.origin,
-            ViewportFactsOrigin::NoFrameYet,
+            facts,
+            ViewportFacts {
+                minimized: WindowMinimized::Minimized,
+                ..ViewportFacts::unknown()
+            },
             "everything else is untouched"
         );
     }
@@ -419,7 +492,6 @@ mod tests {
         full_output.textures_delta.clear();
 
         let facts = facts.expect("the pass ran");
-        assert_eq!(facts.origin, ViewportFactsOrigin::Frame);
         assert_eq!(facts.minimized, WindowMinimized::Minimized);
         assert_eq!(facts.monitor_size, Some(egui::vec2(1920.0, 1080.0)));
         assert_eq!(facts.title.as_deref(), Some("hello"));
@@ -445,10 +517,110 @@ mod tests {
         });
         full_output.textures_delta.clear();
 
-        assert_eq!(facts.origin, ViewportFactsOrigin::Frame);
         assert_eq!(facts.title, None, "the frame has no title");
         assert_eq!(facts.minimized, WindowMinimized::Restored);
         assert_eq!(facts.monitor_size, None);
+    }
+
+    fn attention(kind: egui::UserAttentionType) -> ViewportEffect {
+        ViewportEffect::Command(ViewportCommand::RequestUserAttention(kind))
+    }
+
+    const HIDDEN: u64 = 7;
+
+    fn settle(
+        effects: Vec<ViewportEffect>,
+        facts: &mut ViewportFacts,
+    ) -> (RecordingSink, PendingViewportEffects) {
+        let host = RecordingSink::default();
+        let mut pending = PendingViewportEffects::default();
+        settle_frameless_effects(
+            effects,
+            WindowId::for_test(HIDDEN),
+            &host,
+            facts,
+            &mut pending,
+        );
+        (host, pending)
+    }
+
+    #[test]
+    fn a_title_is_applied_to_the_os_window_at_once_and_also_queued() {
+        let mut facts = ViewportFacts::unknown();
+
+        let (host, mut pending) = settle(vec![title("first"), title("last")], &mut facts);
+
+        assert_eq!(
+            host.titles(),
+            vec![(WindowId::for_test(HIDDEN), "last".to_owned())],
+            "only the title that overrides the others is set"
+        );
+        assert_eq!(
+            pending.take(),
+            vec![title("first"), title("last")],
+            "egui's own record of the title is brought in line by the next frame"
+        );
+    }
+
+    #[test]
+    fn the_last_title_is_remembered_in_the_facts() {
+        let mut facts = ViewportFacts {
+            title: Some("old".to_owned()),
+            ..ViewportFacts::unknown()
+        };
+
+        let _ = settle(vec![title("new")], &mut facts);
+        assert_eq!(facts.title.as_deref(), Some("new"));
+
+        let mut untitled = ViewportFacts::unknown();
+        let _ = settle(vec![title("first")], &mut untitled);
+        assert_eq!(untitled.title.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn user_attention_is_applied_at_once_and_not_queued() {
+        let mut facts = ViewportFacts::unknown();
+        let minimize = ViewportEffect::Command(ViewportCommand::Minimized(true));
+
+        let (host, mut pending) = settle(
+            vec![
+                attention(egui::UserAttentionType::Informational),
+                minimize.clone(),
+                attention(egui::UserAttentionType::Critical),
+            ],
+            &mut facts,
+        );
+
+        assert_eq!(
+            host.attention_requests(),
+            vec![(
+                WindowId::for_test(HIDDEN),
+                egui::UserAttentionType::Critical
+            )],
+            "a later request replaces an earlier one"
+        );
+        assert_eq!(
+            pending.take(),
+            vec![minimize],
+            "attention asked for when the window is finally shown is useless"
+        );
+    }
+
+    #[test]
+    fn effects_without_an_immediate_form_are_only_queued_in_order() {
+        let mut facts = ViewportFacts::unknown();
+        let effects = vec![
+            ViewportEffect::Command(ViewportCommand::Maximized(true)),
+            ViewportEffect::CopyText("clip".to_owned()),
+            ViewportEffect::ToggleFullscreen,
+        ];
+
+        let (host, mut pending) = settle(effects.clone(), &mut facts);
+
+        assert_eq!(pending.take(), effects);
+        assert_eq!(host.titles(), []);
+        assert_eq!(host.attention_requests(), []);
+        assert_eq!(facts, ViewportFacts::unknown(), "no title, no change");
     }
 
     #[test]

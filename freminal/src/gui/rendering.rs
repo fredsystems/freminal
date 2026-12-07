@@ -28,7 +28,7 @@ use crate::gui::osc99::{
 };
 use crate::gui::pty::WindowCommandBudget;
 use crate::gui::title_stack::TitleStack;
-use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts, ViewportFactsOrigin};
+use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
 
 /// Apply the full palette-derived chrome [`Visuals`](egui::Visuals) and
 /// spacing for the initial / window-creation style setup.
@@ -453,23 +453,12 @@ pub(super) fn osc52_toast_text(event: &Osc52ToastEvent) -> (&'static str, Option
     }
 }
 
-/// Log a value egui did not provide, at error level when the facts come from a
-/// frame and at debug level when no frame has run yet (every value is then
-/// missing by construction, and a window that never gets a frame would repeat
-/// the message on every pass).
-fn log_missing_fact(facts: &ViewportFacts, message: &str) {
-    match facts.origin {
-        ViewportFactsOrigin::Frame => error!("{message}"),
-        ViewportFactsOrigin::NoFrameYet => debug!("{message}"),
-    }
-}
-
 /// The window's outer position, or the origin when egui does not know it.
 fn viewport_outer_position(facts: &ViewportFacts) -> Pos2 {
     facts
         .outer_rect
         .unwrap_or_else(|| {
-            log_missing_fact(facts, "Failed to get viewport position. Using 0 as default");
+            error!("Failed to get viewport position. Using 0 as default");
             egui::Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(0.0, 0.0))
         })
         .min
@@ -478,7 +467,7 @@ fn viewport_outer_position(facts: &ViewportFacts) -> Pos2 {
 /// The window title egui was given, or `Freminal` when it was given none.
 fn viewport_title(facts: &ViewportFacts) -> String {
     facts.title.clone().unwrap_or_else(|| {
-        log_missing_fact(facts, "Failed to get viewport title. Using Freminal");
+        error!("Failed to get viewport title. Using Freminal");
         "Freminal".to_string()
     })
 }
@@ -486,10 +475,10 @@ fn viewport_title(facts: &ViewportFacts) -> String {
 /// Drain and dispatch all pending [`WindowCommand`]s for this pass.
 ///
 /// Needs no egui frame: everything it reads from egui arrives as `facts` and
-/// every egui side effect it causes is appended to `effects`, in order, for the caller to
-/// apply (a frame applies them at once; a drain that runs without a frame
-/// queues them for the next one). Replies and GUI-state writes happen here, at
-/// once.
+/// every egui side effect it causes is appended to `effects`, in order, for the
+/// caller to apply (a frame applies them at once; a drain that runs without a
+/// frame queues them for the next one). Replies and GUI-state writes happen
+/// here, at once.
 ///
 /// ## Flow
 ///
@@ -572,11 +561,8 @@ pub(super) fn handle_window_manipulation(
     // rename.  Returned at end of function.
     let mut shell_set_title = false;
     // Nearly every pane has nothing queued on nearly every pass, so return
-    // before the loop. `facts` cannot change while this runs, so the compiler
-    // computes the reply values that depend only on it (window sizes, rounded
-    // and converted) ahead of the loop; without this check that work runs for
-    // every pane on every pass even when the channel is empty. A command that
-    // arrives after the check is drained by the next pass, as one arriving
+    // before the loop: the empty case then costs one channel check. A command
+    // that arrives after the check is drained by the next pass, as one arriving
     // after the loop's last `try_recv` is.
     if window_cmd_rx.is_empty() {
         return shell_set_title;

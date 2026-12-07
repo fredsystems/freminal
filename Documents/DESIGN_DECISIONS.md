@@ -771,10 +771,27 @@ macOS keep delivering redraws; Windows is compile-checked only.
   frame, ahead of that frame's own, in arrival order. A query after a queued effect sees
   the pre-effect state, as one inside a frame already does (egui applies viewport commands
   after the pass). Calling egui outside a pass was rejected: it relies on undocumented
-  egui behaviour.
+  egui behaviour. A window that has never had a frame has no facts to answer from (a reply
+  would invent a window of size zero), so its commands stay queued for its first frame;
+  the rest of a frameless pass still runs.
+- **What a window that is not shown cannot wait for is applied at once.** The last title
+  a frameless drain produced is set on the OS window through the windowing layer
+  (`WindowHandle::set_title`) as well as queued, so egui's own record is brought in line by
+  the next frame, and it is folded into the remembered facts so a later `ReportTitle` sees
+  it (only the title: every other fact can only be read by a frame). A request for the
+  user's attention (the bell) is made at once through
+  `WindowHandle::request_user_attention` and is not queued, since attention asked for
+  when the window is finally shown is pointless. The frameless pass reaches the window
+  through a small `FramelessHost` trait (repaint wakes, title, attention, close),
+  implemented by `WindowHandle` and by a recording fake in tests.
 - **A frameless pass never requests a repaint of its own window.** For a withheld window
-  that would only re-arm the watchdog and spin the hook every interval. Owed frames wait in
-  the window's `FollowUpFrame`.
+  that would only re-arm the watchdog and spin the hook every interval. One exception,
+  which the pass does not control: raising the window for an activated OSC 99
+  notification of this window, done by the hook before the pass, is one-shot and
+  user-initiated. A change that needs a frame is recorded in the window's `FollowUpFrame`;
+  the first real frame after the window is shown re-samples the tab bar and the OSC 99
+  state itself, so that follow-up request is a belt-and-braces extra frame, not what
+  delivers the change.
 - **Hidden-pane sizing waits for a frame**, except that finished or timed-out in-flight
   resizes are released, because the resize batch is shared by every window.
 - **Hot-path note.** Making the drain take an immutable facts reference let LLVM hoist the

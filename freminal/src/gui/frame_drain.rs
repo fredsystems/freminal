@@ -616,31 +616,28 @@ fn drain_for_frame(
 }
 
 /// A drain of every pane's window commands in a window that receives no
-/// frames.
+/// frames, answering from `facts`, the facts of the window's last frame.
 ///
-/// Answers from the facts of the window's last frame (all-unknown facts when
-/// none has run, so the drain's fallbacks answer), with the window's minimized
-/// state replaced by `window_minimized`, which the caller knows more freshly.
-/// The replies and GUI-state writes happen at once; the egui effects are queued
-/// on `memory.pending` for the next frame to apply, before that frame's own
-/// drain's effects.
+/// The caller has no facts to give before the window's first frame, and does
+/// not call this then: with nothing to answer from the replies would be
+/// invented (a window of size zero), so the commands stay queued for the first
+/// frame, which has the facts. The window's minimized state is replaced by
+/// `window_minimized`, which the caller knows more freshly.
+///
+/// The replies and GUI-state writes happen at once. The egui effects are
+/// returned, in order, not applied: the caller settles them with
+/// [`super::viewport_effects::settle_frameless_effects`] (queue them for the
+/// next frame, applying at once what cannot wait).
 pub(super) fn drain_window_commands_without_frame(
-    memory: ViewportMemory<'_>,
+    facts: &ViewportFacts,
     tabs: &mut TabManager,
     cell: CellPixels,
     window_focus: WindowFocus,
     window_minimized: WindowMinimized,
     window_id: WindowId,
     config: &Config,
-) -> WindowManipulationEvents {
-    let ViewportMemory {
-        last_facts,
-        pending,
-    } = memory;
-    let facts = last_facts
-        .clone()
-        .unwrap_or_else(ViewportFacts::unknown)
-        .with_minimized(window_minimized);
+) -> (WindowManipulationEvents, Vec<ViewportEffect>) {
+    let facts = facts.clone().with_minimized(window_minimized);
     let mut effects = Vec::new();
     let events = drain_window_manipulation_commands(
         &facts,
@@ -651,8 +648,7 @@ pub(super) fn drain_window_commands_without_frame(
         window_id,
         config,
     );
-    pending.extend_from(&mut effects);
-    events
+    (events, effects)
 }
 
 #[cfg(test)]
@@ -668,7 +664,10 @@ mod tests {
     use crate::gui::panes::{Pane, PaneId, PaneIdGenerator};
     use crate::gui::pty::CommandFinishedEvent;
     use crate::gui::tabs::{Tab, TabId, TabManager};
-    use crate::gui::viewport_effects::{PendingViewportEffects, ViewportEffect, ViewportFacts};
+    use crate::gui::test_support::RecordingSink;
+    use crate::gui::viewport_effects::{
+        PendingViewportEffects, ViewportEffect, ViewportFacts, settle_frameless_effects,
+    };
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::osc99_notification::{
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
@@ -1134,7 +1133,7 @@ mod tests {
             width: 8,
             height: 16,
         };
-        let mut last_facts = None;
+        let mut remembered = ViewportFacts::unknown();
         let mut pending = PendingViewportEffects::default();
 
         if let Err(e) = active_tx.send(WindowCommand::Viewport(
@@ -1142,11 +1141,8 @@ mod tests {
         )) {
             panic!("send: {e}");
         }
-        let _ = drain_window_commands_without_frame(
-            ViewportMemory {
-                last_facts: &mut last_facts,
-                pending: &mut pending,
-            },
+        let (_events, hidden_effects) = drain_window_commands_without_frame(
+            &remembered,
             &mut tabs,
             cell,
             WindowFocus::Unfocused,
@@ -1154,9 +1150,12 @@ mod tests {
             WindowId::for_test(1),
             &config,
         );
-        assert!(
-            last_facts.is_none(),
-            "a pass without a frame does not invent facts to remember"
+        settle_frameless_effects(
+            hidden_effects,
+            WindowId::for_test(1),
+            &RecordingSink::default(),
+            &mut remembered,
+            &mut pending,
         );
 
         if let Err(e) = active_tx.send(WindowCommand::Viewport(
