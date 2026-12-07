@@ -28,7 +28,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Complete    | 134 (merge order only)         |
 | 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Complete    | `main` merged (#594, #595)     |
 | 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Complete    | None                           |
-| 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
+| 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | In progress | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Complete    | 155 (windowing scheduler)      |
 | 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | Complete    | 154 (shared files)             |
 | 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | Planned     | 158 (same lane)                |
@@ -9066,6 +9066,12 @@ What: add steady full-screen workloads (btop at its default refresh, `htop`, `wa
 over a changing command, a spinner, a status line redrawing one cell) to the matched runner,
 recording for each terminal CPU per second (user and system), frames drawn per second, and
 wakeups per second.
+
+Done: `run-matrix.sh steady` (idle-steady, btop-default, htop, watch, spinner, status-line;
+steady cursor), a CPU pass plus a `WAYLAND_DEBUG` frame pass counted by `wayland_frames.py`
+(toplevel buffer commits = frames presented), the `summarize.py --frames` table, peers and
+tools re-pinned in `pins.sh` to flake.lock's nixpkgs (the old store paths had been collected),
+and `PARITY_GPU_PCI=none` / `any-hardware` for other hardware. Not yet run live.
 
 #### 156.2 — The laptop capture command
 

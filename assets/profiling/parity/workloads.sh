@@ -1,5 +1,7 @@
-#!/run/current-system/sw/bin/bash
-# Workload definitions shared by the terminal parity runner.
+# shellcheck shell=bash
+# Workload definitions shared by the terminal parity runner. Sourced by
+# run-matrix.sh (and read by the marked-workload integration test); never
+# executed directly.
 
 set -euo pipefail
 
@@ -17,15 +19,46 @@ declare -gx PARITY_NEW_WINDOW_PID=''
 readonly PARITY_MARKED_PROMPT_FORMAT='\033]133;A;freminal=1;fid=%d\007Parity prompt>\033]133;B;freminal=1;fid=%d\007\033]133;C;freminal=1;fid=%d\007'
 readonly PARITY_MARKED_FINISH_FORMAT='\033]133;D;0;freminal=1;fid=%d\007'
 
-# Resolve btop only when the btop workload actually runs, so sourcing this file
-# never fails on a host without it.
+# Workload tools resolve from the BTOP_BIN, HTOP_BIN and WATCH_BIN variables the
+# runner sets from pins.sh (or from the environment), never from PATH, so a
+# measurement always names the exact binary it ran. They are checked only when a
+# workload that needs them is about to run, so sourcing this file never fails on
+# a host where a pin has not been realised.
+#
+# parity_tool_bin NAME PATH ATTR prints PATH when it is executable; otherwise it
+# names the nixpkgs build command that realises the pin and fails.
+parity_tool_bin() {
+	local name=$1 path=$2 attr=$3
+	if [[ -x ${path} ]]; then
+		printf '%s\n' "${path}"
+		return 0
+	fi
+	printf '%s workload requires %s, which is not executable: %s\n' \
+		"${name}" "${name}" "${path:-<unset>}" >&2
+	printf 'realise the pinned build with: nix build github:NixOS/nixpkgs/%s#%s\n' \
+		"${PARITY_NIXPKGS_REV:-<unset>}" "${attr}" >&2
+	return 1
+}
+
 parity_btop_bin() {
-	local bin
-	bin=$(command -v btop) || {
-		printf 'btop workload requires btop on PATH\n' >&2
-		return 1
-	}
-	printf '%s\n' "${bin}"
+	parity_tool_bin btop "${BTOP_BIN:-}" "${PARITY_BTOP_ATTR:-btop}"
+}
+
+parity_htop_bin() {
+	parity_tool_bin htop "${HTOP_BIN:-}" "${PARITY_HTOP_ATTR:-htop}"
+}
+
+parity_watch_bin() {
+	parity_tool_bin watch "${WATCH_BIN:-}" "${PARITY_WATCH_ATTR:-procps}"
+}
+
+# Fail before any window spawns when a workload's tool is missing.
+parity_workload_preflight() {
+	case "$1" in
+	btop | btop-default) parity_btop_bin >/dev/null ;;
+	htop) parity_htop_bin >/dev/null ;;
+	watch) parity_watch_bin >/dev/null ;;
+	esac
 }
 
 parity_require_system_bash() {
@@ -199,8 +232,36 @@ parity_marked_command() {
 	printf '%s' "n=0; while :; do n=\$((n + 1)); printf '${PARITY_MARKED_PROMPT_FORMAT}' \"\$n\" \"\$n\" \"\$n\"; seq 1 200; printf '${PARITY_MARKED_FINISH_FORMAT}' \"\$n\"; if ((n % 25)); then sleep 0.02; else sleep 0.15; fi; done"
 }
 
+# The shell line typed for spinner: one cell rewritten at 10 Hz. A carriage
+# return and a single character in turn from `| / - \`, so the screen changes
+# in exactly one cell per update.
+parity_spinner_command() {
+	printf '%s' "while :; do for c in '|' / - '\\'; do printf '\\r%s' \"\$c\"; sleep 0.1; done; done"
+}
+
+# Fixed part of the status-line text. The runner pads it with dots to 99
+# characters; the one changing character is the final digit, so the line is
+# exactly 100 characters wide.
+readonly PARITY_STATUS_LINE_LABEL='Parity status line:'
+readonly PARITY_STATUS_LINE_FIXED_WIDTH=99
+
+# The shell line typed for status-line: every 0.5 s save the cursor (ESC 7),
+# move to the last row (CSI 999;1 H, which clamps), print the text with a final
+# digit n%10, and restore the cursor (ESC 8) -- the way a status line redraws
+# one row while the cursor stays elsewhere. The escapes are \x1b hex: a bash
+# printf octal escape would swallow the digit that follows (\0337 is one byte).
+parity_status_line_command() {
+	local pad text quoted
+	printf -v pad '%*s' "$((PARITY_STATUS_LINE_FIXED_WIDTH - ${#PARITY_STATUS_LINE_LABEL}))" ''
+	text="${PARITY_STATUS_LINE_LABEL}${pad// /.}"
+	# %q quotes for the interactive bash that receives the typed text.
+	printf -v quoted '%q' "${text}"
+	printf '%s' "n=0; while :; do n=\$((n + 1)); printf '\\x1b7\\x1b[999;1H%s%d\\x1b8' ${quoted} \"\$((n % 10))\"; sleep 0.5; done"
+}
+
 parity_start_workload() {
 	local workload=$1 duration=$2 run_dir=$3
+	local btop_bin btop_command htop_bin htop_command watch_bin watch_command
 	case "${workload}" in
 	idle-blink | idle-steady | chrome-blink | chrome-steady | pointer)
 		;;
@@ -212,13 +273,39 @@ parity_start_workload() {
 		wtype "n=0; while :; do printf '\\rParity sparse row %08d\\033[K' \"\$((++n))\"; sleep 0.05; done" -k Return
 		;;
 	btop)
-		local btop_bin btop_command
 		btop_bin=$(parity_btop_bin) || return 1
 		# %q quotes for the interactive bash that receives the typed text, so
 		# a run directory containing quotes or spaces cannot break the line.
 		printf -v btop_command '%q --config %q --force-utf --update 1000' \
 			"${btop_bin}" "${run_dir}/btop.conf"
 		wtype "${btop_command}" -k Return
+		;;
+	btop-default)
+		btop_bin=$(parity_btop_bin) || return 1
+		# 2000 ms is btop's own default update_ms, so this is btop as a user
+		# runs it; the `btop` workload above forces 1000 ms instead.
+		printf -v btop_command '%q --config %q --force-utf --update 2000' \
+			"${btop_bin}" "${run_dir}/btop.conf"
+		wtype "${btop_command}" -k Return
+		;;
+	htop)
+		htop_bin=$(parity_htop_bin) || return 1
+		# Default refresh delay: no -d. The isolated HOME/XDG directories keep
+		# the operator's htoprc out of the run.
+		printf -v htop_command '%q' "${htop_bin}"
+		wtype "${htop_command}" -k Return
+		;;
+	watch)
+		watch_bin=$(parity_watch_bin) || return 1
+		# The output changes on every refresh (date prints nanoseconds).
+		printf -v watch_command '%q -n 0.5 date +%%T.%%N' "${watch_bin}"
+		wtype "${watch_command}" -k Return
+		;;
+	spinner)
+		wtype "$(parity_spinner_command)" -k Return
+		;;
+	status-line)
+		wtype "$(parity_status_line_command)" -k Return
 		;;
 	sustained-output)
 		wtype "while :; do seq 1 200; sleep 0.02; done" -k Return

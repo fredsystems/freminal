@@ -1,4 +1,4 @@
-#!/run/current-system/sw/bin/bash
+# shellcheck shell=bash
 # shell.rc — hermetic interactive shell fixture.
 #
 # Sourced via `/run/current-system/sw/bin/bash --noprofile --rcfile shell.rc
@@ -15,13 +15,14 @@
 # unambiguously in raw logs. Every other line is byte-identical across the
 # three rendered copies.
 
-# The path above is deliberate. A Nix development shell exposes the
-# non-interactive Bash derivation on PATH; it lacks the interactive build's
-# complete terminal/readline behavior and produces visible control-sequence
-# noise in this PTY fixture. The NixOS system Bash resolves to the
-# bash-interactive derivation. The launch driver still supplies an isolated
-# HOME/XDG environment, so choosing the system binary does not source the
-# operator's profile.
+# The terminals launch /run/current-system/sw/bin/bash, not whatever `bash` is
+# first on PATH. A Nix development shell exposes the non-interactive Bash
+# derivation on PATH; it lacks the interactive build's complete
+# terminal/readline behavior and produces visible control-sequence noise in
+# this PTY fixture. The NixOS system Bash resolves to the bash-interactive
+# derivation. The launch driver still supplies an isolated HOME/XDG
+# environment, so choosing the system binary does not source the operator's
+# profile.
 
 # Do not treat this as a login shell config; keep startup deterministic and
 # side-effect free.

@@ -7,11 +7,14 @@ Run with: python3 -m unittest assets/profiling/parity/test_summarize.py
 
 from __future__ import annotations
 
+import io
 import random
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -348,6 +351,287 @@ class CsvCompatibilityTests(unittest.TestCase):
         result = only(summarize.summarize(samples, expected_repeats=1))
         self.assertEqual(result["peer"], "wezterm")
         self.assertAlmostEqual(result["median_delta_ms_per_second"], 10.0)
+
+
+CAPTURE_HEADER = CsvCompatibilityTests.HEADER
+FRAMES_HEADER = (
+    "workload,terminal,wall_seconds,toplevel_commits,toplevel_buffer_commits,"
+    "frame_callbacks,all_commits"
+)
+
+
+def capture_row(
+    repeat: int,
+    workload: str,
+    terminal: str,
+    task_clock: float,
+    user: str = "",
+    kernel: str = "",
+    wakeups: str = "",
+    wall: float = 30.0,
+) -> str:
+    """One capture CSV row; `user`, `kernel` and `wakeups` may be blank."""
+    return (
+        f"{repeat},{workload},{terminal},{wall},{task_clock},{user},{kernel},"
+        f"1,2,3,{wakeups},,31,124,available,0"
+    )
+
+
+def write_csv(directory: str, name: str, header: str, rows: list[str]) -> Path:
+    path = Path(directory) / name
+    path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
+    return path
+
+
+def frame_count(
+    workload: str,
+    terminal: str,
+    wall: float,
+    commits: int,
+    buffer_commits: int,
+) -> summarize.FrameCount:
+    return summarize.FrameCount(
+        workload=workload,
+        terminal=terminal,
+        wall_seconds=wall,
+        toplevel_commits=commits,
+        toplevel_buffer_commits=buffer_commits,
+        frame_callbacks=0,
+        all_commits=commits,
+    )
+
+
+class OptionalColumnTests(unittest.TestCase):
+    def test_optional_float_treats_blank_missing_and_perf_markers_as_none(self) -> None:
+        row = {"a": "", "b": "  ", "c": "<not counted>", "d": "<not supported>", "e": "7.5"}
+        self.assertIsNone(summarize.optional_float(row, "a"))
+        self.assertIsNone(summarize.optional_float(row, "b"))
+        self.assertIsNone(summarize.optional_float(row, "c"))
+        self.assertIsNone(summarize.optional_float(row, "d"))
+        self.assertIsNone(summarize.optional_float(row, "absent"))
+        self.assertEqual(summarize.optional_float(row, "e"), 7.5)
+
+    def test_blank_optional_fields_read_as_none_and_values_as_floats(self) -> None:
+        rows = [
+            capture_row(1, "w", "freminal", 600, user="450", kernel="150", wakeups="90"),
+            capture_row(1, "w", "wezterm", 300),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            samples = summarize.read_samples(
+                write_csv(directory, "s.csv", CAPTURE_HEADER, rows)
+            )
+        by_terminal = {s.terminal: s for s in samples}
+        self.assertEqual(by_terminal["freminal"].user_task_clock_ms, 450.0)
+        self.assertEqual(by_terminal["freminal"].kernel_task_clock_ms, 150.0)
+        self.assertEqual(by_terminal["freminal"].wakeups, 90.0)
+        self.assertIsNone(by_terminal["wezterm"].user_task_clock_ms)
+        self.assertIsNone(by_terminal["wezterm"].kernel_task_clock_ms)
+        self.assertIsNone(by_terminal["wezterm"].wakeups)
+
+    def test_a_csv_without_the_optional_columns_still_reads(self) -> None:
+        header = "repeat,workload,terminal,wall_seconds,task_clock_ms"
+        with tempfile.TemporaryDirectory() as directory:
+            samples = summarize.read_samples(
+                write_csv(directory, "s.csv", header, ["1,w,freminal,20,400"])
+            )
+        self.assertEqual(len(samples), 1)
+        self.assertIsNone(samples[0].wakeups)
+
+
+def steady_samples(
+    workload: str,
+    terminal: str,
+    task_clock: list[float],
+    user: list[float | None] | None = None,
+    kernel: list[float | None] | None = None,
+    wakeups: list[float | None] | None = None,
+) -> list[summarize.Sample]:
+    """Samples over a 30 s interval, one per repeat."""
+    return [
+        summarize.Sample(
+            repeat=index,
+            workload=workload,
+            terminal=terminal,
+            wall_seconds=30.0,
+            task_clock_ms=value,
+            user_task_clock_ms=user[index - 1] if user else None,
+            kernel_task_clock_ms=kernel[index - 1] if kernel else None,
+            wakeups=wakeups[index - 1] if wakeups else None,
+        )
+        for index, value in enumerate(task_clock, start=1)
+    ]
+
+
+def row_for(rows: list[dict[str, object]], workload: str, terminal: str) -> dict[str, object]:
+    (row,) = [r for r in rows if r["workload"] == workload and r["terminal"] == terminal]
+    return row
+
+
+class SteadyRowTests(unittest.TestCase):
+    def test_medians_are_taken_across_repeats_per_wall_second(self) -> None:
+        samples = steady_samples(
+            "spinner",
+            "freminal",
+            task_clock=[300.0, 900.0, 600.0],
+            user=[150.0, 600.0, 300.0],
+            kernel=[60.0, 90.0, 30.0],
+            wakeups=[30.0, 300.0, 60.0],
+        )
+        row = row_for(summarize.steady_rows(samples, []), "spinner", "freminal")
+        self.assertAlmostEqual(row["cpu_ms_per_second"], 20.0)
+        self.assertAlmostEqual(row["user_ms_per_second"], 10.0)
+        self.assertAlmostEqual(row["system_ms_per_second"], 2.0)
+        self.assertAlmostEqual(row["wakeups_per_second"], 2.0)
+
+    def test_blank_cells_are_skipped_in_the_median_not_counted_as_zero(self) -> None:
+        samples = steady_samples(
+            "w",
+            "freminal",
+            task_clock=[300.0, 300.0, 300.0],
+            user=[None, 300.0, 600.0],
+            wakeups=[None, None, 90.0],
+        )
+        row = row_for(summarize.steady_rows(samples, []), "w", "freminal")
+        # Median of the two present values (10 and 20 ms/s), not of 0, 10, 20.
+        self.assertAlmostEqual(row["user_ms_per_second"], 15.0)
+        self.assertAlmostEqual(row["wakeups_per_second"], 3.0)
+
+    def test_a_metric_blank_in_every_repeat_is_none(self) -> None:
+        samples = steady_samples("w", "freminal", task_clock=[300.0] * 3)
+        row = row_for(summarize.steady_rows(samples, []), "w", "freminal")
+        self.assertIsNone(row["user_ms_per_second"])
+        self.assertIsNone(row["system_ms_per_second"])
+        self.assertIsNone(row["wakeups_per_second"])
+
+    def test_frames_join_by_workload_and_terminal(self) -> None:
+        samples = steady_samples("w", "freminal", [300.0] * 3) + steady_samples(
+            "w", "wezterm", [300.0] * 3
+        )
+        frames = [
+            frame_count("w", "freminal", 30.0, commits=330, buffer_commits=300),
+            frame_count("w", "wezterm", 30.0, commits=60, buffer_commits=60),
+        ]
+        rows = summarize.steady_rows(samples, frames)
+        self.assertAlmostEqual(row_for(rows, "w", "freminal")["frames_per_second"], 10.0)
+        self.assertAlmostEqual(row_for(rows, "w", "freminal")["commits_per_second"], 11.0)
+        self.assertAlmostEqual(row_for(rows, "w", "wezterm")["frames_per_second"], 2.0)
+        self.assertAlmostEqual(row_for(rows, "w", "wezterm")["commits_per_second"], 2.0)
+
+    def test_frames_are_none_when_the_frame_pass_has_no_row(self) -> None:
+        samples = steady_samples("a", "freminal", [300.0] * 3) + steady_samples(
+            "b", "freminal", [300.0] * 3
+        )
+        frames = [frame_count("a", "freminal", 30.0, commits=30, buffer_commits=30)]
+        rows = summarize.steady_rows(samples, frames)
+        self.assertAlmostEqual(row_for(rows, "a", "freminal")["frames_per_second"], 1.0)
+        self.assertIsNone(row_for(rows, "b", "freminal")["frames_per_second"])
+        self.assertIsNone(row_for(rows, "b", "freminal")["commits_per_second"])
+
+    def test_rows_are_ordered_by_sorted_workload_then_terminal_order(self) -> None:
+        samples = []
+        for workload in ("watch", "btop-default"):
+            for terminal in ("ghostty", "freminal", "wezterm"):
+                samples += steady_samples(workload, terminal, [30.0])
+        order = [(r["workload"], r["terminal"]) for r in summarize.steady_rows(samples, [])]
+        self.assertEqual(
+            order,
+            [
+                ("btop-default", "freminal"),
+                ("btop-default", "wezterm"),
+                ("btop-default", "ghostty"),
+                ("watch", "freminal"),
+                ("watch", "wezterm"),
+                ("watch", "ghostty"),
+            ],
+        )
+
+    def test_frames_csv_round_trips(self) -> None:
+        rows = ["spinner,freminal,30.012,330,300,300,331"]
+        with tempfile.TemporaryDirectory() as directory:
+            counts = summarize.read_frames(
+                write_csv(directory, "f.csv", FRAMES_HEADER, rows)
+            )
+        self.assertEqual(
+            counts,
+            [
+                summarize.FrameCount(
+                    workload="spinner",
+                    terminal="freminal",
+                    wall_seconds=30.012,
+                    toplevel_commits=330,
+                    toplevel_buffer_commits=300,
+                    frame_callbacks=300,
+                    all_commits=331,
+                )
+            ],
+        )
+
+
+class SteadyTableFormatTests(unittest.TestCase):
+    def test_table_is_fixed_width_with_na_for_missing_metrics(self) -> None:
+        samples = steady_samples(
+            "spinner",
+            "freminal",
+            task_clock=[300.0] * 3,
+            user=[150.0] * 3,
+            kernel=[30.0] * 3,
+            wakeups=[60.0] * 3,
+        ) + steady_samples("spinner", "wezterm", [60.0] * 3)
+        frames = [frame_count("spinner", "freminal", 30.0, commits=330, buffer_commits=300)]
+        lines = summarize.format_steady_table(summarize.steady_rows(samples, frames))
+        self.assertEqual(
+            lines,
+            [
+                "steady table: medians across repeats, per wall-second",
+                "workload  terminal     cpu_ms/s    user_ms/s  system_ms/s    wakeups/s     frames/s    commits/s",
+                "spinner   freminal       10.000        5.000        1.000        2.000       10.000       11.000",
+                "spinner   wezterm         2.000          n/a          n/a          n/a          n/a          n/a",
+            ],
+        )
+
+
+class MainOutputTests(unittest.TestCase):
+    ROWS = [
+        capture_row(1, "w", "freminal", 600, "450", "150", "90"),
+        capture_row(1, "w", "wezterm", 300, "225", "75", "60"),
+        capture_row(1, "w", "ghostty", 150, "100", "50", "30"),
+    ]
+
+    def run_main(self, *extra: str) -> str:
+        with tempfile.TemporaryDirectory() as directory:
+            samples = write_csv(directory, "s.csv", CAPTURE_HEADER, self.ROWS)
+            arguments = ["summarize.py", "--expected-repeats", "1", str(samples)]
+            frames = write_csv(
+                directory,
+                "f.csv",
+                FRAMES_HEADER,
+                ["w,freminal,30.0,30,30,30,30", "w,wezterm,30.0,60,60,60,60"],
+            )
+            if extra:
+                arguments += ["--frames", str(frames)]
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", arguments), redirect_stdout(out):
+                summarize.main()
+        return out.getvalue()
+
+    DELTA_LINE = (
+        "w: peer=wezterm n=1 delta=10.000000 ms/s range=[10.000000,10.000000] "
+        "material=True (screen only: confirm before claiming)\n"
+    )
+
+    def test_without_frames_the_output_is_exactly_the_delta_lines(self) -> None:
+        self.assertEqual(self.run_main(), self.DELTA_LINE)
+
+    def test_with_frames_the_delta_lines_come_first_then_the_table(self) -> None:
+        output = self.run_main("--frames")
+        self.assertTrue(output.startswith(self.DELTA_LINE))
+        table = output[len(self.DELTA_LINE) :].splitlines()
+        self.assertEqual(table[0], "steady table: medians across repeats, per wall-second")
+        self.assertEqual(len(table), 2 + 3)
+        self.assertTrue(table[2].startswith("w         freminal"))
+        self.assertTrue(table[4].startswith("w         ghostty"))
+        # ghostty has no frame-pass row in this fixture: n/a, not zero.
+        self.assertTrue(table[4].rstrip().endswith("n/a"))
 
 
 if __name__ == "__main__":

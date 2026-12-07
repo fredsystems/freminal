@@ -4,9 +4,10 @@
 -- directory before every capture, and loaded via `wezterm --config-file
 -- <rendered-copy> start --always-new-process`. Never edited in place and
 -- never the operator's real `~/.wezterm.lua`. Every option below is
--- documented in the installed WezTerm 0-unstable-2026-09-17 (re-pinned 2026-10-04 from 2026-08-12)'s own config
--- reference (wezterm/config/src/config.rs); see Documents/PROFILING.md,
--- "Terminal parity fixtures" for the verification trail.
+-- documented in the pinned WezTerm 0-unstable-2026-11-20's own config
+-- reference (wezterm/config/src/config.rs), and the rendered copy loads with
+-- no errors there; see Documents/PROFILING.md, "Terminal parity fixtures" for
+-- the verification trail.
 --
 -- Tokens (`@..@`) are substituted at render time.
 

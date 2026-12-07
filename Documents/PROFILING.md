@@ -319,6 +319,67 @@ Task 125 compares Freminal with pinned WezTerm and Ghostty binaries under
 matched configurations. The fixtures live under `assets/profiling/parity/` and
 must not read normal terminal, shell, or `btop` configuration.
 
+### Pinned builds
+
+`assets/profiling/parity/pins.sh` (sourced by `run-matrix.sh`, never executed)
+pins every external binary a measurement uses to the out path of one nixpkgs
+attribute at the nixpkgs revision this repository's `flake.lock` locks
+(`c555305170f8bdcc9d420912c04cdf3d6d61d08c`, x86_64-linux):
+
+- `wezterm` 0-unstable-2026-11-20 (nixpkgs attribute `wezterm`)
+- `ghostty` 1.4.0 (`ghostty`)
+- `btop` 1.4.8 (`btop`)
+- `htop` 3.5.3 (`htop`)
+- `watch` from procps-ng 4.0.7 (`procps`)
+
+Store paths are garbage-collected, so a pin can be absent on a host. The runner
+fails before any window spawns when a binary the requested workloads need is not
+executable, and names the command that realises it:
+
+```sh
+nix build github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c#htop
+```
+
+That builds the same derivation, so the out path matches the pin. `pins.sh`
+also defines `parity_pin_table`, one `ATTR OUT_PATH` line per pin, so a script
+can build each attribute at the pinned revision and assert the out path. To move
+the pins, take the new revision from `flake.lock` and run
+`nix eval --raw --inputs-from . nixpkgs#ATTR.outPath` for each attribute.
+
+`WEZTERM_BIN`, `GHOSTTY_BIN`, `BTOP_BIN`, `HTOP_BIN` and `WATCH_BIN` default to
+the pinned binaries and may be overridden from the environment; the effective
+paths and their SHA-256 go into `environment.txt` either way. `run-matrix.sh
+preflight` reports (without failing) a workload tool that has not been
+realised.
+
+The rendered fixtures were re-verified against these builds without opening a
+window: the rendered `ghostty.conf` loads with
+`ghostty +validate-config --config-file=<rendered>` (exit status 0, no output),
+and the rendered `wezterm.lua` loads with
+`wezterm --config-file <rendered> show-keys` (exit status 0, empty stderr, and
+the F6-F9 bindings listed). Each loader was checked to fail on a deliberately
+bad key as a negative control (`bogus-key: unknown field` for Ghostty, a
+non-zero exit for WezTerm). Re-run both after moving a pin.
+
+### Hardware portability
+
+The runner defaults to the maintainer's discrete AMD GPU but can be driven on
+other hardware:
+
+- `PARITY_GPU_PCI` is the PCI address of the GPU whose DRM render node and
+  fdinfo the GPU metric reads (default `0000:03:00.0`). The value `none` skips
+  every `amdgpu_top` and DRM-fdinfo step (the overhead control, GPU discovery
+  and the `gfx` counter), records `gpu_status=unavailable`, and still requires
+  `PARITY_ALLOW_GPU_UNAVAILABLE=1`. With `none`, `amdgpu_top` is not required
+  and `environment.txt` records its absence instead of failing.
+- `PARITY_EXPECTED_RENDERER=any-hardware` accepts any Freminal renderer that is
+  not a software rasteriser. The software check is unconditional.
+- A Freminal executable inside the Nix store is accepted anywhere under its
+  store root, not only at the exact path: the nix package's `bin/freminal` is a
+  `makeWrapper` script that execs `.freminal-wrapped`, so the mapped process
+  executable is a sibling file. This is the rule the peers already use. A
+  `FREMINAL_BIN` outside `/nix/store` keeps the exact-match check.
+
 ### Shell and environment
 
 All three terminals run
@@ -500,8 +561,10 @@ mixing sequential runs.
 
 Terminal order rotates by repeat to reduce thermal/order bias. The deterministic
 summary uses seed 125 and 10,000 bootstrap resamples (`summarize.py`, covered
-by `test_summarize.py`: `python3 -m unittest
-assets/profiling/parity/test_summarize.py`). Screening selects work; a
+by `test_summarize.py`; `wayland_frames.py` is covered by
+`test_wayland_frames.py`: `python3 -m unittest
+assets/profiling/parity/test_summarize.py
+assets/profiling/parity/test_wayland_frames.py`). Screening selects work; a
 material final gap is declared only from confirmation when the paired median
 task-clock delta is at least 0.5 ms per wall-second and its bootstrap 95%
 confidence interval excludes zero. A bootstrap percentile interval over fewer
@@ -512,12 +575,88 @@ material screen result as "screen only"; only samples of five or more print
 `ci95_high` field names and adds `n_pairs` and `interval_kind` (`range` or
 `ci95`).
 
+### Steady workloads
+
+`screen` measures bursty and idle cases. The steady workloads measure what a
+terminal costs while an application keeps a full screen changing at its own
+modest cadence, which is where idle-ish background CPU hides. Each runs in the
+fixture shell exactly like the other shell-driven workloads:
+
+- `idle-steady`: an idle prompt with a steady cursor (the baseline).
+- `btop-default`: `btop` with the fixture config and `--update 2000`, 2000 ms
+  being `btop`'s own default `update_ms`. The existing `btop` workload (1000 ms)
+  is unchanged.
+- `htop`: `htop` at its default refresh delay (no `-d`); the isolated
+  `HOME`/XDG directories keep the operator's `htoprc` out of the run.
+- `watch`: `watch -n 0.5 date +%T.%N`, whose output changes on every refresh.
+- `spinner`: a shell loop rewriting one cell at 10 Hz (a carriage return, then
+  one of `| / - \` in turn, `sleep 0.1`).
+- `status-line`: every 0.5 s save the cursor (`ESC 7`), move to the last row
+  (`CSI 999;1 H`), print a fixed 100-character text whose only changing
+  character is a final digit `n % 10`, and restore the cursor (`ESC 8`). The
+  shell, not `wtype`, expands the escapes, as in the other workloads.
+
+All five new workloads and `idle-steady` run with a **steady cursor**. A
+blinking cursor adds a frame at the blink rate in every terminal, which would
+confound frames per application update; `btop` and `htop` hide the cursor
+anyway. All five are in the live-child liveness check.
+
+```sh
+assets/profiling/parity/run-matrix.sh steady /tmp/freminal-parity-steady
+```
+
+`steady` is two passes and spawns 72 sequential windows (six workloads, three
+terminals, three CPU repeats plus one frame repeat). With a five-second warm-up
+and 30-second interval that is approximately 42 minutes of warm-up and
+measurement, plus window start and teardown. `PARITY_STEADY_DURATION` (seconds)
+and `PARITY_STEADY_REPEATS` shorten it for smoke use; the CPU pass is
+`run_series` under the label `steady`, so its `steady-samples.csv` keeps the
+sample columns unchanged.
+
+- **CPU pass.** The three-repeat counter pass records, per terminal process,
+  task-clock, user and system time, cycles, instructions, context switches and
+  scheduler wakeups; the per-second figures in the summary are the medians
+  across repeats. The user/system split comes from `/proc/<pid>/stat` ticks, so
+  it resolves only to one clock tick (`getconf CLK_TCK`, normally 10 ms): over a
+  short interval the split is coarse, and `task_clock` is the precise total.
+- **Frame pass.** One repeat per workload and terminal, launched with
+  `WAYLAND_DEBUG=1` added to the isolated environment and nothing else changed,
+  with every terminal's stderr redirected to `<terminal>.stderr.log`. No
+  `perf` or `sudo` collectors run, and the pass's CPU is not recorded:
+  debug logging costs CPU. After the warm-up the runner records the log's byte
+  size, sleeps the interval, records it again (workload liveness is asserted at
+  both ends), and `wayland_frames.py LOG START END` counts the requests between
+  those offsets into `steady-frames.csv` with the columns `workload`,
+  `terminal`, `wall_seconds`, `toplevel_commits`, `toplevel_buffer_commits`,
+  `frame_callbacks`, `all_commits`.
+
+`wayland_frames.py` identifies the **toplevel** surface (the `wl_surface` passed
+to `xdg_wm_base.get_xdg_surface` whose `xdg_surface` later requested
+`get_toplevel`, tracking `destroy` so a reused object id is not mistaken for the
+old one) from the whole log up to the end offset, and counts only complete log
+lines inside the window. Cursor and sub-surface commits are excluded from the
+toplevel counts. A **toplevel buffer commit** is a toplevel `wl_surface.commit`
+preceded by a `wl_surface.attach` since that surface's previous commit; it is
+the number of frames the terminal presented. A frame the terminal runs without
+presenting (no new buffer attached) is **not** counted, so this figure is the
+compositor-visible frame rate; Freminal's internal frame counts come from the
+`frame-profiling` feature instead.
+
+The final summary prints the usual paired-delta lines, then a table of
+per-workload, per-terminal medians across repeats, per wall-second: `cpu_ms/s`
+(task-clock), `user_ms/s`, `system_ms/s`, `wakeups/s`, `frames/s`
+(`toplevel_buffer_commits / wall_seconds`) and `commits/s`
+(`toplevel_commits / wall_seconds`). A metric that was not collected, or a frame
+row that is missing, prints as `n/a`, never as zero. The table and the paired
+lines are written to `steady-summary.txt`.
+
 ### Sample integrity checks
 
 The driver fails a sample, rather than recording a number that does not mean
 what its label says:
 
 - **Workload liveness.** Shell-driven workloads (`sparse-row`, `btop`,
+  `btop-default`, `htop`, `watch`, `spinner`, `status-line`,
   `sustained-output*`, `streaming-output`) must have a live child of the
   fixture shell both before the interval and at its end. The typing and
   scrollback input loops must still be running half a second after they start
@@ -531,20 +670,24 @@ what its label says:
 - **Renderer identity.** Each Freminal sample's `Active OpenGL renderer` line is
   parsed from `freminal.stdout.log` and saved as `gl-renderer`. A software
   rasteriser (`llvmpipe`, `softpipe`, `swrast`) or a renderer that does not
-  contain `PARITY_EXPECTED_RENDERER` (default `AMD Radeon RX 7900 XTX`) fails
-  the sample.
+  contain `PARITY_EXPECTED_RENDERER` (default `AMD Radeon RX 7900 XTX`; the
+  value `any-hardware` accepts any non-software renderer) fails the sample.
 - **GPU fdinfo.** A terminal process that exposes no `drm-engine-gfx` fdinfo on
   the expected render node fails the sample. Set
   `PARITY_ALLOW_GPU_UNAVAILABLE=1` to record it anyway; `gpu_gfx_ns` is then
-  blank, never zero, and `gpu_status` says `unavailable`.
+  blank, never zero, and `gpu_status` says `unavailable`. `PARITY_GPU_PCI=none`
+  takes this path for every sample without probing.
 - **Counter sanity.** A `drm-engine-gfx` counter that goes backwards, or a
   terminal GUI thread created during the interval, invalidates the sample.
 
 The sample CSV therefore ends with `gpu_status` and `exited_tids` columns after
 `grid_cols`; `summarize.py` reads only the columns it needs and ignores the
 rest. `environment.txt` records the resolved path and SHA-256 of the Freminal,
-WezTerm and Ghostty binaries, the Freminal `RUST_LOG` filter, and the expected
-renderer string.
+WezTerm, Ghostty, `btop`, `htop` and `watch` binaries, the nixpkgs revision, the
+GPU PCI address, the Freminal `RUST_LOG` filter, and the expected renderer
+string. WezTerm and Ghostty stderr go to `wezterm.stderr.log` and
+`ghostty.stderr.log` beside each sample (Freminal's already went to
+`freminal.stderr.log`), so a terminal's own diagnostics are kept with the run.
 
 Cleanup runs on every exit path: INT and TERM now exit after cleanup (they
 previously resumed the series), one failed kill does not stop the rest, and the

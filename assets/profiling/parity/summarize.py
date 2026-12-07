@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Summarize paired terminal parity measurements deterministically."""
+"""Summarize paired terminal parity measurements deterministically.
+
+The default output is the paired task-clock delta per workload. With
+``--frames`` it is followed by a per-workload, per-terminal table of medians for
+the steady-workload pass: CPU, user/system split, wakeups, and the frame and
+commit rates counted from a Wayland protocol log.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +24,8 @@ MATERIAL_FLOOR_MS_PER_SECOND = 0.5
 # the spread of the resampled values, not a meaningful 95% confidence interval.
 # Screening (3 repeats) therefore reports a "range"; confirmation (7) a "ci95".
 MIN_PAIRS_FOR_CI95 = 5
+TERMINAL_ORDER = ("freminal", "wezterm", "ghostty")
+NOT_AVAILABLE = "n/a"
 
 
 @dataclass(frozen=True)
@@ -27,10 +35,41 @@ class Sample:
     terminal: str
     wall_seconds: float
     task_clock_ms: float
+    # Optional capture columns. The user/system split comes from /proc tick
+    # counts, so it is only as fine as one clock tick; task_clock_ms is the
+    # precise total. A blank cell means the metric was not collected.
+    user_task_clock_ms: float | None = None
+    kernel_task_clock_ms: float | None = None
+    wakeups: float | None = None
 
     @property
     def task_clock_ms_per_second(self) -> float:
         return self.task_clock_ms / self.wall_seconds
+
+
+@dataclass(frozen=True)
+class FrameCount:
+    """Protocol-log counts for one workload x terminal over ``wall_seconds``."""
+
+    workload: str
+    terminal: str
+    wall_seconds: float
+    toplevel_commits: int
+    toplevel_buffer_commits: int
+    frame_callbacks: int
+    all_commits: int
+
+
+def optional_float(row: dict[str, str], key: str) -> float | None:
+    """A numeric cell, or None when the column is absent or the cell blank.
+
+    ``perf`` prints ``<not counted>`` or ``<not supported>`` for a counter it
+    could not read; that is also "not collected", not a number.
+    """
+    value = (row.get(key) or "").strip()
+    if not value or value.startswith("<"):
+        return None
+    return float(value)
 
 
 def read_samples(path: Path) -> list[Sample]:
@@ -49,8 +88,28 @@ def read_samples(path: Path) -> list[Sample]:
                 terminal=row["terminal"],
                 wall_seconds=float(row["wall_seconds"]),
                 task_clock_ms=float(row["task_clock_ms"]),
+                user_task_clock_ms=optional_float(row, "user_task_clock_ms"),
+                kernel_task_clock_ms=optional_float(row, "kernel_task_clock_ms"),
+                wakeups=optional_float(row, "wakeups"),
             )
             for row in rows
+        ]
+
+
+def read_frames(path: Path) -> list[FrameCount]:
+    """Read the steady frame-pass CSV written by ``run-matrix.sh steady``."""
+    with path.open(newline="", encoding="utf-8") as handle:
+        return [
+            FrameCount(
+                workload=row["workload"],
+                terminal=row["terminal"],
+                wall_seconds=float(row["wall_seconds"]),
+                toplevel_commits=int(row["toplevel_commits"]),
+                toplevel_buffer_commits=int(row["toplevel_buffer_commits"]),
+                frame_callbacks=int(row["frame_callbacks"]),
+                all_commits=int(row["all_commits"]),
+            )
+            for row in csv.DictReader(handle)
         ]
 
 
@@ -153,13 +212,124 @@ def format_result(result: dict[str, object]) -> str:
     )
 
 
+def median_or_none(values: list[float]) -> float | None:
+    return statistics.median(values) if values else None
+
+
+def steady_rows(
+    samples: list[Sample], frames: list[FrameCount]
+) -> list[dict[str, object]]:
+    """Per workload and terminal: medians across repeats, per wall-second.
+
+    Rates that were not collected (blank cells, or no frame-pass row for the
+    workload and terminal) are None. Frames are toplevel commits that followed a
+    buffer attach; commits are all toplevel commits.
+    """
+    by_key: dict[tuple[str, str], list[Sample]] = defaultdict(list)
+    for sample in samples:
+        by_key[(sample.workload, sample.terminal)].append(sample)
+    frames_by_key: dict[tuple[str, str], list[FrameCount]] = defaultdict(list)
+    for count in frames:
+        frames_by_key[(count.workload, count.terminal)].append(count)
+
+    rows: list[dict[str, object]] = []
+    for workload in sorted({sample.workload for sample in samples}):
+        for terminal in TERMINAL_ORDER:
+            group = by_key.get((workload, terminal))
+            if not group:
+                continue
+            counted = frames_by_key.get((workload, terminal), [])
+            rows.append(
+                {
+                    "workload": workload,
+                    "terminal": terminal,
+                    "cpu_ms_per_second": statistics.median(
+                        s.task_clock_ms_per_second for s in group
+                    ),
+                    "user_ms_per_second": median_or_none(
+                        [
+                            s.user_task_clock_ms / s.wall_seconds
+                            for s in group
+                            if s.user_task_clock_ms is not None
+                        ]
+                    ),
+                    "system_ms_per_second": median_or_none(
+                        [
+                            s.kernel_task_clock_ms / s.wall_seconds
+                            for s in group
+                            if s.kernel_task_clock_ms is not None
+                        ]
+                    ),
+                    "wakeups_per_second": median_or_none(
+                        [
+                            s.wakeups / s.wall_seconds
+                            for s in group
+                            if s.wakeups is not None
+                        ]
+                    ),
+                    "frames_per_second": median_or_none(
+                        [c.toplevel_buffer_commits / c.wall_seconds for c in counted]
+                    ),
+                    "commits_per_second": median_or_none(
+                        [c.toplevel_commits / c.wall_seconds for c in counted]
+                    ),
+                }
+            )
+    return rows
+
+
+STEADY_COLUMNS = (
+    ("cpu_ms_per_second", "cpu_ms/s"),
+    ("user_ms_per_second", "user_ms/s"),
+    ("system_ms_per_second", "system_ms/s"),
+    ("wakeups_per_second", "wakeups/s"),
+    ("frames_per_second", "frames/s"),
+    ("commits_per_second", "commits/s"),
+)
+
+
+def format_steady_table(rows: list[dict[str, object]]) -> list[str]:
+    """Fixed-width table lines; a missing metric prints as ``n/a``."""
+    workload_width = max([len("workload"), *(len(str(r["workload"])) for r in rows)])
+    header = f"{'workload':<{workload_width}}  {'terminal':<8}" + "".join(
+        f"  {title:>11}" for _, title in STEADY_COLUMNS
+    )
+    lines = [
+        "steady table: medians across repeats, per wall-second",
+        header,
+    ]
+    for row in rows:
+        cells = []
+        for key, _ in STEADY_COLUMNS:
+            value = row[key]
+            text = NOT_AVAILABLE if value is None else f"{value:.3f}"
+            cells.append(f"  {text:>11}")
+        lines.append(
+            f"{row['workload']!s:<{workload_width}}  {row['terminal']!s:<8}"
+            + "".join(cells)
+        )
+    return lines
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("csv_path", type=Path)
     parser.add_argument("--expected-repeats", type=int, required=True)
+    parser.add_argument(
+        "--frames",
+        type=Path,
+        metavar="FRAMES_CSV",
+        help="steady frame-pass CSV; adds the per-terminal medians table",
+    )
     args = parser.parse_args()
-    for result in summarize(read_samples(args.csv_path), args.expected_repeats):
+    samples = read_samples(args.csv_path)
+    for result in summarize(samples, args.expected_repeats):
         print(format_result(result))
+    if args.frames is not None:
+        for line in format_steady_table(
+            steady_rows(samples, read_frames(args.frames))
+        ):
+            print(line)
 
 
 if __name__ == "__main__":
