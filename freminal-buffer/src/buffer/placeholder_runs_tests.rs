@@ -26,7 +26,7 @@ use crate::{
     image_store::{ImageProtocol, ImageSizeMode},
     placement_store::{
         PlaceholderRun, Placement, PlacementAnchor, PlacementInstance, PlacementKey, PlacementSize,
-        PlacementsGeneration, RowClip,
+        PlacementsGeneration, RowClip, VirtualPlacement,
     },
 };
 
@@ -502,4 +502,109 @@ fn a_parent_with_no_run_is_not_positioned() {
     let child = store_child(&mut buf, (0, 1), 1);
 
     assert_eq!(origin_of(&buf, child), None);
+}
+
+#[test]
+fn resolution_at_the_caps_takes_the_minimum_run_origin_of_each_parent() {
+    use crate::placement_store::{MAX_PLACEMENTS_PER_SCREEN, MAX_VIRTUAL_PLACEMENTS_PER_SCREEN};
+
+    let count = MAX_VIRTUAL_PLACEMENTS_PER_SCREEN;
+    assert_eq!(count, MAX_PLACEMENTS_PER_SCREEN, "the caps are equal");
+    let size = PlacementSize {
+        cols: 1,
+        rows: 1,
+        mode: ImageSizeMode::ExplicitCells,
+    };
+    let mut buf = screen(12, 8);
+    let mut children = Vec::new();
+    let mut runs = Vec::new();
+    for n in 0..count {
+        let tag = u64::try_from(n).unwrap();
+        // Every virtual placement is the parent of exactly one child.
+        // Straight into the store: the buffer's own entry points re-check the
+        // store's invariants on every call, which is quadratic at the caps.
+        let parent = PlacementInstance::new();
+        buf.placements.insert_virtual(VirtualPlacement {
+            key: PlacementKey {
+                image_id: 1000 + tag,
+                placement_id: 1,
+            },
+            instance: parent,
+            size,
+            z_index: 0,
+        });
+        let h = i32::try_from(n % 5).unwrap();
+        let v = i32::try_from(n % 7).unwrap();
+        let child = PlacementInstance::new();
+        buf.placements
+            .insert(Placement {
+                key: PlacementKey {
+                    image_id: 9,
+                    placement_id: u32::try_from(n).unwrap() + 1,
+                },
+                instance: child,
+                protocol: ImageProtocol::Kitty,
+                image_number: None,
+                anchor: PlacementAnchor::RelativeToVirtual { parent, h, v },
+                size,
+                z_index: 0,
+                source_crop: None,
+                subcell_offset: None,
+                clip: RowClip::default(),
+                revision: PlacementsGeneration::default(),
+            })
+            .expect("a relative-to-virtual anchor is always accepted");
+        children.push((child, h, v));
+        // Only every third parent is shown by any run. Its three runs are not
+        // in row order, and the minimum row and column are in different runs.
+        if n % 3 == 0 {
+            for (row, col) in [(10 + tag, 7), (5 + tag, 9), (8 + tag, 2)] {
+                runs.push(PlaceholderRun {
+                    image_id: 1000 + tag,
+                    virtual_instance: parent,
+                    origin_row: RowNumber::new(row),
+                    origin_col: col,
+                    len: 1,
+                    tile_row: 0,
+                    tile_col: 0,
+                    virtual_size: (1, 1),
+                });
+            }
+        }
+    }
+    // A run that names a virtual placement nobody is relative to is ignored.
+    runs.push(PlaceholderRun {
+        image_id: 1,
+        virtual_instance: PlacementInstance::new(),
+        origin_row: RowNumber::new(0),
+        origin_col: 0,
+        len: 1,
+        tile_row: 0,
+        tile_col: 0,
+        virtual_size: (1, 1),
+    });
+
+    let resolved = buf.resolve_placements(&runs);
+
+    assert_eq!(resolved.len(), count.div_ceil(3), "only the shown parents");
+    let mut seen = 0;
+    for (n, (child, h, v)) in children.iter().enumerate() {
+        let found = resolved.iter().find(|p| p.instance == *child);
+        if n % 3 == 0 {
+            // Minimum row 5 + n, minimum column 2, then the child's offset.
+            let expected_row = RowNumber::new(u64::try_from(n).unwrap() + 5)
+                .checked_offset(i64::from(*v))
+                .unwrap();
+            let found = found.expect("a child of a shown parent resolves");
+            assert_eq!(
+                (found.origin_row, found.origin_col),
+                (expected_row, 2 + i64::from(*h)),
+                "child {n}"
+            );
+            seen += 1;
+        } else {
+            assert!(found.is_none(), "child {n} of an unshown parent");
+        }
+    }
+    assert_eq!(seen, resolved.len());
 }

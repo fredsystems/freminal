@@ -6346,6 +6346,10 @@ were green at review time.
   instance in one pass.
 - **Verification:** a unit test at the caps (`virtual × children`), behaviour unchanged; the merge and
   snapshot bench rows hold.
+- **Done:** the parents are a `HashSet`, and their origins come from one pass over the runs into a
+  `HashMap` (minimum row and column per instance, the same rule). The no-virtual-child fast path is
+  unchanged. The caps test (4096 × 4096) passes on both the old and the new code (task lead ran it
+  against the previous `images.rs`). The bench rows are in the post-cleanup re-capture.
 
 #### 136.C19 — Geometric deletes and ED 2 judge relative children off the drawn rule (R4, R8)
 

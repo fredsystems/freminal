@@ -519,52 +519,51 @@ impl Buffer {
         &self,
         runs: &[PlaceholderRun],
     ) -> Vec<ResolvedPlacement> {
-        let mut parents: Vec<PlacementInstance> = Vec::new();
-        for placement in self.placements.iter() {
-            if let PlacementAnchor::RelativeToVirtual { parent, .. } = placement.anchor
-                && !parents.contains(&parent)
-            {
-                parents.push(parent);
-            }
-        }
+        let parents: HashSet<PlacementInstance> = self
+            .placements
+            .iter()
+            .filter_map(|placement| match placement.anchor {
+                PlacementAnchor::RelativeToVirtual { parent, .. } => Some(parent),
+                _ => None,
+            })
+            .collect();
         if parents.is_empty() {
             return self.placements.resolve_all(|_| None);
         }
         let origins = Self::virtual_parent_origins(&parents, runs);
         self.placements.resolve_all(|instance| {
             origins
-                .iter()
-                .find(|(parent, _)| *parent == instance)
-                .and_then(|(_, origin)| *origin)
+                .get(&instance)
+                .map(|&(row, col)| (row, i64::from(col)))
         })
     }
 
-    /// The origin of each of the virtual placements `parents`: the minimum
-    /// row and minimum column of the placeholder runs that show it, or `None`
-    /// when none does.
+    /// The origin of each of the virtual placements `parents` that some run
+    /// shows: the minimum row and the minimum column among the placeholder
+    /// runs that show it. A parent no run shows has no entry.
+    ///
+    /// One pass over `runs`, so the cost is the number of runs plus the number
+    /// of parents, however many of each there are. Both are bounded by the
+    /// store's caps (one entry per parent, and a parent is a virtual
+    /// placement).
     fn virtual_parent_origins(
-        parents: &[PlacementInstance],
+        parents: &HashSet<PlacementInstance>,
         runs: &[PlaceholderRun],
-    ) -> Vec<(PlacementInstance, Option<(RowNumber, i64)>)> {
-        parents
-            .iter()
-            .map(|parent| (*parent, Self::origin_from_runs(*parent, runs)))
-            .collect()
-    }
-
-    /// The origin of the virtual placement `instance` as its placeholder runs
-    /// give it: the minimum row, and the minimum column among all the runs.
-    /// `None` when no run shows it.
-    fn origin_from_runs(
-        instance: PlacementInstance,
-        runs: &[PlaceholderRun],
-    ) -> Option<(RowNumber, i64)> {
-        let mut named = runs.iter().filter(|run| run.virtual_instance == instance);
-        let first = named.next()?;
-        let (row, col) = named.fold((first.origin_row, first.origin_col), |(row, col), run| {
-            (row.min(run.origin_row), col.min(run.origin_col))
-        });
-        Some((row, i64::from(col)))
+    ) -> HashMap<PlacementInstance, (RowNumber, u32)> {
+        let mut origins: HashMap<PlacementInstance, (RowNumber, u32)> = HashMap::new();
+        for run in runs {
+            if !parents.contains(&run.virtual_instance) {
+                continue;
+            }
+            origins
+                .entry(run.virtual_instance)
+                .and_modify(|(row, col)| {
+                    *row = (*row).min(run.origin_row);
+                    *col = (*col).min(run.origin_col);
+                })
+                .or_insert((run.origin_row, run.origin_col));
+        }
+        origins
     }
 
     /// The resolved placeholder cells of the row at retained index `index`.
