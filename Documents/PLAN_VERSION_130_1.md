@@ -6034,6 +6034,30 @@ The corrections listed above are applied: the goal line is reworded to spec-firs
 answered `-`; O03 and O06 are corrected in 137.14; the 137.C5 alternative is replaced by
 137.5's seam; P18's snapshot field is in 137.13.
 
+#### Maintainer ruling at 137.14 (2026-12-06): legacy Ctrl/Alt on non-ASCII keys
+
+The spec is silent on legacy Ctrl or Alt with a non-ASCII key, so kitty is the tie-breaker
+(user ruling). kitty's behaviour, read clean-room from `encode_key()` in `key_encoding.c`
+(no code copied; `keys.py` has no test of this path, so it is from the code alone): in legacy
+mode, when the modifiers are exactly Ctrl, Alt or Ctrl+Alt, the key is not a legacy ASCII key
+and its base-layout key (the key at the same position on the US layout) is one, the base-layout
+key is encoded instead; every other case is `CSI <code point>;<m>u`. freminal follows it fully:
+
+| Key (Russian layout, physical `c`) | Bytes        |
+| ---------------------------------- | ------------ |
+| Ctrl+с                             | `0x03`       |
+| Ctrl+Alt+с                         | `ESC 0x03`   |
+| Alt+с                              | `ESC c`      |
+| Ctrl+Shift+с                       | `CSI 1089;6u` |
+| Super+с                            | `CSI 1089;9u` |
+| Ctrl+ä, no ASCII base-layout key   | `CSI 228;5u` |
+| Alt+ä, no ASCII base-layout key    | `CSI 228;3u` |
+| Alt+Shift+non-ASCII                | `CSI <cp>;4u` |
+
+This partly reverses Task 147.24's legacy Alt + non-ASCII rule (`ESC` + the typed text). With
+`?1036` reset, Alt is still ignored (freminal's own; kitty has no `?1036`). macOS Option used
+as a composer is unaffected: the GUI drops the composing modifier first (P2-D10).
+
 #### v0.13.1 release notes material (Task 137)
 
 User-visible keyboard changes, collected for the v0.13.1 release notes as each lands:
@@ -6052,6 +6076,14 @@ User-visible keyboard changes, collected for the v0.13.1 release notes as each l
 - (137.13, sent from 137.17) In VT52 mode the cursor keys send `ESC A`–`ESC D`, F1–F4 send
   `ESC P`–`ESC S`, and the application keypad sends `ESC ? <final>`, per xterm's VT52-style
   function-key table; freminal sent ANSI sequences there before.
+
+- (137.14, sent from 137.17) Legacy Alt with a non-ASCII key whose physical position is an
+  ASCII key sends `ESC` and the Latin base letter (Alt+с on a Russian layout is `ESC c`, which
+  readline and emacs bind as Alt+c), instead of `ESC` and the typed character.
+- (137.14, sent from 137.17) Legacy Alt or Alt+Shift with a non-ASCII key that has no ASCII
+  base-layout key sends `CSI <code point>;3u` / `;4u` instead of `ESC` and the typed character.
+- (137.14, sent from 137.17) Legacy Ctrl+Shift with a non-ASCII key sends
+  `CSI <code point>;6u`.
 
 #### Phase 2 subtasks
 
@@ -6549,6 +6581,32 @@ through to the adapter in VT52 mode any more. P18 corrected as above.
   table; `ctrl_minus_ascii_is_0x1f` (a `to_payload` pin) goes in 137.23 (see the 137.10
   sequencing correction).
 
+**Done** (2026-12-06). `input/key_event/text.rs` encodes text keys natively; the shared
+sequence helpers moved from `functional.rs` to `input/key_event/sequence.rs` (private to
+`key_event`). Events that would carry a flag-4 or flag-16 field still use the adapter, marked
+`TODO(137.15)`.
+
+- **Rules added at review:** the kitty rule for legacy Ctrl/Alt on non-ASCII keys (the
+  maintainer ruling above); `?1036` reset strips Alt before every legacy rule (Alt+ä gives
+  `ä`, Ctrl+Alt+с gives `0x03`); `modifyOtherKeys` level 2 reports the typed key's own code
+  (Ctrl+с gives `CSI 27;5;1089~`, xterm reports the typed key at level 2; today's GUI sends
+  `27;5;99`).
+- **Vectors:** Q1 (`C19.-` → `-`), Q2 ×5 (`C21` → `CSI <key>;6u`), Q17 (`O05` →
+  `CSI 27;6;65~`) resolved; O06 corrected to `ESC a`; O07 (`CSI 27;3;97~`) and O08
+  (`CSI 27;3;9~`) added. A21 split: flag 2 alone is the non-legacy family (the Q6 ruling,
+  kitty tie-breaker), so `A21/f2` expects `CSI 97;5u`. A17 (Q3, P2-D2) expects
+  `CSI 97;1:3u`. `OPEN_QUESTIONS` drops Q1, Q2, Q3 and Q17.
+- **Encoder level:** 96 entries flipped (B1 ×12, B6 ×14, B7 ×54, MOK-ALT `O06`, B4 ×6, B16 ×5,
+  N2 ×2, LOCK-STATE `A49`). Six stay for 137.15 (`A28` ×2, `A36`, `A56`, `A57`, `X08`: they
+  carry a flag-4/16 field).
+- **GUI level:** the resolved and new rows are `KNOWN_DEVIATIONS` with today's bytes (B7, B6,
+  MOK-ALT, B3 for `O08`, B10 for `A21/f2` and `A17/f2`); `O06` and `A17/f1|2` already match.
+- **Existing tests whose asserted bytes changed here** (encoder only):
+  `key_event.rs::alt_text_gets_the_escape_prefix_only_without_a_kitty_flag` (flag 1: `a` →
+  `CSI 97;3u`) and `a_ctrl_key_with_no_control_code_encodes_to_nothing`, renamed
+  `a_ctrl_key_the_spec_table_does_not_list_is_sent_unchanged` (Ctrl+`;`: nothing → `;`). The GUI
+  tests that change at the switch are listed in 137.17.
+
 ##### 137.15 — K7: alternate keys, associated text and pure text
 
 - **Scope:** `key_event.rs` and the emulator tests.
@@ -6639,6 +6697,26 @@ through to the adapter in VT52 mode any more. P18 corrected as above.
   `terminal_handler/dcs.rs`). Run `cargo xtask terminfo` (`freminal-terminfo`).
 - **Ratchet.** At GUI level: flip B2, B3, B4, B7, N5, B12, B16, and every entry whose encoder
   half was fixed in 137.10–137.15. Report the list.
+- **GUI tests whose asserted bytes change at the switch (listed at 137.14 review; each is
+  updated to the new rule in this subtask and named in its commit message, no silent
+  re-baselining):**
+  - `key_vector_tests.rs`: `ctrl_j_is_a_line_feed_under_every_flag` (flags 1 and 8 become
+    `CSI 106;5u`), `super_does_not_suppress_text_on_the_host` (Super+a becomes `CSI 97;9u`),
+    `alt_text_gets_the_escape_prefix_only_without_a_kitty_flag` (flag 1 becomes `CSI 97;3u`).
+  - `input.rs` `alt_text_tests::kitty_flags_leave_alt_text_as_it_was` (Alt+b under flags 1,
+    2, 8, 11 becomes `CSI 98;3u`).
+  - `alt_text.rs::any_kitty_flag_leaves_alt_text_unchanged` (Alt+b under flags with 1, 2 or 8
+    becomes `CSI 98;3u`; Alt+é becomes `CSI 233;3u`).
+  - The `é` tests (`alt_text.rs::multi_byte_alt_text_gets_one_prefix`,
+    `input.rs::multi_byte_alt_text_gets_a_single_prefix`): `ESC é` becomes `CSI 233;3u` when
+    `é` has no ASCII base-layout key, or `ESC` + the base letter when it has one (the 137.14
+    ruling).
+  - Event-model dependent, checked in this subtask: the AltGr tests
+    (`altgr_text_is_never_prefixed`, `altgr_as_ctrl_alt_is_never_prefixed`) and the macOS
+    composed-text tests (`option_text_on_macos_is_plain_*`,
+    `right_option_under_left_policy_sends_the_composed_text`,
+    `left_option_under_right_policy_sends_the_composed_text`) keep their bytes because the
+    builder drops the composing modifiers (P2-D10); if one does not, stop and report.
 - **Benchmarks.** None are mandated (the 137.4 ruling). The encoder is unchanged by this
   subtask.
 - **Stop:** if the builder's identity disagrees with a vector in a way the spec does not settle.

@@ -294,7 +294,17 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("X08/f1|2|4|8|16", "B1", b"\x1b[97;1;97u"),
     known("O03/f0", "B3", b"\t"),
     known("O04/f0", "B3", b"\t"),
-    known("O06/f0", "MOK-ALT", b"\x1ba"),
+    known("C19.-/f0", "B7", b"\x1f"),
+    known("C21.//f0", "B7", b""),
+    known("C21.2/f0", "B7", b"\x00"),
+    known("C21.6/f0", "B7", b"\x1e"),
+    known("C21.-/f0", "B7", b"\x1f"),
+    known("C21.`/f0", "B7", b""),
+    known("O05/f0", "B6", b"\x1b[27;5;97~"),
+    known("O07/f0", "MOK-ALT", b"\x1ba"),
+    known("A17/f2", "B10", b""),
+    known("A21/f2", "B10", b"\x01"),
+    known("O08/f0", "B3", b"\t"),
     // winit and egui report no Hyper or Meta modifier, so the key is sent as if the
     // modifier were not held.
     known("A42/H/f1", "MISSING-KEYS", b"a"),
@@ -322,54 +332,6 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
 
 pub const OPEN: &[OpenQuestion] = &[
     open(
-        "A17/f1|2",
-        "Q3",
-        "the release as `CSI 97;1:3 u` (spec) or nothing (kitty)",
-        b"\x1b[97;1:3u",
-    ),
-    open(
-        "A17/f2",
-        "Q3",
-        "the release as `CSI 97;1:3 u` (spec) or nothing (kitty)",
-        b"",
-    ),
-    open(
-        "C19.-/f0",
-        "Q1",
-        "`-` (spec and kitty) or 0x1F (xterm)",
-        b"\x1f",
-    ),
-    open(
-        "C21.//f0",
-        "Q2",
-        "a C0 byte (spec table, kitty) or `CSI <key>;6 u` (spec legacy rule)",
-        b"",
-    ),
-    open(
-        "C21.2/f0",
-        "Q2",
-        "a C0 byte (spec table, kitty) or `CSI <key>;6 u` (spec legacy rule)",
-        b"\x00",
-    ),
-    open(
-        "C21.6/f0",
-        "Q2",
-        "a C0 byte (spec table, kitty) or `CSI <key>;6 u` (spec legacy rule)",
-        b"\x1e",
-    ),
-    open(
-        "C21.-/f0",
-        "Q2",
-        "a C0 byte (spec table, kitty) or `CSI <key>;6 u` (spec legacy rule)",
-        b"\x1f",
-    ),
-    open(
-        "C21.`/f0",
-        "Q2",
-        "a C0 byte (spec table, kitty) or `CSI <key>;6 u` (spec legacy rule)",
-        b"",
-    ),
-    open(
         "L01/CapsLock/f8",
         "Q12",
         "`CSI 57358;65 u` (the lock bit set) or `CSI 57358 u`",
@@ -380,12 +342,6 @@ pub const OPEN: &[OpenQuestion] = &[
         "Q7",
         "`CSI 20320 u` (today), a key-number-0 form, or the text bytes",
         b"\x1b[20320u",
-    ),
-    open(
-        "O05/f0",
-        "Q17",
-        "`CSI 27;6;65 ~` or `CSI 27;6;97 ~`; the code xterm reports was not verified",
-        b"\x1b[27;5;97~",
     ),
     open(
         "C01.v/f0",

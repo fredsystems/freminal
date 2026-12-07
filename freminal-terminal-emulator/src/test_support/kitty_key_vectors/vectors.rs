@@ -229,18 +229,6 @@ const fn row(
     }
 }
 
-/// A row whose correct bytes are an open question or a policy.
-const fn open_row(id: &'static str, event: KeyEvent, flags: &'static [u32], source: Source) -> Row {
-    Row {
-        id,
-        event,
-        modes: BASE,
-        flags,
-        expected: None,
-        source,
-    }
-}
-
 /// Expand rows into vectors, one per flag value, with the id `row/<flags>`.
 fn expand(out: &mut Vec<Vector>, rows: &[Row]) {
     for row in rows {
@@ -296,11 +284,15 @@ const TEXT_PLAIN: &[Row] = &[
     row("A16", A_TEXT.repeat(), &[1 | 2], b"a", SPEC_KITTY),
     // A text key's release is reported only under flag 2; without it nothing is sent.
     row("A19/gui", A_TEXT.release(), &[8, 1], b"", KITTY),
-    open_row("A17", A_TEXT.release(), &[1 | 2, 2], Source::SpecVsKitty),
+    // A text key's release is reported as an escape code under flag 2, as the spec's
+    // event-type flag says and kitty does.
+    row("A17", A_TEXT.release(), &[1 | 2, 2], b"\x1b[97;1:3u", KITTY),
 ];
 
 const TEXT_MODIFIED: &[Row] = &[
-    row("A21", CTRL_A, &[0, 2], b"\x01", SPEC_XTERM),
+    row("A21", CTRL_A, &[0], b"\x01", SPEC_XTERM),
+    // Flag 2 alone is the non-legacy family, as kitty treats it.
+    row("A21", CTRL_A, &[2], b"\x1b[97;5u", KITTY),
     row("A22", CTRL_A, &[1, 8, 1 | 4], b"\x1b[97;5u", SPEC),
     row("A25/R", CTRL_A.repeat(), &[1 | 2], b"\x1b[97;5:2u", SPEC),
     row("A25/L", CTRL_A.release(), &[1 | 2], b"\x1b[97;5:3u", SPEC),
@@ -533,10 +525,19 @@ fn ctrl_letters_and_punctuation(out: &mut Vec<Vector>) {
     }
 }
 
-/// Ctrl+minus: the legacy byte is an open question; the escape-code flags are not.
+/// Ctrl+minus: the spec's Ctrl table has no row for it, so the legacy byte is
+/// the key itself.
 fn ctrl_minus(out: &mut Vec<Vector>) {
     let event = press(us('-'), C);
-    add_open(out, "C19.-/f0".to_owned(), event, BASE, Source::SpecVsXterm);
+    each_flags(
+        out,
+        "C19.-",
+        &[0],
+        event,
+        BASE,
+        &bytes(b"-"),
+        Source::SpecAndKitty,
+    );
     each_flags(
         out,
         "C19.-",
@@ -549,16 +550,15 @@ fn ctrl_minus(out: &mut Vec<Vector>) {
 }
 
 fn ctrl_shifted_and_alt(out: &mut Vec<Vector>) {
-    // Ctrl+Shift with a digit or punctuation key: the legacy form is an open
-    // question; the escape-code flags report the unshifted key with modifier 6.
+    // Ctrl+Shift with a digit or punctuation key is no row of the spec's Ctrl
+    // table, so every flag reports the unshifted key with modifier 6.
     for key in ['/', '2', '6', '-', '`'] {
         let event = press(us(key), C.with(S));
         let label = format!("C21.{key}");
-        add_open(out, format!("{label}/f0"), event, BASE, Source::SpecVsKitty);
         each_flags(
             out,
             &label,
-            &[1, 8],
+            &[0, 1, 8],
             event,
             BASE,
             &csi_u_mod(code_of(key), 6),
@@ -2235,21 +2235,43 @@ fn modify_other_keys(out: &mut Vec<Vector>) {
         &bytes(b"\x1b[27;2;9~"),
         Source::Xterm,
     );
-    // The code xterm reports for Ctrl+Shift+letter, 65 or 97, was not verified.
-    add_open(
+    // The code is that of the shifted character.
+    each_flags(
         out,
-        "O05/f0".to_owned(),
+        "O05",
+        &[0],
         press(letter_a(), C.with(S)),
         level2,
+        &bytes(b"\x1b[27;6;65~"),
         Source::Xterm,
     );
+    // At level 1 Alt+a keeps the ESC prefix, as Alt+Tab does.
     each_flags(
         out,
         "O06",
         &[0],
         press(letter_a(), A).text("a"),
         level1,
+        &bytes(b"\x1ba"),
+        Source::Xterm,
+    );
+    // At level 2 Alt is a modifier of the sequence.
+    each_flags(
+        out,
+        "O07",
+        &[0],
+        press(letter_a(), A).text("a"),
+        level2,
         &bytes(b"\x1b[27;3;97~"),
+        Source::Xterm,
+    );
+    each_flags(
+        out,
+        "O08",
+        &[0],
+        press(named(Named::Tab), A),
+        level2,
+        &bytes(b"\x1b[27;3;9~"),
         Source::Xterm,
     );
 }

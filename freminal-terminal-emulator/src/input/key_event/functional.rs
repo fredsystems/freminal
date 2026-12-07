@@ -53,44 +53,14 @@ mod keypad;
 mod modifier;
 mod vt52;
 
-use std::io::Write as _;
-
 use freminal_common::buffer_states::modes::{decckm::Decckm, s8c1t::S8c1t};
 
-use super::{EncodeModes, FunctionalKey, KeyEvent};
-use crate::input::{
-    Introducer, KKP_MENU_CODEPOINT, KeyEventType, KeyModifiers, TerminalInputPayload,
+use super::sequence::{
+    FLAG_REPORT_ALL, FLAG_REPORT_EVENTS, Family, Params, SEQUENCE_CAPACITY, legacy_modifier,
+    nothing, write_numbered,
 };
-
-/// The flag that disambiguates escape codes.
-const FLAG_DISAMBIGUATE: u32 = 1;
-/// The flag that reports event types.
-const FLAG_REPORT_EVENTS: u32 = 2;
-/// The flag that reports every key as an escape code.
-const FLAG_REPORT_ALL: u32 = 8;
-
-/// Room for the longest sequence: an introducer, a five-digit code point, a
-/// three-digit modifier parameter, an event field and a final byte.
-const SEQUENCE_CAPACITY: usize = 16;
-
-/// Which family of encodings the active flags select.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Family {
-    /// The legacy functional encoding.
-    Legacy,
-    /// The kitty keyboard protocol's non-legacy forms.
-    Kitty,
-}
-
-impl Family {
-    const fn of(flags: u32) -> Self {
-        if flags & (FLAG_DISAMBIGUATE | FLAG_REPORT_EVENTS | FLAG_REPORT_ALL) != 0 {
-            Self::Kitty
-        } else {
-            Self::Legacy
-        }
-    }
-}
+use super::{EncodeModes, FunctionalKey, KeyEvent};
+use crate::input::{Introducer, KKP_MENU_CODEPOINT, KeyEventType, TerminalInputPayload};
 
 /// The shape of a key's sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -173,31 +143,6 @@ fn shape_of(key: FunctionalKey, family: Family) -> Option<Shape> {
     })
 }
 
-/// The modifier and event parameters of a sequence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Params {
-    /// The modifier parameter, `1 +` the modifier bits, when a modifier is held.
-    modifier: Option<u16>,
-    /// The event field, for a repeat or release under flag 2.
-    event: Option<u8>,
-}
-
-impl Params {
-    const fn is_empty(self) -> bool {
-        self.modifier.is_none() && self.event.is_none()
-    }
-
-    /// Write `;<modifier>[:<event>]`. A bare event field follows a modifier
-    /// field of `1`, as the spec requires.
-    fn write(self, bytes: &mut Vec<u8>) {
-        // Writing to a `Vec<u8>` cannot fail.
-        let _ = write!(bytes, ";{}", self.modifier.unwrap_or(1));
-        if let Some(event) = self.event {
-            let _ = write!(bytes, ":{event}");
-        }
-    }
-}
-
 /// The shape with `F3` settled: `SS3 R` when it is unmodified in the legacy
 /// family, `CSI 13 ~` otherwise.
 const fn settle(shape: Shape, family: Family, params: Params) -> Shape {
@@ -264,16 +209,6 @@ const fn fixed_sequence(introducer: Introducer, shape: Shape) -> Option<&'static
     })
 }
 
-/// Write `<number>[;<modifier>[:<event>]]<last>`.
-fn write_numbered(bytes: &mut Vec<u8>, number: u32, params: Params, last: u8) {
-    // Writing to a `Vec<u8>` cannot fail.
-    let _ = write!(bytes, "{number}");
-    if !params.is_empty() {
-        params.write(bytes);
-    }
-    bytes.push(last);
-}
-
 /// The sequence for `shape`, written into one `Vec`: the introducer, the
 /// shape's number or letter, the parameters and the final byte.
 fn build_sequence(introducer: Introducer, s8c1t: S8c1t, shape: Shape, params: Params) -> Vec<u8> {
@@ -292,21 +227,6 @@ fn build_sequence(introducer: Introducer, s8c1t: S8c1t, shape: Shape, params: Pa
         Shape::CodePoint(codepoint) => write_numbered(&mut bytes, codepoint, params, b'u'),
     }
     bytes
-}
-
-/// The legacy modifier parameter: the held modifiers without the lock bits.
-const fn legacy_modifier(mods: KeyModifiers) -> Option<u16> {
-    KeyModifiers {
-        caps_lock: false,
-        num_lock: false,
-        ..mods
-    }
-    .modifier_param()
-}
-
-/// No bytes at all: an event the active flags do not report.
-const fn nothing() -> TerminalInputPayload {
-    TerminalInputPayload::Many(b"")
 }
 
 /// The bytes for `event` as a key of `shape`, under `modes`.
@@ -379,6 +299,7 @@ mod tests {
 
     use super::super::{FunctionKeyNumber, KeyId, MediaKey};
     use super::*;
+    use crate::input::KeyModifiers;
 
     fn modes(flags: u32) -> EncodeModes {
         EncodeModes {

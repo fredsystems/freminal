@@ -18,13 +18,17 @@
 //! `functional` module): the arrows, Home, End, Insert, Delete, Page Up,
 //! Page Down, `F1` to `F35`, Print Screen, Pause, Menu and the media keys,
 //! Enter, Tab, Backspace and Escape, the modifier keys and the lock keys, and
-//! the keypad keys, in ANSI and in VT52 mode. Every other event is an adapter:
-//! it is lowered to the [`TerminalInput`]
-//! variant that expresses it most closely and encoded by
-//! [`TerminalInput::to_payload`], so its output equals that encoder's wherever
-//! the encoder can express the event.
+//! the keypad keys, in ANSI and in VT52 mode. The keys that produce text are
+//! encoded by the `text` module, from the kitty keyboard protocol's legacy text
+//! key algorithm and its `CSI u` forms. Every other event, and a text key whose
+//! `CSI u` form would carry a field of the alternate-keys or associated-text
+//! flags, is an adapter: it is lowered to the [`TerminalInput`] variant that
+//! expresses it most closely and encoded by [`TerminalInput::to_payload`], so
+//! its output equals that encoder's wherever the encoder can express the event.
 
 mod functional;
+mod sequence;
+mod text;
 
 use freminal_common::buffer_states::modes::{
     application_escape_key::ApplicationEscapeKey, decanm::Decanm, decbkm::Decbkm, decckm::Decckm,
@@ -439,11 +443,12 @@ pub struct KeyEvent {
 /// The terminal modes that decide how a key event is encoded.
 ///
 /// The first eight fields are the modes the GUI passes to the encoder today.
-/// `meta_sends_escape` is carried so the encoder can own it, but the adapter in
-/// [`KeyEvent::encode`] does not read it yet: Alt text gets the legacy `ESC`
-/// prefix whatever `?1036` says. `vt52` is read by the native functional-key
-/// encoder: in VT52 mode the cursor keys, `F1` to `F4` and the keypad send the
-/// VT52 sequences, and the text and adapter paths are unchanged.
+/// `meta_sends_escape` is read by the native text-key encoder: Alt text gets the
+/// legacy `ESC` prefix only while `?1036` is set; the adapter in
+/// [`KeyEvent::encode`] does not read it, and gives Alt text the prefix whatever
+/// `?1036` says. `vt52` is read by the native encoders: in VT52 mode the cursor
+/// keys, `F1` to `F4` and the keypad send the VT52 sequences, and a text key is
+/// encoded as in the legacy family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EncodeModes {
     /// DECCKM: application or ANSI cursor keys.
@@ -471,6 +476,9 @@ pub struct EncodeModes {
 /// The input a Ctrl-modified character lowers to, as the GUI lowers it, or
 /// `None` when the character has no control code.
 ///
+/// Only the adapter's text keys reach it: the ones whose `CSI u` form would
+/// carry a field the native encoder does not write yet.
+///
 /// Letters, `[`, `\`, `]` and space go through [`TerminalInput::Ctrl`], which
 /// the encoder masks to a C0 byte or reports as a key; the digits and `-` / `/`
 /// that have a C0 byte of their own map to it directly.
@@ -494,9 +502,10 @@ impl KeyEvent {
     /// The bytes to write to the PTY for this event under `modes`.
     ///
     /// The functional keys (navigation, function and system keys, Enter, Tab,
-    /// Backspace and Escape, the modifier and lock keys, and the keypad) are
-    /// encoded natively, from the kitty keyboard protocol's legacy and
-    /// non-legacy forms, or from the VT52 key table in VT52 mode.
+    /// Backspace and Escape, the modifier and lock keys, and the keypad) and the
+    /// keys that produce text are encoded natively, from the kitty keyboard
+    /// protocol's legacy and non-legacy forms, or from the VT52 key table in
+    /// VT52 mode.
     ///
     /// Every other event is an adapter: it is lowered to the nearest
     /// [`TerminalInput`] values and encoded by [`TerminalInput::to_payload`]
@@ -507,6 +516,11 @@ impl KeyEvent {
     pub fn encode(&self, modes: &EncodeModes) -> TerminalInputPayload {
         if let KeyId::Functional(key) = self.key
             && let Some(payload) = functional::encode(self, key, modes)
+        {
+            return payload;
+        }
+        if let KeyId::Text(key) = self.key
+            && let Some(payload) = text::encode(self, key, modes)
         {
             return payload;
         }
@@ -917,11 +931,11 @@ mod tests {
         keyed
     }
 
-    /// Text keys and Ctrl are still encoded by `to_payload`, so they match it at
-    /// every flag. The functional keys the native encoder owns match it only
-    /// without a kitty flag; under flag 1 the native encoder deliberately
-    /// differs (no `SS3`), so those are compared at flag 0 only. The bytes are
-    /// compared, not the payload variant.
+    /// The keys the native encoder owns match `to_payload` on this mix. The
+    /// functional keys match it only without a kitty flag; under flag 1 the
+    /// native encoder deliberately differs (no `SS3`), so those are compared at
+    /// flag 0 only. The text keys of the mix match it at both flags. The bytes
+    /// are compared, not the payload variant.
     #[test]
     fn the_adapter_is_byte_identical_to_to_payload_on_the_benchmark_mix() {
         for flags in [0_u32, 1] {
@@ -975,9 +989,10 @@ mod tests {
             key.encode(&modes(0)),
             TerminalInputPayload::Owned(b"\x1ba".to_vec())
         );
+        // Under a kitty flag Alt is a modifier of the `CSI u` form, not a prefix.
         assert_eq!(
             key.encode(&modes(1)),
-            TerminalInputPayload::Owned(b"a".to_vec())
+            TerminalInputPayload::Owned(b"\x1b[97;3u".to_vec())
         );
     }
 
@@ -994,9 +1009,61 @@ mod tests {
     }
 
     #[test]
-    fn a_ctrl_key_with_no_control_code_encodes_to_nothing() {
+    fn a_ctrl_key_the_spec_table_does_not_list_is_sent_unchanged() {
         let key = event(text_key(';'), CTRL);
-        assert_eq!(key.encode(&modes(0)), TerminalInputPayload::Many(b""));
+        assert_eq!(key.encode(&modes(0)), TerminalInputPayload::Single(b';'));
+    }
+
+    #[test]
+    fn legacy_ctrl_minus_is_minus() {
+        let key = event(text_key('-'), CTRL);
+        assert_eq!(key.encode(&modes(0)), TerminalInputPayload::Single(b'-'));
+        assert_eq!(
+            key.encode(&modes(1)),
+            TerminalInputPayload::Owned(b"\x1b[45;5u".to_vec())
+        );
+    }
+
+    /// The rest of the legacy table, in one place: each row is the modifiers, the
+    /// key and the bytes the spec's "Legacy text keys" algorithm gives.
+    #[test]
+    fn the_legacy_table_for_a_listed_key() {
+        let shifted = KeyId::Text(TextKey {
+            unshifted: 'a',
+            shifted: Some('A'),
+            base_layout: None,
+        });
+        let ctrl_alt = KeyModifiers {
+            ctrl: true,
+            alt: true,
+            ..KeyModifiers::NONE
+        };
+        let ctrl_shift = KeyModifiers {
+            ctrl: true,
+            shift: true,
+            ..KeyModifiers::NONE
+        };
+        let rows: [(KeyId, KeyModifiers, &[u8]); 6] = [
+            (shifted, KeyModifiers::NONE, b"a"),
+            (shifted, SHIFT, b"A"),
+            (shifted, ALT, b"\x1ba"),
+            (shifted, CTRL, b"\x01"),
+            (shifted, ctrl_alt, b"\x1b\x01"),
+            (shifted, ctrl_shift, b"\x1b[97;6u"),
+        ];
+        for (key, mods, expected) in rows {
+            assert_eq!(
+                payload_bytes(event(key, mods).encode(&modes(0))),
+                expected,
+                "{mods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_space_is_nul() {
+        let key = event(text_key(' '), CTRL);
+        assert_eq!(key.encode(&modes(0)), TerminalInputPayload::Single(0));
     }
 
     #[test]

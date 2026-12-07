@@ -70,7 +70,7 @@ const TABLE_ROWS: &[&str] = &[
     "L01", "L02", "Y01", "Y02", "Y03", "Y04", "Y06", "U01", "U02", "U03", "U04", "U05", "U06",
     "U07", "U08", "U10", "U11", "U12", "U13", "U14", "U15", "U16", "R01", "R02", "R03", "R04",
     "R05", "R07", "X01", "X02", "X03", "X04", "X05", "X06", "X07", "X08", "X09", "X11", "O01",
-    "O03", "O04", "O05", "O06",
+    "O03", "O04", "O05", "O06", "O07", "O08",
 ];
 
 /// The table row an id belongs to: the leading letters and digits.
@@ -318,7 +318,7 @@ mod harness {
     fn an_open_or_accepted_vector_without_expected_bytes_passes() {
         let open = [OpenQuestion {
             id: "T1",
-            question: "Q1",
+            question: "Q7",
             candidates: "",
             today_bytes: b"a",
         }];
@@ -406,7 +406,7 @@ mod harness {
             },
             OpenQuestion {
                 id: "T3",
-                question: "Q1",
+                question: "Q7",
                 candidates: "",
                 today_bytes: b"a",
             },
