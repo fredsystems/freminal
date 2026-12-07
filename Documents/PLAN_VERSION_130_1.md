@@ -6101,6 +6101,28 @@ This partly reverses Task 147.24's legacy Alt + non-ASCII rule (`ESC` + the type
 `?1036` reset, Alt is still ignored (freminal's own; kitty has no `?1036`). macOS Option used
 as a composer is unaffected: the GUI drops the composing modifier first (P2-D10).
 
+#### Maintainer rulings at 137.20 (2026-12-07): the paste path
+
+All as recommended:
+
+- **P2-D13.** egui-winit's clipboard shortcuts are disabled for the one lone-Ctrl+V event only
+  (off macOS); they stay on otherwise, so egui text fields keep Ctrl+C/X/V.
+- **P2-D14.** The windowing layer reads the clipboard for a lone Ctrl+V on the first press
+  only, not on auto-repeat.
+- **P2-D15.** Ctrl+Shift+V does not paste inside an egui text field (bindings are suppressed
+  while an overlay is open); Ctrl+V still does.
+- **P2-D16.** The bound paste is one frame asynchronous; two requests in a frame keep the last
+  guard mode.
+- **P2-D17.** macOS Cmd+V chords paste as today; the Cmd intercept carries the guard bypass
+  (Cmd+Alt+V) as `PasteGuardMode`.
+- **P2-D18.** On a layout whose V-position key has a non-Latin logical key, the physical V key
+  counts as Ctrl+V (the 137.14 base-layout rule).
+- Accepted: `App::on_key_record`'s documentation is extended (a Ctrl+V record claims a
+  windowing-injected paste event); an image-only clipboard no longer yields `PasteImage` on
+  Ctrl+V (the terminal never handled it).
+- Architecture: the windowing layer gains mechanism only (`WindowHandle::request_paste`, the
+  one-event shortcut toggle, the cross-window read); the guard policy stays in the GUI.
+
 #### v0.13.1 release notes material (Task 137)
 
 User-visible keyboard changes, collected for the v0.13.1 release notes as each lands:
@@ -6108,6 +6130,11 @@ User-visible keyboard changes, collected for the v0.13.1 release notes as each l
 - (137.21) On Linux and Windows, Ctrl+V no longer pastes; it reaches the application (vim's
   visual-block mode, readline's quoted-insert). Paste with Ctrl+Shift+V (configurable as
   `paste` under `[keybindings]`).
+- (137.21) Ctrl+Shift+V no longer pastes into freminal's own text fields (settings, rename,
+  search); Ctrl+V does there. In the terminal, Ctrl+Shift+V pastes as before.
+- (137.21) Ctrl+Shift+V paste on Wayland child windows now reads the clipboard the same way
+  the old Ctrl+V shortcut did, so it works there (it previously relied on a path that is
+  unreliable on Wayland).
 - (137.18) With NumLock on, the numeric keypad types digits even when an application enables
   the application keypad (`smkx`), matching xterm's default. The keypad `.` (NumLock on) types
   `.` there too, instead of `ESC O n`.
@@ -6946,7 +6973,8 @@ lookup; a press synthesized at focus-in is skipped. Correction applied: `M10.Lev
 - **Deliverable.** The exact change that makes P2-D8 (b) work without regressing the Wayland
   child-window paste fix, as a file list and a step list for 137.21.
 
-**Done** (2026-12-06; READ-ONLY, findings below; decisions P2-D13 to P2-D18 pending).
+**Done** (2026-12-06; READ-ONLY, findings below; decisions P2-D13 to P2-D18 ruled 2026-12-07,
+see "Maintainer rulings at 137.20").
 
 - **egui-winit's own paste shortcut is narrow.** `is_paste_command` matches only a lone
   `command` + V (no Shift, no Alt) or the Paste key (and Shift+Insert on Windows), and swallows
