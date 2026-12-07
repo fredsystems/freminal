@@ -37,7 +37,8 @@ use super::coords::{
 };
 use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
-use super::key_input::{KeyInput, KeyOutcome, KeySender};
+pub use super::key_input::BroadcastTarget;
+use super::key_input::{KeyInput, KeyOutcome, KeySender, broadcast_mouse_report};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
 use crate::gui::folding::{compute_extra_rows, compute_fold_ranges};
@@ -214,14 +215,15 @@ pub(super) fn resend_scroll_window(
 ///
 /// ## Broadcast
 ///
-/// Mirrors the encoded bytes to `key_broadcast_targets` when broadcast input
-/// is active, matching how other genuine keyboard input is fanned out
-/// elsewhere in this module.
+/// Sends each key to every one of `key_broadcast_targets` when broadcast input
+/// is active, encoded under that target's own modes and gated by that target's
+/// DECARM, as other genuine keyboard input is fanned out elsewhere in this
+/// module.
 pub fn drain_pending_raw_keys(
     pending: &mut Vec<freminal_windowing::RawKeyEvent>,
     input_tx: &Sender<InputEvent>,
     snap: &TerminalSnapshot,
-    key_broadcast_targets: &[Sender<InputEvent>],
+    key_broadcast_targets: &[BroadcastTarget],
     option_policy: MacosOptionAsAlt,
 ) {
     if pending.is_empty() {
@@ -796,26 +798,6 @@ pub(super) fn send_mouse_report(bytes: Vec<u8>, input_tx: &Sender<InputEvent>) {
     );
 }
 
-/// Mirror an already-encoded keyboard byte sequence to every broadcast target.
-///
-/// Used by broadcast-input mode: the active pane's encoded
-/// `InputEvent::Key` payload is replayed to every other leaf pane in the tab.
-/// Each pane independently applies its own bracketed-paste / cursor-key mode,
-/// so we replay the raw encoded bytes rather than re-encoding per pane.
-///
-/// A failed send to one target is logged and skipped — it never aborts the
-/// fan-out to the remaining targets.
-pub(super) fn broadcast_key_bytes(targets: &[Sender<InputEvent>], bytes: &[u8]) {
-    if bytes.is_empty() {
-        return;
-    }
-    for target in targets {
-        if let Err(e) = target.send(InputEvent::Key(bytes.to_vec())) {
-            error!("Failed to broadcast key input to a pane: {e}");
-        }
-    }
-}
-
 /// Handle mouse scroll when mouse tracking is off.
 ///
 /// On the **alternate screen** (less, vim, htop, ...) scroll events are
@@ -1071,7 +1053,7 @@ pub(super) struct WriteInputParams<'a, 'rec> {
     pub(super) pane_focus: PaneFocus,
     pub(super) recording_ctx: Option<&'a RecordingContext<'rec>>,
     pub(super) placeholder_rects: &'a [(Rect, CommandBlockId)],
-    pub(super) key_broadcast_targets: &'a [Sender<InputEvent>],
+    pub(super) key_broadcast_targets: &'a [BroadcastTarget],
     /// The window's key identities and per-event modifier state for this
     /// pass, parallel to `input.raw.events`. Shared read-only by every pane:
     /// it is built once per window pass, never consumed per pane.
@@ -1224,12 +1206,15 @@ fn finalize_selection_drag(
 ///
 /// ## Broadcast input
 ///
-/// `key_broadcast_targets` lists the input senders of the *other* panes in
-/// the tab when broadcast mode is active on the active pane. Genuine keyboard
-/// input (text, control keys, KKP press/release, synthesized control
-/// sequences, and paste payloads) is mirrored to every target. Mouse,
-/// scroll-derived, resize, focus, and selection events are never mirrored.
-/// The slice is empty when broadcast is off or this is not the active pane.
+/// `key_broadcast_targets` lists the *other* panes in the tab when broadcast
+/// mode is active on the active pane. Each key (text, control keys, KKP
+/// press/release, synthesized control sequences) is encoded once per target,
+/// under that target's own modes, and a repeat is gated by that target's
+/// DECARM; the active pane's modes play no part in what a target receives.
+/// Mouse reports are the exception: they are sent to every target as the
+/// active pane encoded them. Scroll-derived input, resize, focus, selection
+/// and paste events are not mirrored. The slice is empty when broadcast is off
+/// or this is not the active pane.
 pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> WriteInputResult {
     let WriteInputParams {
         input,
@@ -1922,8 +1907,9 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             error!("Failed to send mouse report to PTY consumer: {e}");
         }
 
-        // Broadcast: mirror the report to every other pane in the tab.
-        broadcast_key_bytes(key_broadcast_targets, &report);
+        // Broadcast: send the report, as encoded for this pane, to every
+        // other pane in the tab.
+        broadcast_mouse_report(key_broadcast_targets, &report);
 
         // Emit recording event for the report.
         if let Some(ctx) = recording_ctx {
@@ -2433,51 +2419,58 @@ mod scroll_window_tests {
 
 #[cfg(test)]
 mod broadcast_tests {
-    //! Tests for [`broadcast_key_bytes`] — the keyboard-input
-    //! fan-out helper. These verify the bytes are mirrored verbatim to
-    //! every target channel and that a closed/disconnected target does
+    //! Tests for [`broadcast_mouse_report`]: a mouse report is replayed to
+    //! every target as the active pane encoded it, and a closed target does
     //! not abort the fan-out to the remaining targets.
 
     use super::*;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+
+    fn target() -> (BroadcastTarget, crossbeam_channel::Receiver<InputEvent>) {
+        BroadcastTarget::with_snapshot(TerminalSnapshot::empty())
+    }
 
     #[test]
-    fn broadcasts_bytes_to_every_target() {
-        let (tx1, rx1) = crossbeam_channel::unbounded();
-        let (tx2, rx2) = crossbeam_channel::unbounded();
-        let (tx3, rx3) = crossbeam_channel::unbounded();
+    fn broadcasts_the_report_to_every_target_as_it_is() {
+        // A target in kitty flag 8 would turn every byte into a `CSI u` if the
+        // report went through its key encoder; it receives the raw bytes.
+        let mut reporting = TerminalSnapshot::empty();
+        reporting.kitty_keyboard_flags = 8;
+        let (tx1, rx1) = target();
+        let (tx2, rx2) = BroadcastTarget::with_snapshot(reporting);
 
-        broadcast_key_bytes(&[tx1, tx2, tx3], b"hello");
+        broadcast_mouse_report(&[tx1, tx2], b"\x1b[<0;1;1M");
 
-        for rx in [&rx1, &rx2, &rx3] {
+        for rx in [&rx1, &rx2] {
             match rx.try_recv() {
-                Ok(InputEvent::Key(bytes)) => assert_eq!(bytes, b"hello"),
-                other => panic!("expected InputEvent::Key(b\"hello\"), got {other:?}"),
+                Ok(InputEvent::Key(bytes)) => assert_eq!(bytes, b"\x1b[<0;1;1M"),
+                other => panic!("expected the raw report, got {other:?}"),
             }
         }
     }
 
     #[test]
-    fn empty_bytes_sends_nothing() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        broadcast_key_bytes(std::slice::from_ref(&tx), b"");
+    fn an_empty_report_sends_nothing() {
+        let (tx, rx) = target();
+        broadcast_mouse_report(std::slice::from_ref(&tx), b"");
         assert!(rx.try_recv().is_err(), "empty payload must not be sent");
     }
 
     #[test]
     fn empty_targets_is_a_noop() {
         // Must not panic with no targets (the common broadcast-off case).
-        broadcast_key_bytes(&[], b"data");
+        broadcast_mouse_report(&[], b"data");
     }
 
     #[test]
-    fn disconnected_target_does_not_abort_remaining_fanout() {
-        let (tx_dead, rx_dead) = crossbeam_channel::unbounded::<InputEvent>();
-        drop(rx_dead); // Make tx_dead's send fail.
-        let (tx_live, rx_live) = crossbeam_channel::unbounded();
+    fn a_closed_target_does_not_abort_the_remaining_fanout() {
+        let (dead, dead_rx) = target();
+        drop(dead_rx); // Make the dead target's send fail.
+        let (live, rx_live) = target();
 
         // Dead target first, live target second: the live target must still
         // receive the bytes even though the first send errored.
-        broadcast_key_bytes(&[tx_dead, tx_live], b"x");
+        broadcast_mouse_report(&[dead, live], b"x");
 
         match rx_live.try_recv() {
             Ok(InputEvent::Key(bytes)) => assert_eq!(bytes, b"x"),
@@ -2943,22 +2936,46 @@ mod raw_key_tests {
     }
 
     #[test]
-    fn the_bytes_are_replayed_to_the_broadcast_targets_as_sent() {
-        let snap = snap_with_kkp_flags(0);
+    fn each_broadcast_target_encodes_a_raw_key_under_its_own_modes() {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let (target_tx, target_rx) = crossbeam_channel::unbounded();
-        let mut pending = vec![numlock_on_key(KeyCode::Numpad1, "1")];
+        let (plain, plain_rx) = BroadcastTarget::with_snapshot(snap_with_kkp_flags(0));
+        let (reporting, reporting_rx) = BroadcastTarget::with_snapshot(snap_with_kkp_flags(10));
+        let mut no_repeat = snap_with_kkp_flags(0);
+        no_repeat.repeat_keys = Decarm::NoRepeatKey;
+        let (no_repeat, no_repeat_rx) = BroadcastTarget::with_snapshot(no_repeat);
+        let mut pending = vec![
+            numlock_on_key(KeyCode::Numpad1, "1"),
+            repeated(numlock_on_key(KeyCode::Numpad1, "1")),
+        ];
 
         drain_pending_raw_keys(
             &mut pending,
             &tx,
-            &snap,
-            std::slice::from_ref(&target_tx),
+            &snap_with_kkp_flags(0),
+            &[plain, reporting, no_repeat],
             MacosOptionAsAlt::None,
         );
 
-        assert!(matches!(rx.try_recv(), Ok(InputEvent::Key(bytes)) if bytes == b"1"));
-        assert!(matches!(target_rx.try_recv(), Ok(InputEvent::Key(bytes)) if bytes == b"1"));
+        let sent = |rx: &crossbeam_channel::Receiver<InputEvent>| -> Vec<Vec<u8>> {
+            rx.try_iter()
+                .filter_map(|event| match event {
+                    InputEvent::Key(bytes) => Some(bytes),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(sent(&rx), vec![b"1".to_vec(), b"1".to_vec()]);
+        assert_eq!(sent(&plain_rx), vec![b"1".to_vec(), b"1".to_vec()]);
+        assert_eq!(
+            sent(&reporting_rx),
+            vec![b"\x1b[57400u".to_vec(), b"\x1b[57400;1:2u".to_vec()],
+            "a target in flags 10 reports the keypad key and its repeat as escape codes"
+        );
+        assert_eq!(
+            sent(&no_repeat_rx),
+            vec![b"1".to_vec()],
+            "a target with DECARM reset drops the repeat"
+        );
     }
 
     #[test]

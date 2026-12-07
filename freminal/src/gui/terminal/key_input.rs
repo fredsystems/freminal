@@ -39,6 +39,9 @@
 //!
 //! A repeat is dropped while DECARM is not set, whatever key it is.
 
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
 use crossbeam_channel::Sender;
 use egui::{Event, Modifiers};
 use freminal_common::buffer_states::modes::decarm::Decarm;
@@ -48,13 +51,12 @@ use freminal_common::send_or_log;
 use freminal_terminal_emulator::input::{EncodeModes, KeyEvent, KeyEventType};
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_terminal_emulator::recording::{EventPayload, RecordingContext};
+use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::{KeyOrigin, KeyRecord, KeyTransition, SideModifiers};
 use winit::keyboard::{Key, PhysicalKey};
 
 use super::alt_text::HostPlatform;
-use super::input::{
-    broadcast_key_bytes, egui_key_to_binding_key, egui_mods_to_binding_mods, payload_bytes,
-};
+use super::input::{egui_key_to_binding_key, egui_mods_to_binding_mods, payload_bytes};
 use super::key_event_builder::{build_key_event, build_key_event_from_egui, build_pure_text_event};
 use super::key_identity::KeyIdentityTable;
 
@@ -86,7 +88,8 @@ pub(super) struct KeyInput<'a> {
     pub(super) binding_map: &'a BindingMap,
     pub(super) input_tx: &'a Sender<InputEvent>,
     /// The other panes of the tab while broadcast input is on, otherwise empty.
-    pub(super) broadcast_targets: &'a [Sender<InputEvent>],
+    /// Each one encodes the key under its own modes.
+    pub(super) broadcast_targets: &'a [BroadcastTarget],
     pub(super) recording_ctx: Option<&'a RecordingContext<'a>>,
     /// egui's modifiers at the end of the frame.
     pub(super) frame_modifiers: Modifiers,
@@ -303,7 +306,8 @@ pub(super) struct KeySender<'a> {
     pub(super) modes: EncodeModes,
     pub(super) input_tx: &'a Sender<InputEvent>,
     /// The other panes of the tab while broadcast input is on, otherwise empty.
-    pub(super) broadcast_targets: &'a [Sender<InputEvent>],
+    /// Each one encodes the key under its own modes.
+    pub(super) broadcast_targets: &'a [BroadcastTarget],
     pub(super) recording_ctx: Option<&'a RecordingContext<'a>>,
     /// DECARM: whether a key that is held repeats.
     pub(super) repeat_characters: Decarm,
@@ -320,6 +324,20 @@ impl KeySender<'_> {
 
     /// [`Self::send`], naming the key in the recording from `name`.
     fn send_named(&self, key_event: &KeyEvent, name: Option<KeyName<'_>>) -> KeyOutcome {
+        let outcome = self.send_to_pane(key_event, name);
+        // Every target decides for itself: its DECARM, its modes and its
+        // encoding. A key this pane drops (a repeat under DECARM reset, a
+        // release under no kitty flag 2) can still be sent to a target
+        // whose modes ask for it.
+        for target in self.broadcast_targets {
+            target.send_key(key_event);
+        }
+        outcome
+    }
+
+    /// Encode `key_event` under this pane's modes, record it and send it to
+    /// this pane's PTY.
+    fn send_to_pane(&self, key_event: &KeyEvent, name: Option<KeyName<'_>>) -> KeyOutcome {
         if key_event.event == KeyEventType::Repeat && self.repeat_characters != Decarm::RepeatKey {
             return KeyOutcome::Dropped;
         }
@@ -337,13 +355,88 @@ impl KeySender<'_> {
         }
         send_or_log!(
             self.input_tx,
-            InputEvent::Key(bytes.clone()),
+            InputEvent::Key(bytes),
             "Failed to send key input to PTY consumer"
         );
-        // The bytes the active pane encoded are replayed to every target as
-        // they are, not encoded again under each target's modes.
-        broadcast_key_bytes(self.broadcast_targets, &bytes);
         KeyOutcome::Sent
+    }
+}
+
+/// A pane that receives the keys typed into another pane while broadcast
+/// input is on.
+///
+/// A key is encoded once per destination, under the modes the destination's
+/// own snapshot publishes: cursor-key mode, kitty keyboard flags, S8C1T and
+/// the rest all differ from pane to pane, so the bytes one pane's modes
+/// produce are not the bytes another pane's application expects. The snapshot
+/// is read through its [`ArcSwap`], so a target costs one lock-free load per
+/// key.
+#[derive(Clone)]
+pub struct BroadcastTarget {
+    /// The target pane's PTY input channel.
+    pub input_tx: Sender<InputEvent>,
+    /// The target pane's published terminal snapshot.
+    pub snapshot: Arc<ArcSwap<TerminalSnapshot>>,
+}
+
+impl BroadcastTarget {
+    /// Encode `key_event` under this target's modes and send the bytes.
+    ///
+    /// A repeat is dropped while this target's DECARM is reset, and an event
+    /// that encodes to nothing under this target's modes sends nothing. A
+    /// failed send is logged and never aborts the fan-out to the remaining
+    /// targets.
+    pub(super) fn send_key(&self, key_event: &KeyEvent) {
+        let snapshot = self.snapshot.load();
+        if key_event.event == KeyEventType::Repeat && snapshot.repeat_keys != Decarm::RepeatKey {
+            return;
+        }
+        let bytes = payload_bytes(key_event.encode(&EncodeModes::from_snapshot(&snapshot)));
+        if bytes.is_empty() {
+            return;
+        }
+        send_or_log!(
+            self.input_tx,
+            InputEvent::Key(bytes),
+            "Failed to broadcast key input to a pane"
+        );
+    }
+
+    /// A target whose snapshot is `snapshot`, with the receiving end of its
+    /// input channel.
+    #[cfg(test)]
+    pub(super) fn with_snapshot(
+        snapshot: TerminalSnapshot,
+    ) -> (Self, crossbeam_channel::Receiver<InputEvent>) {
+        let (input_tx, rx) = crossbeam_channel::unbounded();
+        let target = Self {
+            input_tx,
+            snapshot: Arc::new(ArcSwap::from_pointee(snapshot)),
+        };
+        (target, rx)
+    }
+
+    /// Send already-encoded bytes to this target's PTY as they are.
+    fn send_raw(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        send_or_log!(
+            self.input_tx,
+            InputEvent::Key(bytes.to_vec()),
+            "Failed to broadcast input to a pane"
+        );
+    }
+}
+
+/// Send an already-framed mouse report to every broadcast target as it is.
+///
+/// A report is not a key event, so the targets' key encoders play no part: the
+/// bytes are the active pane's own encoding of its own mouse mode, and a
+/// target in a different mouse mode or encoding receives them regardless.
+pub(super) fn broadcast_mouse_report(targets: &[BroadcastTarget], report: &[u8]) {
+    for target in targets {
+        target.send_raw(report);
     }
 }
 
@@ -433,8 +526,9 @@ const fn modifiers_to_recording_u8(m: Modifiers) -> u8 {
 mod tests {
     use super::*;
     use freminal_common::buffer_states::modes::meta_sends_escape::MetaSendsEscape;
+    use freminal_common::buffer_states::modes::{decckm::Decckm, s8c1t::S8c1t};
+    use freminal_terminal_emulator::input::{FunctionalKey, KeyId, KeyModifiers};
     use freminal_terminal_emulator::recording;
-    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
     use freminal_windowing::{
         ClipboardEvent, EmittedEvents, EventIndex, KeyRecord, KeyRepeat, ModifierSide,
         SideModifiers,
@@ -1168,8 +1262,8 @@ mod tests {
         ];
         let harness = Harness::new(events, vec![a_record(SideModifiers::default(), 0, 1)]);
         let (tx, _rx) = crossbeam_channel::unbounded();
-        let (other_tx, other_rx) = crossbeam_channel::unbounded();
-        let targets = [other_tx];
+        let (target, other_rx) = BroadcastTarget::with_snapshot(TerminalSnapshot::empty());
+        let targets = [target];
         let mut input = KeyInput {
             events: &harness.events,
             identities: &harness.table,
@@ -1567,10 +1661,11 @@ mod tests {
 
     #[test]
     fn a_key_with_no_egui_event_is_broadcast_to_the_other_panes() {
+        // The target is in flag 8 too: a modifier key is only reported there.
         let harness = Harness::new(vec![], vec![hyper_press(0)]).flags(8);
         let (tx, _rx) = crossbeam_channel::unbounded();
-        let (other_tx, other_rx) = crossbeam_channel::unbounded();
-        let targets = [other_tx];
+        let (target, other_rx) = BroadcastTarget::with_snapshot(snapshot_with_flags(8));
+        let targets = [target];
         let mut input = KeyInput {
             events: &harness.events,
             identities: &harness.table,
@@ -1621,5 +1716,182 @@ mod tests {
         assert_eq!(record_key_name(&dead).0, "");
         let typed = a_record(SideModifiers::default(), 0, 1);
         assert_eq!(record_key_name(&typed).0, "a");
+    }
+
+    fn snapshot_with_flags(flags: u32) -> TerminalSnapshot {
+        let mut snapshot = TerminalSnapshot::empty();
+        snapshot.kitty_keyboard_flags = flags;
+        snapshot
+    }
+
+    fn up(event: KeyEventType) -> KeyEvent {
+        KeyEvent {
+            key: KeyId::Functional(FunctionalKey::Up),
+            mods: KeyModifiers::NONE,
+            event,
+            text: None,
+        }
+    }
+
+    /// What `event` sends to the active pane (in `pane`'s modes and with
+    /// `repeat_characters`) and to each of `targets`, in the order given.
+    fn send_to_all(
+        pane: EncodeModes,
+        repeat_characters: Decarm,
+        targets: Vec<TerminalSnapshot>,
+        event: &KeyEvent,
+    ) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (targets, receivers): (Vec<_>, Vec<_>) = targets
+            .into_iter()
+            .map(BroadcastTarget::with_snapshot)
+            .unzip();
+        let sender = KeySender {
+            modes: pane,
+            input_tx: &tx,
+            broadcast_targets: &targets,
+            recording_ctx: None,
+            repeat_characters,
+        };
+        let _ = sender.send(event, None);
+        let bytes_of = |rx: &crossbeam_channel::Receiver<InputEvent>| {
+            rx.try_iter()
+                .filter_map(|event| match event {
+                    InputEvent::Key(bytes) => Some(bytes),
+                    _ => None,
+                })
+                .flatten()
+                .collect::<Vec<u8>>()
+        };
+        (bytes_of(&rx), receivers.iter().map(bytes_of).collect())
+    }
+
+    fn ansi_modes() -> EncodeModes {
+        EncodeModes::from_snapshot(&TerminalSnapshot::empty())
+    }
+
+    fn application_cursor_keys() -> TerminalSnapshot {
+        let mut snapshot = TerminalSnapshot::empty();
+        snapshot.cursor_key_app_mode = Decckm::Application;
+        snapshot
+    }
+
+    #[test]
+    fn a_key_is_encoded_under_each_targets_own_modes() {
+        // One target has DECCKM set, the other is in kitty flags 1: the same
+        // Up key is `SS3 A` for the first and `CSI A` for the second, and the
+        // active pane's own ANSI encoding is neither replayed nor consulted.
+        let (own, sent) = send_to_all(
+            ansi_modes(),
+            Decarm::RepeatKey,
+            vec![application_cursor_keys(), snapshot_with_flags(1)],
+            &up(KeyEventType::Press),
+        );
+        assert_eq!(own, b"\x1b[A");
+        assert_eq!(sent, vec![b"\x1bOA".to_vec(), b"\x1b[A".to_vec()]);
+    }
+
+    #[test]
+    fn the_active_panes_modes_do_not_decide_what_a_target_receives() {
+        let mut application = ansi_modes();
+        application.cursor_key_app_mode = Decckm::Application;
+        let (own, sent) = send_to_all(
+            application,
+            Decarm::RepeatKey,
+            vec![TerminalSnapshot::empty()],
+            &up(KeyEventType::Press),
+        );
+        assert_eq!(own, b"\x1bOA");
+        assert_eq!(sent, vec![b"\x1b[A".to_vec()]);
+    }
+
+    #[test]
+    fn a_target_in_s8c1t_receives_8_bit_controls() {
+        let mut eight_bit = TerminalSnapshot::empty();
+        eight_bit.s8c1t = S8c1t::EightBit;
+        let mut eight_bit_application = application_cursor_keys();
+        eight_bit_application.s8c1t = S8c1t::EightBit;
+        let (own, sent) = send_to_all(
+            ansi_modes(),
+            Decarm::RepeatKey,
+            vec![TerminalSnapshot::empty(), eight_bit, eight_bit_application],
+            &up(KeyEventType::Press),
+        );
+        assert_eq!(own, b"\x1b[A", "the active pane stays 7-bit");
+        assert_eq!(
+            sent,
+            vec![b"\x1b[A".to_vec(), b"\x9bA".to_vec(), b"\x8fA".to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_release_reaches_only_the_targets_that_report_releases() {
+        let (own, sent) = send_to_all(
+            ansi_modes(),
+            Decarm::RepeatKey,
+            vec![snapshot_with_flags(0), snapshot_with_flags(11)],
+            &up(KeyEventType::Release),
+        );
+        assert_eq!(own, Vec::<u8>::new(), "no flag 2: the active pane drops it");
+        assert_eq!(sent[0], Vec::<u8>::new());
+        assert_eq!(sent[1], b"\x1b[1;1:3A");
+    }
+
+    #[test]
+    fn a_repeat_is_gated_by_each_targets_own_decarm() {
+        let mut reset = TerminalSnapshot::empty();
+        reset.repeat_keys = Decarm::NoRepeatKey;
+        let repeating = TerminalSnapshot::empty();
+
+        // The active pane repeats; the target with DECARM reset drops it.
+        let (own, sent) = send_to_all(
+            ansi_modes(),
+            Decarm::RepeatKey,
+            vec![repeating.clone(), reset.clone()],
+            &up(KeyEventType::Repeat),
+        );
+        assert_eq!(own, b"\x1b[A");
+        assert_eq!(sent, vec![b"\x1b[A".to_vec(), Vec::new()]);
+
+        // The active pane's DECARM is reset: it drops the repeat, and the
+        // target with DECARM set still receives it.
+        let (own, sent) = send_to_all(
+            ansi_modes(),
+            Decarm::NoRepeatKey,
+            vec![repeating, reset],
+            &up(KeyEventType::Repeat),
+        );
+        assert_eq!(own, Vec::<u8>::new());
+        assert_eq!(sent, vec![b"\x1b[A".to_vec(), Vec::new()]);
+    }
+
+    #[test]
+    fn a_target_is_encoded_under_the_snapshot_it_has_when_the_key_arrives() {
+        let (target, rx) = BroadcastTarget::with_snapshot(TerminalSnapshot::empty());
+        target.send_key(&up(KeyEventType::Press));
+        target.snapshot.store(Arc::new(application_cursor_keys()));
+        target.send_key(&up(KeyEventType::Press));
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(matches!(&sent[0], InputEvent::Key(bytes) if bytes == b"\x1b[A"));
+        assert!(matches!(&sent[1], InputEvent::Key(bytes) if bytes == b"\x1bOA"));
+        assert_eq!(sent.len(), 2);
+    }
+
+    #[test]
+    fn a_closed_target_does_not_stop_the_keys_reaching_the_others() {
+        let (dead, dead_rx) = BroadcastTarget::with_snapshot(TerminalSnapshot::empty());
+        drop(dead_rx);
+        let (live, live_rx) = BroadcastTarget::with_snapshot(TerminalSnapshot::empty());
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let targets = [dead, live];
+        let sender = KeySender {
+            modes: ansi_modes(),
+            input_tx: &tx,
+            broadcast_targets: &targets,
+            recording_ctx: None,
+            repeat_characters: Decarm::RepeatKey,
+        };
+        let _ = sender.send(&up(KeyEventType::Press), None);
+        assert!(matches!(live_rx.try_recv(), Ok(InputEvent::Key(bytes)) if bytes == b"\x1b[A"));
     }
 }

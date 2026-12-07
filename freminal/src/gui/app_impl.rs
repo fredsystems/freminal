@@ -37,7 +37,7 @@ use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     cursor_focus, resolve_cursor_appearance,
 };
-use super::terminal::input::PaneFocus;
+use super::terminal::input::{BroadcastTarget, PaneFocus};
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
 use super::view_state::{self, PasteGuardMode};
 use super::visual_preview::ShaderErrorRoute;
@@ -2148,11 +2148,13 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Broadcast input: when the active tab has broadcast
-            // enabled, collect the (pane id, input sender) of every leaf pane
-            // up front. Senders are cheap to clone. The active pane's render
-            // call mirrors its keyboard input to every *other* pane in this
-            // list. Empty when broadcast is off (the common case).
-            let broadcast_senders: Vec<(panes::PaneId, crossbeam_channel::Sender<InputEvent>)> =
+            // enabled, collect the (pane id, target) of every leaf pane up
+            // front; a target is a pane's input sender and its snapshot, both
+            // cheap to clone. The active pane's render call sends its
+            // keyboard input to every *other* pane in this list, encoded under
+            // that pane's own modes. Empty when broadcast is off (the common
+            // case).
+            let broadcast_senders: Vec<(panes::PaneId, BroadcastTarget)> =
                 if win.tabs.active_tab().broadcast_input {
                     win.tabs
                         .active_tab()
@@ -2161,7 +2163,15 @@ impl freminal_windowing::App for FreminalGui {
                         .map(|panes| {
                             panes
                                 .into_iter()
-                                .map(|p| (p.id, p.input_tx.clone()))
+                                .map(|p| {
+                                    (
+                                        p.id,
+                                        BroadcastTarget {
+                                            input_tx: p.input_tx.clone(),
+                                            snapshot: Arc::clone(&p.arc_swap),
+                                        },
+                                    )
+                                })
                                 .collect()
                         })
                         .unwrap_or_default()
@@ -2861,12 +2871,11 @@ impl freminal_windowing::App for FreminalGui {
                 // Broadcast input: only the active pane fans out its
                 // keyboard input, and only to the *other* panes. Non-active
                 // panes and the broadcast-off case pass an empty slice.
-                let key_broadcast_targets: Vec<crossbeam_channel::Sender<InputEvent>> = if is_active
-                {
+                let key_broadcast_targets: Vec<BroadcastTarget> = if is_active {
                     broadcast_senders
                         .iter()
                         .filter(|(id, _)| *id != pane_id)
-                        .map(|(_, tx)| tx.clone())
+                        .map(|(_, target)| target.clone())
                         .collect()
                 } else {
                     Vec::new()

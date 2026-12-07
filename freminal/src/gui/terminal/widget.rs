@@ -3057,9 +3057,9 @@ impl FreminalTerminalWidget {
     /// - `window_focus` — whether the OS window has input focus; together
     ///   with `is_active_pane` it decides whether the cursor is drawn as a
     ///   focused (solid) or an unfocused (config-styled) cursor.
-    /// - `key_broadcast_targets` — input senders of the other panes to mirror
-    ///   keyboard input to when broadcast mode is active; empty when
-    ///   broadcast is off or this is not the active pane.
+    /// - `key_broadcast_targets` — the other panes that receive keyboard input
+    ///   when broadcast mode is active, each encoded under its own modes; empty
+    ///   when broadcast is off or this is not the active pane.
     ///
     /// Returns `(left_mouse_button_pressed, copied_to_clipboard, deferred_actions)`.
     /// The second `bool`, `copied_to_clipboard`, is `true` iff a non-empty
@@ -3099,7 +3099,7 @@ impl FreminalTerminalWidget {
         pane_id: crate::gui::panes::PaneId,
         recording_ctx: Option<&freminal_terminal_emulator::recording::RecordingContext<'_>>,
         pending_copy: &mut bool,
-        key_broadcast_targets: &[Sender<InputEvent>],
+        key_broadcast_targets: &[super::key_input::BroadcastTarget],
         present_region: &Arc<Mutex<freminal_windowing::PresentRegion>>,
         split_border_hover: SplitBorderHover,
     ) -> (bool, bool, Vec<freminal_common::keybindings::KeyAction>) {

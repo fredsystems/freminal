@@ -5818,6 +5818,41 @@ The other findings:
 - **Verification:** clippy and machete clean; the pinned test.
 - **Scheduling:** 137.23.
 
+#### 137.C14 — Two windowing paste paths have no direct test
+
+- **Surface:** 137.21 review.
+- **What:** `WindowHandle::request_paste` (that `WindowOp::RequestPaste` injects into the
+  window it names) and `EguiState::forward_paste_shortcut` (that the record claims both the
+  forwarded `Event::Key` and the appended `Event::Paste`, and that the clipboard-shortcut
+  setting is restored after the one event) are covered only through the key-vector model,
+  because a `WindowHandle` needs a live `EventLoopProxy` and the forward needs a winit `Window`.
+- **Impact:** a regression in either (wrong window, the setting left off, the paste not claimed)
+  would not fail a test.
+- **Fix:** extract what can be pure and test it directly — the op routing (`WindowOp` to target
+  window) as a function over the window map, and the forward's event-tail claim and setting
+  restore over a recorder and a fake event list — leaving only the egui-winit call itself
+  untested; if the `gl-pixel` offscreen harness can host a winit window and an egui-winit
+  `State`, drive the real forward there instead.
+- **Verification:** tests that fail if the op injects into another window, if the setting is not
+  restored, or if the record does not claim the paste.
+- **Scheduling:** 137.26 (a new subtask after 137.25, before the final review).
+
+#### 137.C15 — Broadcast sends mouse reports and not pastes, against its design
+
+- **Surface:** 137.22 review, against `DESIGN_DECISIONS.md`, "Paste, Broadcast and Close
+  Guards" ("Broadcast is per tab and keyboard-only. Mouse, … mouse-tracking reports, … are
+  pane-local. A key or paste is broadcast …").
+- **What:** `write_input_to_terminal` broadcasts the active pane's mouse-tracking reports to
+  every target (its bytes, in its encoding, whether or not the target tracks the mouse), and no
+  paste path broadcasts at all.
+- **Impact:** with broadcast on, a click or wheel in an application that tracks the mouse injects
+  mouse reports into the other panes; a paste reaches only the active pane.
+- **Fix:** pending the maintainer's ruling (reported at 137.22): stop broadcasting mouse reports
+  (the design's pane-local rule), and either broadcast pastes per destination (bracketed-paste
+  wrapping decided by each target) or correct the design text to say pastes are pane-local.
+- **Verification:** tests for whichever rule is ruled.
+- **Scheduling:** 137.22b (directly after 137.22), once ruled.
+
 ### Phase 2: activation (2026-12-06)
 
 Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
@@ -6132,6 +6167,9 @@ User-visible keyboard changes, collected for the v0.13.1 release notes as each l
   `paste` under `[keybindings]`).
 - (137.21) Ctrl+Shift+V no longer pastes into freminal's own text fields (settings, rename,
   search); Ctrl+V does there. In the terminal, Ctrl+Shift+V pastes as before.
+- (137.21) Alt with the keyboard's Paste key, off macOS, now goes through the paste guard; it
+  previously bypassed it. The unguarded paste is `paste_unsafe` (Ctrl+Shift+Alt+V), and Cmd+Alt+V
+  on macOS.
 - (137.18) With NumLock on, the numeric keypad types digits even when an application enables
   the application keypad (`smkx`), matching xterm's default. The keypad `.` (NumLock on) types
   `.` there too, instead of `ESC O n`.
@@ -7052,6 +7090,15 @@ Option<PasteGuardMode>`; `PendingPaste.bypass_guard` became `origin_guard_mode`
     to the other.
   - S8C1T on one target.
 
+**Done** (2026-12-07). `BroadcastTarget { input_tx, snapshot }` (`key_input.rs`, re-exported
+from `input.rs`); `KeySender` encodes each key once per target with
+`EncodeModes::from_snapshot` of that target's snapshot (loaded once per key) and the target's
+own DECARM, on the main path, releases and the raw-key drain; only non-empty payloads are sent.
+`broadcast_key_bytes` is gone; mouse reports use `broadcast_mouse_report` (unchanged
+behaviour, see 137.C15). Tests: DECCKM vs flag-1 targets, the active pane's modes not deciding,
+S8C1T targets, releases only to flag-2 targets, per-target DECARM, snapshot re-read per key, a
+closed target, and the raw drain.
+
 ##### 137.23 — Delete the old key encoding
 
 - **Scope:**
@@ -7103,6 +7150,15 @@ Option<PasteGuardMode>`; `PendingPaste.bypass_guard` became `origin_guard_mode`
   - AltGr.
 
   The results are recorded here when they are run.
+
+##### 137.26 — Direct tests for the windowing paste paths (137.C14)
+
+- **Scope:** `freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/egui_integration.rs`,
+  `freminal-windowing/src/lib.rs` (extraction and tests only; no behaviour change), and the
+  `gl-pixel` harness files if the offscreen route is taken.
+- **What:** per 137.C14.
+- **Verification:** `cargo xtask test`, clippy, `cargo xtask check-windows`; each new test shown to
+  fail when its path is broken.
 
 **Estimated size.** The work is XL: 21 implementation subtasks, a READ-ONLY audit and two
 captures.
