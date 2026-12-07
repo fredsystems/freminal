@@ -7598,17 +7598,40 @@ panes (including startup sizing); fixed with `RetargetUrgency::KeepEligibility`,
 geometry (central rect, cell metrics, font sizes) is unchanged and only the set of hidden panes
 changed. Flaky test seen during the run: 158.C6.
 
-#### 158.6 — Absorbs 154.C2: each spawn site passes the right site
+#### 158.6 — Absorbs 154.C2: each spawn site passes the right site (and 158.C5)
 
-Scope: `freminal/src/gui/pane_spawn_site.rs`, `freminal/src/gui/tab_spawning.rs`,
-`freminal/src/gui/layout_ops.rs`, `freminal/src/gui/app_impl.rs` (the spawn call sites only).
-What: a spawn seam: each GUI spawn entry point (`NewWindow`, `Startup`, `NewTab`, `Split`, leaf,
-`LayoutPane`, `StartupLayoutFirstPane`) derives its `PaneSpawnSite` through a named, testable
-function (or records it through a `cfg(test)` spawn recorder), and a test per site asserts the
-site and the resulting `pane_spawn_choice` program. Deliverable: the seam and one test per site, plus the 158.C5 `spawn_grid` capture test,
-each failing when its constant is changed. Verification: as 158.2, plus mutating each constant by
-hand once to confirm the test fails (recorded in the commit message). Prohibitions: no change to
-which site any entry point passes.
+Scope: `freminal/src/gui/pty.rs` (a `cfg(test)` spawn recorder in `spawn_pty_tab`, and the
+158.C5 test), `freminal/src/gui/pane_spawn_site.rs`, `freminal/src/gui/tab_spawning.rs`,
+`freminal/src/gui/layout_ops.rs`, `freminal/src/gui/app_impl.rs` (spawn call sites only),
+`freminal/src/gui/test_support.rs` (a test-only `FreminalGui` / window builder if needed). What:
+
+- Seam: under `cfg(test)`, `spawn_pty_tab` records each call's spawn choice (program as an owned
+  test enum: shell or the command's argv; the exit policy) in a thread-local recorder that tests
+  drain. Production code is unchanged.
+- One test per entry point, driving the real entry point and asserting the recorded choice:
+  `NewWindow` and `Startup` (`app_impl.rs`), `NewTab` (`spawn_new_tab`), `Split`, the layout leaf
+  (`spawn_pane_from_leaf` through `build_tab_from_resolved`: first pane of a startup layout →
+  `StartupLayoutFirstPane`, every other leaf and a layout loaded at runtime → `LayoutPane`), with
+  `Args` that make the sites distinguishable (`freminal --hold btop`: only `Startup` runs `btop`
+  and is held; only `StartupLayoutFirstPane` is held with a shell; every other site is a shell and
+  closes). Real PTY children are allowed (as in 158.2's emulator test). Where an entry point cannot
+  be driven without a GL context or event loop, the site choice is extracted into a named function
+  in that file that the call site uses, and the test pins that function instead; each such case is
+  listed in the commit message.
+- 158.C5: a test calls `spawn_pty_tab` with a known `initial_size` (e.g. 132×43) and a trivial
+  child, and asserts `TabChannels::spawn_grid == (132, 43)`.
+
+Deliverable: the seam, the tests, and a one-off hand check (recorded in the commit message) that
+each site test fails when its call site's constant is changed. Verification: as 158.2.
+Prohibitions: no change to which site any entry point passes; no production behaviour change.
+
+**Done (2026-12-07).** A `cfg(test)` per-thread recorder in `spawn_pty_tab`; tests drive the real
+`NewTab`, `Split`, layout-leaf, `build_tab_from_resolved`, `build_tabs_for_window` and runtime
+layout paths (the runtime path through `apply_layout_to_window`, the first-window half of
+`apply_layout` moved out unchanged). `NewWindow` and `Startup` spawn inside the window-creation
+callback (needs a live event loop), so they use the fallback: `new_window_spawn_choice` /
+`startup_spawn_choice`, pinned by tests. All 11 constants hand-mutated once; every test failed.
+158.C5's test is `spawn_pty_tab_reports_the_spawn_grid_as_columns_then_rows`. Gap: 158.C7.
 
 #### 158.7 — Measure a simulated drag with many hidden panes
 
@@ -7666,6 +7689,7 @@ resize. Scope of fix: the 158.6 spawn seam. Approach: 158.6's seam observes what
 point hands to the PTY spawn; extend it (or a `spawn_pty_tab` test with a real PTY child, as
 158.2's emulator test does) to assert `spawn_grid == (initial_size.width, initial_size.height)`.
 Verification: the test fails when the two fields are swapped. Scheduled: folded into 158.6.
+**Fixed in 158.6.**
 
 #### 158.C6 — Flaky toast expiry test (pre-existing)
 
@@ -7684,6 +7708,18 @@ latest `created`. Passes with a forced 5 ms gap between the pushes and 200 conse
 one look-alike, `keyed_fixed_toast_expiry_records_closed_on_sweep`, was checked: whichever entry
 is first, the keyed toast is at least 2001 ms old at the sweep and the unkeyed one has a 6 s life,
 so it cannot flake.
+
+#### 158.C7 — The startup-layout window passes its first-pane site untested
+
+Surface: 158.6. Impact: `build_window_from_pending_layout` computes `layout_first_pane_site` and
+passes it to `build_tabs_for_window`; both halves are tested, but the hand-off itself is not,
+because the function needs a `WindowHandle` (a live event loop). A call site passing a constant
+instead would make a restored session's first pane miss `--hold` (or hold every first pane of
+later layout windows) with no failing test. Scope of fix: a test that drives
+`build_window_from_pending_layout` (or `on_window_created`) for the first and a later window and
+reads the 158.6 spawn recorder. Approach: the 137.5 `ShowHarness`, which builds windows without a
+real event loop, once it exists. Verification: the test fails when the hand-off is replaced by
+either constant. Scheduled: Task 137 Phase 2, with 137.5.
 
 #### 158.C3 — Hidden panes with their own font zoom are not pre-sized
 

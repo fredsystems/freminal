@@ -28,7 +28,7 @@ use super::geometry_interop;
 use super::hidden_sizing;
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::pane_grid;
-use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
+use super::pane_spawn_site::{PaneSpawnChoice, PaneSpawnSite, pane_spawn_choice};
 use super::panes;
 use super::pointer_motion::{
     self, PaneSnapshotInputs, PointerMotionInputs, PointerObservations,
@@ -1061,7 +1061,7 @@ impl freminal_windowing::App for FreminalGui {
                 &repaint_handle,
                 initial_size,
                 super::pty::PtyTabConfig {
-                    spawn: pane_spawn_choice(PaneSpawnSite::NewWindow, &self.args),
+                    spawn: self.new_window_spawn_choice(),
                     cwd: None,
                     shell_override: None,
                     extra_env: None,
@@ -4898,6 +4898,24 @@ impl FreminalGui {
         self.route_osc99_requests(window_focus, events.osc99_requests);
     }
 
+    /// What the pane of a new window opened from a running one runs, and what
+    /// it does when it ends.
+    ///
+    /// Named so a test can pin the site: the spawn that uses it runs inside the
+    /// window-creation callback, which needs a live event loop.
+    fn new_window_spawn_choice(&self) -> PaneSpawnChoice<'_> {
+        pane_spawn_choice(PaneSpawnSite::NewWindow, &self.args)
+    }
+
+    /// What the default pane of the first window runs, and what it does when it
+    /// ends.
+    ///
+    /// Named so a test can pin the site: the spawn that uses it runs inside the
+    /// window-creation callback, which needs a live event loop.
+    fn startup_spawn_choice(&self) -> PaneSpawnChoice<'_> {
+        pane_spawn_choice(PaneSpawnSite::Startup, &self.args)
+    }
+
     /// First-window spawn path when no layout or session restore will apply.
     ///
     /// Spawns a default single-pane PTY.  PTY-spawn failures surface as a
@@ -4960,7 +4978,7 @@ impl FreminalGui {
             &repaint_handle,
             initial_size,
             super::pty::PtyTabConfig {
-                spawn: pane_spawn_choice(PaneSpawnSite::Startup, &self.args),
+                spawn: self.startup_spawn_choice(),
                 cwd: first_tab_cwd.as_deref(),
                 shell_override: None,
                 extra_env: None,
@@ -5456,13 +5474,55 @@ mod tests {
     };
     use super::{ShaderHandOff, hand_shader_to_window};
     use crate::gui::frame_damage::{self, PaneDamageInput};
+    use crate::gui::pane_exit::PaneExitPolicy;
+    use crate::gui::pane_spawn_site::PaneSpawnChoice;
     use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage, WindowPostRenderer};
     use crate::gui::terminal::cursor_appearance::{
         CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     };
-    use freminal_common::config::UnfocusedCursorStyle;
+    use crate::gui::test_support::gui_with_windows;
+    use freminal_common::args::Args;
+    use freminal_common::config::{Config, UnfocusedCursorStyle};
     use freminal_common::cursor::CursorVisualStyle;
+    use freminal_terminal_emulator::io::PaneProgram;
     use std::sync::{Arc, Mutex};
+
+    /// A [`FreminalGui`](super::FreminalGui) started with `argv`, holding no windows.
+    fn gui_started_with(argv: &[&str]) -> super::FreminalGui {
+        use clap::Parser as _;
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[]);
+        gui.args = Args::parse_from(argv).with_execute_folded();
+        gui
+    }
+
+    /// The first window's default pane is the one pane that runs the
+    /// command-line command, and `--hold` holds it.
+    #[test]
+    fn the_first_window_pane_runs_the_command_and_is_held() {
+        let gui = gui_started_with(&["freminal", "--hold", "btop"]);
+        let command = ["btop".to_owned()];
+        assert_eq!(
+            gui.startup_spawn_choice(),
+            PaneSpawnChoice {
+                program: PaneProgram::Command(&command),
+                exit_policy: PaneExitPolicy::Hold,
+            }
+        );
+    }
+
+    /// A window opened from a running one opens the shell and closes with its
+    /// child, whatever the command line says.
+    #[test]
+    fn a_new_window_pane_runs_the_shell_and_closes() {
+        let gui = gui_started_with(&["freminal", "--hold", "btop"]);
+        assert_eq!(
+            gui.new_window_spawn_choice(),
+            PaneSpawnChoice {
+                program: PaneProgram::Shell,
+                exit_policy: PaneExitPolicy::Close,
+            }
+        );
+    }
 
     /// Run one egui pass with `system_theme` reported by the OS and
     /// `palette_dark_mode` written into the active visuals the way the

@@ -534,17 +534,49 @@ impl FreminalGui {
         window_id: freminal_windowing::WindowId,
         handle: &freminal_windowing::WindowHandle<'_>,
     ) -> Vec<(panes::PaneId, String)> {
-        use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
-
         let mut all_commands: Vec<(panes::PaneId, String)> = Vec::new();
 
         let mut windows = resolved.windows.iter();
 
         // Apply first window to current window.
+        if let Some(first_window) = windows.next() {
+            all_commands.extend(self.apply_layout_to_window(first_window, window_id));
+        }
+
+        // Queue remaining windows for creation.
+        for extra_window in windows {
+            self.pending_layout_windows.push_back(extra_window.clone());
+            handle.create_window(freminal_windowing::WindowConfig {
+                title: "Freminal".to_owned(),
+                inner_size: extra_window.size.map(<[u32; 2]>::into),
+                position: extra_window.position.map(<[i32; 2]>::into),
+                transparent: true,
+                icon: self.icon.clone(),
+                app_id: Some(self.args.window_app_id().to_owned()),
+                option_as_alt: option_as_alt_for(self.config.keyboard.macos_option_as_alt),
+            });
+        }
+
+        all_commands
+    }
+
+    /// Replace the tabs of the window `window_id` with those of
+    /// `first_window`, spawning every pane at the default grid.
+    ///
+    /// Does nothing when the window is gone. The panes are ordinary layout
+    /// panes ([`PaneSpawnSite::LayoutPane`]): a layout loaded at runtime is
+    /// never the startup layout, so none of its panes is held. Returns the
+    /// `(pane_id, command)` pairs to inject after shell startup.
+    fn apply_layout_to_window(
+        &mut self,
+        first_window: &freminal_common::layout::ResolvedWindow,
+        window_id: freminal_windowing::WindowId,
+    ) -> Vec<(panes::PaneId, String)> {
+        use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
+
+        let mut commands: Vec<(panes::PaneId, String)> = Vec::new();
         // Extract the Arc handles before any &self method calls to avoid borrow conflicts.
-        if let Some(first_window) = windows.next()
-            && let Some(win) = self.windows.get(&window_id)
-        {
+        if let Some(win) = self.windows.get(&window_id) {
             let repaint_handle = Arc::clone(&win.repaint_handle);
             let window_post = Arc::clone(&win.window_post);
             let (cell_w, cell_h) = win.terminal_widget.cell_size();
@@ -564,7 +596,7 @@ impl FreminalGui {
                 &initial_size,
                 PaneSpawnSite::LayoutPane,
             );
-            all_commands.extend(cmds);
+            commands.extend(cmds);
 
             if let Some(new_tabs) = new_tabs_opt
                 && let Some(win) = self.windows.get_mut(&window_id)
@@ -577,22 +609,7 @@ impl FreminalGui {
                 }
             }
         }
-
-        // Queue remaining windows for creation.
-        for extra_window in windows {
-            self.pending_layout_windows.push_back(extra_window.clone());
-            handle.create_window(freminal_windowing::WindowConfig {
-                title: "Freminal".to_owned(),
-                inner_size: extra_window.size.map(<[u32; 2]>::into),
-                position: extra_window.position.map(<[i32; 2]>::into),
-                transparent: true,
-                icon: self.icon.clone(),
-                app_id: Some(self.args.window_app_id().to_owned()),
-                option_as_alt: option_as_alt_for(self.config.keyboard.macos_option_as_alt),
-            });
-        }
-
-        all_commands
+        commands
     }
 
     /// Build a `TabManager` from all tabs in a `ResolvedWindow`.
@@ -997,5 +1014,184 @@ mod tests {
 
         assert!(matches!(rx.try_recv(), Ok(InputEvent::Key(b)) if b == b"ls\n"));
         assert!(rx.try_recv().is_err(), "exactly one event expected");
+    }
+}
+
+/// The spawn sites a layout builds its panes with, observed through the spawns
+/// the layout entry points make. Each spawns a real child (a plain shell), so
+/// this is Unix only.
+#[cfg(test)]
+#[cfg(unix)]
+mod spawn_site_tests {
+    use super::{FreminalGui, NewTabSpec};
+    use crate::gui::pane_exit::PaneExitPolicy;
+    use crate::gui::pane_spawn_site::PaneSpawnSite;
+    use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
+    use crate::gui::renderer::WindowPostRenderer;
+    use crate::gui::tab_spawning::terminal_size_for_grid;
+    use crate::gui::tabs::TabId;
+    use crate::gui::test_support::gui_with_windows;
+    use freminal_common::args::Args;
+    use freminal_common::config::Config;
+    use freminal_common::layout::{
+        LayoutSplitDirection, ResolvedLeaf, ResolvedNode, ResolvedTab, ResolvedWindow,
+    };
+    use freminal_windowing::WindowId;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    /// A GUI started with `freminal --hold btop` and one window of one tab.
+    ///
+    /// The command line makes the spawn sites tell apart: `--hold` holds only
+    /// the first pane spawned at startup, and `btop` is the startup pane's
+    /// command, which no layout pane may repeat.
+    fn gui_started_with_hold_and_a_command() -> FreminalGui {
+        use clap::Parser as _;
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        gui.args = Args::parse_from(["freminal", "--hold", "btop"]).with_execute_folded();
+        gui
+    }
+
+    /// A leaf whose shell is a plain `/bin/sh`.
+    fn leaf(id: &str) -> ResolvedLeaf {
+        ResolvedLeaf {
+            id: id.to_owned(),
+            directory: None,
+            command: None,
+            shell: Some("/bin/sh".to_owned()),
+            env: std::collections::HashMap::new(),
+            title: None,
+            active: false,
+        }
+    }
+
+    /// A tab of two side-by-side leaves.
+    fn split_tab() -> ResolvedTab {
+        ResolvedTab {
+            title: None,
+            custom_name: None,
+            active: false,
+            root: Some(ResolvedNode::Split {
+                direction: LayoutSplitDirection::Vertical,
+                ratio: 0.5,
+                first: Box::new(ResolvedNode::Leaf(leaf("left"))),
+                second: Box::new(ResolvedNode::Leaf(leaf("right"))),
+            }),
+        }
+    }
+
+    /// A tab of one leaf.
+    fn single_tab(id: &str) -> ResolvedTab {
+        ResolvedTab {
+            title: None,
+            custom_name: None,
+            active: false,
+            root: Some(ResolvedNode::Leaf(leaf(id))),
+        }
+    }
+
+    const fn window_of(tabs: Vec<ResolvedTab>) -> ResolvedWindow {
+        ResolvedWindow {
+            size: None,
+            position: None,
+            monitor: None,
+            tabs,
+        }
+    }
+
+    /// The spawn of a shell pane that is held when its child exits.
+    const fn shell_and_hold() -> RecordedSpawn {
+        RecordedSpawn {
+            program: RecordedProgram::Shell,
+            exit_policy: PaneExitPolicy::Hold,
+        }
+    }
+
+    /// The spawn of a shell pane that closes when its child exits.
+    const fn shell_and_close() -> RecordedSpawn {
+        RecordedSpawn {
+            program: RecordedProgram::Shell,
+            exit_policy: PaneExitPolicy::Close,
+        }
+    }
+
+    /// In the startup layout's first tab only its first pane gets the startup
+    /// site (held with `--hold`); the other leaves are ordinary layout panes.
+    /// None of them runs the command-line command.
+    #[test]
+    fn a_startup_layout_tab_holds_only_its_first_pane() {
+        let gui = gui_started_with_hold_and_a_command();
+        let repaint_handle = Arc::new(OnceLock::new());
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        drop(spawn_recorder::take());
+
+        let built = gui.build_tab_from_resolved(
+            &split_tab(),
+            &NewTabSpec {
+                id: TabId::first(),
+                first_pane_site: PaneSpawnSite::StartupLayoutFirstPane,
+            },
+            &repaint_handle,
+            &window_post,
+            &terminal_size_for_grid(80, 24, 8, 16),
+            &mut Vec::new(),
+        );
+
+        assert!(built.is_some(), "the tab was built");
+        assert_eq!(
+            spawn_recorder::take(),
+            vec![shell_and_hold(), shell_and_close()]
+        );
+    }
+
+    /// Of a window's tabs only the first can hold its first pane: a later tab's
+    /// first pane is an ordinary layout pane.
+    #[test]
+    fn only_the_first_tab_of_a_startup_layout_window_has_the_startup_site() {
+        let gui = gui_started_with_hold_and_a_command();
+        let repaint_handle = Arc::new(OnceLock::new());
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        drop(spawn_recorder::take());
+
+        let (tabs, _commands) = gui.build_tabs_for_window(
+            &window_of(vec![single_tab("one"), single_tab("two")]),
+            &repaint_handle,
+            &window_post,
+            &terminal_size_for_grid(80, 24, 8, 16),
+            PaneSpawnSite::StartupLayoutFirstPane,
+        );
+
+        assert_eq!(tabs.map(|t| t.iter().count()), Some(2), "both tabs built");
+        assert_eq!(
+            spawn_recorder::take(),
+            vec![shell_and_hold(), shell_and_close()]
+        );
+    }
+
+    /// A layout loaded into a running window is never the startup layout:
+    /// every pane is an ordinary layout pane, so none is held and none runs the
+    /// command-line command.
+    #[test]
+    fn a_layout_loaded_at_runtime_holds_no_pane() {
+        let mut gui = gui_started_with_hold_and_a_command();
+        drop(spawn_recorder::take());
+
+        let _commands = gui.apply_layout_to_window(
+            &window_of(vec![split_tab(), single_tab("other")]),
+            WindowId::for_test(1),
+        );
+
+        assert_eq!(
+            spawn_recorder::take(),
+            vec![shell_and_close(), shell_and_close(), shell_and_close()]
+        );
+        let tab_count = gui
+            .windows
+            .get(&WindowId::for_test(1))
+            .map(|win| win.tabs.iter().count());
+        assert_eq!(
+            tab_count,
+            Some(2),
+            "the layout's tabs replaced the window's"
+        );
     }
 }
