@@ -70,6 +70,52 @@ pub struct CompactRow {
     line_width: LineWidth,
 }
 
+/// One cell of a [`CompactRow`], borrowed from it: what [`Cell`] holds, without
+/// owning a copy of the format.
+///
+/// Equal, field for field, to the [`Cell`] at the same column of the row's
+/// decompaction (see [`CompactRow::cells`]).
+#[derive(Debug, Clone, Copy)]
+pub struct CompactCell<'a> {
+    /// The cell's column in its row (the index of the stored cell).
+    pub col: usize,
+    /// The cell's text.
+    pub text: &'a TChar,
+    /// The cell's format.
+    pub tag: &'a FormatTag,
+    /// The part the cell plays in the column layout.
+    pub role: CellRole,
+    /// Where the cell's width came from.
+    pub width_source: WidthSource,
+}
+
+impl<'a> CompactCell<'a> {
+    /// The columns the cell contributes to its row: 1 for a narrow cell, 2 for
+    /// a wide head, 0 for a continuation filler (as [`Cell::columns`]).
+    #[must_use]
+    pub const fn columns(&self) -> usize {
+        self.role.columns()
+    }
+
+    /// Whether the cell is a wide-glyph continuation filler.
+    #[must_use]
+    pub const fn is_continuation(&self) -> bool {
+        matches!(self.role, CellRole::WideContinuation)
+    }
+
+    /// The cell's foreground colour.
+    #[must_use]
+    pub const fn foreground(&self) -> &'a TerminalColor {
+        &self.tag.colors.color
+    }
+
+    /// The cell's underline colour.
+    #[must_use]
+    pub const fn underline(&self) -> &'a TerminalColor {
+        &self.tag.colors.underline_color
+    }
+}
+
 /// Byte layout of a serialised [`CellClass`].
 ///
 /// The low two bits hold the [`CellRole`] and bit 2 holds the
@@ -224,6 +270,30 @@ impl CompactRow {
     #[must_use]
     pub const fn stored_cell_count(&self) -> usize {
         self.chars.len()
+    }
+
+    /// The stored cells in column order, read in place.
+    ///
+    /// Yields exactly what `to_row().cells()` would hold, cell for cell, but
+    /// borrows the text and format from this row instead of building a
+    /// [`Cell`] (and a [`Row`]) for each. For a reader that wants to look at
+    /// a cold row without paying for, or keeping, a decompaction.
+    ///
+    /// Allocates nothing: the format and column-class runs are walked in step
+    /// with the characters, one borrowed entry per cell.
+    pub fn cells(&self) -> impl Iterator<Item = CompactCell<'_>> {
+        self.chars
+            .iter()
+            .zip(expand_runs(&self.tag_runs))
+            .zip(expand_runs(&self.class_runs))
+            .enumerate()
+            .map(|(col, ((text, tag), &(role, width_source)))| CompactCell {
+                col,
+                text,
+                tag,
+                role,
+                width_source,
+            })
     }
 
     /// Serialize this row to bytes for LZ4 block compression
@@ -1793,5 +1863,125 @@ mod tests {
             );
         }
         assert_eq!(decode_cell_class(0xFF), None);
+    }
+
+    // -----------------------------------------------------------------------
+    // The in-place cell reader agrees with the decompaction
+    // -----------------------------------------------------------------------
+
+    /// Assert that `compact.cells()` yields, cell for cell, what the
+    /// decompacted row holds, and that reading it builds no decompaction.
+    fn assert_cells_agree(row: &Row, compact: &CompactRow) {
+        let rebuilt = compact.to_row();
+        let expected = rebuilt.cells();
+        let seen: Vec<CompactCell<'_>> = compact.cells().collect();
+        assert_eq!(seen.len(), expected.len(), "one entry per stored cell");
+        assert_eq!(seen.len(), row.cells().len());
+        for (col, (view, cell)) in seen.iter().zip(expected).enumerate() {
+            assert_eq!(view.col, col);
+            assert_eq!(view.text, cell.tchar(), "text at {col}");
+            assert_eq!(view.tag, cell.tag(), "format at {col}");
+            assert_eq!(view.role, cell.role(), "role at {col}");
+            assert_eq!(view.width_source, cell.width_source(), "source at {col}");
+            assert_eq!(view.columns(), cell.columns(), "columns at {col}");
+            assert_eq!(view.is_continuation(), cell.is_continuation());
+            assert_eq!(view.foreground(), &cell.tag().colors.color);
+            assert_eq!(view.underline(), &cell.tag().colors.underline_color);
+        }
+    }
+
+    /// A small deterministic generator, so the varied rows are the same on
+    /// every run.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self, below: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap() % below
+        }
+    }
+
+    #[test]
+    fn cells_agree_with_the_decompaction_on_varied_rows() {
+        let mut table = ClusterTable::new();
+        let texts = [
+            TChar::Ascii(b'a'),
+            TChar::Space,
+            TChar::from('é'),
+            TChar::from('中'),
+            TChar::from_cluster(&cluster_of_len(40), &mut table),
+            TChar::from_cluster("\u{10EEEE}\u{0305}", &mut table),
+        ];
+        let mut tags = vec![FormatTag::default()];
+        for (fg, underline) in [
+            (TerminalColor::Red, TerminalColor::DefaultUnderlineColor),
+            (
+                TerminalColor::PaletteIndex(42),
+                TerminalColor::PaletteIndex(7),
+            ),
+            (
+                TerminalColor::Custom(1, 2, 3),
+                TerminalColor::Custom(4, 5, 6),
+            ),
+        ] {
+            let mut tag = FormatTag::default();
+            tag.colors.color = fg;
+            tag.colors.underline_color = underline;
+            tags.push(tag);
+        }
+        let roles = ALL_ROLES;
+        let sources = ALL_SOURCES;
+
+        let mut rng = Lcg(0x5EED);
+        for _ in 0..300 {
+            let len = rng.next(24);
+            let cells: Vec<Cell> = (0..len)
+                .map(|_| {
+                    Cell::from_parts(
+                        texts[rng.next(texts.len())],
+                        tags[rng.next(tags.len())].clone(),
+                        roles[rng.next(roles.len())],
+                        sources[rng.next(sources.len())],
+                    )
+                })
+                .collect();
+            let row = Row::from_cells(24, RowOrigin::HardBreak, RowJoin::NewLogicalLine, cells);
+            assert_cells_agree(&row, &CompactRow::from_row(&row));
+        }
+    }
+
+    #[test]
+    fn cells_agree_with_the_decompaction_on_wide_clustered_and_empty_rows() {
+        let mut table = ClusterTable::new();
+        let mut red = FormatTag::default();
+        red.colors.set_color(TerminalColor::Red);
+        let mut row = Row::new(20);
+        row.insert_text(0, &[TChar::from('中'), TChar::Ascii(b'x')], &red);
+        row.insert_text(
+            3,
+            &[TChar::from_cluster(&cluster_of_len(30), &mut table)],
+            &FormatTag::default(),
+        );
+        assert!(row.cells().iter().any(Cell::is_continuation));
+        assert_cells_agree(&row, &CompactRow::from_row(&row));
+
+        let empty = Row::new(20);
+        assert_cells_agree(&empty, &CompactRow::from_row(&empty));
+    }
+
+    #[test]
+    fn reading_cells_in_place_leaves_a_compact_row_undecompacted() {
+        let mut row = ascii_row(10, "hello", &FormatTag::default());
+        assert!(row.compact());
+        let before = row.storage_heap_bytes();
+
+        let compact = row.as_compact().expect("the row is compact");
+        assert_eq!(compact.cells().count(), 5);
+
+        assert!(row.is_compact());
+        assert_eq!(row.storage_heap_bytes(), before, "no decompaction memo");
     }
 }

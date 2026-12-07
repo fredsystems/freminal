@@ -6385,6 +6385,13 @@ were green at review time.
 - **Verification:** a test that resizes scrollback into view and deletes a child placed from a
   compact row's placeholders, with the row still compact afterwards.
 - **Scheduling:** this task, after 136.C22.
+- **Done:** `CompactRow::cells()` is a read-only iterator of `CompactCell` views: text, tag, role,
+  width, foreground and underline. It never fills `decompacted`. `flatten.rs`'s `row_placeholders`
+  reads compact rows through it, and that path serves drawing, whole-buffer resolution, deletes and
+  ED 2. So no placement path decompacts a compact row any more, and the 136.C19 helpers are gone.
+  `flatten_row` is untouched, and the shared `is_placeholder_cell` and `resolve_placeholder_cells`
+  are now the only copies. Agreement tests: 300 random rows against `Row::cells()`, and 200 random
+  placeholder layouts, compact against live. Disabling the compact branch fails 3 tests.
 
 #### 136.C20 — Cap eviction neither logs nor frees (R5)
 

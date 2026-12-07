@@ -21,7 +21,7 @@ use freminal_common::{
 };
 
 use crate::{
-    buffer::Buffer,
+    buffer::{Buffer, flatten::row_placeholders},
     image_store::{ImageProtocol, ImageSizeMode},
     placement_store::{
         Placement, PlacementAnchor, PlacementInstance, PlacementKey, PlacementSelector,
@@ -405,4 +405,164 @@ fn ed2_leaves_compacted_scrollback_rows_compact() {
         "no row was read into cells"
     );
     assert!(compact.iter().all(|&index| buf.rows[index].is_compact()));
+}
+
+#[test]
+fn resolving_every_placement_leaves_compacted_scrollback_rows_compact() {
+    let (buf, compact) = compacted_scrollback();
+    let before = bytes_of(&buf, &compact);
+
+    // The whole-buffer resolution reads every row's placeholders to position
+    // a child of a virtual placement.
+    let resolved = buf.resolved_placements();
+
+    assert_eq!(
+        resolved.iter().map(|p| p.origin_row).collect::<Vec<_>>(),
+        vec![buf.rows.number_of(0).saturating_add(1)],
+        "the child is positioned from the compact row's placeholder"
+    );
+    assert_eq!(
+        bytes_of(&buf, &compact),
+        before,
+        "no row was read into cells"
+    );
+    assert!(compact.iter().all(|&index| buf.rows[index].is_compact()));
+}
+
+// ----- a compact row on the live screen --------------------------------------
+
+/// A buffer whose parent placeholder row is compact and on the live screen:
+/// the placeholder is written, scrolled into the scrollback, compacted, and
+/// brought back into view by growing the window. Returns the buffer, the
+/// child, and the retained index of the compact placeholder row (the live
+/// screen's first row).
+fn compact_row_on_the_live_screen() -> (Buffer, PlacementInstance, usize) {
+    let mut buf = screen();
+    put_placeholder(&mut buf, (0, 3));
+    scroll(&mut buf, 8);
+    let child = child_of_virtual(&mut buf, (0, 1));
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+
+    let _ = buf.set_size(SCREEN_WIDTH, 40, 0);
+
+    assert_eq!(
+        buf.visible_window_start(0),
+        0,
+        "setup: all rows are on screen"
+    );
+    assert!(
+        buf.rows[0].is_compact(),
+        "setup: the placeholder row is compact"
+    );
+    assert!(
+        buf.rows.cache().first().is_none_or(Option::is_none),
+        "setup: the row has no flatten cache entry"
+    );
+    (buf, child, 0)
+}
+
+#[test]
+fn a_delete_finds_a_child_placed_from_a_compact_live_row_and_leaves_it_compact() {
+    let (mut buf, child, index) = compact_row_on_the_live_screen();
+    let before = buf.rows[index].storage_heap_bytes();
+
+    // The placeholder is on window row 0 and the child one row below it.
+    let removed = delete(&mut buf, PlacementSelector::AtCell { col: 3, row: 1 });
+
+    assert_eq!(removed, vec![child]);
+    assert!(buf.rows[index].is_compact(), "the row is still compact");
+    assert_eq!(
+        buf.rows[index].storage_heap_bytes(),
+        before,
+        "reading it built no decompaction"
+    );
+}
+
+// ----- the in-place reader agrees with the cell path -------------------------
+
+/// A deterministic generator for the row layouts.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, below: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(self.0 >> 33).unwrap() % below
+    }
+}
+
+/// Write `text` as one cell at screen `(0, col)` in the colours `fg` and
+/// `underline`.
+fn put_cell(buf: &mut Buffer, col: usize, text: &str, fg: TerminalColor, underline: TerminalColor) {
+    buf.set_cursor_pos(Some(col), Some(0));
+    let mut tag = FormatTag::default();
+    tag.colors.color = fg;
+    tag.colors.underline_color = underline;
+    buf.set_format(tag);
+    let width = if text.starts_with('中') {
+        CellWidth::Double
+    } else {
+        CellWidth::Single
+    };
+    let text = TChar::from_cluster(text, buf.clusters_mut());
+    buf.insert_clusters(&[Cluster { text, width }]);
+}
+
+#[test]
+fn placeholders_read_from_a_compact_row_equal_those_of_its_decompaction() {
+    let colours = [
+        (PARENT_FG, PARENT_PID),
+        (TerminalColor::PaletteIndex(43), PARENT_PID),
+        (PARENT_FG, TerminalColor::DefaultUnderlineColor),
+        (
+            TerminalColor::Custom(1, 2, 3),
+            TerminalColor::Custom(4, 5, 6),
+        ),
+    ];
+    // Placeholders with and without marks (the latter inherit from the left),
+    // a mark outside the table, a third mark, a wide glyph and plain text.
+    let cells = [
+        "\u{10EEEE}\u{0305}",
+        "\u{10EEEE}\u{030D}\u{030E}",
+        "\u{10EEEE}\u{0305}\u{0305}\u{030E}",
+        "\u{10EEEE}",
+        "\u{10EEEE}\u{0001}",
+        "中",
+        "x",
+    ];
+
+    let mut rng = Lcg(0x00C0_FFEE);
+    let mut found = 0usize;
+    for _ in 0..200 {
+        let mut buf = screen();
+        let mut col = 0;
+        while col < SCREEN_WIDTH - 2 {
+            // Sometimes leave a gap, which breaks inheritance.
+            if rng.next(5) == 0 {
+                col += 1;
+                continue;
+            }
+            let (fg, underline) = colours[rng.next(colours.len())];
+            let text = cells[rng.next(cells.len())];
+            put_cell(&mut buf, col, text, fg, underline);
+            col += if text.starts_with('中') { 2 } else { 1 };
+        }
+
+        let live = buf.rows[0].clone();
+        let mut compact_row = live.clone();
+        assert!(compact_row.compact());
+        let before = compact_row.storage_heap_bytes();
+
+        // The compact row is read in place; the live row, from its cells.
+        let from_compact = row_placeholders(&compact_row, &buf.clusters).into_vec();
+        let from_cells = row_placeholders(&live, &buf.clusters).into_vec();
+
+        assert_eq!(from_compact, from_cells);
+        assert!(compact_row.is_compact());
+        assert_eq!(compact_row.storage_heap_bytes(), before, "no decompaction");
+        found += from_cells.len();
+    }
+    assert!(found > 100, "the layouts did produce placeholders: {found}");
 }

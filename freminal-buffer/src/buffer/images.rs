@@ -597,7 +597,7 @@ impl Buffer {
     /// the two agree whenever the view is not scrolled back, and a delete
     /// never depends on how much scrollback exists or how it is stored: it
     /// reads at most one screenful of rows and never materialises a compact
-    /// one (see [`Self::placeholders_of_row_without_materialising`]). A child
+    /// one (see [`Self::placeholders_of_row`]). A child
     /// of a virtual placement with no placeholder on the live screen is left
     /// out, as an unresolvable placement is (see [`Self::resolve_placements`]).
     fn resolve_placements_on_live_screen(&self) -> Vec<ResolvedPlacement> {
@@ -609,10 +609,7 @@ impl Buffer {
             .any(|p| matches!(p.anchor, PlacementAnchor::RelativeToVirtual { .. }));
         let runs = if needs_runs {
             let (start, end) = self.visible_window_bounds(0, 0);
-            self.placeholder_runs_reading(
-                start..end,
-                Self::placeholders_of_row_without_materialising,
-            )
+            self.placeholder_runs_for(start..end)
         } else {
             Vec::new()
         };
@@ -624,8 +621,9 @@ impl Buffer {
     /// Borrowed from the row's flatten cache entry when that is up to date (the
     /// row is clean and has an entry), and computed from the row's cells
     /// otherwise, so the answer is right whether or not a flatten has run since
-    /// the row changed. A row evicted to a compressed block has none: it lies
-    /// outside every flatten window, which decompresses what it reads.
+    /// the row changed. A compact row is read in place, so the call leaves it
+    /// compact. A row evicted to a compressed block has none: it lies outside
+    /// every flatten window, which decompresses what it reads.
     fn placeholders_of_row(&self, index: usize) -> Cow<'_, [ResolvedPlaceholder]> {
         let row = &self.rows[index];
         if let Some(entry) = self.rows.cache().get(index).and_then(Option::as_ref)
@@ -637,28 +635,6 @@ impl Buffer {
             return Cow::Borrowed(&[]);
         }
         Cow::Owned(row_placeholders(row, &self.clusters).into_vec())
-    }
-
-    /// Like [`Self::placeholders_of_row`], but never materialises a compact
-    /// row: a row that is compact and has no up-to-date flatten cache entry
-    /// (a clean row with an entry) reports none, so the call allocates nothing for it and leaves its
-    /// storage as it was.
-    ///
-    /// For a reader that must not turn cold, compacted rows back into cell
-    /// vectors (see [`Self::resolve_placements_on_live_screen`]). Compaction
-    /// only ever touches rows below the live screen, so a compact row on the
-    /// live screen exists only after a resize brought scrollback into view,
-    /// and the next flatten of the row builds the cache entry this reads.
-    fn placeholders_of_row_without_materialising(
-        &self,
-        index: usize,
-    ) -> Cow<'_, [ResolvedPlaceholder]> {
-        let row = &self.rows[index];
-        let cached = !row.dirty && self.rows.cache().get(index).is_some_and(Option::is_some);
-        if row.is_compact() && !cached {
-            return Cow::Borrowed(&[]);
-        }
-        self.placeholders_of_row(index)
     }
 
     /// The Unicode placeholder runs of the retained rows `window`, row by row
@@ -674,17 +650,6 @@ impl Buffer {
         &self,
         window: Range<usize>,
     ) -> Vec<PlaceholderRun> {
-        self.placeholder_runs_reading(window, Self::placeholders_of_row)
-    }
-
-    /// [`Self::placeholder_runs_for`] with the row reader chosen by the caller:
-    /// `read_row` gives the resolved placeholder cells of the row at a
-    /// retained index.
-    fn placeholder_runs_reading(
-        &self,
-        window: Range<usize>,
-        read_row: for<'a> fn(&'a Self, usize) -> Cow<'a, [ResolvedPlaceholder]>,
-    ) -> Vec<PlaceholderRun> {
         let mut runs = Vec::new();
         if !self.has_virtual_placements() {
             return runs;
@@ -694,7 +659,7 @@ impl Buffer {
         // handful of ids repeats across the cells.
         let mut virtuals: HashMap<(u64, u32), NamedVirtual> = HashMap::new();
         for index in window.start..window.end.min(self.rows.len()) {
-            let placeholders = read_row(self, index);
+            let placeholders = self.placeholders_of_row(index);
             if placeholders.is_empty() {
                 continue;
             }

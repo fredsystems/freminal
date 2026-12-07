@@ -412,23 +412,54 @@ fn resolve_placeholder_cells(
     .into_boxed_slice()
 }
 
+/// The resolved placeholder cells of the stored cells `cells`, given as each
+/// cell's column, text and format in column order, wide-glyph continuation
+/// fillers already left out.
+///
+/// The one definition of which cells are placeholders ([`is_placeholder_cell`])
+/// and of how they resolve ([`resolve_placeholder_cells`]), for a row read from
+/// its cells and for a compact row read in place. Generic over the iterator, so
+/// each reader is compiled to its own loop, and the only allocation is the
+/// list of placeholder cells (none for a row without any).
+fn placeholders_of_cells<'a>(
+    cells: impl Iterator<Item = (usize, &'a TChar, &'a FormatTag)>,
+    clusters: &ClusterTable,
+) -> Box<[ResolvedPlaceholder]> {
+    let placeholders: Vec<PlaceholderCell<'a>> = cells
+        .filter(|(_, text, _)| is_placeholder_cell(text, clusters))
+        .map(|(col, text, tag)| (col, *text, tag))
+        .collect();
+    resolve_placeholder_cells(&placeholders, clusters)
+}
+
 /// The resolved placeholder cells of `row`, computed from its cells.
 ///
 /// What `Buffer::flatten_row` stores in `RowCacheEntry::placeholders`, for a
-/// reader that has no up-to-date cache entry for the row.
+/// reader that has no up-to-date cache entry for the row. A compact row is read
+/// in place ([`crate::compact_row::CompactRow::cells`]), so the row stays
+/// compact and gains no decompaction: reading every row of a buffer's
+/// scrollback this way costs no more memory than the compact rows already use.
 pub(in crate::buffer) fn row_placeholders(
     row: &Row,
     clusters: &ClusterTable,
 ) -> Box<[ResolvedPlaceholder]> {
-    let cells: Vec<PlaceholderCell<'_>> = row
-        .cells()
-        .iter()
-        .enumerate()
-        .filter(|(_, cell)| !cell.is_continuation())
-        .filter(|(_, cell)| is_placeholder_cell(cell.tchar(), clusters))
-        .map(|(col, cell)| (col, *cell.tchar(), cell.tag()))
-        .collect();
-    resolve_placeholder_cells(&cells, clusters)
+    if let Some(compact) = row.as_compact() {
+        return placeholders_of_cells(
+            compact
+                .cells()
+                .filter(|cell| !cell.is_continuation())
+                .map(|cell| (cell.col, cell.text, cell.tag)),
+            clusters,
+        );
+    }
+    placeholders_of_cells(
+        row.cells()
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| !cell.is_continuation())
+            .map(|(col, cell)| (col, cell.tchar(), cell.tag())),
+        clusters,
+    )
 }
 
 /// The marks of window row `row`; none for a row past the end of `marks`, which
