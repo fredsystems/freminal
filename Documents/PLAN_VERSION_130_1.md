@@ -6059,6 +6059,19 @@ shim; data under `target/bench136/profile/h2` and the base worktree's `target/pr
 check once room exists). The new test pins the clock count over repeated ticks; the reserve itself has
 no observable behaviour, so the animation-tick bench is its check.
 
+**136.20j done (maintainer ruling).** The store bench is split identically on both sides (base edit
+uncommitted, as with the other bench-only edits). `image_store_insert_at_quota` now returns the store
+so Criterion drops it outside the timed region, and is gated at 5% as normal. The new
+`image_store_teardown_full` (`bench_image_store_teardown`) times dropping a full 257-image store and
+is catalogued in `freminal-bench-table`. **Teardown's regression is the accepted cost of sharing
+images with snapshots.** HEAD keeps each image behind `Arc<InlineImage>`, so a snapshot keeps the exact
+image it was built from without a deep clone (the per-snapshot image rows are 49-77% faster than
+base). The cost is four serialized cold refcount decrements per image on teardown against two. The
+136.20g profile, with the drop timed: 22042 ns base against 34553 ns HEAD, equal allocation counts,
+instructions -4%, IPC 0.67 against 0.47. No hot production path drops a full store: pane close and
+RIS are rare, the alternate-screen clear's store is normally empty, and every other removal path
+drops one image at a time.
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"

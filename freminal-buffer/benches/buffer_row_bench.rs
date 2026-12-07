@@ -1458,6 +1458,9 @@ fn bench_command_block_record(c: &mut Criterion) {
 // store size (256 stored images) without allocating anywhere near the real
 // 320 MB quota — the scan cost scales with image COUNT, not pixel size, so
 // images are kept intentionally small (4 KB) to keep setup fast.
+//
+// Only the insert is timed: the routine returns the store, so Criterion drops
+// it outside the timed region. Teardown has its own benchmark below.
 // ---------------------------------------------------------------
 fn make_bench_image(id: u64) -> InlineImage {
     InlineImage {
@@ -1487,8 +1490,33 @@ fn bench_image_store_insert_at_quota(c: &mut Criterion) {
             },
             |mut store| {
                 store.insert(make_bench_image(PRELOAD_COUNT));
-                std::hint::black_box(&store);
+                store
             },
+            BatchSize::SmallInput,
+        );
+    });
+}
+
+// ---------------------------------------------------------------
+// Benchmark: dropping a full ImageStore
+//
+// Times dropping a store of 257 images, the state the insert benchmark above
+// ends in. Production does this only on rare whole-store paths (pane close,
+// RIS, alternate-screen clear), so it is measured separately from the insert.
+// ---------------------------------------------------------------
+fn bench_image_store_teardown(c: &mut Criterion) {
+    const PRELOAD_COUNT: u64 = 256;
+
+    c.bench_function("image_store_teardown_full", |b| {
+        b.iter_batched(
+            || {
+                let mut store = ImageStore::new();
+                for id in 0..=PRELOAD_COUNT {
+                    store.insert(make_bench_image(id));
+                }
+                store
+            },
+            drop,
             BatchSize::SmallInput,
         );
     });
@@ -2033,6 +2061,7 @@ criterion_group!(
         bench_erase_display_bce,
         bench_command_block_record,
         bench_image_store_insert_at_quota,
+        bench_image_store_teardown,
         bench_compressed_block_round_trip,
         bench_scroll_into_compressed_region,
         bench_idle_compaction_tick,
