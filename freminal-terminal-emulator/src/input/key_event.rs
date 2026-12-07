@@ -503,8 +503,9 @@ impl KeyEvent {
     #[must_use]
     pub fn encode(&self, modes: &EncodeModes) -> TerminalInputPayload {
         match self.key {
-            // Every functional key has a native encoding; a key with none would
-            // have no sequence to send.
+            // A key none of the sub-encoders handled has no shape to encode
+            // (`shape_of` returns `None` for one they own already), so it sends
+            // nothing.
             KeyId::Functional(key) => {
                 functional::encode(self, key, modes).unwrap_or_else(sequence::nothing)
             }

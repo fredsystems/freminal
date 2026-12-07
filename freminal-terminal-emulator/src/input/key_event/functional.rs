@@ -31,7 +31,9 @@
 //!
 //! VT52 mode changes the bytes of the cursor keys, `F1` to `F4` and the keypad:
 //! the `vt52` module encodes them, ahead of everything here. Every other key is
-//! the same in VT52 mode.
+//! encoded as the legacy family encodes it, whatever the kitty flags,
+//! `modifyOtherKeys` level and application escape key mode (`?7727`) were left over
+//! from ANSI mode, and with 7-bit controls.
 //!
 //! An unmodified press of a key with a fixed form is a borrowed static slice in
 //! 7-bit mode, so the common keystroke does not allocate. Every other sequence
@@ -53,7 +55,9 @@ mod keypad;
 mod modifier;
 mod vt52;
 
-use freminal_common::buffer_states::modes::{decckm::Decckm, s8c1t::S8c1t};
+use freminal_common::buffer_states::modes::{
+    application_escape_key::ApplicationEscapeKey, decanm::Decanm, decckm::Decckm, s8c1t::S8c1t,
+};
 
 use super::sequence::{
     FLAG_REPORT_ALL, FLAG_REPORT_EVENTS, Family, Params, SEQUENCE_CAPACITY, legacy_modifier,
@@ -267,6 +271,24 @@ fn encode_shape(event: &KeyEvent, shape: Shape, modes: &EncodeModes) -> Terminal
     TerminalInputPayload::Owned(build_sequence(introducer, modes.s8c1t, shape, params))
 }
 
+/// The modes a functional key is encoded under in VT52 mode.
+///
+/// The `CSI` forms are not parsed in VT52 mode, so an application cannot set the
+/// kitty flags, `modifyOtherKeys` or the application escape key (`?7727`) there,
+/// and a value left over from before the switch must not change the bytes: the
+/// key is encoded as the legacy family encodes it, and Escape is a plain `ESC`.
+/// S8C1T does not apply either, so a legacy `CSI` fallback form is opened by the
+/// 7-bit introducer.
+const fn vt52_view(modes: &EncodeModes) -> EncodeModes {
+    EncodeModes {
+        kitty_keyboard_flags: 0,
+        modify_other_keys: 0,
+        application_escape_key: ApplicationEscapeKey::Reset,
+        s8c1t: S8c1t::SevenBit,
+        ..*modes
+    }
+}
+
 /// The bytes for `event` when `key` is one this module encodes, or `None` when
 /// it is not and the caller must encode it.
 pub(super) fn encode(
@@ -274,6 +296,13 @@ pub(super) fn encode(
     key: FunctionalKey,
     modes: &EncodeModes,
 ) -> Option<TerminalInputPayload> {
+    let vt52_modes;
+    let modes = if matches!(modes.vt52, Decanm::Vt52) {
+        vt52_modes = vt52_view(modes);
+        &vt52_modes
+    } else {
+        modes
+    };
     if let Some(payload) = vt52::encode(event, key, modes) {
         return Some(payload);
     }
@@ -302,10 +331,14 @@ mod tests {
     use crate::input::KeyModifiers;
 
     fn modes(flags: u32) -> EncodeModes {
+        with_modify_other_keys(flags, 0)
+    }
+
+    fn with_modify_other_keys(flags: u32, level: u8) -> EncodeModes {
         EncodeModes {
             cursor_key_app_mode: Decckm::Ansi,
             keypad_app_mode: KeypadMode::Numeric,
-            modify_other_keys: 0,
+            modify_other_keys: level,
             application_escape_key: ApplicationEscapeKey::Reset,
             backarrow_sends_bs: Decbkm::BackarrowSendsDel,
             line_feed_mode: Lnm::LineFeed,
@@ -407,6 +440,28 @@ mod tests {
             assert_eq!(
                 press(FunctionalKey::Home, SHIFT, &decckm),
                 b"\x1b[1;2H".to_vec()
+            );
+        }
+    }
+
+    #[test]
+    fn modify_other_keys_leaves_the_cursor_and_function_keys_alone() {
+        for level in [1, 2] {
+            let modes = with_modify_other_keys(0, level);
+            assert_eq!(
+                press(FunctionalKey::Up, CTRL, &modes),
+                b"\x1b[1;5A".to_vec(),
+                "level {level}"
+            );
+            assert_eq!(
+                press(f(5), SHIFT, &modes),
+                b"\x1b[15;2~".to_vec(),
+                "level {level}"
+            );
+            assert_eq!(
+                press(FunctionalKey::Delete, CTRL, &modes),
+                b"\x1b[3;5~".to_vec(),
+                "level {level}"
             );
         }
     }

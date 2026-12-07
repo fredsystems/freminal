@@ -37,12 +37,19 @@
 //! When the held modifiers composed the text, the composing modifiers are not
 //! reported as held:
 //!
-//! * off macOS, Ctrl and Alt held together with printable text is the Windows
-//!   `AltGr` aggregate, and both are dropped;
+//! * on Windows, Ctrl and Alt held together with printable text that differs
+//!   from the key without modifiers (ignoring case) is the `AltGr` aggregate,
+//!   and both are dropped. Text that is the key itself is a real chord and
+//!   keeps both. On Linux and the BSDs `AltGr` is its own key and Ctrl and Alt
+//!   never compose text, so nothing is dropped: winit's text there is free of
+//!   Ctrl;
 //! * on macOS, Option held with printable text while the Option-as-Alt policy
-//!   does not treat it as Alt (see the `alt_text` module) composed the text,
-//!   and Alt is dropped. When the policy does treat it as Alt, the windowing
-//!   layer has already rewritten the text to the base character and Alt stays.
+//!   does not treat it as Alt (see the `alt_text` module) is dropped as Alt.
+//!   When the policy does treat it as Alt, the windowing layer has already
+//!   rewritten the text to the base character and Alt stays. With Control or
+//!   Command held winit applies no policy and builds the text from the key
+//!   without Option (`charactersIgnoringModifiers`), so Option is not Alt and is
+//!   dropped, and Ctrl+Option+`a` is Ctrl+`a`.
 //!
 //! Text with a control character in it is never composed text: it is what Ctrl
 //! turned a key into, so a real Ctrl+Alt chord keeps both modifiers.
@@ -319,21 +326,46 @@ fn modifiers(
         return mods;
     }
     match platform {
-        HostPlatform::Other => {
-            if mods.ctrl && mods.alt {
+        HostPlatform::Windows => {
+            // Windows reports AltGr as Ctrl+Alt, so a text that differs from
+            // its key is the AltGr level of the layout. Text that is the key
+            // itself is a real Ctrl+Alt chord.
+            if mods.ctrl && mods.alt && !text_is_the_key(record) {
                 mods.ctrl = false;
                 mods.alt = false;
             }
         }
         HostPlatform::MacOs => {
             // On macOS the decision reads only the per-side state and the
-            // policy, so egui's aggregate modifiers are not consulted.
+            // policy, so egui's aggregate modifiers are not consulted. winit
+            // applies Option-as-Alt only with neither Control nor Command held,
+            // so with one held Option is not Alt whatever the policy says, and
+            // `text_modifier` is `Plain`. The text of such an event is the key
+            // without Option, which is still printable, so Option is dropped.
             if mods.alt && text_modifier(option_policy, sides) == TextModifier::Plain {
                 mods.alt = false;
             }
         }
+        // AltGr is a key of its own on Linux and the BSDs: Ctrl and Alt never
+        // compose text there, and winit's text is free of Ctrl.
+        HostPlatform::Other => {}
     }
     mods
+}
+
+/// Whether the record's text is the key it was typed on, case aside.
+///
+/// Shift alone changes the case of a letter, so a case difference is not a
+/// composed character; any other difference (`@` on the `q` key) is one.
+fn text_is_the_key(record: &KeyRecord) -> bool {
+    let Some(key) = key_char(&record.key_without_modifiers) else {
+        return false;
+    };
+    record
+        .text
+        .as_deref()
+        .and_then(single_char)
+        .is_some_and(|typed| typed.to_lowercase().eq(key.to_lowercase()))
 }
 
 /// Whether the record's text is printable: present, and with no control
@@ -802,6 +834,10 @@ mod tests {
         build_key_event(record, sides, HostPlatform::Other, MacosOptionAsAlt::None)
     }
 
+    fn build_windows(record: &KeyRecord, sides: SideModifiers) -> Option<KeyEvent> {
+        build_key_event(record, sides, HostPlatform::Windows, MacosOptionAsAlt::None)
+    }
+
     fn build_mac(
         record: &KeyRecord,
         sides: SideModifiers,
@@ -1056,7 +1092,7 @@ mod tests {
         // German layout: AltGr+Q types '@'; Windows reports AltGr as Ctrl+Alt.
         let record = typed(KeyCode::KeyQ, "@", "q", "@");
         assert_eq!(
-            build(&record, ctrl_alt()),
+            build_windows(&record, ctrl_alt()),
             Some(press(
                 text_key_id('q', None, None),
                 KeyModifiers::NONE,
@@ -1075,12 +1111,111 @@ mod tests {
             ModifierSide::None,
         );
         assert_eq!(
-            build(&record, held),
+            build_windows(&record, held),
             Some(press(
                 text_key_id('q', Some('Ω'), None),
                 SHIFT_HELD,
                 Some("Ω")
             ))
+        );
+    }
+
+    #[test]
+    fn windows_ctrl_alt_chord_whose_text_is_the_key_keeps_both_modifiers() {
+        // No AltGr level made this text: it is the key itself, so Ctrl+Alt+A
+        // is a chord and not the AltGr aggregate.
+        let record = typed(KeyCode::KeyA, "a", "a", "a");
+        assert_eq!(
+            build_windows(&record, ctrl_alt()),
+            Some(press(
+                text_key_id('a', None, None),
+                CTRL_ALT_HELD,
+                Some("a")
+            ))
+        );
+    }
+
+    #[test]
+    fn windows_ctrl_alt_shift_chord_with_a_case_change_keeps_all_three() {
+        let record = typed(KeyCode::KeyA, "A", "a", "A");
+        let held = sides(
+            ModifierSide::Left,
+            ModifierSide::Left,
+            ModifierSide::Right,
+            ModifierSide::None,
+        );
+        let ctrl_alt_shift = KeyModifiers {
+            shift: true,
+            ctrl: true,
+            alt: true,
+            ..KeyModifiers::NONE
+        };
+        assert_eq!(
+            build_windows(&record, held),
+            Some(press(
+                text_key_id('a', Some('A'), None),
+                ctrl_alt_shift,
+                Some("A")
+            ))
+        );
+    }
+
+    #[test]
+    fn windows_ctrl_alt_space_keeps_both_modifiers() {
+        let record = record(
+            KeyCode::Space,
+            Key::Named(NamedKey::Space),
+            Key::Named(NamedKey::Space),
+            Some(" "),
+        );
+        assert_eq!(
+            build_windows(&record, ctrl_alt()),
+            Some(press(
+                text_key_id(' ', None, None),
+                CTRL_ALT_HELD,
+                Some(" ")
+            ))
+        );
+    }
+
+    #[test]
+    fn linux_ctrl_alt_chord_with_keysym_text_keeps_both_modifiers() {
+        // winit's Linux `text` is the keysym's text, free of Ctrl, while the
+        // Ctrl-applied text is the control character. Ctrl and Alt never
+        // compose text there, so the chord keeps both modifiers.
+        let record = KeyRecord {
+            text_with_all_modifiers: Some(SmolStr::new("\u{1}")),
+            ..typed(KeyCode::KeyA, "a", "a", "a")
+        };
+        assert_eq!(
+            build(&record, ctrl_alt()),
+            Some(press(
+                text_key_id('a', None, None),
+                CTRL_ALT_HELD,
+                Some("a")
+            ))
+        );
+    }
+
+    #[test]
+    fn linux_ctrl_alt_space_and_digit_keep_both_modifiers() {
+        let space = KeyRecord {
+            text_with_all_modifiers: Some(SmolStr::new("\0")),
+            ..record(
+                KeyCode::Space,
+                Key::Named(NamedKey::Space),
+                Key::Named(NamedKey::Space),
+                Some(" "),
+            )
+        };
+        assert_eq!(
+            build(&space, ctrl_alt()).map(|e| e.mods),
+            Some(CTRL_ALT_HELD)
+        );
+        let digit = typed(KeyCode::Digit1, "1", "1", "1");
+        assert_eq!(
+            build(&digit, ctrl_alt()).map(|e| e.mods),
+            Some(CTRL_ALT_HELD)
         );
     }
 
@@ -1094,6 +1229,10 @@ mod tests {
                 CTRL_ALT_HELD,
                 Some("\u{1}")
             ))
+        );
+        assert_eq!(
+            build_windows(&record, ctrl_alt()).map(|e| e.mods),
+            Some(CTRL_ALT_HELD)
         );
     }
 
@@ -1203,12 +1342,41 @@ mod tests {
             ModifierSide::Left,
             ModifierSide::Left,
         );
-        let record = typed(KeyCode::KeyB, "∫", "b", "∫");
+        // winit's text with Command held is the key without Option.
+        let record = typed(KeyCode::KeyB, "b", "b", "b");
         let built = build_mac(&record, held, MacosOptionAsAlt::Both);
         assert_eq!(
             built.map(|e| (e.mods.alt, e.mods.super_key)),
             Some((false, true))
         );
+    }
+
+    #[test]
+    fn macos_control_option_with_winit_text_is_control_alone_whatever_the_policy() {
+        // Ctrl+Option+A: winit applies no Option-as-Alt rewrite with Control
+        // held, and its text is the key without Option ("a"), not control text.
+        // Option is not Alt there, so only Ctrl is held.
+        let held = sides(
+            ModifierSide::None,
+            ModifierSide::Left,
+            ModifierSide::Left,
+            ModifierSide::None,
+        );
+        let record = KeyRecord {
+            text_with_all_modifiers: Some(SmolStr::new("\u{1}")),
+            ..typed(KeyCode::KeyA, "a", "a", "a")
+        };
+        for policy in [
+            MacosOptionAsAlt::None,
+            MacosOptionAsAlt::Left,
+            MacosOptionAsAlt::Both,
+        ] {
+            assert_eq!(
+                build_mac(&record, held, policy),
+                Some(press(text_key_id('a', None, None), CTRL_HELD, Some("a"))),
+                "{policy:?}"
+            );
+        }
     }
 
     #[test]

@@ -24,12 +24,16 @@
 //! - **Kitty**, when any of flags 1, 2 or 8 is set. Under flag 8 every key is
 //!   `CSI <code> u`. Without it, Enter, Tab and Backspace keep their legacy
 //!   bytes for a press or repeat when no modifier is held, so a terminal reset
-//!   can still be typed; a release sends nothing. A modified Enter, Tab or
-//!   Backspace, and Escape always, is `CSI <code> ; <modifiers> u`, with the lock
-//!   bits in the modifier parameter and, under flag 2, an event field.
+//!   can still be typed. Enter, Tab and Backspace have no release events unless
+//!   flag 8 is set, so a release of one sends nothing, modified or not, even
+//!   under flag 2. A modified Enter, Tab or Backspace, and Escape always, is
+//!   `CSI <code> ; <modifiers> u`, with the lock bits in the modifier parameter
+//!   and, under flag 2, an event field.
 //!   `modifyOtherKeys` and DECBKM do not apply to the `CSI u` forms.
 //!
-//! VT52 mode does not change these bytes.
+//! VT52 mode changes them only by taking the legacy family whatever the kitty
+//! flags, `modifyOtherKeys` level and application escape key mode were: the
+//! `CSI` forms are not parsed there, so Escape is a plain `ESC`.
 //!
 //! An unmodified press with a fixed form is a single byte or a borrowed static
 //! slice in 7-bit mode, so the common keystroke does not allocate. Every other
@@ -43,7 +47,7 @@ use freminal_common::buffer_states::modes::{
 
 use super::{
     FLAG_REPORT_ALL, FLAG_REPORT_EVENTS, Family, Params, SEQUENCE_CAPACITY, legacy_modifier,
-    write_numbered,
+    nothing, write_numbered,
 };
 use crate::input::{
     EncodeModes, FunctionalKey, Introducer, KeyEvent, KeyEventType, KeyModifiers,
@@ -200,11 +204,6 @@ impl Body {
     }
 }
 
-/// No bytes at all: a release the active flags do not report.
-const fn nothing() -> TerminalInputPayload {
-    TerminalInputPayload::Many(b"")
-}
-
 /// The bytes of `body` after `prefix`: a single byte, a static slice, or, for
 /// `CSI Z` under 8-bit controls, one `Vec`.
 fn table_payload(prefix: EscPrefix, body: Body, s8c1t: S8c1t) -> TerminalInputPayload {
@@ -305,14 +304,18 @@ fn legacy(key: ControlKey, held: KeyModifiers, modes: &EncodeModes) -> TerminalI
 fn kitty(key: ControlKey, event: &KeyEvent, modes: &EncodeModes) -> TerminalInputPayload {
     let flags = modes.kitty_keyboard_flags;
     let reports_all = flags & FLAG_REPORT_ALL != 0;
-    if !reports_all && key != ControlKey::Escape && legacy_modifier(event.mods).is_none() {
+    if !reports_all && key != ControlKey::Escape {
+        // Enter, Tab and Backspace have no release events unless every key is
+        // reported as an escape code (flag 8), whatever modifiers are held and
+        // even under flag 2, so the application sees the key once.
+        if event.event == KeyEventType::Release {
+            return nothing();
+        }
         // Flag 1 keeps the legacy bytes of the unmodified key so a reset can be
-        // typed. Without flag 8 the key is not reported as an escape code, so a
-        // release has nothing to report even under flag 2.
-        return match event.event {
-            KeyEventType::Release => nothing(),
-            KeyEventType::Press | KeyEventType::Repeat => table(key, Column::Plain, modes),
-        };
+        // typed.
+        if legacy_modifier(event.mods).is_none() {
+            return table(key, Column::Plain, modes);
+        }
     }
     let params = Params {
         modifier: event.mods.modifier_param(),
@@ -924,19 +927,22 @@ mod tests {
     }
 
     #[test]
-    fn flag_two_reports_the_event_of_a_modified_enter_tab_backspace() {
+    fn flag_two_without_flag_eight_reports_a_modified_repeat_but_no_release() {
         for flags in [2, 1 | 2] {
-            assert_eq!(
-                of(KeyEventType::Release, ENTER, SHIFT, &modes(flags)),
-                b"\x1b[13;2:3u".to_vec()
-            );
+            for (key, held) in [(ENTER, SHIFT), (TAB, CTRL), (BACKSPACE, ALT)] {
+                assert_eq!(
+                    of(KeyEventType::Release, key, held, &modes(flags)),
+                    Vec::<u8>::new(),
+                    "{key:?} release, flags {flags}"
+                );
+            }
             assert_eq!(
                 of(KeyEventType::Repeat, TAB, CTRL, &modes(flags)),
                 b"\x1b[9;5:2u".to_vec()
             );
             assert_eq!(
-                of(KeyEventType::Release, BACKSPACE, ALT, &modes(flags)),
-                b"\x1b[127;3:3u".to_vec()
+                of(KeyEventType::Press, ENTER, SHIFT, &modes(flags)),
+                b"\x1b[13;2u".to_vec()
             );
             assert_eq!(
                 of(KeyEventType::Release, ENTER, CAPS, &modes(flags)),
@@ -1110,22 +1116,62 @@ mod tests {
     }
 
     #[test]
-    fn vt52_mode_does_not_change_these_keys() {
-        let vt52 = |flags: u32| EncodeModes {
+    fn vt52_mode_takes_the_legacy_family_whatever_the_flags_and_level() {
+        let vt52 = |flags: u32, level: u8| EncodeModes {
             vt52: Decanm::Vt52,
-            ..modes(flags)
+            ..with_mok(flags, level)
         };
         for flags in [0, 1, 2, 8] {
-            for key in [ENTER, TAB, BACKSPACE, ESCAPE] {
-                for held in COLUMNS {
-                    assert_eq!(
-                        press(key, held, &vt52(flags)),
-                        press(key, held, &modes(flags)),
-                        "{key:?} with {held:?} at flags {flags}"
-                    );
+            for level in [0, 2] {
+                for key in [ENTER, TAB, BACKSPACE, ESCAPE] {
+                    for held in COLUMNS {
+                        assert_eq!(
+                            press(key, held, &vt52(flags, level)),
+                            press(key, held, &modes(0)),
+                            "{key:?} with {held:?} at flags {flags}, level {level}"
+                        );
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_application_escape_key_does_not_apply_in_vt52_mode() {
+        let set = |vt52: Decanm| EncodeModes {
+            vt52,
+            ..with_application_escape(0)
+        };
+        assert_eq!(
+            press(ESCAPE, NONE, &set(Decanm::Vt52)),
+            b"\x1b".to_vec(),
+            "VT52 cannot parse CSI 27;1;27~"
+        );
+        assert_eq!(
+            press(ESCAPE, NONE, &set(Decanm::Ansi)),
+            b"\x1b[27;1;27~".to_vec(),
+            "ANSI mode keeps the application escape form"
+        );
+        // A modified Escape is unchanged by the mode either way.
+        assert_eq!(
+            press(ESCAPE, ALT, &set(Decanm::Vt52)),
+            press(ESCAPE, ALT, &modes(0))
+        );
+    }
+
+    #[test]
+    fn vt52_mode_sends_the_legacy_bytes_and_no_release_after_a_kitty_push() {
+        let vt52 = EncodeModes {
+            vt52: Decanm::Vt52,
+            ..modes(1 | 2)
+        };
+        assert_eq!(press(ESCAPE, NONE, &vt52), b"\x1b".to_vec());
+        assert_eq!(press(ESCAPE, ALT, &vt52), b"\x1b\x1b".to_vec());
+        assert_eq!(
+            of(KeyEventType::Release, ESCAPE, NONE, &vt52),
+            Vec::<u8>::new()
+        );
+        assert_eq!(press(ESCAPE, NONE, &modes(1 | 2)), b"\x1b[27u".to_vec());
     }
 
     // -- allocation --------------------------------------------------------------

@@ -33,9 +33,10 @@
 //! and from winit's left/right state; a held Option with no side reported
 //! ([`ModifierSide::Unknown`]) is held but matches only the `Both` policy.
 //!
-//! Every other platform ignores the policy and the sides: the key event builder
-//! keeps Alt held with typed text unless Ctrl is held with it (Windows reports
-//! `AltGr` as Ctrl+Alt).
+//! Every other platform ignores the policy and the sides. On Windows the key
+//! event builder drops Ctrl and Alt when together they composed the text, because
+//! Windows reports `AltGr` as Ctrl+Alt. On Linux and the BSDs `AltGr` is its own
+//! key and Ctrl and Alt never compose text, so the builder keeps both.
 
 use freminal_common::config::MacosOptionAsAlt;
 use freminal_windowing::{ModifierSide, SideModifiers};
@@ -43,7 +44,11 @@ use freminal_windowing::{ModifierSide, SideModifiers};
 /// The platform whose Alt / Option rules apply.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum HostPlatform {
+    /// Windows, which reports `AltGr` as Ctrl+Alt.
+    Windows,
+    /// macOS, where Option composes characters.
     MacOs,
+    /// Linux and the BSDs, where `AltGr` is a key of its own.
     Other,
 }
 
@@ -51,6 +56,8 @@ impl HostPlatform {
     /// The platform this binary runs on.
     pub(super) const CURRENT: Self = if cfg!(target_os = "macos") {
         Self::MacOs
+    } else if cfg!(target_os = "windows") {
+        Self::Windows
     } else {
         Self::Other
     };

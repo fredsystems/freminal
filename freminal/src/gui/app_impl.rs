@@ -3802,16 +3802,20 @@ impl freminal_windowing::App for FreminalGui {
             // Drain a pending paste injected by the windowing layer's
             // `Event::Paste`. Use the already-read text; do not
             // re-read the clipboard here. The window's outstanding paste
-            // request (a bound `Paste` / `PasteUnsafe`) is taken with the
-            // paste it asked for, even an empty one, so it cannot outlive it.
+            // request (a bound `Paste` / `PasteUnsafe`) applies to the paste
+            // that lands the frame after it was made, even an empty one, and
+            // expires with that frame, so a paste that never reaches the
+            // active pane cannot leave a stale request for a later one.
+            let paste_request;
+            (paste_request, win.paste_request) =
+                win.paste_request.advance(ctx.cumulative_frame_nr());
             let pending_paste = win
                 .tabs
                 .active_tab_mut()
                 .active_pane_mut()
                 .and_then(|pane| pane.view_state.pending_paste.take());
             if let Some(pending) = pending_paste {
-                let mode =
-                    PasteGuardMode::resolve(win.paste_request.take(), pending.origin_guard_mode);
+                let mode = PasteGuardMode::resolve(paste_request, pending.origin_guard_mode);
                 match mode {
                     PasteGuardMode::Enforced => self.guarded_paste_text(&mut win, pending.text),
                     PasteGuardMode::Bypassed if !pending.text.is_empty() => {
@@ -4777,7 +4781,7 @@ impl FreminalGui {
             last_tab_rects: Vec::new(),
             pending_menu_actions: Vec::new(),
             paste_dialog: super::paste_guard::PasteDialog::default(),
-            paste_request: None,
+            paste_request: super::view_state::PasteRequest::Idle,
             broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog::default(),
             close_dialog: super::close_guard::CloseGuardDialog::default(),
             pending_force_close: false,

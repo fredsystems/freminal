@@ -271,7 +271,10 @@ mod tests {
     }
 
     #[test]
-    fn vt52_mode_does_not_change_these_keys() {
+    fn vt52_mode_sends_nothing_for_these_keys_whatever_the_flags_were() {
+        // The `CSI u` form is not parsed in VT52 mode and the legacy family has
+        // no encoding for these keys, so a flag left over from ANSI mode does
+        // not report them.
         let vt52 = EncodeModes {
             vt52: Decanm::Vt52,
             ..modes(8)
@@ -279,7 +282,12 @@ mod tests {
         for (key, _) in all_keys() {
             assert_eq!(
                 sent(key, SHIFT, KeyEventType::Press, &vt52),
-                sent(key, SHIFT, KeyEventType::Press, &modes(8)),
+                Vec::<u8>::new(),
+                "{key:?}"
+            );
+            assert_eq!(
+                sent(key, SHIFT, KeyEventType::Press, &modes(0)),
+                Vec::<u8>::new(),
                 "{key:?}"
             );
         }

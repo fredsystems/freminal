@@ -10,7 +10,7 @@ use tracing::{debug, error, trace, warn};
 
 use super::panes::{Pane, PaneId};
 use super::tabs::{Tab, TabManager};
-use super::view_state::PasteGuardMode;
+use super::view_state::{PasteGuardMode, PasteRequest};
 use super::window::PerWindowState;
 
 /// What [`focus_pane_in_tabs`] did.
@@ -844,8 +844,9 @@ impl super::FreminalGui {
     ///
     /// The windowing layer reads the clipboard (through whichever window has a
     /// working one, which a Wayland child window does not) and injects one
-    /// `Event::Paste` into the window's next frame; `update()` then takes
-    /// [`PerWindowState::paste_request`] to decide whether the guard runs. A
+    /// `Event::Paste` into the window's next frame; `update()` then applies
+    /// [`PerWindowState::paste_request`] to the paste it drains in that frame to
+    /// decide whether the guard runs. The request expires with that frame. A
     /// second request before the first resolves replaces its mode.
     pub(super) fn request_paste(
         win: &mut PerWindowState,
@@ -853,7 +854,7 @@ impl super::FreminalGui {
         handle: &freminal_windowing::WindowHandle<'_>,
         mode: PasteGuardMode,
     ) {
-        win.paste_request = Some(mode);
+        win.paste_request = PasteRequest::Requested(mode);
         handle.request_paste(window_id);
     }
 

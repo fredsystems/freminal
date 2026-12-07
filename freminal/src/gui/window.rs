@@ -443,10 +443,11 @@ pub(super) struct PerWindowState {
 
     /// The guard mode of a paste requested through the binding map
     /// (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu), set when the
-    /// request is made to the windowing layer and taken when the resulting
-    /// paste event is handled. `None` when no request is outstanding; a
-    /// second request before the first resolves replaces its mode.
-    pub(super) paste_request: Option<super::view_state::PasteGuardMode>,
+    /// request is made to the windowing layer. It applies to the paste of the
+    /// next frame and expires with that frame whether or not a paste arrives,
+    /// so it cannot change the guard of a later paste; a second request before
+    /// the first resolves replaces its mode.
+    pub(super) paste_request: super::view_state::PasteRequest,
 
     /// Broadcast-input confirmation dialog for this window.
     ///

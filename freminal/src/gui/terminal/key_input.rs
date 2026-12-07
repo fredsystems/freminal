@@ -48,7 +48,7 @@ use freminal_common::buffer_states::modes::decarm::Decarm;
 use freminal_common::config::MacosOptionAsAlt;
 use freminal_common::keybindings::{BindingKey, BindingMap, BindingModifiers, KeyAction, KeyCombo};
 use freminal_common::send_or_log;
-use freminal_terminal_emulator::input::{EncodeModes, KeyEvent, KeyEventType};
+use freminal_terminal_emulator::input::{EncodeModes, KeyEvent, KeyEventType, KeyModifiers};
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_terminal_emulator::recording::{EventPayload, RecordingContext};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
@@ -348,7 +348,7 @@ impl KeySender<'_> {
         if let (Some(ctx), Some(name)) = (self.recording_ctx, name)
             && key_event.event != KeyEventType::Release
         {
-            record_key_input(ctx, name, bytes.clone());
+            record_key_input(ctx, name, key_event.mods, bytes.clone());
         }
         if bytes.is_empty() {
             return KeyOutcome::Dropped;
@@ -418,10 +418,16 @@ impl BroadcastTarget {
 }
 
 /// Emit the keyboard-input recording event for `encoded`, named after what the
-/// key came from.
-fn record_key_input(ctx: &RecordingContext<'_>, name: KeyName<'_>, encoded: Vec<u8>) {
+/// key came from. `held` are the modifiers of the key event, which name the
+/// clipboard events whose egui event carries none.
+fn record_key_input(
+    ctx: &RecordingContext<'_>,
+    name: KeyName<'_>,
+    held: KeyModifiers,
+    encoded: Vec<u8>,
+) {
     let (key_name, modifiers) = match name {
-        KeyName::Event(source) => event_key_name(source),
+        KeyName::Event(source) => event_key_name(source, held),
         KeyName::Record(record) => record_key_name(record),
     };
     ctx.emit_input(EventPayload::KeyboardInput {
@@ -434,15 +440,19 @@ fn record_key_input(ctx: &RecordingContext<'_>, name: KeyName<'_>, encoded: Vec<
 }
 
 /// The recorded name and modifier bits of the egui event a key came from.
-fn event_key_name(source: &Event) -> (String, u8) {
+///
+/// A copy or cut event carries no modifiers of its own: it is the clipboard
+/// event egui-winit makes of a clipboard shortcut, so the bits are the
+/// ones held with the key, not an assumed Ctrl.
+fn event_key_name(source: &Event, held: KeyModifiers) -> (String, u8) {
     match source {
         Event::Text(text) => (text.clone(), 0),
         Event::Key { key, modifiers, .. } => (
             key.name().to_string(),
             modifiers_to_recording_u8(*modifiers),
         ),
-        Event::Copy => ("Ctrl+C".to_string(), 2),
-        Event::Cut => ("Ctrl+X".to_string(), 2),
+        Event::Copy => ("Ctrl+C".to_string(), key_modifiers_to_recording_u8(held)),
+        Event::Cut => ("Ctrl+X".to_string(), key_modifiers_to_recording_u8(held)),
         _ => (String::new(), 0),
     }
 }
@@ -474,6 +484,25 @@ const fn sides_to_recording_u8(sides: SideModifiers) -> u8 {
         bits |= 4;
     }
     if sides.super_key.is_held() {
+        bits |= 8;
+    }
+    bits
+}
+
+/// Encode the modifiers of a key event as a packed `u8` for FREC v2 recording,
+/// in the bit layout of [`modifiers_to_recording_u8`].
+const fn key_modifiers_to_recording_u8(held: KeyModifiers) -> u8 {
+    let mut bits = 0u8;
+    if held.shift {
+        bits |= 1;
+    }
+    if held.ctrl {
+        bits |= 2;
+    }
+    if held.alt {
+        bits |= 4;
+    }
+    if held.super_key {
         bits |= 8;
     }
     bits
@@ -1426,6 +1455,35 @@ mod tests {
         assert_eq!(
             recorded(&harness),
             vec![(egui::Key::A.name().to_string(), 0, b"a".to_vec())]
+        );
+    }
+
+    #[test]
+    fn a_copy_event_is_recorded_with_the_modifiers_held_with_it() {
+        let held = SideModifiers {
+            shift: ModifierSide::Left,
+            control: ModifierSide::Left,
+            ..SideModifiers::default()
+        };
+        let copy_record = record(
+            KeyCode::KeyC,
+            "c",
+            None,
+            held,
+            EmittedEvents {
+                clipboard: Some((ClipboardEvent::Copy, index(0))),
+                ..EmittedEvents::default()
+            },
+        );
+        let mut harness = Harness::new(vec![Event::Copy], vec![copy_record]);
+        // Unbound, so the key reaches the application.
+        harness.binding_map = BindingMap::empty();
+        let keys = recorded(&harness);
+        assert_eq!(
+            keys.iter()
+                .map(|(name, bits, _)| (name.as_str(), *bits))
+                .collect::<Vec<_>>(),
+            vec![("Ctrl+C", 1 | 2)]
         );
     }
 

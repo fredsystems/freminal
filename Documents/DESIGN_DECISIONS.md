@@ -1591,7 +1591,8 @@ Three lifetime classes were separated, because only one was unowned:
   duplicate is a trap: `control_key` maps `Space` to `Ctrl(NUL)` and has a C0 table,
   `egui_key_to_terminal_input` maps `Space` to a space and has none, and both are right for their call
   sites. Characterisation tests pin the divergence (FUTURE_PLANS B.16). Its parameters were named
-  instead (`InputCarryState`, `PaneFocus`).
+  instead (`InputCarryState`, `PaneFocus`). Task 137 later deleted both functions: every key is now
+  encoded by `KeyEvent::encode` from a mode-free key event.
 - **Success criterion: the pointer-motion pane-resolution chain is headlessly testable**, not line
   counts.
 

@@ -36,10 +36,14 @@
 //!   switch must not change these bytes.
 //! - **A release sends nothing**, and a repeat is a press.
 //!
-//! The VT52 introducer is a plain `ESC`: S8C1T does not apply in VT52 mode.
+//! The VT52 introducer is a plain `ESC`: S8C1T does not apply in VT52 mode. It
+//! applies to no key there: a key with no VT52 entry is encoded as the legacy
+//! family encodes it, and where that form opens with `CSI` the introducer is the
+//! 7-bit one.
 //!
-//! Every other key has no VT52 entry and keeps its ANSI encoding; this module
-//! reports it as not its own with `None`.
+//! Every other key has no VT52 entry and keeps its legacy ANSI encoding, with no
+//! kitty flag and no `modifyOtherKeys` level; this module reports it as not its
+//! own with `None`.
 //!
 //! An unmodified press is a borrowed static slice: the table has no
 //! parameterised form.
@@ -132,7 +136,7 @@ const fn press_only(event: &KeyEvent, sequence: &'static [u8]) -> TerminalInputP
 /// What is left is the character keys, the operators and Enter in numeric
 /// mode, and the navigation keys that are not cursor keys. The first three send
 /// text or `CR`, so the flags are cleared and Enter loses its modifiers; a
-/// navigation key keeps its ANSI encoding as given.
+/// navigation key keeps its legacy ANSI encoding as given.
 fn keypad_fallback(event: &KeyEvent, key: KeypadKey, modes: &EncodeModes) -> TerminalInputPayload {
     let sends_text_or_cr = matches!(
         key,
@@ -212,6 +216,10 @@ mod tests {
     const NONE: KeyModifiers = KeyModifiers::NONE;
     const SHIFT: KeyModifiers = KeyModifiers {
         shift: true,
+        ..KeyModifiers::NONE
+    };
+    const CTRL: KeyModifiers = KeyModifiers {
+        ctrl: true,
         ..KeyModifiers::NONE
     };
     const CTRL_ALT: KeyModifiers = KeyModifiers {
@@ -616,6 +624,34 @@ mod tests {
     }
 
     #[test]
+    fn the_other_keypad_navigation_keys_ignore_kitty_flags_in_vt52_mode() {
+        for flags in [1, 2, 8, 1 | 2 | 8] {
+            assert_eq!(
+                keypad_press(KeypadKey::Home, NONE, &vt52(flags)),
+                b"\x1b[H",
+                "flags {flags}"
+            );
+            assert_eq!(
+                keypad_press(KeypadKey::Delete, NONE, &vt52(flags)),
+                b"\x1b[3~",
+                "flags {flags}"
+            );
+            assert_eq!(
+                bytes(
+                    event(
+                        FunctionalKey::Keypad(KeypadKey::Delete),
+                        NONE,
+                        KeyEventType::Release
+                    )
+                    .encode(&vt52(flags))
+                ),
+                Vec::<u8>::new(),
+                "release, flags {flags}"
+            );
+        }
+    }
+
+    #[test]
     fn every_keypad_key_has_a_vt52_encoding() {
         for key in [
             KeypadKey::Digit5,
@@ -638,9 +674,19 @@ mod tests {
 
     // -- keys with no VT52 entry --------------------------------------------
 
-    #[test]
-    fn a_key_with_no_vt52_entry_keeps_its_ansi_bytes() {
-        let keys = [
+    /// `modes` with the kitty flags and `modifyOtherKeys` of a terminal that never
+    /// set them, in ANSI mode: what VT52 mode must send for a key with no entry.
+    fn legacy_ansi(modes: &EncodeModes) -> EncodeModes {
+        EncodeModes {
+            kitty_keyboard_flags: 0,
+            modify_other_keys: 0,
+            ..ansi(modes)
+        }
+    }
+
+    /// Keys that have no VT52 entry.
+    fn no_vt52_entry() -> Vec<FunctionalKey> {
+        vec![
             FunctionalKey::Home,
             FunctionalKey::End,
             FunctionalKey::Insert,
@@ -654,13 +700,17 @@ mod tests {
             function_key(5),
             function_key(12),
             FunctionalKey::Menu,
-        ];
-        for key in keys {
-            for modes in [vt52(0), vt52_application_cursor(0), vt52(1)] {
+        ]
+    }
+
+    #[test]
+    fn a_key_with_no_vt52_entry_keeps_its_legacy_ansi_bytes() {
+        for key in no_vt52_entry() {
+            for modes in [vt52(0), vt52_application_cursor(0)] {
                 for held in [NONE, SHIFT] {
                     assert_eq!(
                         press(key, held, &modes),
-                        press(key, held, &ansi(&modes)),
+                        press(key, held, &legacy_ansi(&modes)),
                         "{key:?} {held:?}"
                     );
                 }
@@ -668,6 +718,93 @@ mod tests {
         }
         assert_eq!(press(FunctionalKey::Home, NONE, &vt52(0)), b"\x1b[H");
         assert_eq!(press(function_key(5), NONE, &vt52(0)), b"\x1b[15~");
+    }
+
+    #[test]
+    fn kitty_flags_and_modify_other_keys_left_over_from_ansi_mode_do_not_change_such_a_key() {
+        for key in no_vt52_entry() {
+            for flags in [1, 2, 1 | 2, 8, 1 | 2 | 8, 1 | 2 | 4 | 8 | 16] {
+                for level in [0, 1, 2] {
+                    for held in [NONE, SHIFT, CTRL] {
+                        for kind in [
+                            KeyEventType::Press,
+                            KeyEventType::Repeat,
+                            KeyEventType::Release,
+                        ] {
+                            let modes = EncodeModes {
+                                modify_other_keys: level,
+                                ..vt52(flags)
+                            };
+                            assert_eq!(
+                                sent(key, held, kind, &modes),
+                                sent(key, held, kind, &legacy_ansi(&modes)),
+                                "{key:?} {held:?} {kind:?} flags {flags} level {level}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn escape_after_a_kitty_push_is_a_plain_escape_in_vt52_mode() {
+        assert_eq!(press(FunctionalKey::Escape, NONE, &vt52(1)), b"\x1b");
+        assert_eq!(press(FunctionalKey::Escape, NONE, &vt52(8)), b"\x1b");
+        assert_eq!(
+            press(FunctionalKey::Escape, NONE, &ansi(&vt52(1))),
+            b"\x1b[27u"
+        );
+    }
+
+    #[test]
+    fn delete_after_a_kitty_push_is_legacy_with_no_release_in_vt52_mode() {
+        let modes = vt52(1 | 2);
+        assert_eq!(press(FunctionalKey::Delete, NONE, &modes), b"\x1b[3~");
+        assert_eq!(
+            sent(FunctionalKey::Delete, NONE, KeyEventType::Release, &modes),
+            Vec::<u8>::new()
+        );
+        assert_eq!(
+            sent(FunctionalKey::Delete, NONE, KeyEventType::Repeat, &modes),
+            b"\x1b[3~"
+        );
+        assert_eq!(
+            sent(
+                FunctionalKey::Delete,
+                NONE,
+                KeyEventType::Press,
+                &ansi(&modes)
+            ),
+            b"\x1b[3~"
+        );
+        assert_eq!(
+            sent(
+                FunctionalKey::Delete,
+                NONE,
+                KeyEventType::Release,
+                &ansi(&modes)
+            ),
+            b"\x1b[3;1:3~"
+        );
+    }
+
+    #[test]
+    fn eight_bit_controls_do_not_open_the_fallback_csi_forms_in_vt52_mode() {
+        let eight_bit = EncodeModes {
+            s8c1t: S8c1t::EightBit,
+            ..vt52(0)
+        };
+        assert_eq!(press(FunctionalKey::Delete, NONE, &eight_bit), b"\x1b[3~");
+        assert_eq!(press(FunctionalKey::Home, SHIFT, &eight_bit), b"\x1b[1;2H");
+        assert_eq!(
+            press(FunctionalKey::Home, SHIFT, &ansi(&eight_bit)),
+            b"\x9b1;2H"
+        );
+        assert_eq!(
+            keypad_press(KeypadKey::Delete, NONE, &eight_bit),
+            b"\x1b[3~"
+        );
     }
 
     #[test]

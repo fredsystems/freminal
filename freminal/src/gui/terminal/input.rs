@@ -1161,10 +1161,13 @@ fn finalize_selection_drag(
 /// press/release, synthesized control sequences) is encoded once per target,
 /// under that target's own modes, and a repeat is gated by that target's
 /// DECARM; the active pane's modes play no part in what a target receives.
-/// Mouse reports, scroll-derived input, resize, focus, selection and paste
-/// events are not mirrored: a mouse report reaches only the pane the pointer
-/// is over, because its coordinates and mode mean nothing to another pane. The
-/// slice is empty when broadcast is off or this is not the active pane.
+/// Mouse reports, scroll-derived input, resize, focus and selection events are
+/// not mirrored: a mouse report reaches only the pane the pointer is over,
+/// because its coordinates and mode mean nothing to another pane. A paste is
+/// broadcast too, but not here: it is stashed in the pane's `pending_paste` by
+/// this function and fanned out to the broadcast targets by `update()`, which
+/// runs the paste guard first. The slice is empty when broadcast is off or this
+/// is not the active pane.
 pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> WriteInputResult {
     let WriteInputParams {
         input,
@@ -3654,7 +3657,7 @@ mod alt_text_tests {
     fn alt_prefix() -> &'static [u8] {
         match HostPlatform::CURRENT {
             HostPlatform::MacOs => b"",
-            HostPlatform::Other => b"\x1b",
+            HostPlatform::Windows | HostPlatform::Other => b"\x1b",
         }
     }
 
@@ -4377,7 +4380,7 @@ mod alt_text_tests {
             emitted_at(0, 1),
         )];
         let rules = OptionRules {
-            host_platform: HostPlatform::Other,
+            host_platform: HostPlatform::Windows,
             policy: MacosOptionAsAlt::None,
         };
         assert_eq!(

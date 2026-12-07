@@ -349,7 +349,7 @@ fn build_registry<'a>(
             .any(|(label, _)| *label == entry.question)
         {
             failures.push(format!(
-                "{}: the question `{}` in OPEN is not an open question (Q5, the empty modifier field, and Q7, a pure-text event under flag 8 alone, were resolved)",
+                "{}: the question `{}` in OPEN is not an open question",
                 entry.id, entry.question
             ));
         }

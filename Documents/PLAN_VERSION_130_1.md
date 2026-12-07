@@ -5865,6 +5865,26 @@ The other findings:
   another tab; one dialog; a closed target), shown to fail with the fan-out or the old mouse
   broadcast restored.
 
+#### 137.C16 — Windows Ctrl+Alt+Shift+symbol is taken for AltGr
+
+- **Surface:** final review fix R1 (2026-12-07).
+- **Impact:** on Windows only, a real Ctrl+Alt+Shift chord on a key whose shifted character is not
+  a case change (Ctrl+Alt+Shift+`1`, text `!`) is read as the AltGr aggregate, so Ctrl and Alt are
+  dropped and `!` is sent instead of the chord. Linux, the BSDs and macOS are unaffected, and so are
+  Ctrl+Alt+letter, Ctrl+Alt+Space and Ctrl+Alt+digit without Shift on Windows.
+- **Scope of fix:** `freminal/src/gui/terminal/key_event_builder.rs` (`modifiers`,
+  `text_is_the_key`). The text alone cannot tell this chord from AltGr+Shift+`1`; the decision
+  needs what winit's Windows layout cache reports for a key with no AltGr level under Ctrl+Alt
+  (absent text, or the Shift-level character), which can only be confirmed on a Windows machine.
+- **Approach:** on Windows, check the record's `logical_key` / `text` for an unmapped Ctrl+Alt key
+  against `key_without_modifiers` and the layout's Shift level, then decide AltGr only when the
+  text is neither the key nor its Shift level.
+- **Verification:** the Windows run of the 137.25 manual checklist, plus a builder test with a
+  Windows-shaped record of the confirmed shape.
+- **Scheduling:** Task 88 (IME / CJK input, v0.16.0), which owns Windows text-input composition
+  and needs the same Windows verification. Not this task: no Windows machine is available to the
+  task, the chord is rare, and guessing winit's behaviour would trade one wrong case for another.
+
 ### Phase 2: activation (2026-12-06)
 
 Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
@@ -7229,6 +7249,36 @@ captures.
 - The work is about the size of Task 134's main line.
 - It is strictly sequential on one branch, because nearly every subtask touches `key_event.rs`
   or the GUI key path.
+
+### 137 final review (2026-12-07)
+
+An adversarial reviewer read the whole branch diff (`2eb2e1da..0a75fe85`) against this section.
+Every finding and its disposition:
+
+| #   | Severity | Finding                                                                     | Disposition                                                                                                |
+| --- | -------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| R1  | blocking | Linux Ctrl+Alt+key dropped both modifiers (winit's Linux text is Ctrl-free) | Fixed: Ctrl+Alt is the AltGr aggregate only on Windows, and only when the text is not the key; model fixed |
+| R2  | should   | Modified Enter/Tab/Backspace reported a release under flag 2 without 8      | Fixed per the spec's "Report event types" note; one test flipped (below)                                   |
+| R3  | should   | A stale bypass paste request could apply to a later paste                   | Fixed: `PasteRequest` lives for the one frame that carries the injected paste                              |
+| R4  | should   | Kitty flags left over from ANSI mode changed functional keys in VT52 mode   | Fixed: VT52 encodes every key in the legacy family, 7-bit, ignoring flags, `modifyOtherKeys` and `?7727`   |
+| R5  | should   | Two stale `ESCAPE_SEQUENCE_COVERAGE.md` rows (kitty summary, `?1036`)       | Fixed                                                                                                      |
+| R6  | should   | Docs and skills still named the deleted encoder (B.16, three skills)        | Fixed: B.16 removed as resolved; terminfo, bench-table, architecture skills and DESIGN_DECISIONS updated   |
+| R7  | should   | `write_input_to_terminal` doc said pastes are not mirrored                  | Fixed                                                                                                      |
+| R8  | should   | No test that `modifyOtherKeys` leaves cursor and function keys alone        | Fixed: test at levels 1 and 2                                                                              |
+| R9  | nit      | Plan question numbers in a ratchet assertion string                         | Fixed                                                                                                      |
+| R10 | nit      | Duplicate private `nothing()` in `control.rs`                               | Fixed                                                                                                      |
+| R11 | nit      | Misleading "unreachable" comment on the functional fallback                 | Fixed                                                                                                      |
+| R12 | nit      | Copy/Cut recorded to FREC as Ctrl regardless of held modifiers              | Fixed: the recorded bits come from the built key event                                                     |
+| R13 | nit      | `vt52.rs` "S8C1T does not apply" was true only for its own table            | Fixed with R4: true for every key                                                                          |
+| R14 | nit      | The VT52 summary row did not mention the key table                          | Fixed                                                                                                      |
+
+Found while fixing: the Windows Ctrl+Alt+Shift+symbol case (137.C16, scheduled to Task 88).
+
+Changed asserted bytes (R2, `flag_two_without_flag_eight_reports_a_modified_repeat_but_no_release`,
+formerly `flag_two_reports_the_event_of_a_modified_enter_tab_backspace`): at flags 2 and 1|2,
+Shift+Enter release `CSI 13;2:3u` → nothing, Alt+Backspace release `CSI 127;3:3u` → nothing. R4:
+the VT52 control-key test now expects flags-0 bytes under any flags and level, and the VT52
+modifier-key test expects nothing (was `CSI 57441;2u` under flag 8).
 
 ### 137 benchmark record
 

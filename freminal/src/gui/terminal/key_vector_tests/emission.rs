@@ -64,7 +64,12 @@ struct WinitKeyEvent {
     location: KeyLocation,
     logical_key: WinitKey,
     key_without_modifiers: WinitKey,
+    /// winit's `KeyEvent::text`. On Linux it is the keysym's text with Shift
+    /// applied and Ctrl not.
     text: Option<SmolStr>,
+    /// `KeyEventExtModifierSupplement::text_with_all_modifiers`: the same text
+    /// with Ctrl applied, so Ctrl+A is the control character `\x01`.
+    text_with_all_modifiers: Option<SmolStr>,
 }
 
 const LETTERS: [KeyCode; 26] = [
@@ -371,7 +376,6 @@ fn text_identity(key: TextKey, mods: Mods) -> Result<(KeyCode, WinitKey, WinitKe
 
 /// What winit reports for `event`, or why it cannot name the key.
 fn identify(event: &KeyEvent) -> Result<WinitKeyEvent, &'static str> {
-    let text = (!event.text.is_empty()).then(|| SmolStr::new(event.text));
     let (physical_key, location, logical_key, key_without_modifiers) = match event.key {
         Key::Text(key) => {
             let (code, logical, without) = text_identity(key, event.mods)?;
@@ -420,13 +424,53 @@ fn identify(event: &KeyEvent) -> Result<WinitKeyEvent, &'static str> {
             WinitKey::Unidentified(winit::keyboard::NativeKey::Unidentified),
         ),
     };
+    let (text, text_with_all_modifiers) = key_texts(event, &logical_key);
     Ok(WinitKeyEvent {
         physical_key,
         location,
         logical_key,
         key_without_modifiers,
         text,
+        text_with_all_modifiers,
     })
+}
+
+/// The control character xkbcommon makes of `c` with Ctrl held: the letters and
+/// the characters from `@` to `_` lose their upper bits, Space is NUL, and any
+/// other character is unchanged.
+fn ctrl_applied(c: char) -> char {
+    match c {
+        ' ' => '\0',
+        'a'..='z' | '@'..='_' => char::from(u8::try_from(c).map_or(0, |byte| byte & 0x1f)),
+        other => other,
+    }
+}
+
+/// winit's `text` and `text_with_all_modifiers` for `event`.
+///
+/// A model event's text is the text the key types. On Linux winit reports the
+/// keysym's text in `text`, which Ctrl does not change, and the Ctrl-applied
+/// text in `text_with_all_modifiers`. So a character key held with Ctrl has
+/// the character in `text` even when the model event lists no text, and the
+/// control character in `text_with_all_modifiers`. A key that produces no text
+/// has neither.
+fn key_texts(event: &KeyEvent, logical: &WinitKey) -> (Option<SmolStr>, Option<SmolStr>) {
+    let typed = if event.text.is_empty() {
+        match event.key {
+            Key::Text(_) if event.mods.has(Mods::CTRL) => logical.to_text().map(SmolStr::new),
+            _ => None,
+        }
+    } else {
+        Some(SmolStr::new(event.text))
+    };
+    let with_ctrl = typed.as_ref().map(|text| {
+        if event.mods.has(Mods::CTRL) {
+            SmolStr::new(text.chars().map(ctrl_applied).collect::<String>())
+        } else {
+            text.clone()
+        }
+    });
+    (typed, with_ctrl)
 }
 
 /// egui's modifiers for a Linux host: `command` is `ctrl`, and Super, Hyper, Meta
@@ -809,7 +853,7 @@ pub(super) fn deliver(event: &KeyEvent) -> Delivery {
         logical_key: winit.logical_key.clone(),
         key_without_modifiers: winit.key_without_modifiers.clone(),
         text: winit.text.clone(),
-        text_with_all_modifiers: winit.text.clone(),
+        text_with_all_modifiers: winit.text_with_all_modifiers.clone(),
         transition,
         repeat,
         origin: KeyOrigin::Physical,
