@@ -4275,6 +4275,7 @@ mod image_tests {
     use super::images::native_size;
     use super::*;
     use crate::image_store::{ImagePlacement, ImageProtocol, InlineImage, next_image_id};
+    use crate::placement_store::{PlacementSelector, VirtualPolicy};
     use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
     use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
     use std::sync::Arc;
@@ -4340,13 +4341,13 @@ mod image_tests {
         assert!(buf.image_store().contains(img_id));
     }
 
-    /// Regression: `clear_image_placements_at_cell_with_z` (Kitty `d=q`/`d=Q`)
-    /// must clear only the placement instance the matched cell belongs to,
-    /// not every placement sharing the same `image_id`. Two coexisting
-    /// placements of one image at different z-indexes must be deletable
-    /// independently.
+    /// Regression: removing the placement under a cell with a z-index (Kitty
+    /// `d=q`/`d=Q`) must remove only the placement instance the matched cell
+    /// belongs to, not every placement sharing the same `image_id`. Two
+    /// coexisting placements of one image at different z-indexes must be
+    /// deletable independently.
     #[test]
-    fn clear_placement_with_z_only_removes_matched_instance() {
+    fn removing_a_cell_with_z_only_removes_the_matched_instance() {
         let mut buf = Buffer::new(20, 10);
 
         // Two placements of the SAME image id at different z-indexes and
@@ -4396,9 +4397,16 @@ mod image_tests {
         // Both placements exist: 3 cells each.
         assert_eq!(count_image_cells(&buf, img_id), 6);
 
-        // Clear the z=0 placement at its cell (row 0, col 0).
-        let cleared = buf.clear_image_placements_at_cell_with_z(0, 0, 0);
-        assert_eq!(cleared, Some(img_id));
+        // Remove the z=0 placement at its cell (row 0, col 0).
+        let removed = buf.remove_placements_matching(
+            PlacementSelector::AtCellWithZ {
+                col: 0,
+                row: 0,
+                z: 0,
+            },
+            VirtualPolicy::Keep,
+        );
+        assert_eq!(removed.image_ids(), vec![img_id]);
 
         // Only the z=0 instance (3 cells) was removed; the z=5 instance
         // (3 cells at row 2) must survive.
@@ -4417,10 +4425,12 @@ mod image_tests {
         }
     }
 
-    /// A `d=q` clear that leaves a cell-owned (Sixel) image
-    /// with no cell must free its pixels; a Kitty image keeps its data.
+    /// Removing a placement clears its cells whatever the protocol, and leaves
+    /// the image data alone: whether that data is freed is the caller's
+    /// decision, because it depends on the delete's case and on what else
+    /// refers to the image.
     #[test]
-    fn clear_placement_with_z_frees_a_cell_owned_image_but_keeps_kitty_data() {
+    fn removing_a_placement_clears_its_cells_and_leaves_the_image_data() {
         let mut buf = Buffer::new(20, 10);
         let sixel = make_image(3, 1);
         let sixel_id = sixel.id;
@@ -4461,30 +4471,25 @@ mod image_tests {
         assert!(buf.image_store().contains(sixel_id));
         assert!(buf.image_store().contains(kitty_id));
 
+        for (col, row, id) in [(0, 0, sixel_id), (0, 3, kitty_id)] {
+            let removed = buf.remove_placements_matching(
+                PlacementSelector::AtCell { col, row },
+                VirtualPolicy::Keep,
+            );
+            assert_eq!(removed.image_ids(), vec![id]);
+            assert_eq!(count_image_cells(&buf, id), 0);
+            assert!(buf.image_store().contains(id), "data is the caller's");
+        }
         assert_eq!(
-            buf.clear_image_placements_at_cell_with_z(0, 0, 0),
-            Some(sixel_id)
-        );
-        assert_eq!(count_image_cells(&buf, sixel_id), 0);
-        assert!(
-            !buf.image_store().contains(sixel_id),
-            "the cell-owned image has no cell left and must be freed"
-        );
-
-        assert_eq!(
-            buf.clear_image_placements_at_cell_with_z(3, 0, 0),
-            Some(kitty_id)
-        );
-        assert!(
-            buf.image_store().contains(kitty_id),
-            "Kitty data outlives its cells; only d=Q frees it"
+            buf.images_without_placements(&[sixel_id, kitty_id]).len(),
+            2
         );
         buf.debug_assert_invariants();
     }
 
-    /// `d=q` only matches the z-index it was given.
+    /// A removal by cell and z-index only matches the z-index it was given.
     #[test]
-    fn clear_placement_with_z_ignores_a_cell_with_another_z_index() {
+    fn removing_a_cell_with_z_ignores_a_placement_with_another_z_index() {
         let mut buf = Buffer::new(20, 10);
         let img = make_image(3, 1);
         let id = img.id;
@@ -4504,15 +4509,23 @@ mod image_tests {
             },
         );
 
-        assert_eq!(buf.clear_image_placements_at_cell_with_z(0, 0, 0), None);
+        let removed = buf.remove_placements_matching(
+            PlacementSelector::AtCellWithZ {
+                col: 0,
+                row: 0,
+                z: 0,
+            },
+            VirtualPolicy::Keep,
+        );
+        assert!(removed.is_empty());
         assert_eq!(count_image_cells(&buf, id), 3);
         assert!(buf.image_store().contains(id));
     }
 
-    /// `d=a` must free the cell-owned images it left
-    /// without a cell, and only those it cleared.
+    /// Removing everything visible reports the images that lost a placement
+    /// and clears every cell, leaving the data to the caller.
     #[test]
-    fn clear_visible_placements_frees_cell_owned_images() {
+    fn removing_the_visible_placements_reports_the_images_and_clears_the_cells() {
         let mut buf = Buffer::new(20, 10);
         let sixel = make_image(3, 1);
         let sixel_id = sixel.id;
@@ -4551,13 +4564,15 @@ mod image_tests {
             },
         );
 
-        let mut ids = buf.clear_image_placements_visible(0);
+        let removed =
+            buf.remove_placements_matching(PlacementSelector::VisibleOrBelow, VirtualPolicy::Keep);
+        let mut ids = removed.image_ids();
         ids.sort_unstable();
         let mut expected = vec![sixel_id, kitty_id];
         expected.sort_unstable();
         assert_eq!(ids, expected);
         assert_eq!(buf.image_cell_count, 0);
-        assert!(!buf.image_store().contains(sixel_id));
+        assert!(buf.image_store().contains(sixel_id));
         assert!(buf.image_store().contains(kitty_id));
         buf.debug_assert_invariants();
     }
@@ -9647,7 +9662,7 @@ mod resize_and_insert_tests {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// image_clearing_tests — covers all clear_image_placements_* functions
+// image_clearing_tests — the cell-driven clear shared with the sixel/iTerm2 sweep
 // ════════════════════════════════════════════════════════════════════════════
 
 #[cfg(test)]
@@ -9712,250 +9727,6 @@ mod image_clearing_tests {
         assert!(!buf.rows[0].cells()[0].has_image());
         assert!(!buf.rows[0].cells()[1].has_image());
         assert!(buf.rows[1].cells()[0].has_image());
-    }
-
-    // ── `clear_image_placements_by_placement` ──
-
-    fn make_placement_with_pid(image_id: u64, placement_id: Option<u32>) -> ImagePlacement {
-        ImagePlacement {
-            placement_id,
-            ..make_placement(image_id, None, 0)
-        }
-    }
-
-    /// Two coexisting placements of the SAME image id but DIFFERENT
-    /// `placement_id`s: clearing one by `(image_id, placement_id)` must
-    /// leave the other placement's cells completely untouched.
-    #[test]
-    fn clear_by_placement_narrows_to_named_placement_only() {
-        let mut buf = alt_buf(10, 5);
-        buf.set_image_cell_at(
-            0,
-            0,
-            make_placement_with_pid(1, Some(5)),
-            FormatTag::default(),
-        );
-        buf.set_image_cell_at(
-            0,
-            1,
-            make_placement_with_pid(1, Some(5)),
-            FormatTag::default(),
-        );
-        buf.set_image_cell_at(
-            1,
-            0,
-            make_placement_with_pid(1, Some(9)),
-            FormatTag::default(),
-        );
-        assert_eq!(buf.image_cell_count, 3);
-
-        buf.clear_image_placements_by_placement(1, 5);
-
-        assert_eq!(
-            buf.image_cell_count, 1,
-            "only the named placement's 2 cells should be cleared"
-        );
-        assert!(!buf.rows[0].cells()[0].has_image());
-        assert!(!buf.rows[0].cells()[1].has_image());
-        assert!(
-            buf.rows[1].cells()[0].has_image(),
-            "the OTHER placement (same image id, different placement id) must survive"
-        );
-    }
-
-    /// A non-matching `image_id`/`placement_id` pair is a no-op.
-    #[test]
-    fn clear_by_placement_no_match_is_noop() {
-        let mut buf = alt_buf(10, 5);
-        buf.set_image_cell_at(
-            0,
-            0,
-            make_placement_with_pid(1, Some(5)),
-            FormatTag::default(),
-        );
-        assert_eq!(buf.image_cell_count, 1);
-
-        buf.clear_image_placements_by_placement(1, 99);
-        assert_eq!(buf.image_cell_count, 1);
-
-        buf.clear_image_placements_by_placement(2, 5);
-        assert_eq!(buf.image_cell_count, 1);
-    }
-
-    // ── `clear_image_placements_by_number` ──
-
-    #[test]
-    fn clear_by_number_only_clears_matching() {
-        let mut buf = alt_buf(10, 5);
-        buf.set_image_cell_at(0, 0, make_placement(1, Some(42), 0), FormatTag::default());
-        buf.set_image_cell_at(0, 1, make_placement(2, Some(42), 0), FormatTag::default());
-        buf.set_image_cell_at(1, 0, make_placement(3, Some(99), 0), FormatTag::default());
-        assert_eq!(buf.image_cell_count, 3);
-
-        buf.clear_image_placements_by_number(42);
-        assert_eq!(buf.image_cell_count, 1);
-        assert!(!buf.rows[0].cells()[0].has_image());
-        assert!(!buf.rows[0].cells()[1].has_image());
-        assert!(buf.rows[1].cells()[0].has_image());
-    }
-
-    #[test]
-    fn clear_by_number_no_match_is_noop() {
-        let mut buf = alt_buf(10, 5);
-        buf.set_image_cell_at(0, 0, make_placement(1, Some(10), 0), FormatTag::default());
-        assert_eq!(buf.image_cell_count, 1);
-        buf.clear_image_placements_by_number(999);
-        assert_eq!(buf.image_cell_count, 1);
-    }
-
-    // ── `clear_image_placements_at_cell` ──
-
-    #[test]
-    fn clear_at_cell_clears_all_cells_with_same_id() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 0, 0, 1);
-        place(&mut buf, 0, 1, 1);
-        place(&mut buf, 1, 0, 1);
-        place(&mut buf, 2, 0, 2); // different id
-        assert_eq!(buf.image_cell_count, 4);
-
-        buf.clear_image_placements_at_cell(0, 0);
-        assert_eq!(buf.image_cell_count, 1);
-        assert!(!buf.rows[0].cells()[0].has_image());
-        assert!(!buf.rows[0].cells()[1].has_image());
-        assert!(!buf.rows[1].cells()[0].has_image());
-        assert!(buf.rows[2].cells()[0].has_image());
-    }
-
-    #[test]
-    fn clear_at_cell_out_of_bounds_row() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 0, 0, 1);
-        assert_eq!(buf.image_cell_count, 1);
-        buf.clear_image_placements_at_cell(100, 0);
-        assert_eq!(buf.image_cell_count, 1);
-    }
-
-    #[test]
-    fn clear_at_cell_col_beyond_width() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 0, 0, 1);
-        assert_eq!(buf.image_cell_count, 1);
-        buf.clear_image_placements_at_cell(0, 100);
-        assert_eq!(buf.image_cell_count, 1);
-    }
-
-    // ── `clear_image_placements_at_cell_and_after` ──
-
-    #[test]
-    fn clear_at_cell_and_after_preserves_before() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 0, 0, 1); // before — should survive
-        place(&mut buf, 1, 5, 2); // at and after — should be cleared
-        place(&mut buf, 2, 0, 3); // after — should be cleared
-        assert_eq!(buf.image_cell_count, 3);
-
-        buf.clear_image_placements_at_cell_and_after(1, 3);
-        assert_eq!(buf.image_cell_count, 1);
-        assert!(buf.rows[0].cells()[0].has_image());
-        assert!(!buf.rows[1].cells()[5].has_image());
-        assert!(!buf.rows[2].cells()[0].has_image());
-    }
-
-    // ── `clear_image_placements_in_column` ──
-
-    #[test]
-    fn clear_in_column_clears_all_rows() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 0, 3, 1);
-        place(&mut buf, 2, 3, 2);
-        place(&mut buf, 4, 5, 3); // different column — should survive
-        assert_eq!(buf.image_cell_count, 3);
-
-        buf.clear_image_placements_in_column(3);
-        assert_eq!(buf.image_cell_count, 1);
-        assert!(!buf.rows[0].cells()[3].has_image());
-        assert!(!buf.rows[2].cells()[3].has_image());
-        assert!(buf.rows[4].cells()[5].has_image());
-    }
-
-    #[test]
-    fn clear_in_column_beyond_width_is_noop() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 0, 0, 1);
-        assert_eq!(buf.image_cell_count, 1);
-        buf.clear_image_placements_in_column(100);
-        assert_eq!(buf.image_cell_count, 1);
-    }
-
-    // ── `clear_image_placements_in_row` ──
-
-    #[test]
-    fn clear_in_row_clears_matching_ids() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 2, 0, 1);
-        place(&mut buf, 2, 3, 2);
-        place(&mut buf, 0, 0, 3); // different row — should survive
-        assert_eq!(buf.image_cell_count, 3);
-
-        buf.clear_image_placements_in_row(2);
-        assert_eq!(buf.image_cell_count, 1);
-        assert!(!buf.rows[2].cells()[0].has_image());
-        assert!(!buf.rows[2].cells()[3].has_image());
-        assert!(buf.rows[0].cells()[0].has_image());
-    }
-
-    #[test]
-    fn clear_in_row_out_of_bounds_is_noop() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 0, 0, 1);
-        assert_eq!(buf.image_cell_count, 1);
-        buf.clear_image_placements_in_row(100);
-        assert_eq!(buf.image_cell_count, 1);
-    }
-
-    // ── `clear_image_placements_by_z_index` ──
-
-    #[test]
-    fn clear_by_z_index_only_clears_matching() {
-        let mut buf = alt_buf(10, 5);
-        buf.set_image_cell_at(0, 0, make_placement(1, None, 5), FormatTag::default());
-        buf.set_image_cell_at(0, 1, make_placement(2, None, 5), FormatTag::default());
-        buf.set_image_cell_at(1, 0, make_placement(3, None, 10), FormatTag::default());
-        assert_eq!(buf.image_cell_count, 3);
-
-        buf.clear_image_placements_by_z_index(5);
-        assert_eq!(buf.image_cell_count, 1);
-        assert!(!buf.rows[0].cells()[0].has_image());
-        assert!(!buf.rows[0].cells()[1].has_image());
-        assert!(buf.rows[1].cells()[0].has_image());
-    }
-
-    #[test]
-    fn clear_by_z_index_no_match_is_noop() {
-        let mut buf = alt_buf(10, 5);
-        buf.set_image_cell_at(0, 0, make_placement(1, None, 0), FormatTag::default());
-        assert_eq!(buf.image_cell_count, 1);
-        buf.clear_image_placements_by_z_index(999);
-        assert_eq!(buf.image_cell_count, 1);
-    }
-
-    // ── `clear_image_placements_at_cursor_and_after` ──
-
-    #[test]
-    fn clear_at_cursor_and_after_preserves_rows_before() {
-        let mut buf = alt_buf(10, 5);
-        place(&mut buf, 0, 0, 1); // before cursor — should survive
-        place(&mut buf, 1, 0, 2); // cursor row — cleared
-        place(&mut buf, 3, 0, 3); // after cursor — cleared
-        buf.cursor.pos.y = 1;
-        assert_eq!(buf.image_cell_count, 3);
-
-        buf.clear_image_placements_at_cursor_and_after();
-        assert_eq!(buf.image_cell_count, 1);
-        assert!(buf.rows[0].cells()[0].has_image());
-        assert!(!buf.rows[1].cells()[0].has_image());
-        assert!(!buf.rows[3].cells()[0].has_image());
     }
 }
 

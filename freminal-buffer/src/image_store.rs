@@ -12,7 +12,7 @@
 //! single null pointer (8 bytes).
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -668,10 +668,22 @@ pub struct ImageStore {
     /// Defaults to [`KITTY_IMAGE_ANIM_QUOTA_BYTES`].
     animation_pool_cap: usize,
 
-    /// Maps a kitty image *number* (`I=`) to the id of the NEWEST image
-    /// transmitted with that number. kitty resolves later by-number references
-    /// (`a=p,I=`, `a=f,I=`, `d=n`) to the most-recent image with that number.
-    number_to_id: HashMap<u32, u64>,
+    /// Every stored image that has a kitty image *number* (`I=`), as that
+    /// number and the order in which the number was assigned. The reverse of
+    /// `by_number`.
+    number_of: HashMap<u64, (u32, u64)>,
+
+    /// For each kitty image number, the images that carry it, keyed by the
+    /// order the number was assigned (oldest first). kitty resolves a
+    /// by-number reference (`a=p,I=`, `a=f,I=`, `d=n`) to the newest image that
+    /// still exists with that number, so the answer is the greatest key here.
+    /// The order is a store-wide counter, not the image id: a client-numbered
+    /// image takes the smallest id not in use, so ids are reused and do not
+    /// follow creation order.
+    by_number: HashMap<u32, BTreeMap<u64, u64>>,
+
+    /// The next order handed out by [`Self::associate_number`].
+    next_number_order: u64,
 
     /// Monotonic per-store insertion counter, stamped on each stored image for
     /// LRU age ordering. NOT the protocol image id (which a client may choose
@@ -733,7 +745,9 @@ impl ImageStore {
         Self {
             images: HashMap::new(),
             animation_pool_cap: KITTY_IMAGE_ANIM_QUOTA_BYTES,
-            number_to_id: HashMap::new(),
+            number_of: HashMap::new(),
+            by_number: HashMap::new(),
+            next_number_order: 0,
             next_seq: 0,
             seq: HashMap::new(),
             placed: HashSet::new(),
@@ -843,7 +857,7 @@ impl ImageStore {
             self.placed.remove(&victim);
             self.protocol_retained.remove(&victim);
             self.forget_horizon(victim);
-            self.number_to_id.retain(|_, v| *v != victim);
+            self.forget_number(victim);
         }
     }
 
@@ -943,7 +957,7 @@ impl ImageStore {
     pub fn remove(&mut self, id: u64) -> Option<InlineImage> {
         let removed = self.images.remove(&id);
         if removed.is_some() {
-            self.number_to_id.retain(|_, v| *v != id);
+            self.forget_number(id);
             self.seq.remove(&id);
             self.placed.remove(&id);
             self.protocol_retained.remove(&id);
@@ -954,20 +968,42 @@ impl ImageStore {
 
     /// Record that image `id` is now the newest image with number `number`.
     /// Call this when an image is transmitted with an `I=` key.
+    ///
+    /// Older images with the same number keep theirs: removing the newest one
+    /// makes the next newest reachable again. An image has one number, so a
+    /// second association of `id` replaces its first. The image need not be
+    /// stored yet, but an id with no stored image is never resolved.
     pub fn associate_number(&mut self, number: u32, id: u64) {
-        self.number_to_id.insert(number, id);
+        self.forget_number(id);
+        let order = self.next_number_order;
+        self.next_number_order = self.next_number_order.wrapping_add(1);
+        self.number_of.insert(id, (number, order));
+        self.by_number.entry(number).or_default().insert(order, id);
     }
 
-    /// Resolve a kitty image number (`I=`) to the id of the newest image with
-    /// that number, if any is still stored.
+    /// Resolve a kitty image number (`I=`) to the id of the newest image that
+    /// still exists with that number: the one whose number was assigned last
+    /// among the stored images that carry it.
     #[must_use]
     pub fn newest_id_for_number(&self, number: u32) -> Option<u64> {
-        let id = *self.number_to_id.get(&number)?;
-        // Only report it if the image is still present.
-        if self.images.contains_key(&id) {
-            Some(id)
-        } else {
-            None
+        self.by_number
+            .get(&number)?
+            .values()
+            .rev()
+            .copied()
+            .find(|id| self.images.contains_key(id))
+    }
+
+    /// Drop image `id`'s number, if it has one, from both number indexes.
+    fn forget_number(&mut self, id: u64) {
+        let Some((number, order)) = self.number_of.remove(&id) else {
+            return;
+        };
+        if let Some(ids) = self.by_number.get_mut(&number) {
+            ids.remove(&order);
+            if ids.is_empty() {
+                self.by_number.remove(&number);
+            }
         }
     }
 
@@ -1068,7 +1104,15 @@ impl ImageStore {
         // reference are dropped here.
         self.images
             .retain(|id, _| referenced.contains(id) || self.protocol_retained.contains(id));
-        self.number_to_id.retain(|_, v| self.images.contains_key(v));
+        let numbered_gone: Vec<u64> = self
+            .number_of
+            .keys()
+            .copied()
+            .filter(|id| !self.images.contains_key(id))
+            .collect();
+        for id in numbered_gone {
+            self.forget_number(id);
+        }
         self.seq.retain(|id, _| self.images.contains_key(id));
         self.placed.retain(|id| self.images.contains_key(id));
         self.protocol_retained
@@ -1184,7 +1228,7 @@ impl ImageStore {
             }
             if self.images.remove(&id).is_some() {
                 removed += 1;
-                self.number_to_id.retain(|_, v| *v != id);
+                self.forget_number(id);
                 self.seq.remove(&id);
             }
         }
@@ -1206,7 +1250,9 @@ impl ImageStore {
     /// Remove all stored images.
     pub fn clear(&mut self) {
         self.images.clear();
-        self.number_to_id.clear();
+        self.number_of.clear();
+        self.by_number.clear();
+        self.next_number_order = 0;
         self.seq.clear();
         self.placed.clear();
         self.protocol_retained.clear();
@@ -1976,6 +2022,71 @@ mod tests {
         // and becomes the "newest" — the index must follow it.
         store.associate_number(5, id2);
         assert_eq!(store.newest_id_for_number(5), Some(id2));
+    }
+
+    #[test]
+    fn removing_the_newest_image_with_a_number_makes_the_older_one_reachable_again() {
+        let mut store = ImageStore::new();
+        let (older, newer) = (next_image_id(), next_image_id());
+        store.insert(make_test_image(older, 2, 2));
+        store.associate_number(7, older);
+        store.insert(make_test_image(newer, 2, 2));
+        store.associate_number(7, newer);
+        assert_eq!(store.newest_id_for_number(7), Some(newer));
+
+        store.remove(newer);
+
+        assert_eq!(
+            store.newest_id_for_number(7),
+            Some(older),
+            "the older image with the number is the newest that still exists"
+        );
+        store.remove(older);
+        assert_eq!(store.newest_id_for_number(7), None);
+        assert!(store.number_of.is_empty() && store.by_number.is_empty());
+    }
+
+    #[test]
+    fn newest_follows_the_order_numbers_were_assigned_not_the_image_id() {
+        // A client-numbered image takes the smallest free id, so a later image
+        // can have a smaller id than an earlier one.
+        let mut store = ImageStore::new();
+        store.insert(make_test_image(9, 1, 1));
+        store.associate_number(5, 9);
+        store.insert(make_test_image(2, 1, 1));
+        store.associate_number(5, 2);
+
+        assert_eq!(store.newest_id_for_number(5), Some(2));
+        store.remove(2);
+        assert_eq!(store.newest_id_for_number(5), Some(9));
+    }
+
+    #[test]
+    fn associating_an_image_again_moves_it_to_its_new_number_only() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image(1, 1, 1));
+        store.associate_number(5, 1);
+        store.associate_number(6, 1);
+
+        assert_eq!(store.newest_id_for_number(5), None);
+        assert_eq!(store.newest_id_for_number(6), Some(1));
+    }
+
+    #[test]
+    fn quota_eviction_leaves_an_older_numbered_image_reachable() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_pixel_bytes(1, 100));
+        store.associate_number(3, 1);
+        store.insert(make_test_image_with_pixel_bytes(2, 100));
+        store.associate_number(3, 2);
+
+        // Evicts the oldest placement-less image first: image 1, the older of
+        // the two, which is not the one the number resolves to.
+        store.enforce_base_quota(150, None);
+
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.newest_id_for_number(3), Some(2));
+        assert!(!store.number_of.contains_key(&1));
     }
 
     #[test]
@@ -2751,7 +2862,7 @@ mod tests {
         store.stamp_row(1, row(1));
 
         assert_eq!(store.evict_below(row(2)), 1);
-        assert!(store.number_to_id.is_empty());
+        assert!(store.number_of.is_empty() && store.by_number.is_empty());
         assert!(store.seq.is_empty());
         assert!(store.placed.is_empty());
         assert!(store.horizon.is_empty() && store.by_horizon.is_empty());

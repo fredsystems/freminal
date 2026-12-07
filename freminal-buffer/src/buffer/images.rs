@@ -26,8 +26,9 @@ use crate::{
     },
     placement_store::{
         PlaceholderRun, Placement, PlacementAnchor, PlacementError, PlacementInstance,
-        PlacementKey as StorePlacementKey, PlacementSize, PlacementStore, PlacementsGeneration,
-        ResolvedPlacement, RowClip, VirtualPlacement,
+        PlacementKey as StorePlacementKey, PlacementSelector, PlacementSize, PlacementStore,
+        PlacementsGeneration, RemovalCause, RemovedPlacement, RemovedPlacements, ResolvedPlacement,
+        RowClip, VirtualPlacement, VirtualPolicy,
     },
     row::{Row, RowJoin, RowOrigin},
 };
@@ -262,6 +263,23 @@ fn resolved_covered_rows(placement: &ResolvedPlacement) -> Option<(RowNumber, Ro
         placement.origin_row.saturating_add(first),
         placement.origin_row.saturating_add(last),
     ))
+}
+
+/// Whether `row` is one of the rows a resolved placement still shows.
+fn shows_row(placement: &ResolvedPlacement, row: RowNumber) -> bool {
+    resolved_covered_rows(placement).is_some_and(|(first, last)| {
+        first.is_alternate() == row.is_alternate() && first <= row && row <= last
+    })
+}
+
+/// Whether column `col` lies in a resolved placement's footprint, which starts
+/// at its origin column (possibly left of column 0) and is at least one cell
+/// wide.
+fn spans_column(placement: &ResolvedPlacement, col: usize) -> bool {
+    let first = placement.origin_col;
+    let last = first.saturating_add(i64::from(placement.size.cols.max(1)) - 1);
+    let col = i64::value_from(col).unwrap_or(i64::MAX);
+    first <= col && col <= last
 }
 
 /// The first and last rows a resolved placement can draw on: the rows it still
@@ -1375,80 +1393,6 @@ impl Buffer {
         let _ = self.image_store.remove_cell_owned(image_id);
     }
 
-    /// Clear image placements matching BOTH a specific image ID and a
-    /// specific (non-zero) Kitty placement ID (`p=`) from every cell.
-    ///
-    /// Unlike [`Self::clear_image_placements_by_id`] (which clears every
-    /// placement of an image regardless of `p=`), this narrows to the ONE
-    /// named placement — used to implement the kitty spec's REPLACE
-    /// semantics (a second `a=p` put with the same non-zero `p=` replaces
-    /// only that placement, leaving any other coexisting placements of the
-    /// same image untouched) and `d=i,p=<n>` deletion
-    /// narrowing.
-    pub fn clear_image_placements_by_placement(&mut self, image_id: u64, placement_id: u32) {
-        let key = StorePlacementKey {
-            image_id,
-            placement_id,
-        };
-        // An unnamed key (id 0) names no one placement, so it removes none.
-        if key.is_named() && !self.placements.is_empty() {
-            self.remove_placements_where(|p| p.key == key);
-        }
-        let mut cleared = 0usize;
-        let (rows, cache, _) = self.rows.split_mut();
-        for (row, entry) in rows.iter_mut().zip(cache.iter_mut()) {
-            // Skip evicted/compact rows — they hold no images.
-            if row.is_compact() || row.is_evicted() {
-                continue;
-            }
-            let mut changed = false;
-            for cell in row.cells_mut() {
-                if cell
-                    .image_placement()
-                    .is_some_and(|p| p.image_id == image_id && p.placement_id == Some(placement_id))
-                {
-                    cell.clear_image();
-                    cleared += 1;
-                    changed = true;
-                }
-            }
-            if changed {
-                row.dirty = true;
-                *entry = None;
-            }
-        }
-        self.image_cell_count -= cleared;
-    }
-
-    /// Clear image placements at the current cursor row and all rows after.
-    ///
-    /// Used by Kitty `d=c` (at cursor) and `d=C` (at cursor and after) delete
-    /// targets. Clears every image cell from the cursor row to the end of
-    /// the buffer.
-    pub fn clear_image_placements_at_cursor_and_after(&mut self) {
-        let start_row = self.cursor.pos.y;
-        let mut cleared = 0usize;
-        let mut instances: Vec<u64> = Vec::new();
-        for i in start_row..self.rows.len() {
-            let row = &mut self.rows[i];
-            let mut changed = false;
-            for cell in row.cells_mut() {
-                if let Some(placement) = cell.image_placement() {
-                    instances.push(placement.placement_instance);
-                    cell.clear_image();
-                    cleared += 1;
-                    changed = true;
-                }
-            }
-            if changed {
-                row.dirty = true;
-                self.rows.invalidate(i);
-            }
-        }
-        self.image_cell_count -= cleared;
-        self.drop_placements_of_instances(instances);
-    }
-
     /// Returns `true` if any cell in the buffer has an image placement.
     ///
     /// O(1) — backed by the `image_cell_count` counter.
@@ -1457,112 +1401,173 @@ impl Buffer {
         self.image_cell_count > 0
     }
 
-    /// Clear all image placements whose Kitty image number matches `number`.
-    pub fn clear_image_placements_by_number(&mut self, number: u32) {
-        if !self.placements.is_empty() {
-            self.remove_placements_where(|p| p.image_number == Some(number));
-        }
-        let mut cleared = 0usize;
-        let (rows, cache, _) = self.rows.split_mut();
-        for (row, entry) in rows.iter_mut().zip(cache.iter_mut()) {
-            // Skip evicted/compact rows — they hold no images.
-            if row.is_compact() || row.is_evicted() {
-                continue;
-            }
-            let mut changed = false;
-            for cell in row.cells_mut() {
-                if cell
-                    .image_placement()
-                    .is_some_and(|p| p.image_number == Some(number))
-                {
-                    cell.clear_image();
-                    cleared += 1;
-                    changed = true;
-                }
-            }
-            if changed {
-                row.dirty = true;
-                *entry = None;
-            }
-        }
-        self.image_cell_count -= cleared;
-    }
-
-    /// Clear the placement that has an image cell at `(row, col)`, if any
-    /// (Kitty `d=p`/`d=P`, and `d=c`/`d=C` at the cursor cell).
+    /// Remove the placements `selector` selects from the active screen's store,
+    /// with the placements relative to them, and clear the cells of every
+    /// removed placement.
     ///
-    /// Only the placement under the cell goes: every cell of that placement,
-    /// wherever it lies, but not another placement of the same image. A cell
-    /// outside the stored rows or columns matches nothing.
-    pub fn clear_image_placements_at_cell(&mut self, row: usize, col: usize) {
-        let key = self
-            .rows
-            .get(row)
-            .and_then(|r| r.cells_for_image_scan().get(col))
-            .and_then(|c| c.image_placement())
-            .map(PlacementKey::of);
-        self.clear_placements(key.into_iter().collect());
-    }
-
-    /// Clear image placements at a specific cell and all cells after it.
-    pub fn clear_image_placements_at_cell_and_after(&mut self, row: usize, col: usize) {
-        let mut ids_to_clear: Vec<u64> = Vec::new();
-        for r in row..self.rows.len() {
-            let start = if r == row { col } else { 0 };
-            let cells = self.rows[r].cells();
-            for cell in cells.iter().skip(start) {
-                if let Some(placement) = cell.image_placement() {
-                    let id = placement.image_id;
-                    if !ids_to_clear.contains(&id) {
-                        ids_to_clear.push(id);
-                    }
-                }
-            }
-        }
-        for id in ids_to_clear {
-            self.clear_image_placements_by_id(id);
-        }
-    }
-
-    /// Clear every placement that has an image cell in column `col`, on any
-    /// row (Kitty `d=x`/`d=X`). Each such placement is cleared whole; other
-    /// placements of the same image are not touched.
-    pub fn clear_image_placements_in_column(&mut self, col: usize) {
-        let mut keys: Vec<PlacementKey> = Vec::new();
-        for row in &self.rows {
-            if let Some(placement) = row
-                .cells_for_image_scan()
-                .get(col)
-                .and_then(|c| c.image_placement())
-            {
-                let key = PlacementKey::of(placement);
-                if !keys.contains(&key) {
-                    keys.push(key);
-                }
-            }
-        }
-        self.clear_placements(keys);
-    }
-
-    /// Clear every placement that has an image cell on the buffer row `row`
-    /// (Kitty `d=y`/`d=Y`). Each such placement is cleared whole; other
-    /// placements of the same image are not touched.
-    pub fn clear_image_placements_in_row(&mut self, row: usize) {
-        let Some(row) = self.rows.get(row) else {
-            return;
+    /// The one removal the kitty delete family uses: it decides by the store,
+    /// never by cells, so a placement is found whether or not text has since
+    /// overwritten the cells it was stamped on. Geometric selectors judge a
+    /// placement where it is drawn (see [`PlacementSelector`]), in screen
+    /// coordinates of the unscrolled window. `virtuals` says whether the
+    /// identity selectors also remove the virtual placements they name; a
+    /// geometric selector never removes one.
+    ///
+    /// The result reports every placement removed, each marked as selected or
+    /// cascaded, and every virtual placement removed, so the caller can decide
+    /// what becomes of the image data. Image data is never touched here.
+    pub fn remove_placements_matching(
+        &mut self,
+        selector: PlacementSelector,
+        virtuals: VirtualPolicy,
+    ) -> RemovedPlacements {
+        let selected = self.select_placements(selector);
+        let removed = if selected.is_empty() {
+            Vec::new()
+        } else {
+            self.placements
+                .remove_where(|p| selected.contains(&p.instance))
         };
-        let mut keys: Vec<PlacementKey> = Vec::new();
-        for placement in row
-            .cells_for_image_scan()
-            .iter()
-            .filter_map(crate::cell::Cell::image_placement)
-        {
-            let key = PlacementKey::of(placement);
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
+        if !removed.is_empty() && self.image_cell_count > 0 {
+            let stamped: HashSet<u64> = removed.iter().map(|p| p.instance.get()).collect();
+            self.clear_cells_matching(|cell| stamped.contains(&cell.placement_instance));
         }
-        self.clear_placements(keys);
+        let removed_virtuals = match virtuals {
+            VirtualPolicy::Keep => Vec::new(),
+            VirtualPolicy::AlsoRemove => self.remove_selected_virtuals(selector),
+        };
+        RemovedPlacements {
+            real: removed
+                .into_iter()
+                .map(|placement| RemovedPlacement {
+                    cause: if selected.contains(&placement.instance) {
+                        RemovalCause::Selected
+                    } else {
+                        RemovalCause::Cascaded
+                    },
+                    placement,
+                })
+                .collect(),
+            virtuals: removed_virtuals,
+        }
+    }
+
+    /// The instances of the real placements `selector` selects, before any
+    /// relative placement that goes with them.
+    fn select_placements(&self, selector: PlacementSelector) -> HashSet<PlacementInstance> {
+        match selector {
+            PlacementSelector::Key(key) => {
+                if key.is_named() {
+                    self.placements.instance_for_key(key).into_iter().collect()
+                } else {
+                    HashSet::new()
+                }
+            }
+            PlacementSelector::Image(image_id) => self
+                .placements
+                .iter()
+                .filter(|p| p.key.image_id == image_id)
+                .map(|p| p.instance)
+                .collect(),
+            PlacementSelector::ImagesInRange { first, last } => self
+                .placements
+                .iter()
+                .filter(|p| (first..=last).contains(&p.key.image_id))
+                .map(|p| p.instance)
+                .collect(),
+            PlacementSelector::VisibleOrBelow
+            | PlacementSelector::AtCell { .. }
+            | PlacementSelector::AtCellWithZ { .. }
+            | PlacementSelector::InColumn(_)
+            | PlacementSelector::InRow(_)
+            | PlacementSelector::WithZ(_) => self.select_by_geometry(selector),
+        }
+    }
+
+    /// The instances of the placements a geometric `selector` selects, judged
+    /// at their resolved position. A placement that cannot be resolved (its
+    /// parent is gone or has no position) has no position to judge and is not
+    /// selected.
+    fn select_by_geometry(&self, selector: PlacementSelector) -> HashSet<PlacementInstance> {
+        let window_first = self.rows.number_of(self.visible_window_start(0));
+        let screen_row = |row: usize| window_first.saturating_add(row);
+        // Runs name the origin of a placement relative to a virtual placement;
+        // without one, no row needs reading.
+        let needs_runs = self
+            .placements
+            .iter()
+            .any(|p| matches!(p.anchor, PlacementAnchor::RelativeToVirtual { .. }));
+        let runs = if needs_runs {
+            self.placeholder_runs_for(0..self.rows.len())
+        } else {
+            Vec::new()
+        };
+        self.resolve_placements(&runs)
+            .into_iter()
+            .filter(|placement| match selector {
+                PlacementSelector::VisibleOrBelow => {
+                    resolved_covered_rows(placement).is_some_and(|(_, last)| {
+                        last.is_alternate() == window_first.is_alternate() && last >= window_first
+                    })
+                }
+                PlacementSelector::AtCell { col, row } => {
+                    shows_row(placement, screen_row(row)) && spans_column(placement, col)
+                }
+                PlacementSelector::AtCellWithZ { col, row, z } => {
+                    placement.z_index == z
+                        && shows_row(placement, screen_row(row))
+                        && spans_column(placement, col)
+                }
+                PlacementSelector::InColumn(col) => spans_column(placement, col),
+                PlacementSelector::InRow(row) => shows_row(placement, screen_row(row)),
+                PlacementSelector::WithZ(z) => placement.z_index == z,
+                PlacementSelector::Key(_)
+                | PlacementSelector::Image(_)
+                | PlacementSelector::ImagesInRange { .. } => false,
+            })
+            .map(|placement| placement.instance)
+            .collect()
+    }
+
+    /// Remove the virtual placements an identity `selector` names. A geometric
+    /// selector names none.
+    fn remove_selected_virtuals(&mut self, selector: PlacementSelector) -> Vec<VirtualPlacement> {
+        match selector {
+            PlacementSelector::Key(key) if key.is_named() => {
+                self.placements.remove_virtual_where(|v| v.key == key)
+            }
+            PlacementSelector::Image(image_id) => self
+                .placements
+                .remove_virtual_where(|v| v.key.image_id == image_id),
+            PlacementSelector::ImagesInRange { first, last } => self
+                .placements
+                .remove_virtual_where(|v| (first..=last).contains(&v.key.image_id)),
+            PlacementSelector::Key(_)
+            | PlacementSelector::VisibleOrBelow
+            | PlacementSelector::AtCell { .. }
+            | PlacementSelector::AtCellWithZ { .. }
+            | PlacementSelector::InColumn(_)
+            | PlacementSelector::InRow(_)
+            | PlacementSelector::WithZ(_) => Vec::new(),
+        }
+    }
+
+    /// Those of `candidates` (image ids) that no placement of the active
+    /// screen refers to, real or virtual, scrollback included. Keeps the order
+    /// of `candidates`.
+    #[must_use]
+    pub fn images_without_placements(&self, candidates: &[u64]) -> Vec<u64> {
+        let held: HashSet<u64> = self
+            .placements
+            .iter()
+            .map(|p| p.key.image_id)
+            .chain(self.placements.virtuals().map(|v| v.key.image_id))
+            .collect();
+        candidates
+            .iter()
+            .copied()
+            .filter(|id| !held.contains(id))
+            .collect()
     }
 
     /// Clear every cell of the placements in `keys`, buffer-wide, and free the
@@ -1603,108 +1608,6 @@ impl Buffer {
             }
         }
         self.release_unreferenced_cell_owned_images(ids);
-    }
-
-    /// Clear image placements from every cell in the VISIBLE window only
-    /// (Kitty `d=a`/`d=A` — "all placements visible on screen").
-    ///
-    /// Scrollback rows above the visible window are left untouched, unlike
-    /// [`Self::clear_all_image_placements`] which clears the entire buffer.
-    /// Returns the distinct image ids that had a cleared placement, so the
-    /// caller can decide (per the `d=a`/`d=A` case) whether to also free
-    /// the underlying store data for images no longer referenced anywhere.
-    ///
-    /// `scroll_offset` is always `0` from the PTY thread (see
-    /// `Self::visible_window_start`).
-    pub fn clear_image_placements_visible(&mut self, scroll_offset: usize) -> Vec<u64> {
-        let start = self.visible_window_start(scroll_offset);
-        let mut ids: Vec<u64> = Vec::new();
-        let mut instances: Vec<u64> = Vec::new();
-        let mut cleared = 0usize;
-        for i in start..self.rows.len() {
-            let row = &mut self.rows[i];
-            let mut changed = false;
-            for cell in row.cells_mut() {
-                if let Some(placement) = cell.image_placement() {
-                    let id = placement.image_id;
-                    instances.push(placement.placement_instance);
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                    cell.clear_image();
-                    cleared += 1;
-                    changed = true;
-                }
-            }
-            if changed {
-                row.dirty = true;
-                self.rows.invalidate(i);
-            }
-        }
-        self.image_cell_count -= cleared;
-        self.drop_placements_of_instances(instances);
-        // Sixel/iTerm2 images own no data beyond their cells: free those left
-        // without one. Kitty data outlives its cells, so the caller decides.
-        self.release_unreferenced_cell_owned_images(ids.clone());
-        ids
-    }
-
-    /// Clear image placements at a specific cell position, but only when
-    /// the cell's placement z-index matches `z` (Kitty `d=q`/`d=Q` — cell +
-    /// z-index intersection).
-    ///
-    /// Clears only the specific on-screen placement instance the matched
-    /// cell belongs to — not every placement sharing the same `image_id`.
-    /// With coexisting placements of one image, `d=q`/`d=Q` must not delete
-    /// unrelated placements at other cells or z-indexes. Cell-owned
-    /// (Sixel/iTerm2) images left without a cell are freed, as for every
-    /// other targeted clear. Returns the cleared image's id, if any cell
-    /// matched, so the caller can free the underlying store data when
-    /// requested (`d=Q`).
-    pub fn clear_image_placements_at_cell_with_z(
-        &mut self,
-        row: usize,
-        col: usize,
-        z: i32,
-    ) -> Option<u64> {
-        let placement = self
-            .rows
-            .get(row)?
-            .cells_for_image_scan()
-            .get(col)?
-            .image_placement()
-            .filter(|p| p.z_index == z)?;
-        let key = PlacementKey::of(placement);
-        self.clear_placements(vec![key]);
-        Some(key.image_id)
-    }
-
-    /// Clear all image placements with the given z-index.
-    pub fn clear_image_placements_by_z_index(&mut self, z: i32) {
-        if !self.placements.is_empty() {
-            self.remove_placements_where(|p| p.z_index == z);
-        }
-        let mut cleared = 0usize;
-        let (rows, cache, _) = self.rows.split_mut();
-        for (row, entry) in rows.iter_mut().zip(cache.iter_mut()) {
-            // Skip evicted/compact rows — they hold no images.
-            if row.is_compact() || row.is_evicted() {
-                continue;
-            }
-            let mut changed = false;
-            for cell in row.cells_mut() {
-                if cell.image_placement().is_some_and(|p| p.z_index == z) {
-                    cell.clear_image();
-                    cleared += 1;
-                    changed = true;
-                }
-            }
-            if changed {
-                row.dirty = true;
-                *entry = None;
-            }
-        }
-        self.image_cell_count -= cleared;
     }
 
     /// Check whether a text insertion at `[col .. col + text_len)` on `row_idx`

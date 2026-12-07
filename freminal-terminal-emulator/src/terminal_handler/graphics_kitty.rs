@@ -23,6 +23,8 @@
 //!   the `q=` quiet policy
 //! - Delete (`handle_kitty_delete`) — removes images by various targets
 
+use std::collections::HashSet;
+
 use conv2::ValueFrom;
 use freminal_common::buffer_states::kitty_graphics::{
     FeatureQueryTarget, ImageUsageHint, KittyAction, KittyControlData, KittyFormat,
@@ -32,12 +34,13 @@ use freminal_common::buffer_states::kitty_graphics::{
 
 use freminal_buffer::buffer::{ImagePlacementMode, PlaceImageRequest, PlacementCursor};
 use freminal_buffer::image_store::{
-    AnimationRunMode, FrameSeek, ImagePixelFormat, ImageProtocol, InlineImage, SourceCrop,
-    SubCellOffset, next_image_id, next_placement_instance_id,
+    AnimationRunMode, FIRST_AUTO_IMAGE_ID, FrameSeek, ImagePixelFormat, ImageProtocol, InlineImage,
+    SourceCrop, SubCellOffset, next_image_id, next_placement_instance_id,
 };
 use freminal_buffer::placement_store::{
     MAX_RELATIVE_PLACEMENT_DEPTH, Placement, PlacementAnchor, PlacementError, PlacementInstance,
-    PlacementKey, PlacementRef, PlacementSize, PlacementsGeneration, RowClip,
+    PlacementKey, PlacementRef, PlacementSelector, PlacementSize, PlacementsGeneration,
+    RemovedPlacements, RowClip, VirtualPolicy,
 };
 
 use freminal_common::host_capabilities::KittyFileTransmission;
@@ -3746,8 +3749,12 @@ impl TerminalHandler {
     /// Handle `a=d` — delete images.
     ///
     /// Every `d=` target is implemented, each in its lowercase form (remove
-    /// the placements, keep the image data) and its uppercase form (also free
-    /// the data once nothing references it). An absent `d=` means `d=a`.
+    /// the placements) and its uppercase form (also free the image data once
+    /// nothing references it). An absent `d=` means `d=a`.
+    ///
+    /// Each target selects placements in the buffer's placement store, by
+    /// geometry or by identity (see [`PlacementSelector`]); what happens to the
+    /// image data afterwards is [`Self::settle_deleted_images`]'s.
     fn handle_kitty_delete(&mut self, cmd: &KittyGraphicsCommand) {
         use freminal_common::buffer_states::kitty_graphics::KittyDeleteTarget;
 
@@ -3771,22 +3778,69 @@ impl TerminalHandler {
         }
     }
 
-    /// `d=a`/`d=A` — delete all placements VISIBLE ON SCREEN.
-    fn handle_kitty_delete_all(&mut self, free_data: ImageDataDisposition) {
-        let ids = self.buffer.clear_image_placements_visible(0);
+    /// Remove the placements `selector` selects (virtual ones too when
+    /// `virtuals` says so), then settle the image data.
+    ///
+    /// `named` are the images the command itself names (`i=`, `I=`, `d=r`'s
+    /// range): their data is settled even when none of them lost a placement.
+    fn delete_kitty_placements(
+        &mut self,
+        selector: PlacementSelector,
+        virtuals: VirtualPolicy,
+        named: &[u64],
+        free_data: ImageDataDisposition,
+    ) {
+        let removed = self.buffer.remove_placements_matching(selector, virtuals);
         tracing::debug!(
-            "Kitty graphics: deleting {} VISIBLE placement(s) (free_data={free_data:?})",
-            ids.len(),
+            "Kitty graphics: delete {selector:?} removed {} placement(s) and {} virtual \
+             placement(s) (free_data={free_data:?})",
+            removed.real.len(),
+            removed.virtuals.len(),
         );
-        // Virtual (Unicode placeholder) placements are not tracked per
-        // visible row, so `d=a`/`d=A` clears them in full — only the CELL
-        // clear above is scoped to the visible window, per spec.
-        self.buffer.remove_all_virtual_placements();
-        if free_data.frees_data() {
-            for id in ids {
-                self.free_image_if_unreferenced(id);
+        self.settle_deleted_images(&removed, named, free_data);
+    }
+
+    /// Decide what becomes of the image data after a delete removed
+    /// `removed`.
+    ///
+    /// Only an image with no placement left, real or virtual, scrollback
+    /// included, can be freed. Of those, the uppercase forms free every one;
+    /// the lowercase forms free only an image the client cannot name (its id
+    /// came from the terminal's own counter, so nothing could place it again)
+    /// and an image whose placement went because the placement it is relative
+    /// to was removed. The candidates are the images that lost a placement and
+    /// `named`.
+    fn settle_deleted_images(
+        &mut self,
+        removed: &RemovedPlacements,
+        named: &[u64],
+        free_data: ImageDataDisposition,
+    ) {
+        let mut candidates = removed.image_ids();
+        if !named.is_empty() {
+            let mut seen: HashSet<u64> = candidates.iter().copied().collect();
+            candidates.extend(named.iter().copied().filter(|id| seen.insert(*id)));
+        }
+        candidates.retain(|id| self.buffer.image_store().contains(*id));
+        let cascaded = removed.cascaded_image_ids();
+        for id in self.buffer.images_without_placements(&candidates) {
+            if free_data.frees_data() || id >= FIRST_AUTO_IMAGE_ID || cascaded.contains(&id) {
+                self.buffer.image_store_mut().remove(id);
             }
         }
+    }
+
+    /// `d=a`/`d=A` — delete every placement visible on screen or below it.
+    ///
+    /// Virtual (Unicode placeholder) placements have no position and stay, as
+    /// do placements wholly in the scrollback.
+    fn handle_kitty_delete_all(&mut self, free_data: ImageDataDisposition) {
+        self.delete_kitty_placements(
+            PlacementSelector::VisibleOrBelow,
+            VirtualPolicy::Keep,
+            &[],
+            free_data,
+        );
     }
 
     /// `d=i`/`d=I` — delete placements for image id `i=`, optionally
@@ -3799,27 +3853,11 @@ impl TerminalHandler {
         let Some(image_id) = cmd.control.image_id else {
             return;
         };
-        let id = u64::from(image_id);
-        match cmd.control.placement_id {
-            Some(pid) if pid != 0 => {
-                tracing::debug!(
-                    "Kitty graphics: deleting placement id={pid} of image id={id} \
-                     (free_data={free_data:?})"
-                );
-                self.buffer.clear_image_placements_by_placement(id, pid);
-            }
-            _ => {
-                tracing::debug!(
-                    "Kitty graphics: deleting all placements for image id={id} \
-                     (free_data={free_data:?})"
-                );
-                self.buffer.clear_image_placements_by_id(id);
-            }
-        }
-        self.buffer.remove_virtual_placements_of_image(id);
-        if free_data.frees_data() {
-            self.free_image_if_unreferenced(id);
-        }
+        self.delete_kitty_image_placements(
+            u64::from(image_id),
+            cmd.control.placement_id,
+            free_data,
+        );
     }
 
     /// `d=n`/`d=N` — delete placements for the newest image with number `I=`.
@@ -3831,39 +3869,61 @@ impl TerminalHandler {
         let Some(number) = cmd.control.image_number else {
             return;
         };
-        tracing::debug!(
-            "Kitty graphics: deleting placements for image number={number} (free_data={free_data:?})"
-        );
-        self.buffer.clear_image_placements_by_number(number);
-        // `clear_image_placements_by_number` only clears cell placements,
-        // not the virtual-placement table.
-        if let Some(id) = self.buffer.image_store().newest_id_for_number(number) {
-            self.buffer.remove_virtual_placements_of_image(id);
-            if free_data.frees_data() {
-                self.free_image_if_unreferenced(id);
-            }
+        let Some(id) = self.buffer.image_store().newest_id_for_number(number) else {
+            tracing::debug!("Kitty graphics: d=n/d=N finds no image with number={number}");
+            return;
+        };
+        self.delete_kitty_image_placements(id, cmd.control.placement_id, free_data);
+    }
+
+    /// Delete the placements of image `id`: with a non-zero `placement_id`
+    /// only the placement with that id (real or virtual), otherwise every
+    /// placement of the image, virtual ones included.
+    ///
+    /// An image the command names whose placements are already gone has its
+    /// data settled too, but only when no placement id narrows the command.
+    fn delete_kitty_image_placements(
+        &mut self,
+        id: u64,
+        placement_id: Option<u32>,
+        free_data: ImageDataDisposition,
+    ) {
+        match placement_id {
+            Some(placement_id) if placement_id != 0 => self.delete_kitty_placements(
+                PlacementSelector::Key(PlacementKey {
+                    image_id: id,
+                    placement_id,
+                }),
+                VirtualPolicy::AlsoRemove,
+                &[],
+                free_data,
+            ),
+            _ => self.delete_kitty_placements(
+                PlacementSelector::Image(id),
+                VirtualPolicy::AlsoRemove,
+                &[id],
+                free_data,
+            ),
         }
     }
 
     /// `d=c`/`d=C` — delete placements intersecting the cursor cell.
     ///
     /// Kitty graphics spec, "Deleting images": `c` or `C` is "Delete all
-    /// placements that intersect with the current cursor position." kitty's
-    /// `graphics.c` does the same with a point filter on the cursor cell
-    /// (`d.x_offset = c->x + 1; d.y_offset = c->y + 1;`), so only placements
-    /// that cover that one cell go, not everything on its row. Only the
-    /// placement under the cursor is removed, so a second placement of the
-    /// same image elsewhere survives.
+    /// placements that intersect with the current cursor position." Only the
+    /// placements that cover that one cell go, not everything on its row, so a
+    /// second placement of the same image elsewhere survives.
     fn handle_kitty_delete_at_cursor(&mut self, free_data: ImageDataDisposition) {
-        // `cursor().pos` indexes `Buffer::rows()` directly, as the cell
-        // lookups below do.
-        let cursor = self.buffer.cursor().pos;
-        tracing::debug!(
-            "Kitty graphics: deleting placements at cursor cell ({},{}) (free_data={free_data:?})",
-            cursor.y,
-            cursor.x,
+        let cursor = self.buffer.cursor_screen_pos();
+        self.delete_kitty_placements(
+            PlacementSelector::AtCell {
+                col: cursor.x,
+                row: cursor.y,
+            },
+            VirtualPolicy::Keep,
+            &[],
+            free_data,
         );
-        self.delete_placements_at_cell(cursor.y, cursor.x, free_data);
     }
 
     /// `d=f`/`d=F` — delete the single animation frame `r=` of the `i=`/`I=`
@@ -3896,8 +3956,12 @@ impl TerminalHandler {
                 tracing::debug!(
                     "Kitty graphics: d=F on single-frame image id={id}; deleting the image"
                 );
-                self.buffer.clear_image_placements_by_id(id);
-                self.free_image_if_unreferenced(id);
+                self.delete_kitty_placements(
+                    PlacementSelector::Image(id),
+                    VirtualPolicy::AlsoRemove,
+                    &[id],
+                    free_data,
+                );
             }
             return;
         }
@@ -3925,8 +3989,7 @@ impl TerminalHandler {
     /// They are therefore 1-based coordinates of the SCREEN. A key of `0` names
     /// no column (kitty compares `start_column <= x - 1`, which `0` never
     /// satisfies), so it returns `None`. An absent key falls back to the
-    /// cursor's column (freminal behaviour kept from before row-addressed deletes;
-    /// the spec is silent).
+    /// cursor's column (freminal behaviour; the spec is silent).
     fn resolve_delete_column(&self, cmd: &KittyGraphicsCommand) -> Option<usize> {
         match cmd.control.src_x {
             Some(x) => usize::value_from(x).ok()?.checked_sub(1),
@@ -3934,47 +3997,27 @@ impl TerminalHandler {
         }
     }
 
-    /// Resolve the `y=` key of a delete command to an index of
-    /// `Buffer::rows()`.
+    /// Resolve the `y=` key of a delete command to a 0-based row of the
+    /// unscrolled screen.
     ///
-    /// `y` is a 1-based SCREEN row (see [`Self::resolve_delete_column`]), so it
-    /// is mapped through the visible window rather than used as a buffer index
-    /// (which is only the same thing while there is no scrollback). `0` and a
-    /// row below the screen name no row and return `None`; an absent key falls
-    /// back to the cursor's row.
+    /// `y` is a 1-based SCREEN row (see [`Self::resolve_delete_column`]); `0`
+    /// names no row and returns `None`, and an absent key falls back to the
+    /// cursor's row.
     fn resolve_delete_row(&self, cmd: &KittyGraphicsCommand) -> Option<usize> {
-        let screen_row = match cmd.control.src_y {
-            Some(y) => usize::value_from(y).ok()?.checked_sub(1)?,
-            None => self.buffer.cursor_screen_pos().y,
-        };
-        self.buffer.screen_row_index(screen_row)
+        match cmd.control.src_y {
+            Some(y) => usize::value_from(y).ok()?.checked_sub(1),
+            None => Some(self.buffer.cursor_screen_pos().y),
+        }
     }
 
-    /// Resolve the `x=`/`y=` keys of `d=p`/`d=P`/`d=q`/`d=Q` to a cell of the
-    /// buffer, as `(row_index, col)` where `row_index` indexes
-    /// `Buffer::rows()`. `None` when either coordinate names no cell.
+    /// Resolve the `x=`/`y=` keys of `d=p`/`d=P`/`d=q`/`d=Q` to a cell, as
+    /// `(col, row)` in 0-based screen coordinates. `None` when either
+    /// coordinate names no cell.
     fn resolve_delete_cell(&self, cmd: &KittyGraphicsCommand) -> Option<(usize, usize)> {
         Some((
-            self.resolve_delete_row(cmd)?,
             self.resolve_delete_column(cmd)?,
+            self.resolve_delete_row(cmd)?,
         ))
-    }
-
-    /// Delete the placement covering buffer cell `(row, col)`, freeing the
-    /// image data afterwards when `free_data` and nothing else references it.
-    fn delete_placements_at_cell(
-        &mut self,
-        row: usize,
-        col: usize,
-        free_data: ImageDataDisposition,
-    ) {
-        let id = self.image_id_at_cell(row, col);
-        self.buffer.clear_image_placements_at_cell(row, col);
-        if free_data.frees_data()
-            && let Some(id) = id
-        {
-            self.free_image_if_unreferenced(id);
-        }
     }
 
     /// `d=p`/`d=P` — delete placements intersecting cell `x=`,`y=`.
@@ -3983,18 +4026,20 @@ impl TerminalHandler {
         cmd: &KittyGraphicsCommand,
         free_data: ImageDataDisposition,
     ) {
-        let Some((row, col)) = self.resolve_delete_cell(cmd) else {
+        let Some((col, row)) = self.resolve_delete_cell(cmd) else {
             tracing::debug!(
-                "Kitty graphics: d=p/d=P cell (x={:?}, y={:?}) is not on screen; ignoring",
+                "Kitty graphics: d=p/d=P cell (x={:?}, y={:?}) names no cell; ignoring",
                 cmd.control.src_x,
                 cmd.control.src_y,
             );
             return;
         };
-        tracing::debug!(
-            "Kitty graphics: deleting placements at cell ({row},{col}) (free_data={free_data:?})"
+        self.delete_kitty_placements(
+            PlacementSelector::AtCell { col, row },
+            VirtualPolicy::Keep,
+            &[],
+            free_data,
         );
-        self.delete_placements_at_cell(row, col, free_data);
     }
 
     /// `d=q`/`d=Q` — delete placements intersecting cell `x=`,`y=` with
@@ -4004,25 +4049,21 @@ impl TerminalHandler {
         cmd: &KittyGraphicsCommand,
         free_data: ImageDataDisposition,
     ) {
-        let Some((row, col)) = self.resolve_delete_cell(cmd) else {
+        let Some((col, row)) = self.resolve_delete_cell(cmd) else {
             tracing::debug!(
-                "Kitty graphics: d=q/d=Q cell (x={:?}, y={:?}) is not on screen; ignoring",
+                "Kitty graphics: d=q/d=Q cell (x={:?}, y={:?}) names no cell; ignoring",
                 cmd.control.src_x,
                 cmd.control.src_y,
             );
             return;
         };
         let z = cmd.control.z_index.unwrap_or(0);
-        tracing::debug!(
-            "Kitty graphics: deleting placements at cell ({row},{col}) z={z} (free_data={free_data:?})"
+        self.delete_kitty_placements(
+            PlacementSelector::AtCellWithZ { col, row, z },
+            VirtualPolicy::Keep,
+            &[],
+            free_data,
         );
-        if let Some(id) = self
-            .buffer
-            .clear_image_placements_at_cell_with_z(row, col, z)
-            && free_data.frees_data()
-        {
-            self.free_image_if_unreferenced(id);
-        }
     }
 
     /// `d=r`/`d=R` — delete images with id in `[x=, y=]`.
@@ -4033,32 +4074,29 @@ impl TerminalHandler {
     ) {
         let low = u64::from(cmd.control.src_x.unwrap_or(0));
         let high = u64::from(cmd.control.src_y.unwrap_or(0));
-        tracing::debug!(
-            "Kitty graphics: deleting images with id in [{low},{high}] (free_data={free_data:?})"
-        );
-        let ids: Vec<u64> = self
+        let named: Vec<u64> = self
             .buffer
             .image_store()
             .iter()
             .map(|(&id, _)| id)
             .filter(|&id| id >= low && id <= high)
             .collect();
-        for id in ids {
-            self.buffer.clear_image_placements_by_id(id);
-            self.buffer.remove_virtual_placements_of_image(id);
-            if free_data.frees_data() {
-                self.free_image_if_unreferenced(id);
-            }
-        }
+        self.delete_kitty_placements(
+            PlacementSelector::ImagesInRange {
+                first: low,
+                last: high,
+            },
+            VirtualPolicy::AlsoRemove,
+            &named,
+            free_data,
+        );
     }
 
     /// `d=x`/`d=X` — delete placements intersecting column `x=`.
     ///
     /// Kitty graphics spec: "Delete all placements that intersect the
     /// specified column, specified using the x key." `x=` is 1-based (see
-    /// [`Self::resolve_delete_column`]); kitty's `x_filter_func` tests
-    /// `start_column <= x - 1 < start_column + effective_num_cols` on every
-    /// placement, with no row restriction.
+    /// [`Self::resolve_delete_column`]); every row counts.
     fn handle_kitty_delete_in_column(
         &mut self,
         cmd: &KittyGraphicsCommand,
@@ -4071,24 +4109,19 @@ impl TerminalHandler {
             );
             return;
         };
-        let ids = self.image_ids_in_column(col);
-        tracing::debug!(
-            "Kitty graphics: deleting placements in column {col} (free_data={free_data:?})"
+        self.delete_kitty_placements(
+            PlacementSelector::InColumn(col),
+            VirtualPolicy::Keep,
+            &[],
+            free_data,
         );
-        self.buffer.clear_image_placements_in_column(col);
-        if free_data.frees_data() {
-            for id in ids {
-                self.free_image_if_unreferenced(id);
-            }
-        }
     }
 
     /// `d=y`/`d=Y` — delete placements intersecting row `y=`.
     ///
     /// Kitty graphics spec: "Delete all placements that intersect the
     /// specified row, specified using the y key." `y=` is a 1-based screen row
-    /// (see [`Self::resolve_delete_row`]); kitty's `y_filter_func` tests
-    /// `start_row <= y - 1 < start_row + effective_num_rows`.
+    /// (see [`Self::resolve_delete_row`]); every column counts.
     fn handle_kitty_delete_in_row(
         &mut self,
         cmd: &KittyGraphicsCommand,
@@ -4096,21 +4129,17 @@ impl TerminalHandler {
     ) {
         let Some(row) = self.resolve_delete_row(cmd) else {
             tracing::debug!(
-                "Kitty graphics: d=y/d=Y row y={:?} is not on screen; ignoring",
+                "Kitty graphics: d=y/d=Y row y={:?} names no row; ignoring",
                 cmd.control.src_y,
             );
             return;
         };
-        let ids = self.image_ids_in_row(row);
-        tracing::debug!(
-            "Kitty graphics: deleting placements in row {row} (free_data={free_data:?})"
+        self.delete_kitty_placements(
+            PlacementSelector::InRow(row),
+            VirtualPolicy::Keep,
+            &[],
+            free_data,
         );
-        self.buffer.clear_image_placements_in_row(row);
-        if free_data.frees_data() {
-            for id in ids {
-                self.free_image_if_unreferenced(id);
-            }
-        }
     }
 
     /// `d=z`/`d=Z` — delete placements with z-index `z=`.
@@ -4120,40 +4149,12 @@ impl TerminalHandler {
         free_data: ImageDataDisposition,
     ) {
         let z = cmd.control.z_index.unwrap_or(0);
-        let ids = self.image_ids_by_z_index(z);
-        tracing::debug!(
-            "Kitty graphics: deleting placements at z-index {z} (free_data={free_data:?})"
+        self.delete_kitty_placements(
+            PlacementSelector::WithZ(z),
+            VirtualPolicy::Keep,
+            &[],
+            free_data,
         );
-        self.buffer.clear_image_placements_by_z_index(z);
-        if free_data.frees_data() {
-            for id in ids {
-                self.free_image_if_unreferenced(id);
-            }
-        }
-    }
-
-    /// Free image `id`'s store data (and prune its bookkeeping) if, AFTER
-    /// the caller has already cleared the targeted placements, no cell
-    /// anywhere in the buffer (including scrollback) still references it.
-    ///
-    /// Only called from the uppercase (`delete_free_data`) delete paths —
-    /// lowercase deletes remove placements only and never call this, per
-    /// the kitty spec's data-preservation guarantee for the lowercase
-    /// delete targets.
-    fn free_image_if_unreferenced(&mut self, id: u64) {
-        let still_referenced = self.buffer.rows().iter().any(|row| {
-            row.cells_for_image_scan()
-                .iter()
-                .any(|c| c.image_placement().is_some_and(|p| p.image_id == id))
-        });
-        if !still_referenced {
-            self.buffer.image_store_mut().remove(id);
-            self.buffer.remove_virtual_placements_of_image(id);
-            // The image's placements go with its data; removing them from the
-            // store takes the placements relative to them along, and the
-            // buffer clears those children's cells.
-            self.buffer.remove_placements_of_image(id);
-        }
     }
 
     /// Free the stored image a transmit with `control` replaces, if any.
@@ -4174,78 +4175,23 @@ impl TerminalHandler {
 
     /// Remove image `id` completely ahead of a transmit that replaces it.
     ///
-    /// Does the work of `d=I` for one id: clears the image's cells, drops its
-    /// virtual placements, and frees its data together with its real
-    /// placements and their relative children (frames and animation state live
-    /// in the stored image and go with it). Does nothing when the id is not
-    /// stored, so a first transmit pays no cell scan.
+    /// Removes every placement of the image, real and virtual, together with
+    /// the placements relative to them, and then the image itself (frames and
+    /// animation state live in the stored image and go with it). An image
+    /// shown only by a relative placement that went with the cascade is left
+    /// with no placement, and is freed like any image whose last placement
+    /// went that way ([`Self::settle_deleted_images`]). Does nothing when the
+    /// id is not stored.
     fn discard_kitty_image_for_retransmit(&mut self, id: u64) {
         if !self.buffer.image_store().contains(id) {
             return;
         }
         tracing::debug!("Kitty graphics: transmit replaces stored image id={id}");
-        self.buffer.clear_image_placements_by_id(id);
-        self.free_image_if_unreferenced(id);
-    }
-
-    /// Collect the image id at a single cell, if any (Kitty `d=p`/`d=P`).
-    fn image_id_at_cell(&self, row: usize, col: usize) -> Option<u64> {
-        self.buffer
-            .rows()
-            .get(row)?
-            .cells_for_image_scan()
-            .get(col)?
-            .image_placement()
-            .map(|p| p.image_id)
-    }
-
-    /// Collect the distinct image ids intersecting a full row (Kitty
-    /// `d=c`/`d=C`, `d=y`/`d=Y`).
-    fn image_ids_in_row(&self, row: usize) -> Vec<u64> {
-        let Some(row) = self.buffer.rows().get(row) else {
-            return Vec::new();
-        };
-        let mut ids = Vec::new();
-        for cell in row.cells_for_image_scan() {
-            if let Some(p) = cell.image_placement()
-                && !ids.contains(&p.image_id)
-            {
-                ids.push(p.image_id);
-            }
-        }
-        ids
-    }
-
-    /// Collect the distinct image ids intersecting a full column (Kitty
-    /// `d=x`/`d=X`).
-    fn image_ids_in_column(&self, col: usize) -> Vec<u64> {
-        let mut ids = Vec::new();
-        for row in self.buffer.rows() {
-            if let Some(cell) = row.cells_for_image_scan().get(col)
-                && let Some(p) = cell.image_placement()
-                && !ids.contains(&p.image_id)
-            {
-                ids.push(p.image_id);
-            }
-        }
-        ids
-    }
-
-    /// Collect the distinct image ids with a matching z-index anywhere in
-    /// the buffer (Kitty `d=z`/`d=Z`).
-    fn image_ids_by_z_index(&self, z: i32) -> Vec<u64> {
-        let mut ids = Vec::new();
-        for row in self.buffer.rows() {
-            for cell in row.cells() {
-                if let Some(p) = cell.image_placement()
-                    && p.z_index == z
-                    && !ids.contains(&p.image_id)
-                {
-                    ids.push(p.image_id);
-                }
-            }
-        }
-        ids
+        let removed = self
+            .buffer
+            .remove_placements_matching(PlacementSelector::Image(id), VirtualPolicy::AlsoRemove);
+        self.buffer.image_store_mut().remove(id);
+        self.settle_deleted_images(&removed, &[], ImageDataDisposition::Keep);
     }
 
     /// Resolve `a=p`/`a=T` `X=`/`Y=` control keys into a [`SubCellOffset`]
@@ -6379,8 +6325,8 @@ mod tests {
         assert_eq!(run_shapes(&handler), vec![(0, 0, 2, 0, 0)]);
     }
 
-    /// `d=a` never erases placeholder text. (It still removes the image's
-    /// virtual placements, so the cells draw nothing until a new one exists.)
+    /// `d=a` never erases placeholder text, and it leaves the image's virtual
+    /// placement alone, so the cells still draw.
     #[test]
     fn kitty_delete_all_leaves_placeholder_text() {
         let (mut handler, _rx) = kitty_handler();
@@ -6392,63 +6338,80 @@ mod tests {
             [cell_text(&handler, (0, 0)), cell_text(&handler, (0, 1))],
             texts
         );
-        assert!(placeholder_cell(&handler, (0, 0)).is_none());
+        assert!(placeholder_cell(&handler, (0, 0)).is_some());
+        assert_eq!(run_shapes(&handler), vec![(0, 0, 2, 0, 0)]);
     }
 
+    /// `d=a` and `d=A` take the placements visible on screen; a virtual
+    /// placement has no position, so both leave it, and with it the image
+    /// data it displays.
     #[test]
-    fn kitty_delete_all_clears_virtual_placements() {
+    fn kitty_delete_all_keeps_virtual_placements() {
         use freminal_common::buffer_states::kitty_graphics::{KittyControlData, KittyDeleteTarget};
 
-        let (mut handler, _rx) = kitty_handler();
+        for free_data in [false, true] {
+            let (mut handler, _rx) = kitty_handler();
+            handler.handle_kitty_graphics(kitty_virtual_2x2_cmd());
+            assert!(handler.buffer().has_virtual_placements());
 
-        // Create a virtual placement.
-        let cmd = kitty_virtual_2x2_cmd();
-        handler.handle_kitty_graphics(cmd);
-        assert!(handler.buffer().has_virtual_placements());
+            handler.handle_kitty_graphics(KittyGraphicsCommand {
+                control: KittyControlData {
+                    action: Some(KittyAction::Delete),
+                    delete_target: Some(KittyDeleteTarget::All),
+                    delete_free_data: free_data,
+                    ..KittyControlData::default()
+                },
+                payload: Vec::new(),
+            });
 
-        // Delete all.
-        let delete_cmd = KittyGraphicsCommand {
-            control: KittyControlData {
-                action: Some(KittyAction::Delete),
-                delete_target: Some(KittyDeleteTarget::All),
-                ..KittyControlData::default()
-            },
-            payload: Vec::new(),
-        };
-        handler.handle_kitty_graphics(delete_cmd);
-
-        assert!(
-            !handler.buffer().has_virtual_placements(),
-            "Delete all should clear virtual placements"
-        );
+            assert!(
+                handler.buffer().has_virtual_placements(),
+                "free_data={free_data}: d=a must not remove virtual placements"
+            );
+            assert!(
+                handler.buffer().image_store().contains(42),
+                "free_data={free_data}: the virtual placement still references the image"
+            );
+        }
     }
 
+    /// `d=i` with a placement id removes only that placement, virtual or not;
+    /// without one it removes every placement of the image, virtual ones
+    /// included.
     #[test]
     fn kitty_delete_by_id_clears_matching_virtual_placements() {
         use freminal_common::buffer_states::kitty_graphics::{KittyControlData, KittyDeleteTarget};
 
-        let (mut handler, _rx) = kitty_handler();
-
-        // Create a virtual placement for image_id=42.
-        let cmd = kitty_virtual_2x2_cmd();
-        handler.handle_kitty_graphics(cmd);
-        assert!(handler.buffer().virtual_placement_for(42, 0).is_some());
-
-        // Delete by ID = 42.
-        let delete_cmd = KittyGraphicsCommand {
+        let delete = |image_id, placement_id| KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::Delete),
                 delete_target: Some(KittyDeleteTarget::ById),
-                image_id: Some(42),
+                image_id: Some(image_id),
+                placement_id,
                 ..KittyControlData::default()
             },
             payload: Vec::new(),
         };
-        handler.handle_kitty_graphics(delete_cmd);
 
+        let (mut handler, _rx) = kitty_handler();
+        transmit_virtual_42(&mut handler, 1);
+        put_virtual_42(&mut handler, 2);
+        assert!(handler.buffer().virtual_placement_for(42, 1).is_some());
+        assert!(handler.buffer().virtual_placement_for(42, 2).is_some());
+
+        // `p=1` names exactly one placement.
+        handler.handle_kitty_graphics(delete(42, Some(1)));
+        assert!(handler.buffer().virtual_placement_for(42, 1).is_none());
+        assert!(
+            handler.buffer().virtual_placement_for(42, 2).is_some(),
+            "the other virtual placement of the image stays"
+        );
+
+        // No `p`: every placement of the image goes.
+        handler.handle_kitty_graphics(delete(42, None));
         assert!(
             !handler.buffer().has_virtual_placements(),
-            "Delete by ID=42 should clear the virtual placement"
+            "Delete by ID=42 should clear the remaining virtual placement"
         );
     }
 
@@ -8481,8 +8444,9 @@ mod tests {
     }
 
     /// Both cases of `d=i` remove the parent's placements, and with them the
-    /// relative child and its cells. The case only decides whether image data
-    /// is freed.
+    /// relative child and its cells. The case decides whether the parent's
+    /// image data is freed; the child's image has lost its last placement
+    /// through the cascade, so it is freed in either case.
     #[test]
     fn kitty_delete_by_id_cascades_to_relative_children_lowercase() {
         let (mut handler, rx) = kitty_handler();
@@ -8501,8 +8465,12 @@ mod tests {
             "cascade delete must clear the child's stamped cells"
         );
         assert!(
-            handler.buffer().image_store().contains(99),
-            "lowercase keeps the child's image data"
+            handler.buffer().image_store().contains(42),
+            "lowercase keeps the parent's image data"
+        );
+        assert!(
+            !handler.buffer().image_store().contains(99),
+            "the child's last placement went through the cascade: its image is freed"
         );
     }
 
@@ -8517,6 +8485,8 @@ mod tests {
             !any_cell_shows_image(&handler, 99),
             "cascade delete must clear the child's stamped cells"
         );
+        assert!(!handler.buffer().image_store().contains(42));
+        assert!(!handler.buffer().image_store().contains(99));
     }
 
     #[test]
@@ -16489,54 +16459,144 @@ mod tests {
         );
     }
 
-    #[test]
-    fn kitty_delete_by_number_prunes_virtual_placement() {
-        use freminal_common::buffer_states::kitty_graphics::{
-            KittyControlData, KittyDeleteTarget, KittyFormat,
-        };
+    /// Transmit a 2x2 image by number alone as a virtual placement named
+    /// `placement_id`, and return the id the terminal assigned.
+    fn transmit_numbered_virtual(
+        handler: &mut TerminalHandler,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        number: u32,
+        placement_id: u32,
+    ) -> u64 {
+        use freminal_common::buffer_states::kitty_graphics::{KittyControlData, KittyFormat};
 
-        let (mut handler, rx) = kitty_handler();
-
-        let transmit_cmd = KittyGraphicsCommand {
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::TransmitAndDisplay),
                 format: Some(KittyFormat::Rgba),
                 src_width: Some(2),
                 src_height: Some(2),
-                image_number: Some(13),
+                image_number: Some(number),
+                placement_id: Some(placement_id),
                 unicode_placeholder: true,
                 ..KittyControlData::default()
             },
             payload: vec![0u8; 16],
-        };
-        handler.handle_kitty_graphics(transmit_cmd);
-        let assigned_id = extract_assigned_id(&rx);
+        });
+        extract_assigned_id(rx)
+    }
 
-        assert!(
-            handler
-                .buffer()
-                .virtual_placement_for(assigned_id, 0)
-                .is_some(),
-            "virtual placement should exist for the transmitted image"
-        );
+    fn delete_by_number_cmd(number: u32, placement_id: Option<u32>) -> KittyGraphicsCommand {
+        use freminal_common::buffer_states::kitty_graphics::{KittyControlData, KittyDeleteTarget};
 
-        let delete_cmd = KittyGraphicsCommand {
+        KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::Delete),
                 delete_target: Some(KittyDeleteTarget::ByNumber),
-                image_number: Some(13),
+                image_number: Some(number),
+                placement_id,
                 ..KittyControlData::default()
             },
             payload: Vec::new(),
-        };
-        handler.handle_kitty_graphics(delete_cmd);
+        }
+    }
 
+    /// `d=n` takes the placements of the newest image with the number, virtual
+    /// ones included, and leaves an older image with the same number alone.
+    #[test]
+    fn kitty_delete_by_number_prunes_virtual_placement() {
+        let (mut handler, rx) = kitty_handler();
+        let older = transmit_numbered_virtual(&mut handler, &rx, 13, 1);
+        let newer = transmit_numbered_virtual(&mut handler, &rx, 13, 1);
+        assert_ne!(older, newer);
+        assert!(handler.buffer().virtual_placement_for(older, 1).is_some());
+        assert!(handler.buffer().virtual_placement_for(newer, 1).is_some());
+
+        handler.handle_kitty_graphics(delete_by_number_cmd(13, None));
+
+        assert!(
+            handler.buffer().virtual_placement_for(newer, 1).is_none(),
+            "d=n prunes the virtual placement of the newest image with the number"
+        );
+        assert!(
+            handler.buffer().virtual_placement_for(older, 1).is_some(),
+            "an older image with the same number is not touched"
+        );
+    }
+
+    /// `d=n` with `p=` names one placement of the newest image, real or
+    /// virtual.
+    #[test]
+    fn kitty_delete_by_number_honours_the_placement_id() {
+        let (mut handler, rx) = kitty_handler();
+        let id = transmit_numbered_virtual(&mut handler, &rx, 13, 3);
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(u32::try_from(id).unwrap()),
+            placement_id: Some(4),
+            unicode_placeholder: true,
+            ..KittyControlData::default()
+        }));
+        assert!(handler.buffer().virtual_placement_for(id, 3).is_some());
+        assert!(handler.buffer().virtual_placement_for(id, 4).is_some());
+
+        handler.handle_kitty_graphics(delete_by_number_cmd(13, Some(3)));
+
+        assert!(handler.buffer().virtual_placement_for(id, 3).is_none());
+        assert!(
+            handler.buffer().virtual_placement_for(id, 4).is_some(),
+            "p=3 names exactly one placement"
+        );
+    }
+
+    /// Deleting the newest image with a number never makes an older image
+    /// with the same number unreachable: `a=p,I=` places the older one.
+    #[test]
+    fn deleting_the_newest_image_with_a_number_leaves_the_older_one_addressable() {
+        use freminal_common::buffer_states::kitty_graphics::KittyFormat;
+
+        let (mut handler, rx) = kitty_handler();
+        let transmit = |handler: &mut TerminalHandler| {
+            handler.handle_kitty_graphics(KittyGraphicsCommand {
+                control: KittyControlData {
+                    action: Some(KittyAction::Transmit),
+                    format: Some(KittyFormat::Rgba),
+                    src_width: Some(2),
+                    src_height: Some(2),
+                    image_number: Some(7),
+                    ..KittyControlData::default()
+                },
+                payload: vec![0u8; 16],
+            });
+            extract_assigned_id(&rx)
+        };
+        let older = transmit(&mut handler);
+        let newer = transmit(&mut handler);
+        assert_ne!(older, newer);
+
+        // `d=N` frees the newest (it has no placement left).
+        let mut delete = delete_by_number_cmd(7, None);
+        delete.control.delete_free_data = true;
+        handler.handle_kitty_graphics(delete);
+        assert!(!handler.buffer().image_store().contains(newer));
+        assert_eq!(
+            handler.buffer().image_store().newest_id_for_number(7),
+            Some(older)
+        );
+
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_number: Some(7),
+            ..KittyControlData::default()
+        }));
+        let reply = recv_response(&rx);
+        assert!(
+            reply.contains("OK") && reply.contains(&format!("i={older}")),
+            "a=p,I=7 places the older image, got: {reply}"
+        );
         assert!(
             handler
                 .buffer()
-                .virtual_placement_for(assigned_id, 0)
-                .is_none(),
-            "d=n should prune the virtual placement for the resolved image"
+                .placements()
+                .iter()
+                .any(|p| p.key.image_id == older)
         );
     }
 
@@ -17828,8 +17888,8 @@ mod tests {
         assert_eq!(cells_showing_image(&handler, 99), 0);
         assert!(stored_placement(&handler, 99).is_none());
         assert!(
-            handler.buffer().image_store().contains(99),
-            "the child image's data stays; only its placement hangs off the parent"
+            !handler.buffer().image_store().contains(99),
+            "the child's last placement went through the cascade: its image is freed"
         );
     }
 

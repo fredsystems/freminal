@@ -40,7 +40,7 @@
 //! whenever it removes the placement, and refuses an anchor that would make a
 //! placement its own ancestor.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -404,6 +404,131 @@ pub enum PlacementRef {
     Real(PlacementInstance),
     /// A virtual placement, named by its key.
     Virtual(PlacementKey),
+}
+
+/// Which placements a removal selects, by geometry or by identity.
+///
+/// Geometric selectors judge a placement where it is drawn: the rows it still
+/// shows after its [`RowClip`] and the columns of its footprint, with relative
+/// placements judged at their resolved position. Cells and rows are screen
+/// coordinates of the unscrolled window, 0-based (`col` 0, `row` 0 is the
+/// top-left cell). They never select a virtual placement, which has no
+/// position of its own. The identity selectors name placements by image and
+/// placement id; they alone can select virtual placements (see
+/// [`VirtualPolicy`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacementSelector {
+    /// Every placement that is not wholly in the scrollback: its last row is
+    /// at or below the first row of the window.
+    VisibleOrBelow,
+    /// Every placement whose rectangle contains the cell.
+    AtCell {
+        /// The cell's column.
+        col: usize,
+        /// The cell's screen row.
+        row: usize,
+    },
+    /// Every placement whose rectangle contains the cell and whose `z` is `z`.
+    AtCellWithZ {
+        /// The cell's column.
+        col: usize,
+        /// The cell's screen row.
+        row: usize,
+        /// The `z` the placement must have.
+        z: i32,
+    },
+    /// Every placement whose footprint includes the column, on any row.
+    InColumn(usize),
+    /// Every placement that shows a row of the screen row, on any column.
+    InRow(usize),
+    /// Every placement with this `z`, wherever it is.
+    WithZ(i32),
+    /// The placement with this key. An unnamed key selects nothing.
+    Key(PlacementKey),
+    /// Every placement of this image.
+    Image(u64),
+    /// Every placement of every image whose id is in `first..=last`.
+    ImagesInRange {
+        /// The lowest image id selected.
+        first: u64,
+        /// The highest image id selected.
+        last: u64,
+    },
+}
+
+/// Whether a removal by identity also removes virtual placements.
+///
+/// Only the identity selectors ([`PlacementSelector::Key`],
+/// [`PlacementSelector::Image`], [`PlacementSelector::ImagesInRange`]) can
+/// reach a virtual placement; a geometric selector never does, whatever the
+/// policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VirtualPolicy {
+    /// Leave virtual placements alone.
+    Keep,
+    /// Remove the virtual placements the selector names too.
+    AlsoRemove,
+}
+
+/// Why a placement left the store during a removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalCause {
+    /// The selector chose it.
+    Selected,
+    /// The placement it is relative to was removed, so it went with it.
+    Cascaded,
+}
+
+/// A placement a removal took out of the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemovedPlacement {
+    /// The placement as it was stored.
+    pub placement: Placement,
+    /// Why it was removed.
+    pub cause: RemovalCause,
+}
+
+/// Everything a removal by [`PlacementSelector`] took out of the store: the
+/// real placements (selected ones and the relatives that went with them) and
+/// the virtual placements.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemovedPlacements {
+    /// The real placements removed, selected ones and cascaded ones.
+    pub real: Vec<RemovedPlacement>,
+    /// The virtual placements removed.
+    pub virtuals: Vec<VirtualPlacement>,
+}
+
+impl RemovedPlacements {
+    /// Whether nothing was removed.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.real.is_empty() && self.virtuals.is_empty()
+    }
+
+    /// The distinct ids of the images that lost a placement, real or virtual,
+    /// in the order they first appear.
+    #[must_use]
+    pub fn image_ids(&self) -> Vec<u64> {
+        let mut seen: HashSet<u64> = HashSet::new();
+        self.real
+            .iter()
+            .map(|removed| removed.placement.key.image_id)
+            .chain(self.virtuals.iter().map(|v| v.key.image_id))
+            .filter(|id| seen.insert(*id))
+            .collect()
+    }
+
+    /// The ids of the images that lost a placement only because the placement
+    /// it is relative to was removed.
+    #[must_use]
+    pub fn cascaded_image_ids(&self) -> HashSet<u64> {
+        self.real
+            .iter()
+            .filter(|removed| removed.cause == RemovalCause::Cascaded)
+            .map(|removed| removed.placement.key.image_id)
+            .collect()
+    }
 }
 
 /// What [`PlacementStore::insert`] did.

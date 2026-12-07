@@ -432,6 +432,7 @@ impl BlockRowRef {
 mod tests {
     use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 
+    use crate::placement_store::{PlacementSelector, VirtualPolicy};
     use crate::row::Row;
 
     use super::*;
@@ -851,9 +852,14 @@ mod tests {
         // (which carry no images), so the compressed block stays resident.
         buf.clear_all_image_placements();
         buf.clear_image_placements_by_id(42);
-        buf.clear_image_placements_by_number(1);
-        buf.clear_image_placements_by_z_index(0);
-        buf.clear_image_placements_in_column(0);
+        for selector in [
+            PlacementSelector::VisibleOrBelow,
+            PlacementSelector::WithZ(0),
+            PlacementSelector::InColumn(0),
+            PlacementSelector::Image(42),
+        ] {
+            let _ = buf.remove_placements_matching(selector, VirtualPolicy::AlsoRemove);
+        }
 
         assert_eq!(
             buf.blocks.len(),

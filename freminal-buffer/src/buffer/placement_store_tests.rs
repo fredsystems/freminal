@@ -10,7 +10,7 @@
 //! one cell was stamped, under the instance stamped on the cells). Removal
 //! follows the protocol's meaning, not the cell mechanics: text writes and the
 //! erase commands change cells but do not delete a kitty placement, while the
-//! delete helpers, ED 2, eviction, RIS and the `?1049` clear do.
+//! removal selectors, ED 2, eviction, RIS and the `?1049` clear do.
 
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ use crate::{
     },
     placement_store::{
         MAX_VIRTUAL_PLACEMENTS_PER_SCREEN, Placement, PlacementAnchor, PlacementInstance,
-        PlacementKey, PlacementSize,
+        PlacementKey, PlacementSelector, PlacementSize, VirtualPolicy,
     },
 };
 
@@ -401,7 +401,7 @@ fn place_image_at_past_the_buffer_end_records_nothing() {
     assert_eq!(buf.image_cell_count, 0);
 }
 
-// ----- the delete helpers ----------------------------------------------
+// ----- the removal selectors -------------------------------------------
 
 /// Three placements on an alternate screen:
 /// image `a` at (0,0) 2x2 instance 1 (named 1, number 3, z 0),
@@ -425,6 +425,10 @@ fn three_placements() -> (Buffer, u64, u64) {
     (buf, a, b)
 }
 
+fn remove(buf: &mut Buffer, selector: PlacementSelector) {
+    let _ = buf.remove_placements_matching(selector, VirtualPolicy::Keep);
+}
+
 #[test]
 fn clear_all_removes_every_placement() {
     let (mut buf, _, _) = three_placements();
@@ -440,82 +444,84 @@ fn clear_by_id_removes_every_placement_of_the_image() {
 }
 
 #[test]
-fn clear_by_placement_removes_only_the_named_placement() {
+fn selecting_an_image_removes_every_placement_of_the_image() {
     let (mut buf, a, _) = three_placements();
-    buf.clear_image_placements_by_placement(a, 2);
-    assert_eq!(instances(&buf), vec![1, 3]);
-
-    // An unnamed key names no placement.
-    buf.clear_image_placements_by_placement(a, 0);
-    assert_eq!(instances(&buf), vec![1, 3]);
-}
-
-#[test]
-fn clear_by_number_removes_the_placements_with_that_image_number() {
-    let (mut buf, _, _) = three_placements();
-    buf.clear_image_placements_by_number(3);
+    remove(&mut buf, PlacementSelector::Image(a));
     assert_eq!(instances(&buf), vec![3]);
 }
 
 #[test]
-fn clear_by_z_index_removes_the_placements_with_that_z() {
-    let (mut buf, _, _) = three_placements();
-    buf.clear_image_placements_by_z_index(5);
+fn selecting_a_key_removes_only_the_named_placement() {
+    let (mut buf, a, _) = three_placements();
+    let key = |placement_id| PlacementKey {
+        image_id: a,
+        placement_id,
+    };
+    remove(&mut buf, PlacementSelector::Key(key(2)));
+    assert_eq!(instances(&buf), vec![1, 3]);
+
+    // An unnamed key names no placement.
+    remove(&mut buf, PlacementSelector::Key(key(0)));
     assert_eq!(instances(&buf), vec![1, 3]);
 }
 
 #[test]
-fn clear_at_cell_removes_only_the_placement_under_the_cell() {
+fn selecting_a_z_removes_the_placements_with_that_z() {
     let (mut buf, _, _) = three_placements();
-    buf.clear_image_placements_at_cell(1, 1);
+    remove(&mut buf, PlacementSelector::WithZ(5));
+    assert_eq!(instances(&buf), vec![1, 3]);
+}
+
+#[test]
+fn selecting_a_cell_removes_only_the_placement_under_the_cell() {
+    let (mut buf, _, _) = three_placements();
+    remove(&mut buf, PlacementSelector::AtCell { col: 1, row: 1 });
     assert_eq!(instances(&buf), vec![2, 3]);
 
-    buf.clear_image_placements_at_cell(7, 7);
+    remove(&mut buf, PlacementSelector::AtCell { col: 7, row: 7 });
     assert_eq!(instances(&buf), vec![2, 3], "an empty cell removes nothing");
 }
 
 #[test]
-fn clear_at_cell_with_z_requires_the_z_to_match() {
+fn selecting_a_cell_with_z_requires_the_z_to_match() {
     let (mut buf, _, _) = three_placements();
-    assert_eq!(buf.clear_image_placements_at_cell_with_z(4, 6, 1), None);
+    remove(
+        &mut buf,
+        PlacementSelector::AtCellWithZ {
+            col: 6,
+            row: 4,
+            z: 1,
+        },
+    );
     assert_eq!(instances(&buf), vec![1, 2, 3]);
 
-    assert!(buf.clear_image_placements_at_cell_with_z(4, 6, 5).is_some());
+    remove(
+        &mut buf,
+        PlacementSelector::AtCellWithZ {
+            col: 6,
+            row: 4,
+            z: 5,
+        },
+    );
     assert_eq!(instances(&buf), vec![1, 3]);
 }
 
 #[test]
-fn clear_in_column_removes_the_placements_with_a_cell_in_the_column() {
+fn selecting_a_column_removes_the_placements_that_span_it() {
     let (mut buf, _, _) = three_placements();
-    buf.clear_image_placements_in_column(7);
+    remove(&mut buf, PlacementSelector::InColumn(7));
     assert_eq!(instances(&buf), vec![1, 3]);
 }
 
 #[test]
-fn clear_in_row_removes_the_placements_with_a_cell_on_the_row() {
+fn selecting_a_row_removes_the_placements_that_show_it() {
     let (mut buf, _, _) = three_placements();
-    buf.clear_image_placements_in_row(1);
+    remove(&mut buf, PlacementSelector::InRow(1));
     assert_eq!(instances(&buf), vec![2, 3]);
 }
 
 #[test]
-fn clear_at_cursor_and_after_removes_the_placements_on_and_below_the_cursor_row() {
-    let (mut buf, _, _) = three_placements();
-    buf.set_cursor_pos(Some(0), Some(3));
-    buf.clear_image_placements_at_cursor_and_after();
-    assert_eq!(instances(&buf), vec![1]);
-}
-
-#[test]
-fn clear_at_cell_and_after_removes_every_placement_of_the_images_found() {
-    let (mut buf, _, _) = three_placements();
-    // Row 5 onward holds only image `b`: all of `b` goes, `a` stays.
-    buf.clear_image_placements_at_cell_and_after(5, 0);
-    assert_eq!(instances(&buf), vec![1, 2]);
-}
-
-#[test]
-fn clear_visible_removes_the_placements_of_the_cleared_cells() {
+fn selecting_visible_or_below_leaves_a_placement_wholly_in_the_scrollback() {
     let mut buf = Buffer::new(20, 4);
     let id = next_image_id();
     for n in 0..6 {
@@ -541,7 +547,7 @@ fn clear_visible_removes_the_placements_of_the_cleared_cells() {
     }
     assert_eq!(instances(&buf), vec![1, 2]);
 
-    let _ = buf.clear_image_placements_visible(0);
+    remove(&mut buf, PlacementSelector::VisibleOrBelow);
 
     assert_eq!(instances(&buf), vec![1], "scrollback is untouched");
 }
@@ -1330,11 +1336,17 @@ fn removing_a_parent_clears_the_cells_of_its_relative_children() {
         ("by image id", |buf, id| {
             buf.clear_image_placements_by_id(id);
         }),
-        ("by placement", |buf, id| {
-            buf.clear_image_placements_by_placement(id, 5);
+        ("by key", |buf, id| {
+            remove(
+                buf,
+                PlacementSelector::Key(PlacementKey {
+                    image_id: id,
+                    placement_id: 5,
+                }),
+            );
         }),
         ("by z-index", |buf, _| {
-            buf.clear_image_placements_by_z_index(-3);
+            remove(buf, PlacementSelector::WithZ(-3));
         }),
         ("of the image", |buf, id| buf.remove_placements_of_image(id)),
         ("erase display", |buf, _| buf.erase_display()),

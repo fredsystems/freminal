@@ -4540,6 +4540,7 @@ bump-version` now refreshes it). Task 135 keeps restoring the file after fuzz ru
 - **Verification:** two images with `I=7`; delete the newer; `a=p,I=7` places the older.
 - **Scheduling:** Task 136 (not Task 135): it rewrites the delete family (`d=n/N`) and the
   placement lookups that depend on this.
+- **Closed in 136.13.**
 
 ### Final review (2026-11-23)
 
@@ -5604,6 +5605,19 @@ Tests (rewritten): `kitty_delete_all_clears_virtual_placements`,
   already has no placement: uppercase frees it.
 - The cell-driven `clear_image_placements_*` helpers that only kitty deletes used are deleted; the
   ones the sixel/iTerm2 sweep still needs stay. Freeing on eviction and on ED 2 / ED 3 is 136.14's.
+
+**Done.** `Buffer::remove_placements_matching(PlacementSelector, VirtualPolicy)` (types in
+`placement_store.rs`; geometric selectors use resolved placements and never match virtual ones;
+the result marks each removal `Selected` or `Cascaded`); kitty numbers kept per image with a
+store-wide creation order (client ids are reused, so the id is not creation order), so the newest
+existing image wins (135.C34 closed); `settle_deleted_images` applies the freeing rules. Ten
+kitty-only cell helpers and `free_image_if_unreferenced` deleted; tests in `buffer/mod.rs` and
+`compression.rs` moved to selectors (approved). Review fix: re-transmit runs cascaded children's
+images through the same freeing (136.1 binds over "as before"). Accepted as implemented: a
+`d=I,i=N,p=P` matching nothing does not free N; `d=a`/`d=p` still select sixel and iTerm2
+placements; row targets may match a placement pushed below the screen. 18 conformance cases.
+Task 135 part B complete. `clear_all_image_placements` has no production caller left: 136.15
+deletes it with the cell model.
 
 #### 136.14 — Stop stamping kitty cells; text and erase leave graphics
 
