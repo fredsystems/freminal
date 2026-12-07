@@ -5408,6 +5408,24 @@ Tests (rewritten): `place_image_moves_cursor_below_image`,
 `place_image_scrolls_when_image_exceeds_visible_area`, `image_alt_screen_tests.rs`; new: inside
 DECSTBM margins, at the right edge, `C=1`.
 
+**Parameters (task lead, before implementation; 136.1 "Cursor" and D5 binding).**
+
+- Kitty only. D5 is the kitty spec's rule; sixel and iTerm2 keep today's cursor rule (column 0 of
+  the row below the image), which their own protocols define (136.1 did not find them in scope of
+  D5).
+- Kitty, `C=0`, not relative: the cursor goes to `x = origin_col + cols`, `y = origin_row + rows`
+  (footprint cells). If `x` is past the last column, `x = 0` on that row. If `y` lies below the
+  bottom margin and the cursor started inside the scroll region, the region scrolls up by the
+  overshoot first (placements move per 136.6) and the cursor ends on the bottom margin; if the
+  cursor started outside the region (or there are no margins), the screen scrolls (line feeds at
+  the bottom of the screen: scrollback on the primary, discarded rows on the alternate) and the
+  cursor ends on the last row. Room is made before the image is stamped, so the placement is
+  recorded at its final row.
+- No pre-clear outside the new image's own rectangle, for any protocol (the "every row below"
+  clear is deleted). Inside its rectangle a kitty image removes nothing; a sixel or iTerm2 image
+  deletes the sixel or iTerm2 placements whose cells it overwrites, whole (the D1 policy, as
+  today inside the rectangle).
+
 #### 136.11 — Relative placements follow their parent
 
 Scope: `GK` (`handle_kitty_relative_placement` and helpers, the `real_placements` users),
