@@ -355,7 +355,7 @@
                       targets = [ "x86_64-pc-windows-gnu" ];
                     }
                   );
-                  cc = pkgs.pkgsCross.mingwW64.stdenv.cc;
+                  cc = pkgs.pkgsCross.mingw-msvcrt-x86_64.stdenv.cc;
                 in
                 {
                   inherit toolchain cc;
