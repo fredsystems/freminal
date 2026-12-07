@@ -54,6 +54,7 @@ use super::osc99::{
 };
 use super::panes::{self, PaneId};
 use super::tabs::TabManager;
+use super::viewport_effects::{PendingViewportEffects, ViewportEffect, ViewportFacts};
 use super::window::PerWindowState;
 use super::{rendering, toast};
 
@@ -406,6 +407,16 @@ fn osc99_pane_state(
     )
 }
 
+/// The font's cell size in physical pixels, as the window-command drain needs
+/// it to turn a request in character cells into a window size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CellPixels {
+    /// Cell width in pixels.
+    pub(super) width: usize,
+    /// Cell height in pixels.
+    pub(super) height: usize,
+}
+
 /// Drain pending `WindowCommand`s for every pane in every tab of `tabs`,
 /// calling `rendering::handle_window_manipulation` per pane, and collect the
 /// OSC 9/777, OSC 99 (notification + control), and OSC 52 events it produces
@@ -425,12 +436,10 @@ fn osc99_pane_state(
 /// `is_only_pane`). Changing this branching changes which panes may
 /// resize/move/minimize the shared OS window — do not touch it casually.
 ///
-/// Extracted from `App::update`'s `central_body` closure.
-/// Unlike the zero-egui helpers extracted earlier, this is **not** an
-/// egui-freeing extraction: `rendering::handle_window_manipulation` itself
-/// needs `ui` (OSC 52 clipboard access, the window content rect for
-/// Report* responses), so `ui` is threaded straight through. `window_focus`
-/// is computed by the caller (`ui.input(|i| i.focused)`) and passed in as a
+/// Needs no egui frame: what the drain reads from egui arrives as `facts`,
+/// and every egui side effect it causes is appended to `effects`, in order,
+/// for the caller to apply (see [`drain_frame_window_commands`] and
+/// [`drain_window_commands_without_frame`]). `window_focus` is passed in as a
 /// named enum per `freminal-state-representation`, since it crosses this
 /// function boundary. `window_id` is the OS window being drained; together
 /// with each pane's id it forms the [`Osc99Origin`] stamped onto that pane's
@@ -445,19 +454,15 @@ fn osc99_pane_state(
 ///
 /// [`FreminalGui::route_window_manipulation_events`]: super::FreminalGui::route_window_manipulation_events
 pub(super) fn drain_window_manipulation_commands(
-    ui: &egui::Ui,
+    facts: &ViewportFacts,
+    effects: &mut Vec<ViewportEffect>,
     tabs: &mut TabManager,
-    font_width: usize,
-    font_height: usize,
+    cell: CellPixels,
     window_focus: WindowFocus,
     window_id: WindowId,
     config: &Config,
 ) -> WindowManipulationEvents {
-    let window_content_rect = ui.input(|i: &egui::InputState| i.content_rect());
-    let window_minimized = WindowMinimized::from_bool(
-        ui.ctx()
-            .input(|i: &egui::InputState| i.viewport().minimized.unwrap_or(false)),
-    );
+    let window_minimized = facts.minimized;
     let active_idx = tabs.active_index();
     let active_pane_id_for_drain = tabs.active_tab().active_pane;
 
@@ -502,13 +507,13 @@ pub(super) fn drain_window_manipulation_commands(
                     ),
                 };
                 let shell_set = rendering::handle_window_manipulation(
-                    ui,
+                    facts,
+                    effects,
                     &pane.window_cmd_rx,
                     &pane.window_cmd_budget,
                     &pane.reply_tx,
-                    font_width,
-                    font_height,
-                    window_content_rect,
+                    cell.width,
+                    cell.height,
                     &mut pane.title_stack,
                     &mut pane.title,
                     &mut pane.bell_active,
@@ -541,11 +546,117 @@ pub(super) fn drain_window_manipulation_commands(
     events
 }
 
+/// The two per-window values the window-command drain carries from one pass
+/// to the next, borrowed from the window's state: the facts of the last frame
+/// and the effects a pass without a frame left for the next one.
+pub(super) struct ViewportMemory<'a> {
+    /// The facts the last frame read; overwritten by every frame.
+    pub(super) last_facts: &'a mut Option<ViewportFacts>,
+    /// Effects queued by a pass without a frame, applied by the next frame.
+    pub(super) pending: &'a mut PendingViewportEffects,
+}
+
+/// One frame's drain of every pane's window commands.
+///
+/// Reads the frame's [`ViewportFacts`] (one place: [`ViewportFacts::refresh_from_ui`])
+/// and remembers them for a later pass without a frame, then applies to the
+/// frame's egui context what [`drain_for_frame`] returns, in order. This is the
+/// whole of what the frame path does around the drain, so the frame loop and
+/// the drain benchmark run the same code.
+pub(super) fn drain_frame_window_commands(
+    ui: &egui::Ui,
+    memory: ViewportMemory<'_>,
+    tabs: &mut TabManager,
+    cell: CellPixels,
+    window_focus: WindowFocus,
+    window_id: WindowId,
+    config: &Config,
+) -> WindowManipulationEvents {
+    let ViewportMemory {
+        last_facts,
+        pending,
+    } = memory;
+    // Refreshed in place: the remembered facts are this frame's from here on.
+    let facts = last_facts.get_or_insert_with(ViewportFacts::unknown);
+    facts.refresh_from_ui(ui);
+    let (events, effects) =
+        drain_for_frame(facts, pending, tabs, cell, window_focus, window_id, config);
+    let ctx = ui.ctx();
+    for effect in effects {
+        effect.apply(ctx);
+    }
+    events
+}
+
+/// The window-command drain of one frame, up to applying its effects: drains
+/// every pane with the frame's `facts` and returns the events it collected with
+/// the effects to apply, in order. The effects a pass without a frame left in
+/// `pending` come first (taken, leaving it empty), then this drain's own, so a
+/// frame never applies a newer effect before an older one.
+fn drain_for_frame(
+    facts: &ViewportFacts,
+    pending: &mut PendingViewportEffects,
+    tabs: &mut TabManager,
+    cell: CellPixels,
+    window_focus: WindowFocus,
+    window_id: WindowId,
+    config: &Config,
+) -> (WindowManipulationEvents, Vec<ViewportEffect>) {
+    let mut effects = pending.take();
+    let events = drain_window_manipulation_commands(
+        facts,
+        &mut effects,
+        tabs,
+        cell,
+        window_focus,
+        window_id,
+        config,
+    );
+    (events, effects)
+}
+
+/// A drain of every pane's window commands in a window that receives no
+/// frames, answering from `facts`, the facts of the window's last frame.
+///
+/// The caller has no facts to give before the window's first frame, and does
+/// not call this then: with nothing to answer from the replies would be
+/// invented (a window of size zero), so the commands stay queued for the first
+/// frame, which has the facts. The window's minimized state is replaced by
+/// `window_minimized`, which the caller knows more freshly.
+///
+/// The replies and GUI-state writes happen at once. The egui effects are
+/// returned, in order, not applied: the caller settles them with
+/// [`super::viewport_effects::settle_frameless_effects`] (queue them for the
+/// next frame, applying at once what cannot wait).
+pub(super) fn drain_window_commands_without_frame(
+    facts: &ViewportFacts,
+    tabs: &mut TabManager,
+    cell: CellPixels,
+    window_focus: WindowFocus,
+    window_minimized: WindowMinimized,
+    window_id: WindowId,
+    config: &Config,
+) -> (WindowManipulationEvents, Vec<ViewportEffect>) {
+    let facts = facts.clone().with_minimized(window_minimized);
+    let mut effects = Vec::new();
+    let events = drain_window_manipulation_commands(
+        &facts,
+        &mut effects,
+        tabs,
+        cell,
+        window_focus,
+        window_id,
+        config,
+    );
+    (events, effects)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        DeadPaneOutcome, WindowFocus, drain_command_finished_events,
-        drain_window_manipulation_commands, osc99_pane_state,
+        CellPixels, DeadPaneOutcome, ViewportMemory, WindowFocus, WindowManipulationEvents,
+        drain_command_finished_events, drain_for_frame, drain_frame_window_commands,
+        drain_window_commands_without_frame, osc99_pane_state,
     };
     use crate::gui::osc99::{
         Osc99Request, PaneKeyboardFocus, PaneVisibility, TabActivity, WindowMinimized,
@@ -553,6 +664,10 @@ mod tests {
     use crate::gui::panes::{Pane, PaneId, PaneIdGenerator};
     use crate::gui::pty::CommandFinishedEvent;
     use crate::gui::tabs::{Tab, TabId, TabManager};
+    use crate::gui::test_support::RecordingSink;
+    use crate::gui::viewport_effects::{
+        PendingViewportEffects, ViewportEffect, ViewportFacts, settle_frameless_effects,
+    };
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::osc99_notification::{
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
@@ -565,6 +680,34 @@ mod tests {
     use freminal_terminal_emulator::io::WindowCommand;
     use freminal_windowing::WindowId;
     use std::time::{Duration, SystemTime};
+
+    /// One frame's window-command drain over `tabs`, as the frame path runs it:
+    /// facts read from `ui`, effects applied to its egui context at once.
+    fn drain_in_frame(
+        ui: &egui::Ui,
+        tabs: &mut TabManager,
+        focus: WindowFocus,
+        window_id: WindowId,
+        config: &Config,
+    ) -> WindowManipulationEvents {
+        let mut last_facts = None;
+        let mut pending = PendingViewportEffects::default();
+        drain_frame_window_commands(
+            ui,
+            ViewportMemory {
+                last_facts: &mut last_facts,
+                pending: &mut pending,
+            },
+            tabs,
+            CellPixels {
+                width: 8,
+                height: 16,
+            },
+            focus,
+            window_id,
+            config,
+        )
+    }
 
     // ── WindowFocus / DeadPaneOutcome ───────────────────────
     //
@@ -936,11 +1079,9 @@ mod tests {
         // No painter here, so the egui 0.36 `TexturesDelta` drop-bomb (egui#8356)
         // must be defused explicitly -- see A2 in EGUI_UPGRADE_ASSUMPTIONS.md.
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            events = Some(drain_window_manipulation_commands(
+            events = Some(drain_in_frame(
                 ui,
                 &mut tabs,
-                8,
-                16,
                 WindowFocus::Focused,
                 WindowId::for_test(1),
                 &config,
@@ -978,6 +1119,111 @@ mod tests {
         assert!(events.osc52_events.is_empty());
     }
 
+    fn title_effect(text: &str) -> ViewportEffect {
+        ViewportEffect::Command(egui::ViewportCommand::Title(text.to_owned()))
+    }
+
+    /// What a pass without a frame queued is applied by the next frame ahead of
+    /// that frame's own drain, in arrival order, and the queue is left empty.
+    #[test]
+    fn a_frame_applies_the_effects_a_frameless_pass_queued_before_its_own() {
+        let (mut tabs, active_tx, _bg_tx) = two_tab_manager_with_window_cmd_senders();
+        let config = Config::default();
+        let cell = CellPixels {
+            width: 8,
+            height: 16,
+        };
+        let mut remembered = ViewportFacts::unknown();
+        let mut pending = PendingViewportEffects::default();
+
+        if let Err(e) = active_tx.send(WindowCommand::Viewport(
+            WindowManipulation::SetTitleBarText("from the hidden pass".to_owned()),
+        )) {
+            panic!("send: {e}");
+        }
+        let (_events, hidden_effects) = drain_window_commands_without_frame(
+            &remembered,
+            &mut tabs,
+            cell,
+            WindowFocus::Unfocused,
+            WindowMinimized::Minimized,
+            WindowId::for_test(1),
+            &config,
+        );
+        settle_frameless_effects(
+            hidden_effects,
+            WindowId::for_test(1),
+            &RecordingSink::default(),
+            &mut remembered,
+            &mut pending,
+        );
+
+        if let Err(e) = active_tx.send(WindowCommand::Viewport(
+            WindowManipulation::SetTitleBarText("from the frame".to_owned()),
+        )) {
+            panic!("send: {e}");
+        }
+        let (_events, effects) = drain_for_frame(
+            &ViewportFacts::unknown(),
+            &mut pending,
+            &mut tabs,
+            cell,
+            WindowFocus::Focused,
+            WindowId::for_test(1),
+            &config,
+        );
+
+        assert_eq!(
+            effects,
+            vec![
+                title_effect("from the hidden pass"),
+                title_effect("from the frame")
+            ],
+            "the older effect is applied first"
+        );
+        assert!(pending.is_empty(), "the frame took the queue");
+    }
+
+    /// A frame remembers the facts it read, for the pass without a frame that
+    /// follows it.
+    #[test]
+    fn a_frame_remembers_its_facts_for_a_pass_without_a_frame() {
+        let (mut tabs, _active_tx, _bg_tx) = two_tab_manager_with_window_cmd_senders();
+        let config = Config::default();
+        let mut last_facts = None;
+        let mut pending = PendingViewportEffects::default();
+
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .title = Some("title in the frame".to_owned());
+        let mut full_output = ctx.run_ui(raw, |ui| {
+            let _ = drain_frame_window_commands(
+                ui,
+                ViewportMemory {
+                    last_facts: &mut last_facts,
+                    pending: &mut pending,
+                },
+                &mut tabs,
+                CellPixels {
+                    width: 8,
+                    height: 16,
+                },
+                WindowFocus::Focused,
+                WindowId::for_test(1),
+                &config,
+            );
+        });
+        full_output.textures_delta.clear();
+
+        assert_eq!(
+            last_facts.and_then(|facts| facts.title),
+            Some("title in the frame".to_owned())
+        );
+    }
+
     #[test]
     fn drain_window_manipulation_commands_discards_viewport_mutation_for_non_active_pane() {
         let (mut tabs, active_tx, bg_tx) = two_tab_manager_with_window_cmd_senders();
@@ -1003,11 +1249,9 @@ mod tests {
         // No painter here, so the egui 0.36 `TexturesDelta` drop-bomb (egui#8356)
         // must be defused explicitly -- see A2 in EGUI_UPGRADE_ASSUMPTIONS.md.
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = drain_window_manipulation_commands(
+            let _ = drain_in_frame(
                 ui,
                 &mut tabs,
-                8,
-                16,
                 WindowFocus::Focused,
                 WindowId::for_test(1),
                 &config,
@@ -1047,11 +1291,9 @@ mod tests {
         // No painter here: defuse the `TexturesDelta` drop-bomb (A2 in
         // EGUI_UPGRADE_ASSUMPTIONS.md).
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = drain_window_manipulation_commands(
+            let _ = drain_in_frame(
                 ui,
                 &mut tabs,
-                8,
-                16,
                 WindowFocus::Focused,
                 WindowId::for_test(1),
                 &config,
@@ -1105,11 +1347,9 @@ mod tests {
         // No painter here: defuse the `TexturesDelta` drop-bomb (A2 in
         // EGUI_UPGRADE_ASSUMPTIONS.md).
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = drain_window_manipulation_commands(
+            let _ = drain_in_frame(
                 ui,
                 &mut tabs,
-                8,
-                16,
                 WindowFocus::Focused,
                 WindowId::for_test(1),
                 &config,
@@ -1197,11 +1437,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut events = None;
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            events = Some(drain_window_manipulation_commands(
+            events = Some(drain_in_frame(
                 ui,
                 &mut tabs,
-                8,
-                16,
                 window_focus,
                 WindowId::for_test(5),
                 &config,

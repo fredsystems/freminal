@@ -62,6 +62,24 @@
 //! The batch size is `HiddenSizing::new()`'s, which depends on the machine's
 //! core count, so a drag's frame count differs between machines.
 //!
+//! # What [`DrainFixture`] covers
+//!
+//! It builds a `TabManager` of PTY-less panes whose window-command channels
+//! the fixture feeds, and times the per-frame drain of those channels:
+//!
+//! * [`DrainFixture::drain_frame`] queues a number of size reports on every
+//!   pane (untimed), runs one egui pass, and times only the call to
+//!   `drain_frame_window_commands` inside it: reading the frame's viewport
+//!   facts, applying any queued effects, the drain of every pane of every tab
+//!   (each queued command released from the pane's budget and answered on the
+//!   pane's reply channel) and applying the effects the drain produced. The
+//!   egui pass itself, the queueing and the reading of the replies are outside
+//!   the timed span.
+//!
+//! The timed span is "one frame's drain of all panes", the function the frame
+//! loop itself calls. When its signature changes, the seam's call changes with
+//! it, and the measured span must stay exactly that.
+//!
 //! # Why the window is built here and not by the test fixtures
 //!
 //! The existing window fixtures are `cfg(test)`. This module builds the
@@ -89,16 +107,22 @@ use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 use freminal_common::buffer_states::pointer_shape::PointerShape;
+use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::config::Config;
 use freminal_common::geometry::{Rect, point};
-use freminal_terminal_emulator::io::InputEvent;
+use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+use freminal_windowing::WindowId;
 
 use super::{ChromeSignalInputs, classify_selecting_panes, resolve_pointer_observations};
+use crate::gui::FreminalGui;
 use crate::gui::chrome_damage::{self, ChromeSignals};
 use crate::gui::frame_damage::PaneDamageInput;
+use crate::gui::frame_drain::{
+    CellPixels, ViewportMemory, WindowFocus, drain_frame_window_commands,
+};
 use crate::gui::geometry_interop;
 use crate::gui::hidden_resize::SETTLE_DELAY;
 use crate::gui::hidden_sizing::{FontSizes, HiddenGeometry, HiddenSizing};
@@ -108,14 +132,15 @@ use crate::gui::pointer_motion::{
     self, PaneHoverTargets, PointerMotionInputs, animation_in_flight_composed,
     pointer_motion_needs_repaint_decision,
 };
+use crate::gui::pty::{CommandAdmission, WindowCommandBudget};
 use crate::gui::published_frame_state::PanePointerReportInputs;
 use crate::gui::renderer::{PaneFrameDamage, WindowPostRenderer};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::{FreminalTerminalWidget, PaneRenderCache, new_render_state};
 use crate::gui::title_stack::TitleStack;
 use crate::gui::view_state::ViewState;
+use crate::gui::viewport_effects::{PendingViewportEffects, ViewportFacts};
 use crate::gui::window::PerWindowState;
-use crate::gui::{FreminalGui, pty::WindowCommandBudget};
 
 /// Height of the tab bar strip at the top of the window, in logical points.
 /// The central area, where the panes live, is everything below it.
@@ -624,49 +649,16 @@ impl HiddenSizingFixture {
     /// `None` if a split fails, which no benchmark can recover from.
     #[must_use]
     pub fn new(shape: HiddenSizingShape) -> Option<Self> {
-        let mut ids = PaneIdGenerator::new(0);
         let mut channels = Vec::new();
-        let mut tabs: Option<TabManager> = None;
-        for offset in 0..shape.tabs {
-            let id = if offset == 0 {
-                TabId::first()
-            } else {
-                TabId::offset(u64::try_from(offset).ok()?)
-            };
-            let first_pane = ids.next_id();
-            let (pane, rx) = detached_pane(first_pane);
+        let tabs = tab_manager_of(shape.tabs, shape.panes_per_tab, |id| {
+            let (pane, input_rx) = detached_pane(id);
             channels.push(PaneChannel {
-                pane: first_pane,
-                input_rx: rx,
+                pane: id,
+                input_rx,
                 resizes: 0,
             });
-            let mut tab = Tab::new(id, pane);
-            let mut last_pane = first_pane;
-            for split in 1..shape.panes_per_tab {
-                let new_pane = ids.next_id();
-                let (pane, rx) = detached_pane(new_pane);
-                channels.push(PaneChannel {
-                    pane: new_pane,
-                    input_rx: rx,
-                    resizes: 0,
-                });
-                let direction = if split % 2 == 1 {
-                    SplitDirection::Horizontal
-                } else {
-                    SplitDirection::Vertical
-                };
-                tab.pane_tree
-                    .split_with_id(last_pane, direction, pane)
-                    .ok()?;
-                last_pane = new_pane;
-            }
-            match tabs.as_mut() {
-                None => tabs = Some(TabManager::new(tab)),
-                Some(manager) => manager.add_tab(tab),
-            }
-        }
-        let mut tabs = tabs?;
-        tabs.switch_to(0).ok()?;
+            pane
+        })?;
 
         let mut fixture = Self {
             tabs,
@@ -825,6 +817,210 @@ impl HiddenSizingFixture {
                 grid.cols.saturating_mul(grid.rows)
             })
             .fold(0, usize::saturating_add)
+    }
+}
+
+/// Window size, in logical points, of the egui pass the drain runs in.
+const DRAIN_SCREEN_SIZE: (f32, f32) = (800.0, 600.0);
+/// Font cell size, in physical pixels, passed to the drain.
+const DRAIN_CELL_PX: (usize, usize) = (8, 16);
+
+/// A pane with no PTY behind it whose window-command channel the caller can
+/// feed: [`detached_pane`], except the sending end of `window_cmd_rx` is kept
+/// and returned instead of dropped.
+fn detached_pane_with_window_commands(
+    id: PaneId,
+) -> (Pane, Receiver<InputEvent>, Sender<WindowCommand>) {
+    let (mut pane, input_rx) = detached_pane(id);
+    let (window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
+    pane.window_cmd_rx = window_cmd_rx;
+    (pane, input_rx, window_cmd_tx)
+}
+
+/// Build a `TabManager` of `tabs` tabs of `panes_per_tab` panes each, split
+/// alternately side by side and one above the other, the first tab active.
+/// `build` makes each pane from its id.
+///
+/// `None` if a split fails, which no benchmark can recover from.
+fn tab_manager_of(
+    tabs: usize,
+    panes_per_tab: usize,
+    mut build: impl FnMut(PaneId) -> Pane,
+) -> Option<TabManager> {
+    let mut ids = PaneIdGenerator::new(0);
+    let mut manager: Option<TabManager> = None;
+    for offset in 0..tabs {
+        let id = if offset == 0 {
+            TabId::first()
+        } else {
+            TabId::offset(u64::try_from(offset).ok()?)
+        };
+        let first_pane = ids.next_id();
+        let mut tab = Tab::new(id, build(first_pane));
+        let mut last_pane = first_pane;
+        for split in 1..panes_per_tab {
+            let new_pane = ids.next_id();
+            let direction = if split % 2 == 1 {
+                SplitDirection::Horizontal
+            } else {
+                SplitDirection::Vertical
+            };
+            tab.pane_tree
+                .split_with_id(last_pane, direction, build(new_pane))
+                .ok()?;
+            last_pane = new_pane;
+        }
+        match manager.as_mut() {
+            None => manager = Some(TabManager::new(tab)),
+            Some(existing) => existing.add_tab(tab),
+        }
+    }
+    let mut manager = manager?;
+    manager.switch_to(0).ok()?;
+    Some(manager)
+}
+
+/// The ends of one pane's channels the drain fixture holds.
+struct DrainPane {
+    /// Where the fixture queues the pane's window commands.
+    window_cmd_tx: Sender<WindowCommand>,
+    /// The pane's own command budget (a clone sharing its counters), so each
+    /// queued command is admitted the way the PTY thread admits it and the
+    /// drain's release balances.
+    budget: WindowCommandBudget,
+    /// Where the pane's replies arrive.
+    reply_rx: Receiver<InputEvent>,
+}
+
+/// A window of tabs of PTY-less panes whose window-command channels the
+/// fixture feeds, built once and drained repeatedly.
+///
+/// The timed method calls the real `drain_frame_window_commands` for
+/// every pane of every tab inside a real egui pass; the fixture stands in for
+/// the PTY threads (queueing commands, reading replies) and for the frame loop
+/// (one pass per call). Only the drain call is timed, not the pass around it.
+pub struct DrainFixture {
+    /// The window's tabs; the first is active.
+    tabs: TabManager,
+    /// One entry per pane, in tab order then layout order.
+    panes: Vec<DrainPane>,
+    /// The configuration the drain reads, at its defaults: window operations
+    /// refused, bell and clipboard policies as shipped.
+    config: Config,
+    /// The egui context every pass runs in.
+    ctx: egui::Context,
+    /// What the window carries between frames: the last frame's viewport
+    /// facts, and the (here always empty) effects a frameless pass queued.
+    last_facts: Option<ViewportFacts>,
+    pending: PendingViewportEffects,
+}
+
+impl DrainFixture {
+    /// Build `tabs` tabs of `panes_per_tab` panes each, all with empty
+    /// window-command channels.
+    ///
+    /// `None` if a split fails, which no benchmark can recover from.
+    #[must_use]
+    pub fn new(tabs: usize, panes_per_tab: usize) -> Option<Self> {
+        let mut panes = Vec::new();
+        let tabs = tab_manager_of(tabs, panes_per_tab, |id| {
+            let (pane, reply_rx, window_cmd_tx) = detached_pane_with_window_commands(id);
+            panes.push(DrainPane {
+                window_cmd_tx,
+                budget: pane.window_cmd_budget.clone(),
+                reply_rx,
+            });
+            pane
+        })?;
+        Some(Self {
+            tabs,
+            panes,
+            config: Config::default(),
+            ctx: egui::Context::default(),
+            last_facts: None,
+            pending: PendingViewportEffects::default(),
+        })
+    }
+
+    /// Queue `queued_per_pane` window-size reports on every pane, run one
+    /// egui pass, drain every pane's commands inside it as one frame's drain
+    /// does, and return how long that drain took.
+    ///
+    /// Only the call to `drain_frame_window_commands` is timed: not the
+    /// queueing, not the egui pass around the call, and not the reading of the
+    /// replies, which is done afterwards so they cannot accumulate across
+    /// calls. `window_id` is the id the window's OSC 99 requests are stamped
+    /// with; the drain needs one and the seam cannot make one.
+    pub fn drain_frame(&mut self, window_id: WindowId, queued_per_pane: usize) -> Duration {
+        self.run_frame(window_id, queued_per_pane).0
+    }
+
+    /// [`Self::drain_frame`], also returning the replies the drain produced.
+    fn run_frame(
+        &mut self,
+        window_id: WindowId,
+        queued_per_pane: usize,
+    ) -> (Duration, Vec<GuiReply>) {
+        for pane in &self.panes {
+            for _ in 0..queued_per_pane {
+                let command = WindowCommand::Report(WindowManipulation::ReportWindowSizeInPixels);
+                if pane.budget.admit(&command) == CommandAdmission::Dropped {
+                    break;
+                }
+                if pane.window_cmd_tx.send(command).is_err() {
+                    break;
+                }
+            }
+        }
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(DRAIN_SCREEN_SIZE.0, DRAIN_SCREEN_SIZE.1),
+            )),
+            ..Default::default()
+        };
+        let mut elapsed = Duration::ZERO;
+        let tabs = &mut self.tabs;
+        let config = &self.config;
+        let last_facts = &mut self.last_facts;
+        let pending = &mut self.pending;
+        let full_output = self.ctx.run_ui(raw, |root_ui| {
+            egui::CentralPanel::default().show(root_ui, |ui| {
+                let start = Instant::now();
+                let events = drain_frame_window_commands(
+                    ui,
+                    ViewportMemory {
+                        last_facts,
+                        pending,
+                    },
+                    tabs,
+                    CellPixels {
+                        width: DRAIN_CELL_PX.0,
+                        height: DRAIN_CELL_PX.1,
+                    },
+                    WindowFocus::Focused,
+                    window_id,
+                    config,
+                );
+                elapsed = start.elapsed();
+                std::hint::black_box(events);
+            });
+        });
+        // No painter consumes this pass, so the unapplied-textures drop check
+        // is defused here.
+        full_output.drop_without_applying_deltas();
+
+        let replies = self
+            .panes
+            .iter()
+            .flat_map(|pane| pane.reply_rx.try_iter())
+            .filter_map(|event| match event {
+                InputEvent::Reply(reply) => Some(reply),
+                _ => None,
+            })
+            .collect();
+        (elapsed, replies)
     }
 }
 
@@ -1106,6 +1302,57 @@ mod tests {
 
         assert_eq!(fixture.stage_signals(), direct);
         assert!(direct.tab_title_changed);
+    }
+
+    fn drain_fixture() -> DrainFixture {
+        DrainFixture::new(2, 2).expect("the window builds")
+    }
+
+    /// One queued size report per pane of a 2x2 window yields exactly one
+    /// window-size reply per pane, so the timed drain does real work; and the
+    /// drain releases every command it admitted.
+    #[test]
+    fn a_drain_frame_with_one_report_per_pane_answers_every_pane() {
+        let mut fixture = drain_fixture();
+        let (_, replies) = fixture.run_frame(WindowId::for_test(1), 1);
+
+        assert_eq!(replies.len(), 4, "{replies:?}");
+        assert!(
+            replies
+                .iter()
+                .all(|reply| matches!(reply, GuiReply::WindowSizePixels { .. })),
+            "{replies:?}"
+        );
+        for pane in &fixture.panes {
+            assert_eq!(
+                pane.budget
+                    .reports
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0
+            );
+        }
+    }
+
+    /// With nothing queued the drain answers nothing, and a second frame after
+    /// a busy one starts from empty channels: nothing accumulates.
+    #[test]
+    fn a_drain_frame_with_nothing_queued_answers_nothing() {
+        let mut fixture = drain_fixture();
+        let id = WindowId::for_test(1);
+
+        assert_eq!(fixture.run_frame(id, 0).1.len(), 0);
+        assert_eq!(fixture.run_frame(id, 1).1.len(), 4);
+        assert_eq!(fixture.run_frame(id, 0).1.len(), 0);
+        assert_eq!(fixture.run_frame(id, 3).1.len(), 12);
+    }
+
+    #[test]
+    fn the_drain_window_has_the_requested_tabs_and_panes() {
+        let fixture = drain_fixture();
+
+        assert_eq!(fixture.tabs.tab_count(), 2);
+        assert_eq!(fixture.tabs.active_index(), 0);
+        assert_eq!(fixture.panes.len(), 4);
     }
 
     #[test]

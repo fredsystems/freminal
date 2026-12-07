@@ -8,12 +8,21 @@
 //! Provides winit + glutin + egui integration, encapsulating the event loop,
 //! GL context management, and egui rendering. The `freminal` binary crate
 //! implements the [`App`] trait to receive per-window update callbacks.
+//!
+//! A platform may withhold frames from a window the user cannot see (Wayland
+//! sends no frame callback to a hidden surface). The event loop notices a
+//! requested frame that does not arrive and calls [`App::on_frame_withheld`],
+//! so the app can do the work that must not wait for the window to be shown.
+//! [`WindowGeometry`] carries the focus and minimized state such a pass needs,
+//! and [`WindowHandle::request_close`] lets it close a window the way an OS
+//! close request would.
 
 pub mod error;
 
 mod egui_integration;
 mod event_loop;
 mod frame_paint;
+mod frame_watchdog;
 mod gl_context;
 // The asynchronous GPU timestamp-query foundation (bounded ring lifecycle +
 // capability detection). Feature-gated identically to `frame-profiling` --
@@ -334,6 +343,25 @@ pub trait App {
 
     /// Called when a window close is requested. Return `false` to cancel.
     fn on_close_requested(&mut self, window_id: WindowId) -> bool;
+
+    /// Called when the windowing layer asked for a frame for this window and
+    /// none arrived within a short interval (currently 50 ms).
+    ///
+    /// Some platforms withhold frames from a hidden or occluded window (on
+    /// Wayland the compositor never sends the frame callback a redraw waits
+    /// for), so work that only runs inside [`App::update`] stalls for as long
+    /// as the window stays hidden. This hook is where the app does the work
+    /// that must not wait for a frame and needs no egui pass.
+    ///
+    /// It is called at most once per that interval per window, and only
+    /// while repaint requests keep arriving without a frame: a window that
+    /// receives frames normally, or no requests at all, never sees it. The
+    /// next call needs a new repaint request that goes unanswered in turn.
+    ///
+    /// Operations queued on `handle` are processed right after the hook
+    /// returns. The interval is an implementation detail of the windowing
+    /// layer and is not exported. The default does nothing.
+    fn on_frame_withheld(&mut self, _window_id: WindowId, _handle: &WindowHandle<'_>) {}
 
     /// Called once per window, with that window's GL context **current**,
     /// immediately before its egui painter is destroyed and its GL context is
@@ -765,12 +793,58 @@ pub struct RawKeyEvent {
 /// On Wayland, `position` is typically `None` because the compositor does
 /// not expose window position.  Either field may be `None` on a freshly
 /// created window that has not yet received its first configure event.
+///
+/// Besides geometry proper, it carries the two window-state facts the app
+/// cannot read from a frame while the window is hidden: whether the window
+/// has keyboard focus and whether it is minimized. Both are
+/// [`WindowFocusState::Unknown`] / [`WindowMinimizedState::Unknown`] until the
+/// windowing layer has learned them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WindowGeometry {
     /// Inner (client-area) size in logical pixels: `(width, height)`.
     pub size: Option<(u32, u32)>,
     /// Outer (frame) position in logical pixels: `(x, y)`.
     pub position: Option<(i32, i32)>,
+    /// Whether the window has keyboard focus, from the last focus event.
+    pub focus: WindowFocusState,
+    /// Whether the window is minimized, as last sampled from the platform.
+    pub minimized: WindowMinimizedState,
+}
+
+/// Whether a window has keyboard focus, as last reported by the platform.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WindowFocusState {
+    /// No focus event has been seen for the window yet.
+    #[default]
+    Unknown,
+    /// The window has keyboard focus.
+    Focused,
+    /// The window does not have keyboard focus.
+    Unfocused,
+}
+
+/// Whether a window is minimized, as last sampled from the platform.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WindowMinimizedState {
+    /// The platform cannot tell (Wayland, for one) or has not been asked yet.
+    #[default]
+    Unknown,
+    /// The window is minimized.
+    Minimized,
+    /// The window is not minimized.
+    NotMinimized,
+}
+
+/// How strongly a window asks the user's attention (a taskbar flash, a dock
+/// bounce) through [`WindowHandle::request_user_attention`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserAttention {
+    /// A request that is easy to ignore.
+    Informational,
+    /// A request that is hard to ignore.
+    Critical,
+    /// Cancel an earlier request.
+    Reset,
 }
 
 /// Handle for requesting window operations from the [`App`].
@@ -798,6 +872,18 @@ impl WindowHandle<'_> {
             .push(WindowOp::CloseWindow(id));
     }
 
+    /// Ask for a window to be closed the way an OS close request would be.
+    ///
+    /// Unlike [`WindowHandle::close_window`], which closes unconditionally,
+    /// this first asks the app through [`App::on_close_requested`]: the window
+    /// is closed only if that returns `true`, so the app's shutdown and save
+    /// logic runs. Use it for a close the app decided on itself.
+    pub fn request_close(&self, id: WindowId) {
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::RequestClose(id));
+    }
+
     /// Request an immediate repaint for a window.
     pub fn request_repaint(&self, id: WindowId) {
         self.pending_ops
@@ -821,6 +907,15 @@ impl WindowHandle<'_> {
         self.pending_ops
             .borrow_mut()
             .push(WindowOp::RequestRepaintAfter(id, delay));
+    }
+
+    /// Ask the user's attention to a window (a taskbar flash, a dock bounce),
+    /// as a window that is not in front or not visible would, or cancel an
+    /// earlier request with [`UserAttention::Reset`].
+    pub fn request_user_attention(&self, id: WindowId, kind: UserAttention) {
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::RequestUserAttention(id, kind));
     }
 
     /// Set the title of a window.
@@ -939,9 +1034,11 @@ pub(crate) enum UserEvent {
 pub(crate) enum WindowOp {
     CreateWindow(WindowConfig),
     CloseWindow(WindowId),
+    RequestClose(WindowId),
     RequestRepaint(WindowId),
     RequestRepaintAfter(WindowId, Duration),
     SetTitle(WindowId, String),
+    RequestUserAttention(WindowId, UserAttention),
     SetOptionAsAlt(WindowId, OptionAsAlt),
     SetVisible(WindowId, bool),
     SetMinimized(WindowId, bool),

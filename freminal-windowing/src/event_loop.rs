@@ -18,6 +18,7 @@ use winit::window::{Window, WindowAttributes};
 
 use crate::egui_integration::EguiState;
 use crate::error::Error;
+use crate::frame_watchdog::FrameWatchdog;
 use crate::gl_context::GlState;
 use crate::input_since_frame::InputSinceFrame;
 use crate::monitor_size::RefreshCause;
@@ -27,7 +28,8 @@ use crate::repaint_schedule::{
 use crate::{
     App, FrameSignals, GlContextState, KeyRepeat, PointerButton, PointerButtonAction,
     PointerButtonEvent, PointerMotionEvent, PointerMotionPositions, PointerPresenceLoss,
-    RawKeyEvent, UserEvent, WindowConfig, WindowGeometry, WindowHandle, WindowId, WindowOp,
+    RawKeyEvent, UserAttention, UserEvent, WindowConfig, WindowFocusState, WindowGeometry,
+    WindowHandle, WindowId, WindowMinimizedState, WindowOp,
 };
 
 use conv2::{ApproxFrom, ConvUtil, RoundToZero};
@@ -61,6 +63,118 @@ fn logical_coord_to_i32(v: f64) -> i32 {
             i32::MAX
         }
     })
+}
+
+/// The earlier of two optional instants; `None` only when both are `None`.
+fn earlier_of(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+/// Map winit's `Focused` payload to the focus state the app is told.
+const fn focus_state_from(focused: bool) -> WindowFocusState {
+    if focused {
+        WindowFocusState::Focused
+    } else {
+        WindowFocusState::Unfocused
+    }
+}
+
+/// Map `Window::is_minimized` to the minimized state the app is told.
+///
+/// winit answers `None` where the platform cannot tell, which is reported as
+/// unknown rather than guessed.
+const fn minimized_state_from(minimized: Option<bool>) -> WindowMinimizedState {
+    match minimized {
+        Some(true) => WindowMinimizedState::Minimized,
+        Some(false) => WindowMinimizedState::NotMinimized,
+        None => WindowMinimizedState::Unknown,
+    }
+}
+
+/// Re-sample whether `window` is minimized into its tracked geometry.
+fn record_minimized(geometry: &RefCell<HashMap<WindowId, WindowGeometry>>, window: &Window) {
+    geometry
+        .borrow_mut()
+        .entry(WindowId(window.id()))
+        .or_default()
+        .minimized = minimized_state_from(window.is_minimized());
+}
+
+/// What the event loop does about a [`WindowOp::RequestClose`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestCloseOutcome {
+    /// The app agreed: close the window.
+    Close,
+    /// The app vetoed the close: the window stays open.
+    Keep,
+    /// The window was already gone (an earlier op in the same batch closed
+    /// it): the app is not asked about it again.
+    AlreadyClosed,
+}
+
+/// Whether a window the loop still tracks is open, for [`request_close_outcome`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowPresence {
+    /// The window is in the loop's map.
+    Open,
+    /// The window is not in the loop's map.
+    Gone,
+}
+
+impl WindowPresence {
+    /// Presence of the window `id` in `windows`.
+    fn of<V>(windows: &HashMap<winit::window::WindowId, V>, id: winit::window::WindowId) -> Self {
+        if windows.contains_key(&id) {
+            Self::Open
+        } else {
+            Self::Gone
+        }
+    }
+}
+
+/// Decide a [`WindowOp::RequestClose`]: an OS-style close request the app
+/// answers.
+///
+/// `app_agrees` is the app's [`App::on_close_requested`] verdict (`true`
+/// closes). It is asked only for a window that is still open, so a window an
+/// earlier op of the same batch already closed is never asked about twice.
+fn request_close_outcome(
+    presence: WindowPresence,
+    app_agrees: impl FnOnce() -> bool,
+) -> RequestCloseOutcome {
+    match presence {
+        WindowPresence::Gone => RequestCloseOutcome::AlreadyClosed,
+        WindowPresence::Open if app_agrees() => RequestCloseOutcome::Close,
+        WindowPresence::Open => RequestCloseOutcome::Keep,
+    }
+}
+
+/// The windows among `watchdogs` whose requested redraw has gone unanswered
+/// past its deadline at `now`, in iteration order.
+///
+/// Taking the expiry disarms each watchdog, so a window is reported once per
+/// arming, not on every call.
+fn take_expired_windows<'a>(
+    watchdogs: impl IntoIterator<Item = (winit::window::WindowId, &'a mut FrameWatchdog)>,
+    now: Instant,
+) -> Vec<winit::window::WindowId> {
+    watchdogs
+        .into_iter()
+        .filter_map(|(id, watchdog)| watchdog.take_expired(now).then_some(id))
+        .collect()
+}
+
+/// The winit attention type for `kind`, `None` to cancel a request.
+const fn winit_user_attention(kind: UserAttention) -> Option<winit::window::UserAttentionType> {
+    match kind {
+        UserAttention::Informational => Some(winit::window::UserAttentionType::Informational),
+        UserAttention::Critical => Some(winit::window::UserAttentionType::Critical),
+        UserAttention::Reset => None,
+    }
 }
 
 /// Fallback wake interval used when pointer motion was
@@ -544,9 +658,29 @@ struct WindowState {
     /// egui's zero, without mistaking real input that was also followed by
     /// suppressed motion for it.
     input_since_frame: InputSinceFrame,
+    /// Notices a requested redraw that no frame answers, which happens on
+    /// platforms that withhold frames from a hidden window. Armed by
+    /// [`Self::request_redraw`], cleared by every frame that runs.
+    frame_watchdog: FrameWatchdog,
 }
 
 impl WindowState {
+    /// Ask winit for a redraw of this window and start timing the answer.
+    ///
+    /// Every redraw request in the event loop goes through here so the
+    /// watchdog sees all of them: a request that is not followed by a frame
+    /// within the watchdog interval is reported to the app.
+    fn request_redraw(&mut self, now: Instant) {
+        self.window.request_redraw();
+        self.frame_watchdog.arm(now);
+    }
+
+    /// The earliest instant this window needs the loop to wake, from its
+    /// repaint schedule or its frame watchdog.
+    fn next_wake(&self) -> Option<Instant> {
+        earlier_of(self.schedule.earliest(), self.frame_watchdog.deadline())
+    }
+
     /// Release this window's GPU resources before its state is dropped.
     ///
     /// Makes the window's GL context current, runs `before_painter` (the
@@ -695,8 +829,10 @@ impl<A: App> Handler<A> {
             chrome_drag_pressed_count: 0,
             pointer_motion_needed_last: true,
             input_since_frame: InputSinceFrame::default(),
+            frame_watchdog: FrameWatchdog::default(),
         };
 
+        let minimized = minimized_state_from(state.window.is_minimized());
         self.windows.insert(winit_id, state);
 
         // Seed geometry from the freshly-created window so the app can query
@@ -720,6 +856,8 @@ impl<A: App> Handler<A> {
                     logical_dim_to_u32(logical_size.height),
                 )),
                 position: outer_pos_logical,
+                focus: WindowFocusState::default(),
+                minimized,
             },
         );
 
@@ -729,7 +867,9 @@ impl<A: App> Handler<A> {
         // the event loop is ready.  The schedule alone only fires in
         // `about_to_wait`, which may not schedule a second frame quickly
         // enough for the terminal to display the initial shell prompt.
-        self.windows[&winit_id].window.request_redraw();
+        if let Some(state) = self.windows.get_mut(&winit_id) {
+            state.request_redraw(Instant::now());
+        }
 
         let handle = WindowHandle {
             proxy: &self.proxy,
@@ -769,7 +909,7 @@ impl<A: App> Handler<A> {
     fn earliest_deadline(&self) -> Option<Instant> {
         self.windows
             .values()
-            .filter_map(|state| state.schedule.earliest())
+            .filter_map(WindowState::next_wake)
             .min()
     }
 
@@ -787,10 +927,26 @@ impl<A: App> Handler<A> {
                         event_loop.exit();
                     }
                 }
+                WindowOp::RequestClose(id) => {
+                    // Same path as an OS close request: the app decides. Ops
+                    // were drained above, so anything queued from here on
+                    // waits for the next pass. `on_close_requested` takes no
+                    // handle, so it cannot queue any itself.
+                    let presence = WindowPresence::of(&self.windows, id.0);
+                    if request_close_outcome(presence, || self.app.on_close_requested(id))
+                        == RequestCloseOutcome::Close
+                    {
+                        self.close_window(id.0);
+                        if self.windows.is_empty() {
+                            event_loop.exit();
+                        }
+                    }
+                }
                 WindowOp::RequestRepaint(id) => {
                     if let Some(state) = self.windows.get_mut(&id.0) {
-                        state.schedule.request_next_frame(Instant::now());
-                        state.window.request_redraw();
+                        let now = Instant::now();
+                        state.schedule.request_next_frame(now);
+                        state.request_redraw(now);
                     }
                 }
                 WindowOp::RequestRepaintAfter(id, delay) => {
@@ -813,6 +969,13 @@ impl<A: App> Handler<A> {
                 WindowOp::SetTitle(id, title) => {
                     if let Some(state) = self.windows.get(&id.0) {
                         state.window.set_title(&title);
+                    }
+                }
+                WindowOp::RequestUserAttention(id, kind) => {
+                    if let Some(state) = self.windows.get(&id.0) {
+                        state
+                            .window
+                            .request_user_attention(winit_user_attention(kind));
                     }
                 }
                 WindowOp::SetOptionAsAlt(id, value) => {
@@ -1193,22 +1356,42 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     }
                 }
             }
-            WindowEvent::Focused(false) => {
-                // Safety net: a chrome-border drag interrupted by
-                // focus loss (e.g. alt-tab mid-drag) must not leave the latch
-                // stuck non-zero, which would force every subsequent pointer
-                // event `Full` forever.
-                if let Some(state) = self.windows.get_mut(&winit_id) {
-                    state.chrome_drag_pressed_count = 0;
+            WindowEvent::Focused(focused) => {
+                let focus = focus_state_from(focused);
+                self.geometry
+                    .borrow_mut()
+                    .entry(WindowId(winit_id))
+                    .or_default()
+                    .focus = focus;
+                if let Some(state) = self.windows.get(&winit_id) {
+                    record_minimized(&self.geometry, &state.window);
                 }
-                // Same pointer-presence-loss
-                // notification as `CursorLeft` — losing focus means no
-                // further pointer/button events are guaranteed to arrive for
-                // this window until it regains focus, so any held-button
-                // state the app derived from earlier observations can no
-                // longer be trusted.
-                self.app
-                    .on_pointer_presence_lost(WindowId(winit_id), PointerPresenceLoss::FocusLost);
+                if focus == WindowFocusState::Unfocused {
+                    // Safety net: a chrome-border drag interrupted by
+                    // focus loss (e.g. alt-tab mid-drag) must not leave the latch
+                    // stuck non-zero, which would force every subsequent pointer
+                    // event `Full` forever.
+                    if let Some(state) = self.windows.get_mut(&winit_id) {
+                        state.chrome_drag_pressed_count = 0;
+                    }
+                    // Same pointer-presence-loss
+                    // notification as `CursorLeft` — losing focus means no
+                    // further pointer/button events are guaranteed to arrive for
+                    // this window until it regains focus, so any held-button
+                    // state the app derived from earlier observations can no
+                    // longer be trusted.
+                    self.app.on_pointer_presence_lost(
+                        WindowId(winit_id),
+                        PointerPresenceLoss::FocusLost,
+                    );
+                }
+            }
+            WindowEvent::Occluded(_) => {
+                // Occlusion is the moment a window is most likely to have just
+                // been minimized or restored.
+                if let Some(state) = self.windows.get(&winit_id) {
+                    record_minimized(&self.geometry, &state.window);
+                }
             }
             WindowEvent::Resized(size) => {
                 let scale = self
@@ -1224,8 +1407,9 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     } else {
                         state.gl.resize(w, h);
                     }
-                    state.schedule.request_next_frame(Instant::now());
-                    state.window.request_redraw();
+                    let now = Instant::now();
+                    state.schedule.request_next_frame(now);
+                    state.request_redraw(now);
                 }
                 // A resize can carry the window to another monitor.
                 if let Some(state) = self.windows.get_mut(&winit_id) {
@@ -1299,6 +1483,10 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                     error!("make_current failed for {winit_id:?}: {e}");
                     return;
                 }
+
+                // A frame is running, so the redraw that was asked for was
+                // not withheld. A failed `make_current` above is not a frame.
+                state.frame_watchdog.frame_ran();
 
                 // Collect raw input, let app hook modify it, then run the frame.
                 //
@@ -1499,12 +1687,52 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
         // `request_redraw()` on every pass through `about_to_wait`.
         let now = Instant::now();
         let ids: Vec<winit::window::WindowId> = self.windows.keys().copied().collect();
-        for winit_id in ids {
-            if let Some(state) = self.windows.get_mut(&winit_id)
+        for winit_id in &ids {
+            if let Some(state) = self.windows.get_mut(winit_id)
                 && state.schedule.take_due(now)
             {
-                state.window.request_redraw();
+                state.request_redraw(now);
             }
+        }
+
+        // A window whose requested redraw has gone unanswered past the
+        // watchdog deadline is being withheld frames (see `FrameWatchdog`).
+        // Tell the app so it can do the work that must not wait for a frame.
+        let expired = take_expired_windows(
+            self.windows
+                .iter_mut()
+                .map(|(id, state)| (*id, &mut state.frame_watchdog)),
+            now,
+        );
+        let mut hook_ran = false;
+        for winit_id in &expired {
+            // Split borrows by destructuring, as the `RedrawRequested` arm does.
+            let Self {
+                app,
+                windows,
+                proxy,
+                pending_ops,
+                geometry,
+                ..
+            } = self;
+            let Some(state) = windows.get(winit_id) else {
+                continue;
+            };
+            // The one consumer of the minimized state outside a frame is the
+            // hook below, so this is where it must be fresh: sampling it on
+            // every resize event instead would cost a platform round trip per
+            // event of a drag.
+            record_minimized(geometry, &state.window);
+            let handle = WindowHandle {
+                proxy,
+                pending_ops,
+                geometry,
+            };
+            app.on_frame_withheld(WindowId(*winit_id), &handle);
+            hook_ran = true;
+        }
+        if hook_ran {
+            self.process_pending_ops(event_loop);
         }
 
         self.update_control_flow(event_loop);
@@ -1675,23 +1903,198 @@ pub fn run(config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        App, ClipboardRead, PasteShortcut, PasteWindow, PointerMotionHistory,
-        SUPPRESSED_POINTER_FALLBACK_DELAY, ViewportCommandFlags, WindowId, clipboard_read_for,
-        effective_repaint_delay, is_blocked_key, logical_coord_to_i32, logical_dim_to_u32,
+        App, ClipboardRead, PasteShortcut, PasteWindow, PointerMotionHistory, RequestCloseOutcome,
+        SUPPRESSED_POINTER_FALLBACK_DELAY, ViewportCommandFlags, WindowId, WindowPresence,
+        clipboard_read_for, earlier_of, effective_repaint_delay, focus_state_from, is_blocked_key,
+        logical_coord_to_i32, logical_dim_to_u32, minimized_state_from,
         normalize_clipboard_newlines, paste_shortcut, physical_to_logical_pos,
-        pointer_button_event_for, serve_paste_request, should_schedule_cursor_moved,
-        update_chrome_drag_latch, viewport_command_flags,
+        pointer_button_event_for, request_close_outcome, serve_paste_request,
+        should_schedule_cursor_moved, take_expired_windows, update_chrome_drag_latch,
+        viewport_command_flags, winit_user_attention,
     };
     use crate::KeyRepeat;
+    use crate::frame_watchdog::{FRAME_WITHHELD_AFTER, FrameWatchdog};
     use crate::input_since_frame::InputSinceFrame;
     use crate::tests::DummyApp;
     use crate::{
         PointerButton, PointerButtonAction, PointerButtonEvent, PointerMotionEvent,
         PointerMotionPositions,
     };
+    use crate::{UserAttention, WindowFocusState, WindowMinimizedState};
     use std::collections::HashMap;
     use winit::event::ElementState;
     use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey, SmolStr};
+
+    #[test]
+    fn earlier_of_picks_the_earlier_and_ignores_none() {
+        let now = std::time::Instant::now();
+        let later = now + std::time::Duration::from_millis(5);
+        assert_eq!(earlier_of(Some(now), Some(later)), Some(now));
+        assert_eq!(earlier_of(Some(later), Some(now)), Some(now));
+        assert_eq!(earlier_of(Some(later), None), Some(later));
+        assert_eq!(earlier_of(None, Some(now)), Some(now));
+        assert_eq!(earlier_of(None, None), None);
+    }
+
+    #[test]
+    fn watchdog_deadline_is_the_wake_when_no_repaint_is_scheduled() {
+        // A window with nothing scheduled must still wake for its watchdog,
+        // or `ControlFlow::Wait` would sleep through a withheld frame.
+        let now = std::time::Instant::now();
+        let mut watchdog = FrameWatchdog::default();
+        watchdog.arm(now);
+        assert_eq!(
+            earlier_of(None, watchdog.deadline()),
+            Some(now + FRAME_WITHHELD_AFTER)
+        );
+    }
+
+    #[test]
+    fn watchdog_deadline_yields_to_an_earlier_scheduled_repaint() {
+        let now = std::time::Instant::now();
+        let mut watchdog = FrameWatchdog::default();
+        watchdog.arm(now);
+        let scheduled = now + std::time::Duration::from_millis(16);
+        assert_eq!(
+            earlier_of(Some(scheduled), watchdog.deadline()),
+            Some(scheduled)
+        );
+    }
+
+    fn winit_window(n: u64) -> winit::window::WindowId {
+        winit::window::WindowId::from(n)
+    }
+
+    #[test]
+    fn a_close_request_for_an_open_window_closes_it_when_the_app_agrees() {
+        // `DummyApp` agrees to every close.
+        let mut app = DummyApp::default();
+        let id = WindowId(winit_window(1));
+
+        let outcome = request_close_outcome(WindowPresence::Open, || app.on_close_requested(id));
+
+        assert_eq!(outcome, RequestCloseOutcome::Close);
+    }
+
+    #[test]
+    fn a_close_request_the_app_vetoes_keeps_the_window() {
+        let outcome = request_close_outcome(WindowPresence::Open, || false);
+
+        assert_eq!(outcome, RequestCloseOutcome::Keep);
+    }
+
+    #[test]
+    fn a_close_request_for_a_window_already_closed_does_not_ask_the_app() {
+        let mut asked = false;
+
+        let outcome = request_close_outcome(WindowPresence::Gone, || {
+            asked = true;
+            true
+        });
+
+        assert_eq!(outcome, RequestCloseOutcome::AlreadyClosed);
+        assert!(!asked, "the app is not asked about a window that is gone");
+    }
+
+    #[test]
+    fn window_presence_follows_the_map() {
+        let mut windows: HashMap<winit::window::WindowId, &str> = HashMap::new();
+        windows.insert(winit_window(1), "open");
+
+        assert_eq!(
+            WindowPresence::of(&windows, winit_window(1)),
+            WindowPresence::Open
+        );
+        assert_eq!(
+            WindowPresence::of(&windows, winit_window(2)),
+            WindowPresence::Gone
+        );
+    }
+
+    #[test]
+    fn only_windows_past_their_deadline_are_reported_withheld() {
+        let now = std::time::Instant::now();
+        let mut expired = FrameWatchdog::default();
+        expired.arm(now);
+        let mut pending = FrameWatchdog::default();
+        pending.arm(now + FRAME_WITHHELD_AFTER);
+        let mut disarmed = FrameWatchdog::default();
+        let at = now + FRAME_WITHHELD_AFTER;
+
+        let reported = take_expired_windows(
+            [
+                (winit_window(1), &mut expired),
+                (winit_window(2), &mut pending),
+                (winit_window(3), &mut disarmed),
+            ],
+            at,
+        );
+
+        assert_eq!(
+            reported,
+            [winit_window(1)],
+            "window 2 was armed later and window 3 has no request outstanding"
+        );
+    }
+
+    #[test]
+    fn a_withheld_window_is_reported_once_until_it_is_armed_again() {
+        let now = std::time::Instant::now();
+        let mut watchdog = FrameWatchdog::default();
+        watchdog.arm(now);
+        let at = now + FRAME_WITHHELD_AFTER;
+
+        let first = take_expired_windows([(winit_window(1), &mut watchdog)], at);
+        let second = take_expired_windows([(winit_window(1), &mut watchdog)], at);
+        watchdog.arm(at);
+        let rearmed = take_expired_windows(
+            [(winit_window(1), &mut watchdog)],
+            at + FRAME_WITHHELD_AFTER,
+        );
+
+        assert_eq!(first, [winit_window(1)]);
+        assert_eq!(second, [], "the expiry disarmed it");
+        assert_eq!(rearmed, [winit_window(1)], "a new request arms it again");
+    }
+
+    #[test]
+    fn user_attention_maps_onto_winit_and_reset_cancels() {
+        assert_eq!(
+            winit_user_attention(UserAttention::Informational),
+            Some(winit::window::UserAttentionType::Informational)
+        );
+        assert_eq!(
+            winit_user_attention(UserAttention::Critical),
+            Some(winit::window::UserAttentionType::Critical)
+        );
+        assert_eq!(winit_user_attention(UserAttention::Reset), None);
+    }
+
+    #[test]
+    fn focus_event_maps_to_named_focus_state() {
+        assert_eq!(focus_state_from(true), WindowFocusState::Focused);
+        assert_eq!(focus_state_from(false), WindowFocusState::Unfocused);
+    }
+
+    #[test]
+    fn minimized_sample_maps_unknown_platform_answer_to_unknown() {
+        assert_eq!(
+            minimized_state_from(Some(true)),
+            WindowMinimizedState::Minimized
+        );
+        assert_eq!(
+            minimized_state_from(Some(false)),
+            WindowMinimizedState::NotMinimized
+        );
+        assert_eq!(minimized_state_from(None), WindowMinimizedState::Unknown);
+    }
+
+    #[test]
+    fn window_geometry_defaults_to_unknown_focus_and_minimized() {
+        let geometry = crate::WindowGeometry::default();
+        assert_eq!(geometry.focus, WindowFocusState::Unknown);
+        assert_eq!(geometry.minimized, WindowMinimizedState::Unknown);
+    }
 
     #[test]
     fn request_paste_command_sets_only_paste_flag() {

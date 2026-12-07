@@ -264,7 +264,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 154 | xdg-terminal-exec: --app-id, --hold (#593)  | `PLAN_VERSION_130_1.md` (Task 154)            | Complete    | `main` merged (#594, #595)    |
 | 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | Complete    | None                          |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | `PLAN_VERSION_130_1.md` (Task 156)            | Planned     | None                          |
-| 157 | Replies While a Window Is Hidden            | `PLAN_VERSION_130_1.md` (Task 157)            | Planned     | Task 155                      |
+| 157 | Replies While a Window Is Hidden            | `PLAN_VERSION_130_1.md` (Task 157)            | Complete    | Task 155                      |
 | 158 | Hidden-Tab Sizing (first-switch flash)      | `PLAN_VERSION_130_1.md` (Task 158)            | Complete    | Task 154 (shared files)       |
 | 159 | GUI Anchors Through Reflow                  | `PLAN_VERSION_130_1.md` (Task 159)            | Planned     | Task 158 (same lane)          |
 
@@ -884,6 +884,7 @@ Update this section as tasks complete:
 | 136  | 2026-12-06 |            | On task-136/placement-model (with 135 part B; decisions D1-D6 ruled)               |
 | 154  | 2026-12-06 | 2026-12-06 | 154.1-154.3 (+1b), C1; merged into v0.13.1-conformance (C2 to Task 158)            |
 | 158  | 2026-12-06 | 2026-12-07 | 158.1-158.9b, C1-C9 (C3/C8 to 156, C7/C9 to 159); merged into v0.13.1-conformance  |
+| 157  | 2026-12-07 | 2026-12-07 | 157.1-157.5, C1-C3, review R1-R15; Hyprland check passed; merged to v0.13.1        |
 
 ---
 

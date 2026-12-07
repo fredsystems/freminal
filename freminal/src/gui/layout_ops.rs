@@ -13,7 +13,7 @@ use tracing::{debug, error};
 use super::pane_spawn_site::PaneSpawnSite;
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
-use super::{FreminalGui, chrome_damage, panes, renderer, rendering, tabs, terminal};
+use super::{FreminalGui, panes, renderer, rendering, tabs, terminal};
 
 /// Pre-allocated `(repaint_handle, window_post)` pair passed to
 /// `build_window_from_pending_layout` for the first window.  The first
@@ -836,56 +836,14 @@ impl FreminalGui {
             None
         };
 
-        let win = super::window::PerWindowState {
-            tabs: tab_mgr,
+        let mut win = Self::new_per_window_state_with_tabs(
+            tab_mgr,
             terminal_widget,
-            last_window_title: String::from("Freminal"),
             os_dark_mode,
-            style_cache: None,
-            pending_close_pane: false,
-            pending_focus_direction: None,
-            border_drag: None,
-            held_pointer_button: None,
-            published: super::published_frame_state::PublishedFrameState::new(),
-            shader_last_mtime: None,
             window_post,
-            toast_render_state: crate::gui::renderer::ToastRenderState::new_shared(),
             repaint_handle,
-            lifecycle_requests: super::window_lifecycle::WindowLifecycleRequests::default(),
-            pending_geometry,
-            last_known_size: None,
-            last_known_position: None,
-            renaming_tab: None,
-            rename_buffer: String::new(),
-            dragging_tab: None,
-            last_tab_rects: Vec::new(),
-            pending_menu_actions: Vec::new(),
-            paste_dialog: super::paste_guard::PasteDialog::default(),
-            paste_request: super::view_state::PasteRequest::Idle,
-            broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog::default(),
-            close_dialog: super::close_guard::CloseGuardDialog::default(),
-            pending_force_close: false,
-            pending_raw_keys: Vec::new(),
-            pending_key_records: Vec::new(),
-            key_side_modifiers: freminal_windowing::SideModifiers::default(),
-            pending_frame_damage: freminal_windowing::FrameDamage::Full,
-            pending_terminal_band_range: 0..0,
-            present_region: std::sync::Arc::new(std::sync::Mutex::new(
-                freminal_windowing::PresentRegion::default(),
-            )),
-            previous_active_pane_key: None,
-            pending_chrome_damage: freminal_windowing::ChromeDamage::Changed,
-            chrome_settle_pending: false,
-            prev_dismissible_presence: chrome_damage::DismissiblePresence::default(),
-            prev_chrome_tab_snapshot: chrome_damage::ChromeTabSnapshot::default(),
-            chrome_snapshot_spare: chrome_damage::ChromeTabSnapshot::default(),
-            prev_window_focused: false,
-            chrome_frames_rendered: 0,
-            pending_terminal_requested_delay: None,
-            follow_up: super::follow_up_frame::FollowUpFrame::default(),
-            frame_stats: super::window::FrameStats::default(),
-            hidden_sizing: super::hidden_sizing::HiddenSizing::new(),
-        };
+        );
+        win.pending_geometry = pending_geometry;
         self.insert_terminal_window(window_id, win);
 
         self.emit_window_create_recording(window_id, inner_size);

@@ -45,7 +45,7 @@ use freminal::gui::terminal::damage_bench::{
 };
 use freminal::gui::terminal::dirty_bench::{BenchImage, DirtyFrame, DirtyFrameScenario};
 use freminal::gui::window_bench::{
-    ChromeVerdict, PlainRect, PointerPx, WindowFixture, WindowShape,
+    ChromeVerdict, DrainFixture, PlainRect, PointerPx, WindowFixture, WindowShape,
 };
 use freminal_common::buffer_states::cluster_table::{ClusterTable, ClusterTableView};
 use freminal_common::buffer_states::cursor::StateColors;
@@ -60,6 +60,7 @@ use freminal_common::themes::CATPPUCCIN_MOCHA;
 use freminal_terminal_emulator::LineWidth;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+use freminal_windowing::WindowId;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -2286,6 +2287,9 @@ fn bench_chrome_frame_record(c: &mut Criterion) {
 /// * `pointer_gate_move_within_content` / `pointer_gate_move_into_fold_placeholder`:
 ///   the whole repaint decision for one `CursorMoved` in that window, within a
 ///   cell of plain content and across the edge of a fold placeholder.
+/// * `drain_window_commands_steady` / `drain_window_commands_reports`: one
+///   frame's window-command drain over 4 tabs of 4 panes, with empty channels
+///   and with one size report queued per pane.
 fn bench_damage_decision(c: &mut Criterion) {
     const ROWS: usize = 50;
     let geometry = DamageGeometryPx {
@@ -2492,7 +2496,42 @@ fn bench_dirty_and_window_decisions(mut group: BenchmarkGroup<'_, WallTime>, row
         });
     });
 
+    bench_window_command_drain(&mut group);
+
     group.finish();
+}
+
+/// The `damage_decision` ids for the per-frame window-command drain: one
+/// frame's drain of every pane of a 4-tab, 4-pane-per-tab window, through the
+/// `window_bench` seam's `DrainFixture`.
+///
+/// * `drain_window_commands_steady`: every channel empty, the cost every frame
+///   pays.
+/// * `drain_window_commands_reports`: one size report queued on each of the 16
+///   panes, each released from its budget and answered on its reply channel.
+///
+/// Only the drain call is timed (`iter_custom` sums the durations the fixture
+/// measures); queueing the commands, the surrounding egui pass and reading the
+/// replies are outside the measurement.
+fn bench_window_command_drain(group: &mut BenchmarkGroup<'_, WallTime>) {
+    let window_id = WindowId::for_test(1);
+    let mut fixture = DrainFixture::new(4, 4).expect("the window builds");
+
+    group.bench_function("drain_window_commands_steady", |b| {
+        b.iter_custom(|iters| {
+            (0..iters)
+                .map(|_| fixture.drain_frame(window_id, std::hint::black_box(0)))
+                .sum()
+        });
+    });
+
+    group.bench_function("drain_window_commands_reports", |b| {
+        b.iter_custom(|iters| {
+            (0..iters)
+                .map(|_| fixture.drain_frame(window_id, std::hint::black_box(1)))
+                .sum()
+        });
+    });
 }
 
 // ---------------------------------------------------------------

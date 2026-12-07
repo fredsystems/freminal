@@ -68,7 +68,7 @@ re-decomposed at activation.
 | 154 | xdg-terminal-exec: --app-id, --hold (#593)  | v0.13.1   | S     | Complete    | `main` merged (#594, #595)         |
 | 155 | Missing-Repaint Audit & Fixes (#570)        | v0.13.1   | M     | Complete    | None                               |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | v0.13.1   | L     | Planned     | None                               |
-| 157 | Replies While a Window Is Hidden            | v0.13.1   | L     | Planned     | 155                                |
+| 157 | Replies While a Window Is Hidden            | v0.13.1   | L     | Complete    | 155                                |
 | 158 | Hidden-Tab Sizing (first-switch flash)      | v0.13.1   | M     | Complete    | 154 (shared files)                 |
 | 159 | GUI Anchors Through Reflow                  | v0.13.1   | S     | Planned     | 158                                |
 | 103 | Multiple Cursors                            | v0.13.2   | L     | Planned     | 127, 128, 131, 132, 141            |

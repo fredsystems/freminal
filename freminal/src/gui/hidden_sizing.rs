@@ -153,6 +153,21 @@ impl HiddenSizing {
         self.scheduler.in_flight_len()
     }
 
+    /// Release the batch slot of every in-flight resize that has finished or
+    /// timed out, without a frame: no retarget, no dispatch.
+    ///
+    /// The batch is shared by every window of the application, and a resize
+    /// is released only by the window it was sent from, which does it in its
+    /// frame. A window that receives no frames (hidden, on another workspace)
+    /// would hold its slots until it is shown, stalling hidden-pane sizing in
+    /// the windows that are drawn; its frameless pass calls this instead.
+    /// Targets and new dispatches wait for the window's next frame: a window
+    /// that is not drawn shows nothing whose size could be stale.
+    pub(super) fn release_finished(&mut self, tabs: &TabManager, now: Instant) {
+        self.scheduler
+            .complete_in_flight(now, &|pane| observed_grid(tabs, pane));
+    }
+
     /// Whether any frame has run since this was created.
     #[cfg(test)]
     pub(super) fn has_laid_out(&self) -> bool {
@@ -195,8 +210,7 @@ impl HiddenSizing {
         // Finish what has finished before counting free slots, so a slot
         // freed this frame is used this frame: nothing wakes the window for
         // a dispatch that waits for the next one.
-        self.scheduler
-            .complete_in_flight(now, &|pane| observed_grid(tabs, pane));
+        self.release_finished(tabs, now);
         let in_use = self
             .scheduler
             .in_flight_len()
@@ -626,6 +640,60 @@ mod tests {
     /// tests that use this.
     fn hidden_only(resized: Vec<Resized>) -> Vec<Resized> {
         resized.into_iter().filter(|(i, _)| *i != 0).collect()
+    }
+
+    /// Pump frames until `in_flight` hidden panes have been sent a resize and
+    /// none has finished. Returns the hidden resizes sent and the time of the
+    /// last frame.
+    fn until_in_flight(f: &mut Fixture, in_flight: usize) -> (Vec<Resized>, u64) {
+        let rect = central(800.0);
+        for ms in 0..32 {
+            let found = hidden_only(f.pump(ms, rect));
+            if f.sizing.in_flight_len() == in_flight {
+                return (found, ms);
+            }
+        }
+        panic!("hidden sizing never had {in_flight} resizes in flight");
+    }
+
+    #[test]
+    fn release_finished_frees_a_finished_slot_without_a_frame() {
+        let mut f = Fixture::new(4, 2);
+        let (sent, ms) = until_in_flight(&mut f, 2);
+        assert_eq!(sent.len(), 2);
+
+        f.sizing.release_finished(&f.tabs, f.at(ms + 1));
+        assert_eq!(
+            f.sizing.in_flight_len(),
+            2,
+            "nothing has reported the new grid yet"
+        );
+
+        f.finish(&sent);
+        f.sizing.release_finished(&f.tabs, f.at(ms + 2));
+
+        assert_eq!(f.sizing.in_flight_len(), 0, "the finished slots are free");
+        assert_eq!(
+            f.drain(),
+            no_resizes(),
+            "releasing dispatches nothing: the waiting pane waits for a frame"
+        );
+        assert_eq!(f.sizing.scheduler.waiting_len(), 1);
+    }
+
+    #[test]
+    fn release_finished_frees_a_timed_out_slot_without_a_frame() {
+        let mut f = Fixture::new(4, 2);
+        let (_sent, ms) = until_in_flight(&mut f, 2);
+
+        f.sizing
+            .release_finished(&f.tabs, f.at(ms) + IN_FLIGHT_TIMEOUT);
+
+        assert_eq!(
+            f.sizing.in_flight_len(),
+            0,
+            "a resize that was never answered does not hold its slot for ever"
+        );
     }
 
     #[test]

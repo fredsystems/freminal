@@ -16,17 +16,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use clap::Parser;
 use conv2::ConvUtil;
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
 use freminal_common::config::Config;
-use freminal_terminal_emulator::io::{InputEvent, SearchCorpus};
+use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
 
 use super::app_impl::window_bench::detached_pane;
 use super::font_manager::{FaceId, FontManager, GlyphStyle};
 use super::panes::{Pane, PaneId, PaneIdGenerator};
+use super::pty::{CommandAdmission, CommandFinishedEvent, WindowCommandBudget};
 use super::renderer::WindowPostRenderer;
 use super::shaping::TextRun;
 use super::tabs::{Tab, TabId, TabManager};
@@ -35,11 +36,16 @@ use super::terminal::input::PaneFocus;
 use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
 
-/// A [`RepaintSink`](super::follow_up_frame::RepaintSink) that records the
-/// repaint requests made to it, in order, instead of waking an event loop.
+/// A [`FramelessHost`](super::viewport_effects::FramelessHost) that records
+/// what it is asked, in order, instead of waking an event loop or touching an OS
+/// window: repaint requests, title changes, user-attention requests and close
+/// requests.
 #[derive(Debug, Default)]
 pub(super) struct RecordingSink {
     requests: std::cell::RefCell<Vec<WindowId>>,
+    titles: std::cell::RefCell<Vec<(WindowId, String)>>,
+    attention: std::cell::RefCell<Vec<(WindowId, egui::UserAttentionType)>>,
+    closes: std::cell::RefCell<Vec<WindowId>>,
 }
 
 impl RecordingSink {
@@ -47,11 +53,40 @@ impl RecordingSink {
     pub(super) fn requests(&self) -> Vec<WindowId> {
         self.requests.borrow().clone()
     }
+
+    /// The OS window titles set so far, with their windows, in order.
+    pub(super) fn titles(&self) -> Vec<(WindowId, String)> {
+        self.titles.borrow().clone()
+    }
+
+    /// The user-attention requests made so far, with their windows, in order.
+    pub(super) fn attention_requests(&self) -> Vec<(WindowId, egui::UserAttentionType)> {
+        self.attention.borrow().clone()
+    }
+
+    /// The windows asked to close so far, in request order.
+    pub(super) fn close_requests(&self) -> Vec<WindowId> {
+        self.closes.borrow().clone()
+    }
 }
 
 impl super::follow_up_frame::RepaintSink for RecordingSink {
     fn request_repaint(&self, window_id: WindowId) {
         self.requests.borrow_mut().push(window_id);
+    }
+}
+
+impl super::viewport_effects::FramelessHost for RecordingSink {
+    fn set_title(&self, window_id: WindowId, title: &str) {
+        self.titles.borrow_mut().push((window_id, title.to_owned()));
+    }
+
+    fn request_user_attention(&self, window_id: WindowId, kind: egui::UserAttentionType) {
+        self.attention.borrow_mut().push((window_id, kind));
+    }
+
+    fn request_close(&self, window_id: WindowId) {
+        self.closes.borrow_mut().push(window_id);
     }
 }
 
@@ -182,6 +217,69 @@ pub(super) fn gui_with_windows(
         panes.push(pane_ids.into_iter().zip(receivers).collect());
     }
     (gui, panes)
+}
+
+/// The pane `pane_id` of window `window_id`, for a test to reach into.
+///
+/// Panics when the window or the pane does not exist.
+pub(super) fn pane_mut(gui: &mut FreminalGui, window_id: WindowId, pane_id: PaneId) -> &mut Pane {
+    gui.windows
+        .get_mut(&window_id)
+        .and_then(|win| {
+            win.tabs
+                .iter_mut()
+                .find_map(|tab| tab.pane_tree.find_mut(pane_id))
+        })
+        .unwrap_or_else(|| panic!("no pane {pane_id} in window {window_id:?}"))
+}
+
+/// The feeding end of one pane's window-command channel: stands in for the PTY
+/// thread, admitting each command against the pane's budget the way the PTY
+/// thread does, so the drain's release balances.
+pub(super) struct WindowCommandFeed {
+    tx: Sender<WindowCommand>,
+    budget: WindowCommandBudget,
+}
+
+impl WindowCommandFeed {
+    /// Queue `command` on the pane, as the PTY thread would.
+    pub(super) fn send(&self, command: WindowCommand) {
+        assert_eq!(
+            self.budget.admit(&command),
+            CommandAdmission::Admitted,
+            "the pane's window-command budget refused {command:?}"
+        );
+        self.tx
+            .send(command)
+            .unwrap_or_else(|e| panic!("send: {e}"));
+    }
+}
+
+/// Replace the window-command channel of a pane with one the test feeds.
+pub(super) fn feed_window_commands(
+    gui: &mut FreminalGui,
+    window_id: WindowId,
+    pane_id: PaneId,
+) -> WindowCommandFeed {
+    let pane = pane_mut(gui, window_id, pane_id);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    pane.window_cmd_rx = rx;
+    WindowCommandFeed {
+        tx,
+        budget: pane.window_cmd_budget.clone(),
+    }
+}
+
+/// Replace the command-finished channel of a pane with one the test feeds.
+pub(super) fn feed_command_events(
+    gui: &mut FreminalGui,
+    window_id: WindowId,
+    pane_id: PaneId,
+) -> Sender<CommandFinishedEvent> {
+    let pane = pane_mut(gui, window_id, pane_id);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    pane.command_event_rx = rx;
+    tx
 }
 
 /// The number of columns every [`ShowHarness`] pane is sized to.
