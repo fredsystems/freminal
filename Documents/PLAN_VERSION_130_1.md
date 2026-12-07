@@ -5765,6 +5765,9 @@ this.
 
 Scope: per entry (136.C5, 136.C7, 136.C13, 136.C14, 136.C15; 136.C11 withdrawn).
 
+**Done.** 136.C5, 136.C13, 136.C15, 136.C7 with 136.C14 each in its own commit; 136.C11 withdrawn
+(the remap is kept for 136.C16, scheduled to Task 159).
+
 #### 136.19 — Fuzz coverage
 
 Scope: `fuzz/` (dictionary or seeds for `terminal_state` only), `fuzz/regressions/` for any
@@ -5773,6 +5776,13 @@ finding.
 What: seeds exercising placement, relative, placeholder and delete paths; a 300 s
 `terminal_state` run and `fuzz-replay`. Each finding is a cleanup entry with its reproducer.
 Verification: `nix develop .#fuzz --command cargo xtask fuzz-replay`.
+
+**Done.** 17 `terminal_state` seeds and 7 `kitty_graphics_parse` seeds covering every placement key
+and z layer, `C=1` and margins (DECSTBM, DECLRMM), relative chains/cycles/self-parent, virtual
+placements and placeholder text (diacritics, colours, wraps, CR LF), every `d=` target in both
+cases, re-transmit, the erase and scroll commands with placements, eviction, the alternate screen
+and RIS, tiny terminals; 19 kitty tokens added to `fuzz/dict/ansi.dict`. `fuzz-replay` passes; a
+300 s `terminal_state` run (58,433 execs, coverage 13,119 to 18,009 edges) found nothing.
 
 #### 136.20 — After-capture and comparison
 
