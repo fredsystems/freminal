@@ -38,7 +38,9 @@ use conv2::ConvUtil;
 
 use super::gl_facade::Gl;
 use super::gl_facade::recording::GlCall;
-use super::gpu::{CursorOnlyDrawInputs, FrameDrawInputs, PaneBackground, TerminalRenderer};
+use super::gpu::{
+    CursorOnlyDrawInputs, FrameDrawInputs, PaneBackground, SceneImages, TerminalRenderer,
+};
 use super::image_geometry::{
     CellGrid, ImageDrawEntry, ImageLayerRanges, ImageVertsInput, ScreenRows, build_image_verts,
 };
@@ -407,13 +409,25 @@ impl SyntheticFrame {
 /// same [`build_image_verts`] a real pane uses.
 #[derive(Default)]
 struct ImageScene {
-    images: HashMap<u64, InlineImage>,
+    images: HashMap<u64, Arc<InlineImage>>,
     verts: Vec<f32>,
     draw_order: Vec<ImageDrawEntry>,
     layers: ImageLayerRanges,
 }
 
 impl ImageScene {
+    /// The images of this scene as the renderer draws them, each showing its
+    /// own pixels except where `selected_pixels` names another buffer.
+    const fn draw_images<'a>(
+        &'a self,
+        selected_pixels: &'a HashMap<u64, Arc<Vec<u8>>>,
+    ) -> SceneImages<'a> {
+        SceneImages {
+            snap_images: &self.images,
+            selected_pixels,
+        }
+    }
+
     /// The scene of `frame`'s images on cells of `cell_px` pixels.
     fn of(frame: &SyntheticFrame, cell_px: (u32, u32)) -> Self {
         let mut images = HashMap::new();
@@ -422,7 +436,7 @@ impl ImageScene {
             let image_id = index.value_as::<u64>().unwrap_or(0) + 1;
             images.insert(
                 image_id,
-                InlineImage {
+                Arc::new(InlineImage {
                     id: image_id,
                     pixels: Arc::new(image.rgba.to_vec()),
                     pixel_format: ImagePixelFormat::Rgba8,
@@ -432,7 +446,7 @@ impl ImageScene {
                     root_gap_ms: 0,
                     animation: AnimationControl::default(),
                     usage_hint: ImageUsageHint::Persistent,
-                },
+                }),
             );
             placements.push(ResolvedPlacement {
                 instance: PlacementInstance::new(),
@@ -689,6 +703,9 @@ impl HeadlessRenderer {
         );
 
         let scene = ImageScene::of(frame, (cell_width, cell_height));
+        // A synthetic image is never animated, so every image draws its own
+        // pixels.
+        let no_selected_pixels = HashMap::new();
 
         renderer.draw_with_verts(
             gl,
@@ -700,7 +717,7 @@ impl HeadlessRenderer {
                 image_verts: &scene.verts,
                 image_draw_order: &scene.draw_order,
                 image_layers: &scene.layers,
-                snap_images: &scene.images,
+                images: scene.draw_images(&no_selected_pixels),
                 // A synthetic scene has the one screen.
                 active_screen: BufferType::Primary,
                 image_colors: &ImagePalette::default(),

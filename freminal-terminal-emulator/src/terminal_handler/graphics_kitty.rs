@@ -2179,8 +2179,14 @@ impl TerminalHandler {
             return;
         };
 
-        // Look up the previously transmitted image.
-        let Some(stored_image) = self.buffer.image_store().get(id).cloned() else {
+        // Look up the previously transmitted image. Only its size is needed:
+        // the placement names the stored image by id and copies nothing.
+        let Some(stored_size) = self
+            .buffer
+            .image_store()
+            .get(id)
+            .map(|image| (image.width_px, image.height_px))
+        else {
             tracing::debug!(
                 "Kitty graphics: a=p for unknown image id={image_id} \
                  (store has {} images)",
@@ -2218,13 +2224,9 @@ impl TerminalHandler {
         }
 
         if cmd.control.unicode_placeholder {
-            self.register_virtual_placement(
-                &cmd.control,
-                id,
-                (stored_image.width_px, stored_image.height_px),
-            );
+            self.register_virtual_placement(&cmd.control, id, stored_size);
         } else {
-            self.stamp_kitty_put(cmd, id, stored_image);
+            self.stamp_kitty_put(cmd, id, stored_size);
         }
 
         self.send_kitty_reply(reply_id, quiet, Ok(()));
@@ -2242,17 +2244,13 @@ impl TerminalHandler {
         &mut self,
         cmd: &KittyGraphicsCommand,
         id: u64,
-        image_to_place: InlineImage,
+        (width_px, height_px): (u32, u32),
     ) {
-        let source_crop = resolve_source_crop(
-            &cmd.control,
-            image_to_place.width_px,
-            image_to_place.height_px,
-        );
+        let source_crop = resolve_source_crop(&cmd.control, width_px, height_px);
         let subcell_offset = self.resolve_subcell_offset(&cmd.control);
         let size = self.kitty_display_size(
             &cmd.control,
-            (image_to_place.width_px, image_to_place.height_px),
+            (width_px, height_px),
             source_crop,
             subcell_offset,
         );
@@ -2279,8 +2277,8 @@ impl TerminalHandler {
         // unspecified one that shares an image id with another placement. A
         // re-put of a named placement keeps the instance the buffer holds.
         let placement_instance = next_placement_instance_id();
-        let _ = self.buffer.place_image_with_cursor(
-            image_to_place,
+        let _ = self.buffer.place_stored_image_with_cursor(
+            id,
             0,
             PlaceImageRequest {
                 protocol: ImageProtocol::Kitty,
@@ -2948,7 +2946,7 @@ impl TerminalHandler {
             },
         };
 
-        self.buffer.insert_image(inline_image.clone());
+        self.buffer.insert_image(inline_image);
 
         // `I=` always creates a new image (already given a fresh id above,
         // since a bare `I=<n>` has no `i=`) — record it as the newest image
@@ -2988,7 +2986,7 @@ impl TerminalHandler {
         if control.unicode_placeholder {
             self.register_virtual_placement(control, assigned_id, (img_width_px, img_height_px));
         } else if should_display {
-            self.stamp_kitty_transmit_display(control, assigned_id, inline_image);
+            self.stamp_kitty_transmit_display(control, assigned_id, (img_width_px, img_height_px));
         } else {
             tracing::debug!(
                 "Kitty graphics: stored image id={assigned_id} (a={action:?}, not placing), \
@@ -3012,9 +3010,8 @@ impl TerminalHandler {
         &mut self,
         control: &KittyControlData,
         assigned_id: u64,
-        inline_image: InlineImage,
+        (img_width_px, img_height_px): (u32, u32),
     ) {
-        let (img_width_px, img_height_px) = (inline_image.width_px, inline_image.height_px);
         let source_crop = resolve_source_crop(control, img_width_px, img_height_px);
         let subcell_offset = self.resolve_subcell_offset(control);
         let size = self.kitty_display_size(
@@ -3040,8 +3037,8 @@ impl TerminalHandler {
         // `p=0`/unspecified one that shares an image id with another
         // placement.
         let placement_instance = next_placement_instance_id();
-        let _ = self.buffer.place_image_with_cursor(
-            inline_image,
+        let _ = self.buffer.place_stored_image_with_cursor(
+            assigned_id,
             0,
             PlaceImageRequest {
                 protocol: ImageProtocol::Kitty,

@@ -638,3 +638,93 @@ fn an_iterm2_image_over_part_of_a_sixel_deletes_it_whole() {
     assert_eq!(buf.image_store().len(), 1);
     assert_consistent(&buf);
 }
+
+// -- Placing an image the store already holds -------------------------------
+
+fn request_for(instance: u64, (cols, rows): (usize, usize)) -> PlaceImageRequest {
+    PlaceImageRequest {
+        protocol: ImageProtocol::Kitty,
+        image_number: None,
+        placement_id: None,
+        z_index: 0,
+        source_crop: None,
+        placement_instance: instance,
+        subcell_offset: None,
+        mode: ImagePlacementMode::Inline,
+        size: native_size(cols, rows),
+    }
+}
+
+#[test]
+fn placing_a_stored_image_keeps_the_stored_arc_and_totals() {
+    let mut buf = screen(10, 6);
+    let stored = image(2, 2);
+    let id = stored.id;
+    buf.insert_image(stored);
+    let before = Arc::clone(buf.image_store().get_shared(id).unwrap());
+    let len_before = buf.image_store().len();
+    let animation_before = buf.image_store().animation_bytes();
+
+    let result = buf
+        .place_stored_image_with_cursor(
+            id,
+            0,
+            request_for(7_000_001, (2, 2)),
+            PlacementCursor::AfterRectangle,
+        )
+        .expect("the image is stored");
+
+    assert_eq!(result.placement_instance, 7_000_001);
+    assert_eq!(buf.placements().len(), 1, "the placement is recorded");
+    assert!(
+        Arc::ptr_eq(&before, buf.image_store().get_shared(id).unwrap()),
+        "the stored image is not replaced by a placement"
+    );
+    assert_eq!(buf.image_store().len(), len_before);
+    assert_eq!(buf.image_store().animation_bytes(), animation_before);
+}
+
+#[test]
+fn placing_a_stored_image_lands_where_placing_a_new_one_does() {
+    let mut stored = screen(10, 6);
+    let mut fresh = screen(10, 6);
+    let img = image(3, 2);
+    let id = img.id;
+    stored.insert_image(img.clone());
+
+    let from_store = stored
+        .place_stored_image_with_cursor(
+            id,
+            0,
+            request_for(7_000_002, (3, 2)),
+            PlacementCursor::AfterRectangle,
+        )
+        .unwrap();
+    let from_new = fresh.place_image_with_cursor(
+        img,
+        0,
+        request_for(7_000_002, (3, 2)),
+        PlacementCursor::AfterRectangle,
+    );
+
+    assert_eq!(from_store.origin_row, from_new.origin_row);
+    assert_eq!(from_store.origin_col, from_new.origin_col);
+    assert_eq!(stored.cursor.pos, fresh.cursor.pos);
+}
+
+#[test]
+fn placing_an_unknown_image_id_changes_nothing() {
+    let mut buf = screen(10, 6);
+    let cursor = buf.cursor.pos;
+
+    let result = buf.place_stored_image_with_cursor(
+        u64::MAX - 3,
+        0,
+        request_for(7_000_003, (2, 2)),
+        PlacementCursor::AfterRectangle,
+    );
+
+    assert!(result.is_none());
+    assert!(buf.placements().is_empty());
+    assert_eq!(buf.cursor.pos, cursor);
+}

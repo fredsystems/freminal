@@ -85,7 +85,8 @@ pub mod vertex;
 
 pub use gl_init_state::GlInitState;
 pub use gpu::{
-    CursorOnlyDrawInputs, FrameDrawInputs, PaneBackground, TerminalRenderer, WindowPostRenderer,
+    CursorOnlyDrawInputs, FrameDrawInputs, PaneBackground, SceneImages, TerminalRenderer,
+    WindowPostRenderer,
 };
 pub use image_geometry::{
     CellGrid, ImageDrawEntry, ImageLayerRanges, ImageVertsInput, ScreenRows, build_image_verts,

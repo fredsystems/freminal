@@ -16,6 +16,7 @@
 //! functions that are fully testable without a GL context.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use conv2::{ApproxFrom, ConvUtil, ValueFrom};
 use tracing::{debug, error};
@@ -147,6 +148,19 @@ impl PaneBackground {
     }
 }
 
+/// The images a frame draws: the snapshot's own shared images, which are never
+/// changed here, and the frame each animated one is showing.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneImages<'a> {
+    /// The images visible in the snapshot, keyed by image id.
+    pub snap_images: &'a std::collections::HashMap<u64, Arc<InlineImage>>,
+    /// For an animated image, the pixel buffer of the frame the GUI's playback
+    /// clock selected, by image id. An image with no entry shows its own
+    /// `pixels`. This is how the selected frame reaches the texture upload
+    /// without the shared image being altered.
+    pub selected_pixels: &'a std::collections::HashMap<u64, Arc<Vec<u8>>>,
+}
+
 /// Everything one full pane draw reads that is not a GL handle: the
 /// pre-built vertex buffers, the images and the colours they resolve
 /// through, the viewport and cell geometry, and the background settings.
@@ -172,8 +186,8 @@ pub struct FrameDrawInputs<'a> {
     pub image_draw_order: &'a [ImageDrawEntry],
     /// The ranges of `image_draw_order` each image pass draws.
     pub image_layers: &'a ImageLayerRanges,
-    /// The images visible in this snapshot, keyed by image id.
-    pub snap_images: &'a std::collections::HashMap<u64, InlineImage>,
+    /// The images visible in this snapshot and the frame each shows.
+    pub images: SceneImages<'a>,
     /// The screen `snap_images` belongs to. The texture cache is keyed by
     /// screen and id, so a switch to the other screen never reuses the
     /// textures of the screen that was showing.
@@ -441,19 +455,20 @@ struct ImageUpload<'a> {
 /// unchanged behaviour. Only a palette-indexed image allocates, and only on
 /// the frames its texture is actually (re)uploaded.
 fn prepare_image_upload<'a>(
-    img: &'a InlineImage,
-    pixels_ptr: usize,
+    img: &InlineImage,
+    pixels: &'a Arc<Vec<u8>>,
     palette: &ImagePalette,
 ) -> Option<ImageUpload<'a>> {
+    let pixels_ptr = Arc::as_ptr(pixels).addr();
     if !img.pixel_format.is_indexed() {
         return Some(ImageUpload {
-            rgba: Cow::Borrowed(img.pixels.as_slice()),
+            rgba: Cow::Borrowed(pixels.as_slice()),
             pixels_ptr,
             colors: TextureColors::Direct,
         });
     }
 
-    let resolved = resolve_indexed(&img.pixels, img.pixel_format, palette.colors());
+    let resolved = resolve_indexed(pixels, img.pixel_format, palette.colors());
     let expected = usize::value_from(img.width_px)
         .ok()?
         .checked_mul(usize::value_from(img.height_px).ok()?)?
@@ -1022,7 +1037,7 @@ impl TerminalRenderer {
             image_verts,
             image_draw_order,
             image_layers,
-            snap_images,
+            images,
             active_screen,
             image_colors,
             viewport_width,
@@ -1068,10 +1083,9 @@ impl TerminalRenderer {
 
         // 1b. Sync image textures (upload new, evict stale).
         #[cfg(feature = "frame-profiling")]
-        let image_texture_bytes =
-            self.sync_image_textures(gl, active_screen, snap_images, image_colors);
+        let image_texture_bytes = self.sync_image_textures(gl, active_screen, images, image_colors);
         #[cfg(not(feature = "frame-profiling"))]
-        self.sync_image_textures(gl, active_screen, snap_images, image_colors);
+        self.sync_image_textures(gl, active_screen, images, image_colors);
 
         // 2. Upload pre-built vertex data using orphan-then-write.
         //
@@ -1449,7 +1463,8 @@ impl TerminalRenderer {
     ///   though their pixels did not (a theme switch, an OSC 4/10/11/12/17/19
     ///   change). Direct-colour images are unaffected by `palette`.
     /// - Animated images whose GUI-selected frame changed are
-    ///   detected via `Arc` pointer identity on `img.pixels` and re-uploaded:
+    ///   detected via `Arc` pointer identity on the selected frame's pixels
+    ///   (`selected_pixels`, else the image's own `pixels`) and re-uploaded:
     ///   via `tex_sub_image_2d` when the frame's dimensions are unchanged
     ///   (the common case — animation frames share the root frame's size),
     ///   or by deleting and recreating the texture when dimensions differ.
@@ -1465,9 +1480,13 @@ impl TerminalRenderer {
         &mut self,
         gl: &Gl<'_>,
         screen: BufferType,
-        snap_images: &std::collections::HashMap<u64, InlineImage>,
+        images: SceneImages<'_>,
         palette: &ImagePalette,
     ) -> u64 {
+        let SceneImages {
+            snap_images,
+            selected_pixels,
+        } = images;
         // Delete textures for images no longer in the visible snapshot, and
         // every texture of the screen that is not showing.
         self.image_textures.retain(|key, tex| {
@@ -1485,7 +1504,8 @@ impl TerminalRenderer {
             // Pointer identity of the currently-selected frame's pixel
             // buffer. Used only for equality comparison — never
             // dereferenced.
-            let cur_ptr = std::sync::Arc::as_ptr(&img.pixels).addr();
+            let pixels = selected_pixels.get(id).unwrap_or(&img.pixels);
+            let cur_ptr = Arc::as_ptr(pixels).addr();
             let wanted_colors = TextureColors::wanted(img.pixel_format, palette);
 
             let up_to_date = self.image_textures.get(&key).is_some_and(|existing| {
@@ -1503,7 +1523,7 @@ impl TerminalRenderer {
             // driver would read past its end). It is resolved first, and an
             // image whose resolved size is not `width * height * 4` is not
             // uploaded at all.
-            let Some(upload) = prepare_image_upload(img, cur_ptr, palette) else {
+            let Some(upload) = prepare_image_upload(img, pixels, palette) else {
                 debug!(
                     "skipping texture upload for image {id}: {:?} pixels do not match {}x{}",
                     img.pixel_format, img.width_px, img.height_px
@@ -3620,7 +3640,7 @@ mod upload_byte_attribution_tests {
 
     use super::{
         BufferType, CursorOnlyDrawInputs, FrameDrawInputs, GlyphAtlas, ImageDrawEntry, ImageKey,
-        ImageLayerRanges, ImagePalette, InlineImage, PaneBackground, TerminalRenderer,
+        ImageLayerRanges, ImagePalette, InlineImage, PaneBackground, SceneImages, TerminalRenderer,
     };
     use crate::gui::renderer::gl_facade::Gl;
     use crate::gui::renderer::gl_facade::recording::GlCallPayload;
@@ -3630,6 +3650,10 @@ mod upload_byte_attribution_tests {
     use freminal_terminal_emulator::{AnimationControl, ImageLayer, ImageUsageHint};
     use std::collections::HashMap;
     use std::sync::Arc;
+
+    /// No animated image: every image draws its own pixels.
+    static NO_SELECTED_PIXELS: std::sync::LazyLock<HashMap<u64, Arc<Vec<u8>>>> =
+        std::sync::LazyLock::new(HashMap::new);
 
     /// A fully opaque pane background with no OSC 11 override.
     const fn opaque_without_base_fill() -> PaneBackground {
@@ -3677,12 +3701,18 @@ mod upload_byte_attribution_tests {
         }
     }
 
+    /// Add `img` to `images` under `id`, behind the `Arc` the snapshot's image
+    /// map holds.
+    fn put_image(images: &mut HashMap<u64, Arc<InlineImage>>, id: u64, img: InlineImage) {
+        images.insert(id, Arc::new(img));
+    }
+
     /// A [`FrameDrawInputs`] holding no vertex data, no draw order and a
     /// fixed 800x600 viewport of 10x20 cells over an opaque background with
     /// no base fill, drawing `snap_images` through `image_colors`. Each test
     /// overrides only the fields it varies, with struct-update syntax.
     fn base_inputs<'a>(
-        snap_images: &'a HashMap<u64, InlineImage>,
+        snap_images: &'a HashMap<u64, Arc<InlineImage>>,
         image_colors: &'a ImagePalette,
     ) -> FrameDrawInputs<'a> {
         FrameDrawInputs {
@@ -3692,7 +3722,10 @@ mod upload_byte_attribution_tests {
             image_verts: &[],
             image_draw_order: &[],
             image_layers: &ImageLayerRanges::EMPTY,
-            snap_images,
+            images: SceneImages {
+                snap_images,
+                selected_pixels: &NO_SELECTED_PIXELS,
+            },
             active_screen: BufferType::Primary,
             image_colors,
             viewport_width: 800,
@@ -3750,7 +3783,7 @@ mod upload_byte_attribution_tests {
         let bg_instances = vec![1.0_f32; 8]; // 32 bytes
         let deco_verts = vec![2.0_f32; 6]; // 24 bytes
         let fg_instances = vec![3.0_f32; 4]; // 16 bytes
-        let snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
         let colors = ImagePalette::default();
 
         let uploads = draw(
@@ -3795,10 +3828,10 @@ mod upload_byte_attribution_tests {
             layer: ImageLayer::AboveText,
         }];
         let image_layers = ImageLayerRanges::of_sorted(&image_draw_order);
-        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
         let img = make_test_image(7, 4, 4); // 4*4*4 = 64 bytes
         let expected_image_texture_bytes = img.pixels.len().value_as::<u64>().unwrap_or(0);
-        snap_images.insert(7, img);
+        put_image(&mut snap_images, 7, img);
 
         let colors = ImagePalette::default();
 
@@ -3852,7 +3885,7 @@ mod upload_byte_attribution_tests {
         gl: &Gl<'_>,
         renderer: &mut TerminalRenderer,
         atlas: &mut GlyphAtlas,
-        snap_images: &HashMap<u64, InlineImage>,
+        snap_images: &HashMap<u64, Arc<InlineImage>>,
         colors: &ImagePalette,
     ) -> super::UploadByteCounts {
         draw(
@@ -3874,7 +3907,7 @@ mod upload_byte_attribution_tests {
         gl: &Gl<'_>,
         renderer: &mut TerminalRenderer,
         atlas: &mut GlyphAtlas,
-        snap_images: &HashMap<u64, InlineImage>,
+        snap_images: &HashMap<u64, Arc<InlineImage>>,
         colors: &ImagePalette,
     ) -> super::UploadByteCounts {
         draw_images_on_screen(
@@ -3893,7 +3926,7 @@ mod upload_byte_attribution_tests {
         renderer: &mut TerminalRenderer,
         atlas: &mut GlyphAtlas,
         screen: BufferType,
-        snap_images: &HashMap<u64, InlineImage>,
+        snap_images: &HashMap<u64, Arc<InlineImage>>,
         colors: &ImagePalette,
     ) -> super::UploadByteCounts {
         let mut ids: Vec<u64> = snap_images.keys().copied().collect();
@@ -3975,16 +4008,18 @@ mod upload_byte_attribution_tests {
 
         let (gl, mut renderer) = init_renderer();
         let palette = marker_palette((9, 9, 9));
-        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
-        snap_images.insert(
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(
+            &mut snap_images,
             1,
             make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
         );
-        snap_images.insert(
+        put_image(
+            &mut snap_images,
             2,
             make_indexed_test_image(2, 4, 4, ImagePixelFormat::IndexedAlpha16),
         );
-        snap_images.insert(3, make_test_image(3, 4, 4));
+        put_image(&mut snap_images, 3, make_test_image(3, 4, 4));
 
         let mut atlas = GlyphAtlas::new(32, 128);
         let uploads =
@@ -4010,8 +4045,9 @@ mod upload_byte_attribution_tests {
 
         let (gl, mut renderer) = init_renderer();
         let palette = marker_palette((9, 9, 9));
-        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
-        snap_images.insert(
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(
+            &mut snap_images,
             1,
             make_indexed_test_image(1, 8, 6, ImagePixelFormat::Indexed8),
         );
@@ -4038,8 +4074,8 @@ mod upload_byte_attribution_tests {
         // 8x8 declared, but only 10 index bytes: resolving would give 40
         // bytes where the texture upload reads 256.
         malformed.pixels = Arc::new(vec![0u8; 10]);
-        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
-        snap_images.insert(1, malformed);
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut snap_images, 1, malformed);
 
         let mut atlas = GlyphAtlas::new(32, 128);
         let uploads =
@@ -4056,8 +4092,9 @@ mod upload_byte_attribution_tests {
         use freminal_terminal_emulator::ImagePixelFormat;
 
         let (gl, mut renderer) = init_renderer();
-        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
-        snap_images.insert(
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(
+            &mut snap_images,
             1,
             make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
         );
@@ -4111,8 +4148,8 @@ mod upload_byte_attribution_tests {
     #[test]
     fn a_direct_rgba_image_is_not_reuploaded_when_the_palette_changes() {
         let (gl, mut renderer) = init_renderer();
-        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
-        snap_images.insert(1, make_test_image(1, 4, 4));
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut snap_images, 1, make_test_image(1, 4, 4));
         let mut atlas = GlyphAtlas::new(32, 128);
 
         let mut palette = marker_palette((9, 9, 9));
@@ -4137,8 +4174,8 @@ mod upload_byte_attribution_tests {
 
         let (gl, mut renderer) = init_renderer();
         let palette = marker_palette((9, 9, 9));
-        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
-        snap_images.insert(1, make_test_image(1, 4, 4));
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut snap_images, 1, make_test_image(1, 4, 4));
         let mut atlas = GlyphAtlas::new(32, 128);
         let first =
             draw_images_after_priming(&gl, &mut renderer, &mut atlas, &snap_images, &palette);
@@ -4149,7 +4186,8 @@ mod upload_byte_attribution_tests {
         if let Some(state) = gl.recorded() {
             state.clear();
         }
-        snap_images.insert(
+        put_image(
+            &mut snap_images,
             1,
             make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
         );
@@ -4175,8 +4213,8 @@ mod upload_byte_attribution_tests {
         let palette = ImagePalette::default();
         let mut atlas = GlyphAtlas::new(32, 128);
 
-        let mut primary: HashMap<u64, InlineImage> = HashMap::new();
-        primary.insert(1, filled_test_image(1, 1));
+        let mut primary: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut primary, 1, filled_test_image(1, 1));
         let first = draw_images_on_screen(
             &gl,
             &mut renderer,
@@ -4193,8 +4231,8 @@ mod upload_byte_attribution_tests {
         if let Some(state) = gl.recorded() {
             state.clear();
         }
-        let mut alternate: HashMap<u64, InlineImage> = HashMap::new();
-        alternate.insert(1, filled_test_image(1, 2));
+        let mut alternate: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut alternate, 1, filled_test_image(1, 2));
         let second = draw_images_on_screen(
             &gl,
             &mut renderer,
@@ -4222,8 +4260,8 @@ mod upload_byte_attribution_tests {
         let palette = ImagePalette::default();
         let mut atlas = GlyphAtlas::new(32, 128);
 
-        let mut images: HashMap<u64, InlineImage> = HashMap::new();
-        images.insert(1, filled_test_image(1, 3));
+        let mut images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut images, 1, filled_test_image(1, 3));
         draw_images_on_screen(
             &gl,
             &mut renderer,
@@ -4259,9 +4297,9 @@ mod upload_byte_attribution_tests {
         let (gl, mut renderer) = init_renderer();
         let palette = ImagePalette::default();
         let mut atlas = GlyphAtlas::new(32, 128);
-        let mut images: HashMap<u64, InlineImage> = HashMap::new();
-        images.insert(1, filled_test_image(1, 4));
-        images.insert(2, filled_test_image(2, 5));
+        let mut images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(&mut images, 1, filled_test_image(1, 4));
+        put_image(&mut images, 2, filled_test_image(2, 5));
 
         for screen in [
             BufferType::Primary,
@@ -4291,8 +4329,9 @@ mod upload_byte_attribution_tests {
 
         let (gl, mut renderer) = init_renderer();
         let palette = marker_palette((9, 9, 9));
-        let mut snap_images: HashMap<u64, InlineImage> = HashMap::new();
-        snap_images.insert(
+        let mut snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
+        put_image(
+            &mut snap_images,
             1,
             make_indexed_test_image(1, 4, 4, ImagePixelFormat::Indexed8),
         );
@@ -4315,7 +4354,7 @@ mod upload_byte_attribution_tests {
     fn a_second_call_reuses_the_atlas_and_a_dirty_procedural_glyph_takes_the_exact_subrect_path() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(64, 256);
-        let snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
         let colors = ImagePalette::default();
 
         // First call consumes the atlas's initial `full_reupload` flag.
@@ -4369,7 +4408,7 @@ mod upload_byte_attribution_tests {
     fn the_orphan_allocation_call_is_never_folded_into_the_reported_transfer() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(32, 128);
-        let snap_images: HashMap<u64, InlineImage> = HashMap::new();
+        let snap_images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
         let colors = ImagePalette::default();
 
         // Consume the atlas's full-reupload flag first so this test's own
@@ -4671,7 +4710,7 @@ mod image_upload_tests {
     #[test]
     fn an_indexed8_image_resolves_each_index_through_the_palette() {
         let img = image(2, 2, ImagePixelFormat::Indexed8, vec![0, 248, 252, 254]);
-        let upload = prepare_image_upload(&img, 0, &palette((9, 8, 7))).unwrap();
+        let upload = prepare_image_upload(&img, &img.pixels, &palette((9, 8, 7))).unwrap();
         assert_eq!(
             upload.rgba.as_ref(),
             [
@@ -4687,14 +4726,14 @@ mod image_upload_tests {
     #[test]
     fn an_indexed_alpha16_image_keeps_the_stored_alpha() {
         let img = image(2, 1, ImagePixelFormat::IndexedAlpha16, vec![5, 10, 248, 0]);
-        let upload = prepare_image_upload(&img, 0, &palette((9, 8, 7))).unwrap();
+        let upload = prepare_image_upload(&img, &img.pixels, &palette((9, 8, 7))).unwrap();
         assert_eq!(upload.rgba.as_ref(), [5, 1, 2, 10, 200, 1, 2, 0]);
     }
 
     #[test]
     fn a_direct_image_borrows_its_pixels_without_copying() {
         let img = image(1, 1, ImagePixelFormat::Rgba8, vec![1, 2, 3, 4]);
-        let upload = prepare_image_upload(&img, 0, &palette((9, 8, 7))).unwrap();
+        let upload = prepare_image_upload(&img, &img.pixels, &palette((9, 8, 7))).unwrap();
         assert!(matches!(upload.rgba, Cow::Borrowed(_)));
         assert!(std::ptr::eq(upload.rgba.as_ref(), img.pixels.as_slice()));
         assert_eq!(upload.colors, TextureColors::Direct);
@@ -4703,9 +4742,9 @@ mod image_upload_tests {
     #[test]
     fn an_indexed_image_with_the_wrong_pixel_count_has_no_upload() {
         let short = image(4, 4, ImagePixelFormat::Indexed8, vec![0; 15]);
-        assert!(prepare_image_upload(&short, 0, &palette((9, 8, 7))).is_none());
+        assert!(prepare_image_upload(&short, &short.pixels, &palette((9, 8, 7))).is_none());
         let long = image(4, 4, ImagePixelFormat::IndexedAlpha16, vec![0; 34]);
-        assert!(prepare_image_upload(&long, 0, &palette((9, 8, 7))).is_none());
+        assert!(prepare_image_upload(&long, &long.pixels, &palette((9, 8, 7))).is_none());
     }
 
     #[test]

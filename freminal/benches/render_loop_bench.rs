@@ -1990,7 +1990,7 @@ fn bench_image_animation_tick(c: &mut Criterion) {
     const EXTRA_FRAMES: usize = 9; // frame_count() == 10
     const GAP_MS: u32 = 40;
 
-    let mut images: HashMap<u64, InlineImage> = HashMap::new();
+    let mut images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
     for id in 1..=NUM_IMAGES {
         let frames = (0..EXTRA_FRAMES)
             .map(|_| ImageFrame {
@@ -2001,7 +2001,7 @@ fn bench_image_animation_tick(c: &mut Criterion) {
             .collect();
         images.insert(
             id,
-            InlineImage {
+            Arc::new(InlineImage {
                 id,
                 pixels: Arc::new(vec![0u8; 4]),
                 pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
@@ -2015,7 +2015,7 @@ fn bench_image_animation_tick(c: &mut Criterion) {
                     ..AnimationControl::default()
                 },
                 usage_hint: ImageUsageHint::Persistent,
-            },
+            }),
         );
     }
 
@@ -2059,11 +2059,11 @@ fn bench_build_image_verts(c: &mut Criterion) {
     const CELL_WIDTH: u32 = 8;
     const CELL_HEIGHT: u32 = 16;
 
-    let mut images: HashMap<u64, InlineImage> = HashMap::new();
+    let mut images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
     for id in 1..=NUM_IMAGES {
         images.insert(
             id,
-            InlineImage {
+            Arc::new(InlineImage {
                 id,
                 pixels: Arc::new(vec![0u8; 4]),
                 pixel_format: freminal_terminal_emulator::ImagePixelFormat::Rgba8,
@@ -2073,7 +2073,7 @@ fn bench_build_image_verts(c: &mut Criterion) {
                 root_gap_ms: 0,
                 animation: AnimationControl::default(),
                 usage_hint: ImageUsageHint::Persistent,
-            },
+            }),
         );
     }
 

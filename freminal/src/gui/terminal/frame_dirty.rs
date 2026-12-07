@@ -2607,7 +2607,7 @@ mod evaluate_frame_dirty_state_tests {
             usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
+        images.insert(1, Arc::new(image));
         snap.images = Arc::new(images);
         let cache = settled_cache(&snap, true, solid());
 
@@ -2680,7 +2680,7 @@ mod evaluate_frame_dirty_state_tests {
             usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
+        images.insert(1, Arc::new(image));
         snap.images = Arc::new(images);
 
         let mut cache = settled_cache(&snap, true, solid());
@@ -3496,7 +3496,7 @@ mod evaluate_frame_dirty_state_tests {
             usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
+        images.insert(1, Arc::new(image));
         snap.images = Arc::new(images);
         let cache = settled_cache(&snap, true, solid());
         let mut view_state = ViewState::new();
@@ -3554,7 +3554,7 @@ mod evaluate_frame_dirty_state_tests {
             usage_hint: ImageUsageHint::Persistent,
         };
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
+        images.insert(1, Arc::new(image));
         snap.images = Arc::new(images);
 
         let mut cache = settled_cache(&snap, true, solid());
@@ -3609,7 +3609,7 @@ mod evaluate_frame_dirty_state_tests {
         let image = still_image(format);
         let ptr = Arc::as_ptr(&image.pixels).addr();
         let mut images = std::collections::HashMap::new();
-        images.insert(1, image);
+        images.insert(1, Arc::new(image));
         snap.images = Arc::new(images);
         let mut cache = settled_cache(&snap, true, solid());
         cache
@@ -3669,10 +3669,10 @@ mod evaluate_frame_dirty_state_tests {
         let mut images = std::collections::HashMap::new();
         images.insert(
             1,
-            InlineImage {
+            Arc::new(InlineImage {
                 pixels: Arc::new(vec![9u8; 4]),
                 ..still_image(ImagePixelFormat::Rgba8)
-            },
+            }),
         );
         switched.images = Arc::new(images);
         let mut view_state = ViewState::new();

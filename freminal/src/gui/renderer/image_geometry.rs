@@ -31,6 +31,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use conv2::{ApproxFrom, ValueFrom};
 use freminal_common::buffer_states::row_number::RowNumber;
@@ -145,7 +146,7 @@ pub struct ImageVertsInput<'a> {
     /// The snapshot's Unicode placeholder runs.
     pub runs: &'a [PlaceholderRun],
     /// The images the entries name, by image id.
-    pub images: &'a HashMap<u64, InlineImage>,
+    pub images: &'a HashMap<u64, Arc<InlineImage>>,
     /// The snapshot-to-screen row mapping.
     pub rows: &'a ScreenRows<'a>,
     /// The pane's cell grid.
@@ -672,7 +673,6 @@ mod tests {
         AnimationControl, ImageLayer, ImagePixelFormat, ImageUsageHint, PlacementInstance,
         PlacementSize, PlacementsGeneration, RowClip, SubCellOffset,
     };
-    use std::sync::Arc;
 
     const CELL_W: u32 = 8;
     const CELL_H: u32 = 16;
@@ -705,8 +705,8 @@ mod tests {
         }
     }
 
-    fn images(list: &[InlineImage]) -> HashMap<u64, InlineImage> {
-        list.iter().map(|i| (i.id, i.clone())).collect()
+    fn images(list: &[InlineImage]) -> HashMap<u64, Arc<InlineImage>> {
+        list.iter().map(|i| (i.id, Arc::new(i.clone()))).collect()
     }
 
     /// A placement of image `image_id` whose origin is `row` rows below the
@@ -763,7 +763,7 @@ mod tests {
     fn build_with(
         placements: &[ResolvedPlacement],
         runs: &[PlaceholderRun],
-        images: &HashMap<u64, InlineImage>,
+        images: &HashMap<u64, Arc<InlineImage>>,
         window_rows: usize,
         screen_row_of: &dyn Fn(i64) -> Option<i64>,
         grid: CellGrid,
@@ -794,7 +794,7 @@ mod tests {
     fn build(
         placements: &[ResolvedPlacement],
         runs: &[PlaceholderRun],
-        images: &HashMap<u64, InlineImage>,
+        images: &HashMap<u64, Arc<InlineImage>>,
     ) -> (Vec<f32>, Vec<ImageDrawEntry>) {
         build_with(placements, runs, images, GRID.rows, &Some, GRID)
     }

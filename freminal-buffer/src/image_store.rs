@@ -626,7 +626,11 @@ pub struct SubCellOffset {
 /// explicit delete, or by quota eviction.
 #[derive(Debug, Clone)]
 pub struct ImageStore {
-    images: HashMap<u64, InlineImage>,
+    /// Each image is shared: a snapshot and the GUI hold the same `Arc`, so
+    /// handing an image out copies a pointer, never its frames. An edit builds
+    /// a new image and replaces the entry, so a holder of the old `Arc` keeps
+    /// the data it was given.
+    images: HashMap<u64, Arc<InlineImage>>,
 
     /// Byte budget for animation frames 2..N across every stored image.
     /// Defaults to [`KITTY_IMAGE_ANIM_QUOTA_BYTES`].
@@ -722,19 +726,37 @@ impl ImageStore {
     pub fn insert(&mut self, image: InlineImage) {
         let id = image.id;
         self.account_added(&image);
-        if let Some(replaced) = self.images.insert(id, image) {
+        if let Some(replaced) = self.images.insert(id, Arc::new(image)) {
             self.account_removed(&replaced);
         }
         // Stamp/refresh the insertion sequence (a replace refreshes age — the
         // image was just (re)transmitted, so it is "newest").
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.wrapping_add(1);
-        self.seq.insert(id, seq);
+        self.stamp_age(id);
         // Protect the just-inserted image from immediate eviction: it is
         // still "unplaced" until the caller (`Buffer::place_image`) records
         // its placement, and the victim picker prefers unplaced images.
         // Without this, a store already full of placed images could evict `id`
         // before its placement exists, leaving it pointing at missing data.
+        self.enforce_quota_protecting(Some(id));
+    }
+
+    /// Make `id` the newest image for LRU age ordering.
+    fn stamp_age(&mut self, id: u64) {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.seq.insert(id, seq);
+    }
+
+    /// Record that the stored image `id` was used again (a kitty `a=p` of an
+    /// image transmitted earlier): it becomes the newest image for LRU age
+    /// ordering, and the base quota is enforced with it protected, exactly as
+    /// after [`Self::insert`] but without replacing its data. Does nothing if
+    /// no image with that id is stored.
+    pub fn touch(&mut self, id: u64) {
+        if !self.images.contains_key(&id) {
+            return;
+        }
+        self.stamp_age(id);
         self.enforce_quota_protecting(Some(id));
     }
 
@@ -858,7 +880,7 @@ impl ImageStore {
         let stored = self
             .images
             .get(&image.id)
-            .map_or(0, InlineImage::animation_bytes);
+            .map_or(0, |stored| stored.animation_bytes());
         let projected = current
             .saturating_sub(stored)
             .saturating_add(image.animation_bytes());
@@ -877,7 +899,7 @@ impl ImageStore {
             return false;
         };
         let (base, animation) = (image.pixels.len(), image.animation_bytes());
-        let replaced = std::mem::replace(slot, image);
+        let replaced = std::mem::replace(slot, Arc::new(image));
         self.account_removed(&replaced);
         self.base_bytes = self.base_bytes.saturating_add(base);
         self.animation_total = self.animation_total.saturating_add(animation);
@@ -911,6 +933,16 @@ impl ImageStore {
     /// Look up an image by ID.
     #[must_use]
     pub fn get(&self, id: u64) -> Option<&InlineImage> {
+        self.images.get(&id).map(AsRef::as_ref)
+    }
+
+    /// Look up an image by ID as the shared handle the store keeps.
+    ///
+    /// Cloning the handle shares the image's data; the store never changes an
+    /// image behind a handle (an edit replaces the entry), so a holder keeps
+    /// the data it saw.
+    #[must_use]
+    pub fn get_shared(&self, id: u64) -> Option<&Arc<InlineImage>> {
         self.images.get(&id)
     }
 
@@ -919,7 +951,7 @@ impl ImageStore {
     /// The one way image data is freed apart from quota eviction: the buffer
     /// calls it when an image has no placement left and the client cannot name
     /// it, and the kitty delete family calls it for an uppercase delete.
-    pub fn remove(&mut self, id: u64) -> Option<InlineImage> {
+    pub fn remove(&mut self, id: u64) -> Option<Arc<InlineImage>> {
         let removed = self.images.remove(&id);
         if let Some(image) = &removed {
             self.account_removed(image);
@@ -1048,7 +1080,7 @@ impl ImageStore {
     }
 
     /// Iterate over all images.
-    pub fn iter(&self) -> impl Iterator<Item = (&u64, &InlineImage)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&u64, &Arc<InlineImage>)> {
         self.images.iter()
     }
 
@@ -2319,6 +2351,69 @@ mod tests {
         // Replacing an id that is not stored stores nothing and counts nothing.
         assert!(!store.replace_image(make_test_image_with_frame(9, 500, 500)));
         assert_totals(&store, 260, 90);
+    }
+
+    #[test]
+    fn get_shared_hands_out_the_stored_arc() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image(1, 2, 2));
+
+        let first = Arc::clone(store.get_shared(1).unwrap());
+        let second = store.get_shared(1).unwrap();
+
+        assert!(Arc::ptr_eq(&first, second), "no copy per lookup");
+        assert!(std::ptr::eq(store.get(1).unwrap(), Arc::as_ptr(&first)));
+        assert!(store.get_shared(9).is_none());
+    }
+
+    #[test]
+    fn an_edit_leaves_an_earlier_handle_with_the_old_data() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_frame(1, 60, 30));
+        let held = Arc::clone(store.get_shared(1).unwrap());
+
+        // A frame edit builds a new image and replaces the entry.
+        let mut edited = store.get(1).unwrap().clone();
+        assert!(edited.set_frame_pixels(2, Arc::new(vec![7u8; 30])));
+        assert!(store.replace_image(edited));
+
+        assert_eq!(held.frames[0].pixels.as_slice(), vec![0u8; 30].as_slice());
+        assert_eq!(
+            store.get(1).unwrap().frames[0].pixels.as_slice(),
+            vec![7u8; 30].as_slice()
+        );
+        assert!(!Arc::ptr_eq(&held, store.get_shared(1).unwrap()));
+        assert_totals(&store, 60, 30);
+    }
+
+    #[test]
+    fn touch_keeps_the_stored_arc_and_totals_and_refreshes_age() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_frame(1, 100, 30)); // oldest
+        store.insert(make_test_image_with_frame(2, 100, 30));
+        let before = Arc::clone(store.get_shared(1).unwrap());
+
+        store.touch(1);
+
+        assert!(
+            Arc::ptr_eq(&before, store.get_shared(1).unwrap()),
+            "touching does not replace the image"
+        );
+        assert_totals(&store, 200, 60);
+
+        // Image 1 is now the newest, so the quota evicts image 2 first.
+        store.enforce_base_quota(150, None);
+        assert!(store.contains(1));
+        assert!(!store.contains(2));
+    }
+
+    #[test]
+    fn touch_of_an_unknown_id_does_nothing() {
+        let mut store = ImageStore::new();
+        store.insert(make_test_image_with_frame(1, 100, 30));
+        store.touch(9);
+        assert_eq!(store.len(), 1);
+        assert_totals(&store, 100, 30);
     }
 
     #[test]

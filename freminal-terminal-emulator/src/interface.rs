@@ -1294,13 +1294,16 @@ impl TerminalEmulator {
     /// Build the image map for the visible window.
     ///
     /// The map holds every image an entry of `image_placements` or a run of
-    /// `placeholder_runs` names, wrapped in `Arc` for cheap snapshot cloning.
+    /// `placeholder_runs` names, as the store's own shared handle: an image is
+    /// never copied, so its frames are shared with the store, and the store
+    /// replaces an edited image rather than changing it, so the snapshot keeps
+    /// the data it was built from.
     /// The common case (no images) returns an empty map with zero allocation.
     fn collect_visible_images(
         &self,
         image_placements: &[ResolvedPlacement],
         placeholder_runs: &[PlaceholderRun],
-    ) -> Arc<HashMap<u64, InlineImage>> {
+    ) -> Arc<HashMap<u64, Arc<InlineImage>>> {
         if placeholder_runs.is_empty() && image_placements.is_empty() {
             return Arc::new(HashMap::new());
         }
@@ -1308,14 +1311,14 @@ impl TerminalEmulator {
         // Collect only the images a listed placement or a run names so the
         // snapshot doesn't grow without bound.
         let image_store = self.internal.handler.buffer().image_store();
-        let mut img_map: HashMap<u64, InlineImage> = HashMap::new();
+        let mut img_map: HashMap<u64, Arc<InlineImage>> = HashMap::new();
         let listed_ids = image_placements.iter().map(|p| p.image_id);
         let run_ids = placeholder_runs.iter().map(|run| run.image_id);
         for id in listed_ids.chain(run_ids) {
             if let std::collections::hash_map::Entry::Vacant(entry) = img_map.entry(id)
-                && let Some(img) = image_store.get(id)
+                && let Some(img) = image_store.get_shared(id)
             {
-                entry.insert(img.clone());
+                entry.insert(Arc::clone(img));
             }
         }
 
@@ -2230,6 +2233,92 @@ mod tests {
         // depending on whether the image was successfully decoded and placed.
         // We primarily verify the code path doesn't panic.
         let _ = snap.images;
+    }
+
+    // ── snapshot image sharing ──────────────────────────────────────────────
+
+    /// Send one kitty graphics command carrying a single transparent RGBA
+    /// pixel (`AAAAAA==` is four zero bytes in base64).
+    fn send_kitty_pixel(emu: &mut TerminalEmulator, control: &str) {
+        let command = format!("\x1b_G{control},f=32,s=1,v=1;AAAAAA==\x1b\\");
+        emu.handle_incoming_data(command.as_bytes());
+    }
+
+    /// The store's shared handle for image `id`.
+    fn stored_image(emu: &TerminalEmulator, id: u64) -> Arc<InlineImage> {
+        Arc::clone(
+            emu.internal
+                .handler
+                .buffer()
+                .image_store()
+                .get_shared(id)
+                .expect("the image is stored"),
+        )
+    }
+
+    #[test]
+    fn snapshot_images_are_the_stores_own_arcs() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=T,i=5");
+
+        let first = emu.build_snapshot();
+        let stored = stored_image(&emu, 5);
+        assert!(
+            Arc::ptr_eq(&stored, &first.images[&5]),
+            "the snapshot shares the store's image, not a copy"
+        );
+
+        // Nothing changed, so a second snapshot shares the same image too.
+        let second = emu.build_snapshot();
+        assert!(Arc::ptr_eq(&first.images[&5], &second.images[&5]));
+    }
+
+    #[test]
+    fn a_frame_edit_after_a_snapshot_does_not_change_that_snapshot() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=T,i=5");
+        let before = emu.build_snapshot();
+        assert!(before.images[&5].frames.is_empty());
+
+        // Adding a frame edits the stored image.
+        send_kitty_pixel(&mut emu, "a=f,i=5");
+        let after = emu.build_snapshot();
+
+        assert!(
+            before.images[&5].frames.is_empty(),
+            "the earlier snapshot keeps the data it was built from"
+        );
+        assert_eq!(
+            after.images[&5].frames.len(),
+            1,
+            "the next one sees the edit"
+        );
+        assert!(!Arc::ptr_eq(&before.images[&5], &after.images[&5]));
+    }
+
+    #[test]
+    fn putting_a_stored_image_does_not_replace_it() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=t,i=5");
+        let before = stored_image(&emu, 5);
+        let animation_bytes = emu
+            .internal
+            .handler
+            .buffer()
+            .image_store()
+            .animation_bytes();
+        let images = emu.internal.handler.buffer().image_store().len();
+
+        emu.handle_incoming_data(b"\x1b_Ga=p,i=5\x1b\\");
+
+        let buffer = emu.internal.handler.buffer();
+        assert_eq!(buffer.placements().len(), 1, "the put placed the image");
+        assert!(
+            Arc::ptr_eq(&before, buffer.image_store().get_shared(5).unwrap()),
+            "a=p places the stored image without storing it again"
+        );
+        assert_eq!(buffer.image_store().animation_bytes(), animation_bytes);
+        assert_eq!(buffer.image_store().len(), images);
     }
 
     // ── build_snapshot: blink detection ──────────────────────────────────────

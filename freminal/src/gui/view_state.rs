@@ -1666,14 +1666,14 @@ impl ViewState {
     pub fn tick_image_animations(
         &mut self,
         screen: BufferType,
-        images: &HashMap<u64, InlineImage>,
+        images: &HashMap<u64, Arc<InlineImage>>,
     ) -> ImageAnimationTick {
         let now = Instant::now();
 
         // Prune clocks for images that vanished, are no longer animated, or
         // belong to the screen that is not showing.
         self.image_anim_clocks.retain(|key, _| {
-            key.screen == screen && images.get(&key.id).is_some_and(InlineImage::is_animated)
+            key.screen == screen && images.get(&key.id).is_some_and(|img| img.is_animated())
         });
 
         let mut changed = Vec::new();
@@ -4181,7 +4181,10 @@ mod tests {
 
         // The primary screen's image 1 is on frame 3 with one loop done.
         let mut primary_images = HashMap::new();
-        primary_images.insert(1, anim_image(1, 4, 40, AnimationRunMode::Running, 1));
+        primary_images.insert(
+            1,
+            Arc::new(anim_image(1, 4, 40, AnimationRunMode::Running, 1)),
+        );
         vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 1);
         vs.tick_image_animations(BufferType::Primary, &primary_images);
         assert_eq!(vs.selected_frame(BufferType::Primary, 1), 3);
@@ -4190,7 +4193,10 @@ mod tests {
         // Switch to the alternate screen, whose image 1 is another animation:
         // it starts from its own, fresh clock, and the primary's is gone.
         let mut alternate_images = HashMap::new();
-        alternate_images.insert(1, anim_image(1, 6, 40, AnimationRunMode::Running, 1));
+        alternate_images.insert(
+            1,
+            Arc::new(anim_image(1, 6, 40, AnimationRunMode::Running, 1)),
+        );
         vs.tick_image_animations(BufferType::Alternate, &alternate_images);
         assert_eq!(
             vs.selected_frame(BufferType::Alternate, 1),
@@ -4235,7 +4241,10 @@ mod tests {
         let mut vs = ViewState::new();
         vs.seed_anim_clock_for_test(1, 3, Duration::ZERO, 1);
         let mut images = HashMap::new();
-        images.insert(1, anim_image(1, 4, 40, AnimationRunMode::Running, 1));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 4, 40, AnimationRunMode::Running, 1)),
+        );
 
         vs.tick_image_animations(BufferType::Alternate, &images);
 
@@ -4246,7 +4255,10 @@ mod tests {
     fn tick_still_image_is_noop() {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
-        images.insert(1, anim_image(1, 0, 40, AnimationRunMode::Running, 1));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 0, 40, AnimationRunMode::Running, 1)),
+        );
 
         let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
@@ -4270,7 +4282,10 @@ mod tests {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
         // 3 total frames (root + 2 extra), 40ms gap each.
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Running, 1));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::Running, 1)),
+        );
         // The clock started at frame 1 100ms ago, two whole gaps. A tick
         // takes one step, not two: there is no catch-up.
         vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(100), 0);
@@ -4292,7 +4307,10 @@ mod tests {
     fn tick_advances_exactly_one_gapful_frame_however_far_behind() {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
-        images.insert(1, anim_image(1, 9, 40, AnimationRunMode::Running, 1));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 9, 40, AnimationRunMode::Running, 1)),
+        );
         // Many hundreds of gaps behind, as after a long suspend.
         vs.seed_anim_clock_for_test(1, 1, Duration::from_secs(30), 0);
 
@@ -4321,7 +4339,10 @@ mod tests {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
         // 3 total frames, infinite loop (loop_count = 1).
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Running, 1));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::Running, 1)),
+        );
         // Seed at the LAST frame (3), started just over one gap ago so
         // exactly one wrap occurs.
         vs.seed_anim_clock_for_test(1, 3, Duration::from_millis(50), 0);
@@ -4341,7 +4362,10 @@ mod tests {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
         // 3 total frames, finite loop_count = 2 (play 1 full loop then stop).
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Running, 2));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::Running, 2)),
+        );
         // Already completed the one allowed loop (loops_done = 1), sitting at
         // the last frame, started long enough ago that if it were going to
         // advance again it definitely would have.
@@ -4368,7 +4392,10 @@ mod tests {
     fn tick_stopped_holds_current_frame() {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Stopped, 1));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::Stopped, 1)),
+        );
         // Started long enough ago that a running animation would definitely
         // have advanced by now — proving Stopped truly holds.
         vs.seed_anim_clock_for_test(1, 2, Duration::from_secs(10), 0);
@@ -4396,7 +4423,7 @@ mod tests {
         vs.seed_anim_clock_for_test(99, 2, Duration::from_secs(1), 0);
 
         // `images` does not contain id 99 at all.
-        let images: HashMap<u64, InlineImage> = HashMap::new();
+        let images: HashMap<u64, Arc<InlineImage>> = HashMap::new();
         let _ = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(
@@ -4411,7 +4438,10 @@ mod tests {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
         // 3 total frames, RunLoading: waiting for more frames to arrive.
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::RunLoading, 1));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::RunLoading, 1)),
+        );
         vs.seed_anim_clock_for_test(1, 3, Duration::from_secs(1), 0);
 
         let tick = vs.tick_image_animations(BufferType::Primary, &images);
@@ -4431,7 +4461,10 @@ mod tests {
     fn tick_next_due_reflects_remaining_gap() {
         let mut vs = ViewState::new();
         let mut images = HashMap::new();
-        images.insert(1, anim_image(1, 2, 40, AnimationRunMode::Running, 1));
+        images.insert(
+            1,
+            Arc::new(anim_image(1, 2, 40, AnimationRunMode::Running, 1)),
+        );
         // 10ms into a 40ms gap: 30ms remaining, well short of a full step.
         vs.seed_anim_clock_for_test(1, 1, Duration::from_millis(10), 0);
 
@@ -4526,7 +4559,7 @@ mod tests {
 
         // The stored gap shrinks while no control generation changes: the
         // tick must read the stored gap, not a remembered one.
-        images.get_mut(&1).unwrap().root_gap_ms = 5;
+        Arc::make_mut(images.get_mut(&1).unwrap()).root_gap_ms = 5;
         let tick = vs.tick_image_animations(BufferType::Primary, &images);
 
         assert_eq!(tick.changed, vec![1], "10 ms exceeds the new 5 ms gap");
@@ -4552,8 +4585,8 @@ mod tests {
         clock.frame_started = Instant::now().checked_sub(ago).unwrap();
     }
 
-    fn single(img: InlineImage) -> HashMap<u64, InlineImage> {
-        HashMap::from([(img.id, img)])
+    fn single(img: InlineImage) -> HashMap<u64, Arc<InlineImage>> {
+        HashMap::from([(img.id, Arc::new(img))])
     }
 
     #[test]
@@ -4656,7 +4689,7 @@ mod tests {
         );
 
         // Once the root has a gap it takes its turn.
-        images.get_mut(&1).unwrap().root_gap_ms = 40;
+        Arc::make_mut(images.get_mut(&1).unwrap()).root_gap_ms = 40;
         vs.seed_anim_clock_for_test(1, 3, Duration::from_millis(100), 0);
         vs.tick_image_animations(BufferType::Primary, &images);
         assert_eq!(

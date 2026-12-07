@@ -5857,6 +5857,12 @@ Verification: `cargo xtask lint-markdown`.
 - **Scheduling:** 136.18 (images as `Arc<InlineImage>` in the store, the snapshot and the GUI),
   measured by `bench_build_snapshot_images` and `build_image_verts`; moved from 136.8 (see its
   execution-order note).
+- **Done in 136.18 (with 136.C14):** `ImageStore` holds `Arc<InlineImage>` (edits build a new image
+  and replace it, so a snapshot keeps the data it saw); `TerminalSnapshot::images` holds the
+  store's `Arc`s; the GUI keeps the animation's selected-frame pixels in a separate
+  `selected_pixels` map (passed with the images as `SceneImages`), so no shared image is mutated
+  and damage and uploads resolve the same buffers. `render_loop_bench.rs` wraps its images in
+  `Arc::new` (setup only; the timed paths gain one indirection per image).
 
 #### 136.C8 — `d=z,z=0` erases placeholder cells
 
@@ -5927,6 +5933,9 @@ Verification: `cargo xtask lint-markdown`.
   together with 136.C7's `Arc<InlineImage>`.
 - **Verification:** `bench_kitty_place` improves or holds; placement tests unchanged.
 - **Scheduling:** 136.18 (with 136.C7).
+- **Done in 136.18:** `Buffer::place_stored_image_with_cursor` places a stored image by id; it
+  refreshes the image's eviction age (`ImageStore::touch`) instead of re-inserting, so the stored
+  `Arc` and the quota totals are unchanged.
 
 #### 136.C15 — `pane_base_color`'s DECSCNM exception may now be redundant
 

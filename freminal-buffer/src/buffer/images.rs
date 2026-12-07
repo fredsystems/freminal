@@ -37,6 +37,24 @@ use crate::{
 use super::flatten::row_placeholders;
 use super::{Buffer, ReflowRemap};
 
+/// Where the image a placement shows comes from.
+enum ImageSource {
+    /// A new image: stored when the placement is made.
+    New(InlineImage),
+    /// An image the store already holds, by id: placed without being copied or
+    /// stored again.
+    Stored(u64),
+}
+
+impl ImageSource {
+    const fn id(&self) -> u64 {
+        match self {
+            Self::New(image) => image.id,
+            Self::Stored(id) => *id,
+        }
+    }
+}
+
 /// Where [`Buffer::place_image`] anchors the image it places.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImagePlacementMode {
@@ -1613,7 +1631,60 @@ impl Buffer {
         request: PlaceImageRequest,
         cursor: PlacementCursor,
     ) -> PlaceImageResult {
-        let request = self.with_stable_instance(image.id, request);
+        self.place_image_from(ImageSource::New(image), scroll_offset, request, cursor)
+    }
+
+    /// [`Self::place_image_with_cursor`] for an image the store already holds
+    /// under `image_id`: nothing is copied and the stored image keeps its data
+    /// (the store's handle and its byte totals are untouched). The image counts
+    /// as used again for quota eviction, as if it had just been stored.
+    ///
+    /// This is the display half of a kitty `a=p`, and of an `a=T` whose image
+    /// was just transmitted. A sixel or iTerm2 image is always new, so it goes
+    /// through [`Self::place_image_with_cursor`].
+    ///
+    /// Returns `None`, changing nothing, if no image with that id is stored.
+    pub fn place_stored_image_with_cursor(
+        &mut self,
+        image_id: u64,
+        scroll_offset: usize,
+        request: PlaceImageRequest,
+        cursor: PlacementCursor,
+    ) -> Option<PlaceImageResult> {
+        if !self.image_store.contains(image_id) {
+            return None;
+        }
+        Some(self.place_image_from(
+            ImageSource::Stored(image_id),
+            scroll_offset,
+            request,
+            cursor,
+        ))
+    }
+
+    /// Make the image of `source` available in the store: store a new one, or
+    /// mark a stored one as used again.
+    fn store_image_source(&mut self, source: ImageSource) {
+        match source {
+            ImageSource::New(image) => self.insert_image(image),
+            ImageSource::Stored(id) => {
+                self.refresh_placed_images();
+                self.image_store.touch(id);
+            }
+        }
+    }
+
+    /// The placement logic shared by [`Self::place_image_with_cursor`] and
+    /// [`Self::place_stored_image_with_cursor`].
+    fn place_image_from(
+        &mut self,
+        source: ImageSource,
+        scroll_offset: usize,
+        request: PlaceImageRequest,
+        cursor: PlacementCursor,
+    ) -> PlaceImageResult {
+        let image_id = source.id();
+        let request = self.with_stable_instance(image_id, request);
         let PlaceImageRequest {
             protocol,
             placement_instance,
@@ -1622,10 +1693,9 @@ impl Buffer {
             ..
         } = request;
         if mode == ImagePlacementMode::FixedOrigin {
-            return self.place_image_fixed_origin(image, scroll_offset, request);
+            return self.place_image_fixed_origin(source, scroll_offset, request);
         }
 
-        let image_id = image.id;
         let display_cols = usize::value_from(size.cols).unwrap_or(usize::MAX);
         let display_rows = usize::value_from(size.rows).unwrap_or(usize::MAX);
         let start_col = self.cursor.pos.x;
@@ -1645,7 +1715,7 @@ impl Buffer {
             ));
         }
 
-        self.insert_image(image);
+        self.store_image_source(source);
 
         let room = self.make_room_for_inline_image(cursor, display_rows);
         let mut current_offset = scroll_offset;
@@ -1883,7 +1953,7 @@ impl Buffer {
     /// returned `scroll_offset` is the caller's, unchanged.
     fn place_image_fixed_origin(
         &mut self,
-        image: InlineImage,
+        source: ImageSource,
         scroll_offset: usize,
         request: PlaceImageRequest,
     ) -> PlaceImageResult {
@@ -1898,7 +1968,7 @@ impl Buffer {
             mode: _,
             size,
         } = request;
-        let image_id = image.id;
+        let image_id = source.id();
         let display_cols = usize::value_from(size.cols)
             .unwrap_or(usize::MAX)
             .min(self.width);
@@ -1913,7 +1983,7 @@ impl Buffer {
         }
         let first_row = self.visible_window_start(0);
 
-        self.insert_image(image);
+        self.store_image_source(source);
 
         // Only the rows the image covers: an image lower on the screen is not
         // under it and must survive. A kitty placement takes nothing from

@@ -464,9 +464,12 @@ pub struct TerminalSnapshot {
     /// The map contains the images of every entry in `image_placements` and of
     /// every run in `image_placeholder_runs` — images that have scrolled
     /// completely out of the visible window are not included.
-    /// Wrapped in `Arc` so cloning a snapshot is a refcount bump, not a deep
-    /// copy of the pixel data.
-    pub images: Arc<HashMap<u64, InlineImage>>,
+    /// Wrapped in `Arc` so cloning a snapshot is a refcount bump, and each
+    /// image is itself an `Arc` shared with the image store, so building a
+    /// snapshot copies no frames. An image is never changed behind its `Arc`:
+    /// an edit puts a new image in the store, and an older snapshot keeps the
+    /// data it was built from.
+    pub images: Arc<HashMap<u64, Arc<InlineImage>>>,
 
     /// The active screen's image placements that show at least one row of the
     /// snapshot window, oldest first.
