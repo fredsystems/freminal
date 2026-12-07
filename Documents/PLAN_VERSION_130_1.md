@@ -9791,3 +9791,25 @@ Task 137 has merged by then, otherwise a window-creation seam. 158.C9: no test p
 `central_body` calls hidden-pane sizing (after the active pane loop). Task 137 merged first, so 158.C7 uses
 137.5's `ShowHarness`. 137.C18: broadcast input skips a `--hold` pane whose program has ended
 (maintainer ruling, option 2; see that entry).
+
+## Release sequence (maintainer decision, 2026-12-07)
+
+After every v0.13.1 task has merged into `v0.13.1-conformance` and that branch has merged into
+`main`, two items run last, before the v0.13.1 release is tagged:
+
+1. **Orchestration lessons into skills.** Codify what this version's lanes learned that no skill
+   carries yet: the profiling method (user-space `perf` on frame-pointer builds, instruction
+   counts normalised against identical work, disassembly for hoisting and inlining, benchmarks
+   that measure what they are named for); benchmark hygiene (PSI and vmstat quiet test,
+   interleaved prebuilt base and head, separate target directories per tree, identical
+   bench-only edits on both sides, evidence before calling a row noise, the trim / re-measure /
+   report / maintainer-decides escalation, and the gate threshold that `performance-benchmarks`
+   states as 15% where this version ran 5%); break-checked tests and test models that match the
+   real library; "unread is not unneeded" checked against the invariant skills; merge-in-the-task
+   worktree with semantics carried into rewritten code; the lane mechanics (absolute hooks path,
+   cargo through `nix develop <worktree>`, pause and resume, resuming after a cut-off). Also the
+   cost measures: fewer relayed status updates, smaller per-task plan documents, a mechanical
+   quiet-slot lock, verification run once per layer, shorter default reports, model choice per
+   subtask kind. The shared skills live in the nixos repository; freminal's in `.opencode/`.
+2. **Dependency bump.** Every dependency to its latest version, with the full verification suite,
+   `cargo deny`, and the benchmark and egui-upgrade rules where they apply.
