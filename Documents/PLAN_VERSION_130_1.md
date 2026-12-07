@@ -5838,6 +5838,7 @@ The other findings:
 - **Verification:** tests that fail if the op injects into another window, if the setting is not
   restored, or if the record does not claim the paste.
 - **Scheduling:** 137.26 (a new subtask after 137.25, before the final review).
+- **Done** in 137.26.
 
 #### 137.C15 — Broadcast sends mouse reports and not pastes, against its design
 
@@ -7210,6 +7211,16 @@ paragraph (keys per destination, pastes to every target, guard once, mouse pane-
 - **What:** per 137.C14.
 - **Verification:** `cargo xtask test`, clippy, `cargo xtask check-windows`; each new test shown to
   fail when its path is broken.
+
+**Done** (2026-12-07). `event_loop.rs`: `trait PasteWindow` and `serve_paste_request` (the
+`WindowOp::RequestPaste` arm calls it; `read_shared_clipboard` is generic over it), six tests.
+`egui_integration.rs`: `trait ClipboardShortcutSwitch` with `with_clipboard_shortcuts_off`, and
+`append_paste_and_record_key` (both called by the forward), six tests. Each test was shown to
+fail when its path was broken (wrong window, no repaint, empty text skipped, setting not
+restored, paste inserted instead of appended, paste outside the claimed tail). Untested, as
+documented at the call sites: `egui_winit::State::on_window_event`, the `EventLoopProxy`
+wake-up, and the `egui_winit::State` impl of the switch (building one needs a display handle).
+Closes 137.C14.
 
 **Estimated size.** The work is XL: 21 implementation subtasks, a READ-ONLY audit and two
 captures.

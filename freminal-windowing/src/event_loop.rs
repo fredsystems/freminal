@@ -252,13 +252,65 @@ fn normalize_clipboard_newlines(text: &str) -> String {
 /// only the first receives `wl_data_device` events, so a read through a child
 /// window silently fails. Every paste path reads here instead of through the
 /// window it targets.
-fn read_shared_clipboard(
-    windows: &mut HashMap<winit::window::WindowId, WindowState>,
-) -> Option<String> {
+fn read_shared_clipboard<K, W: PasteWindow>(windows: &mut HashMap<K, W>) -> Option<String> {
     windows
         .values_mut()
-        .find_map(|state| state.egui.clipboard_text())
+        .find_map(PasteWindow::clipboard_text)
         .map(|text| normalize_clipboard_newlines(&text))
+}
+
+/// The part of a window that clipboard handling touches, so the choice of
+/// which window receives a requested paste is testable without a live winit
+/// `Window`.
+trait PasteWindow {
+    /// Read the clipboard through this window's egui-winit clipboard.
+    fn clipboard_text(&mut self) -> Option<String>;
+
+    /// Queue `text` as an `Event::Paste` in this window's egui input.
+    fn inject_paste(&mut self, text: String);
+
+    /// Schedule an immediate frame for the input just injected.
+    fn schedule_input_repaint(&mut self);
+}
+
+impl PasteWindow for WindowState {
+    fn clipboard_text(&mut self) -> Option<String> {
+        self.egui.clipboard_text()
+    }
+
+    fn inject_paste(&mut self, text: String) {
+        self.egui.inject_paste(text);
+    }
+
+    fn schedule_input_repaint(&mut self) {
+        self.repaint_at = Some(Instant::now());
+        // Real input scheduled a frame — see the pointer fast path for why
+        // this invalidates the suppression premise.
+        self.suppressed_pointer_since_last_frame = false;
+    }
+}
+
+/// Serve a [`WindowOp::RequestPaste`]: read the shared clipboard and inject
+/// it into the window `target` names, and no other, then schedule that
+/// window's repaint.
+///
+/// One request yields exactly one paste event, even for an empty clipboard,
+/// so the application can match the request it made to the event it
+/// receives. A `target` that is no longer in `windows` (closed since the
+/// request) injects nothing.
+///
+/// The winit `EventLoopProxy` wake-up and the egui-winit clipboard read behind
+/// [`PasteWindow::clipboard_text`] need a live event loop and are not covered
+/// by unit tests.
+fn serve_paste_request<K: Eq + std::hash::Hash, W: PasteWindow>(
+    windows: &mut HashMap<K, W>,
+    target: &K,
+) {
+    let text = read_shared_clipboard(windows).unwrap_or_default();
+    if let Some(window) = windows.get_mut(target) {
+        window.inject_paste(text);
+        window.schedule_input_repaint();
+    }
 }
 
 /// Returns `true` for the narrow set of physical keys that the pinned egui cannot
@@ -799,19 +851,7 @@ impl<A: App> Handler<A> {
                         state.window.focus_window();
                     }
                 }
-                WindowOp::RequestPaste(id) => {
-                    // One request yields exactly one paste event, even for an
-                    // empty clipboard, so the application can match the
-                    // request it made to the event it receives.
-                    let text = read_shared_clipboard(&mut self.windows).unwrap_or_default();
-                    if let Some(state) = self.windows.get_mut(&id.0) {
-                        state.egui.inject_paste(text);
-                        state.repaint_at = Some(Instant::now());
-                        // Real input scheduled a frame — see the pointer fast
-                        // path for why this invalidates the suppression premise.
-                        state.suppressed_pointer_since_last_frame = false;
-                    }
-                }
+                WindowOp::RequestPaste(id) => serve_paste_request(&mut self.windows, &id.0),
             }
         }
     }
@@ -1640,12 +1680,12 @@ pub fn run(config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        App, ClipboardRead, MIN_REPAINT_INTERVAL, PasteShortcut, PointerMotionHistory,
+        App, ClipboardRead, MIN_REPAINT_INTERVAL, PasteShortcut, PasteWindow, PointerMotionHistory,
         SUPPRESSED_POINTER_FALLBACK_DELAY, ViewportCommandFlags, WindowId, clamp_repaint_delay,
         clipboard_read_for, effective_repaint_delay, is_blocked_key, logical_coord_to_i32,
         logical_dim_to_u32, normalize_clipboard_newlines, paste_shortcut, physical_to_logical_pos,
-        pointer_button_event_for, should_schedule_cursor_moved, update_chrome_drag_latch,
-        viewport_command_flags,
+        pointer_button_event_for, serve_paste_request, should_schedule_cursor_moved,
+        update_chrome_drag_latch, viewport_command_flags,
     };
     use crate::KeyRepeat;
     use crate::tests::DummyApp;
@@ -1653,6 +1693,7 @@ mod tests {
         PointerButton, PointerButtonAction, PointerButtonEvent, PointerMotionEvent,
         PointerMotionPositions,
     };
+    use std::collections::HashMap;
     use winit::event::ElementState;
     use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey, SmolStr};
 
@@ -2605,5 +2646,105 @@ mod tests {
         assert_eq!(normalize_clipboard_newlines("a\r\nb\r\n"), "a\nb\n");
         assert_eq!(normalize_clipboard_newlines("a\nb\rc"), "a\nb\rc");
         assert_eq!(normalize_clipboard_newlines(""), "");
+    }
+
+    /// A window that records what it was asked to do. `clipboard` is what a
+    /// read through it returns (`None` models a window whose clipboard does
+    /// not work, as on a Wayland child window).
+    #[derive(Default)]
+    struct FakeWindow {
+        clipboard: Option<String>,
+        pastes: Vec<String>,
+        repaints: usize,
+    }
+
+    impl PasteWindow for FakeWindow {
+        fn clipboard_text(&mut self) -> Option<String> {
+            self.clipboard.clone()
+        }
+
+        fn inject_paste(&mut self, text: String) {
+            self.pastes.push(text);
+        }
+
+        fn schedule_input_repaint(&mut self) {
+            self.repaints += 1;
+        }
+    }
+
+    fn two_windows(first_clipboard: Option<&str>) -> HashMap<u32, FakeWindow> {
+        HashMap::from([
+            (
+                1,
+                FakeWindow {
+                    clipboard: first_clipboard.map(str::to_owned),
+                    ..FakeWindow::default()
+                },
+            ),
+            (2, FakeWindow::default()),
+        ])
+    }
+
+    #[test]
+    fn requested_paste_goes_to_the_named_window_only() {
+        let mut windows = two_windows(Some("clip"));
+
+        serve_paste_request(&mut windows, &2);
+
+        assert_eq!(windows[&2].pastes, ["clip"]);
+        assert!(
+            windows[&1].pastes.is_empty(),
+            "the window that owns the clipboard must not receive a paste it \
+             was not named for"
+        );
+    }
+
+    #[test]
+    fn requested_paste_schedules_a_repaint_of_the_named_window_only() {
+        let mut windows = two_windows(Some("clip"));
+
+        serve_paste_request(&mut windows, &2);
+
+        assert_eq!(windows[&2].repaints, 1);
+        assert_eq!(windows[&1].repaints, 0);
+    }
+
+    #[test]
+    fn requested_paste_with_an_empty_clipboard_still_injects_one_empty_paste() {
+        let mut windows = two_windows(Some(""));
+
+        serve_paste_request(&mut windows, &2);
+
+        assert_eq!(windows[&2].pastes, [""]);
+        assert_eq!(windows[&2].repaints, 1);
+    }
+
+    #[test]
+    fn requested_paste_with_no_readable_clipboard_still_injects_one_empty_paste() {
+        let mut windows = two_windows(None);
+
+        serve_paste_request(&mut windows, &2);
+
+        assert_eq!(windows[&2].pastes, [""]);
+        assert_eq!(windows[&1].pastes, Vec::<String>::new());
+    }
+
+    #[test]
+    fn requested_paste_normalises_windows_line_endings() {
+        let mut windows = two_windows(Some("a\r\nb"));
+
+        serve_paste_request(&mut windows, &1);
+
+        assert_eq!(windows[&1].pastes, ["a\nb"]);
+    }
+
+    #[test]
+    fn requested_paste_for_a_closed_window_injects_nothing() {
+        let mut windows = two_windows(Some("clip"));
+
+        serve_paste_request(&mut windows, &99);
+
+        assert!(windows.values().all(|w| w.pastes.is_empty()));
+        assert!(windows.values().all(|w| w.repaints == 0));
     }
 }

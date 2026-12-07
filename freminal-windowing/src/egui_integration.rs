@@ -425,6 +425,67 @@ enum ClipboardShortcuts {
     OffForThisEvent,
 }
 
+/// A switch that suspends egui-winit's clipboard shortcuts and later puts
+/// them back, so the suspension logic is testable without a live
+/// `egui_winit::State`.
+trait ClipboardShortcutSwitch {
+    /// What [`Self::restore`] needs to put the setting back as it was.
+    type Saved;
+
+    /// Turn the clipboard shortcuts off and return the previous setting.
+    fn switch_off(&mut self) -> Self::Saved;
+
+    /// Put the setting [`Self::switch_off`] returned back.
+    fn restore(&mut self, saved: Self::Saved);
+}
+
+impl ClipboardShortcutSwitch for egui_winit::State {
+    /// egui-winit stores the setting as a plain boolean.
+    type Saved = bool;
+
+    fn switch_off(&mut self) -> Self::Saved {
+        let previous = self.clipboard_shortcuts();
+        self.set_clipboard_shortcuts(false);
+        previous
+    }
+
+    fn restore(&mut self, saved: Self::Saved) {
+        self.set_clipboard_shortcuts(saved);
+    }
+}
+
+/// Run `body` with the clipboard shortcuts off, then restore the setting that
+/// was in force before, whatever it was.
+fn with_clipboard_shortcuts_off<S: ClipboardShortcutSwitch, T>(
+    switch: &mut S,
+    body: impl FnOnce(&mut S) -> T,
+) -> T {
+    let saved = switch.switch_off();
+    let result = body(switch);
+    switch.restore(saved);
+    result
+}
+
+/// Append the clipboard `paste` (if any) after the events egui-winit produced
+/// for a forwarded key, then record the key with a record claiming every event
+/// from `before` to the end of `events`.
+///
+/// The paste is appended, never inserted, so the indices of events already
+/// queued stay valid, and it lands inside the tail the record claims.
+fn append_paste_and_record_key(
+    recorder: &mut KeyRecorder,
+    draft: KeyRecord,
+    events: &mut Vec<egui::Event>,
+    before: usize,
+    paste: Option<String>,
+) {
+    if let Some(text) = paste {
+        events.push(egui::Event::Paste(text));
+    }
+    let tail = events.get(before..).unwrap_or_default();
+    recorder.record_key(draft, tail, before);
+}
+
 /// Whether a window had OS input focus at the moment its egui state was
 /// created. A named enum rather than a `bool` so the seeding helper's call
 /// site reads unambiguously.
@@ -1001,26 +1062,25 @@ impl EguiState {
         // added by this call, and their absolute indices are the lengths
         // around it.
         let before = self.winit_state.egui_input().events.len();
+        // The `egui_winit::State::on_window_event` calls below need a live
+        // `Window` and are not covered by unit tests; the shortcut
+        // suspension around the second one and the paste/record step after
+        // them are the extracted functions that are.
         let response = match shortcuts {
             ClipboardShortcuts::Unchanged => self.winit_state.on_window_event(window, event),
             ClipboardShortcuts::OffForThisEvent => {
-                let previous = self.winit_state.clipboard_shortcuts();
-                self.winit_state.set_clipboard_shortcuts(false);
-                let response = self.winit_state.on_window_event(window, event);
-                self.winit_state.set_clipboard_shortcuts(previous);
-                response
+                with_clipboard_shortcuts_off(&mut self.winit_state, |state| {
+                    state.on_window_event(window, event)
+                })
             }
         };
-        if let Some(text) = paste {
-            self.inject_paste(text);
-        }
-        let tail = self
-            .winit_state
-            .egui_input()
-            .events
-            .get(before..)
-            .unwrap_or_default();
-        self.key_recorder.record_key(draft, tail, before);
+        append_paste_and_record_key(
+            &mut self.key_recorder,
+            draft,
+            &mut self.winit_state.egui_input_mut().events,
+            before,
+            paste,
+        );
         response
     }
 
@@ -1312,7 +1372,16 @@ mod tests {
     use egui::epaint::Primitive;
     use egui::{Color32, Rect, pos2, vec2};
 
-    use super::{InitialWindowFocus, seed_initial_focus};
+    use super::{
+        ClipboardShortcutSwitch, InitialWindowFocus, append_paste_and_record_key,
+        seed_initial_focus, with_clipboard_shortcuts_off,
+    };
+    use crate::key_record::{
+        ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRecorder, KeyRepeat,
+        KeyTransition,
+    };
+    use crate::modifier_tracker::SideModifiers;
+    use winit::keyboard::{Key, KeyCode, KeyLocation, PhysicalKey, SmolStr};
 
     #[test]
     fn seed_initial_focus_marks_focused_window_focused() {
@@ -1680,5 +1749,163 @@ mod tests {
             "the whole-list tessellation must carry the same callbacks in the \
              same order the split does"
         );
+    }
+
+    // ---- paste shortcut forwarding ----
+
+    fn v_key_draft() -> KeyRecord {
+        KeyRecord {
+            physical_key: PhysicalKey::Code(KeyCode::KeyV),
+            location: KeyLocation::Standard,
+            logical_key: Key::Character(SmolStr::new("v")),
+            key_without_modifiers: Key::Character(SmolStr::new("v")),
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides: SideModifiers::default(),
+            emitted: EmittedEvents::default(),
+            queued_at: EventIndex::new(0),
+        }
+    }
+
+    fn v_key_event() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::V,
+            physical_key: Some(egui::Key::V),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }
+    }
+
+    /// Run the recorder step and return the one record it buffered.
+    fn recorded(events: &mut Vec<egui::Event>, before: usize, paste: Option<&str>) -> KeyRecord {
+        let mut recorder = KeyRecorder::default();
+        append_paste_and_record_key(
+            &mut recorder,
+            v_key_draft(),
+            events,
+            before,
+            paste.map(str::to_owned),
+        );
+        let mut records = Vec::new();
+        recorder.take().deliver_once(|record| records.push(record));
+        assert_eq!(records.len(), 1, "exactly one record per forwarded key");
+        records.remove(0)
+    }
+
+    #[test]
+    fn paste_is_appended_after_the_forwarded_key() {
+        // Two unrelated events were already queued; egui-winit then appended
+        // the key.
+        let mut events = vec![egui::Event::PointerGone, egui::Event::PointerGone];
+        let before = events.len();
+        events.push(v_key_event());
+
+        let _ = recorded(&mut events, before, Some("clip"));
+
+        assert_eq!(events.len(), 4);
+        assert!(matches!(events[2], egui::Event::Key { .. }));
+        assert_eq!(events[3], egui::Event::Paste("clip".to_owned()));
+    }
+
+    #[test]
+    fn record_claims_both_the_key_and_the_appended_paste() {
+        let mut events = vec![egui::Event::PointerGone, egui::Event::PointerGone];
+        let before = events.len();
+        events.push(v_key_event());
+
+        let record = recorded(&mut events, before, Some("clip"));
+
+        assert_eq!(record.emitted.key, Some(EventIndex::new(2)));
+        assert_eq!(
+            record.emitted.clipboard,
+            Some((ClipboardEvent::Paste, EventIndex::new(3)))
+        );
+        assert_eq!(record.queued_at, EventIndex::new(2));
+    }
+
+    #[test]
+    fn no_paste_leaves_the_event_list_alone_and_records_only_the_key() {
+        let mut events = vec![v_key_event()];
+
+        let record = recorded(&mut events, 0, None);
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(record.emitted.key, Some(EventIndex::new(0)));
+        assert_eq!(record.emitted.clipboard, None);
+    }
+
+    #[test]
+    fn events_queued_before_the_key_are_not_claimed() {
+        // A stray paste already in the queue must not be attributed to the key.
+        let mut events = vec![egui::Event::Paste("earlier".to_owned())];
+        let before = events.len();
+        events.push(v_key_event());
+
+        let record = recorded(&mut events, before, None);
+
+        assert_eq!(record.emitted.key, Some(EventIndex::new(1)));
+        assert_eq!(record.emitted.clipboard, None);
+    }
+
+    /// A stand-in for egui-winit's clipboard-shortcut setting that logs every
+    /// transition.
+    struct FakeSwitch {
+        enabled: bool,
+        log: Vec<&'static str>,
+    }
+
+    impl ClipboardShortcutSwitch for FakeSwitch {
+        type Saved = bool;
+
+        fn switch_off(&mut self) -> bool {
+            self.log.push("off");
+            std::mem::replace(&mut self.enabled, false)
+        }
+
+        fn restore(&mut self, saved: bool) {
+            self.log.push("restore");
+            self.enabled = saved;
+        }
+    }
+
+    #[test]
+    fn shortcuts_are_off_during_the_body_and_restored_after() {
+        let mut switch = FakeSwitch {
+            enabled: true,
+            log: Vec::new(),
+        };
+        let seen_inside = with_clipboard_shortcuts_off(&mut switch, |s| {
+            s.log.push("body");
+            s.enabled
+        });
+        assert!(!seen_inside, "shortcuts must be off while the body runs");
+        assert!(switch.enabled, "the previous setting must be restored");
+        assert_eq!(switch.log, ["off", "body", "restore"]);
+    }
+
+    #[test]
+    fn a_setting_that_was_already_off_stays_off() {
+        let mut switch = FakeSwitch {
+            enabled: false,
+            log: Vec::new(),
+        };
+        with_clipboard_shortcuts_off(&mut switch, |_| ());
+        assert!(
+            !switch.enabled,
+            "restoring must reinstate the previous value, not force it on"
+        );
+    }
+
+    #[test]
+    fn the_body_result_is_returned() {
+        let mut switch = FakeSwitch {
+            enabled: true,
+            log: Vec::new(),
+        };
+        assert_eq!(with_clipboard_shortcuts_off(&mut switch, |_| 42), 42);
     }
 }
