@@ -2224,14 +2224,24 @@ mod tests {
         let mut s = ToastStack::default();
         push_keyed_info(&mut s, 1, ToastLifetime::KindDefault);
         s.info("unkeyed", None);
-        let created = s.entries[0].created;
         let total = ToastKind::Info.default_duration();
+        let margin = Duration::from_millis(1);
 
+        // Each toast is stamped by its own clock read, so each is measured
+        // against its own creation time.
         for toast in &s.entries {
-            assert!(!toast.is_expired(created + total.saturating_sub(Duration::from_millis(1))));
-            assert!(toast.is_expired(created + total + Duration::from_millis(1)));
+            let created = toast.created;
+            assert!(!toast.is_expired(created + total.saturating_sub(margin)));
+            assert!(toast.is_expired(created + total + margin));
         }
-        s.sweep_expired(created + total + Duration::from_millis(1));
+        // The sweep must run after the later of the two has expired.
+        let latest_created = s
+            .entries
+            .iter()
+            .map(|toast| toast.created)
+            .max()
+            .expect("two toasts were pushed");
+        s.sweep_expired(latest_created + total + margin);
         assert!(s.is_empty());
         assert_eq!(s.take_events(), vec![closed(1)], "unkeyed emits nothing");
     }

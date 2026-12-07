@@ -7679,6 +7679,12 @@ margin. Impact: a red suite at random (`flaky-tests-are-bugs`). Scope of fix:
 test holds with an artificial delay between the two pushes (checked once by hand), and passes in a
 loop of full-suite runs. Scheduled: next, right after 158.5b commits (before 158.6).
 
+**Fixed (2026-12-07).** Each toast is checked against its own `created`; the sweep runs at the
+latest `created`. Passes with a forced 5 ms gap between the pushes and 200 consecutive runs. The
+one look-alike, `keyed_fixed_toast_expiry_records_closed_on_sweep`, was checked: whichever entry
+is first, the keyed toast is at least 2001 ms old at the sweep and the unkeyed one has a 6 s life,
+so it cannot flake.
+
 #### 158.C3 — Hidden panes with their own font zoom are not pre-sized
 
 Surface: decision D2 (2026-12-07). Impact: a hidden pane whose effective font size
