@@ -6,16 +6,16 @@
 //! Erase operations for [`Buffer`].
 //!
 //! Covers character erase (ECH), line erase (EL 0/1/2), display erase
-//! (ED 0/1/2), scrollback erase (ED 3), and the internal helper
-//! `collect_and_clear_image_ids_in_rows` that sweeps the sixel and iTerm2
-//! images whose cells a bulk clear is about to take. Kitty placements own no
-//! cell, so only ED 2 and ED 3 touch them.
+//! (ED 0/1/2), and scrollback erase (ED 3). Each erase deletes the sixel and
+//! iTerm2 placements that cover a cell it takes (see
+//! [`Buffer::delete_overwritten_placements`]); kitty placements are touched
+//! only by ED 2 and ED 3.
 
 use freminal_common::buffer_states::{
     cursor::StateColors, format_tag::FormatTag, modes::declrmm::Declrmm,
 };
 
-use crate::buffer::Buffer;
+use crate::buffer::{Buffer, images::TouchedCells};
 
 impl Buffer {
     /// The format tag given to cells blanked by an erase (back-colour erase).
@@ -67,13 +67,9 @@ impl Buffer {
             n
         };
 
-        // Sweep the image cells that are about to be erased.
-        self.collect_and_clear_image_ids_in_rows(
-            row,
-            row + 1,
-            Some(col),
-            Some(col.saturating_add(effective_n)),
-        );
+        // Delete the sixel and iTerm2 placements over the cells about to be
+        // erased.
+        self.clear_images_overwritten_by_text(row, col, effective_n);
 
         let tag = self.erase_tag();
         self.rows[row].erase_cells_at(col, effective_n, &tag);
@@ -154,9 +150,12 @@ impl Buffer {
         let visible_start = self.visible_window_start(0);
         let visible_end = visible_start + self.height;
 
-        // Sweep the image cells that are about to be erased (clears the
-        // images buffer-wide and decrements image_cell_count for them).
-        self.collect_and_clear_image_ids_in_rows(cursor_y, visible_end, Some(cursor_x), None);
+        // Delete the sixel and iTerm2 placements over the cells about to be
+        // erased: the cursor row from the cursor on, and every row below.
+        self.delete_overwritten_placements(&TouchedCells::in_rows(
+            cursor_y..visible_end,
+            cursor_x..usize::MAX,
+        ));
 
         let tag = self.erase_tag();
 
@@ -181,11 +180,10 @@ impl Buffer {
         // PTY always operates at live bottom (scroll_offset = 0)
         let visible_start = self.visible_window_start(0);
 
-        // Sweep the image cells that are about to be erased (clears the
-        // images buffer-wide and decrements image_cell_count for them).
-        // First row being erased starts at col 0; the cursor row is erased
-        // from col 0..=cursor_x.  For simplicity, sweep the entire row range.
-        self.collect_and_clear_image_ids_in_rows(visible_start, cursor_y + 1, None, None);
+        // Delete the sixel and iTerm2 placements over the cells about to be
+        // erased. The cursor row is erased only up to the cursor, but a
+        // placement is deleted whole, so every row up to it counts entirely.
+        self.delete_overwritten_placements(&TouchedCells::whole_rows(visible_start..cursor_y + 1));
 
         let tag = self.erase_tag();
 
@@ -208,20 +206,16 @@ impl Buffer {
         let visible_start = self.visible_window_start(0);
         let visible_end = visible_start + self.height;
 
-        // Sweep the image cells that are about to be erased (clears the
-        // images buffer-wide and decrements image_cell_count for them).
-        self.collect_and_clear_image_ids_in_rows(visible_start, visible_end, None, None);
-
         let tag = self.erase_tag();
         for i in visible_start..visible_end.min(self.rows.len()) {
             self.rows[i].clear_with_tag(&tag);
         }
 
-        // ED 2 also clears the images: every placement that touches the
-        // visible window or lies below it goes, and then every image no
-        // placement is left for, whether the client named it or not and
-        // whether it was ever placed. A placement wholly in the scrollback
-        // is untouched, and so is its image.
+        // ED 2 also clears the images: every placement of every protocol that
+        // touches the visible window or lies below it goes, and then every
+        // image no placement is left for, whether the client named it or not
+        // and whether it was ever placed. A placement wholly in the
+        // scrollback is untouched, and so is its image.
         self.drop_placements_from(self.rows.number_of(visible_start));
         self.free_images_without_placements();
         // Drop OSC 133 command blocks anchored on the rows we just blanked
@@ -237,8 +231,10 @@ impl Buffer {
         let cursor_x = self.cursor.pos.x;
 
         if cursor_y < self.rows.len() {
-            // Sweep the image cells that are about to be erased.
-            self.collect_and_clear_image_ids_in_rows(cursor_y, cursor_y + 1, Some(cursor_x), None);
+            self.delete_overwritten_placements(&TouchedCells::in_rows(
+                cursor_y..cursor_y + 1,
+                cursor_x..usize::MAX,
+            ));
 
             let tag = self.erase_tag();
             self.rows[cursor_y].clear_from(cursor_x, &tag);
@@ -253,8 +249,7 @@ impl Buffer {
         let cursor_x = self.cursor.pos.x;
 
         if cursor_y < self.rows.len() {
-            // Sweep the image cells that are about to be erased.
-            self.collect_and_clear_image_ids_in_rows(cursor_y, cursor_y + 1, None, None);
+            self.delete_overwritten_placements(&TouchedCells::whole_rows(cursor_y..cursor_y + 1));
 
             let tag = self.erase_tag();
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
@@ -268,71 +263,12 @@ impl Buffer {
         let cursor_y = self.cursor.pos.y;
 
         if cursor_y < self.rows.len() {
-            // Sweep the image cells that are about to be erased.
-            self.collect_and_clear_image_ids_in_rows(cursor_y, cursor_y + 1, None, None);
+            self.delete_overwritten_placements(&TouchedCells::whole_rows(cursor_y..cursor_y + 1));
 
             let tag = self.erase_tag();
             self.rows[cursor_y].clear_with_tag(&tag);
         }
 
         self.debug_assert_invariants();
-    }
-
-    /// Scan rows in `[row_start..row_end)` for image cells and clear every
-    /// cell of each found image across the entire buffer.
-    ///
-    /// If `start_col` is `Some(col)`, only cells from `col..` on the first
-    /// row (or single row) are scanned.  If `end_col` is `Some(ec)`, only
-    /// cells up to (exclusive) `ec` are scanned on the first row.  If
-    /// `None`, scanning goes to the end of the row.
-    ///
-    /// For rows after the first (when `row_end - row_start > 1`), all cells
-    /// are always scanned.
-    ///
-    /// This is a no-op when no image cells are present.
-    pub(in crate::buffer) fn collect_and_clear_image_ids_in_rows(
-        &mut self,
-        row_start: usize,
-        row_end: usize,
-        start_col: Option<usize>,
-        end_col: Option<usize>,
-    ) {
-        let end = row_end.min(self.rows.len());
-        if row_start >= end {
-            return;
-        }
-
-        // Collect the unique image IDs of the targeted cells. A kitty
-        // placement owns no cell, so none is found here.
-        let mut ids_to_clear: Vec<u64> = Vec::new();
-        for (idx, row) in self.rows[row_start..end].iter().enumerate() {
-            let cells = row.cells();
-            let skip = if idx == 0 {
-                start_col.unwrap_or(0).min(cells.len())
-            } else {
-                0
-            };
-            let limit = if idx == 0 {
-                end_col.unwrap_or(cells.len()).min(cells.len())
-            } else {
-                cells.len()
-            };
-            if skip >= limit {
-                continue;
-            }
-            for cell in &cells[skip..limit] {
-                if let Some(placement) = cell.image_placement() {
-                    let id = placement.image_id;
-                    if !ids_to_clear.contains(&id) {
-                        ids_to_clear.push(id);
-                    }
-                }
-            }
-        }
-
-        // Clear all cells of each affected image buffer-wide.
-        for id in ids_to_clear {
-            self.clear_image_placements_by_id(id);
-        }
     }
 }

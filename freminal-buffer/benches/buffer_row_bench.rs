@@ -512,8 +512,8 @@ fn assert_eviction_scenario(scenario: EvictionScenario, limit: usize) {
             assert!(buf.command_blocks().len() >= limit / EVICTION_PROMPT_INTERVAL - 2);
         }
         EvictionScenario::Image => assert!(
-            buf.has_any_image_cell(),
-            "image scenario must retain image cells"
+            !buf.placements().is_empty(),
+            "image scenario must retain image placements"
         ),
     }
 }
@@ -560,9 +560,9 @@ fn bench_lf_eviction_at_capacity(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_lf_eviction_at_capacity");
     group.throughput(Throughput::Elements(EVICTION_LF_BURST as u64));
     // Per-group override of the file-wide 2 s: the `image` scenario is the
-    // slowest because eviction also releases the images whose rows leave the
-    // buffer (`ImageStore::evict_below`, whose cost is proportional to the
-    // images released, not to the live cells). A longer window keeps Criterion
+    // slowest because eviction also drops the placements whose rows leave the
+    // buffer and frees the images they leave unplaced (a cost proportional to
+    // the placements held). A longer window keeps Criterion
     // from warning that it cannot finish 10 samples in the default time.
     group.measurement_time(Duration::from_secs(5));
 

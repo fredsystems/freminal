@@ -400,15 +400,15 @@ impl Buffer {
             || self.scroll_region_top < self.scroll_region_bottom
     }
 
-    /// Destroy the images with a cell in columns `[col, col + span)` of
-    /// `row_idx` and keep the image-cell count right for the placeholder cells
-    /// that are overwritten without being destroyed, as the text insert path
-    /// does before it writes.
+    /// Delete the sixel and iTerm2 placements over columns `[col, col + span)`
+    /// of `row_idx`, and keep the image-cell count right for the placeholder
+    /// cells that are overwritten without being destroyed, as the text insert
+    /// path does before it writes.
     fn clear_images_for_attach(&mut self, row_idx: usize, col: usize, span: usize) {
+        self.clear_images_overwritten_by_text(row_idx, col, span);
         if self.image_cell_count == 0 {
             return;
         }
-        self.clear_images_overwritten_by_text(row_idx, col, span);
         let overwritten = self.rows[row_idx].count_image_cells_in_range(col, col + span);
         self.image_cell_count = self.image_cell_count.saturating_sub(overwritten);
     }

@@ -13,9 +13,8 @@
 //! - the image-cell counter,
 //! - the compressed blocks' live-row counts (a block is freed the moment its
 //!   last row is evicted),
-//! - the images whose every row is now gone (via the per-image stamp horizon,
-//!   see [`crate::image_store::ImageStore::stamp_row`]),
-//! - the image placements whose every covered row is now gone,
+//! - the image placements whose every covered row is now gone, and the images
+//!   they were the last placement of (when the client cannot name them),
 //! - the prompt marks and command blocks that point at evicted rows.
 //!
 //! Each of those is proportional to the rows (or images, or marks) evicted,
@@ -57,9 +56,8 @@ impl Buffer {
             .evict_front(n, |id, count| release_block_rows(blocks, id, count))
             .rows;
 
-        // Images whose stamp horizon is now below the base have no cell left.
-        self.image_store.evict_below(self.rows.base());
-        // A placement whose every covered row is gone has nothing to show.
+        // A placement whose every covered row is gone has nothing to show,
+        // and takes an image nobody can name with it.
         self.drop_placements_below(self.rows.base());
         self.prune_evicted_marks();
         evicted
@@ -71,14 +69,13 @@ mod tests {
     use std::sync::Arc;
 
     use freminal_common::buffer_states::{
-        format_tag::FormatTag, modes::declrmm::Declrmm, row_number::RowNumber, tchar::TChar,
+        modes::declrmm::Declrmm, row_number::RowNumber, tchar::TChar,
     };
 
     use crate::{
         buffer::{ImagePlacementMode, PlaceImageRequest, images::native_size},
-        image_store::{
-            AnimationControl, ImagePlacement, ImageProtocol, InlineImage, next_image_id,
-        },
+        image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
+        placement_store::PlacementAnchor,
         row::Row,
     };
     use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
@@ -169,13 +166,17 @@ mod tests {
         }
     }
 
-    /// Number of cells across the buffer that belong to image `id`.
-    fn cells_of(buf: &Buffer, id: u64) -> usize {
-        buf.rows
+    /// The last row the placement of image `id` covers.
+    fn last_row_of(buf: &Buffer, id: u64) -> RowNumber {
+        let placement = buf
+            .placements()
             .iter()
-            .flat_map(Row::cells_for_image_scan)
-            .filter(|c| c.image_placement().is_some_and(|p| p.image_id == id))
-            .count()
+            .find(|p| p.key.image_id == id)
+            .expect("the image has a placement");
+        let PlacementAnchor::Absolute { origin_row, .. } = placement.anchor else {
+            panic!("an absolute placement");
+        };
+        origin_row.saturating_add(usize::try_from(placement.size.rows - 1).unwrap())
     }
 
     fn text(s: &str) -> Vec<TChar> {
@@ -201,42 +202,41 @@ mod tests {
         assert_eq!(evict(&mut buf, 5), 0);
     }
 
-    #[test]
-    fn evicting_rows_deducts_their_image_cells() {
-        let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
-        let id = place(&mut buf, ImageProtocol::Sixel, 2, 3);
-        assert_eq!(buf.image_cell_count, 6);
-
-        assert_eq!(evict(&mut buf, 2), 2);
-
-        assert_eq!(buf.image_cell_count, 2, "only the third image row is left");
-        assert_eq!(cells_of(&buf, id), 2);
-        buf.debug_assert_invariants();
-    }
-
-    // ── Image stamp horizon ─────────────────────────────────────────────
+    // ── A placement lives while any of its rows is retained ─────────────
 
     #[test]
-    fn an_image_survives_while_any_of_its_cells_is_retained() {
+    fn a_sixel_survives_while_any_of_its_rows_is_retained() {
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
         let id = place(&mut buf, ImageProtocol::Sixel, 2, 4);
         assert_eq!(buf.rows.base(), RowNumber::ZERO);
 
         // Rows 0..3 evicted; the image's last row (3) is the oldest retained.
         assert_eq!(evict(&mut buf, 3), 3);
-        assert!(buf.image_store().contains(id), "row 3 still holds a cell");
-        assert_eq!(cells_of(&buf, id), 2);
+        assert!(buf.image_store().contains(id), "row 3 still shows it");
+        assert_eq!(buf.placements().len(), 1);
         buf.debug_assert_invariants();
 
         // Now its last row goes too.
         assert_eq!(evict(&mut buf, 1), 1);
-        assert!(!buf.image_store().contains(id), "no cell left: freed");
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
+        assert!(!buf.image_store().contains(id), "no placement left: freed");
         buf.debug_assert_invariants();
     }
 
     #[test]
-    fn an_image_is_freed_through_the_scrollback_limit_path() {
+    fn an_iterm2_image_is_freed_with_its_last_row_too() {
+        let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
+        let id = place(&mut buf, ImageProtocol::ITerm2, 2, 2);
+        let len = buf.rows.len();
+
+        assert_eq!(evict(&mut buf, len), len);
+
+        assert!(buf.placements().is_empty());
+        assert!(!buf.image_store().contains(id));
+    }
+
+    #[test]
+    fn a_sixel_is_freed_through_the_scrollback_limit_path() {
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(20);
         let id = place(&mut buf, ImageProtocol::Sixel, 2, 2);
         assert!(buf.image_store().contains(id));
@@ -247,24 +247,25 @@ mod tests {
             !buf.image_store().contains(id),
             "scrolled out of the retained scrollback"
         );
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
         assert!(buf.image_store().is_empty());
     }
 
     #[test]
-    fn a_younger_image_outlives_an_older_one() {
+    fn a_younger_sixel_outlives_an_older_one() {
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
-        let old = place(&mut buf, ImageProtocol::Sixel, 1, 2);
+        let old = place_instance(&mut buf, ImageProtocol::Sixel, (1, 2), 1);
         push_lines(&mut buf, 3);
-        let young = place(&mut buf, ImageProtocol::Sixel, 1, 2);
+        let young = place_instance(&mut buf, ImageProtocol::Sixel, (1, 2), 2);
 
         // Evict through the old image's rows and a little beyond.
-        let old_last = buf.image_store().horizon_of(old).unwrap();
+        let old_last = last_row_of(&buf, old);
         let to_evict = old_last.rows_after(buf.rows.base()).unwrap() + 1;
         assert_eq!(evict(&mut buf, to_evict), to_evict);
 
         assert!(!buf.image_store().contains(old));
         assert!(buf.image_store().contains(young));
+        assert_eq!(buf.placements().len(), 1);
         buf.debug_assert_invariants();
     }
 
@@ -298,7 +299,6 @@ mod tests {
             buf.image_store().contains(id),
             "the client can still place it by id"
         );
-        assert_eq!(buf.image_store().horizon_of(id), None, "no cell holds it");
         assert_eq!(buf.image_cell_count, 0);
     }
 
@@ -356,114 +356,47 @@ mod tests {
         );
 
         assert_eq!(buf.placements().len(), 1);
-        assert_eq!(cells_of(&buf, id), 0, "kitty stamps no cell");
         buf.debug_assert_invariants();
     }
 
-    #[test]
-    fn scroll_slice_down_widens_the_horizon_so_the_moved_image_survives() {
-        let mut buf = Buffer::new(10, 5).with_scrollback_limit(50);
-        ensure_rows(&mut buf, 5);
-        buf.cursor.pos.y = 1;
-        let id = place(&mut buf, ImageProtocol::Sixel, 2, 1);
-        assert_eq!(
-            buf.image_store().horizon_of(id),
-            Some(RowNumber::new(1)),
-            "stamped on row 1"
-        );
-
-        // The image's cells move from row 1 to row 2.
-        buf.scroll_slice_down_confined(1, 4);
-        assert_eq!(buf.rows[1].count_image_cells(), 0);
-        assert_eq!(buf.rows[2].count_image_cells(), 2);
-        assert_eq!(buf.image_store().horizon_of(id), Some(RowNumber::new(2)));
-
-        // Rows 0 and 1 go. Row 2, which holds the image, is the oldest
-        // retained; without the widening the image (horizon 1) would be freed.
-        assert_eq!(evict(&mut buf, 2), 2);
-        assert!(buf.image_store().contains(id));
-        assert_eq!(cells_of(&buf, id), 2);
-        buf.debug_assert_invariants();
-    }
+    // ── Reflow, screens and other row renumbering ───────────────────────
 
     #[test]
-    fn scroll_slice_up_keeps_the_image_alive_without_widening() {
-        let mut buf = Buffer::new(10, 5).with_scrollback_limit(50);
-        ensure_rows(&mut buf, 5);
-        buf.cursor.pos.y = 3;
-        let id = place(&mut buf, ImageProtocol::Sixel, 2, 1);
-        assert_eq!(buf.image_store().horizon_of(id), Some(RowNumber::new(3)));
-
-        // Cells move up to row 2: still at or below the horizon.
-        buf.scroll_slice_up(1, 4);
-        assert_eq!(buf.rows[2].count_image_cells(), 2);
-        assert_eq!(buf.image_store().horizon_of(id), Some(RowNumber::new(3)));
-        buf.debug_assert_invariants();
-
-        let _ = evict(&mut buf, 3);
-        assert!(buf.image_store().contains(id), "row 3's number is retained");
-    }
-
-    #[test]
-    fn insert_lines_moves_image_cells_down_and_keeps_them_alive() {
-        let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
-        ensure_rows(&mut buf, 6);
-        buf.cursor.pos.y = 2;
-        let id = place(&mut buf, ImageProtocol::Sixel, 1, 1);
-        buf.cursor.pos.y = 2;
-
-        buf.insert_lines(2);
-
-        assert_eq!(buf.rows[4].count_image_cells(), 1);
-        assert_eq!(buf.image_store().horizon_of(id), Some(RowNumber::new(4)));
-        buf.debug_assert_invariants();
-    }
-
-    #[test]
-    fn reflow_recomputes_horizons_for_the_renumbered_rows() {
+    fn reflow_keeps_a_sixel_alive_until_its_last_renumbered_row_is_evicted() {
         let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
         push_lines(&mut buf, 3);
         let id = place(&mut buf, ImageProtocol::Sixel, 2, 2);
-        let before = buf.image_store().horizon_of(id).unwrap();
 
         buf.reflow_to_width(6);
 
-        // Reflow numbers its rows from the old next_number, so the old
-        // horizon is stale (below the new base); the recomputed one is not.
-        let after = buf.image_store().horizon_of(id).unwrap();
-        assert!(after > before);
-        assert!(buf.rows.index_of(after).is_some(), "names a retained row");
-        let last_image_row = buf
-            .rows
-            .iter()
-            .rposition(|r| r.count_image_cells() > 0)
-            .unwrap();
-        assert_eq!(buf.rows.number_of(last_image_row), after);
+        let last = last_row_of(&buf, id);
+        let last_index = buf.rows.index_of(last).expect("names a retained row");
         buf.debug_assert_invariants();
 
         // The image survives eviction up to (not including) its last row.
-        let to_evict = last_image_row;
-        let _ = evict(&mut buf, to_evict);
+        let _ = evict(&mut buf, last_index);
         assert!(buf.image_store().contains(id));
         let _ = evict(&mut buf, 1);
         assert!(!buf.image_store().contains(id));
     }
 
     #[test]
-    fn reflow_frees_a_cell_owned_image_that_nothing_references() {
+    fn reflow_frees_the_sixel_whose_origin_row_was_already_evicted() {
         let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
-        push_lines(&mut buf, 2);
-        let orphan = make_image(1, 1);
-        let orphan_id = orphan.id;
-        buf.image_store_mut().insert(orphan);
+        let id = place(&mut buf, ImageProtocol::Sixel, 2, 3);
+        // Row 0, the origin, goes; rows 1 and 2 still show the placement.
+        let _ = evict(&mut buf, 1);
+        assert_eq!(buf.placements().len(), 1);
 
         buf.reflow_to_width(7);
 
-        assert!(!buf.image_store().contains(orphan_id));
+        assert!(buf.placements().is_empty(), "its origin cell cannot map");
+        assert!(!buf.image_store().contains(id), "and nothing names it");
+        buf.debug_assert_invariants();
     }
 
     #[test]
-    fn reflow_keeps_kitty_data_without_cells() {
+    fn reflow_keeps_kitty_data_without_placements() {
         let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
         push_lines(&mut buf, 2);
         let kitty = make_image(1, 1);
@@ -476,17 +409,18 @@ mod tests {
     }
 
     #[test]
-    fn erase_scrollback_frees_scrollback_images_and_keeps_visible_ones() {
+    fn erase_scrollback_removes_every_placement_and_frees_their_images() {
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
-        let old = place(&mut buf, ImageProtocol::Sixel, 1, 1);
+        let old = place_instance(&mut buf, ImageProtocol::Sixel, (1, 1), 1);
         push_lines(&mut buf, 8);
-        let visible = place(&mut buf, ImageProtocol::Sixel, 1, 1);
+        let visible = place_instance(&mut buf, ImageProtocol::Sixel, (1, 1), 2);
+        assert_eq!(buf.placements().len(), 2);
 
         buf.erase_scrollback();
 
-        assert!(!buf.image_store().contains(old), "ED 3 evicts scrollback");
-        assert!(buf.image_store().contains(visible));
-        assert_eq!(cells_of(&buf, visible), 1);
+        assert!(buf.placements().is_empty(), "ED 3 clears every placement");
+        assert!(!buf.image_store().contains(old));
+        assert!(!buf.image_store().contains(visible));
         buf.debug_assert_invariants();
     }
 
@@ -502,7 +436,7 @@ mod tests {
         buf.scroll_up();
 
         assert!(!buf.image_store().contains(id));
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
         buf.debug_assert_invariants();
     }
 
@@ -521,26 +455,27 @@ mod tests {
     }
 
     #[test]
-    fn leaving_the_alternate_screen_restores_the_primary_horizons() {
+    fn leaving_the_alternate_screen_restores_the_primary_placements() {
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
         let id = place(&mut buf, ImageProtocol::Sixel, 1, 2);
-        let horizon = buf.image_store().horizon_of(id);
-        assert!(horizon.is_some());
+        assert_eq!(buf.placements().len(), 1);
 
         buf.enter_fresh_alternate();
         assert!(buf.image_store().is_empty(), "alt screen has its own store");
+        assert!(buf.placements().is_empty());
         buf.switch_to_primary();
 
-        assert_eq!(buf.image_store().horizon_of(id), horizon);
+        assert!(buf.image_store().contains(id));
+        assert_eq!(buf.placements().len(), 1);
         buf.debug_assert_invariants();
     }
 
     #[test]
-    fn a_placement_with_no_room_does_not_leak_a_cell_owned_image() {
+    fn a_placement_with_no_room_does_not_leak_a_sixel() {
         let mut buf = Buffer::new(10, 3);
-        buf.cursor.pos.x = 10; // past the last column: zero cells fit
+        buf.cursor.pos.x = 10; // past the last column: nothing fits
         let id = place(&mut buf, ImageProtocol::Sixel, 2, 1);
-        assert_eq!(cells_of(&buf, id), 0);
+        assert!(buf.placements().is_empty());
         assert!(
             !buf.image_store().contains(id),
             "nothing could ever free it"
@@ -556,38 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn set_image_cell_at_stamps_the_horizon() {
-        let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
-        ensure_rows(&mut buf, 4);
-        let image = make_image(1, 1);
-        let id = image.id;
-        buf.image_store_mut().insert_protocol_retained(image);
-        let placement = ImagePlacement {
-            image_id: id,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-
-        buf.set_image_cell_at(2, 0, placement.clone(), FormatTag::default());
-        assert_eq!(buf.image_store().horizon_of(id), Some(RowNumber::new(2)));
-        buf.set_image_cell_at(1, 0, placement, FormatTag::default());
-        assert_eq!(
-            buf.image_store().horizon_of(id),
-            Some(RowNumber::new(2)),
-            "a lower row never lowers it"
-        );
-        buf.debug_assert_invariants();
-    }
-
-    #[test]
-    fn place_image_at_stamps_the_greatest_row_of_the_stamped_cells() {
+    fn place_image_at_records_a_sixel_placement_at_the_origin_row() {
         let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
         ensure_rows(&mut buf, 6);
         let image = make_image(2, 3);
@@ -608,46 +512,21 @@ mod tests {
             None,
         );
 
-        assert_eq!(buf.image_store().horizon_of(id), Some(RowNumber::new(3)));
+        assert_eq!(last_row_of(&buf, id), RowNumber::new(3));
+        assert_eq!(buf.image_cell_count, 0, "no cell carries an image");
         buf.debug_assert_invariants();
     }
 
-    #[test]
-    fn horizon_numbers_survive_eviction_unchanged() {
-        let mut buf = Buffer::new(10, 3).with_scrollback_limit(50);
-        push_lines(&mut buf, 6);
-        let id = place(&mut buf, ImageProtocol::Sixel, 1, 1);
-        let horizon = buf.image_store().horizon_of(id).unwrap();
-
-        let _ = evict(&mut buf, 2);
-
-        assert_eq!(buf.image_store().horizon_of(id), Some(horizon));
-        assert!(buf.rows.index_of(horizon).is_some());
-    }
-
-    // ── Cell-owned images are freed as soon as nothing references them ──
+    // ── A sixel is freed with its last placement ────────────────────────
 
     #[test]
-    fn clearing_an_image_by_id_frees_a_cell_owned_image() {
+    fn clearing_an_image_by_id_removes_its_placements() {
         let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
         let id = place(&mut buf, ImageProtocol::Sixel, 2, 2);
 
         buf.clear_image_placements_by_id(id);
 
-        assert!(!buf.image_store().contains(id));
-        assert_eq!(buf.image_store().horizon_of(id), None);
-        assert_eq!(buf.image_cell_count, 0);
-        buf.debug_assert_invariants();
-    }
-
-    #[test]
-    fn clearing_an_image_by_id_keeps_kitty_data() {
-        let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
-        let id = place(&mut buf, ImageProtocol::Kitty, 2, 2);
-
-        buf.clear_image_placements_by_id(id);
-
-        assert!(buf.image_store().contains(id), "addressable without cells");
+        assert!(buf.placements().is_empty());
         assert_eq!(buf.image_cell_count, 0);
         buf.debug_assert_invariants();
     }
@@ -662,6 +541,7 @@ mod tests {
         buf.insert_text(&text("hi"));
 
         assert!(!buf.image_store().contains(id));
+        assert!(buf.placements().is_empty());
         buf.debug_assert_invariants();
     }
 
@@ -674,63 +554,59 @@ mod tests {
         for frame in 0..60 {
             buf.cursor.pos.x = 0;
             buf.cursor.pos.y = 0;
-            let _ = place(&mut buf, ImageProtocol::Sixel, 2, 2);
+            let _ = place_instance(&mut buf, ImageProtocol::Sixel, (2, 2), 100 + frame);
             assert_eq!(buf.image_store().len(), 1, "frame {frame}");
+            assert_eq!(buf.placements().len(), 1, "frame {frame}");
         }
-        assert_eq!(buf.image_cell_count, 4);
         buf.debug_assert_invariants();
     }
 
-    /// The same animation next to a static image: the buffer still holds image
-    /// cells after the pre-clear, so the cheap "no cells at all" answer is not
-    /// available and the cells are scanned.
+    /// The same animation next to a static image: the static one is untouched.
     #[test]
     fn in_place_replacement_beside_a_static_image_keeps_the_store_bounded() {
         let mut buf = Buffer::new(10, 8).with_scrollback_limit(50);
         buf.cursor.pos.x = 6;
         buf.cursor.pos.y = 5;
-        let kitty = place(&mut buf, ImageProtocol::Kitty, 2, 1);
+        let kitty = place_instance(&mut buf, ImageProtocol::Kitty, (2, 1), 1);
         buf.cursor.pos.x = 6;
         buf.cursor.pos.y = 2;
-        let static_sixel = place(&mut buf, ImageProtocol::Sixel, 2, 1);
+        let static_sixel = place_instance(&mut buf, ImageProtocol::Sixel, (2, 1), 2);
 
         for frame in 0..60 {
             buf.cursor.pos.x = 0;
             buf.cursor.pos.y = 0;
-            let _ = place(&mut buf, ImageProtocol::Sixel, 2, 2);
+            let _ = place_instance(&mut buf, ImageProtocol::Sixel, (2, 2), 100 + frame);
             assert_eq!(buf.image_store().len(), 3, "frame {frame}");
         }
         assert!(buf.image_store().contains(kitty));
         assert!(buf.image_store().contains(static_sixel), "untouched");
-        assert_eq!(cells_of(&buf, static_sixel), 2);
+        assert_eq!(buf.placements().len(), 3);
         buf.debug_assert_invariants();
     }
 
     /// A sixel or iTerm2 image is one unit: overwriting part of it deletes all
-    /// of it, cells, placement and data.
+    /// of it, placement and data.
     #[test]
     fn a_partly_overwritten_sixel_is_deleted_whole() {
         let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
-        let big = place(&mut buf, ImageProtocol::Sixel, 4, 2);
+        let big = place_instance(&mut buf, ImageProtocol::Sixel, (4, 2), 1);
         assert_eq!(buf.placements().len(), 1);
         buf.cursor.pos.x = 0;
         buf.cursor.pos.y = 0;
 
-        let small = place(&mut buf, ImageProtocol::Sixel, 2, 1);
+        let small = place_instance(&mut buf, ImageProtocol::Sixel, (2, 1), 2);
 
         assert!(buf.image_store().contains(small));
         assert!(
             !buf.image_store().contains(big),
             "overwritten in part: gone whole"
         );
-        assert_eq!(cells_of(&buf, big), 0, "its other cells went with it");
-        assert_eq!(cells_of(&buf, small), 2);
         assert_eq!(buf.placements().len(), 1, "only the new placement is left");
         buf.debug_assert_invariants();
     }
 
-    /// A kitty image removes nothing it lands on, and stamps no cell: the
-    /// placement it overlaps keeps every one of its cells.
+    /// A kitty image removes nothing it lands on: the sixel placement it
+    /// overlaps stays.
     #[test]
     fn a_kitty_image_over_part_of_a_sixel_leaves_the_sixel_placement() {
         let mut buf = Buffer::new(10, 6).with_scrollback_limit(50);
@@ -742,47 +618,8 @@ mod tests {
 
         assert!(buf.image_store().contains(kitty));
         assert!(buf.image_store().contains(sixel), "not deleted");
-        assert_eq!(cells_of(&buf, sixel), 8, "no cell was taken");
         assert_eq!(buf.placements().len(), 2);
         buf.debug_assert_invariants();
-    }
-
-    // ── Kitty images and the horizon assertion ──────────────────────────
-
-    fn kitty_placement(id: u64) -> ImagePlacement {
-        ImagePlacement {
-            image_id: id,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        }
-    }
-
-    /// Unicode-placeholder cells can be written before the image is
-    /// transmitted. They get no horizon (the image is not stored yet); the
-    /// invariant check must not treat the later transmission as a violation.
-    #[test]
-    fn cells_stamped_before_a_kitty_image_is_transmitted_pass_the_invariants() {
-        let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
-        ensure_rows(&mut buf, 4);
-        let image = make_image(1, 1);
-        let id = image.id;
-        buf.set_image_cell_at(3, 0, kitty_placement(id), FormatTag::default());
-        assert_eq!(buf.image_store().horizon_of(id), None);
-
-        buf.image_store_mut().insert_protocol_retained(image);
-
-        buf.debug_assert_invariants();
-        // Eviction never frees the retained data.
-        let len = buf.rows.len();
-        let _ = evict(&mut buf, len);
-        assert!(buf.image_store().contains(id));
     }
 
     // ── Sweeps, compression and resize interplay ────────────────────────
@@ -796,38 +633,36 @@ mod tests {
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(1, 5);
 
-        // The sweep clears the whole (non-Kitty) image before the shift.
+        // The sweep deletes the whole image before the shift.
         buf.scroll_slice_down_confined(1, 4);
 
-        assert_eq!(cells_of(&buf, id), 0);
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
         assert!(!buf.image_store().contains(id), "nothing left to keep it");
         buf.debug_assert_invariants();
     }
 
     #[test]
-    fn horizons_survive_compression_and_decompression_around_an_image_row() {
+    fn a_sixel_placement_survives_compression_of_the_rows_around_it() {
         let mut buf = Buffer::new(20, 3).with_scrollback_limit(200);
         push_lines(&mut buf, 6);
         let id = place(&mut buf, ImageProtocol::Sixel, 2, 1);
         push_lines(&mut buf, 10);
-        let horizon = buf.image_store().horizon_of(id).unwrap();
+        let last = last_row_of(&buf, id);
 
         let _ = buf.compact_idle_scrollback(usize::MAX);
         let compressed = buf.compress_idle_scrollback(usize::MAX);
         assert!(compressed > 0 && !buf.blocks.is_empty(), "rows compressed");
-        // The image row opts out of compaction, so it is never compressed.
-        assert_eq!(cells_of(&buf, id), 2);
+        assert_eq!(buf.placements().len(), 1);
         buf.debug_assert_invariants();
 
         // Reading the scrollback decompresses every block.
         let _ = buf.scrollback_as_tchars_and_tags(0);
         assert!(buf.blocks.is_empty());
-        assert_eq!(buf.image_store().horizon_of(id), Some(horizon));
+        assert_eq!(last_row_of(&buf, id), last);
         buf.debug_assert_invariants();
 
         // Eviction still releases the image exactly when its row goes.
-        let image_index = buf.rows.index_of(horizon).unwrap();
+        let image_index = buf.rows.index_of(last).unwrap();
         let _ = evict(&mut buf, image_index);
         assert!(buf.image_store().contains(id));
         let _ = evict(&mut buf, 1);
@@ -836,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn resizing_the_saved_primary_screen_carries_the_horizons() {
+    fn resizing_the_saved_primary_screen_carries_the_placements() {
         let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
         push_lines(&mut buf, 3);
         let id = place(&mut buf, ImageProtocol::Sixel, 2, 2);
@@ -846,14 +681,8 @@ mod tests {
         let _ = buf.set_size(6, 4, 0);
         buf.switch_to_primary();
 
-        let horizon = buf.image_store().horizon_of(id).expect("image kept");
-        let index = buf.rows.index_of(horizon).expect("names a retained row");
-        let last_image_row = buf
-            .rows
-            .iter()
-            .rposition(|r| r.count_image_cells() > 0)
-            .unwrap();
-        assert_eq!(index, last_image_row);
+        let last = last_row_of(&buf, id);
+        let index = buf.rows.index_of(last).expect("names a retained row");
         buf.debug_assert_invariants();
 
         // The image is released when, and only when, its last row is evicted.
@@ -861,37 +690,5 @@ mod tests {
         assert!(buf.image_store().contains(id));
         let _ = evict(&mut buf, 1);
         assert!(!buf.image_store().contains(id));
-    }
-
-    // ── Restamping is skipped when nothing could be exceeded ────────────
-
-    #[test]
-    fn insert_lines_restamps_once_for_a_multi_line_shift() {
-        let mut buf = Buffer::new(10, 8).with_scrollback_limit(50);
-        ensure_rows(&mut buf, 8);
-        buf.cursor.pos.y = 2;
-        let id = place(&mut buf, ImageProtocol::Sixel, 1, 1);
-        buf.cursor.pos.y = 2;
-
-        buf.insert_lines(3);
-
-        assert_eq!(buf.rows[5].count_image_cells(), 1);
-        assert_eq!(buf.image_store().horizon_of(id), Some(RowNumber::new(5)));
-        buf.debug_assert_invariants();
-    }
-
-    #[test]
-    fn a_scroll_down_below_every_horizon_leaves_the_horizons_alone() {
-        let mut buf = Buffer::new(10, 8).with_scrollback_limit(50);
-        ensure_rows(&mut buf, 8);
-        buf.cursor.pos.y = 1;
-        let id = place(&mut buf, ImageProtocol::Sixel, 1, 1);
-        assert_eq!(buf.image_store().horizon_of(id), Some(RowNumber::new(1)));
-
-        // The shifted rows 4..=7 lie wholly below the image.
-        buf.scroll_slice_down_confined_n(4, 7, 2);
-
-        assert_eq!(buf.image_store().horizon_of(id), Some(RowNumber::new(1)));
-        assert_eq!(cells_of(&buf, id), 1);
     }
 }

@@ -5697,6 +5697,22 @@ Tests (rewritten): the sixel tests in `B/buffer/mod.rs`, `eviction.rs`,
   unreachable horizon restamp are deleted; fixtures move to placements; `size_of::<Cell>()` pinned
   at its new value (64 expected).
 
+**136.15a done.** No production path sets `Cell::image`; sixel and iTerm2 behaviour reads their
+placements (overwrite ranges as today's sweep; IL/DL move wholly-inside placements and delete
+crossing or pushed-out ones; the DECLRMM sweep is now a true column band on every row; DECALN and
+the recycled-row wipe delete the sixel/iTerm2 placements they overwrite; a width change deletes a
+sixel/iTerm2 placement left wholly past the new width, as its data was freed before). Reflow's
+image-line special case and `OldRowMeta.new_row` are gone. `ImageStore` lost its stamp horizons,
+`retain_referenced`, `remove_cell_owned` and `protocol_retained`; quota eviction's "placed" tier
+comes from the placement store (a snapshot refreshed by generation in `Buffer::insert_image`).
+Freeing is uniform across protocols. Review fixes: sixel/iTerm2 puts still blank their cells with
+the current format tag (pinned), and the store counts non-kitty placements (`cell_owned_len`) so
+text and erase paths skip the store when there are none. `buffer_row_bench.rs`'s image-scenario
+assertion now checks placements (the base side of 136.20 carries the same edit). Left for 136.15b:
+`insert_protocol_retained` (now identical to `insert`), the kitty handler inserting through
+`Buffer::insert_image` (so its quota tier is current), a plain `Row::set_blank_cell` replacing the
+throwaway-placement probe in `blank_covered_cells`, and stale `row.rs` comments.
+
 #### 136.16 — B9
 
 Scope (D4 as revised): `freminal/src/gui/renderer/gpu.rs` (base fill), `bg_inst.frag` (opacity applies to default backgrounds only), `vertex.rs` (background

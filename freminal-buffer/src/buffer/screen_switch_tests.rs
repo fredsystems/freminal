@@ -115,7 +115,7 @@ fn buffer_with_parked_alternate() -> (Buffer, u64) {
 fn alternate_rows_and_images_persist_across_switches() {
     let (mut buf, id) = buffer_with_parked_alternate();
     assert_eq!(buf.kind(), BufferType::Primary);
-    assert_eq!(buf.image_cell_count, 0, "the primary has no image cells");
+    assert!(buf.placements().is_empty(), "the primary has no placements");
     assert!(
         !buf.image_store().contains(id),
         "image is on the alt screen"
@@ -124,7 +124,7 @@ fn alternate_rows_and_images_persist_across_switches() {
     buf.switch_to_alternate();
 
     assert_eq!(screen_text(&buf, 0), "ALT");
-    assert_eq!(buf.image_cell_count, 3);
+    assert_eq!(buf.placements().len(), 1);
     assert!(buf.image_store().contains(id));
     buf.debug_assert_invariants();
 
@@ -132,7 +132,7 @@ fn alternate_rows_and_images_persist_across_switches() {
     buf.switch_to_primary();
     buf.switch_to_alternate();
     assert_eq!(screen_text(&buf, 0), "ALT");
-    assert_eq!(buf.image_cell_count, 3);
+    assert_eq!(buf.placements().len(), 1);
 }
 
 #[test]
@@ -147,13 +147,16 @@ fn primary_rows_and_images_persist_across_an_alternate_visit() {
     let first_visible_text = row_text(&buf, first_visible);
 
     buf.switch_to_alternate();
-    assert_eq!(buf.image_cell_count, 0, "alt screen starts without images");
+    assert!(
+        buf.placements().is_empty(),
+        "alt screen starts without images"
+    );
     assert!(!buf.image_store().contains(id));
     buf.switch_to_primary();
 
     assert_eq!(buf.rows().len(), rows_before);
     assert_eq!(row_text(&buf, first_visible), first_visible_text);
-    assert_eq!(buf.image_cell_count, 2);
+    assert_eq!(buf.placements().len(), 1);
     assert!(buf.image_store().contains(id));
     buf.debug_assert_invariants();
 }
@@ -852,7 +855,7 @@ fn resizing_the_primary_grows_the_parked_alternate() {
     assert_eq!(buf.rows().len(), 7);
     assert_eq!(screen_text(&buf, 0), "ABCDEFGHIJ");
     assert_eq!(screen_text(&buf, 6), "");
-    assert_eq!(buf.image_cell_count, 3, "the image survived a grow");
+    assert_eq!(buf.placements().len(), 1, "the image survived a grow");
     buf.debug_assert_invariants();
 }
 
@@ -939,7 +942,7 @@ fn parking_the_primary_moves_its_image_store() {
 
     let parked = buf.parked_primary.as_ref().unwrap();
     assert!(parked.image_store.contains(id));
-    assert_eq!(parked.image_cell_count, 2);
+    assert_eq!(parked.placements.len(), 1);
     assert!(
         !buf.image_store().contains(id),
         "the active store is the alternate's, not a clone of the primary's"

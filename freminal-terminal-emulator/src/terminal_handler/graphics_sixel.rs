@@ -160,6 +160,27 @@ mod tests {
     // Sixel integration tests
     // -----------------------------------------------------------------------
 
+    /// The retained row index and column the only placement is anchored at,
+    /// or `None` for the index when its row is not retained.
+    fn anchor_of_only_placement(handler: &TerminalHandler) -> (Option<usize>, u32) {
+        use freminal_buffer::placement_store::PlacementAnchor;
+
+        let placement = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the sixel image is placed");
+        let PlacementAnchor::Absolute {
+            origin_row,
+            origin_col,
+        } = placement.anchor
+        else {
+            panic!("a sixel placement is absolutely anchored");
+        };
+        (handler.buffer().row_index_of(origin_row), origin_col)
+    }
+
     /// Build a DCS Sixel payload with `P` prefix and `ESC \` suffix.
     /// `params` is the "P1;P2;P3" part (may be empty), `sixel_body` is
     /// everything after the `q` introducer.
@@ -232,10 +253,10 @@ mod tests {
         let dcs = build_sixel_dcs(b"0;0;0", sixel_body);
         handler.handle_device_control_string(&dcs);
 
-        let has_image = handler.buffer().has_any_image_cell();
-        assert!(
-            has_image,
-            "Sixel DCS should place image cells in the buffer"
+        assert_eq!(
+            handler.buffer().placements().len(),
+            1,
+            "Sixel DCS should place the image in the buffer"
         );
     }
 
@@ -294,7 +315,11 @@ mod tests {
         assert!(store.contains(sixel_id), "the sixel image must survive");
         assert!(store.contains(1), "the kitty image is a separate entry");
         assert_eq!(store.len(), 2);
-        assert!(handler.buffer().has_any_image_cell());
+        assert_eq!(
+            handler.buffer().placements().len(),
+            1,
+            "the sixel placement is untouched"
+        );
     }
 
     #[test]
@@ -326,10 +351,9 @@ mod tests {
         let dcs = build_sixel_dcs(b"", b"");
         handler.handle_device_control_string(&dcs);
 
-        let has_image = handler.buffer().has_any_image_cell();
         assert!(
-            !has_image,
-            "Empty Sixel body should not produce image cells"
+            handler.buffer().placements().is_empty(),
+            "Empty Sixel body should not produce a placement"
         );
     }
 
@@ -345,10 +369,10 @@ mod tests {
         let dcs = build_sixel_dcs(b"", sixel_body);
         handler.handle_device_control_string(&dcs);
 
-        let has_image = handler.buffer().has_any_image_cell();
-        assert!(
-            has_image,
-            "Sixel with repeat operator should place image cells"
+        assert_eq!(
+            handler.buffer().placements().len(),
+            1,
+            "Sixel with repeat operator should place the image"
         );
 
         // The image should be 16 px wide, 6 px tall.
@@ -601,16 +625,10 @@ mod tests {
             cursor_before.x, cursor_before.y, cursor_after.x, cursor_after.y
         );
         let top = handler.buffer().rows().len().saturating_sub(24);
-        let origin = handler.buffer().rows()[top].cells()[0]
-            .image_placement()
-            .expect("image anchored at screen row 0, column 0");
-        assert_eq!((origin.col_in_image, origin.row_in_image), (0, 0));
-        let cursor_row = handler.buffer().rows()[cursor_after.y].cells();
-        assert!(
-            cursor_row
-                .get(cursor_after.x)
-                .is_none_or(|c| !c.has_image()),
-            "no image cell at the cursor"
+        assert_eq!(
+            anchor_of_only_placement(&handler),
+            (Some(top), 0),
+            "image anchored at screen row 0, column 0"
         );
     }
 
@@ -650,10 +668,11 @@ mod tests {
         assert_eq!(handler.buffer().rows().len(), rows_before, "nothing pushed");
         assert_eq!(handler.buffer().cursor().pos, cursor_before);
         let top = handler.buffer().rows().len() - 4;
-        let placement = handler.buffer().rows()[top].cells()[0]
-            .image_placement()
-            .expect("image anchored at the top-left of the screen");
-        assert_eq!((placement.col_in_image, placement.row_in_image), (0, 0));
+        assert_eq!(
+            anchor_of_only_placement(&handler),
+            (Some(top), 0),
+            "image anchored at the top-left of the screen"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -689,9 +708,10 @@ mod tests {
             initial_len + 1,
             "Sixel (shared palette) should place an image in the image store"
         );
-        assert!(
-            handler.buffer().has_any_image_cell(),
-            "Sixel (shared palette) should place image cells"
+        assert_eq!(
+            handler.buffer().placements().len(),
+            1,
+            "Sixel (shared palette) should place the image"
         );
     }
 
@@ -754,8 +774,8 @@ mod tests {
         handler.handle_device_control_string(&dcs);
 
         assert!(
-            !handler.buffer().has_any_image_cell(),
-            "Empty Sixel body (shared palette) should not produce image cells"
+            handler.buffer().placements().is_empty(),
+            "Empty Sixel body (shared palette) should not produce a placement"
         );
     }
 }

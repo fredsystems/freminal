@@ -326,13 +326,9 @@ fn a_fixed_origin_put_records_at_the_screen_origin_with_the_images_size() {
     assert_eq!(
         (stored.size.cols, stored.size.rows),
         (25, 7),
-        "the image's own size, not the clipped rectangle that was stamped"
+        "the image's own size, not the rectangle clipped to the screen"
     );
-    assert_eq!(
-        buf.image_cell_count,
-        20 * 5,
-        "cells are clipped to the screen"
-    );
+    assert_eq!(buf.image_cell_count, 0, "no cell carries an image");
 }
 
 #[test]
@@ -849,7 +845,7 @@ fn ed3_on_the_alternate_screen_clears_its_placements_and_images() {
 }
 
 #[test]
-fn ed3_keeps_a_visible_sixel_image_and_its_placement() {
+fn ed3_removes_a_visible_sixel_placement_and_frees_its_image() {
     let mut buf = Buffer::new(20, 4);
     for n in 0..10 {
         line(&mut buf, &format!("line{n}"));
@@ -858,13 +854,12 @@ fn ed3_keeps_a_visible_sixel_image_and_its_placement() {
     let start = buf.visible_window_start(0);
     buf.set_cursor_pos(Some(0), Some(start));
     place(&mut buf, &Put::sixel(sixel, 1, 2, 1), (0, 0));
-    let before = stored(&buf);
+    assert_eq!(buf.placements().len(), 1);
 
     buf.erase_scrollback();
 
-    assert!(buf.image_store().contains(sixel));
-    assert_eq!(buf.placements().len(), before.len());
-    assert_eq!(buf.image_cell_count, 2);
+    assert!(buf.placements().is_empty(), "ED 3 removes every placement");
+    assert!(!buf.image_store().contains(sixel));
     buf.debug_assert_invariants();
 }
 

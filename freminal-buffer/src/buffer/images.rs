@@ -5,9 +5,10 @@
 
 //! Inline image placement and management for the terminal buffer.
 //!
-//! This module contains methods for placing, clearing, and querying image
-//! cells within the buffer, including support for the Kitty graphics protocol
-//! and iTerm2 inline images.
+//! This module contains methods for placing, deleting, moving and querying
+//! image placements within the buffer, including support for the Kitty
+//! graphics protocol, sixel and iTerm2 inline images. A placement is a record
+//! in the placement store; no protocol stamps a cell.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -31,7 +32,7 @@ use crate::{
         PlacementsGeneration, RemovalCause, RemovedPlacement, RemovedPlacements, ResolvedPlacement,
         RowClip, VirtualPlacement, VirtualPolicy,
     },
-    row::{Row, RowJoin, RowOrigin},
+    row::{RowJoin, RowOrigin},
 };
 
 use super::flatten::row_placeholders;
@@ -107,11 +108,10 @@ struct InlineRoom {
 /// image itself and the caller's scroll offset: how it is identified on the
 /// wire, how it is drawn, and where it is anchored.
 ///
-/// The fields other than `mode` and `size` are stamped onto every cell the
-/// placement covers (see [`ImagePlacement`]); `mode` only steers placement.
-/// `size` is the placement's own size: the cells it stamps, and the size it is
-/// recorded with. The image carries no size of its own, so two placements of
-/// one image can differ.
+/// The fields other than `mode` and `size` are recorded on the placement;
+/// `mode` only steers placement. `size` is the placement's own size: the cells
+/// it covers, and the size it is recorded with. The image carries no size of
+/// its own, so two placements of one image can differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaceImageRequest {
     pub protocol: ImageProtocol,
@@ -127,29 +127,15 @@ pub struct PlaceImageRequest {
     pub size: PlacementSize,
 }
 
-/// The per-cell fields stamped on every cell of one placement; see
-/// [`ImagePlacement`]. The cell position fields are filled in per cell.
-#[derive(Debug, Clone, Copy)]
-struct CellStamp {
-    image_id: u64,
-    protocol: ImageProtocol,
-    image_number: Option<u32>,
-    placement_id: Option<u32>,
-    z_index: i32,
-    source_crop: Option<SourceCrop>,
-    placement_instance: u64,
-    subcell_offset: Option<SubCellOffset>,
-}
-
 /// Result of [`Buffer::place_image`]: the scroll offset adjustment made by
-/// scrollback trimming, plus the TRUE stamped origin of the image.
+/// scrollback trimming, plus the TRUE origin of the image.
 ///
 /// `origin_row`/`origin_col` reflect where the image's top-left cell
-/// (`row_in_image == 0`, `col_in_image == 0`) actually landed. `origin_row` is
-/// a stable [`RowNumber`]: it names the row itself, so it stays
-/// correct however many rows an `enforce_scrollback_limit` drain during this
-/// call (or a later eviction) removes above it. Convert it to a retained index
-/// with [`Buffer::row_index_of`]; `None` means the row has since been evicted.
+/// actually landed. `origin_row` is a stable [`RowNumber`]: it names the row
+/// itself, so it stays correct however many rows an
+/// `enforce_scrollback_limit` drain during this call (or a later eviction)
+/// removes above it. Convert it to a retained index with
+/// [`Buffer::row_index_of`]; `None` means the row has since been evicted.
 /// Callers that need to record a placement's origin (e.g. Kitty
 /// relative-placement parents) must use these fields rather than
 /// re-reading the cursor before calling `place_image`.
@@ -159,34 +145,16 @@ pub struct PlaceImageResult {
     /// previously returned directly by `place_image`.
     pub scroll_offset: usize,
     /// The logical row number at which the image's top-left cell was
-    /// actually stamped.
+    /// actually placed.
     pub origin_row: RowNumber,
-    /// The column at which the image's top-left cell was actually stamped.
+    /// The column at which the image's top-left cell was actually placed.
     pub origin_col: usize,
-    /// The placement instance id this call stamped every
-    /// cell with — echoed back from the caller-supplied `placement_instance`
-    /// argument (or the instance the store already holds under the request's
-    /// named key), so the caller can refer to the placement without keeping a
-    /// second copy around.
+    /// The placement instance id this call recorded the placement under —
+    /// echoed back from the caller-supplied `placement_instance` argument (or
+    /// the instance the store already holds under the request's named key), so
+    /// the caller can refer to the placement without keeping a second copy
+    /// around.
     pub placement_instance: u64,
-}
-
-/// Identity of one on-screen placement: the image it shows plus the
-/// per-display placement-instance id minted when it was put. Two placements of
-/// the same image differ in the second field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PlacementKey {
-    image_id: u64,
-    instance: u64,
-}
-
-impl PlacementKey {
-    const fn of(placement: &ImagePlacement) -> Self {
-        Self {
-            image_id: placement.image_id,
-            instance: placement.placement_instance,
-        }
-    }
 }
 
 /// The virtual placement a placeholder names, as a run needs it: its instance
@@ -300,9 +268,85 @@ pub(in crate::buffer) fn resolved_touched_rows(
     Some((first, if spills { last.saturating_add(1) } else { last }))
 }
 
+/// The cells an overwrite takes, as retained row indices and columns: the
+/// columns `first_row_cols` on the first row of `rows` and `other_row_cols` on
+/// every later one.
+///
+/// ED 0 is the cursor row from the cursor column on plus every row below it
+/// whole; a text write or ECH is one span of one row; a column-confined scroll
+/// is the same band on every row it shifts.
+#[derive(Debug, Clone)]
+pub(in crate::buffer) struct TouchedCells {
+    rows: Range<usize>,
+    first_row_cols: Range<usize>,
+    other_row_cols: Range<usize>,
+}
+
+impl TouchedCells {
+    /// The columns `first_row_cols` of the first of `rows`, and the whole of
+    /// every later row.
+    pub(in crate::buffer) const fn in_rows(
+        rows: Range<usize>,
+        first_row_cols: Range<usize>,
+    ) -> Self {
+        Self {
+            rows,
+            first_row_cols,
+            other_row_cols: 0..usize::MAX,
+        }
+    }
+
+    /// Every one of `rows` whole.
+    pub(in crate::buffer) const fn whole_rows(rows: Range<usize>) -> Self {
+        Self::in_rows(rows, 0..usize::MAX)
+    }
+
+    /// The columns `cols` of every one of `rows`.
+    pub(in crate::buffer) fn band(rows: Range<usize>, cols: Range<usize>) -> Self {
+        Self {
+            rows,
+            first_row_cols: cols.clone(),
+            other_row_cols: cols,
+        }
+    }
+}
+
+/// Whether the footprint of `placement` contains a cell of `cells`, given the
+/// numbers `(first, last)` of the first and last row `cells` names. A
+/// placement positioned from another one has no footprint of its own here.
+fn footprint_touches(
+    placement: &Placement,
+    (first, last): (RowNumber, RowNumber),
+    cells: &TouchedCells,
+) -> bool {
+    let (Some(p_first), Some(p_last), PlacementAnchor::Absolute { origin_col, .. }) = (
+        first_covered_row(placement),
+        last_covered_row(placement),
+        placement.anchor,
+    ) else {
+        return false;
+    };
+    if p_first.is_alternate() != first.is_alternate() {
+        return false;
+    }
+    let low = p_first.max(first);
+    let high = p_last.min(last);
+    if low > high {
+        return false;
+    }
+    let col_start = u64::from(origin_col);
+    let col_end = col_start.saturating_add(u64::from(placement.size.cols.max(1)));
+    let meets = |cols: &Range<usize>| {
+        let start = u64::value_from(cols.start).unwrap_or(u64::MAX);
+        let end = u64::value_from(cols.end).unwrap_or(u64::MAX);
+        col_start < end && start < col_end
+    };
+    (low == first && meets(&cells.first_row_cols)) || (high > first && meets(&cells.other_row_cols))
+}
+
 /// Which way an index command moves the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IndexDirection {
+pub(in crate::buffer) enum IndexDirection {
     /// Text moves up (LF or IND at the bottom margin, SU).
     Up,
     /// Text moves down (RI at the top margin, SD).
@@ -668,14 +712,16 @@ impl Buffer {
         size: PlacementSize,
         z_index: i32,
     ) -> PlacementInstance {
-        self.placements
-            .insert_virtual(VirtualPlacement {
-                key,
-                instance: PlacementInstance::new(),
-                size,
-                z_index,
-            })
-            .instance
+        self.keep_placed_current(key.image_id, |buf| {
+            buf.placements
+                .insert_virtual(VirtualPlacement {
+                    key,
+                    instance: PlacementInstance::new(),
+                    size,
+                    z_index,
+                })
+                .instance
+        })
     }
 
     /// The virtual placement a Unicode placeholder of `image_id` with
@@ -789,7 +835,9 @@ impl Buffer {
         }
         // An absolute anchor is always accepted; only a relative one can be
         // refused.
-        let inserted = self.placements.insert(placement);
+        let inserted = self.keep_placed_current(placement.key.image_id, |buf| {
+            buf.placements.insert(placement)
+        });
         debug_assert!(inserted.is_ok(), "an absolute placement is always valid");
     }
 
@@ -822,19 +870,6 @@ impl Buffer {
             clip: RowClip::default(),
             revision: PlacementsGeneration::default(),
         });
-    }
-
-    /// Remove the placements whose instance is in `instances` (the instances
-    /// stamped on cells a clear just took).
-    fn drop_placements_of_instances(&mut self, mut instances: Vec<u64>) {
-        if instances.is_empty() || self.placements.is_empty() {
-            return;
-        }
-        instances.sort_unstable();
-        instances.dedup();
-        let _ = self
-            .placements
-            .remove_where(|p| instances.binary_search(&p.instance.get()).is_ok());
     }
 
     /// Clear every image cell of the buffer whose placement `matches`, and
@@ -889,19 +924,18 @@ impl Buffer {
         self.free_unnameable_images_without_placements(&removed);
     }
 
-    /// Free the images of the removed kitty placements in `removed` that
-    /// nothing can show or place again: no placement of the active screen
-    /// refers to them, real or virtual, and the client cannot name them (an id
-    /// from the terminal's own counter, never from `i=` or `I=`). Freeing an
-    /// image the store no longer holds does nothing.
+    /// Free the images of the removed placements in `removed` that nothing can
+    /// show or place again: no placement of the active screen refers to them,
+    /// real or virtual, and the client cannot name them (an id from the
+    /// terminal's own counter, never from `i=` or `I=`). Freeing an image the
+    /// store no longer holds does nothing.
     ///
-    /// A sixel or iTerm2 placement is not a reason to free its image: that
-    /// image lives as long as a cell shows it, and its cells can outlive the
-    /// stored placement (IL and DL move cells but not placements).
+    /// The one rule for every protocol: a sixel or iTerm2 image is always
+    /// unnameable, so it goes with its last placement; a kitty image the
+    /// client named stays addressable and is freed only by an explicit delete.
     fn free_unnameable_images_without_placements(&mut self, removed: &[Placement]) {
         let mut candidates: Vec<u64> = removed
             .iter()
-            .filter(|p| p.protocol == ImageProtocol::Kitty)
             .map(|p| p.key.image_id)
             .filter(|&id| id >= FIRST_AUTO_IMAGE_ID)
             .collect();
@@ -916,35 +950,24 @@ impl Buffer {
     /// to, real or virtual, scrollback included: the images a clear of the
     /// display leaves behind, whether the client named them or not and
     /// whether or not they were ever placed.
-    ///
-    /// A sixel or iTerm2 image is freed only when no cell shows it either (see
-    /// [`Self::release_unreferenced_cell_owned_images`]): its cells can
-    /// outlive its stored placement.
     pub(in crate::buffer) fn free_images_without_placements(&mut self) {
         if self.image_store.is_empty() {
             return;
         }
         let ids: Vec<u64> = self.image_store.iter().map(|(&id, _)| id).collect();
-        let (retained, cell_owned): (Vec<u64>, Vec<u64>) = self
-            .images_without_placements(&ids)
-            .into_iter()
-            .partition(|&id| self.image_store.is_protocol_retained(id));
-        for id in retained {
+        for id in self.images_without_placements(&ids) {
             let _ = self.image_store.remove(id);
         }
-        self.release_unreferenced_cell_owned_images(cell_owned);
     }
 
-    /// Remove every kitty placement of the active screen, scrollback
-    /// included, together with the placements relative to them. Virtual
-    /// placements and sixel and iTerm2 placements stay.
-    pub(in crate::buffer) fn drop_kitty_placements(&mut self) {
+    /// Remove every real (non-virtual) placement of the active screen,
+    /// scrollback included, whatever its protocol, together with the
+    /// placements relative to them. Virtual placements stay.
+    pub(in crate::buffer) fn drop_real_placements(&mut self) {
         if self.placements.is_empty() {
             return;
         }
-        let _ = self
-            .placements
-            .remove_where(|p| p.protocol == ImageProtocol::Kitty);
+        let _ = self.placements.remove_where(|_| true);
     }
 
     /// Remove every placement whose last covered row is at or after `start`:
@@ -967,7 +990,8 @@ impl Buffer {
     /// origin takes the new row and the new column. The size is unchanged; a
     /// placement that now reaches past the right edge is clipped when drawn. A
     /// placement whose origin cell no longer maps (its row was evicted) is
-    /// removed.
+    /// removed, and its image with it when nothing else holds the image and
+    /// the client cannot name it.
     pub(in crate::buffer) fn remap_placements(&mut self, remap: &ReflowRemap) {
         if self.placements.is_empty() {
             return;
@@ -996,7 +1020,8 @@ impl Buffer {
             }
         }
         if !lost.is_empty() {
-            let _ = self.placements.remove_where(|p| lost.contains(&p.instance));
+            let gone = self.placements.remove_where(|p| lost.contains(&p.instance));
+            self.free_unnameable_images_without_placements(&gone);
         }
         for (instance, new_row, new_col) in moved {
             let _ = self.placements.update(instance, |p| {
@@ -1130,8 +1155,10 @@ impl Buffer {
 
     /// Set an image cell at a specific (row, col) position in the buffer.
     ///
-    /// Also invalidates the corresponding row cache entry, and raises the
-    /// image's stamp horizon to this row.
+    /// Also invalidates the corresponding row cache entry. No production path
+    /// stamps image cells any more: a placement lives only in
+    /// [`Self::placements`]. This is for fixtures that need a cell with an
+    /// image on it.
     pub fn set_image_cell_at(
         &mut self,
         row_idx: usize,
@@ -1139,24 +1166,8 @@ impl Buffer {
         placement: ImagePlacement,
         tag: FormatTag,
     ) {
-        let image_id = placement.image_id;
-        if self.set_image_cell_unstamped(row_idx, col_idx, placement, tag) {
-            self.stamp_image_row(image_id, row_idx);
-        }
-    }
-
-    /// [`Self::set_image_cell_at`] without raising the image's stamp horizon,
-    /// for callers that stamp a whole row at once. Returns `true` if the cell
-    /// was set (the row exists).
-    fn set_image_cell_unstamped(
-        &mut self,
-        row_idx: usize,
-        col_idx: usize,
-        placement: ImagePlacement,
-        tag: FormatTag,
-    ) -> bool {
         if row_idx >= self.rows.len() {
-            return false;
+            return;
         }
         // Check if the old cell already had an image (avoid double-counting).
         let had_image = self.rows[row_idx]
@@ -1168,165 +1179,47 @@ impl Buffer {
             self.image_cell_count += 1;
         }
         self.rows.invalidate(row_idx);
-        true
     }
 
-    /// Raise image `image_id`'s stamp horizon to the logical number of row
-    /// `row_idx`. Every site that puts an image cell on a row
-    /// must call this, so that front eviction can tell when the image's last
-    /// row is gone without scanning cells.
-    fn stamp_image_row(&mut self, image_id: u64, row_idx: usize) {
-        let number = self.rows.number_of(row_idx);
-        self.image_store.stamp_row(image_id, number);
-    }
-
-    /// Raise the stamp horizon of every image that has a cell on rows
-    /// `[first, last]` to the row the cell now sits on.
+    /// Report the images the active screen's placements refer to (real and
+    /// virtual) to the image store, unless it already has them for the
+    /// placement store's current generation.
     ///
-    /// Called after an operation that moved image cells to a *higher* row
-    /// within the window (`scroll_slice_down` and its column-confined form),
-    /// where a cell can now lie above its image's recorded horizon. Scans
-    /// bottom-up so the first sighting of an image is its greatest row. Does
-    /// nothing unless an image cell exists, so the common case costs one
-    /// comparison.
-    pub(in crate::buffer) fn restamp_image_horizons(&mut self, first: usize, last: usize) {
-        if self.image_cell_count == 0 || self.image_store.is_empty() {
+    /// Quota eviction ranks its victims by whether a placement refers to the
+    /// image (unplaced first), and the image store cannot see the placement
+    /// store, so this runs before the buffer's own inserts. A placement
+    /// recorded through [`Self::keep_placed_current`] keeps the report current
+    /// in O(1); a removal leaves it stale until the next refresh, which can
+    /// only make an image look placed for longer than it is. O(placements)
+    /// when it has to recompute, O(1) otherwise.
+    pub(in crate::buffer) fn refresh_placed_images(&mut self) {
+        let generation = self.placements.generation();
+        if self.image_store.placed_for() == Some(generation) {
             return;
         }
-        let last = last.min(self.rows.len().saturating_sub(1));
-        // Only an image whose horizon lies in [first - 1, last) can have a
-        // cell moved above it: a cell now on row `first` came from row
-        // `first - 1`, so its image's horizon is at least that, and a horizon
-        // already at `last` cannot be exceeded. Usually no image qualifies and
-        // the scan below is skipped.
-        if !self.image_store.has_horizon_in(
-            self.rows.number_of(first.saturating_sub(1)),
-            self.rows.number_of(last),
-        ) {
-            return;
-        }
-        let mut seen: Vec<u64> = Vec::new();
-        for row_idx in (first..=last).rev() {
-            for cell in self.rows[row_idx].cells_for_image_scan() {
-                if let Some(placement) = cell.image_placement()
-                    && !seen.contains(&placement.image_id)
-                {
-                    seen.push(placement.image_id);
-                    let number = self.rows.number_of(row_idx);
-                    self.image_store.stamp_row(placement.image_id, number);
-                }
-            }
-        }
+        let placed: HashSet<u64> = self
+            .placements
+            .iter()
+            .map(|p| p.key.image_id)
+            .chain(self.placements.virtuals().map(|v| v.key.image_id))
+            .collect();
+        self.image_store.set_placed(placed, generation);
     }
 
-    /// Free the cell-owned (Sixel/iTerm2) images among `candidates` that no
-    /// cell references any more.
-    ///
-    /// `candidates` are the images a partial clear (the pre-clear in
-    /// [`Self::place_image`]) just took cells from. Unlike
-    /// [`Self::clear_image_placements_by_id`] that clear is not buffer-wide, so
-    /// an image may or may not still have cells elsewhere. When the buffer
-    /// holds no image cell at all (the in-place animation case: one image is
-    /// replaced by the next) the answer is immediate; otherwise the cells are
-    /// scanned, stopping as soon as every candidate has been found alive.
-    /// Kitty images are never candidates for removal: their data outlives
-    /// their cells.
-    pub(in crate::buffer) fn release_unreferenced_cell_owned_images(
-        &mut self,
-        mut candidates: Vec<u64>,
-    ) {
-        candidates.retain(|&id| {
-            self.image_store.contains(id) && !self.image_store.is_protocol_retained(id)
-        });
-        if candidates.is_empty() {
-            return;
+    /// Run `add`, which adds a placement (real or virtual) of image
+    /// `image_id` to the placement store, and keep the image store's placed
+    /// report current: extended by `image_id` when it was current before the
+    /// change, recomputed otherwise.
+    fn keep_placed_current<T>(&mut self, image_id: u64, add: impl FnOnce(&mut Self) -> T) -> T {
+        let was_current = self.image_store.placed_for() == Some(self.placements.generation());
+        let result = add(self);
+        if was_current {
+            self.image_store
+                .note_placed(image_id, self.placements.generation());
+        } else {
+            self.refresh_placed_images();
         }
-        if self.image_cell_count > 0 {
-            for row in &self.rows {
-                for cell in row.cells_for_image_scan() {
-                    if let Some(placement) = cell.image_placement() {
-                        candidates.retain(|&id| id != placement.image_id);
-                        if candidates.is_empty() {
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-        // The image data is gone, so its placements have nothing to show.
-        self.drop_placements_of_images(&candidates);
-        for id in candidates {
-            let _ = self.image_store.remove(id);
-        }
-    }
-
-    /// Clear every image cell in columns `[start_col, end_col)` of the rows
-    /// in `row_range` (clamped to the rows that exist), ahead of stamping the
-    /// new image `new_image_id` there, and free the cell-owned images this
-    /// left without any cell.
-    fn clear_image_cells_under(
-        &mut self,
-        row_range: Range<usize>,
-        start_col: usize,
-        end_col: usize,
-        new_image_id: u64,
-    ) {
-        // Ids of the images this pre-clear took cells from: some may now have
-        // no cell left at all (see `release_unreferenced_cell_owned_images`).
-        let mut touched: Vec<u64> = Vec::new();
-        for row_idx in row_range.start..row_range.end.min(self.rows.len()) {
-            let row = &mut self.rows[row_idx];
-            let mut changed = false;
-            for col in start_col..end_col.min(row.max_width()) {
-                if let Some(cell) = row.cells_mut().get_mut(col)
-                    && let Some(old_id) = cell.image_placement().map(|p| p.image_id)
-                {
-                    cell.clear_image();
-                    self.image_cell_count -= 1;
-                    changed = true;
-                    if old_id != new_image_id && !touched.contains(&old_id) {
-                        touched.push(old_id);
-                    }
-                }
-            }
-            if changed {
-                row.dirty = true;
-                self.rows.invalidate(row_idx);
-            }
-        }
-        self.release_unreferenced_cell_owned_images(touched);
-    }
-
-    /// Recompute every image's stamp horizon from the cells themselves, and
-    /// free the images nothing references any more.
-    ///
-    /// For after an operation that renumbers every row (reflow), where the old
-    /// horizons name rows that no longer exist. O(rows) when image cells
-    /// exist; only called from such whole-buffer rewrites, which are already
-    /// O(cells).
-    pub(in crate::buffer) fn rebuild_image_horizons(&mut self) {
-        if self.image_store.is_empty() {
-            return;
-        }
-        self.image_store
-            .retain_referenced(self.rows.iter().map(Row::cells_for_image_scan));
-
-        let mut stamps: Vec<(u64, RowNumber)> = Vec::new();
-        if self.image_cell_count > 0 {
-            for (row_idx, row) in self.rows.iter().enumerate() {
-                let number = self.rows.number_of(row_idx);
-                let mut previous: Option<u64> = None;
-                for cell in row.cells_for_image_scan() {
-                    if let Some(placement) = cell.image_placement()
-                        && previous != Some(placement.image_id)
-                    {
-                        previous = Some(placement.image_id);
-                        stamps.push((placement.image_id, number));
-                    }
-                }
-            }
-        }
-        self.image_store.rebuild_horizons(stamps);
+        result
     }
 
     /// Access the image store (read-only).
@@ -1336,6 +1229,10 @@ impl Buffer {
     }
 
     /// Access the image store (mutable).
+    ///
+    /// An image inserted through this reference is ranked for quota eviction
+    /// by the images the placements referred to as of the last placement the
+    /// buffer recorded; [`Self::insert_image`] brings that up to date first.
     pub const fn image_store_mut(&mut self) -> &mut ImageStore {
         &mut self.image_store
     }
@@ -1396,11 +1293,6 @@ impl Buffer {
             }
         }
         self.image_cell_count -= cleared;
-        // Every cell of this id was just cleared buffer-wide, so a cell-owned
-        // (Sixel/iTerm2) image has nothing left that could keep it alive: free
-        // it now rather than let it sit until its rows are evicted. A Kitty
-        // image's data stays addressable without any cell and is kept.
-        let _ = self.image_store.remove_cell_owned(image_id);
     }
 
     /// Returns `true` if any cell in the buffer has an image placement.
@@ -1580,69 +1472,174 @@ impl Buffer {
             .collect()
     }
 
-    /// Clear every cell of the placements in `keys`, buffer-wide, and free the
-    /// cell-owned images that are left without a cell.
-    fn clear_placements(&mut self, keys: Vec<PlacementKey>) {
-        if keys.is_empty() {
+    /// Delete every sixel and iTerm2 placement whose footprint touches a cell
+    /// of `cells`, whole, and free the images that leaves with no placement.
+    ///
+    /// A placement's footprint is the rows it still shows after its scroll
+    /// clip, times the columns from its origin column for its width in cells.
+    /// Neither protocol has a delete command, so a text write or an erase over
+    /// any cell of one removes the placement outright rather than tearing it.
+    /// A kitty placement is never touched: it is drawn over or under the text
+    /// by its layer and removed only by an explicit delete or a clear of the
+    /// display.
+    pub(in crate::buffer) fn delete_overwritten_placements(&mut self, cells: &TouchedCells) {
+        // Kitty placements are never deleted here, so a screen with none of
+        // the other kind needs no scan whatever else it holds.
+        if self.placements.cell_owned_len() == 0 {
             return;
         }
-        self.drop_placements_of_instances(keys.iter().map(|key| key.instance).collect());
-        let mut cleared = 0usize;
-        let (rows, cache, _) = self.rows.split_mut();
-        for (row, entry) in rows.iter_mut().zip(cache.iter_mut()) {
-            // Skip evicted/compact rows — they hold no images.
-            if row.is_compact() || row.is_evicted() {
-                continue;
-            }
-            let mut changed = false;
-            for cell in row.cells_mut() {
-                if cell
-                    .image_placement()
-                    .is_some_and(|p| keys.contains(&PlacementKey::of(p)))
-                {
-                    cell.clear_image();
-                    cleared += 1;
-                    changed = true;
-                }
-            }
-            if changed {
-                row.dirty = true;
-                *entry = None;
-            }
+        let end = cells.rows.end.min(self.rows.len());
+        if cells.rows.start >= end {
+            return;
         }
-        self.image_cell_count -= cleared;
-        let mut ids: Vec<u64> = Vec::new();
-        for key in keys {
-            if !ids.contains(&key.image_id) {
-                ids.push(key.image_id);
-            }
-        }
-        self.release_unreferenced_cell_owned_images(ids);
+        let first = self.rows.number_of(cells.rows.start);
+        let last = self.rows.number_of(end - 1);
+        let victims: HashSet<PlacementInstance> = self
+            .placements
+            .iter()
+            .filter(|p| p.protocol.is_deleted_by_overwrite())
+            .filter(|p| footprint_touches(p, (first, last), cells))
+            .map(|p| p.instance)
+            .collect();
+        self.delete_placements_whole(&victims);
     }
 
-    /// Check whether a text insertion at `[col .. col + text_len)` on `row_idx`
-    /// would overwrite any image cells.  If so, clear **all** cells of each
-    /// affected image across the entire buffer.
+    /// Delete the sixel and iTerm2 placements that start at or past column
+    /// `width`, which a narrowing of the screen to `width` columns leaves
+    /// nothing to show, and free the images that leaves with no placement.
     ///
-    /// Only the cells in `[col .. col + text_len)` are inspected — images
-    /// outside this range on the same row are not affected.
+    /// A placement that only partly lies beyond the new width stays and is
+    /// clipped when drawn; a kitty placement is never removed by a resize.
+    pub(in crate::buffer) fn delete_placements_clipped_away(&mut self, width: usize) {
+        if self.placements.cell_owned_len() == 0 {
+            return;
+        }
+        let victims: HashSet<PlacementInstance> = self
+            .placements
+            .iter()
+            .filter(|p| p.protocol.is_deleted_by_overwrite())
+            .filter(|p| {
+                matches!(
+                    p.anchor,
+                    PlacementAnchor::Absolute { origin_col, .. }
+                        if usize::value_from(origin_col).unwrap_or(usize::MAX) >= width
+                )
+            })
+            .map(|p| p.instance)
+            .collect();
+        self.delete_placements_whole(&victims);
+    }
+
+    /// Delete the placements of `instances` and free the images they leave
+    /// with no placement and no name (see
+    /// [`Self::free_unnameable_images_without_placements`]).
+    fn delete_placements_whole(&mut self, instances: &HashSet<PlacementInstance>) {
+        if instances.is_empty() {
+            return;
+        }
+        let removed = self
+            .placements
+            .remove_where(|p| instances.contains(&p.instance));
+        self.free_unnameable_images_without_placements(&removed);
+    }
+
+    /// Delete the sixel and iTerm2 placements a line insertion or deletion
+    /// cannot carry along, and move the ones it can.
     ///
-    /// Sixel and iTerm2 images are treated as atomic: overwriting even a
-    /// single cell of one invalidates the whole image.  A kitty placement owns
-    /// no cell, so text never touches it: it is drawn under or over the text
-    /// according to its layer.
+    /// The text of the retained rows `first..=last` shifts down (`Down`, IL)
+    /// or up (`Up`, DL) by `n` rows, rows shifted past either end of the range
+    /// being lost. A placement cannot be torn the way text can, so:
+    ///
+    /// - one wholly inside the range moves with the text, its origin row
+    ///   moving by `n`, unless that pushes any of its rows out of the range,
+    ///   which deletes it;
+    /// - one partly inside the range (crossing its first or last row) is
+    ///   deleted;
+    /// - one outside the range is untouched.
+    ///
+    /// Kitty placements never move with IL or DL, and are not looked at.
+    pub(in crate::buffer) fn shift_placements_with_lines(
+        &mut self,
+        (first, last): (usize, usize),
+        direction: IndexDirection,
+        n: usize,
+    ) {
+        if n == 0
+            || self.placements.cell_owned_len() == 0
+            || first > last
+            || last >= self.rows.len()
+        {
+            return;
+        }
+        let top = self.rows.number_of(first);
+        let bottom = self.rows.number_of(last);
+        let step = i64::value_from(n).unwrap_or(i64::MAX);
+        let delta = match direction {
+            IndexDirection::Up => -step,
+            IndexDirection::Down => step,
+        };
+        let mut deleted: HashSet<PlacementInstance> = HashSet::new();
+        let mut moved: Vec<(PlacementInstance, RowNumber)> = Vec::new();
+        for placement in self
+            .placements
+            .iter()
+            .filter(|p| p.protocol.is_deleted_by_overwrite())
+        {
+            let (Some(p_first), Some(p_last), PlacementAnchor::Absolute { origin_row, .. }) = (
+                first_covered_row(placement),
+                last_covered_row(placement),
+                placement.anchor,
+            ) else {
+                continue;
+            };
+            if p_first.is_alternate() != top.is_alternate() || p_last < top || p_first > bottom {
+                continue;
+            }
+            if p_first < top || p_last > bottom {
+                deleted.insert(placement.instance);
+                continue;
+            }
+            match (
+                origin_row.checked_offset(delta),
+                p_first.checked_offset(delta),
+                p_last.checked_offset(delta),
+            ) {
+                (Some(origin), Some(new_first), Some(new_last))
+                    if new_first >= top && new_last <= bottom =>
+                {
+                    moved.push((placement.instance, origin));
+                }
+                _ => {
+                    deleted.insert(placement.instance);
+                }
+            }
+        }
+        self.delete_placements_whole(&deleted);
+        for (instance, origin) in moved {
+            let _ = self.placements.update(instance, |p| {
+                if let PlacementAnchor::Absolute { origin_row, .. } = &mut p.anchor {
+                    *origin_row = origin;
+                }
+            });
+        }
+    }
+
+    /// Delete the sixel and iTerm2 placements a text write at columns
+    /// `[col, col + text_len)` of row `row_idx` overwrites. See
+    /// [`Self::delete_overwritten_placements`].
+    ///
+    /// Only the cells of that span count: a placement elsewhere on the same
+    /// row is not affected.
     pub(in crate::buffer) fn clear_images_overwritten_by_text(
         &mut self,
         row_idx: usize,
         col: usize,
         text_len: usize,
     ) {
-        self.collect_and_clear_image_ids_in_rows(
-            row_idx,
-            row_idx + 1,
-            Some(col),
-            Some(col + text_len),
-        );
+        self.delete_overwritten_placements(&TouchedCells::in_rows(
+            row_idx..row_idx + 1,
+            col..col.saturating_add(text_len),
+        ));
     }
 
     /// Place an inline image at the current cursor position.
@@ -1750,14 +1747,10 @@ impl Buffer {
         let request = self.with_stable_instance(image.id, request);
         let PlaceImageRequest {
             protocol,
-            image_number,
-            placement_id,
-            z_index,
-            source_crop,
             placement_instance,
-            subcell_offset,
             mode,
             size,
+            ..
         } = request;
         if mode == ImagePlacementMode::FixedOrigin {
             return self.place_image_fixed_origin(image, scroll_offset, request);
@@ -1771,25 +1764,19 @@ impl Buffer {
         // Clamp display_cols to not exceed terminal width.
         let effective_cols = display_cols.min(self.width.saturating_sub(start_col));
 
-        // A sixel or iTerm2 image owns the cells it covers: overwriting one of
-        // them deletes that whole image. Done before the new image is stored,
-        // so a deleted image's data is never confused with the new one's.
-        if protocol != ImageProtocol::Kitty {
+        // A sixel or iTerm2 image replaces the placements of the same kind
+        // that cover any cell of its footprint, whole. Done before the new
+        // image is stored, so a deleted image's data is never confused with
+        // the new one's.
+        if protocol.is_deleted_by_overwrite() {
             let first_row = self.cursor.pos.y;
-            self.delete_cell_owned_images_under(
+            self.delete_overwritten_placements(&TouchedCells::band(
                 first_row..first_row.saturating_add(display_rows),
                 start_col..start_col + effective_cols,
-            );
+            ));
         }
 
-        // Store the image centrally. Kitty image data must survive
-        // scroll-out (addressable by id/number until explicit free or quota
-        // eviction); Sixel/iTerm2 data is cell-owned and GC'd on scroll-out.
-        if protocol == ImageProtocol::Kitty {
-            self.image_store.insert_protocol_retained(image);
-        } else {
-            self.image_store.insert(image);
-        }
+        self.insert_image(image);
 
         let room = self.make_room_for_inline_image(cursor, display_rows);
         let mut current_offset = scroll_offset;
@@ -1798,33 +1785,22 @@ impl Buffer {
         // drains below need no compensation: the origin index is re-derived
         // from the number after each one.
         let origin_row = self.rows.number_of(room.origin_idx);
-        let any_stamped = self.grow_and_stamp_inline(
-            room,
-            &CellStamp {
-                image_id,
-                protocol,
-                image_number,
-                placement_id,
-                z_index,
-                source_crop,
-                placement_instance,
-                subcell_offset,
-            },
-            start_col,
-            (effective_cols, display_rows),
-        );
+        let fits = self.grow_inline(room, start_col, (effective_cols, display_rows));
+        if fits && protocol.is_deleted_by_overwrite() {
+            self.blank_covered_cells(room.origin_idx, start_col, (effective_cols, display_rows));
+        }
 
-        // An image none of whose cells fit (e.g. the cursor sat past the last
-        // column) is referenced by nothing and has no horizon, so eviction
-        // would never release it. Sixel/iTerm2 images are cell-owned: drop it
-        // now. A Kitty image's data stays addressable by id regardless.
-        if !any_stamped && protocol != ImageProtocol::Kitty {
+        // An image none of whose first cell fits (e.g. the cursor sat past the
+        // last column) is shown nowhere, and nothing could ever free it. A
+        // sixel or iTerm2 image is unnameable: drop it now. A Kitty image's
+        // data stays addressable by id regardless.
+        if !fits && protocol != ImageProtocol::Kitty {
             let _ = self.image_store.remove(image_id);
         }
 
         // Record the placement before any eviction below, so a drain that
         // takes the image's rows takes the placement with them.
-        if any_stamped {
+        if fits {
             self.record_put(&request, image_id, (origin_row, start_col), size);
         }
 
@@ -1876,16 +1852,16 @@ impl Buffer {
         }
     }
 
-    /// Grow the buffer to hold an inline image's rows as `room` allows, then
-    /// stamp its cells. Returns whether any cell was stamped.
+    /// Grow the buffer to hold an inline image's rows as `room` allows. Returns
+    /// whether the image's first cell is on the buffer, which is what makes a
+    /// placement worth recording.
     ///
     /// Rows are appended by pushing and trimmed from the top afterwards by
     /// `enforce_scrollback_limit`: `scroll_up()` keeps `rows.len()` constant
     /// and would never make room.
-    fn grow_and_stamp_inline(
+    fn grow_inline(
         &mut self,
         room: InlineRoom,
-        stamp: &CellStamp,
         start_col: usize,
         (cols, rows): (usize, usize),
     ) -> bool {
@@ -1899,7 +1875,68 @@ impl Buffer {
         while self.rows.len() < grow_to {
             self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
         }
-        self.stamp_image_cells(stamp, room.origin_idx, start_col, (cols, rows))
+        self.first_cell_is_on_buffer(room.origin_idx, start_col, (cols, rows))
+    }
+
+    /// Replace every cell a sixel or iTerm2 image covers with a blank carrying
+    /// the current format, as the image's own cells always were: the cells
+    /// beneath an image take the active background, and a wide character
+    /// the image lands on is cleaned up whole.
+    ///
+    /// The image itself is a placement, not a cell: no cell is left carrying
+    /// an image. Covers the rows `origin_row..origin_row + rows` that exist and
+    /// the columns `origin_col..origin_col + cols` that are on the screen.
+    fn blank_covered_cells(
+        &mut self,
+        origin_row: usize,
+        origin_col: usize,
+        (cols, rows): (usize, usize),
+    ) {
+        // The row API sets a cell's format only through its image-cell
+        // writer, which also does the wide-character cleanup; the throwaway
+        // image it is handed is cleared at once.
+        let probe = ImagePlacement {
+            image_id: 0,
+            col_in_image: 0,
+            row_in_image: 0,
+            protocol: ImageProtocol::Sixel,
+            image_number: None,
+            placement_id: None,
+            z_index: 0,
+            source_crop: None,
+            placement_instance: 0,
+            subcell_offset: None,
+        };
+        for row_idx in origin_row..origin_row.saturating_add(rows).min(self.rows.len()) {
+            let tag = self.current_tag.clone();
+            let row = &mut self.rows[row_idx];
+            for col in origin_col..origin_col.saturating_add(cols).min(self.width) {
+                row.set_image_cell(col, probe.clone(), tag.clone());
+                if let Some(cell) = row.cells_mut().get_mut(col) {
+                    cell.clear_image();
+                }
+            }
+            self.rows.invalidate(row_idx);
+        }
+    }
+
+    /// Whether a placement of `(cols, rows)` cells at retained row index
+    /// `origin_row` and column `origin_col` has its first cell on the buffer:
+    /// it is not empty, its row exists and its column is on the screen.
+    const fn first_cell_is_on_buffer(
+        &self,
+        origin_row: usize,
+        origin_col: usize,
+        (cols, rows): (usize, usize),
+    ) -> bool {
+        cols > 0 && rows > 0 && origin_row < self.rows.len() && origin_col < self.width
+    }
+
+    /// Store `image`, ranking quota victims by which images a placement of the
+    /// active screen currently shows: unplaced ones are evicted first.
+    pub fn insert_image(&mut self, image: InlineImage) {
+        self.refresh_placed_images();
+        self.image_store.insert(image);
     }
 
     /// Make the room an inline image of `rows` rows needs, and say where it
@@ -1939,28 +1976,6 @@ impl Buffer {
             growth: RowGrowth::WithinScreen,
             cursor_cap: Some(self.rows.number_of(window_start + bottom)),
         }
-    }
-
-    /// Delete every sixel and iTerm2 placement that has a cell inside
-    /// `cols` on the retained rows `rows`, whole: its store entry, all of its
-    /// cells, and its image data once no cell references it.
-    ///
-    /// A kitty placement owns no cell, so it is never found here: it is
-    /// removed only by an explicit delete or a clear of the display.
-    fn delete_cell_owned_images_under(&mut self, rows: Range<usize>, cols: Range<usize>) {
-        let mut keys: Vec<PlacementKey> = Vec::new();
-        for row_idx in rows.start..rows.end.min(self.rows.len()) {
-            let cells = self.rows[row_idx].cells_for_image_scan();
-            for cell in cells.iter().take(cols.end).skip(cols.start) {
-                if let Some(placement) = cell.image_placement() {
-                    let key = PlacementKey::of(placement);
-                    if !keys.contains(&key) {
-                        keys.push(key);
-                    }
-                }
-            }
-        }
-        self.clear_placements(keys);
     }
 
     /// Move the cursor to the row below an inline image whose top row is
@@ -2047,22 +2062,16 @@ impl Buffer {
         }
         let first_row = self.visible_window_start(0);
 
-        if protocol == ImageProtocol::Kitty {
-            self.image_store.insert_protocol_retained(image);
-        } else {
-            self.image_store.insert(image);
-        }
+        self.insert_image(image);
 
         // Only the rows the image covers: an image lower on the screen is not
-        // under it and must survive. A kitty placement takes no cell from
-        // another image, so only a sixel or iTerm2 image clears here.
-        if protocol != ImageProtocol::Kitty {
-            self.clear_image_cells_under(
+        // under it and must survive. A kitty placement takes nothing from
+        // another placement, so only a sixel or iTerm2 image clears here.
+        if protocol.is_deleted_by_overwrite() {
+            self.delete_overwritten_placements(&TouchedCells::band(
                 first_row..first_row + display_rows,
-                0,
-                display_cols,
-                image_id,
-            );
+                0..display_cols,
+            ));
         }
 
         if display_cols > 0 && display_rows > 0 {
@@ -2144,20 +2153,16 @@ impl Buffer {
         self.set_cursor_pos_raw(CursorPos { x: origin_col, y });
     }
 
-    /// Stamp an image's cell grid at an explicit screen origin `(origin_row,
+    /// Record a placement of an image at an explicit screen origin `(origin_row,
     /// origin_col)` WITHOUT moving the cursor or scrolling the buffer.
     ///
-    /// Cells outside the current buffer bounds are silently skipped (the
-    /// visible part is stamped). The image must already be in the image store
-    /// — this method only writes the per-cell `ImagePlacement` references,
-    /// mirroring the inner stamping loop of [`Self::place_image`] but
-    /// positioned explicitly. A placement positioned from another one goes
-    /// through [`Self::place_relative_image`] instead.
+    /// The image must already be in the image store. A placement positioned
+    /// from another one goes through [`Self::place_relative_image`] instead.
     ///
-    /// `size` is the placement's footprint (`size.cols` x `size.rows` cells
-    /// are stamped, those that fit) and is recorded as the placement's size.
+    /// `size` is the placement's footprint and is recorded as the placement's
+    /// size; the part that lies off the buffer is clipped when drawn.
     ///
-    /// When at least one cell was stamped, the placement is also recorded in
+    /// When the placement's first cell is on the buffer it is recorded in
     /// [`Self::placements`], anchored at the origin row's number. A named
     /// placement that is already on screen keeps its instance
     /// (`placement_instance` is used only for a new placement).
@@ -2180,31 +2185,21 @@ impl Buffer {
         subcell_offset: Option<SubCellOffset>,
     ) {
         let placement_instance = self.instance_for_put(image_id, placement_id, placement_instance);
-        let any_stamped = self.stamp_image_cells(
-            &CellStamp {
-                image_id,
-                protocol,
-                image_number,
-                placement_id,
-                z_index,
-                source_crop,
-                placement_instance,
-                subcell_offset,
-            },
-            origin_row,
-            origin_col,
-            (
-                usize::value_from(size.cols).unwrap_or(usize::MAX),
-                usize::value_from(size.rows).unwrap_or(usize::MAX),
-            ),
+        let covered = (
+            usize::value_from(size.cols).unwrap_or(usize::MAX),
+            usize::value_from(size.rows).unwrap_or(usize::MAX),
         );
+        let fits = self.first_cell_is_on_buffer(origin_row, origin_col, covered);
+        if fits && protocol.is_deleted_by_overwrite() {
+            self.blank_covered_cells(origin_row, origin_col, covered);
+        }
 
-        // Mirror the cells: no stamped cell, no placement. An image that is
-        // not in the store has nothing to show, so it is not recorded.
+        // An image that is not in the store has nothing to show, so it is not
+        // recorded.
         if !self.image_store.contains(image_id) {
             return;
         }
-        if any_stamped {
+        if fits {
             let origin_row = self.rows.number_of(origin_row);
             self.record_placement(Placement {
                 key: StorePlacementKey {
@@ -2226,64 +2221,6 @@ impl Buffer {
                 revision: PlacementsGeneration::default(),
             });
         }
-    }
-
-    /// Stamp the cells of one placement: `size` is its `(columns, rows)`, and
-    /// `(origin_row, origin_col)` the retained row index and column of its
-    /// top-left cell. Cells below the buffer or past the right edge are
-    /// skipped. Returns whether any cell was stamped.
-    ///
-    /// A kitty placement owns no cell, so none is stamped for it; the answer
-    /// is whether its first cell would have been on the buffer, which is what
-    /// makes a placement worth recording.
-    fn stamp_image_cells(
-        &mut self,
-        stamp: &CellStamp,
-        origin_row: usize,
-        origin_col: usize,
-        (display_cols, display_rows): (usize, usize),
-    ) -> bool {
-        if stamp.protocol == ImageProtocol::Kitty {
-            return display_cols > 0
-                && display_rows > 0
-                && origin_row < self.rows.len()
-                && origin_col < self.width;
-        }
-        let mut any_stamped = false;
-        for img_row in 0..display_rows {
-            let target_row = origin_row + img_row;
-            if target_row >= self.rows.len() {
-                break; // below the buffer — skip (visible part only)
-            }
-            let mut stamped = false;
-            for img_col in 0..display_cols {
-                let col = origin_col + img_col;
-                if col >= self.width {
-                    break;
-                }
-                let placement = ImagePlacement {
-                    image_id: stamp.image_id,
-                    col_in_image: img_col,
-                    row_in_image: img_row,
-                    protocol: stamp.protocol,
-                    image_number: stamp.image_number,
-                    placement_id: stamp.placement_id,
-                    z_index: stamp.z_index,
-                    source_crop: stamp.source_crop,
-                    placement_instance: stamp.placement_instance,
-                    subcell_offset: stamp.subcell_offset,
-                };
-                let tag = self.current_tag.clone();
-                if self.set_image_cell_unstamped(target_row, col, placement, tag) {
-                    stamped = true;
-                }
-            }
-            if stamped {
-                self.stamp_image_row(stamp.image_id, target_row);
-                any_stamped = true;
-            }
-        }
-        any_stamped
     }
 
     /// Place an image positioned from another placement, without moving the
@@ -2317,9 +2254,11 @@ impl Buffer {
         &mut self,
         placement: Placement,
     ) -> Result<PlacementInstance, PlacementError> {
-        let outcome = self.placements.insert(Placement {
-            clip: RowClip::default(),
-            ..placement
+        let outcome = self.keep_placed_current(placement.key.image_id, |buf| {
+            buf.placements.insert(Placement {
+                clip: RowClip::default(),
+                ..placement
+            })
         })?;
         let instance = outcome.instance;
         self.debug_assert_invariants();

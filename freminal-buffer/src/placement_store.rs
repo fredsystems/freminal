@@ -569,6 +569,11 @@ pub struct PlacementStore {
     virtuals: BTreeMap<PlacementInstance, VirtualPlacement>,
     /// Named virtual placements only.
     virtual_by_key: HashMap<PlacementKey, PlacementInstance>,
+    /// How many of `placements` have a protocol that owns the cells it covers
+    /// (every protocol but kitty): see [`PlacementStore::cell_owned_len`].
+    /// Kept in step by every path that adds, replaces, changes or removes a
+    /// placement.
+    cell_owned: usize,
     /// The generation of the current contents.
     generation: PlacementsGeneration,
 }
@@ -588,6 +593,7 @@ impl PlacementStore {
             by_key: HashMap::new(),
             virtuals: BTreeMap::new(),
             virtual_by_key: HashMap::new(),
+            cell_owned: 0,
             generation: PlacementsGeneration::next(),
         }
     }
@@ -614,6 +620,18 @@ impl PlacementStore {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.placements.is_empty()
+    }
+
+    /// The number of placements whose protocol owns the cells it covers (sixel
+    /// and iTerm2; every protocol but kitty). O(1).
+    ///
+    /// Text writes, erases and line and character edits delete exactly these
+    /// placements when they touch a cell one covers, so they check this
+    /// first and skip the scan when it is 0, which is the case on a screen
+    /// with no such image whatever the number of kitty placements.
+    #[must_use]
+    pub const fn cell_owned_len(&self) -> usize {
+        self.cell_owned
     }
 
     /// The number of virtual placements.
@@ -735,6 +753,9 @@ impl PlacementStore {
             let Some(placement) = self.placements.remove(&instance) else {
                 continue;
             };
+            if placement.protocol.is_deleted_by_overwrite() {
+                self.cell_owned -= 1;
+            }
             if placement.key.is_named() && self.by_key.get(&placement.key) == Some(&instance) {
                 self.by_key.remove(&placement.key);
             }
@@ -776,7 +797,16 @@ impl PlacementStore {
         placement.instance = target;
         placement.revision = self.touch();
         let key = placement.key;
+        let owns = placement.protocol.is_deleted_by_overwrite();
         let replaced = self.placements.insert(target, placement);
+        if owns {
+            self.cell_owned += 1;
+        }
+        if let Some(old) = &replaced
+            && old.protocol.is_deleted_by_overwrite()
+        {
+            self.cell_owned -= 1;
+        }
         if let Some(old) = &replaced
             && old.key.is_named()
             && self.by_key.get(&old.key) == Some(&target)
@@ -868,6 +898,12 @@ impl PlacementStore {
         self.validate_anchor(&working.anchor, instance).ok()?;
         let revision = self.touch();
         working.revision = revision;
+        if before.protocol.is_deleted_by_overwrite() {
+            self.cell_owned -= 1;
+        }
+        if working.protocol.is_deleted_by_overwrite() {
+            self.cell_owned += 1;
+        }
         self.placements.insert(instance, working);
         Some(revision)
     }
@@ -1049,6 +1085,7 @@ impl PlacementStore {
     /// consumer may want to see.
     pub fn clear(&mut self) {
         self.placements.clear();
+        self.cell_owned = 0;
         self.by_key.clear();
         self.virtuals.clear();
         self.virtual_by_key.clear();
@@ -1199,7 +1236,31 @@ mod tests {
     }
 
     fn insert_ok(store: &mut PlacementStore, p: Placement) -> InsertOutcome {
-        store.insert(p).expect("insert should succeed")
+        let outcome = store.insert(p).expect("insert should succeed");
+        assert_count_matches(store);
+        outcome
+    }
+
+    /// `cell_owned_len` equals a recount of the placements that own cells.
+    #[track_caller]
+    fn assert_count_matches(store: &PlacementStore) {
+        let recount = store
+            .iter()
+            .filter(|p| p.protocol.is_deleted_by_overwrite())
+            .count();
+        assert_eq!(store.cell_owned_len(), recount, "cell_owned_len vs recount");
+    }
+
+    fn put_as(
+        protocol: ImageProtocol,
+        image_id: u64,
+        placement_id: u32,
+        anchor: PlacementAnchor,
+    ) -> Placement {
+        Placement {
+            protocol,
+            ..put(image_id, placement_id, anchor)
+        }
     }
 
     // ----- ImageLayer ------------------------------------------------
@@ -2365,5 +2426,152 @@ mod tests {
             store.insert(reput_root).unwrap_err(),
             PlacementError::WouldCycle
         );
+    }
+
+    // ----- the cell-owned count -------------------------------------
+
+    #[test]
+    fn cell_owned_len_counts_only_placements_that_own_cells() {
+        let mut store = PlacementStore::new();
+        assert_eq!(store.cell_owned_len(), 0);
+
+        insert_ok(&mut store, put(1, 0, abs(0, 0)));
+        assert_eq!(store.cell_owned_len(), 0, "kitty does not own cells");
+
+        insert_ok(&mut store, put_as(ImageProtocol::Sixel, 2, 0, abs(1, 0)));
+        insert_ok(&mut store, put_as(ImageProtocol::ITerm2, 3, 0, abs(2, 0)));
+        assert_eq!(store.cell_owned_len(), 2);
+        assert_eq!(store.len(), 3);
+    }
+
+    #[test]
+    fn a_named_replacement_that_changes_protocol_moves_the_count() {
+        let mut store = PlacementStore::new();
+        insert_ok(&mut store, put(1, 5, abs(0, 0)));
+        assert_eq!(store.cell_owned_len(), 0);
+
+        // The same name re-put by a protocol that owns cells.
+        let out = insert_ok(&mut store, put_as(ImageProtocol::Sixel, 1, 5, abs(0, 0)));
+        assert!(out.replaced.is_some());
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.cell_owned_len(), 1);
+
+        // And back.
+        insert_ok(&mut store, put(1, 5, abs(0, 0)));
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.cell_owned_len(), 0);
+
+        // A replacement that keeps the protocol keeps the count.
+        insert_ok(&mut store, put_as(ImageProtocol::ITerm2, 1, 5, abs(0, 0)));
+        insert_ok(&mut store, put_as(ImageProtocol::ITerm2, 1, 5, abs(3, 0)));
+        assert_eq!(store.cell_owned_len(), 1);
+    }
+
+    #[test]
+    fn removal_and_cascade_lower_the_count() {
+        let mut store = PlacementStore::new();
+        let sixel = put_as(ImageProtocol::Sixel, 1, 0, abs(0, 0));
+        let other = put_as(ImageProtocol::ITerm2, 2, 0, abs(5, 0));
+        insert_ok(&mut store, sixel);
+        insert_ok(&mut store, other);
+        // A kitty child of the sixel placement goes with it; a sixel child
+        // does too, and each is counted by its own protocol.
+        let kitty_child = put(3, 0, rel(sixel.instance, 0, 1));
+        let sixel_child = put_as(ImageProtocol::Sixel, 4, 0, rel(sixel.instance, 0, 2));
+        insert_ok(&mut store, kitty_child);
+        insert_ok(&mut store, sixel_child);
+        assert_eq!(store.cell_owned_len(), 3);
+
+        let removed = store.remove(sixel.instance);
+        assert_eq!(removed.len(), 3, "the root and both children");
+        assert_eq!(store.cell_owned_len(), 1);
+        assert_count_matches(&store);
+
+        let removed = store.remove_where(|p| p.protocol == ImageProtocol::ITerm2);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(store.cell_owned_len(), 0);
+        assert_count_matches(&store);
+    }
+
+    #[test]
+    fn a_removal_that_matches_nothing_leaves_the_count() {
+        let mut store = PlacementStore::new();
+        insert_ok(&mut store, put_as(ImageProtocol::Sixel, 1, 0, abs(0, 0)));
+
+        assert_eq!(store.remove_where(|_| false), Vec::new());
+        assert_eq!(store.remove(PlacementInstance::new()), Vec::new());
+
+        assert_eq!(store.cell_owned_len(), 1);
+    }
+
+    #[test]
+    fn eviction_over_the_cap_lowers_the_count() {
+        let mut store = PlacementStore::new();
+        // The oldest is a sixel placement; the rest are kitty.
+        insert_ok(&mut store, put_as(ImageProtocol::Sixel, 1, 0, abs(0, 0)));
+        for i in 0..MAX_PLACEMENTS_PER_SCREEN {
+            let id = u64::try_from(i).unwrap() + 2;
+            store.insert(put(id, 0, abs(1, 0))).unwrap();
+        }
+
+        assert_eq!(store.len(), MAX_PLACEMENTS_PER_SCREEN);
+        assert_eq!(
+            store.cell_owned_len(),
+            0,
+            "the sixel placement was the oldest and was evicted"
+        );
+        assert_count_matches(&store);
+    }
+
+    #[test]
+    fn updating_a_placement_keeps_the_count_even_if_the_protocol_changes() {
+        let mut store = PlacementStore::new();
+        let sixel = put_as(ImageProtocol::Sixel, 1, 0, abs(0, 0));
+        insert_ok(&mut store, sixel);
+
+        store.update(sixel.instance, |p| p.z_index = 4).unwrap();
+        assert_eq!(store.cell_owned_len(), 1);
+
+        store
+            .update(sixel.instance, |p| p.protocol = ImageProtocol::Kitty)
+            .unwrap();
+        assert_eq!(store.cell_owned_len(), 0);
+        assert_count_matches(&store);
+
+        store
+            .update(sixel.instance, |p| p.protocol = ImageProtocol::ITerm2)
+            .unwrap();
+        assert_eq!(store.cell_owned_len(), 1);
+        assert_count_matches(&store);
+    }
+
+    #[test]
+    fn a_refused_insert_leaves_the_count() {
+        let mut store = PlacementStore::new();
+        insert_ok(&mut store, put_as(ImageProtocol::Sixel, 1, 0, abs(0, 0)));
+
+        let orphan = put_as(
+            ImageProtocol::Sixel,
+            2,
+            0,
+            rel(PlacementInstance::new(), 0, 0),
+        );
+        assert!(store.insert(orphan).is_err());
+
+        assert_eq!(store.cell_owned_len(), 1);
+        assert_count_matches(&store);
+    }
+
+    #[test]
+    fn clear_zeroes_the_count() {
+        let mut store = PlacementStore::new();
+        insert_ok(&mut store, put_as(ImageProtocol::Sixel, 1, 0, abs(0, 0)));
+        insert_ok(&mut store, put_as(ImageProtocol::ITerm2, 2, 0, abs(1, 0)));
+        assert_eq!(store.cell_owned_len(), 2);
+
+        store.clear();
+
+        assert_eq!(store.cell_owned_len(), 0);
+        assert_count_matches(&store);
     }
 }

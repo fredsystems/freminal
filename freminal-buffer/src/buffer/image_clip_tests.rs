@@ -3,21 +3,22 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Regression tests: clipping rows to a narrower width on the
-//! alternate screen must account for the image cells it drops.
+//! Regression tests: narrowing the alternate screen deletes the sixel and
+//! iTerm2 placements it clips away entirely.
 //!
-//! `Row::truncate_cells_to_width` removes image cells without any bookkeeping,
-//! so `Buffer::set_size` has to decrement `image_cell_count` for them and free
-//! a cell-owned (Sixel/iTerm2) image that no longer has a cell. A kitty
-//! placement owns no cell, so the clip leaves it and its data alone.
+//! A placement that starts at or past the new width has nothing left to show,
+//! so it is deleted with its image; one that only reaches past the new width
+//! stays and is clipped when drawn. A kitty placement is never removed by a
+//! resize.
 
 use std::sync::Arc;
 
 use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
-    image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
-    row::Row,
+    image_store::{
+        AnimationControl, ImageProtocol, InlineImage, next_image_id, next_placement_instance_id,
+    },
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
@@ -58,7 +59,7 @@ fn place_at(
             placement_id: None,
             z_index: 0,
             source_crop: None,
-            placement_instance: 1,
+            placement_instance: next_placement_instance_id(),
             subcell_offset: None,
             mode: ImagePlacementMode::Inline,
             size: native_size(cols, rows),
@@ -67,58 +68,49 @@ fn place_at(
     id
 }
 
-fn actual_image_cells(buf: &Buffer) -> usize {
-    buf.rows.iter().map(Row::count_image_cells).sum()
-}
+#[test]
+fn width_shrink_keeps_a_partly_clipped_placement() {
+    let mut buf = alt_buf(10, 5);
+    let id = place_at(&mut buf, ImageProtocol::Sixel, 0, 0, 6, 2);
+    assert_eq!(buf.placements().len(), 1);
 
-fn assert_counted(buf: &Buffer, expected: usize) {
-    assert_eq!(actual_image_cells(buf), expected, "real image cell count");
-    assert_eq!(buf.image_cell_count, expected, "image_cell_count counter");
+    // Columns 4 and 5 of both image rows are clipped; the rest still shows.
+    let _ = buf.set_size(4, 5, 0);
+
+    assert_eq!(buf.placements().len(), 1);
+    assert!(
+        buf.image_store().contains(id),
+        "an image that still shows is kept"
+    );
     buf.debug_assert_invariants();
 }
 
 #[test]
-fn width_shrink_counts_the_clipped_cells_of_a_partly_clipped_image() {
-    let mut buf = alt_buf(10, 5);
-    let id = place_at(&mut buf, ImageProtocol::Sixel, 0, 0, 6, 2);
-    assert_counted(&buf, 12);
-
-    // Columns 4 and 5 of both image rows are clipped: 4 cells.
-    let _ = buf.set_size(4, 5, 0);
-
-    assert_counted(&buf, 8);
-    assert!(
-        buf.image_store().contains(id),
-        "an image that still has cells is kept"
-    );
-}
-
-#[test]
-fn width_shrink_frees_a_cell_owned_image_clipped_away_entirely() {
+fn width_shrink_deletes_a_sixel_clipped_away_entirely() {
     let mut buf = alt_buf(10, 5);
     let id = place_at(&mut buf, ImageProtocol::Sixel, 6, 0, 3, 2);
-    assert_counted(&buf, 6);
     assert!(buf.image_store().contains(id));
 
     let _ = buf.set_size(5, 5, 0);
 
-    assert_counted(&buf, 0);
+    assert!(buf.placements().is_empty());
     assert!(
         !buf.image_store().contains(id),
-        "a Sixel image with no cell left must be freed"
+        "a Sixel image with nothing left to show must be freed"
     );
+    buf.debug_assert_invariants();
 }
 
 #[test]
-fn width_shrink_frees_only_the_images_that_lost_every_cell() {
+fn width_shrink_deletes_only_the_images_that_were_clipped_away() {
     let mut buf = alt_buf(10, 5);
     let gone = place_at(&mut buf, ImageProtocol::ITerm2, 7, 0, 2, 1);
     let kept = place_at(&mut buf, ImageProtocol::ITerm2, 0, 2, 2, 1);
-    assert_counted(&buf, 4);
+    assert_eq!(buf.placements().len(), 2);
 
     let _ = buf.set_size(6, 5, 0);
 
-    assert_counted(&buf, 2);
+    assert_eq!(buf.placements().len(), 1);
     assert!(!buf.image_store().contains(gone));
     assert!(buf.image_store().contains(kept));
 }
@@ -127,31 +119,29 @@ fn width_shrink_frees_only_the_images_that_lost_every_cell() {
 fn width_shrink_keeps_a_kitty_placement_and_its_data() {
     let mut buf = alt_buf(10, 5);
     let id = place_at(&mut buf, ImageProtocol::Kitty, 6, 0, 3, 1);
-    assert_counted(&buf, 0);
     assert_eq!(buf.placements().len(), 1);
 
     let _ = buf.set_size(5, 5, 0);
 
-    assert_counted(&buf, 0);
     assert_eq!(
         buf.placements().len(),
         1,
-        "a kitty placement owns no cell for the clip to drop"
+        "a kitty placement is not removed by a resize"
     );
     assert!(buf.image_store().contains(id), "and its data stays");
 }
 
 #[test]
-fn width_grow_and_unchanged_width_leave_image_cells_alone() {
+fn width_grow_and_unchanged_width_leave_placements_alone() {
     let mut buf = alt_buf(10, 5);
     let id = place_at(&mut buf, ImageProtocol::Sixel, 7, 0, 3, 1);
-    assert_counted(&buf, 3);
+    assert_eq!(buf.placements().len(), 1);
 
     let _ = buf.set_size(20, 5, 0);
-    assert_counted(&buf, 3);
+    assert_eq!(buf.placements().len(), 1);
 
     let _ = buf.set_size(20, 8, 0);
-    assert_counted(&buf, 3);
+    assert_eq!(buf.placements().len(), 1);
     assert!(buf.image_store().contains(id));
 }
 
@@ -159,5 +149,6 @@ fn width_grow_and_unchanged_width_leave_image_cells_alone() {
 fn width_shrink_with_no_images_is_unaffected() {
     let mut buf = alt_buf(10, 5);
     let _ = buf.set_size(4, 5, 0);
-    assert_counted(&buf, 0);
+    assert!(buf.placements().is_empty());
+    buf.debug_assert_invariants();
 }

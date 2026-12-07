@@ -586,7 +586,7 @@ fn a_sixel_image_over_part_of_another_sixel_deletes_it_whole() {
         (3, 3),
         PlacementCursor::BelowImage,
     );
-    assert_eq!(buf.image_cell_count, 9);
+    assert_eq!(buf.placements().len(), 1);
 
     // One cell of the old image is under the new one's rectangle.
     buf.set_cursor_pos(Some(2), Some(0));
@@ -598,9 +598,11 @@ fn a_sixel_image_over_part_of_another_sixel_deletes_it_whole() {
         PlacementCursor::BelowImage,
     );
 
-    assert_eq!(
-        buf.image_cell_count, 2,
-        "only the new image's cells are left"
+    assert_eq!(buf.placements().len(), 1, "only the new placement is left");
+    assert!(
+        buf.placements()
+            .get(PlacementInstance::from_raw(2))
+            .is_some()
     );
     assert!(
         buf.placements()
@@ -633,8 +635,13 @@ fn an_iterm2_image_over_part_of_a_sixel_deletes_it_whole() {
         PlacementCursor::BelowImage,
     );
 
-    assert_eq!(buf.image_cell_count, 1);
     assert_eq!(buf.placements().len(), 1);
+    assert!(
+        buf.placements()
+            .get(PlacementInstance::from_raw(2))
+            .is_some(),
+        "the iTerm2 placement is the one left"
+    );
     assert_eq!(buf.image_store().len(), 1);
     assert_consistent(&buf);
 }

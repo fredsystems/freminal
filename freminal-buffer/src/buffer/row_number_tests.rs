@@ -16,8 +16,8 @@ use freminal_common::buffer_states::{row_number::RowNumber, tchar::TChar};
 use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor},
-    cell::Cell,
     image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
+    placement_store::PlacementAnchor,
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
@@ -25,6 +25,21 @@ use std::sync::Arc;
 
 fn text(s: &str) -> Vec<TChar> {
     s.chars().map(|c| TChar::Ascii(c as u8)).collect()
+}
+
+/// The origin row number and column of the only placement, which must be
+/// absolutely anchored.
+#[track_caller]
+fn only_origin(buf: &Buffer) -> (RowNumber, u32) {
+    let placement = buf.placements().iter().next().expect("one placement");
+    let PlacementAnchor::Absolute {
+        origin_row,
+        origin_col,
+    } = placement.anchor
+    else {
+        panic!("expected an absolute anchor");
+    };
+    (origin_row, origin_col)
 }
 
 /// Write `s` on the cursor row and move to the start of the next row.
@@ -413,7 +428,7 @@ fn place_image_origin_stays_attached_to_its_row_across_eviction() {
     let result = place(&mut buf, 2, 1);
 
     let index_at_placement = buf.row_index_of(result.origin_row).unwrap();
-    assert!(buf.rows()[index_at_placement].cells()[0].has_image());
+    assert_eq!(only_origin(&buf), (result.origin_row, 0));
 
     for i in 0..5 {
         line(&mut buf, &format!("out {i}"));
@@ -424,8 +439,9 @@ fn place_image_origin_stays_attached_to_its_row_across_eviction() {
         .row_index_of(result.origin_row)
         .expect("the image's row is still retained");
     assert!(index_now < index_at_placement, "eviction shifted the index");
-    assert!(
-        buf.rows()[index_now].cells()[0].has_image(),
+    assert_eq!(
+        only_origin(&buf),
+        (result.origin_row, 0),
         "the recorded origin number must still name the image's row"
     );
 }
@@ -457,17 +473,13 @@ fn place_image_origin_is_a_number_not_a_post_drain_index() {
         .row_index_of(result.origin_row)
         .expect("the image's top row is still retained");
     assert_eq!(origin_index, 4, "origin number 6 - base 2");
-    for i in 0..3 {
-        assert!(
-            buf.rows()[origin_index + i].cells()[0].has_image(),
-            "image row {i} must sit at the row resolved from origin_row"
-        );
-    }
+    assert_eq!(
+        only_origin(&buf),
+        (result.origin_row, 0),
+        "the placement is anchored at the row resolved from origin_row"
+    );
     assert!(
-        !buf.rows()[origin_index + 3]
-            .cells()
-            .first()
-            .is_some_and(Cell::has_image),
+        buf.rows()[origin_index + 3].cells().is_empty(),
         "the row below the image is blank"
     );
     // The cursor is parked below the image, column 0.
@@ -786,13 +798,13 @@ fn reflow_renumbers_rows_and_remaps_every_holder() {
 }
 
 #[test]
-fn reflow_of_an_image_bearing_wrapped_line_keeps_marks_on_their_rows() {
-    // One soft-wrapped logical line of three full 10-cell rows, with an image
-    // cell on the middle row. Narrowing to 3 columns must not re-wrap an
-    // image-bearing line: each old row is emitted verbatim, clipped to 3
-    // cells, so old rows 0/1/2 become new rows 0/1/2. Before the fix the
-    // remap compared the unclipped old offsets (0/10/20) with the clipped new
-    // cell counts (3/3/3) and sent rows 1 and 2 to the last row.
+fn reflow_of_a_wrapped_line_with_a_sixel_rewraps_it_and_the_placement_follows_its_cell() {
+    // One soft-wrapped logical line of three full 10-cell rows, with a sixel
+    // whose origin is the first cell of the middle row. Narrowing to 3 columns
+    // re-wraps the line like any other: old rows 0/1/2 start at flat offsets
+    // 0/10/20, which are new rows 0/3/6 (three cells per new row). The
+    // placement follows its origin cell, flat offset 10, to column 1 of new
+    // row 3 (which holds offsets 9..12).
     let mut buf = Buffer::new(10, 6);
     buf.insert_text(&text("AAAAAAAAAABBBBBBBBBBCCCCCCCCCC"));
     assert_eq!(buf.rows().len(), 3, "one logical line wrapped over 3 rows");
@@ -801,8 +813,11 @@ fn reflow_of_an_image_bearing_wrapped_line_keeps_marks_on_their_rows() {
         let number = buf.row_number_at(index);
         buf.prompt_rows.push(number);
     }
+    let sixel = image(1, 1);
+    let sixel_id = sixel.id;
+    buf.image_store_mut().insert(sixel);
     buf.place_image_at(
-        next_image_id(),
+        sixel_id,
         1,
         0,
         native_size(1, 1),
@@ -815,7 +830,8 @@ fn reflow_of_an_image_bearing_wrapped_line_keeps_marks_on_their_rows() {
         None,
     );
     assert_eq!(buf.prompt_rows().len(), 3);
-    assert_eq!(buf.image_cell_count, 1, "fixture holds an image cell");
+    assert_eq!(buf.placements().len(), 1, "fixture holds a sixel");
+    assert_eq!(buf.image_cell_count, 0, "and no cell carries an image");
     let old_marks = buf.prompt_rows().to_vec();
     let old_base = buf.row_base();
     assert!(old_marks.iter().all(|&m| m.rows_after(old_base).is_some()));
@@ -824,17 +840,12 @@ fn reflow_of_an_image_bearing_wrapped_line_keeps_marks_on_their_rows() {
 
     let remap = buf.take_reflow_remap().expect("width change reflows");
     let new_base = buf.row_base();
-    for (i, old) in old_marks.iter().enumerate() {
+    for (i, (old, expected)) in old_marks.iter().zip([0, 3, 6]).enumerate() {
         let mapped = remap.map_start(*old).unwrap();
         assert_eq!(
             mapped,
-            new_base.saturating_add(i),
-            "old row {i} must map to new row {i}"
-        );
-        assert_eq!(
-            remap.map_end(*old),
-            Some(mapped),
-            "a verbatim row has one row for both anchors"
+            new_base.saturating_add(expected),
+            "old row {i} must map to the row holding its first cell"
         );
         assert_eq!(
             buf.prompt_rows()[i],
@@ -842,7 +853,13 @@ fn reflow_of_an_image_bearing_wrapped_line_keeps_marks_on_their_rows() {
             "buffer applied the same translation to its own prompt mark"
         );
     }
-    assert_eq!(row_text(&buf, 0), "AAA", "row 0 is the clipped first row");
+    assert_eq!(row_text(&buf, 0), "AAA", "the line re-wrapped");
+    assert_eq!(buf.rows().len(), 10, "30 cells over rows of 3");
+    assert_eq!(
+        only_origin(&buf),
+        (new_base.saturating_add(3), 1),
+        "the sixel stays on the cell it was put on"
+    );
 }
 
 #[test]
@@ -1028,19 +1045,17 @@ fn erase_scrollback_advances_the_base() {
 
 // ── Restoring the cursor to an image origin (PlacementCursor::RestoreAfterPlacing) ──
 
-/// The cell under the cursor, which must be the image's top-left cell.
+/// The cursor must sit on the origin cell of the only placement.
 fn assert_cursor_on_image_origin(buf: &Buffer, x: usize) {
     let pos = buf.cursor().pos;
     assert_eq!(pos.x, x, "cursor column");
-    let cell = &buf.rows()[pos.y].cells()[pos.x];
-    let placement = cell
-        .image_placement()
-        .expect("cursor must sit on an image cell");
+    let (origin_row, origin_col) = only_origin(buf);
     assert_eq!(
-        (placement.col_in_image, placement.row_in_image),
-        (0, 0),
-        "cursor must sit on the image's top-left cell"
+        buf.row_index_of(origin_row),
+        Some(pos.y),
+        "cursor must sit on the image's origin row"
     );
+    assert_eq!(usize::try_from(origin_col).unwrap(), pos.x);
 }
 
 #[test]

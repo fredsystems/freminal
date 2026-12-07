@@ -357,6 +357,8 @@ mod tests {
     use freminal_common::buffer_states::osc::{AnsiOscType, ITerm2InlineImageData, ImageDimension};
     use freminal_common::pty_write::PtyWrite;
 
+    use freminal_buffer::placement_store::PlacementAnchor;
+
     use super::*;
 
     // ------------------------------------------------------------------
@@ -713,11 +715,9 @@ mod tests {
         handler.handle_iterm2_inline_image(&image_data);
 
         // After placement, cursor should have moved down by display_rows (2).
-        // The buffer should contain image cells.
-
-        // Check that at least one image overlay has been placed.
-        let has_image_cell = handler.buffer().has_any_image_cell();
-        assert!(has_image_cell, "Expected at least one image cell in buffer");
+        // The image is recorded as a placement.
+        let has_placement = !handler.buffer().placements().is_empty();
+        assert!(has_placement, "Expected a placement in the buffer");
 
         // The placement carries the 4x2 cell size that was asked for.
         let size = handler
@@ -808,7 +808,7 @@ mod tests {
         assert!(store.contains(iterm2_id), "the iTerm2 image must survive");
         assert!(store.contains(1), "the kitty image is a separate entry");
         assert_eq!(store.len(), 2);
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(!handler.buffer().placements().is_empty());
     }
 
     #[test]
@@ -880,7 +880,7 @@ mod tests {
         );
 
         // But the image should still have been placed.
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = !handler.buffer().placements().is_empty();
         assert!(has_image, "Image should still be placed");
     }
 
@@ -933,10 +933,25 @@ mod tests {
         assert_eq!(handler.buffer().cursor_row_number(), origin);
         let pos = handler.buffer().cursor().pos;
         assert_eq!(pos.x, x_before);
-        let placement = handler.buffer().rows()[pos.y].cells()[pos.x]
-            .image_placement()
-            .expect("cursor sits on the image origin cell");
-        assert_eq!((placement.col_in_image, placement.row_in_image), (0, 0));
+        let placement = handler
+            .buffer()
+            .placements()
+            .iter()
+            .next()
+            .expect("the image is placed");
+        let PlacementAnchor::Absolute {
+            origin_row,
+            origin_col,
+        } = placement.anchor
+        else {
+            panic!("an iTerm2 placement is absolutely anchored");
+        };
+        assert_eq!(
+            handler.buffer().row_index_of(origin_row),
+            Some(pos.y),
+            "cursor sits on the image origin row"
+        );
+        assert_eq!(usize::try_from(origin_col).unwrap(), pos.x);
     }
 
     // ------------------------------------------------------------------
@@ -983,7 +998,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2MultipartBegin(begin_data));
 
         // Verify no image placed yet
-        let has_image_before = handler.buffer().has_any_image_cell();
+        let has_image_before = !handler.buffer().placements().is_empty();
         assert!(
             !has_image_before,
             "No image should be placed before FileEnd"
@@ -998,7 +1013,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
 
         // Verify image was placed
-        let has_image_after = handler.buffer().has_any_image_cell();
+        let has_image_after = !handler.buffer().placements().is_empty();
         assert!(has_image_after, "Image should be placed after FileEnd");
 
         // Verify multipart state was cleared
@@ -1029,7 +1044,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2FilePart(make_test_png()));
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
         assert!(handler.multipart_state.is_none());
-        assert!(handler.buffer().has_any_image_cell());
+        assert!(!handler.buffer().placements().is_empty());
     }
 
     #[test]
@@ -1058,7 +1073,7 @@ mod tests {
         // The rest of the abandoned transfer is ignored.
         handler.handle_osc(&AnsiOscType::ITerm2FilePart(vec![0; 4]));
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(handler.buffer().placements().is_empty());
         assert!(rx.try_recv().is_err(), "no reply may be written");
 
         assert_multipart_transfer_works(&mut handler);
@@ -1080,7 +1095,7 @@ mod tests {
 
         assert!(handler.multipart_state.is_none(), "transfer abandoned");
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
-        assert!(!handler.buffer().has_any_image_cell());
+        assert!(handler.buffer().placements().is_empty());
         assert!(rx.try_recv().is_err(), "no reply may be written");
 
         assert_multipart_transfer_works(&mut handler);
@@ -1125,7 +1140,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2FilePart(png_data));
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
 
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = !handler.buffer().placements().is_empty();
         assert!(
             has_image,
             "Image should be placed after single-chunk transfer"
@@ -1208,7 +1223,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2FilePart(png_data));
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
 
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = !handler.buffer().placements().is_empty();
         assert!(has_image, "Second transfer should produce an image");
     }
 
@@ -1233,7 +1248,7 @@ mod tests {
         handler.handle_osc(&AnsiOscType::ITerm2FileEnd);
 
         // No image should be placed (empty payload)
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = !handler.buffer().placements().is_empty();
         assert!(
             !has_image,
             "Empty multipart transfer should not place an image"
@@ -1276,7 +1291,7 @@ mod tests {
             "Cursor should not move for non-inline"
         );
 
-        let has_image = handler.buffer().has_any_image_cell();
+        let has_image = !handler.buffer().placements().is_empty();
         assert!(
             !has_image,
             "Non-inline multipart transfer should not place an image"

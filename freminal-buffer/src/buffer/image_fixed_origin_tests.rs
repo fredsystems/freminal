@@ -14,7 +14,10 @@ use freminal_common::buffer_states::tchar::TChar;
 use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
-    image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
+    image_store::{
+        AnimationControl, ImageProtocol, InlineImage, next_image_id, next_placement_instance_id,
+    },
+    placement_store::{Placement, PlacementAnchor},
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
@@ -48,7 +51,7 @@ fn place_fixed(
             placement_id: None,
             z_index: 0,
             source_crop: None,
-            placement_instance: 1,
+            placement_instance: next_placement_instance_id(),
             subcell_offset: None,
             mode: ImagePlacementMode::FixedOrigin,
             size: native_size(cols, rows),
@@ -70,11 +73,12 @@ fn first_visible_row(buf: &Buffer) -> usize {
     buf.rows().len() - buf.height
 }
 
-fn image_cell_total(buf: &Buffer) -> usize {
-    buf.rows()
+/// The placement of image `id`.
+fn placement_of(buf: &Buffer, id: u64) -> Placement {
+    *buf.placements()
         .iter()
-        .map(crate::row::Row::count_image_cells)
-        .sum()
+        .find(|p| p.key.image_id == id)
+        .expect("the image has a placement")
 }
 
 #[test]
@@ -87,7 +91,7 @@ fn fixed_origin_anchors_at_screen_top_left_and_leaves_cursor_alone() {
     let base_before = buf.row_base();
     let top = first_visible_row(&buf);
 
-    let (_, result) = place_fixed(&mut buf, 4, 2);
+    let (id, result) = place_fixed(&mut buf, 4, 2);
 
     assert_eq!(buf.cursor().pos, cursor_before, "cursor must not move");
     assert_eq!(buf.rows().len(), rows_before, "no row may be pushed");
@@ -96,15 +100,16 @@ fn fixed_origin_anchors_at_screen_top_left_and_leaves_cursor_alone() {
     assert_eq!(result.origin_col, 0);
     assert_eq!(buf.row_index_of(result.origin_row), Some(top));
 
-    for row in 0..2 {
-        for col in 0..4 {
-            let p = buf.rows()[top + row].cells()[col]
-                .image_placement()
-                .expect("image cell inside the image");
-            assert_eq!((p.col_in_image, p.row_in_image), (col, row));
+    let placement = placement_of(&buf, id);
+    assert_eq!(
+        placement.anchor,
+        PlacementAnchor::Absolute {
+            origin_row: result.origin_row,
+            origin_col: 0,
         }
-    }
-    assert_eq!(image_cell_total(&buf), 8, "no cell outside the image");
+    );
+    assert_eq!((placement.size.cols, placement.size.rows), (4, 2));
+    assert_eq!(buf.image_cell_count, 0, "no cell carries an image");
     buf.debug_assert_invariants();
 }
 
@@ -116,22 +121,16 @@ fn fixed_origin_image_taller_than_screen_is_clipped_without_scrollback_growth() 
     let base_before = buf.row_base();
     let top = first_visible_row(&buf);
 
-    let (_, _) = place_fixed(&mut buf, 3, 10);
+    let (id, result) = place_fixed(&mut buf, 3, 10);
 
     assert_eq!(buf.rows().len(), rows_before, "scrollback must not grow");
     assert_eq!(buf.row_base(), base_before);
-    assert_eq!(image_cell_total(&buf), 3 * 4, "only the 4 visible rows");
-    let last = buf.rows()[top + 3].cells()[0]
-        .image_placement()
-        .expect("last visible row carries the image");
-    assert_eq!(last.row_in_image, 3);
-    for row in 0..top {
-        assert_eq!(
-            buf.rows()[row].count_image_cells(),
-            0,
-            "scrollback row {row} must stay image-free"
-        );
-    }
+    let placement = placement_of(&buf, id);
+    assert_eq!(
+        placement.size.rows, 10,
+        "the requested size is recorded; only the visible rows are drawn"
+    );
+    assert_eq!(buf.row_index_of(result.origin_row), Some(top));
     buf.debug_assert_invariants();
 }
 
@@ -139,12 +138,14 @@ fn fixed_origin_image_taller_than_screen_is_clipped_without_scrollback_growth() 
 fn fixed_origin_image_wider_than_screen_is_clipped_to_the_width() {
     let mut buf = Buffer::new(5, 4);
     fill_with_scrollback(&mut buf, 6);
-    let top = first_visible_row(&buf);
 
-    let (_, _) = place_fixed(&mut buf, 9, 1);
+    let (id, _) = place_fixed(&mut buf, 9, 1);
 
-    assert_eq!(buf.rows()[top].count_image_cells(), 5);
-    assert_eq!(image_cell_total(&buf), 5);
+    assert_eq!(
+        placement_of(&buf, id).size.cols,
+        9,
+        "the requested width is recorded; the screen clips it when drawn"
+    );
     buf.debug_assert_invariants();
 }
 
@@ -153,10 +154,10 @@ fn fixed_origin_on_a_young_buffer_materialises_only_the_screen_rows_it_needs() {
     let mut buf = Buffer::new(10, 6);
     assert_eq!(buf.rows().len(), 1, "setup: a fresh buffer holds one row");
 
-    let (_, _) = place_fixed(&mut buf, 2, 3);
+    let (id, _) = place_fixed(&mut buf, 2, 3);
 
     assert_eq!(buf.rows().len(), 3, "grown to the image height, no more");
-    assert_eq!(image_cell_total(&buf), 6);
+    assert_eq!(placement_of(&buf, id).size.rows, 3);
     assert_eq!(buf.cursor().pos.y, 0);
     buf.debug_assert_invariants();
 }
@@ -168,11 +169,11 @@ fn fixed_origin_on_the_alternate_screen_stays_height_rows() {
     buf.set_cursor_pos(Some(5), Some(2));
     let cursor_before = buf.cursor().pos;
 
-    let (_, _) = place_fixed(&mut buf, 3, 9);
+    let (id, _) = place_fixed(&mut buf, 3, 9);
 
     assert_eq!(buf.rows().len(), 4);
     assert_eq!(buf.cursor().pos, cursor_before);
-    assert_eq!(image_cell_total(&buf), 3 * 4);
+    assert_eq!(placement_of(&buf, id).size.rows, 9);
     buf.debug_assert_invariants();
 }
 
@@ -184,27 +185,27 @@ fn fixed_origin_replacing_an_image_of_the_same_size_releases_the_old_one() {
     let (first, _) = place_fixed(&mut buf, 5, 4);
     let (second, _) = place_fixed(&mut buf, 5, 4);
 
-    assert_eq!(image_cell_total(&buf), 5 * 4, "only the new image remains");
+    assert_eq!(buf.placements().len(), 1, "only the new image remains");
     assert!(
         !buf.image_store().contains(first),
-        "the replaced cell-owned image is released"
+        "the replaced image is released"
     );
     assert!(buf.image_store().contains(second));
     buf.debug_assert_invariants();
 }
 
 #[test]
-fn fixed_origin_clears_only_the_cells_under_the_rows_it_covers() {
+fn fixed_origin_deletes_a_sixel_it_overlaps_whole() {
     let mut buf = Buffer::new(10, 6);
     fill_with_scrollback(&mut buf, 10);
 
     let (first, _) = place_fixed(&mut buf, 5, 4);
     let (second, _) = place_fixed(&mut buf, 5, 1);
 
-    // The new image overwrites row 0 of the old one; rows 1..4 of the old
-    // image are not under it and stay on screen with their image alive.
-    assert_eq!(image_cell_total(&buf), 5 + 5 * 3);
-    assert!(buf.image_store().contains(first));
+    // The new image overlaps row 0 of the old one: a placement cannot be
+    // torn, so the old one goes whole, rows 1..4 included.
+    assert_eq!(buf.placements().len(), 1);
+    assert!(!buf.image_store().contains(first));
     assert!(buf.image_store().contains(second));
     buf.debug_assert_invariants();
 }
@@ -225,13 +226,13 @@ fn fixed_origin_leaves_an_inline_image_lower_on_the_screen_alone() {
             placement_id: None,
             z_index: 0,
             source_crop: None,
-            placement_instance: 1,
+            placement_instance: next_placement_instance_id(),
             subcell_offset: None,
             mode: ImagePlacementMode::Inline,
             size: native_size(3, 2),
         },
     );
-    assert_eq!(image_cell_total(&buf), 3 * 2, "setup: the inline image");
+    assert_eq!(buf.placements().len(), 1, "setup: the inline image");
     let top = first_visible_row(&buf);
     for row in &mut buf.rows {
         row.dirty = false;
@@ -239,7 +240,7 @@ fn fixed_origin_leaves_an_inline_image_lower_on_the_screen_alone() {
 
     let (fixed_id, _) = place_fixed(&mut buf, 3, 2);
 
-    assert_eq!(image_cell_total(&buf), 3 * 2 + 3 * 2, "both images' cells");
+    assert_eq!(buf.placements().len(), 2, "both images are placed");
     assert!(
         buf.image_store().contains(lower_id),
         "the lower image is not under the fixed-origin one and must survive"
@@ -252,6 +253,8 @@ fn fixed_origin_leaves_an_inline_image_lower_on_the_screen_alone() {
     buf.debug_assert_invariants();
 }
 
+/// Only the rows the image covers are dirtied (their cells are blanked with
+/// the current format), and the placement store's generation moves.
 #[test]
 fn fixed_origin_damage_is_bounded_to_the_images_rows() {
     let mut buf = Buffer::new(10, 8);
@@ -260,6 +263,7 @@ fn fixed_origin_damage_is_bounded_to_the_images_rows() {
     for row in &mut buf.rows {
         row.dirty = false;
     }
+    let before = buf.placements().generation();
 
     let (_, _) = place_fixed(&mut buf, 3, 2);
 
@@ -267,6 +271,7 @@ fn fixed_origin_damage_is_bounded_to_the_images_rows() {
         let in_image = (top..top + 2).contains(&idx);
         assert_eq!(row.dirty, in_image, "row {idx} dirty flag");
     }
+    assert_ne!(buf.placements().generation(), before);
 }
 
 #[test]
@@ -301,7 +306,7 @@ fn inline_mode_still_scrolls_and_moves_the_cursor() {
 }
 
 #[test]
-fn fixed_origin_stamps_the_clipped_cells_and_records_the_requested_size() {
+fn fixed_origin_records_the_requested_size() {
     use crate::image_store::ImageSizeMode;
     use crate::placement_store::PlacementSize;
 
@@ -327,9 +332,9 @@ fn fixed_origin_stamps_the_clipped_cells_and_records_the_requested_size() {
         },
     );
 
-    // Only the 10 columns of the screen are stamped...
-    assert_eq!(image_cell_total(&buf), 10 * 2);
-    // ...but the placement keeps the size that was asked for, and its mode.
+    // No cell is stamped; the placement keeps the size that was asked for
+    // (clipped only when drawn), and its mode.
+    assert_eq!(buf.image_cell_count, 0);
     let recorded = buf.placements().iter().next().unwrap().size;
     assert_eq!(
         recorded,

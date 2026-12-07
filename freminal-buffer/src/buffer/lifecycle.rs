@@ -661,7 +661,6 @@ impl Buffer {
         );
 
         self.debug_assert_block_live_rows();
-        self.debug_assert_image_horizons();
     }
 
     /// The active screen is never also parked, and each parked store is
@@ -817,45 +816,6 @@ impl Buffer {
                 slot.live_rows,
                 referenced.get(id)
             );
-        }
-    }
-
-    /// Every image cell lies on a row at or below its image's stamp horizon,
-    /// which is what lets eviction free an image without
-    /// scanning cells. Images absent from the store are skipped (their cells
-    /// have nothing to keep alive), as are protocol-retained Kitty images (see
-    /// the exemption below). O(rows x cols).
-    #[cfg(debug_assertions)]
-    fn debug_assert_image_horizons(&self) {
-        if self.image_cell_count == 0 {
-            return;
-        }
-        for (row_idx, row) in self.rows.iter().enumerate() {
-            let number = self.rows.number_of(row_idx);
-            for cell in row.cells_for_image_scan() {
-                let Some(placement) = cell.image_placement() else {
-                    continue;
-                };
-                // A Kitty image is exempt: its cells can be stamped before the
-                // image is transmitted (placeholders) or outlive a removal and
-                // re-transmission of the same id, so a Kitty image may
-                // legitimately have no horizon covering them. Its data is
-                // protocol-retained, so eviction never frees it and the
-                // horizon is not needed for correctness.
-                if !self.image_store.contains(placement.image_id)
-                    || self.image_store.is_protocol_retained(placement.image_id)
-                {
-                    continue;
-                }
-                debug_assert!(
-                    self.image_store
-                        .horizon_of(placement.image_id)
-                        .is_some_and(|horizon| number <= horizon),
-                    "image {} has a cell on row {number} above its stamp horizon {:?}",
-                    placement.image_id,
-                    self.image_store.horizon_of(placement.image_id)
-                );
-            }
         }
     }
 

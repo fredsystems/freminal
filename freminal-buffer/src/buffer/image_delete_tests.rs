@@ -222,16 +222,17 @@ fn in_row_out_of_range_removes_nothing() {
 }
 
 #[test]
-fn a_cell_owned_images_placement_is_removed_like_any_other_and_its_data_is_left() {
+fn a_sixel_placement_is_removed_like_any_other_and_its_data_is_left() {
     let mut buf = alt_buf(10, 6);
     place(&mut buf, ImageProtocol::Sixel, 21, 1, (0, 0), (2, 1));
     place(&mut buf, ImageProtocol::Sixel, 22, 2, (5, 2), (2, 1));
-    assert_counted(&buf, 4);
+    assert_eq!(instances(&buf), vec![1, 2]);
 
     let removed = remove(&mut buf, PlacementSelector::AtCell { col: 0, row: 0 });
 
     assert_eq!(removed.image_ids(), vec![21]);
-    assert_counted(&buf, 2);
+    assert_eq!(instances(&buf), vec![2]);
+    assert_counted(&buf, 0);
     assert!(
         buf.image_store().contains(21),
         "freeing image data is the caller's decision"

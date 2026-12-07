@@ -99,6 +99,8 @@ mod saved_cursor_resize_tests;
 #[cfg(test)]
 mod screen_switch_tests;
 mod scroll;
+#[cfg(test)]
+mod sixel_overwrite_tests;
 mod tabs;
 #[cfg(test)]
 mod wrap_progress_tests;
@@ -440,16 +442,17 @@ pub struct Buffer {
 
     /// Central storage for inline images.
     ///
-    /// Cells reference images by ID via `ImagePlacement`; the actual pixel
-    /// data lives here behind `Arc`s so snapshots can share it cheaply.
+    /// Placements reference images by ID; the actual pixel data lives here
+    /// behind `Arc`s so snapshots can share it cheaply.
     pub(in crate::buffer) image_store: ImageStore,
 
     /// The active screen's image placements: where each image is displayed,
-    /// independent of the cells that currently carry it.
+    /// independent of the cells beneath it.
     ///
-    /// Maintained alongside the image cells: every placement stamped into
-    /// cells is also recorded here under the same instance id. Parked and
-    /// swapped with the screen exactly as [`Self::image_store`] is.
+    /// The one record of what is shown where: no protocol stamps a cell, so
+    /// text and erases consult this store, and a sixel or iTerm2 placement is
+    /// deleted from it when they touch a cell it covers. Parked and swapped
+    /// with the screen exactly as [`Self::image_store`] is.
     pub(in crate::buffer) placements: PlacementStore,
 
     /// Total number of cells across all rows that carry an image placement.
@@ -4260,7 +4263,7 @@ mod image_tests {
     use super::images::native_size;
     use super::*;
     use crate::image_store::{ImagePlacement, ImageProtocol, InlineImage, next_image_id};
-    use crate::placement_store::{PlacementSelector, VirtualPolicy};
+    use crate::placement_store::{PlacementAnchor, PlacementSelector, VirtualPolicy};
     use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
     use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
     use std::sync::Arc;
@@ -4281,16 +4284,12 @@ mod image_tests {
         }
     }
 
-    // ── place_image: basic placement ─────────────────────────────────
-
-    #[test]
-    fn place_image_fills_cells_with_placements() {
-        let mut buf = Buffer::new(20, 10);
-        let img = make_image(3, 2);
-        let img_id = img.id;
-
-        // Cursor starts at (0,0).
-        buf.place_image(
+    /// Place a sixel of `cols` x `rows` cells at the cursor under a fresh
+    /// placement instance, returning its image id.
+    fn place_sixel(buf: &mut Buffer, cols: usize, rows: usize) -> u64 {
+        let img = make_image(cols, rows);
+        let id = img.id;
+        let _ = buf.place_image(
             img,
             0,
             PlaceImageRequest {
@@ -4299,30 +4298,48 @@ mod image_tests {
                 placement_id: None,
                 z_index: 0,
                 source_crop: None,
-                placement_instance: 1,
+                placement_instance: crate::image_store::next_placement_instance_id(),
                 subcell_offset: None,
                 mode: ImagePlacementMode::Inline,
-                size: native_size(3, 2),
+                size: native_size(cols, rows),
             },
         );
+        id
+    }
 
-        // Rows 0 and 1 should have image cells at columns 0, 1, 2.
-        for img_row in 0..2_usize {
-            let row = &buf.rows[img_row];
-            for img_col in 0..3_usize {
-                let cell = &row.cells()[img_col];
-                assert!(
-                    cell.has_image(),
-                    "row={img_row} col={img_col} should have image"
-                );
-                let p = cell.image_placement().unwrap();
-                assert_eq!(p.image_id, img_id);
-                assert_eq!(p.col_in_image, img_col);
-                assert_eq!(p.row_in_image, img_row);
+    /// The placement of image `id`.
+    fn placement_of(buf: &Buffer, id: u64) -> crate::placement_store::Placement {
+        *buf.placements()
+            .iter()
+            .find(|p| p.key.image_id == id)
+            .expect("the image has a placement")
+    }
+
+    /// Whether any placement shows image `id`.
+    fn is_placed(buf: &Buffer, id: u64) -> bool {
+        buf.placements().iter().any(|p| p.key.image_id == id)
+    }
+
+    // ── place_image: basic placement ─────────────────────────────────
+
+    #[test]
+    fn place_image_records_a_placement_at_the_cursor_and_stamps_no_cell() {
+        let mut buf = Buffer::new(20, 10);
+
+        // Cursor starts at (0,0).
+        let img_id = place_sixel(&mut buf, 3, 2);
+
+        let placement = placement_of(&buf, img_id);
+        assert_eq!(
+            placement.anchor,
+            PlacementAnchor::Absolute {
+                origin_row: RowNumber::ZERO,
+                origin_col: 0,
             }
-        }
-
-        // Image store should contain the image.
+        );
+        assert_eq!((placement.size.cols, placement.size.rows), (3, 2));
+        assert_eq!(placement.protocol, ImageProtocol::Sixel);
+        assert_eq!(buf.image_cell_count, 0, "no cell carries an image");
         assert!(buf.image_store().contains(img_id));
     }
 
@@ -4469,7 +4486,6 @@ mod image_tests {
         buf.debug_assert_invariants();
     }
 
-    /// A removal by cell and z-index only matches the z-index it was given.
     #[test]
     fn removing_a_cell_with_z_ignores_a_placement_with_another_z_index() {
         let mut buf = Buffer::new(20, 10);
@@ -4500,7 +4516,7 @@ mod image_tests {
             VirtualPolicy::Keep,
         );
         assert!(removed.is_empty());
-        assert_eq!(count_image_cells(&buf, id), 3);
+        assert!(is_placed(&buf, id));
         assert!(buf.image_store().contains(id));
     }
 
@@ -4709,50 +4725,31 @@ mod image_tests {
             buf.cursor.pos.y,
         );
 
-        assert_eq!(count_image_cells(&buf, img_id), 16);
+        assert!(is_placed(&buf, img_id));
 
         buf.insert_text(&[TChar::Ascii(b'Y')]);
 
-        assert_eq!(
-            count_image_cells(&buf, img_id),
-            16,
+        assert!(
+            is_placed(&buf, img_id),
             "multi-row image must survive a text write immediately after placement"
         );
     }
 
     #[test]
-    fn place_image_clips_to_terminal_width() {
+    fn place_image_wider_than_the_terminal_records_its_size_and_is_clipped_when_drawn() {
         // Terminal is 5 columns wide; image wants 10 columns.
         let mut buf = Buffer::new(5, 10);
-        let img = make_image(10, 1);
-        let img_id = img.id;
+        let img_id = place_sixel(&mut buf, 10, 1);
 
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(10, 1),
-            },
+        let placement = placement_of(&buf, img_id);
+        assert_eq!(placement.size.cols, 10, "the requested size is kept");
+        assert_eq!(
+            placement.anchor,
+            PlacementAnchor::Absolute {
+                origin_row: RowNumber::ZERO,
+                origin_col: 0,
+            }
         );
-
-        // Only columns 0..5 should have image cells.
-        let row = &buf.rows[0];
-        for col in 0..5_usize {
-            let cell = &row.cells()[col];
-            assert!(cell.has_image(), "col={col} should have image");
-            let p = cell.image_placement().unwrap();
-            assert_eq!(p.col_in_image, col);
-        }
-
-        // Image store should still have the image.
         assert!(buf.image_store().contains(img_id));
     }
 
@@ -4761,35 +4758,15 @@ mod image_tests {
         let mut buf = Buffer::new(20, 10);
         // Move cursor to column 5.
         buf.cursor.pos.x = 5;
-        let img = make_image(3, 1);
-        let img_id = img.id;
+        let img_id = place_sixel(&mut buf, 3, 1);
 
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(3, 1),
-            },
+        assert_eq!(
+            placement_of(&buf, img_id).anchor,
+            PlacementAnchor::Absolute {
+                origin_row: RowNumber::ZERO,
+                origin_col: 5,
+            }
         );
-
-        // Image cells should be at columns 5, 6, 7.
-        let row = &buf.rows[0];
-        for img_col in 0..3_usize {
-            let col = 5 + img_col;
-            let cell = &row.cells()[col];
-            assert!(cell.has_image(), "col={col} should have image");
-            let p = cell.image_placement().unwrap();
-            assert_eq!(p.image_id, img_id);
-            assert_eq!(p.col_in_image, img_col);
-        }
     }
 
     // ── place_image: scrolling ───────────────────────────────────────
@@ -4804,44 +4781,20 @@ mod image_tests {
         assert_eq!(buf.cursor.pos.y, 2);
 
         // Place a 2-row image — there's only 1 row left, so it must scroll.
-        let img = make_image(3, 2);
-        let img_id = img.id;
+        let img_id = place_sixel(&mut buf, 3, 2);
 
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(3, 2),
-            },
-        );
-
-        // The image should exist in the store.
+        // The image should exist in the store, placed on rows 2 and 3.
         assert!(buf.image_store().contains(img_id));
-
-        // Verify image cells are present somewhere in the buffer.
-        let mut found_placements = 0;
-        for row in &buf.rows {
-            for cell in row.cells() {
-                if let Some(p) = cell.image_placement()
-                    && p.image_id == img_id
-                {
-                    found_placements += 1;
-                }
-            }
-        }
-        // 2 rows × 3 cols = 6 placements.
+        let placement = placement_of(&buf, img_id);
         assert_eq!(
-            found_placements, 6,
-            "expected 6 image placements after scroll"
+            placement.anchor,
+            PlacementAnchor::Absolute {
+                origin_row: RowNumber::new(2),
+                origin_col: 0,
+            }
         );
+        assert_eq!(placement.size.rows, 2);
+        assert!(buf.rows.len() >= 4, "rows were appended to hold the image");
     }
 
     // ── Image GC after scrollback eviction ───────────────────────────
@@ -5039,42 +4992,20 @@ mod image_tests {
     }
 
     #[test]
-    fn image_cells_restored_after_alternate_screen() {
+    fn image_placement_restored_after_alternate_screen() {
         let mut buf = Buffer::new(10, 5);
 
-        // Place image and remember the cell content.
-        let img = make_image(2, 1);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(2, 1),
-            },
-        );
-
-        // Verify cell has image before alternate screen.
-        assert!(buf.rows[0].cells()[0].has_image());
+        let img_id = place_sixel(&mut buf, 2, 1);
+        let before = placement_of(&buf, img_id);
 
         // Round-trip through alternate screen.
         buf.enter_fresh_alternate();
         buf.switch_to_primary();
 
-        // Cell should still have the image placement.
-        let cell = &buf.rows[0].cells()[0];
-        assert!(cell.has_image());
-        let p = cell.image_placement().unwrap();
-        assert_eq!(p.image_id, img_id);
-        assert_eq!(p.col_in_image, 0);
-        assert_eq!(p.row_in_image, 0);
+        let after = placement_of(&buf, img_id);
+        assert_eq!(after.anchor, before.anchor);
+        assert_eq!(after.size, before.size);
+        assert_eq!(after.instance, before.instance);
     }
 
     // ── full_reset clears images ─────────────────────────────────────
@@ -5157,91 +5088,29 @@ mod image_tests {
     }
 
     #[test]
-    fn gc_only_removes_evicted_images() {
+    fn eviction_removes_only_the_images_whose_rows_are_gone() {
         // Two images: one near the top (will be evicted), one near the bottom (will stay).
         let mut buf = Buffer::new(10, 3).with_scrollback_limit(3);
 
         // Image 1 on row 0.
-        let img1 = make_image(2, 1);
-        let id1 = img1.id;
-        buf.place_image(
-            img1,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(2, 1),
-            },
-        );
+        let id1 = place_sixel(&mut buf, 2, 1);
 
         // Move cursor down and place image 2.
         for _ in 0..4 {
             buf.handle_lf();
         }
-        let img2 = make_image(2, 1);
-        let id2 = img2.id;
-        buf.place_image(
-            img2,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(2, 1),
-            },
-        );
+        let id2 = place_sixel(&mut buf, 2, 1);
 
         // Push many more lines to evict the first image's row.
         for _ in 0..10 {
             buf.handle_lf();
         }
 
-        // Image 1 should be GC'd; image 2 may or may not be depending on how
-        // far its row scrolled.  At minimum, verify the store doesn't contain
-        // both if one's row is gone.
-        if buf.image_store().contains(id2) {
-            // If image 2 survived, its cells should still be present.
-            let mut found = false;
-            for row in &buf.rows {
-                for cell in row.cells() {
-                    if let Some(p) = cell.image_placement()
-                        && p.image_id == id2
-                    {
-                        found = true;
-                    }
-                }
-            }
-            assert!(found, "if image 2 is in the store, cells must reference it");
-        }
-
-        // Image 1's row should be gone — verify no cell references it.
-        let mut id1_found = false;
-        for row in &buf.rows {
-            for cell in row.cells() {
-                if let Some(p) = cell.image_placement()
-                    && p.image_id == id1
-                {
-                    id1_found = true;
-                }
-            }
-        }
-        if !id1_found {
-            assert!(
-                !buf.image_store().contains(id1),
-                "no cell references image 1, so it should be GC'd"
-            );
-        }
+        // Image 1's row is gone, so its placement and its data are too.
+        assert!(!is_placed(&buf, id1));
+        assert!(!buf.image_store().contains(id1));
+        // Image 2 stays exactly as long as its placement does.
+        assert_eq!(is_placed(&buf, id2), buf.image_store().contains(id2));
     }
 
     // ── Row::set_image_cell ──────────────────────────────────────────
@@ -5349,70 +5218,25 @@ mod image_tests {
     // ── place_image pre-clear: replacing a larger image with a smaller one ──
 
     #[test]
-    fn place_image_clears_stale_cells_below_smaller_replacement() {
+    fn a_smaller_replacement_deletes_the_larger_image_whole() {
         let mut buf = Buffer::new(20, 10);
 
         // Place a tall image (3 cols × 5 rows) at cursor (0,0).
-        let big_img = make_image(3, 5);
-        let big_id = big_img.id;
-        buf.place_image(
-            big_img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(3, 5),
-            },
-        );
+        let big_id = place_sixel(&mut buf, 3, 5);
 
         // Cursor is now below the image (row 5). Move back to (0,0).
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 0;
 
         // Place a smaller image (3 cols × 2 rows) at the same position.
-        let small_img = make_image(3, 2);
-        let small_id = small_img.id;
-        buf.place_image(
-            small_img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(3, 2),
-            },
-        );
+        let small_id = place_sixel(&mut buf, 3, 2);
 
-        // Rows 0-1 should have the new image's cells.
-        for r in 0..2_usize {
-            for c in 0..3_usize {
-                let cell = &buf.rows[r].cells()[c];
-                assert!(cell.has_image(), "row={r} col={c} should have new image");
-                assert_eq!(cell.image_placement().unwrap().image_id, small_id);
-            }
-        }
-
-        // Rows 2-4 should have NO image cells (old image was cleared).
-        for r in 2..5_usize {
-            for c in 0..3_usize {
-                let cell = &buf.rows[r].cells()[c];
-                assert!(
-                    !cell.has_image(),
-                    "row={r} col={c} should not have stale image (old id={big_id})"
-                );
-            }
-        }
+        // The old image overlapped the new one, so it is gone whole, rows 2-4
+        // included.
+        assert!(!is_placed(&buf, big_id));
+        assert!(!buf.image_store().contains(big_id));
+        assert!(is_placed(&buf, small_id));
+        assert_eq!(buf.placements().len(), 1);
     }
 
     // ── Atomic image invalidation on text overwrite ─────────────────
@@ -5434,614 +5258,167 @@ mod image_tests {
     }
 
     #[test]
-    fn insert_text_over_image_clears_all_cells_of_that_image() {
+    fn insert_text_over_image_deletes_the_whole_placement() {
         let mut buf = Buffer::new(20, 10);
 
         // Place a 5×3 image at (0,0).
-        let img = make_image(5, 3);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(5, 3),
-            },
-        );
-
-        // Verify image cells are present (5 cols × 3 rows = 15).
-        assert_eq!(count_image_cells(&buf, img_id), 15);
+        let img_id = place_sixel(&mut buf, 5, 3);
+        assert!(is_placed(&buf, img_id));
 
         // Move cursor to (0,0) and write text over just the first cell.
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 0;
         buf.insert_text(&[TChar::Ascii(b'X')]);
 
-        // ALL cells of the image across all rows should be cleared.
-        assert_eq!(
-            count_image_cells(&buf, img_id),
-            0,
-            "all image cells should be cleared after text overwrite"
+        assert!(
+            !is_placed(&buf, img_id),
+            "the whole placement is deleted after a text overwrite"
         );
+        assert!(!buf.image_store().contains(img_id), "and its data is freed");
     }
 
     #[test]
-    fn insert_text_over_one_image_does_not_clear_another() {
+    fn insert_text_over_one_image_does_not_delete_another() {
         let mut buf = Buffer::new(20, 10);
 
         // Place image A at columns 0-2, rows 0-1.
-        let img_a = make_image(3, 2);
-        let id_a = img_a.id;
-        buf.place_image(
-            img_a,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(3, 2),
-            },
-        );
-        assert_eq!(count_image_cells(&buf, id_a), 6);
+        let id_a = place_sixel(&mut buf, 3, 2);
 
         // place_image moved cursor below. Move cursor to row 0, col 10
         // for image B placement.
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 10;
-        let img_b = make_image(3, 2);
-        let id_b = img_b.id;
-        buf.place_image(
-            img_b,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(3, 2),
-            },
-        );
-        assert_eq!(count_image_cells(&buf, id_b), 6);
+        let id_b = place_sixel(&mut buf, 3, 2);
 
         // Write text over image A's first cell.
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 0;
         buf.insert_text(&[TChar::Ascii(b'Z')]);
 
-        // Image A should be entirely cleared.
-        assert_eq!(
-            count_image_cells(&buf, id_a),
-            0,
-            "image A cells should all be cleared"
-        );
-
-        // Image B should be untouched.
-        assert_eq!(
-            count_image_cells(&buf, id_b),
-            6,
-            "image B cells should survive"
-        );
+        assert!(!is_placed(&buf, id_a), "image A is deleted");
+        assert!(is_placed(&buf, id_b), "image B survives");
+        assert!(buf.image_store().contains(id_b));
     }
 
     // ── Atomic image invalidation on erase operations ────────────────
 
     #[test]
-    fn erase_line_to_end_clears_entire_image() {
+    fn erase_line_to_end_deletes_the_whole_placement() {
         let mut buf = Buffer::new(20, 10);
 
         // Place a 5×3 image at (0,0).
-        let img = make_image(5, 3);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(5, 3),
-            },
-        );
-        assert_eq!(count_image_cells(&buf, img_id), 15);
+        let img_id = place_sixel(&mut buf, 5, 3);
+        assert!(is_placed(&buf, img_id));
 
-        // Cursor at (0,0); erase from cursor to end of line.
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 0;
         buf.erase_line_to_end();
 
-        // ALL cells of the image (rows 0-2, cols 0-4) should be gone
-        // because erasing row 0 hits the image and atomically clears all.
-        assert_eq!(
-            count_image_cells(&buf, img_id),
-            0,
-            "all image cells should be cleared after erase_line_to_end"
+        assert!(
+            !is_placed(&buf, img_id),
+            "erase_line_to_end deletes the whole placement"
         );
+        assert!(!buf.image_store().contains(img_id), "and its data is freed");
+        assert!(buf.placements().is_empty());
     }
 
     #[test]
-    fn erase_line_to_beginning_clears_entire_image() {
+    fn erase_line_to_beginning_deletes_the_whole_placement() {
         let mut buf = Buffer::new(20, 10);
 
         // Place a 5×3 image at (0,0).
-        let img = make_image(5, 3);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(5, 3),
-            },
-        );
-        assert_eq!(count_image_cells(&buf, img_id), 15);
+        let img_id = place_sixel(&mut buf, 5, 3);
+        assert!(is_placed(&buf, img_id));
 
-        // Move cursor to the end of the image's first row.
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 4;
         buf.erase_line_to_beginning();
 
-        // ALL cells of the image should be cleared (atomic invalidation).
-        assert_eq!(
-            count_image_cells(&buf, img_id),
-            0,
-            "all image cells should be cleared after erase_line_to_beginning"
+        assert!(
+            !is_placed(&buf, img_id),
+            "erase_line_to_beginning deletes the whole placement"
         );
+        assert!(!buf.image_store().contains(img_id), "and its data is freed");
+        assert!(buf.placements().is_empty());
     }
 
     #[test]
-    fn erase_display_clears_all_image_cells() {
+    fn erase_display_deletes_every_placement() {
         let mut buf = Buffer::new(20, 10);
 
-        let img = make_image(5, 3);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(5, 3),
-            },
-        );
-        assert_eq!(count_image_cells(&buf, img_id), 15);
+        // Place a 5×3 image at (0,0).
+        let img_id = place_sixel(&mut buf, 5, 3);
+        assert!(is_placed(&buf, img_id));
 
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 0;
         buf.erase_display();
 
-        assert_eq!(
-            count_image_cells(&buf, img_id),
-            0,
-            "all image cells should be cleared after erase_display"
+        assert!(
+            !is_placed(&buf, img_id),
+            "erase_display deletes the placement"
         );
+        assert!(!buf.image_store().contains(img_id), "and its data is freed");
+        assert!(buf.placements().is_empty());
     }
 
     #[test]
-    fn erase_to_end_of_display_clears_image_atomically() {
+    fn erase_to_end_of_display_deletes_a_placement_with_a_row_in_range() {
         let mut buf = Buffer::new(20, 10);
 
-        // Place image spanning rows 0-2, cols 0-4.
-        let img = make_image(5, 3);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(5, 3),
-            },
-        );
-        assert_eq!(count_image_cells(&buf, img_id), 15);
+        // Place a 5×3 image at (0,0).
+        let img_id = place_sixel(&mut buf, 5, 3);
+        assert!(is_placed(&buf, img_id));
 
-        // Erase from row 1 onward — image has cells on row 1, so the
-        // whole image should be cleared atomically (including row 0).
         buf.cursor.pos.y = 1;
         buf.cursor.pos.x = 0;
         buf.erase_to_end_of_display();
 
-        assert_eq!(
-            count_image_cells(&buf, img_id),
-            0,
-            "all image cells (including row 0) should be cleared atomically"
+        assert!(
+            !is_placed(&buf, img_id),
+            "erase_to_end_of_display deletes a placement that has a row below the cursor, whole"
         );
+        assert!(!buf.image_store().contains(img_id), "and its data is freed");
+        assert!(buf.placements().is_empty());
     }
 
     #[test]
-    fn erase_chars_clears_entire_image() {
+    fn erase_chars_over_one_cell_deletes_the_whole_placement() {
         let mut buf = Buffer::new(20, 10);
 
         // Place a 5×3 image at (0,0).
-        let img = make_image(5, 3);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(5, 3),
-            },
-        );
-        assert_eq!(count_image_cells(&buf, img_id), 15);
+        let img_id = place_sixel(&mut buf, 5, 3);
+        assert!(is_placed(&buf, img_id));
 
-        // Move cursor to col 2 of row 0 and erase 1 char — should trigger
-        // atomic invalidation of the entire image.
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 2;
         buf.erase_chars(1);
 
-        assert_eq!(
-            count_image_cells(&buf, img_id),
-            0,
-            "all image cells should be cleared after erase_chars"
+        assert!(
+            !is_placed(&buf, img_id),
+            "erase_chars over one cell deletes the whole placement"
         );
+        assert!(!buf.image_store().contains(img_id), "and its data is freed");
+        assert!(buf.placements().is_empty());
     }
 
     #[test]
-    fn erase_line_clears_entire_image() {
+    fn erase_line_deletes_the_whole_placement() {
         let mut buf = Buffer::new(20, 10);
 
         // Place a 5×3 image at (0,0).
-        let img = make_image(5, 3);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(5, 3),
-            },
-        );
-        assert_eq!(count_image_cells(&buf, img_id), 15);
+        let img_id = place_sixel(&mut buf, 5, 3);
+        assert!(is_placed(&buf, img_id));
 
-        // Erase the entire first line — should clear all image cells.
         buf.cursor.pos.y = 0;
         buf.erase_line();
 
-        assert_eq!(
-            count_image_cells(&buf, img_id),
-            0,
-            "all image cells should be cleared after erase_line"
-        );
-    }
-
-    // ── reflow_to_width: image rectangle preservation ──
-    //
-    // Regression tests for a pre-existing, protocol-agnostic bug: image cells
-    // are `TChar::Space` with `is_head() == false`, so `reflow_to_width`'s
-    // glyph-rewrap path treated them as stray width-1 continuations and
-    // could spread a single image row's cells across multiple new physical
-    // rows, fragmenting the `(row_in_image, col_in_image)` rectangle the
-    // renderer relies on.
-
-    /// Return the sorted list of physical row indices in `buf` that contain
-    /// at least one cell whose placement has the given `image_id` and
-    /// `row_in_image`.
-    fn physical_rows_for_image_row(buf: &Buffer, image_id: u64, row_in_image: usize) -> Vec<usize> {
-        buf.rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| {
-                row.cells().iter().any(|c| {
-                    c.image_placement()
-                        .is_some_and(|p| p.image_id == image_id && p.row_in_image == row_in_image)
-                })
-            })
-            .map(|(idx, _)| idx)
-            .collect()
-    }
-
-    /// Return the `col_in_image` values (in cell order) for cells on
-    /// `phys_row` that belong to `image_id`'s `row_in_image`.
-    fn cols_in_image_on_row(
-        buf: &Buffer,
-        phys_row: usize,
-        image_id: u64,
-        row_in_image: usize,
-    ) -> Vec<usize> {
-        buf.rows[phys_row]
-            .cells()
-            .iter()
-            .filter_map(|c| {
-                c.image_placement()
-                    .filter(|p| p.image_id == image_id && p.row_in_image == row_in_image)
-                    .map(|p| p.col_in_image)
-            })
-            .collect()
-    }
-
-    #[test]
-    fn reflow_narrower_keeps_image_rectangle_contiguous() {
-        let mut buf = Buffer::new(20, 10);
-
-        // Place a 10-col × 3-row image at (0,0).
-        let img = make_image(10, 3);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(10, 3),
-            },
-        );
-
-        // Sanity: before reflow, the image occupies a contiguous rectangle —
-        // each image row lives on exactly one physical row with col_in_image
-        // running 0..10.
-        for row_in_image in 0..3_usize {
-            let phys_rows = physical_rows_for_image_row(&buf, img_id, row_in_image);
-            assert_eq!(
-                phys_rows.len(),
-                1,
-                "row_in_image={row_in_image} should be on exactly one physical row before reflow"
-            );
-            let cols = cols_in_image_on_row(&buf, phys_rows[0], img_id, row_in_image);
-            assert_eq!(
-                cols,
-                (0..10).collect::<Vec<usize>>(),
-                "row_in_image={row_in_image} cols should be contiguous 0..10 before reflow"
-            );
-        }
-
-        // Reflow to a width (8) narrower than the image's 10 columns. Without
-        // the fix, the glyph-rewrap path would split each 10-cell image row
-        // across two new physical rows (8 cells + 2 cells), fragmenting the
-        // image's rectangle.
-        buf.reflow_to_width(8);
-
-        for row_in_image in 0..3_usize {
-            let phys_rows = physical_rows_for_image_row(&buf, img_id, row_in_image);
-            assert_eq!(
-                phys_rows.len(),
-                1,
-                "row_in_image={row_in_image} should still be on exactly one physical row after \
-                 narrowing reflow (found on rows {phys_rows:?}) — the image must not fragment"
-            );
-            let cols = cols_in_image_on_row(&buf, phys_rows[0], img_id, row_in_image);
-            assert_eq!(
-                cols,
-                (0..8).collect::<Vec<usize>>(),
-                "row_in_image={row_in_image} cols should be contiguous 0..8 (clipped to the \
-                 new width) after narrowing reflow"
-            );
-        }
-    }
-
-    #[test]
-    fn reflow_wider_keeps_image_rectangle() {
-        let mut buf = Buffer::new(10, 10);
-
-        // Place an 8-col × 2-row image at (0,0) — fits within the original width.
-        let img = make_image(8, 2);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(8, 2),
-            },
-        );
-
-        buf.reflow_to_width(20);
-
-        for row_in_image in 0..2_usize {
-            let phys_rows = physical_rows_for_image_row(&buf, img_id, row_in_image);
-            assert_eq!(
-                phys_rows.len(),
-                1,
-                "row_in_image={row_in_image} should be on exactly one physical row after \
-                 widening reflow"
-            );
-            let cols = cols_in_image_on_row(&buf, phys_rows[0], img_id, row_in_image);
-            assert_eq!(
-                cols,
-                (0..8).collect::<Vec<usize>>(),
-                "row_in_image={row_in_image} cols should remain contiguous 0..8 after \
-                 widening reflow (image is narrower than new width, so no clipping)"
-            );
-        }
-    }
-
-    #[test]
-    fn reflow_image_line_preserved_text_line_rewraps() {
-        let mut buf = Buffer::new(20, 10);
-
-        // Row 0: a 20-char text logical line that fills the original width
-        // exactly and will need to wrap into multiple rows once narrowed.
-        let text: Vec<TChar> = (0..20)
-            .map(|i| TChar::Ascii(b'A' + u8::try_from(i % 26).unwrap_or(b'A')))
-            .collect();
-        buf.insert_text(&text);
-
-        // Start a new logical line below the text, then place an image there.
-        buf.handle_lf();
-        buf.cursor.pos.x = 0;
-        let img = make_image(5, 2);
-        let img_id = img.id;
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(5, 2),
-            },
-        );
-
-        let rows_before = buf.rows.len();
-
-        // Narrow enough that the 20-char text line must wrap but the 5-col
-        // image does not need clipping.
-        buf.reflow_to_width(8);
-
-        // The text line should have rewrapped into more physical rows
-        // (ceil(20/8) = 3 rows instead of 1).
         assert!(
-            buf.rows.len() > rows_before,
-            "expected more physical rows after narrowing reflow (text line should wrap): \
-             before={rows_before}, after={}",
-            buf.rows.len()
+            !is_placed(&buf, img_id),
+            "erase_line deletes the whole placement"
         );
-
-        let row0 = cell_str_ignoring_images(&buf, 0);
-        assert_eq!(
-            row0, "ABCDEFGH",
-            "row0 should hold the first 8 chars of the text line"
-        );
-        let row1 = cell_str_ignoring_images(&buf, 1);
-        assert_eq!(
-            row1, "IJKLMNOP",
-            "row1 should hold the next 8 chars of the text line"
-        );
-
-        // The image (which is on its own logical line, unaffected by the
-        // text line's rewrap) must still be intact — one physical row per
-        // image row, contiguous columns.
-        for row_in_image in 0..2_usize {
-            let phys_rows = physical_rows_for_image_row(&buf, img_id, row_in_image);
-            assert_eq!(
-                phys_rows.len(),
-                1,
-                "row_in_image={row_in_image} should be on exactly one physical row after reflow"
-            );
-            let cols = cols_in_image_on_row(&buf, phys_rows[0], img_id, row_in_image);
-            assert_eq!(
-                cols,
-                (0..5).collect::<Vec<usize>>(),
-                "row_in_image={row_in_image} cols should remain contiguous 0..5 after reflow"
-            );
-        }
-    }
-
-    /// Render a row's non-image, non-continuation cells as a plain string
-    /// (mirrors `reflow_to_width_tests::cell_str` but lives in this module
-    /// since it's only needed here).
-    fn cell_str_ignoring_images(buf: &Buffer, row_idx: usize) -> String {
-        buf.rows[row_idx]
-            .characters()
-            .iter()
-            .filter(|c| !c.is_continuation() && !c.has_image())
-            .map(|c| match c.tchar() {
-                TChar::Ascii(b) => (*b as char).to_string(),
-                TChar::Space | TChar::NewLine => String::new(),
-                TChar::Utf8(buf, len) => String::from_utf8_lossy(&buf[..*len as usize]).to_string(),
-                TChar::Cluster(_) => "\u{FFFD}".to_string(),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn reflow_image_cell_count_consistent_after_reflow() {
-        let mut buf = Buffer::new(20, 10);
-
-        // Place a 10-col × 3-row image (30 cells total).
-        let img = make_image(10, 3);
-        buf.place_image(
-            img,
-            0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(10, 3),
-            },
-        );
-        assert_eq!(buf.image_cell_count, 30);
-
-        // Narrow to width 8 — each of the 3 image rows is clipped from 10 to
-        // 8 columns, so 3 * 8 = 24 cells should remain.
-        buf.reflow_to_width(8);
-
-        let actual_image_cells: usize = buf.rows.iter().map(Row::count_image_cells).sum();
-        assert_eq!(
-            buf.image_cell_count, actual_image_cells,
-            "image_cell_count field must match the actual number of image cells after reflow"
-        );
-        assert_eq!(
-            buf.image_cell_count, 24,
-            "each of the 3 image rows should be clipped from 10 to 8 columns"
-        );
+        assert!(!buf.image_store().contains(img_id), "and its data is freed");
+        assert!(buf.placements().is_empty());
     }
 }
 
@@ -9780,6 +9157,43 @@ mod coverage_gap_tests {
         buf.image_cell_count += 1;
     }
 
+    /// Record a sixel placement of `cols` x `rows` cells with its top-left cell
+    /// at `(row, col)` and return its image id.
+    fn sixel_at(buf: &mut Buffer, row: usize, col: usize, (cols, rows): (usize, usize)) -> u64 {
+        use crate::image_store::{
+            AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id,
+            next_placement_instance_id,
+        };
+        use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
+
+        let id = next_image_id();
+        buf.image_store_mut().insert(InlineImage {
+            id,
+            pixels: std::sync::Arc::new(vec![0u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: 8,
+            height_px: 16,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        });
+        buf.place_image_at(
+            id,
+            row,
+            col,
+            native_size(cols, rows),
+            ImageProtocol::Sixel,
+            None,
+            None,
+            0,
+            None,
+            next_placement_instance_id(),
+            None,
+        );
+        id
+    }
+
     // -----------------------------------------------------------------------
     // visible_window_start edge case: empty rows
     // -----------------------------------------------------------------------
@@ -9798,36 +9212,39 @@ mod coverage_gap_tests {
     #[test]
     fn erase_line_to_end_with_images() {
         let mut buf = alt_buf(10, 5);
-        place_image(&mut buf, 0, 5, 1);
-        assert_eq!(buf.image_cell_count, 1);
+        let id = sixel_at(&mut buf, 0, 5, (1, 1));
+        assert_eq!(buf.placements().len(), 1);
 
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 3;
         buf.erase_line_to_end();
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
+        assert!(!buf.image_store().contains(id));
     }
 
     #[test]
     fn erase_line_to_beginning_with_images() {
         let mut buf = alt_buf(10, 5);
-        place_image(&mut buf, 0, 2, 1);
-        assert_eq!(buf.image_cell_count, 1);
+        let id = sixel_at(&mut buf, 0, 2, (1, 1));
+        assert_eq!(buf.placements().len(), 1);
 
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 5;
         buf.erase_line_to_beginning();
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
+        assert!(!buf.image_store().contains(id));
     }
 
     #[test]
     fn erase_line_with_images() {
         let mut buf = alt_buf(10, 5);
-        place_image(&mut buf, 0, 3, 1);
-        assert_eq!(buf.image_cell_count, 1);
+        let id = sixel_at(&mut buf, 0, 3, (1, 1));
+        assert_eq!(buf.placements().len(), 1);
 
         buf.cursor.pos.y = 0;
         buf.erase_line();
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
+        assert!(!buf.image_store().contains(id));
     }
 
     // -----------------------------------------------------------------------
@@ -9837,14 +9254,14 @@ mod coverage_gap_tests {
     #[test]
     fn erase_to_beginning_of_display_with_images() {
         let mut buf = alt_buf(10, 5);
-        place_image(&mut buf, 0, 5, 1);
-        place_image(&mut buf, 1, 3, 2);
-        assert_eq!(buf.image_cell_count, 2);
+        sixel_at(&mut buf, 0, 5, (1, 1));
+        sixel_at(&mut buf, 1, 3, (1, 1));
+        assert_eq!(buf.placements().len(), 2);
 
         buf.cursor.pos.y = 2;
         buf.cursor.pos.x = 5;
         buf.erase_to_beginning_of_display();
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
     }
 
     // -----------------------------------------------------------------------
@@ -9854,13 +9271,14 @@ mod coverage_gap_tests {
     #[test]
     fn erase_display_with_images() {
         let mut buf = alt_buf(10, 5);
-        place_image(&mut buf, 0, 0, 1);
-        place_image(&mut buf, 2, 5, 2);
-        place_image(&mut buf, 4, 9, 3);
-        assert_eq!(buf.image_cell_count, 3);
+        sixel_at(&mut buf, 0, 0, (1, 1));
+        sixel_at(&mut buf, 2, 5, (1, 1));
+        sixel_at(&mut buf, 4, 9, (1, 1));
+        assert_eq!(buf.placements().len(), 3);
 
         buf.erase_display();
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
+        assert!(buf.image_store().is_empty());
     }
 
     // -----------------------------------------------------------------------
@@ -9971,31 +9389,33 @@ mod coverage_gap_tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn ich_with_images_decrements_count_for_overflow() {
+    fn ich_deletes_a_sixel_in_the_shifted_range() {
         let mut buf = alt_buf(10, 5);
-        // Place image at col 8 — it will overflow when we insert 3 spaces at col 5
-        place_image(&mut buf, 0, 8, 1);
-        assert_eq!(buf.image_cell_count, 1);
+        // Image at col 8 — it would overflow when we insert 3 spaces at col 5
+        let id = sixel_at(&mut buf, 0, 8, (1, 1));
+        assert_eq!(buf.placements().len(), 1);
 
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 5;
         buf.insert_spaces(3);
 
-        // Image was at col 8, shifted to col 11 → overflows width 10 → cleared
-        assert_eq!(buf.image_cell_count, 0);
+        // A placement cannot be torn or shifted by ICH: it is deleted whole.
+        assert!(buf.placements().is_empty());
+        assert!(!buf.image_store().contains(id));
     }
 
     #[test]
-    fn dch_with_images_decrements_count() {
+    fn dch_deletes_a_sixel_in_the_deleted_range() {
         let mut buf = alt_buf(10, 5);
-        place_image(&mut buf, 0, 3, 1);
-        assert_eq!(buf.image_cell_count, 1);
+        let id = sixel_at(&mut buf, 0, 3, (1, 1));
+        assert_eq!(buf.placements().len(), 1);
 
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 3;
         buf.delete_chars(1);
 
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
+        assert!(!buf.image_store().contains(id));
     }
 
     // -----------------------------------------------------------------------
@@ -10284,14 +9704,14 @@ mod coverage_gap_tests {
     #[test]
     fn erase_to_end_of_display_with_images() {
         let mut buf = alt_buf(10, 5);
-        place_image(&mut buf, 2, 5, 1);
-        place_image(&mut buf, 4, 0, 2);
-        assert_eq!(buf.image_cell_count, 2);
+        sixel_at(&mut buf, 2, 5, (1, 1));
+        sixel_at(&mut buf, 4, 0, (1, 1));
+        assert_eq!(buf.placements().len(), 2);
 
         buf.cursor.pos.y = 1;
         buf.cursor.pos.x = 0;
         buf.erase_to_end_of_display();
-        assert_eq!(buf.image_cell_count, 0);
+        assert!(buf.placements().is_empty());
     }
 
     // -----------------------------------------------------------------------

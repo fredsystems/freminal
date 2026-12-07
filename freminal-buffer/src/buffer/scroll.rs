@@ -24,7 +24,7 @@ use crate::{
     row::{Row, RowJoin, RowOrigin},
 };
 
-use crate::buffer::Buffer;
+use crate::buffer::{Buffer, images::TouchedCells};
 
 impl Buffer {
     /// Return the [`LineWidth`](crate::row::LineWidth) for each row in the visible window.
@@ -244,10 +244,6 @@ impl Buffer {
     }
 
     /// Scroll rows `[first, last]` DOWN by `n` lines, honouring DECLRMM.
-    ///
-    /// The moved images' stamp horizons are raised once, after
-    /// the last shift: they only have to be correct before the next eviction,
-    /// and restamping per line would rescan the region `n` times.
     pub(in crate::buffer) fn scroll_slice_down_confined_n(
         &mut self,
         first: usize,
@@ -262,7 +258,6 @@ impl Buffer {
                 self.scroll_slice_down(first, last);
             }
         }
-        self.restamp_image_horizons(first + 1, last);
     }
 
     /// Scroll DECSTBM region UP by 1 (primary buffer)
@@ -416,9 +411,6 @@ impl Buffer {
 
     /// Scroll a contiguous vertical slice [first, last] DOWN by one line.
     /// Rows outside that range are untouched. New top line is blank.
-    ///
-    /// Does **not** raise the moved images' stamp horizons: go
-    /// through [`Self::scroll_slice_down_confined_n`], which does so once.
     pub(in crate::buffer) fn scroll_slice_down(&mut self, first: usize, last: usize) {
         if first >= last {
             return;
@@ -475,18 +467,13 @@ impl Buffer {
         if first >= last || last >= self.rows.len() || left_col > right_col {
             return;
         }
-        // Sweep image cells in the destination columns [left_col, right_col] across
-        // all rows [first, last] before any cells are overwritten or erased.
-        // This covers both the copy-overwrite path (rows first..last) and the
-        // final erase on rows[last].
-        if self.image_cell_count > 0 {
-            self.collect_and_clear_image_ids_in_rows(
-                first,
-                last + 1,
-                Some(left_col),
-                Some(right_col + 1),
-            );
-        }
+        // Delete the sixel and iTerm2 placements that cover a cell of the
+        // columns [left_col, right_col] on any of the rows [first, last]:
+        // the shift overwrites those cells, and a placement cannot be torn.
+        self.delete_overwritten_placements(&TouchedCells::band(
+            first..last + 1,
+            left_col..right_col + 1,
+        ));
         let tag = self.erase_tag();
         for row_idx in first..last {
             // Copy cells [left_col, right_col] from row_idx+1 into row_idx.
@@ -532,18 +519,13 @@ impl Buffer {
         if first >= last || last >= self.rows.len() || left_col > right_col {
             return;
         }
-        // Sweep image cells in the destination columns [left_col, right_col] across
-        // all rows [first, last] before any cells are overwritten or erased.
-        // This covers both the copy-overwrite path (rows first+1..=last) and the
-        // final erase on rows[first].
-        if self.image_cell_count > 0 {
-            self.collect_and_clear_image_ids_in_rows(
-                first,
-                last + 1,
-                Some(left_col),
-                Some(right_col + 1),
-            );
-        }
+        // Delete the sixel and iTerm2 placements that cover a cell of the
+        // columns [left_col, right_col] on any of the rows [first, last]:
+        // the shift overwrites those cells, and a placement cannot be torn.
+        self.delete_overwritten_placements(&TouchedCells::band(
+            first..last + 1,
+            left_col..right_col + 1,
+        ));
         let tag = self.erase_tag();
         for row_idx in (first + 1..=last).rev() {
             // Copy cells [left_col, right_col] from row_idx-1 into row_idx.
@@ -660,17 +642,15 @@ impl Buffer {
     /// Erase the scrollback (ED 3).
     ///
     /// On the primary screen every row above the visible window goes. On
-    /// either screen every kitty placement goes with it, the ones on the
-    /// visible window included, and then every image no placement is left for
-    /// is freed, whether the client named it or not and whether it was ever
-    /// placed. Virtual placements, and the images they keep, stay. Sixel and
-    /// iTerm2 images on the visible window stay: only their own cells hold
-    /// them.
+    /// either screen every placement of every protocol goes with it, the ones
+    /// on the visible window included, and then every image no placement is
+    /// left for is freed, whether the client named it or not and whether it
+    /// was ever placed. Virtual placements, and the images they keep, stay.
     pub fn erase_scrollback(&mut self) {
         if self.kind == BufferType::Primary {
             self.erase_scrollback_rows();
         }
-        self.drop_kitty_placements();
+        self.drop_real_placements();
         self.free_images_without_placements();
         self.debug_assert_invariants();
     }
@@ -702,49 +682,41 @@ impl Buffer {
 
 #[cfg(test)]
 mod image_count_tests {
-    use std::sync::Arc;
+    //! The row shifts keep `image_cell_count` exact for the image cells they
+    //! move or overwrite. No production path stamps image cells, so the cells
+    //! here are placed by hand.
 
     use crate::{
-        buffer::{ImagePlacementMode, PlaceImageRequest, images::native_size},
-        image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
+        image_store::{ImagePlacement, ImageProtocol},
         row::Row,
     };
-    use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
+    use freminal_common::buffer_states::format_tag::FormatTag;
 
     use super::*;
 
-    /// A 5-row, 10-column buffer with a 1x1 Sixel image on `image_row`.
+    /// A 5-row, 10-column buffer with one hand-stamped image cell on
+    /// `image_row`.
     fn buffer_with_image_on(image_row: usize) -> Buffer {
         let mut buf = Buffer::new(10, 5);
         while buf.rows.len() < 5 {
             buf.rows.push(Row::new(10));
         }
-        buf.cursor.pos.y = image_row;
-        let image = InlineImage {
-            id: next_image_id(),
-            pixels: Arc::new(vec![0u8; 4]),
-            pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
-            width_px: 8,
-            height_px: 16,
-            frames: Vec::new(),
-            root_gap_ms: 0,
-            animation: AnimationControl::default(),
-            usage_hint: ImageUsageHint::Persistent,
-        };
-        let _ = buf.place_image(
-            image,
+        buf.set_image_cell_at(
+            image_row,
             0,
-            PlaceImageRequest {
-                protocol: ImageProtocol::Sixel,
+            ImagePlacement {
+                image_id: 1,
+                col_in_image: 0,
+                row_in_image: 0,
+                protocol: ImageProtocol::Kitty,
                 image_number: None,
                 placement_id: None,
                 z_index: 0,
                 source_crop: None,
                 placement_instance: 1,
                 subcell_offset: None,
-                mode: ImagePlacementMode::Inline,
-                size: native_size(1, 1),
             },
+            FormatTag::default(),
         );
         assert_eq!(buf.image_cell_count, 1);
         buf

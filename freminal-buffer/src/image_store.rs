@@ -6,13 +6,13 @@
 //! Storage types for inline images in the terminal buffer.
 //!
 //! Images are stored centrally in the buffer's `ImageStore` (a `HashMap<u64,
-//! InlineImage>`), while individual cells reference their portion of an image
-//! via `ImagePlacement`.  This keeps the per-cell overhead minimal — most cells
-//! carry no image data, so the `Option<Box<ImagePlacement>>` on `Cell` is a
-//! single null pointer (8 bytes).
+//! InlineImage>`); where they are shown is the placement store's business (see
+//! [`crate::placement_store`]). The store holds pixel data only: it never frees
+//! an image because of what is on screen, the buffer does that when the last
+//! placement of an image goes.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -20,7 +20,9 @@ use std::{
 };
 
 use conv2::ValueFrom;
-use freminal_common::buffer_states::{kitty_graphics::ImageUsageHint, row_number::RowNumber};
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
+
+use crate::placement_store::PlacementsGeneration;
 
 /// The first id the global image counter hands out.
 ///
@@ -561,16 +563,29 @@ impl InlineImage {
 
 /// Which image protocol placed this image.
 ///
-/// Used to decide whether text writes should clear the image (Sixel/iTerm2)
-/// or leave it alone (Kitty — cleared only via explicit `a=d` commands).
+/// Used to decide whether text writes and erases delete the placement (Sixel
+/// and iTerm2, which have no delete command) or leave it alone (Kitty:
+/// removed only by `a=d` commands and a clear of the display).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageProtocol {
-    /// Sixel — images are cleared when text overwrites their cells.
+    /// Sixel — a placement is deleted whole when text or an erase touches a
+    /// cell it covers.
     Sixel,
-    /// Kitty graphics protocol — images persist until explicitly deleted.
+    /// Kitty graphics protocol — placements persist until explicitly deleted.
     Kitty,
-    /// iTerm2 inline image — images are cleared when text overwrites their cells.
+    /// iTerm2 inline image — a placement is deleted whole when text or an
+    /// erase touches a cell it covers.
     ITerm2,
+}
+
+impl ImageProtocol {
+    /// Whether text and erases delete a placement of this protocol whole when
+    /// they touch a cell it covers: true for sixel and iTerm2, which cannot
+    /// be deleted any other way.
+    #[must_use]
+    pub const fn is_deleted_by_overwrite(self) -> bool {
+        !matches!(self, Self::Kitty)
+    }
 }
 
 /// A pixel-space source-crop rectangle for a kitty `a=p` placement.
@@ -655,11 +670,9 @@ pub struct ImagePlacement {
 
 /// Central storage for all inline images in a buffer.
 ///
-/// Images are inserted here when received from the PTY, and removed when
-/// no cell references them any longer. Front eviction of scrollback does not
-/// scan cells to decide that: each image carries a stamp horizon (see
-/// [`ImageStore::stamp_row`]) and [`ImageStore::evict_below`] releases the
-/// images whose horizon has been evicted.
+/// Images are inserted here when received from the PTY, and removed by the
+/// buffer when no placement of one is left and the client cannot name it, by an
+/// explicit delete, or by quota eviction.
 #[derive(Debug, Clone)]
 pub struct ImageStore {
     images: HashMap<u64, InlineImage>,
@@ -693,43 +706,16 @@ pub struct ImageStore {
     /// Insertion sequence per image id (age proxy for LRU eviction).
     seq: HashMap<u64, u64>,
 
-    /// Ids known to be referenced by an on-screen placement, updated by
-    /// `retain_referenced` (the picker also treats any image with a stamp
-    /// horizon as placed). Eviction prefers images NOT in this set
-    /// (placement-less first). May be slightly stale between refreshes —
-    /// acceptable for a DoS-guard quota.
+    /// Ids of the images some placement of the owning screen refers to, real or
+    /// virtual, as the buffer last reported them (see [`Self::set_placed`]).
+    /// Quota eviction takes images outside this set first. It is a snapshot:
+    /// the buffer refreshes it, keyed on the placement store's generation,
+    /// before the store is next changed, so it is never staler than the last
+    /// placement change.
     placed: HashSet<u64>,
 
-    /// Ids whose image DATA must survive scrollback trimming even with zero
-    /// cell references. These are Kitty graphics protocol images: the spec
-    /// keeps transmitted image data addressable by `id`/number (for a later
-    /// `a=p` put, or after a lowercase placement-only delete) until an
-    /// explicit uppercase free/delete or quota eviction. Sixel/iTerm2 images
-    /// are NOT in this set — they have no id/number addressing or delete
-    /// protocol, so they are correctly garbage-collected on scroll-out.
-    ///
-    /// Data lifetime is therefore controlled by explicit free/delete and the
-    /// quota-LRU path (`enforce_quota_*`), NOT by scrollback trimming, for
-    /// ids in this set.
-    protocol_retained: HashSet<u64>,
-
-    /// Per-image *stamp horizon*: the greatest logical
-    /// [`RowNumber`] on which a cell of the image has been stamped (or has
-    /// since been moved to). Every cell of the image lies on a row at or below
-    /// its horizon, so once front eviction has removed every row up to and
-    /// including the horizon, no cell of the image can remain. This is what
-    /// lets eviction decide image reachability without scanning the cells.
-    ///
-    /// Maintained by [`Self::stamp_row`] (the buffer calls it wherever it
-    /// stamps or moves image cells down) and consumed by
-    /// [`Self::evict_below`]. Only images present in the store carry an entry.
-    horizon: HashMap<u64, RowNumber>,
-
-    /// The same horizons ordered by `(horizon, id)`, so [`Self::evict_below`]
-    /// pops exactly the images whose horizon fell below the new base in
-    /// O(popped) without scanning the rest. Always the exact mirror of
-    /// `horizon`.
-    by_horizon: BTreeSet<(RowNumber, u64)>,
+    /// The placement-store generation `placed` was computed from, if any.
+    placed_for: Option<PlacementsGeneration>,
 }
 
 impl Default for ImageStore {
@@ -751,21 +737,16 @@ impl ImageStore {
             next_seq: 0,
             seq: HashMap::new(),
             placed: HashSet::new(),
-            protocol_retained: HashSet::new(),
-            horizon: HashMap::new(),
-            by_horizon: BTreeSet::new(),
+            placed_for: None,
         }
     }
 
     /// Insert an image.  If an image with the same ID already exists, it is
     /// replaced.
     ///
-    /// This is the non-protocol-retained path: the image's data is eligible
-    /// for garbage collection on scroll-out once no cell references it (see
-    /// [`Self::retain_referenced`]). Use it for Sixel/iTerm2 images, which
-    /// have no id/number addressing or delete protocol. Kitty images must
-    /// use [`Self::insert_protocol_retained`] so their data survives
-    /// scroll-out per the graphics protocol.
+    /// The store does not decide how long the image lives: the buffer frees it
+    /// when no placement of it is left and the client cannot name it, or when
+    /// the client deletes it.
     ///
     /// After inserting, enforces the kitty graphics base storage quota
     /// (`KITTY_IMAGE_BASE_QUOTA_BYTES`), evicting the least-recently-inserted,
@@ -774,29 +755,15 @@ impl ImageStore {
     /// zero). Animation frames are not part of this: they have their own
     /// refuse-don't-evict pool.
     pub fn insert(&mut self, image: InlineImage) {
-        let id = image.id;
         self.insert_inner(image);
-        // A non-retained (re)insert of an id clears any prior retention: the
-        // latest transmit's provenance wins.
-        self.protocol_retained.remove(&id);
     }
 
-    /// Insert a Kitty graphics protocol image whose DATA must survive
-    /// scrollback trimming even with zero cell references.
-    ///
-    /// The Kitty spec keeps transmitted image data addressable by `id`/number
-    /// (for a later `a=p` put, or after a lowercase placement-only delete)
-    /// until an explicit uppercase free/delete or quota eviction — it is NOT
-    /// released merely because the placement scrolled off the end of
-    /// scrollback. Data lifetime is instead controlled by explicit
-    /// free/delete and the quota-LRU path. See [`Self::retain_referenced`].
-    ///
-    /// Enforces the storage quota after inserting, exactly like
-    /// [`Self::insert`].
+    /// Insert a kitty graphics protocol image. Identical to [`Self::insert`]:
+    /// since an image's lifetime is governed by the buffer's placement rules
+    /// and not by the store, the kitty protocol needs no separate insert; the
+    /// name is kept for the callers that still use it.
     pub fn insert_protocol_retained(&mut self, image: InlineImage) {
-        let id = image.id;
         self.insert_inner(image);
-        self.protocol_retained.insert(id);
     }
 
     /// Shared insert body: store the image, stamp its LRU sequence, and
@@ -810,10 +777,10 @@ impl ImageStore {
         self.next_seq = self.next_seq.wrapping_add(1);
         self.seq.insert(id, seq);
         // Protect the just-inserted image from immediate eviction: it is
-        // still "unplaced" until the caller (`Buffer::place_image`) stamps
-        // its cells, and the victim picker prefers unplaced images. Without
-        // this, a store already full of placed images could evict `id`
-        // before its cells exist, leaving them pointing at missing data.
+        // still "unplaced" until the caller (`Buffer::place_image`) records
+        // its placement, and the victim picker prefers unplaced images.
+        // Without this, a store already full of placed images could evict `id`
+        // before its placement exists, leaving it pointing at missing data.
         self.enforce_quota_protecting(Some(id));
     }
 
@@ -833,7 +800,7 @@ impl ImageStore {
     /// ([`Self::admits_animation_change`]).
     ///
     /// Eviction order: images NOT known to be currently placed (see
-    /// `placed`) are preferred over placed ones, and among those the ones
+    /// [`Self::set_placed`]) are preferred over placed ones, and among those the ones
     /// the client marked transient go first (see [`EvictionTier`]); within a
     /// tier, the oldest insertion (`seq`) is evicted first. The just-inserted
     /// image (`protected_id`) is never a candidate, even when it is transient
@@ -855,8 +822,6 @@ impl ImageStore {
             }
             self.seq.remove(&victim);
             self.placed.remove(&victim);
-            self.protocol_retained.remove(&victim);
-            self.forget_horizon(victim);
             self.forget_number(victim);
         }
     }
@@ -928,10 +893,7 @@ impl ImageStore {
             .iter()
             .filter(|(id, _)| protected_id != Some(**id))
             .min_by_key(|(id, image)| {
-                // `horizon` is kept current by the buffer as cells are
-                // stamped, so an image with a horizon is (or recently was)
-                // on screen; `placed` is the whole-store refresh's view.
-                let is_placed = self.placed.contains(id) || self.horizon.contains_key(id);
+                let is_placed = self.placed.contains(id);
                 let tier = match (is_placed, image.usage_hint) {
                     (false, ImageUsageHint::Transient) => EvictionTier::UnplacedTransient,
                     (false, ImageUsageHint::Persistent) => EvictionTier::Unplaced,
@@ -951,17 +913,15 @@ impl ImageStore {
 
     /// Remove an image by ID.  Returns the removed image, if any.
     ///
-    /// This is the explicit-free path (e.g. Kitty uppercase `d=I`/`d=N`
-    /// delete): it releases the image data and clears its protocol-retention,
-    /// which is the sanctioned way a retained Kitty image's data is freed.
+    /// The one way image data is freed apart from quota eviction: the buffer
+    /// calls it when an image has no placement left and the client cannot name
+    /// it, and the kitty delete family calls it for an uppercase delete.
     pub fn remove(&mut self, id: u64) -> Option<InlineImage> {
         let removed = self.images.remove(&id);
         if removed.is_some() {
             self.forget_number(id);
             self.seq.remove(&id);
             self.placed.remove(&id);
-            self.protocol_retained.remove(&id);
-            self.forget_horizon(id);
         }
         removed
     }
@@ -1056,190 +1016,30 @@ impl ImageStore {
         self.images.is_empty()
     }
 
-    /// Update placement knowledge from a whole-store scan of the cells,
-    /// garbage-collecting only images whose lifetime is tied to their cells.
+    /// Report which images some placement refers to, as of placement-store
+    /// generation `generation`: the ids quota eviction treats as placed.
     ///
-    /// This is the O(all cells) reachability pass. Front eviction does **not**
-    /// use it (that is [`Self::evict_below`], O(images released)); the buffer
-    /// calls it after a reflow, which rewrites every row anyway. For each
-    /// stored image:
-    /// - **Protocol-retained (Kitty)** images are KEPT even with zero cell
-    ///   references. The Kitty graphics protocol keeps transmitted image data
-    ///   addressable by `id`/number (for a later `a=p` put, or after a
-    ///   lowercase placement-only delete) until an explicit uppercase
-    ///   free/delete ([`Self::remove`]) or quota eviction. Scrollback
-    ///   trimming must not silently free it.
-    /// - **Non-retained (Sixel/iTerm2)** images are GC'd once no cell
-    ///   references them — they have no id/number addressing or delete
-    ///   protocol, so a scrolled-off image is genuinely unreachable.
-    ///
-    /// The `placed` set is updated to reflect only truly-referenced images
-    /// (independent of retention), so the quota-LRU picker still prefers
-    /// evicting placement-less images first — matching the spec's "images
-    /// without placements are evicted first" under quota pressure.
-    pub fn retain_referenced<'a, I>(&mut self, rows: I)
-    where
-        I: Iterator<Item = &'a [crate::cell::Cell]>,
-    {
-        if self.images.is_empty() {
-            return;
-        }
-
-        let mut referenced: HashSet<u64> = HashSet::with_capacity(self.images.len());
-
-        for cells in rows {
-            for cell in cells {
-                if let Some(placement) = cell.image_placement() {
-                    referenced.insert(placement.image_id);
-                }
-            }
-        }
-
-        // `placed` tracks genuine on-screen references only (drives quota
-        // eviction preference), regardless of protocol retention.
-        self.placed.clone_from(&referenced);
-
-        // Keep an image if a cell references it OR its data is protocol-
-        // retained (Kitty). Only cell-owned (Sixel/iTerm2) images without a
-        // reference are dropped here.
-        self.images
-            .retain(|id, _| referenced.contains(id) || self.protocol_retained.contains(id));
-        let numbered_gone: Vec<u64> = self
-            .number_of
-            .keys()
-            .copied()
-            .filter(|id| !self.images.contains_key(id))
-            .collect();
-        for id in numbered_gone {
-            self.forget_number(id);
-        }
-        self.seq.retain(|id, _| self.images.contains_key(id));
-        self.placed.retain(|id| self.images.contains_key(id));
-        self.protocol_retained
-            .retain(|id| self.images.contains_key(id));
-        self.horizon.retain(|id, _| self.images.contains_key(id));
-        self.by_horizon
-            .retain(|(_, id)| self.images.contains_key(id));
+    /// The buffer supplies this from its placement store (real and virtual
+    /// placements both count); the store keeps it only so an insert can rank
+    /// its victims, and drops an id when the image goes.
+    pub fn set_placed(&mut self, ids: HashSet<u64>, generation: PlacementsGeneration) {
+        self.placed = ids;
+        self.placed_for = Some(generation);
     }
 
-    /// Record that a cell of image `image_id` now sits on logical row `row`,
-    /// raising the image's stamp horizon to `row` if it is higher.
-    ///
-    /// The buffer calls this wherever it stamps an image cell or moves image
-    /// cells to a higher row. A horizon never decreases here (it is the
-    /// greatest row ever occupied, a safe upper bound on where cells can be);
-    /// [`Self::rebuild_horizons`] is the one place it is recomputed. An id with
-    /// no image in the store is ignored: there is nothing to keep alive.
-    ///
-    /// O(1) when the horizon already covers `row`, O(log images) otherwise.
-    pub fn stamp_row(&mut self, image_id: u64, row: RowNumber) {
-        if !self.images.contains_key(&image_id) {
-            return;
-        }
-        match self.horizon.get_mut(&image_id) {
-            Some(current) if *current >= row => {}
-            Some(current) => {
-                self.by_horizon.remove(&(*current, image_id));
-                *current = row;
-                self.by_horizon.insert((row, image_id));
-            }
-            None => {
-                self.horizon.insert(image_id, row);
-                self.by_horizon.insert((row, image_id));
-            }
-        }
+    /// Add `id` to the placed set, which is now current as of `generation`:
+    /// the buffer calls this when it adds a placement of `id` to a placement
+    /// store the set was current for.
+    pub fn note_placed(&mut self, id: u64, generation: PlacementsGeneration) {
+        self.placed.insert(id);
+        self.placed_for = Some(generation);
     }
 
-    /// `true` if image `id`'s data is protocol-retained (a Kitty image): it
-    /// outlives scrollback trimming and is freed only by an explicit delete or
-    /// quota eviction. Cell-owned (Sixel/iTerm2) images return `false`.
+    /// The placement-store generation the placed set was last computed from,
+    /// or `None` if it never was (or the store was cleared since).
     #[must_use]
-    pub fn is_protocol_retained(&self, id: u64) -> bool {
-        self.protocol_retained.contains(&id)
-    }
-
-    /// Remove image `id` if it is cell-owned (not protocol-retained), for the
-    /// caller that has just cleared every cell referencing it. A Kitty image is
-    /// left alone: its data stays addressable without any cell. Returns the
-    /// removed image, if any.
-    pub fn remove_cell_owned(&mut self, id: u64) -> Option<InlineImage> {
-        if self.protocol_retained.contains(&id) {
-            return None;
-        }
-        self.remove(id)
-    }
-
-    /// `true` if some image's stamp horizon lies in `[first, end)`.
-    ///
-    /// O(log images): answers "could a cell move above its image's horizon?"
-    /// for a shift of the rows `[first, end]`, without looking at a cell. An
-    /// image with a cell in the shifted rows has a horizon of at least `first`;
-    /// one whose horizon already reaches `end` cannot be exceeded.
-    #[must_use]
-    pub fn has_horizon_in(&self, first: RowNumber, end: RowNumber) -> bool {
-        first < end
-            && self
-                .by_horizon
-                .range((first, u64::MIN)..(end, u64::MIN))
-                .next()
-                .is_some()
-    }
-
-    /// The stamp horizon of image `id`, if it has one. See [`Self::stamp_row`].
-    #[must_use]
-    pub fn horizon_of(&self, id: u64) -> Option<RowNumber> {
-        self.horizon.get(&id).copied()
-    }
-
-    /// Replace every stamp horizon with the one implied by `stamps` (pairs of
-    /// image id and the greatest row a cell of it occupies). For use after an
-    /// operation that renumbers every row (reflow), where the old horizons no
-    /// longer describe the new numbering.
-    pub fn rebuild_horizons(&mut self, stamps: impl IntoIterator<Item = (u64, RowNumber)>) {
-        self.horizon.clear();
-        self.by_horizon.clear();
-        for (id, row) in stamps {
-            self.stamp_row(id, row);
-        }
-    }
-
-    /// Front eviction has advanced the buffer's base row number to `base`:
-    /// release every image whose stamp horizon is below it.
-    ///
-    /// Such an image has no cell on any retained row. Non-retained
-    /// (Sixel/iTerm2) images are removed from the store; protocol-retained
-    /// (Kitty) images keep their data (see `protocol_retained`) and merely stop
-    /// counting as placed. Returns the number of images removed from the store.
-    ///
-    /// O(images released), independent of how many remain: the ordered
-    /// horizon index yields exactly the released ones. Does nothing (O(1))
-    /// when no image has a horizon.
-    pub fn evict_below(&mut self, base: RowNumber) -> usize {
-        let mut removed = 0usize;
-        while let Some(&(horizon, id)) = self.by_horizon.first() {
-            if horizon >= base {
-                break;
-            }
-            self.by_horizon.pop_first();
-            self.horizon.remove(&id);
-            self.placed.remove(&id);
-            if self.protocol_retained.contains(&id) {
-                continue;
-            }
-            if self.images.remove(&id).is_some() {
-                removed += 1;
-                self.forget_number(id);
-                self.seq.remove(&id);
-            }
-        }
-        removed
-    }
-
-    /// Drop `id`'s horizon entry from both indexes.
-    fn forget_horizon(&mut self, id: u64) {
-        if let Some(horizon) = self.horizon.remove(&id) {
-            self.by_horizon.remove(&(horizon, id));
-        }
+    pub const fn placed_for(&self) -> Option<PlacementsGeneration> {
+        self.placed_for
     }
 
     /// Iterate over all images.
@@ -1255,9 +1055,7 @@ impl ImageStore {
         self.next_number_order = 0;
         self.seq.clear();
         self.placed.clear();
-        self.protocol_retained.clear();
-        self.horizon.clear();
-        self.by_horizon.clear();
+        self.placed_for = None;
         self.next_seq = 0;
     }
 }
@@ -1524,220 +1322,68 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // retain_referenced — garbage-collects images not referenced by any cell
+    // Image lifetime: the store frees nothing on its own
     // -----------------------------------------------------------------------
 
     #[test]
-    fn retain_referenced_keeps_referenced_and_removes_unreferenced() {
-        use crate::cell::Cell;
-        use freminal_common::buffer_states::format_tag::FormatTag;
-
+    fn an_inserted_image_stays_until_explicitly_removed() {
+        // The store does not free an image for lack of a placement: the buffer
+        // decides that, from its placement store.
         let mut store = ImageStore::new();
-        let id1 = next_image_id();
-        let id2 = next_image_id();
-        store.insert(make_test_image(id1, 2, 2));
-        store.insert(make_test_image(id2, 2, 2));
-        assert_eq!(store.len(), 2);
+        let id = next_image_id();
+        store.insert(make_test_image(id, 2, 2));
+        store.set_placed(HashSet::new(), PlacementsGeneration::default());
 
-        // Build a row of cells: one references id1, the rest are plain text
-        let placement_id1 = ImagePlacement {
-            image_id: id1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Sixel,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let image_cell = Cell::image_cell(placement_id1, FormatTag::default());
-        let plain_cell = Cell::blank_with_tag(FormatTag::default());
-        let row_data: Vec<Cell> = vec![image_cell, plain_cell];
+        assert!(store.contains(id), "an unplaced image is not freed");
 
-        // retain_referenced with rows that only reference id1
-        let rows: Vec<&[Cell]> = vec![row_data.as_slice()];
-        store.retain_referenced(rows.into_iter());
-
-        // id1 is referenced → still present; id2 is unreferenced → removed
-        assert!(
-            store.contains(id1),
-            "id1 should be retained (it is referenced)"
-        );
-        assert!(
-            !store.contains(id2),
-            "id2 should be removed (not referenced)"
-        );
-        assert_eq!(store.len(), 1);
+        store.remove(id);
+        assert!(!store.contains(id));
     }
 
     #[test]
-    fn retain_referenced_keeps_protocol_retained_kitty_image_without_references() {
-        // Kitty image data must survive scroll-out (retain_referenced with
-        // no referencing cell) — it stays addressable by id/number for a
-        // later a=p put or after a lowercase placement-only delete.
+    fn explicit_remove_frees_an_image_and_forgets_it() {
         let mut store = ImageStore::new();
         let kitty_id = next_image_id();
         store.insert_protocol_retained(make_test_image(kitty_id, 2, 2));
-
-        // No rows reference it, but it is protocol-retained.
-        store.retain_referenced(std::iter::empty());
-
-        assert!(
-            store.contains(kitty_id),
-            "protocol-retained Kitty image must survive scroll-out"
-        );
-    }
-
-    #[test]
-    fn retain_referenced_still_gcs_non_retained_sixel_image_without_references() {
-        // Sixel/iTerm2 images are cell-owned: with no referencing cell they
-        // are genuinely unreachable and must be GC'd on scroll-out.
-        let mut store = ImageStore::new();
-        let sixel_id = next_image_id();
-        store.insert(make_test_image(sixel_id, 2, 2));
-
-        store.retain_referenced(std::iter::empty());
-
-        assert!(
-            !store.contains(sixel_id),
-            "non-retained (Sixel/iTerm2) image must be GC'd on scroll-out"
-        );
-    }
-
-    #[test]
-    fn explicit_remove_frees_a_protocol_retained_image() {
-        // The uppercase Kitty delete path (d=I/d=N) uses `remove`, which must
-        // release the data and clear retention.
-        let mut store = ImageStore::new();
-        let kitty_id = next_image_id();
-        store.insert_protocol_retained(make_test_image(kitty_id, 2, 2));
+        store.associate_number(3, kitty_id);
         assert!(store.contains(kitty_id));
 
         store.remove(kitty_id);
 
         assert!(!store.contains(kitty_id));
-        // After free, a subsequent scroll-out pass keeps it gone (no dangling
-        // retention entry resurrects it).
-        store.retain_referenced(std::iter::empty());
-        assert!(!store.contains(kitty_id));
+        assert_eq!(store.newest_id_for_number(3), None);
     }
 
     #[test]
-    fn quota_eviction_still_reclaims_unplaced_protocol_retained_image() {
-        // Protocol retention protects against scroll-out GC, NOT against the
-        // memory-bounding quota-LRU path: an unplaced Kitty image is still
-        // evicted under quota pressure (spec: "images without placements are
-        // evicted first").
+    fn quota_eviction_reclaims_an_unplaced_image() {
+        // Unplaced images are the first the memory-bounding quota path takes
+        // (spec: "images without placements are evicted first").
         let mut store = ImageStore::new();
         store.insert_protocol_retained(make_test_image_with_pixel_bytes(1, 100));
         store.insert_protocol_retained(make_test_image_with_pixel_bytes(2, 100));
 
-        // 200 bytes over a 150-byte cap: one unplaced retained image is
-        // evicted, and its retention entry is cleared with it.
+        // 200 bytes over a 150-byte cap: one unplaced image is evicted.
         store.enforce_base_quota(150, None);
 
-        assert_eq!(store.len(), 1, "quota must still bound retained images");
+        assert_eq!(store.len(), 1, "quota must still bound the store");
     }
 
     #[test]
-    fn non_retained_reinsert_of_retained_id_clears_retention() {
-        // A later non-retained insert of the same id (provenance changed to a
-        // cell-owned protocol) must make the id GC-eligible again.
+    fn set_placed_records_the_ids_and_their_generation() {
         let mut store = ImageStore::new();
-        let id = next_image_id();
-        store.insert_protocol_retained(make_test_image(id, 2, 2));
-        store.insert(make_test_image(id, 2, 2)); // now non-retained
+        assert_eq!(store.placed_for(), None);
 
-        store.retain_referenced(std::iter::empty());
+        let generation = PlacementsGeneration::default();
+        store.set_placed(HashSet::from([4, 5]), generation);
 
+        assert_eq!(store.placed_for(), Some(generation));
+        assert!(store.placed.contains(&4) && store.placed.contains(&5));
+
+        store.set_placed(HashSet::from([6]), generation);
         assert!(
-            !store.contains(id),
-            "a non-retained reinsert must clear prior retention"
+            !store.placed.contains(&4),
+            "a report replaces the earlier one"
         );
-    }
-
-    #[test]
-    fn retain_referenced_with_empty_store_is_noop() {
-        use crate::cell::Cell;
-        use freminal_common::buffer_states::format_tag::FormatTag;
-
-        let mut store = ImageStore::new();
-        let plain_cell = Cell::blank_with_tag(FormatTag::default());
-        let row_data: Vec<Cell> = vec![plain_cell];
-        let rows: Vec<&[Cell]> = vec![row_data.as_slice()];
-
-        // Should not panic; store remains empty
-        store.retain_referenced(rows.into_iter());
-        assert!(store.is_empty());
-    }
-
-    #[test]
-    fn retain_referenced_with_no_rows_removes_all() {
-        let mut store = ImageStore::new();
-        let id1 = next_image_id();
-        store.insert(make_test_image(id1, 2, 2));
-        assert_eq!(store.len(), 1);
-
-        // No rows provided → no cells reference anything → all removed
-        let rows: Vec<&[crate::cell::Cell]> = vec![];
-        store.retain_referenced(rows.into_iter());
-
-        assert!(
-            store.is_empty(),
-            "all images should be removed when no rows reference them"
-        );
-    }
-
-    #[test]
-    fn retain_referenced_all_images_referenced_keeps_all() {
-        use crate::cell::Cell;
-        use freminal_common::buffer_states::format_tag::FormatTag;
-
-        let mut store = ImageStore::new();
-        let id1 = next_image_id();
-        let id2 = next_image_id();
-        store.insert(make_test_image(id1, 2, 2));
-        store.insert(make_test_image(id2, 2, 2));
-
-        let cell1 = Cell::image_cell(
-            ImagePlacement {
-                image_id: id1,
-                col_in_image: 0,
-                row_in_image: 0,
-                protocol: ImageProtocol::Sixel,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-            },
-            FormatTag::default(),
-        );
-        let cell2 = Cell::image_cell(
-            ImagePlacement {
-                image_id: id2,
-                col_in_image: 0,
-                row_in_image: 0,
-                protocol: ImageProtocol::Kitty,
-                image_number: None,
-                placement_id: None,
-                z_index: 0,
-                source_crop: None,
-                placement_instance: 1,
-                subcell_offset: None,
-            },
-            FormatTag::default(),
-        );
-        let row_data: Vec<Cell> = vec![cell1, cell2];
-        let rows: Vec<&[Cell]> = vec![row_data.as_slice()];
-        store.retain_referenced(rows.into_iter());
-
-        assert_eq!(store.len(), 2, "both images should be retained");
-        assert!(store.contains(id1));
-        assert!(store.contains(id2));
     }
 
     // -----------------------------------------------------------------------
@@ -2103,10 +1749,7 @@ mod tests {
     }
 
     #[test]
-    fn retain_referenced_drops_number_index_entries_for_removed_images() {
-        use crate::cell::Cell;
-        use freminal_common::buffer_states::format_tag::FormatTag;
-
+    fn removing_an_image_drops_its_number_index_entry() {
         let mut store = ImageStore::new();
         let id1 = next_image_id();
         let id2 = next_image_id();
@@ -2115,28 +1758,13 @@ mod tests {
         store.associate_number(1, id1);
         store.associate_number(2, id2);
 
-        // Only id1 is referenced by a cell; id2 gets garbage-collected.
-        let placement = ImagePlacement {
-            image_id: id1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: Some(1),
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let row_data: Vec<Cell> = vec![Cell::image_cell(placement, FormatTag::default())];
-        let rows: Vec<&[Cell]> = vec![row_data.as_slice()];
-        store.retain_referenced(rows.into_iter());
+        store.remove(id2);
 
         assert_eq!(store.newest_id_for_number(1), Some(id1));
         assert_eq!(
             store.newest_id_for_number(2),
             None,
-            "number index entry for a GC'd image should be dropped"
+            "number index entry for a removed image should be dropped"
         );
     }
 
@@ -2167,9 +1795,6 @@ mod tests {
 
     #[test]
     fn enforce_quota_prefers_evicting_unplaced_over_placed_even_if_older() {
-        use crate::cell::Cell;
-        use freminal_common::buffer_states::format_tag::FormatTag;
-
         let mut store = ImageStore::new();
         let id_placed = 1;
         let id_unplaced = 2;
@@ -2177,27 +1802,12 @@ mod tests {
         // id_placed is inserted first (older, seq 0)...
         store.insert(make_test_image_with_pixel_bytes(id_placed, 100));
 
-        // ...and immediately confirmed on-screen via retain_referenced, which
-        // marks it `placed`.
-        let placement = ImagePlacement {
-            image_id: id_placed,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let row_data: Vec<Cell> = vec![Cell::image_cell(placement, FormatTag::default())];
-        let rows: Vec<&[Cell]> = vec![row_data.as_slice()];
-        store.retain_referenced(rows.into_iter());
+        // ...and the buffer reports a placement of it.
+        mark_placed(&mut store, id_placed);
         assert!(store.contains(id_placed));
 
-        // id_unplaced is inserted afterward (newer, seq 1) but has not yet
-        // been through a retain_referenced pass, so it is NOT in `placed`.
+        // id_unplaced is inserted afterward (newer, seq 1); no placement
+        // refers to it.
         store.insert(make_test_image_with_pixel_bytes(id_unplaced, 100));
 
         // Force eviction: total base bytes (200) exceeds the cap (150).
@@ -2223,27 +1833,10 @@ mod tests {
         }
     }
 
-    /// Record `id` as referenced by an on-screen placement, the way the
-    /// whole-store reachability pass does.
+    /// Record `id` as referenced by a placement, the way the buffer reports
+    /// it before an insert.
     fn mark_placed(store: &mut ImageStore, id: u64) {
-        use crate::cell::Cell;
-        use freminal_common::buffer_states::format_tag::FormatTag;
-
-        let placement = ImagePlacement {
-            image_id: id,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let row_data: Vec<Cell> = vec![Cell::image_cell(placement, FormatTag::default())];
-        let rows: Vec<&[Cell]> = vec![row_data.as_slice()];
-        store.retain_referenced(rows.into_iter());
+        store.set_placed(HashSet::from([id]), PlacementsGeneration::default());
     }
 
     #[test]
@@ -2362,33 +1955,16 @@ mod tests {
 
     #[test]
     fn insert_protects_just_inserted_image_from_immediate_eviction() {
-        use crate::cell::Cell;
-        use freminal_common::buffer_states::format_tag::FormatTag;
-
         // A tiny quota so any second image forces eviction.
         // We cannot pass caps into `insert`, so use images sized to exceed
         // the real base cap only in aggregate is impractical here; instead we
         // exercise the protection directly via `enforce_base_quota`.
         let mut store = ImageStore::new();
 
-        // id_placed inserted first and marked placed.
+        // id_placed inserted first and reported as placed.
         let id_placed = 1;
         store.insert(make_test_image_with_pixel_bytes(id_placed, 100));
-        let placement = ImagePlacement {
-            image_id: id_placed,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let row_data: Vec<Cell> = vec![Cell::image_cell(placement, FormatTag::default())];
-        let rows: Vec<&[Cell]> = vec![row_data.as_slice()];
-        store.retain_referenced(rows.into_iter());
+        mark_placed(&mut store, id_placed);
         assert!(store.contains(id_placed));
 
         // id_new inserted second (unplaced, newest). Both images total 200
@@ -2667,7 +2243,6 @@ mod tests {
 
         assert_eq!(store.get(1).unwrap().root_gap_ms, 77);
         assert_eq!(store.len(), 2);
-        assert!(store.is_protocol_retained(1), "retention is untouched");
     }
 
     #[test]
@@ -2686,48 +2261,19 @@ mod tests {
     }
 
     #[test]
-    fn retain_referenced_updates_placed_set_and_prunes_seq_and_placed_for_removed_images() {
-        use crate::cell::Cell;
-        use freminal_common::buffer_states::format_tag::FormatTag;
-
+    fn quota_eviction_prunes_seq_and_placed_for_the_evicted_image() {
         let mut store = ImageStore::new();
-        let id1 = next_image_id();
-        let id2 = next_image_id();
-        store.insert(make_test_image(id1, 2, 2));
-        store.insert(make_test_image(id2, 2, 2));
+        store.insert(make_test_image_with_pixel_bytes(1, 100));
+        store.insert(make_test_image_with_pixel_bytes(2, 100));
+        mark_placed(&mut store, 1);
 
-        // Only id1 is referenced by a cell; id2 is unreferenced and GC'd.
-        let placement = ImagePlacement {
-            image_id: id1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        };
-        let row_data: Vec<Cell> = vec![Cell::image_cell(placement, FormatTag::default())];
-        let rows: Vec<&[Cell]> = vec![row_data.as_slice()];
-        store.retain_referenced(rows.into_iter());
+        store.enforce_base_quota(150, None);
 
+        assert!(store.placed.contains(&1) && store.seq.contains_key(&1));
+        assert!(!store.contains(2));
         assert!(
-            store.placed.contains(&id1),
-            "id1 is referenced on-screen, so it should be marked placed"
-        );
-        assert!(
-            !store.placed.contains(&id2),
-            "id2 was GC'd, so it must not remain in the placed set"
-        );
-        assert!(
-            store.seq.contains_key(&id1),
-            "seq entry for a surviving image should remain"
-        );
-        assert!(
-            !store.seq.contains_key(&id2),
-            "seq entry for a GC'd image should be pruned"
+            !store.seq.contains_key(&2),
+            "seq entry for an evicted image should be pruned"
         );
     }
 
@@ -2775,193 +2321,5 @@ mod tests {
             10,
             "inserts well under the real quota must not trigger eviction"
         );
-    }
-
-    // ── Stamp horizons ────────────────────────────────────
-
-    fn row(n: u64) -> RowNumber {
-        RowNumber::new(n)
-    }
-
-    /// The two horizon indexes agree exactly.
-    fn assert_horizon_indexes_agree(store: &ImageStore) {
-        assert_eq!(store.horizon.len(), store.by_horizon.len());
-        for (&id, &h) in &store.horizon {
-            assert!(store.by_horizon.contains(&(h, id)), "id {id}");
-        }
-    }
-
-    #[test]
-    fn stamp_row_records_the_greatest_row() {
-        let mut store = ImageStore::new();
-        store.insert(make_test_image(1, 1, 1));
-        assert_eq!(store.horizon_of(1), None);
-
-        store.stamp_row(1, row(5));
-        assert_eq!(store.horizon_of(1), Some(row(5)));
-        store.stamp_row(1, row(9));
-        assert_eq!(store.horizon_of(1), Some(row(9)));
-        store.stamp_row(1, row(3));
-        assert_eq!(store.horizon_of(1), Some(row(9)), "never decreases");
-        assert_horizon_indexes_agree(&store);
-    }
-
-    #[test]
-    fn stamp_row_ignores_images_that_are_not_stored() {
-        let mut store = ImageStore::new();
-        store.stamp_row(42, row(1));
-        assert_eq!(store.horizon_of(42), None);
-        assert_horizon_indexes_agree(&store);
-    }
-
-    #[test]
-    fn evict_below_releases_only_images_whose_horizon_is_below_the_base() {
-        let mut store = ImageStore::new();
-        for id in 1..=3 {
-            store.insert(make_test_image(id, 1, 1));
-        }
-        store.stamp_row(1, row(4));
-        store.stamp_row(2, row(10));
-        store.stamp_row(3, row(7));
-
-        // Base 5: only image 1 (horizon 4) has no row left.
-        assert_eq!(store.evict_below(row(5)), 1);
-        assert!(!store.contains(1));
-        assert!(store.contains(2) && store.contains(3));
-        assert_eq!(store.horizon_of(1), None);
-
-        // A horizon equal to the base is still retained (its row is the
-        // oldest retained one).
-        assert_eq!(store.evict_below(row(7)), 0);
-        assert!(store.contains(3));
-        assert_eq!(store.evict_below(row(8)), 1);
-        assert!(!store.contains(3));
-        assert!(store.contains(2));
-        assert_horizon_indexes_agree(&store);
-    }
-
-    #[test]
-    fn evict_below_keeps_protocol_retained_data_but_drops_the_horizon() {
-        let mut store = ImageStore::new();
-        store.insert_protocol_retained(make_test_image(1, 1, 1));
-        store.stamp_row(1, row(2));
-        store.placed.insert(1);
-
-        assert_eq!(store.evict_below(row(10)), 0, "no image removed");
-        assert!(store.contains(1), "Kitty data survives scroll-out");
-        assert_eq!(store.horizon_of(1), None);
-        assert!(!store.placed.contains(&1), "no longer placed");
-        assert_horizon_indexes_agree(&store);
-    }
-
-    #[test]
-    fn evict_below_cleans_every_per_image_index_for_a_removed_image() {
-        let mut store = ImageStore::new();
-        store.insert(make_test_image(1, 1, 1));
-        store.associate_number(7, 1);
-        store.stamp_row(1, row(1));
-
-        assert_eq!(store.evict_below(row(2)), 1);
-        assert!(store.number_of.is_empty() && store.by_number.is_empty());
-        assert!(store.seq.is_empty());
-        assert!(store.placed.is_empty());
-        assert!(store.horizon.is_empty() && store.by_horizon.is_empty());
-    }
-
-    #[test]
-    fn evict_below_with_no_horizons_is_a_no_op() {
-        let mut store = ImageStore::new();
-        store.insert(make_test_image(1, 1, 1));
-        assert_eq!(store.evict_below(row(u64::MAX)), 0);
-        assert!(store.contains(1), "an unstamped image is never released");
-    }
-
-    #[test]
-    fn evict_below_pops_in_horizon_order_and_stops_at_the_first_retained() {
-        let mut store = ImageStore::new();
-        for id in 0..100u64 {
-            store.insert(make_test_image(id, 1, 1));
-            store.stamp_row(id, row(id));
-        }
-        assert_eq!(store.evict_below(row(40)), 40);
-        assert_eq!(store.len(), 60);
-        assert_eq!(store.by_horizon.first().map(|&(h, _)| h), Some(row(40)));
-        assert_horizon_indexes_agree(&store);
-    }
-
-    #[test]
-    fn remove_and_clear_drop_horizons() {
-        let mut store = ImageStore::new();
-        store.insert(make_test_image(1, 1, 1));
-        store.insert(make_test_image(2, 1, 1));
-        store.stamp_row(1, row(1));
-        store.stamp_row(2, row(2));
-
-        let _ = store.remove(1);
-        assert_eq!(store.horizon_of(1), None);
-        assert_eq!(store.horizon_of(2), Some(row(2)));
-        assert_horizon_indexes_agree(&store);
-
-        store.clear();
-        assert!(store.horizon.is_empty() && store.by_horizon.is_empty());
-    }
-
-    #[test]
-    fn quota_eviction_drops_the_victims_horizon() {
-        let mut store = ImageStore::new();
-        store.insert(make_test_image_with_pixel_bytes(1, 100));
-        store.insert(make_test_image_with_pixel_bytes(2, 100));
-        store.stamp_row(1, row(1));
-        store.stamp_row(2, row(2));
-        // Cap of 150 bytes: one image must go. Image 2 is protected.
-        store.enforce_base_quota(150, Some(2));
-        assert!(!store.contains(1));
-        assert_eq!(store.horizon_of(1), None);
-        assert_eq!(store.horizon_of(2), Some(row(2)));
-        assert_horizon_indexes_agree(&store);
-    }
-
-    #[test]
-    fn an_image_with_a_horizon_counts_as_placed_for_quota_eviction() {
-        let mut store = ImageStore::new();
-        // Image 1 is older but placed (has a horizon); image 2 is newer and
-        // unplaced, so the picker must take 2 first.
-        store.insert(make_test_image_with_pixel_bytes(1, 100));
-        store.insert(make_test_image_with_pixel_bytes(2, 100));
-        store.insert(make_test_image_with_pixel_bytes(3, 100));
-        store.stamp_row(1, row(1));
-        assert_eq!(store.pick_eviction_victim(Some(3)), Some(2));
-    }
-
-    #[test]
-    fn retain_referenced_drops_horizons_of_the_images_it_removes() {
-        let mut store = ImageStore::new();
-        store.insert(make_test_image(1, 1, 1));
-        store.insert(make_test_image(2, 1, 1));
-        store.stamp_row(1, row(1));
-        store.stamp_row(2, row(2));
-        store.retain_referenced(std::iter::empty());
-        assert_eq!(store.len(), 0);
-        assert!(store.horizon.is_empty() && store.by_horizon.is_empty());
-    }
-
-    #[test]
-    fn rebuild_horizons_replaces_every_horizon() {
-        let mut store = ImageStore::new();
-        store.insert(make_test_image(1, 1, 1));
-        store.insert(make_test_image(2, 1, 1));
-        store.stamp_row(1, row(100));
-        store.stamp_row(2, row(200));
-
-        store.rebuild_horizons([(1, row(3)), (1, row(5)), (1, row(4)), (9, row(1))]);
-
-        assert_eq!(store.horizon_of(1), Some(row(5)), "greatest stamp wins");
-        assert_eq!(
-            store.horizon_of(2),
-            None,
-            "unlisted image loses its horizon"
-        );
-        assert_eq!(store.horizon_of(9), None, "unknown image is ignored");
-        assert_horizon_indexes_agree(&store);
     }
 }

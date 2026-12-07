@@ -264,36 +264,18 @@ impl Buffer {
     /// hold data flattened at the old width. `Row::truncate_cells_to_width` is a
     /// no-op when `cells.len() <= new_width`, so this is safe on a grow too.
     ///
-    /// The clipped cells can hold images, which the row cannot account for:
-    /// the buffer-wide `image_cell_count` is reduced by every image cell
-    /// removed, and a cell-owned (Sixel/iTerm2) image left without any cell is
-    /// freed, as when text overwrites its last cell. A Kitty
-    /// image's data outlives its cells and is kept.
+    /// A sixel or iTerm2 placement that starts at or past the new width has
+    /// nothing left to show and is deleted with its image; one that only
+    /// reaches past it stays and is clipped when drawn.
     fn clip_rows_to_width(&mut self, new_width: usize) {
-        let mut removed = 0usize;
-        let mut touched: Vec<u64> = Vec::new();
-        let scan_images = self.image_cell_count > 0;
-
         let (rows, cache, _) = self.rows.split_mut();
         for (row, entry) in rows.iter_mut().zip(cache.iter_mut()) {
-            if scan_images {
-                for cell in row.cells_for_image_scan().iter().skip(new_width) {
-                    if let Some(placement) = cell.image_placement() {
-                        removed += 1;
-                        if !touched.contains(&placement.image_id) {
-                            touched.push(placement.image_id);
-                        }
-                    }
-                }
-            }
             row.set_max_width(new_width);
             row.truncate_cells_to_width(new_width);
             row.dirty = true;
             *entry = None;
         }
-
-        self.image_cell_count -= removed;
-        self.release_unreferenced_cell_owned_images(touched);
+        self.delete_placements_clipped_away(new_width);
     }
 
     /// Resize the parked primary screen to new dimensions.
@@ -502,12 +484,6 @@ impl Buffer {
         let old_cursor_x = self.cursor.pos.x;
         let old_base = self.rows.base();
 
-        // `image_cell_count` is exact (asserted by `debug_assert_invariants`),
-        // so when it is zero no row holds an image cell: the per-line image
-        // scan below and the recount after the reflow can both be skipped.
-        // Reflow never creates image cells, so the count stays zero.
-        let had_image_cells = self.image_cell_count > 0;
-
         // Take ownership of the old rows
         let old_rows = self.rows.take_rows();
         let old_rows_len = old_rows.len();
@@ -561,7 +537,6 @@ impl Buffer {
                 line: logical_lines.len(),
                 flat_start: row_start_flat_offset,
                 cells: row_cell_count,
-                new_row: None,
             });
 
             if old_row_idx == old_cursor_y {
@@ -587,13 +562,7 @@ impl Buffer {
         // command-block / prompt / placement row numbers after reflow.
         let mut line_new_starts: Vec<usize> = Vec::with_capacity(old_row_meta.len());
 
-        // Index into `old_row_meta` of the first old row of the logical line
-        // being processed (old rows are grouped consecutively, in order).
-        let mut line_first_old_row: usize = 0;
-
         for (line_idx, line) in logical_lines.into_iter().enumerate() {
-            let first_old_row = line_first_old_row;
-            line_first_old_row += line.len();
             // Determine origin for the first row of this logical line.
             let first_origin = line.first().map_or(RowOrigin::HardBreak, |r| r.origin);
             let is_cursor_line = cursor_logical_line == Some(line_idx);
@@ -602,83 +571,6 @@ impl Buffer {
             // block/prompt row mapping).
             let line_start_idx = new_rows.len();
             line_new_starts.push(line_start_idx);
-
-            // A logical line that contains any image cell must NOT be
-            // glyph-rewrapped. Image cells are stamped with a per-cell
-            // `ImagePlacement { col_in_image, row_in_image, .. }`, and the
-            // renderer derives each image's on-screen quad from the min/max
-            // (col, row) of cells sharing an image_id. Image cells are
-            // `TChar::Space` with `is_head() == false`, so the glyph-rewrap
-            // path below (which treats non-head cells as stray width-1
-            // continuations) would spread a single image row's cells across
-            // multiple new physical rows, fragmenting the image's rectangle.
-            // Instead, emit this logical line's physical rows verbatim
-            // (clamped to the new width) so every image row's cells stay
-            // contiguous on one new physical row at their original columns.
-            let line_has_image = had_image_cells && line.iter().any(|r| r.count_image_cells() > 0);
-            if line_has_image {
-                for (row_pos, old_row) in line.into_iter().enumerate() {
-                    let old_origin = old_row.origin;
-                    // The old row is discarded here, so move its cells out
-                    // rather than cloning them.
-                    let mut cells: Vec<crate::cell::Cell> = old_row.into_cells();
-                    if cells.len() > new_width {
-                        // An image wider than the new terminal width is
-                        // clipped, not fragmented — per the kitty spec, only
-                        // part of the image is displayed on a size mismatch.
-                        cells.truncate(new_width);
-                    }
-                    // Preserve the logical-line structure: the first row
-                    // keeps the line's origin + NewLogicalLine; subsequent
-                    // rows continue the logical line, keeping their own
-                    // origin (e.g. SoftWrap) as before.
-                    let (origin, join) = if row_pos == 0 {
-                        (first_origin, RowJoin::NewLogicalLine)
-                    } else {
-                        (old_origin, RowJoin::ContinueLogicalLine)
-                    };
-                    // This line is emitted verbatim, so old row `row_pos` is
-                    // exactly new row `line_start_idx + row_pos`. Its clipped
-                    // cell count differs from the old one, so tell the remap
-                    // directly rather than let it re-derive the row from flat
-                    // offsets that no longer line up.
-                    if let Some(meta) = old_row_meta.get_mut(first_old_row + row_pos) {
-                        meta.new_row = Some(line_start_idx + row_pos);
-                    }
-                    new_rows.push(Row::from_cells(new_width, origin, join, cells));
-                }
-
-                // Cursor remap for an image-bearing line: mirror the
-                // glyph-rewrap cursor-remap logic below, but walk the rows
-                // just emitted for this line. In practice `images.rs` always
-                // parks the cursor below a placed image, so the cursor is
-                // essentially never inside an image row, but we still map it
-                // accurately for consistency.
-                if is_cursor_line {
-                    let mut flat_col: usize = 0;
-                    let mut found = false;
-                    for (i, new_row) in new_rows[line_start_idx..].iter().enumerate() {
-                        let row_cells = new_row.characters().len();
-                        if flat_col + row_cells > cursor_flat_offset {
-                            new_cursor_y = Some(line_start_idx + i);
-                            new_cursor_x = Some(cursor_flat_offset - flat_col);
-                            found = true;
-                            break;
-                        }
-                        flat_col += row_cells;
-                    }
-                    if !found {
-                        // Cursor is past the end of content (in blank space).
-                        // Place it on the last row of this logical line.
-                        let last_row_idx = new_rows.len() - 1;
-                        let last_row_len = new_rows[last_row_idx].characters().len();
-                        new_cursor_y = Some(last_row_idx);
-                        new_cursor_x =
-                            Some(cursor_flat_offset.saturating_sub(flat_col) + last_row_len);
-                    }
-                }
-                continue;
-            }
 
             // Flatten all rows in this logical line into a single Vec<Cell>.
             // The old rows are discarded here, so their cells are moved, not
@@ -845,17 +737,6 @@ impl Buffer {
         // bounds post-reflow) must not be reused against it.
         self.merge_cache = None;
         self.width = new_width;
-        // Reflow rebuilds all rows from scratch; recount image cells so the
-        // counter stays accurate regardless of how reflow may have clipped or
-        // merged cells. With no image cells before the reflow there are none
-        // after it (see `had_image_cells`), and the count is already zero.
-        if had_image_cells {
-            self.image_cell_count = self.rows.iter().map(Row::count_image_cells).sum();
-        }
-        // The rows were renumbered, so every image's stamp horizon
-        // named a pre-reflow row: recompute them from the new cells.
-        self.rebuild_image_horizons();
-
         // 4) Remap cursor position based on reflow tracking.
         if let (Some(cy), Some(cx)) = (new_cursor_y, new_cursor_x) {
             self.cursor.pos.y = cy.min(self.rows.len().saturating_sub(1));
@@ -1505,7 +1386,7 @@ impl Buffer {
     /// Valid only while the alternate screen is active; on the primary screen
     /// it is a no-op. The rows are replaced by a fresh `height`-row store
     /// numbered from the old store's `next_number`, so every blank row has a
-    /// number no earlier alternate row had: a mark, placement or horizon
+    /// number no earlier alternate row had: a mark or placement
     /// referring to the old rows can never alias the new ones. The alternate
     /// image store is emptied and alternate-namespace marks are dropped.
     ///
