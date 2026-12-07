@@ -6476,6 +6476,10 @@ were green at review time.
   spec quote as the reason.
 - **Verification:** a test re-putting a placement with descendants under a chain that would exceed
   the cap.
+- **Done:** `PlacementStore::relative_subtree_height` (one indexing pass, walk bounded at the cap
+  plus one). The handler answers `ETOODEEP` when parent links + 1 + subtree height exceed the cap, after
+  `EINVAL` and `ECYCLE`, before anything is stored. Documented difference added. The two too-deep
+  tests fail with the subtree term zeroed.
 
 #### 136.C23 — 135.C30 not marked closed (R9)
 

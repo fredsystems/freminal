@@ -1236,6 +1236,43 @@ impl PlacementStore {
         Some(links)
     }
 
+    /// How many relative links lie below `instance`: the length of the longest
+    /// chain of placements that are relative to it, directly or through one
+    /// another. A placement nothing is relative to, or one the store does not
+    /// hold, is at 0.
+    ///
+    /// The count stops at [`MAX_RELATIVE_PLACEMENT_DEPTH`] `+ 1`: a stored
+    /// chain is never longer than the limit, so a caller bounding the tree
+    /// only needs to know that it is past it. One pass over the placements
+    /// indexes the children, so the cost is O(placements) however many levels
+    /// there are.
+    #[must_use]
+    pub fn relative_subtree_height(&self, instance: PlacementInstance) -> usize {
+        let mut children: HashMap<PlacementInstance, Vec<PlacementInstance>> = HashMap::new();
+        for placement in self.placements.values() {
+            if let PlacementAnchor::RelativeToPlacement { parent, .. } = placement.anchor {
+                children.entry(parent).or_default().push(placement.instance);
+            }
+        }
+
+        let mut level = vec![instance];
+        let mut height = 0;
+        while height <= MAX_RELATIVE_PLACEMENT_DEPTH {
+            let next: Vec<PlacementInstance> = level
+                .iter()
+                .filter_map(|parent| children.get(parent))
+                .flatten()
+                .copied()
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            height += 1;
+            level = next;
+        }
+        height
+    }
+
     /// Remove every placement and virtual placement. The generation advances
     /// even if the store was already empty: clearing is an explicit event a
     /// consumer may want to see.
@@ -2911,6 +2948,63 @@ mod tests {
             "the walk gives up once the chain is past the limit"
         );
         assert_eq!(store.relative_depth(PlacementInstance::new()), None);
+    }
+
+    #[test]
+    fn relative_subtree_height_counts_the_links_below_a_placement() {
+        let mut store = PlacementStore::new();
+        let instances = chain(&mut store, 3, 0, 1);
+        for (depth, instance) in instances.iter().enumerate() {
+            assert_eq!(
+                store.relative_subtree_height(*instance),
+                3 - depth,
+                "the links below the placement at depth {depth}"
+            );
+        }
+        assert_eq!(
+            store.relative_subtree_height(PlacementInstance::new()),
+            0,
+            "a placement the store does not hold has nothing below it"
+        );
+    }
+
+    #[test]
+    fn relative_subtree_height_follows_the_deepest_branch() {
+        let mut store = PlacementStore::new();
+        let root = put(1, 0, abs(0, 0));
+        insert_ok(&mut store, root);
+        let shallow = put(2, 0, rel(root.instance, 0, 1));
+        insert_ok(&mut store, shallow);
+        let deep = put(3, 0, rel(root.instance, 0, 1));
+        insert_ok(&mut store, deep);
+        let deeper = put(4, 0, rel(deep.instance, 0, 1));
+        insert_ok(&mut store, deeper);
+        let on_virtual_parent = {
+            let virtual_parent = virt(50, 2);
+            store.insert_virtual(virtual_parent);
+            put(5, 0, rel_virtual(virtual_parent.instance, 0, 0))
+        };
+        insert_ok(&mut store, on_virtual_parent);
+
+        assert_eq!(store.relative_subtree_height(root.instance), 2);
+        assert_eq!(store.relative_subtree_height(shallow.instance), 0);
+        assert_eq!(store.relative_subtree_height(deep.instance), 1);
+        assert_eq!(
+            store.relative_subtree_height(on_virtual_parent.instance),
+            0,
+            "a placement relative to a virtual placement has no real children"
+        );
+    }
+
+    #[test]
+    fn relative_subtree_height_is_bounded() {
+        let mut store = PlacementStore::new();
+        let instances = chain(&mut store, MAX_RELATIVE_PLACEMENT_DEPTH + 3, 0, 1);
+        assert_eq!(
+            store.relative_subtree_height(instances[0]),
+            MAX_RELATIVE_PLACEMENT_DEPTH + 1,
+            "the walk gives up once the tree is past the limit"
+        );
     }
 
     #[test]

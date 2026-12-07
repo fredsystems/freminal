@@ -1470,7 +1470,11 @@ As built:
   `ECYCLE`; `ETOODEEP`. A self-parent naming a placement that does not exist yet
   is therefore `ENOPARENT`. `a=T` does not report a placement failure.
 - **Depth.** A root plus eight relative links is accepted and the ninth link is
-  `ETOODEEP`. A virtual parent ends a chain and adds no link.
+  `ETOODEEP`. A virtual parent ends a chain and adds no link. The depth of a
+  re-put named placement counts the links below it as well: the new parent's
+  links, plus one, plus the height of its own subtree, so a re-put that would
+  leave any descendant on a ninth link is `ETOODEEP` and changes nothing (see
+  "Documented differences from kitty (graphics)").
 - **Which parent placement.** `Q` non-zero names that placement (a real one,
   else a virtual one). `Q` absent or 0 takes the parent image's oldest placement,
   real or virtual. The child is tied to that one placement, not to the image or
@@ -2069,6 +2073,18 @@ Placement model:
   takes the first placement in its per-image hash table's iteration order, which
   is not a defined order, so nothing can be matched; the spec leaves the choice
   open and a deterministic one is testable.
+- **A re-put that would push a descendant past the depth limit is `ETOODEEP`.**
+  Re-putting a named placement keeps the placements relative to it, so the new
+  chain counts the links below the placement as well as above it: the new
+  parent's links, plus one, plus the height of the placement's own subtree must
+  stay within eight. A re-put that would exceed it is refused with `ETOODEEP`,
+  and the placement and its subtree stay as they were. kitty replaces the ref in
+  place, so its children keep following it, but checks only the ancestors of the
+  re-put ref; a descendant pushed past the limit is accepted and is then not
+  drawn, because kitty gives up positioning a ref whose chain is too long. The
+  spec says "If the implementation max depth is exceeded, the terminal must
+  respond with the ETOODEEP error code", which a tree left too deep by the
+  re-put would break without any reply.
 - **Placement id 0 on a placeholder takes the newest virtual placement** of the
   image. kitty takes an arbitrary one; the spec allows any. A non-zero id with no
   match draws nothing (no fallback to id 0), as in kitty.

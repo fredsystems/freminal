@@ -810,6 +810,84 @@ mod response_matrix {
         );
     }
 
+    /// Image 20 is a root with a chain of `links` relative placements below it
+    /// (images 21 and up); image 30 is a separate root with images 31 and 32
+    /// one and two links below it. Every placement is named 1.
+    fn re_put_tree(links: u32) -> Term {
+        let mut term = Term::refusing();
+        for id in (20..=20 + links).chain(30..=32) {
+            assert_ok(
+                &term.send(&format!("a=t,i={id},f=32,s=1,v=1"), &PIXEL),
+                &format!("i={id}"),
+            );
+        }
+        assert_ok(&term.command("a=p,i=20,p=1"), "i=20,p=1");
+        for id in 21..=20 + links {
+            let parent = id - 1;
+            assert_ok(
+                &term.command(&format!("a=p,i={id},p=1,P={parent},Q=1")),
+                &format!("i={id},p=1"),
+            );
+        }
+        assert_ok(&term.command("a=p,i=30,p=1"), "i=30,p=1");
+        assert_ok(&term.command("a=p,i=31,p=1,P=30,Q=1"), "i=31,p=1");
+        assert_ok(&term.command("a=p,i=32,p=1,P=31,Q=1"), "i=32,p=1");
+        term
+    }
+
+    /// How many placements of the active screen still resolve to a position.
+    fn resolved_count(term: &Term) -> usize {
+        term.state.handler.buffer().resolved_placements().len()
+    }
+
+    #[test]
+    fn a_re_put_that_pushes_a_descendant_past_the_eighth_link_is_etoodeep_and_changes_nothing() {
+        // Image 30 would sit on the seventh link below image 20, image 31 on
+        // the eighth and image 32 on the ninth.
+        let mut term = re_put_tree(6);
+        let generation = term.state.handler.buffer().placements().generation();
+        let resolved = resolved_count(&term);
+
+        assert_error(
+            &term.command("a=p,i=30,p=1,P=26,Q=1"),
+            "i=30,p=1",
+            "ETOODEEP",
+        );
+
+        assert_eq!(
+            term.state.handler.buffer().placements().generation(),
+            generation,
+            "the refused re-put leaves the placements alone"
+        );
+        assert_eq!(
+            resolved_count(&term),
+            resolved,
+            "image 30 keeps its subtree where it was"
+        );
+    }
+
+    #[test]
+    fn a_re_put_that_leaves_its_deepest_descendant_on_the_eighth_link_is_accepted() {
+        let mut term = re_put_tree(5);
+        let resolved = resolved_count(&term);
+
+        assert_ok(&term.command("a=p,i=30,p=1,P=25,Q=1"), "i=30,p=1");
+
+        assert_eq!(
+            resolved_count(&term),
+            resolved,
+            "image 32, on the eighth link, still resolves"
+        );
+    }
+
+    #[test]
+    fn a_re_put_is_checked_for_a_cycle_before_the_depth_of_its_descendants() {
+        let mut term = re_put_tree(6);
+        // Image 32 is a descendant of image 30, so this is a cycle; it is also
+        // too deep, but a cycle is named first.
+        assert_error(&term.command("a=p,i=30,p=1,P=32,Q=1"), "i=30,p=1", "ECYCLE");
+    }
+
     #[test]
     fn a_relative_placement_that_is_its_own_parent_is_einval() {
         let mut term = Term::refusing();

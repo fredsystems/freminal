@@ -3071,7 +3071,10 @@ impl TerminalHandler {
     /// found (see [`Self::resolve_kitty_parent`]), `EINVAL` when the parent is
     /// the placement itself, `ECYCLE` when the placement would become its own
     /// ancestor, then `ETOODEEP` when the chain would pass
-    /// [`MAX_RELATIVE_PLACEMENT_DEPTH`] links.
+    /// [`MAX_RELATIVE_PLACEMENT_DEPTH`] links. The chain counts the links
+    /// below the placement as well as above it: re-putting a named placement
+    /// keeps its descendants, so one that would push any of them past the
+    /// limit is refused and nothing changes.
     ///
     /// The child is then stored in the buffer's placement store with an anchor
     /// relative to its parent (see
@@ -3128,7 +3131,13 @@ impl TerminalHandler {
             PlacementRef::Real(instance) => store.relative_depth(instance).unwrap_or(0),
             PlacementRef::Virtual(_) => 0,
         };
-        if parent_links + 1 > MAX_RELATIVE_PLACEMENT_DEPTH {
+        // Re-putting a named placement keeps the placements relative to it, so
+        // its whole subtree moves down with it: the deepest descendant must
+        // stay within the limit too. A new placement has no descendants.
+        let subtree_height = store
+            .instance_for_key(child_key)
+            .map_or(0, |existing| store.relative_subtree_height(existing));
+        if parent_links + 1 + subtree_height > MAX_RELATIVE_PLACEMENT_DEPTH {
             return Err(KittyGraphicsError::RelativePlacementTooDeep);
         }
 
@@ -7829,6 +7838,121 @@ mod tests {
             response.contains("ETOODEEP"),
             "expected ETOODEEP, got: {response}"
         );
+    }
+
+    /// Place image `id` (named placement 1), absolutely when `parent` is
+    /// `None` and one cell right of image `parent`'s placement otherwise, and
+    /// return the reply to the put.
+    fn put_in_chain(
+        handler: &mut TerminalHandler,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        id: u32,
+        parent: Option<u32>,
+    ) -> String {
+        transmit_only(handler, id);
+        let _ = recv_response(rx);
+        re_put_in_chain(handler, rx, id, parent)
+    }
+
+    /// Put the already transmitted image `id` again as named placement 1.
+    fn re_put_in_chain(
+        handler: &mut TerminalHandler,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        id: u32,
+        parent: Option<u32>,
+    ) -> String {
+        handler.handle_kitty_graphics(kitty_put_cmd(&KittyControlData {
+            image_id: Some(id),
+            placement_id: Some(1),
+            parent_image_id: parent,
+            parent_placement_id: parent.map(|_| 1),
+            h_offset: parent.map(|_| 1),
+            v_offset: parent.map(|_| 0),
+            ..KittyControlData::default()
+        }));
+        recv_response(rx)
+    }
+
+    /// A relative tree for the re-put tests: image 20 is a root with a chain
+    /// of relative placements below it down to image `20 + tip_links`, and
+    /// image 30 is a separate root with image 31 relative to it and image 32
+    /// relative to 31 (two links below it). Returns the handler, its receiver
+    /// and the chain's last image.
+    fn re_put_tree(
+        tip_links: u32,
+    ) -> (TerminalHandler, crossbeam_channel::Receiver<PtyWrite>, u32) {
+        let (mut handler, rx) = kitty_handler();
+        assert!(put_in_chain(&mut handler, &rx, 20, None).contains("OK"));
+        for id in 21..=20 + tip_links {
+            let reply = put_in_chain(&mut handler, &rx, id, Some(id - 1));
+            assert!(reply.contains("OK"), "chain link {id}: {reply}");
+        }
+        assert!(put_in_chain(&mut handler, &rx, 30, None).contains("OK"));
+        assert!(put_in_chain(&mut handler, &rx, 31, Some(30)).contains("OK"));
+        assert!(put_in_chain(&mut handler, &rx, 32, Some(31)).contains("OK"));
+        (handler, rx, 20 + tip_links)
+    }
+
+    #[test]
+    fn kitty_re_put_that_pushes_a_descendant_past_the_depth_limit_is_etoodeep_and_changes_nothing()
+    {
+        // The chain's last placement is six links down. Image 30 would sit on
+        // the seventh, its child on the eighth and its grandchild on the
+        // ninth, past the limit, although the new parent's own chain is fine.
+        let (mut handler, rx, tip) = re_put_tree(6);
+        let generation = handler.buffer().placements().generation();
+        let stored: Vec<Placement> = handler.buffer().placements().iter().copied().collect();
+        let child_before = resolved_origin(&resolved_placement(&handler, 31).expect("child"));
+        let grandchild_before =
+            resolved_origin(&resolved_placement(&handler, 32).expect("grandchild"));
+
+        let reply = re_put_in_chain(&mut handler, &rx, 30, Some(tip));
+        assert!(
+            reply.contains("ETOODEEP"),
+            "expected ETOODEEP, got: {reply}"
+        );
+
+        assert_eq!(
+            handler.buffer().placements().generation(),
+            generation,
+            "a refused re-put does not advance the generation"
+        );
+        let after: Vec<Placement> = handler.buffer().placements().iter().copied().collect();
+        assert_eq!(after, stored, "the placements are unchanged");
+        assert_eq!(
+            resolved_origin(&resolved_placement(&handler, 31).expect("child")),
+            child_before
+        );
+        assert_eq!(
+            resolved_origin(&resolved_placement(&handler, 32).expect("grandchild")),
+            grandchild_before
+        );
+    }
+
+    #[test]
+    fn kitty_re_put_that_leaves_every_descendant_at_the_depth_limit_is_accepted() {
+        // The chain's last placement is five links down: image 30 sits on the
+        // sixth, its child on the seventh and its grandchild on the eighth.
+        let (mut handler, rx, tip) = re_put_tree(5);
+        let reply = re_put_in_chain(&mut handler, &rx, 30, Some(tip));
+        assert!(reply.contains("OK"), "expected OK, got: {reply}");
+
+        let root = resolved_origin(&resolved_placement(&handler, 20).expect("root"));
+        let grandchild = resolved_origin(
+            &resolved_placement(&handler, 32).expect("the grandchild still resolves"),
+        );
+        // Eight links of one cell each separate the root from the grandchild,
+        // all on the root's row.
+        assert_eq!(grandchild, (root.0, root.1 + 8));
+    }
+
+    #[test]
+    fn kitty_re_put_of_a_new_placement_is_not_counted_against_its_own_subtree() {
+        // A placement with no descendants only has its own link to count, so
+        // it can still sit on the eighth link.
+        let (mut handler, rx, tip) = re_put_tree(7);
+        let reply = put_in_chain(&mut handler, &rx, 40, Some(tip));
+        assert!(reply.contains("OK"), "expected OK, got: {reply}");
     }
 
     #[test]
