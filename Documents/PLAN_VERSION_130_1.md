@@ -30,7 +30,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Complete    | None                           |
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Planned     | 155 (windowing scheduler)      |
-| 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | Planned     | 154 (shared files)             |
+| 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | In progress | 154 (shared files)             |
 
 ## Activation record (2026-11-21)
 
