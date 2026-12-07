@@ -206,18 +206,21 @@ impl Buffer {
         let visible_start = self.visible_window_start(0);
         let visible_end = visible_start + self.height;
 
-        let tag = self.erase_tag();
-        for i in visible_start..visible_end.min(self.rows.len()) {
-            self.rows[i].clear_with_tag(&tag);
-        }
-
         // ED 2 also clears the images: every placement of every protocol that
         // touches the visible window or lies below it goes, and then every
         // image no placement is left for, whether the client named it or not
         // and whether it was ever placed. A placement wholly in the
-        // scrollback is untouched, and so is its image.
+        // scrollback is untouched, and so is its image. This runs before the
+        // rows are blanked: a child of a virtual placement is positioned from
+        // the placeholders still on the screen, and blanking them first would
+        // leave it with no position to judge.
         self.drop_placements_from(self.rows.number_of(visible_start));
         self.free_images_without_placements();
+
+        let tag = self.erase_tag();
+        for i in visible_start..visible_end.min(self.rows.len()) {
+            self.rows[i].clear_with_tag(&tag);
+        }
         // Drop OSC 133 command blocks anchored on the rows we just blanked
         // so the duration overlay and gutters don't point at empty rows
         // after `clear`.

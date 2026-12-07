@@ -226,6 +226,22 @@ fn last_covered_row(placement: &Placement) -> Option<RowNumber> {
     Some(origin_row.saturating_add(extra_rows))
 }
 
+/// The last row a resolved placement covers (its origin row for a placement no
+/// taller than one row), after the rows a scroll clipped from its bottom.
+///
+/// The resolved counterpart of [`last_covered_row`], so a relative placement
+/// has one too. Unlike [`resolved_covered_rows`] it names a row even for a
+/// placement the clip covers entirely, as [`last_covered_row`] does.
+fn last_row_of_resolved(placement: &ResolvedPlacement) -> RowNumber {
+    let extra_rows = placement
+        .size
+        .rows
+        .saturating_sub(1)
+        .saturating_sub(placement.clip.bottom);
+    let extra_rows = usize::value_from(extra_rows).unwrap_or(usize::MAX);
+    placement.origin_row.saturating_add(extra_rows)
+}
+
 /// The first and last rows a resolved placement still shows, after the rows a
 /// scroll clipped from its top and bottom, or `None` when nothing of it is
 /// left (a placement with no rows, or one the clip covers entirely).
@@ -566,6 +582,38 @@ impl Buffer {
         origins
     }
 
+    /// Follow the anchors of every placement of the active screen to an
+    /// absolute origin, positioning a placement relative to a virtual
+    /// placement from the placeholders on the live screen only: the rows a
+    /// delete's cell coordinates name, the visible window at no scroll offset.
+    ///
+    /// What the geometric deletes and ED 2 judge a placement by. Drawing
+    /// positions a virtual parent's child from the window being viewed, so
+    /// the two agree whenever the view is not scrolled back, and a delete
+    /// never depends on how much scrollback exists or how it is stored: it
+    /// reads at most one screenful of rows and never materialises a compact
+    /// one (see [`Self::placeholders_of_row_without_materialising`]). A child
+    /// of a virtual placement with no placeholder on the live screen is left
+    /// out, as an unresolvable placement is (see [`Self::resolve_placements`]).
+    fn resolve_placements_on_live_screen(&self) -> Vec<ResolvedPlacement> {
+        // Without a child of a virtual placement no run is needed, so no row
+        // is read.
+        let needs_runs = self
+            .placements
+            .iter()
+            .any(|p| matches!(p.anchor, PlacementAnchor::RelativeToVirtual { .. }));
+        let runs = if needs_runs {
+            let (start, end) = self.visible_window_bounds(0, 0);
+            self.placeholder_runs_reading(
+                start..end,
+                Self::placeholders_of_row_without_materialising,
+            )
+        } else {
+            Vec::new()
+        };
+        self.resolve_placements(&runs)
+    }
+
     /// The resolved placeholder cells of the row at retained index `index`.
     ///
     /// Borrowed from the row's flatten cache entry when that is up to date (the
@@ -586,6 +634,28 @@ impl Buffer {
         Cow::Owned(row_placeholders(row, &self.clusters).into_vec())
     }
 
+    /// Like [`Self::placeholders_of_row`], but never materialises a compact
+    /// row: a row that is compact and has no up-to-date flatten cache entry
+    /// (a clean row with an entry) reports none, so the call allocates nothing for it and leaves its
+    /// storage as it was.
+    ///
+    /// For a reader that must not turn cold, compacted rows back into cell
+    /// vectors (see [`Self::resolve_placements_on_live_screen`]). Compaction
+    /// only ever touches rows below the live screen, so a compact row on the
+    /// live screen exists only after a resize brought scrollback into view,
+    /// and the next flatten of the row builds the cache entry this reads.
+    fn placeholders_of_row_without_materialising(
+        &self,
+        index: usize,
+    ) -> Cow<'_, [ResolvedPlaceholder]> {
+        let row = &self.rows[index];
+        let cached = !row.dirty && self.rows.cache().get(index).is_some_and(Option::is_some);
+        if row.is_compact() && !cached {
+            return Cow::Borrowed(&[]);
+        }
+        self.placeholders_of_row(index)
+    }
+
     /// The Unicode placeholder runs of the retained rows `window`, row by row
     /// and left to right.
     ///
@@ -599,6 +669,17 @@ impl Buffer {
         &self,
         window: Range<usize>,
     ) -> Vec<PlaceholderRun> {
+        self.placeholder_runs_reading(window, Self::placeholders_of_row)
+    }
+
+    /// [`Self::placeholder_runs_for`] with the row reader chosen by the caller:
+    /// `read_row` gives the resolved placeholder cells of the row at a
+    /// retained index.
+    fn placeholder_runs_reading(
+        &self,
+        window: Range<usize>,
+        read_row: for<'a> fn(&'a Self, usize) -> Cow<'a, [ResolvedPlaceholder]>,
+    ) -> Vec<PlaceholderRun> {
         let mut runs = Vec::new();
         if !self.has_virtual_placements() {
             return runs;
@@ -608,7 +689,7 @@ impl Buffer {
         // handful of ids repeats across the cells.
         let mut virtuals: HashMap<(u64, u32), NamedVirtual> = HashMap::new();
         for index in window.start..window.end.min(self.rows.len()) {
-            let placeholders = self.placeholders_of_row(index);
+            let placeholders = read_row(self, index);
             if placeholders.is_empty() {
                 continue;
             }
@@ -970,16 +1051,35 @@ impl Buffer {
         let _ = self.placements.remove_where(|_| true);
     }
 
-    /// Remove every placement whose last covered row is at or after `start`:
-    /// the ones that touch the rows from `start` on, or lie below them.
+    /// Remove every placement that is not wholly before row `start`: the ones
+    /// that touch the rows from `start` on, lie below them, or have no
+    /// position, together with the placements relative to them.
+    ///
+    /// A placement is judged where it is drawn, relative ones included: by the
+    /// last row it still shows after its clip, at its resolved position over
+    /// the live screen (see [`Self::resolve_placements_on_live_screen`]). So a
+    /// child on screen goes while its parent, wholly in the scrollback, stays,
+    /// and a child of a virtual placement is positioned from the placeholders
+    /// still on the screen, which the caller must not have erased yet. A
+    /// placement with no resolved position (a child of a virtual placement
+    /// with no placeholder on the live screen) is not wholly in the scrollback
+    /// by any position, so it goes.
     pub(in crate::buffer) fn drop_placements_from(&mut self, start: RowNumber) {
         if self.placements.is_empty() {
             return;
         }
-        let _ = self.placements.remove_where(|p| {
-            last_covered_row(p)
-                .is_some_and(|last| last.is_alternate() == start.is_alternate() && last >= start)
-        });
+        let in_scrollback: HashSet<PlacementInstance> = self
+            .resolve_placements_on_live_screen()
+            .iter()
+            .filter(|placement| {
+                let last = last_row_of_resolved(placement);
+                last.is_alternate() != start.is_alternate() || last < start
+            })
+            .map(|placement| placement.instance)
+            .collect();
+        let _ = self
+            .placements
+            .remove_where(|p| !in_scrollback.contains(&p.instance));
     }
 
     /// Move every absolutely anchored placement's origin through a reflow's
@@ -1299,24 +1399,14 @@ impl Buffer {
     }
 
     /// The instances of the placements a geometric `selector` selects, judged
-    /// at their resolved position. A placement that cannot be resolved (its
-    /// parent is gone or has no position) has no position to judge and is not
-    /// selected.
+    /// at their resolved position over the live screen (see
+    /// [`Self::resolve_placements_on_live_screen`]). A placement that cannot
+    /// be resolved (its parent is gone, or a virtual parent has no placeholder
+    /// on the live screen) has no position to judge and is not selected.
     fn select_by_geometry(&self, selector: PlacementSelector) -> HashSet<PlacementInstance> {
         let window_first = self.rows.number_of(self.visible_window_start(0));
         let screen_row = |row: usize| window_first.saturating_add(row);
-        // Runs name the origin of a placement relative to a virtual placement;
-        // without one, no row needs reading.
-        let needs_runs = self
-            .placements
-            .iter()
-            .any(|p| matches!(p.anchor, PlacementAnchor::RelativeToVirtual { .. }));
-        let runs = if needs_runs {
-            self.placeholder_runs_for(0..self.rows.len())
-        } else {
-            Vec::new()
-        };
-        self.resolve_placements(&runs)
+        self.resolve_placements_on_live_screen()
             .into_iter()
             .filter(|placement| match selector {
                 PlacementSelector::VisibleOrBelow => {

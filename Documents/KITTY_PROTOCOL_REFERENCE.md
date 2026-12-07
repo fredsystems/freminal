@@ -1493,7 +1493,10 @@ As built:
   of a virtual placement as for a child of a real one. The replies are the same
   as without a cascade: a delete sends none.
 - **Position for deletes.** A child is judged by its resolved position (see the
-  differences list).
+  differences list). A delete, and ED 2, position a child of a virtual placement
+  from the placeholders on the live screen, the rows a delete's cell coordinates
+  name; drawing positions it from the window being viewed. The two coincide
+  whenever the view is not scrolled back.
 
 ### Delete targets (`d=`)
 
@@ -1529,7 +1532,11 @@ over it:
   clip) contains the cursor cell, the cell `x`,`y`, that cell with z-index `z`,
   the column `x`, or the row `y`. `x=1,y=1` is the top-left cell of the unscrolled
   window. `z` `Z`: the non-virtual placements with that z-index. These never
-  touch virtual placements.
+  touch virtual placements. A child of a virtual placement is positioned from
+  that placement's placeholders on the live screen (the visible window at no
+  scroll offset, where these coordinates point), so a child whose parent has no
+  placeholder there is not selected; drawing uses the window being viewed, and
+  the two coincide when the view is not scrolled back.
 - `i` `I` and `n` `N`: with a non-zero `p`, only that placement (real or
   virtual); without it, every placement of the image, virtual ones included. `n`
   and `N` act on the newest image that still exists with number `I`. `r` `R`:
@@ -1866,8 +1873,10 @@ The placement model as built:
   refused, with a `debug!` log.
 - **Text and erases.** Text, EL, ED 0, ED 1, ECH, ICH, DCH, IL, DL and DECALN do
   nothing to a kitty placement. ED 2 removes every non-virtual placement not wholly
-  in the scrollback; ED 3 removes every non-virtual placement, scrollback
-  included; both then free every image left with no placement. RIS clears both
+  in the scrollback, judged by its resolved position, so a relative child on
+  screen goes even when its parent is in the scrollback and stays; ED 3 removes
+  every non-virtual placement, scrollback included; both then free every image
+  left with no placement. RIS clears both
   screens. `?1049` entry clears the alternate screen's placements and data;
   leaving it, `?47` and `?1047` clear nothing. DECSTR clears nothing.
 - **Scrolling moves placements with the text.** Index-up (LF or IND at the
@@ -2074,7 +2083,13 @@ Placement model:
   `c`, `p`, `q`, `x`, `y` and `z` targets (and every positional target) judge a
   relative child where it is drawn, after its clip. kitty uses the child's stored
   creation position. The spec says "visible on screen", which is where the child
-  is drawn.
+  is drawn. A child of a virtual placement is positioned from the placeholders on
+  the live screen for these targets and for ED 2, and from the window being viewed
+  when drawing, so they agree when the view is not scrolled back. A delete reads
+  at most one screenful of rows and never decompacts scrollback. ED 2 removes a
+  child of a virtual placement that has no placeholder on the live screen (it has
+  no position to be wholly in the scrollback), and keeps one whose offset puts it
+  wholly in the scrollback.
 - **Draw ties are broken by the lower image id, then creation order.** Equal z
   puts the lower image id below the higher one (the id is the client's `i`, or the
   terminal-assigned id above 2^32); the spec says a lower id is drawn first. kitty

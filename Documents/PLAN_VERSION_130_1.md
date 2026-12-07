@@ -6365,6 +6365,26 @@ were green at review time.
 - **Verification:** tests for `d=p` at a virtual-parent child's drawn cell; ED 2 with an on-screen
   child of a scrolled-back parent and of a virtual parent; a delete over compacted scrollback leaves
   those rows compact.
+- **Done:** deletes and ED 2 use `resolve_placements_on_live_screen`. Virtual-parent children are
+  placed from the runs on the visible window at offset 0, read without materialising a row (a
+  compact live-screen row is read from its flatten-cache entry when it has one, else reports none:
+  136.C30). ED 2 resolves before it blanks the rows, keeps only placements that resolve wholly into
+  the scrollback, and removes the rest, relative ones included. An unresolvable child cannot be
+  wholly in the scrollback, so it goes (the 136.1 rule). KITTY_PROTOCOL_REFERENCE and COVERAGE say
+  that deletes judge by the live screen and drawing by the viewed window. 7 of the 11 new tests fail
+  on the old code, and the ordering test fails with the old `erase.rs`. The other 3 are guards.
+
+#### 136.C30 — A compact live-screen row's placeholders are invisible to deletes until re-flattened
+
+- **Surfaced:** 136.C19 report. A compact row can be on the live screen only after a resize pulls
+  scrollback into view. Without a valid flatten-cache entry, `placeholders_of_row_without_materialising`
+  reports none for it, so a delete or ED 2 misses a virtual-parent child placed from it until the
+  next flatten.
+- **Approach:** read placeholder cells straight from `CompactRow`, through a read-only accessor that
+  yields text and foreground and underline colour per cell without building `Cell`s.
+- **Verification:** a test that resizes scrollback into view and deletes a child placed from a
+  compact row's placeholders, with the row still compact afterwards.
+- **Scheduling:** this task, after 136.C22.
 
 #### 136.C20 — Cap eviction neither logs nor frees (R5)
 
