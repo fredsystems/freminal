@@ -1,0 +1,635 @@
+#!/usr/bin/env bash
+# One-command steady-workload parity capture for a machine that has nothing but
+# a checkout of this repository, Nix and a Hyprland session.
+#
+#   assets/profiling/parity/capture-steady.sh [--prepare-only] [OUTPUT_FILE]
+#
+# It builds Freminal from the checked-out commit through the flake (sandboxed,
+# so no worktree build cache is read), realises and verifies the pinned peers in
+# pins.sh, builds the runner's own tools from the same nixpkgs revision, runs
+# `run-matrix.sh steady`, and writes everything worth sending back (hardware,
+# kernel, power policy, load, the runner's summary and raw tables) into ONE
+# plain-text file. The file is written even when the run fails part-way.
+#
+# `--prepare-only` stops after the builds, the preflight and the system-info
+# capture, and opens no window.
+#
+# Environment overrides (all optional):
+#   FREMINAL_FLAKE_REF   flake to build Freminal from (default: this checkout
+#                        at its exact commit); it must name a flake, and the
+#                        package is always packages.<system>.freminal, built
+#                        with its check phase disabled
+#   FREMINAL_BIN         use this binary and skip the Freminal build
+#   PARITY_GPU_PCI       PCI address of the GPU to read (default: detected;
+#                        `none` records the GPU metric as unavailable)
+#   PARITY_EXPECTED_RENDERER  renderer substring (default: any-hardware)
+#   PARITY_ALLOW_GPU_UNAVAILABLE  see run-matrix.sh
+#   PARITY_STEADY_DURATION / PARITY_STEADY_REPEATS  shorten the run
+#   TMPDIR               parent of the raw output directory
+
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+readonly SCRIPT_DIR
+# shellcheck source=assets/profiling/parity/pins.sh
+source "${SCRIPT_DIR}/pins.sh"
+
+readonly NIX_FEATURES='nix-command flakes'
+readonly NIXPKGS_REF="github:NixOS/nixpkgs/${PARITY_NIXPKGS_REV}"
+readonly FONT_FAMILY='CaskaydiaCove Nerd Font'
+readonly QUIET_PSI_LIMIT=2.00
+readonly QUIET_IDLE_FLOOR=90
+readonly QUIET_BEFORE_ATTEMPTS=6
+readonly QUIET_RETRY_SECONDS=10
+readonly LOG_TAIL_LINES=80
+# Variables whose values are recorded when the caller set them.
+readonly -a OVERRIDE_VARS=(
+	FREMINAL_FLAKE_REF FREMINAL_BIN PARITY_GPU_PCI PARITY_EXPECTED_RENDERER
+	PARITY_ALLOW_GPU_UNAVAILABLE PARITY_STEADY_DURATION PARITY_STEADY_REPEATS
+	WEZTERM_BIN GHOSTTY_BIN BTOP_BIN HTOP_BIN WATCH_BIN TMPDIR
+)
+
+# setup -> prepared -> running -> finished. The finaliser uses it to decide
+# whether a run happened and what failed.
+PHASE=setup
+MODE=full
+OUTPUT_FILE=
+ROOT=
+HOST=
+STAMP=
+RAW_DIR=
+CAPTURE_LOG=
+HEADER_FILE=
+FREMINAL_EXE=
+GPU_PCI=
+RUNNER_STATUS=not-run
+VMSTAT=
+QUIET_PSI=
+QUIET_IDLE=
+QUIET_VMSTAT=
+QUIET_VERDICT=
+TOOL_PATH=
+
+usage() {
+	printf '%s\n' \
+		'usage: capture-steady.sh [--prepare-only] [OUTPUT_FILE]' \
+		'' \
+		'  --prepare-only  build, verify and run the preflight, then write the result file;' \
+		'                  opens no window' \
+		'  OUTPUT_FILE     result file (default: ~/freminal-steady-<host>-<timestamp>.txt)'
+}
+
+parse_args() {
+	local arg
+	for arg in "$@"; do
+		case "${arg}" in
+		--prepare-only) MODE=prepare-only ;;
+		-h | --help)
+			usage
+			exit 0
+			;;
+		-*)
+			printf 'unknown option: %s\n' "${arg}" >&2
+			usage >&2
+			exit 2
+			;;
+		*)
+			if [[ -n ${OUTPUT_FILE} ]]; then
+				printf 'only one OUTPUT_FILE may be given\n' >&2
+				exit 2
+			fi
+			OUTPUT_FILE=${arg}
+			;;
+		esac
+	done
+}
+
+log() {
+	printf '%s\n' "$*" | tee -a "${CAPTURE_LOG}"
+}
+
+fail() {
+	log "ERROR: $*" >&2
+	return 1
+}
+
+# Append one `key=value` line to the capture header.
+note() {
+	printf '%s=%s\n' "$1" "$2" >>"${HEADER_FILE}"
+}
+
+# Run nix with the features this script needs, whatever the user's nix.conf says.
+nix_cmd() {
+	nix --extra-experimental-features "${NIX_FEATURES}" "$@"
+}
+
+# `nix build` for one or more installables; stdout is the out paths, stderr
+# (build progress) goes to the terminal and the capture log.
+nix_build() {
+	nix_cmd build --no-link --print-out-paths "$@" 2> >(tee -a "${CAPTURE_LOG}" >&2)
+}
+
+# ---------------------------------------------------------------------------
+# Freminal
+# ---------------------------------------------------------------------------
+
+record_worktree_state() {
+	local dirty=no
+	if [[ -n $(git -C "${ROOT}" status --porcelain --untracked-files=no) ]]; then
+		dirty=yes
+		log 'WARNING: the working tree has uncommitted changes.'
+		log '         Freminal is built from the committed tree only, so they are NOT in the build;'
+		log '         the fixtures and scripts under assets/profiling/parity are read from the working tree.'
+	fi
+	note script_commit "$(git -C "${ROOT}" rev-parse HEAD)"
+	note worktree_dirty "${dirty}"
+}
+
+# Evaluated with the flake reference and the system as arguments, so the
+# reference is never spliced into Nix source.
+readonly FREMINAL_PACKAGE_EXPR="{ flake, system }:
+  (builtins.getFlake flake).packages.\${system}.freminal.overrideAttrs (_: { doCheck = false; })"
+
+# Build the package with its check phase disabled. The measurement needs the
+# release binary, not the package's test results, and the binary is identical
+# either way: the tests run after the build and install nothing. Some tests also
+# need facilities the Nix sandbox does not provide, which would fail the build
+# for a reason unrelated to what is measured.
+build_freminal() {
+	local ref system out
+	if [[ -n ${FREMINAL_BIN:-} ]]; then
+		FREMINAL_EXE=${FREMINAL_BIN}
+		note freminal_source "FREMINAL_BIN override (no build)"
+		note freminal_exe "${FREMINAL_EXE}"
+		[[ -x ${FREMINAL_EXE} ]] || fail "FREMINAL_BIN is not executable: ${FREMINAL_EXE}"
+		return 0
+	fi
+	if [[ -n ${FREMINAL_FLAKE_REF:-} ]]; then
+		ref=${FREMINAL_FLAKE_REF}
+		[[ ${ref} != *'#'* ]] ||
+			fail "FREMINAL_FLAKE_REF must name a flake, not an attribute (the package is always packages.<system>.freminal): ${ref}"
+		note freminal_source "FREMINAL_FLAKE_REF override"
+	else
+		case "${ROOT}" in
+		*[\ \?\#%]*) fail "checkout path contains a character a git+file flake ref cannot carry: ${ROOT}" ;;
+		esac
+		ref="git+file://${ROOT}?rev=$(git -C "${ROOT}" rev-parse HEAD)"
+		note freminal_source "checkout commit via git+file flake ref"
+	fi
+	system=$(nix_cmd config show system) || fail 'cannot determine the nix system'
+	note freminal_flake_ref "${ref}"
+	note freminal_package "packages.${system}.freminal with doCheck=false"
+	note freminal_check_phase skipped
+	log "Building Freminal: ${ref} (check phase skipped)"
+	log '(a first build compiles the whole workspace and can take a long time)'
+	out=$(nix_build --expr "${FREMINAL_PACKAGE_EXPR}" --argstr flake "${ref}" --argstr system "${system}") ||
+		fail "nix build of ${ref} failed"
+	out=$(printf '%s\n' "${out}" | head -n 1)
+	FREMINAL_EXE="${out}/bin/freminal"
+	[[ -x ${FREMINAL_EXE} ]] || fail "built package has no executable bin/freminal: ${out}"
+	note freminal_out "${out}"
+	note freminal_exe "${FREMINAL_EXE}"
+}
+
+# ---------------------------------------------------------------------------
+# Pins and runner tools
+# ---------------------------------------------------------------------------
+
+verify_pins() {
+	local attr expected printed
+	: >"${RAW_DIR}/pins-verified.txt"
+	while read -r attr expected; do
+		log "Realising pin ${attr} at ${PARITY_NIXPKGS_REV}"
+		printed=$(nix_build "${NIXPKGS_REF}#${attr}") ||
+			fail "nix build of ${NIXPKGS_REF}#${attr} failed"
+		if ! printf '%s\n' "${printed}" | grep -Fxq -- "${expected}"; then
+			fail "pin mismatch for ${attr}: expected ${expected}, built $(printf '%s' "${printed}" | tr '\n' ' ')"
+		fi
+		printf '%s %s verified\n' "${attr}" "${expected}" >>"${RAW_DIR}/pins-verified.txt"
+		log "pin ${attr} verified: ${expected}"
+	done < <(parity_pin_table)
+	note pins_verified "all (see pins-verified section)"
+	note nixpkgs_rev "${PARITY_NIXPKGS_REV}"
+}
+
+# Build the tools run-matrix.sh requires, from the pinned nixpkgs revision, and
+# remember their bin directories. hyprctl and sudo come from the system.
+build_runner_tools() {
+	local attr printed path
+	local -a attrs=(perf wtype jq pciutils python3)
+	local -a installables=()
+	if [[ ${GPU_PCI} != none ]]; then
+		attrs+=(amdgpu_top)
+	fi
+	if ! command -v fc-list >/dev/null 2>&1; then
+		attrs+=(fontconfig)
+	fi
+	for attr in "${attrs[@]}"; do
+		installables+=("${NIXPKGS_REF}#${attr}")
+	done
+	log "Building runner tools: ${attrs[*]}"
+	printed=$(nix_build "${installables[@]}") || fail 'building the runner tools failed'
+	TOOL_PATH=
+	while read -r path; do
+		if [[ -d ${path}/bin ]]; then
+			TOOL_PATH+="${path}/bin:"
+			note tool_path "${path}/bin"
+		fi
+	done <<<"${printed}"
+	PATH="${TOOL_PATH}${PATH}"
+	export PATH
+	# vmstat for the quiet check comes from the pinned procps (already built
+	# as the `watch` pin), not from whatever the host provides.
+	VMSTAT="${PARITY_WATCH_OUT}/bin/vmstat"
+}
+
+# ---------------------------------------------------------------------------
+# GPU
+# ---------------------------------------------------------------------------
+
+detect_gpu() {
+	local node dev driver pci first=
+	{
+		for node in /sys/class/drm/renderD*; do
+			[[ -e ${node} ]] || continue
+			dev=$(readlink -f "${node}/device" 2>/dev/null || true)
+			driver=unknown
+			if [[ -e ${dev}/driver ]]; then
+				driver=$(basename "$(readlink -f "${dev}/driver")")
+			fi
+			pci=$(basename "${dev:-unknown}")
+			printf '%s device=%s driver=%s\n' "${node##*/}" "${pci}" "${driver}"
+			if [[ -z ${first} && ${driver} == amdgpu && ${pci} =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]$ ]]; then
+				first=${pci}
+			fi
+		done
+		printf 'first_amdgpu_pci=%s\n' "${first:-none}"
+	} >"${RAW_DIR}/gpu-render-nodes.txt"
+	if [[ -n ${PARITY_GPU_PCI:-} ]]; then
+		GPU_PCI=${PARITY_GPU_PCI}
+		note gpu_pci_source "PARITY_GPU_PCI override"
+	else
+		GPU_PCI=${first:-none}
+		note gpu_pci_source "detected: first amdgpu render node (see gpu-render-nodes section)"
+	fi
+	export PARITY_GPU_PCI=${GPU_PCI}
+	if [[ ${GPU_PCI} == none ]]; then
+		# The metric does not exist for this run; the runner refuses a blank
+		# GPU cell unless told it is expected.
+		export PARITY_ALLOW_GPU_UNAVAILABLE=1
+	else
+		export PARITY_ALLOW_GPU_UNAVAILABLE=${PARITY_ALLOW_GPU_UNAVAILABLE:-0}
+	fi
+	export PARITY_EXPECTED_RENDERER=${PARITY_EXPECTED_RENDERER:-any-hardware}
+	note gpu_pci "${GPU_PCI}"
+	note allow_gpu_unavailable "${PARITY_ALLOW_GPU_UNAVAILABLE}"
+	note expected_renderer "${PARITY_EXPECTED_RENDERER}"
+	log "GPU: ${GPU_PCI} (render nodes: $(tr '\n' ';' <"${RAW_DIR}/gpu-render-nodes.txt"))"
+}
+
+# ---------------------------------------------------------------------------
+# Preflight
+# ---------------------------------------------------------------------------
+
+preflight_session() {
+	command -v nix >/dev/null 2>&1 || fail 'nix is required'
+	[[ -n ${WAYLAND_DISPLAY:-} && -n ${XDG_RUNTIME_DIR:-} ]] ||
+		fail 'no Wayland session: run this from a terminal inside the Hyprland session'
+	[[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] ||
+		fail 'HYPRLAND_INSTANCE_SIGNATURE is unset: this must run inside a Hyprland session'
+	command -v hyprctl >/dev/null 2>&1 || fail 'hyprctl not found'
+	hyprctl version >/dev/null 2>&1 || fail 'hyprctl cannot reach the compositor'
+	[[ -x /run/current-system/sw/bin/bash ]] ||
+		fail '/run/current-system/sw/bin/bash is missing (the fixtures need the NixOS system bash)'
+}
+
+preflight_font() {
+	local fc_list fonts
+	fc_list=$(command -v fc-list) || fail 'fc-list is not available to check for the font'
+	# Read the whole list first: `grep -q` closing the pipe early would make
+	# `fc-list` fail under pipefail.
+	fonts=$("${fc_list}" 2>/dev/null || true)
+	grep -qi -- "${FONT_FAMILY}" <<<"${fonts}" ||
+		fail "font '${FONT_FAMILY}' is not installed; WezTerm and Ghostty would fall back to another font (Freminal bundles its own)"
+}
+
+run_runner_preflight() {
+	log 'Running run-matrix.sh preflight (opens no window)'
+	if ! (
+		cd "${ROOT}"
+		FREMINAL_BIN="${FREMINAL_EXE}" "${SCRIPT_DIR}/run-matrix.sh" preflight
+	) 2>&1 | tee -a "${CAPTURE_LOG}"; then
+		fail 'run-matrix.sh preflight failed'
+	fi
+}
+
+# ---------------------------------------------------------------------------
+# System information. Nothing here may be fatal: a missing source reads
+# `unavailable`.
+# ---------------------------------------------------------------------------
+
+kv_file() {
+	local key=$1 file=$2
+	if [[ -r ${file} ]]; then
+		printf '%s=%s\n' "${key}" "$(tr '\n' ' ' <"${file}")"
+	else
+		printf '%s=unavailable\n' "${key}"
+	fi
+}
+
+kv_cmd() {
+	local key=$1 out
+	shift
+	if out=$("$@" 2>/dev/null) && [[ -n ${out} ]]; then
+		printf '%s=%s\n' "${key}" "${out}"
+	else
+		printf '%s=unavailable\n' "${key}"
+	fi
+}
+
+# Summarise the values of one sysfs file across many files as `value xN`.
+kv_summary() {
+	local key=$1 file
+	shift
+	local -a readable=()
+	for file in "$@"; do
+		[[ -r ${file} ]] && readable+=("${file}")
+	done
+	if ((${#readable[@]} == 0)); then
+		printf '%s=unavailable\n' "${key}"
+		return 0
+	fi
+	printf '%s=' "${key}"
+	cat "${readable[@]}" 2>/dev/null | sort | uniq -c |
+		awk '{ printf "%s%s x%s", sep, $2, $1; sep = ", " } END { print "" }'
+}
+
+# One line per monitor: name, mode, refresh rate (Hz) and scale.
+monitors_summary() {
+	hyprctl monitors -j |
+		jq -r '[.[] | "\(.name) \(.width)x\(.height)@\(.refreshRate) scale=\(.scale)"] | join("; ")'
+}
+
+power_supply_info() {
+	local dir file name found=no
+	for dir in /sys/class/power_supply/*; do
+		[[ -d ${dir} ]] || continue
+		found=yes
+		name=${dir##*/}
+		for file in type online status capacity; do
+			[[ -r ${dir}/${file} ]] && printf 'power_supply.%s.%s=%s\n' "${name}" "${file}" "$(<"${dir}/${file}")"
+		done
+	done
+	[[ ${found} == yes ]] || printf 'power_supply=unavailable\n'
+}
+
+system_info() {
+	local cpu
+	printf '== identity ==\n'
+	kv_cmd hostname uname -n
+	printf 'date=%s\n' "$(date --iso-8601=seconds)"
+	kv_cmd uname uname -a
+	kv_file kernel_cmdline /proc/cmdline
+	kv_cmd nixos_version nixos-version
+	printf '\n== cpu ==\n'
+	cpu=$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo 2>/dev/null || true)
+	printf 'cpu_model=%s\n' "${cpu:-unavailable}"
+	kv_cmd cpu_threads nproc --all
+	kv_summary cpufreq_scaling_driver /sys/devices/system/cpu/cpufreq/policy*/scaling_driver
+	kv_summary cpufreq_scaling_governor /sys/devices/system/cpu/cpufreq/policy*/scaling_governor
+	kv_summary cpufreq_energy_performance_preference /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference
+	kv_summary cpuinfo_min_freq_khz /sys/devices/system/cpu/cpufreq/policy*/cpuinfo_min_freq
+	kv_summary cpuinfo_max_freq_khz /sys/devices/system/cpu/cpufreq/policy*/cpuinfo_max_freq
+	kv_summary scaling_min_freq_khz /sys/devices/system/cpu/cpufreq/policy*/scaling_min_freq
+	kv_summary scaling_max_freq_khz /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq
+	kv_file cpufreq_boost /sys/devices/system/cpu/cpufreq/boost
+	kv_file amd_pstate_status /sys/devices/system/cpu/amd_pstate/status
+	kv_file platform_profile /sys/firmware/acpi/platform_profile
+	kv_cmd powerprofilesctl_get powerprofilesctl get
+	kv_file perf_event_paranoid /proc/sys/kernel/perf_event_paranoid
+	kv_file loadavg /proc/loadavg
+	printf '\n== power supply ==\n'
+	power_supply_info
+	printf '\n== display ==\n'
+	kv_cmd monitors monitors_summary
+	printf '\n== gpu ==\n'
+	if [[ -r ${RAW_DIR}/gpu-render-nodes.txt ]]; then
+		cat "${RAW_DIR}/gpu-render-nodes.txt"
+	fi
+	if [[ ${GPU_PCI} != none ]] && command -v lspci >/dev/null 2>&1; then
+		lspci -nn -s "${GPU_PCI}" 2>/dev/null || printf 'lspci=unavailable\n'
+	fi
+	printf '\n== lscpu ==\n'
+	lscpu 2>/dev/null || printf 'lscpu=unavailable\n'
+}
+
+# One quiet-check sample: CPU pressure and idle time. Sets QUIET_PSI,
+# QUIET_IDLE, QUIET_VMSTAT and QUIET_VERDICT (`yes` only when PSI some avg10 is
+# below QUIET_PSI_LIMIT and the mean vmstat idle, the since-boot first line
+# dropped, is at least QUIET_IDLE_FLOOR).
+quiet_sample() {
+	QUIET_PSI='' QUIET_IDLE='' QUIET_VMSTAT='' QUIET_VERDICT=no
+	if [[ -r /proc/pressure/cpu ]]; then
+		QUIET_PSI=$(awk '$1 == "some" { for (i = 2; i <= NF; i++) if ($i ~ /^avg10=/) { sub(/^avg10=/, "", $i); print $i; exit } }' /proc/pressure/cpu || true)
+	fi
+	if [[ -x ${VMSTAT} ]]; then
+		QUIET_VMSTAT=$("${VMSTAT}" 1 5 2>/dev/null || true)
+		QUIET_IDLE=$(printf '%s\n' "${QUIET_VMSTAT}" | awk '
+			NR == 2 { for (i = 1; i <= NF; i++) if ($i == "id") col = i }
+			NR > 3 && col { sum += $col; n++ }
+			END { if (n) printf "%.1f", sum / n }')
+	fi
+	if [[ -n ${QUIET_PSI} && -n ${QUIET_IDLE} ]] &&
+		awk -v p="${QUIET_PSI}" -v i="${QUIET_IDLE}" -v pl="${QUIET_PSI_LIMIT}" -v il="${QUIET_IDLE_FLOOR}" \
+			'BEGIN { exit !(p < pl && i >= il) }'; then
+		QUIET_VERDICT=yes
+	fi
+}
+
+# Record whether the machine is quiet in FILE: `quiet=yes` only when a sample
+# passes. PSI some avg10 is a decaying 10-second average, so a check taken right
+# after a build can read busy on an idle machine; up to MAX_ATTEMPTS samples are
+# therefore taken QUIET_RETRY_SECONDS apart until one is quiet, and every
+# attempt is recorded. Never aborts: a busy machine is recorded and warned
+# about, not refused.
+quiet_check() {
+	local label=$1 file=$2 max_attempts=${3:-1} attempt=0 verdict=no body=''
+	local last_psi='' last_idle=''
+	while ((attempt < max_attempts)); do
+		attempt=$((attempt + 1))
+		quiet_sample
+		verdict=${QUIET_VERDICT}
+		last_psi=${QUIET_PSI}
+		last_idle=${QUIET_IDLE}
+		body+=$(printf '\n-- attempt %s --\ntime=%s\npsi_cpu_some_avg10=%s\nvmstat_idle_mean=%s\nquiet=%s\n-- vmstat 1 5 --\n%s\n' \
+			"${attempt}" "$(date --iso-8601=seconds)" "${QUIET_PSI:-unavailable}" \
+			"${QUIET_IDLE:-unavailable}" "${QUIET_VERDICT}" "${QUIET_VMSTAT:-unavailable}")
+		body+=$'\n'
+		[[ ${verdict} == yes || ${attempt} -ge ${max_attempts} ]] && break
+		log "Machine not yet quiet ${label} the run (PSI some avg10=${last_psi:-?}, idle=${last_idle:-?}%); retrying in ${QUIET_RETRY_SECONDS}s (attempt ${attempt}/${max_attempts})."
+		sleep "${QUIET_RETRY_SECONDS}"
+	done
+	{
+		printf 'check=%s\n' "${label}"
+		printf 'quiet=%s\n' "${verdict}"
+		printf 'attempts=%s\n' "${attempt}"
+		printf 'max_attempts=%s\n' "${max_attempts}"
+		printf 'quiet_rule=psi_some_avg10<%s and mean vmstat idle>=%s\n' "${QUIET_PSI_LIMIT}" "${QUIET_IDLE_FLOOR}"
+		printf '%s\n' "${body}"
+	} >"${file}"
+	if [[ ${verdict} != yes ]]; then
+		log "WARNING: the machine is not quiet ${label} the run (PSI some avg10=${last_psi:-?}, idle=${last_idle:-?}%)."
+		log '         Close other applications; the result is still recorded and marked quiet=no.'
+	fi
+}
+
+# ---------------------------------------------------------------------------
+# Result file
+# ---------------------------------------------------------------------------
+
+section() {
+	local name=$1 file=${2:-}
+	printf '\n==== %s ====\n' "${name}"
+	if [[ -n ${file} && -r ${file} ]]; then
+		cat "${file}"
+	elif [[ -n ${file} ]]; then
+		printf '(not produced)\n'
+	fi
+}
+
+# Every distinct Freminal renderer string the samples recorded, with a count.
+gl_renderers() {
+	find "${RAW_DIR}" -type f -name gl-renderer -exec cat {} + 2>/dev/null | sort | uniq -c
+}
+
+write_result() {
+	local status=$1 out=$2 renderers
+	note capture_exit_status "${status}"
+	note runner_exit_status "${RUNNER_STATUS}"
+	note phase "${PHASE}"
+	note finished_at "$(date --iso-8601=seconds)"
+	mkdir -p "$(dirname -- "${out}")"
+	{
+		printf 'freminal steady-workload parity capture\n'
+		section capture-header "${HEADER_FILE}"
+		section pins-verified "${RAW_DIR}/pins-verified.txt"
+		section system-info "${RAW_DIR}/system-info.txt"
+		section quiet-before "${RAW_DIR}/quiet-before.txt"
+		if [[ ${MODE} == prepare-only ]]; then
+			section prepare-only
+			printf 'no window was opened and no measurement was taken\n'
+		else
+			section quiet-after "${RAW_DIR}/quiet-after.txt"
+			section environment.txt "${RAW_DIR}/environment.txt"
+			section steady-summary.txt "${RAW_DIR}/steady-summary.txt"
+			section steady-samples.csv "${RAW_DIR}/steady-samples.csv"
+			section steady-frames.csv "${RAW_DIR}/steady-frames.csv"
+			section gl-renderer
+			renderers=$(gl_renderers)
+			printf '%s\n' "${renderers:-(none recorded)}"
+		fi
+		if [[ ${status} -ne 0 || ${RUNNER_STATUS} != 0 && ${MODE} == full ]]; then
+			section failure
+			printf 'capture exit status: %s\nrunner exit status: %s\nphase: %s\n' \
+				"${status}" "${RUNNER_STATUS}" "${PHASE}"
+			section "capture-log-tail (last ${LOG_TAIL_LINES} lines)"
+			tail -n "${LOG_TAIL_LINES}" "${CAPTURE_LOG}" 2>/dev/null || true
+			if [[ -r ${RAW_DIR}/runner.log ]]; then
+				section "runner-log-tail (last ${LOG_TAIL_LINES} lines)"
+				tail -n "${LOG_TAIL_LINES}" "${RAW_DIR}/runner.log" || true
+			fi
+		fi
+	} >"${out}"
+}
+
+finalize() {
+	local status=$?
+	trap - EXIT
+	set +e
+	if [[ ${PHASE} == running && ! -e ${RAW_DIR}/quiet-after.txt ]]; then
+		quiet_check after "${RAW_DIR}/quiet-after.txt"
+	fi
+	if [[ -n ${RAW_DIR} ]]; then
+		write_result "${status}" "${OUTPUT_FILE}"
+		printf '\nResult file: %s\nRaw directory: %s\n' "${OUTPUT_FILE}" "${RAW_DIR}"
+	fi
+	exit "${status}"
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+record_overrides() {
+	local var
+	for var in "${OVERRIDE_VARS[@]}"; do
+		if [[ -n ${!var+x} ]]; then
+			note "override_${var}" "${!var}"
+		fi
+	done
+}
+
+run_steady() {
+	local status
+	PHASE=running
+	log 'Starting run-matrix.sh steady. It asks you to authorise the matrix and for sudo once;'
+	log 'then leave every spawned window focused and untouched until it finishes.'
+	set +e
+	(
+		cd "${ROOT}"
+		FREMINAL_BIN="${FREMINAL_EXE}" "${SCRIPT_DIR}/run-matrix.sh" steady "${RAW_DIR}"
+	) 2>&1 | tee "${RAW_DIR}/runner.log"
+	status=${PIPESTATUS[0]}
+	set -e
+	RUNNER_STATUS=${status}
+	PHASE=finished
+	return "${status}"
+}
+
+main() {
+	parse_args "$@"
+	ROOT=$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)
+	cd "${ROOT}"
+	HOST=$(uname -n)
+	STAMP=$(date +%Y%m%d-%H%M%S)
+	RAW_DIR="${TMPDIR:-/tmp}/freminal-steady-${HOST}-${STAMP}"
+	: "${OUTPUT_FILE:=${HOME}/freminal-steady-${HOST}-${STAMP}.txt}"
+	mkdir -p "${RAW_DIR}"
+	CAPTURE_LOG="${RAW_DIR}/capture.log"
+	HEADER_FILE="${RAW_DIR}/capture-header.txt"
+	: >"${CAPTURE_LOG}"
+	: >"${HEADER_FILE}"
+	trap finalize EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+
+	note started_at "$(date --iso-8601=seconds)"
+	note mode "${MODE}"
+	note raw_dir "${RAW_DIR}"
+	note result_file "${OUTPUT_FILE}"
+	record_overrides
+	record_worktree_state
+
+	preflight_session
+	detect_gpu
+	build_freminal
+	verify_pins
+	build_runner_tools
+	preflight_font
+	run_runner_preflight
+	(
+		set +e
+		set +o pipefail
+		system_info
+	) >"${RAW_DIR}/system-info.txt"
+	quiet_check before "${RAW_DIR}/quiet-before.txt" "${QUIET_BEFORE_ATTEMPTS}"
+	PHASE=prepared
+
+	if [[ ${MODE} == prepare-only ]]; then
+		log 'Prepare-only: builds, pins and preflight passed; no window opened.'
+		return 0
+	fi
+	run_steady
+}
+
+main "$@"

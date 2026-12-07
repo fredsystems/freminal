@@ -650,6 +650,100 @@ per-workload, per-terminal medians across repeats, per wall-second: `cpu_ms/s`
 row that is missing, prints as `n/a`, never as zero. The table and the paired
 lines are written to `steady-summary.txt`.
 
+### Laptop / other-host capture
+
+`capture-steady.sh` runs the steady workloads on a machine that has only a
+checkout of this repository, Nix, and a Hyprland session (NixOS with the same
+desktop profile as the maintainer's workstation: `hyprctl`, `sudo` and
+`/run/current-system/sw/bin/bash` on the system path). It reads no build cache
+from any worktree:
+
+```sh
+assets/profiling/parity/capture-steady.sh [--prepare-only] [OUTPUT_FILE]
+```
+
+It works from any directory, resolves the repository root from its own
+location, and does the following before the first window opens:
+
+- **Freminal** is built through the flake at the exact checked-out commit
+  (`builtins.getFlake "git+file://<root>?rev=<HEAD>"`, package
+  `packages.<system>.freminal`, evaluated purely), so the build is sandboxed and
+  independent of `target/`. The package's check phase is disabled
+  (`doCheck = false`, recorded as `freminal_check_phase=skipped`): the tests are
+  not what is measured, and the release binary is the same either way. A dirty
+  working tree is warned about
+  and recorded (`worktree_dirty=yes`): only committed changes are in the build,
+  but the fixtures and scripts are read from the working tree.
+- **WezTerm, Ghostty, `btop`, `htop` and `watch`** are realised with
+  `nix build github:NixOS/nixpkgs/<rev>#<attr>` for every line of
+  `parity_pin_table`, and the run fails unless each printed out path equals the
+  pin, so the laptop measures the same binaries as the workstation.
+- **Runner tools** (`perf`, `wtype`, `jq`, `pciutils`, `python3`, and
+  `amdgpu_top` when an amdgpu GPU is in use) are built from the same nixpkgs
+  revision and put first on `PATH` for the runner, so the laptop needs none of
+  them installed.
+- **GPU**: unless `PARITY_GPU_PCI` is set, the PCI address of the first
+  DRM render node under `/sys/class/drm` whose driver is `amdgpu` is used; with none,
+  `PARITY_GPU_PCI=none` and `PARITY_ALLOW_GPU_UNAVAILABLE=1` record the GPU
+  metric as unavailable. `PARITY_EXPECTED_RENDERER` defaults to `any-hardware`.
+  On a machine with more than one amdgpu device (an iGPU plus a dGPU) the first
+  node may not be the one Freminal renders on; set `PARITY_GPU_PCI` to the right
+  address in that case.
+- **Preflight** checks the Wayland and Hyprland session, that the CaskaydiaCove
+  Nerd Font is installed (WezTerm and Ghostty need it; Freminal bundles its
+  own), the system bash, and `run-matrix.sh preflight`.
+
+Then it runs `run-matrix.sh steady` in a raw directory outside the repository
+(`${TMPDIR:-/tmp}/freminal-steady-<host>-<timestamp>`). The maintainer's part is
+the same as for any steady run: authorise the matrix once at the runner's prompt,
+enter the `sudo` password once, press Enter at each per-window prompt, and then
+leave every spawned window focused and untouched. Plan for the builds (which are
+fast when the binary cache has the pins, and a full release compile of Freminal
+otherwise) plus the approximately 42 minutes of windows described above. Run it
+at the power state you want recorded, and note it: the script records the AC
+adapter, battery, `platform_profile`, `powerprofilesctl` and cpufreq governor
+either way, but not the intent. `--prepare-only` stops after the builds,
+preflight and system-info capture, opens no window, and writes the result file
+with a `prepare-only` marker, which is how to check a new machine before a
+42-minute run.
+
+Everything worth sending back is written to **one plain-text file**, by default
+`~/freminal-steady-<host>-<timestamp>.txt` (or `OUTPUT_FILE`), even when the run
+fails part-way. Its sections are delimited `==== <name> ====`:
+
+- `capture-header`: the script's commit, the flake reference and out path of
+  Freminal, which environment overrides were set, the GPU decision, timestamps
+  and exit statuses.
+- `pins-verified`, then `system-info`: hostname, kernel and command line, CPU
+  model, `lscpu`, cpufreq driver, governor, energy performance preference and
+  min/max frequencies (summarised with counts across policies), `amd_pstate`
+  status, platform profile, power-profiles-daemon state, AC and battery state,
+  `perf_event_paranoid`, the monitors' resolution and refresh rate, and the DRM
+  render nodes with their drivers.
+- `quiet-before` and `quiet-after`: PSI CPU `some avg10` and the mean `vmstat 1
+  5` idle column taken just before and just after the run. `quiet=yes` needs
+  `avg10` below 2.00 and mean idle at least 90; otherwise the script warns and
+  records `quiet=no` but does not stop. Because `avg10` is a decaying 10-second
+  average that the preceding builds inflate, the "before" check retries up to 6
+  times, 10 seconds apart, until it passes and records every attempt
+  (`attempts=N`); the "after" check is a single sample.
+- `environment.txt`, `steady-summary.txt`, `steady-samples.csv`,
+  `steady-frames.csv`: the runner's own outputs, unchanged.
+- `gl-renderer`: each distinct Freminal renderer string seen in the samples,
+  with a count.
+- `failure`, only when something failed: the exit statuses and the tails of the
+  script's log and of the runner's output (the full logs stay in the raw
+  directory).
+
+The per-sample raw files remain in the raw directory, which is printed at the
+end. Overrides, all optional: `FREMINAL_FLAKE_REF` (a flake reference that
+names a flake, not an attribute; the package is always
+`packages.<system>.freminal`, built with its check phase disabled), `FREMINAL_BIN` (skip the
+build and use a binary; recorded as such), `PARITY_GPU_PCI`,
+`PARITY_EXPECTED_RENDERER`, `PARITY_ALLOW_GPU_UNAVAILABLE`,
+`PARITY_STEADY_DURATION`, `PARITY_STEADY_REPEATS` (for a shortened smoke run) and
+`TMPDIR`.
+
 ### Sample integrity checks
 
 The driver fails a sample, rather than recording a number that does not mean

@@ -9082,6 +9082,13 @@ Ghostty and WezTerm and writes one result file to send back, including the CPU m
 frequency governor and kernel. It must run without the development worktree's build cache
 (it builds or fetches pinned binaries itself).
 
+Done: `assets/profiling/parity/capture-steady.sh [--prepare-only] [OUTPUT_FILE]`. It builds
+freminal from the checked-out commit through the flake (sandboxed, check phase off, see
+156.C1), realises and verifies the pins and the runner's tools from the pinned nixpkgs,
+detects the GPU, records system info and a quiet check, then runs `run-matrix.sh steady` and
+writes one text file (written on failure too). `--prepare-only` was verified on this host
+without opening a window.
+
 #### 156.3 — Where freminal's CPU goes
 
 Scope: profiling only (`perf`, the `frame-profiling` feature, the counter shim), plus new
@@ -9115,6 +9122,23 @@ then Phase 2 is decomposed.
 
 Carried into Phase 2 from Task 158 (include when Phase 2 is decomposed): 158.C3 (hidden tabs with
 their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates per frame).
+
+### Cleanup entries (Task 156)
+
+- **156.C1 — `nix build .#freminal` fails in its check phase.** Surface: 156.2 (building the
+  package at `8ae33527` for the capture script). Impact: the flake package does not build on
+  `v0.13.1-conformance`. Twelve `freminal` lib tests, `gui::layout_ops::spawn_site_tests::*`
+  (9) and `gui::tab_spawning::spawn_site_tests::*` (3, added by 158.6), fail inside the nix
+  build sandbox (for example "StartupLayoutFirstPane: the leaf spawned") and pass under
+  `cargo test`. That breaks `nix build`, `nix profile install` and any packaging that runs
+  the check phase. Scope of fix: those test modules (most likely a real PTY or shell spawn the
+  sandbox refuses, like the three `echo_off_event_driven_tests` already skipped in
+  `checkFlags`), or `flake.nix` `checkFlags`. Approach: find what the sandbox refuses; make
+  the tests hermetic (the spawn recorder should not need a real PTY). Skip them in
+  `checkFlags` only if they are genuinely PTY tests. Verification: `nix build .#freminal`
+  succeeds, and the twelve tests still run under `cargo xtask test`. The capture script
+  sidesteps it by building with `doCheck = false`. Scheduled: Task 159, which works in the
+  same files as Task 158, before v0.13.1 merges to `main`.
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
