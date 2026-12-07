@@ -6575,6 +6575,26 @@ scheduled). It found R6 only partly fixed (N1), plus N2–N5.
   - scrollback eviction of a tall image's origin.
   Checked against the C21 rescale (a font change can change a tall image's row count) and D6 (the
   DECSTBM ∩ DECLRMM cursor rule). Scheduled in this task, after 136.C33.
+- **kitty (established, behaviour only):**
+  - rows and columns are not clamped, and the drawing is clipped by the screen;
+  - the screen scrolls by the full excess and text above goes to the scrollback in order;
+  - past one screen, kitty adds only blank history lines (bounded) and then shifts image positions,
+    so `r=2³¹` does not hang;
+  - with margins, the region scrolls by the full count and the image is clipped to the page area,
+    so its bottom part shows.
+- **Further rulings (maintainer, 2026-12-07):**
+  1. **Margins, M3.** A tall image in a narrowed region is aligned to the region bottom, and the rows
+     above the region top are cut (`clip.top`). The cursor goes on the bottom margin. If that origin
+     cannot be represented as a `RowNumber`, the fallback is M2: origin at the region top, bottom
+     cut. Both are documented.
+  2. **`MAX_PLACEMENT_EXTENT = 10_000`** for rows and columns. A given `r`/`c` above it is cut to it
+     (documented difference). Boundary tests per `freminal-trust-boundary`.
+  3. **Columns** are not clamped to the terminal, only by the cap. Drawing is clipped at the right
+     edge.
+  4. **Which protocols:** only iTerm2 auto-sized images and sixel lose the row clamp. iTerm2 sizes
+     given in any unit stay clamped cells. D5 stays (cursor on the row below; the tall-image test
+     asserts D5 and notes kitty's row).
+- **Report required:** the worst-case bound of every loop that walks a placement's rows.
 
 #### 136.C33 — Cascaded children's images are not freed on the buffer's other removal paths (N2)
 
