@@ -552,6 +552,16 @@ pub struct TabChannels {
     /// the right parser is selected.  `None` when a positional `command`
     /// was specified or when no shell could be resolved.
     pub shell_program: Option<std::path::PathBuf>,
+
+    /// The grid `(columns, rows)` the PTY and the terminal model were created
+    /// at.
+    ///
+    /// Both start at this grid, so it has in effect already been sent to the
+    /// pane.  [`crate::gui::panes::Pane::from_channels`] seeds the pane's
+    /// last-sent size from it, so a pane spawned at its real size is not sent a
+    /// redundant `Resize` (and the child no redundant `SIGWINCH`) on its first
+    /// frame.  `(0, 0)` means "nothing sent yet" and forces a resend.
+    pub spawn_grid: (usize, usize),
 }
 
 /// Most Report-class window commands that may be outstanding (sent by the PTY
@@ -907,6 +917,81 @@ pub(super) const fn sudo_terminfo_from_config(
     }
 }
 
+/// What each [`spawn_pty_tab`] call on the current thread was asked to run, for
+/// tests that drive a spawn entry point and check which spawn site it passed.
+///
+/// Compiled only for tests, and per thread, so tests running side by side do
+/// not see each other's spawns. [`spawn_pty_tab`] records its call before it
+/// starts anything, so a spawn that then fails is still recorded.
+#[cfg(test)]
+pub(super) mod spawn_recorder {
+    use std::cell::RefCell;
+
+    use freminal_terminal_emulator::io::PaneProgram;
+
+    use crate::gui::pane_exit::PaneExitPolicy;
+    use crate::gui::pane_spawn_site::PaneSpawnChoice;
+
+    /// What a recorded spawn ran: [`PaneProgram`] with its borrow replaced by
+    /// owned data.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(in crate::gui) enum RecordedProgram {
+        /// The user's shell.
+        Shell,
+        /// This program and its arguments.
+        Command(Vec<String>),
+    }
+
+    /// One recorded [`spawn_pty_tab`](super::spawn_pty_tab) call.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(in crate::gui) struct RecordedSpawn {
+        /// What the child ran.
+        pub program: RecordedProgram,
+        /// What the pane does when the child exits.
+        pub exit_policy: PaneExitPolicy,
+    }
+
+    thread_local! {
+        static SPAWNS: RefCell<Vec<RecordedSpawn>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Record the spawn choice of one [`spawn_pty_tab`](super::spawn_pty_tab) call.
+    pub(super) fn record(choice: &PaneSpawnChoice<'_>) {
+        let program = match choice.program {
+            PaneProgram::Shell => RecordedProgram::Shell,
+            PaneProgram::Command(argv) => RecordedProgram::Command(argv.to_vec()),
+        };
+        SPAWNS.with_borrow_mut(|spawns| {
+            spawns.push(RecordedSpawn {
+                program,
+                exit_policy: choice.exit_policy,
+            });
+        });
+    }
+
+    /// The spawns recorded on this thread since the last call, in order.
+    ///
+    /// Only the Unix tests read the record: they spawn a real shell.
+    #[cfg(unix)]
+    pub(in crate::gui) fn take() -> Vec<RecordedSpawn> {
+        SPAWNS.with_borrow_mut(std::mem::take)
+    }
+}
+
+/// The grid a freshly spawned pane reports as sent to its child, as columns
+/// then rows.
+///
+/// The model falls back to the default grid when either axis of the spawn size
+/// is zero, so nothing matching was sent to the child: that case reports
+/// `(0, 0)` ("nothing sent") rather than a half-real grid.
+const fn reported_spawn_grid(initial_size: &FreminalTerminalSize) -> (usize, usize) {
+    if initial_size.width == 0 || initial_size.height == 0 {
+        (0, 0)
+    } else {
+        (initial_size.width, initial_size.height)
+    }
+}
+
 /// Spawn a new PTY-backed terminal and its consumer thread.
 ///
 /// Creates a `TerminalEmulator`, sets the given theme and initial cursor
@@ -928,6 +1013,9 @@ pub fn spawn_pty_tab(
     initial_size: FreminalTerminalSize,
     tab_cfg: PtyTabConfig<'_>,
 ) -> Result<TabChannels> {
+    #[cfg(test)]
+    spawn_recorder::record(&tab_cfg.spawn);
+    let spawn_grid = reported_spawn_grid(&initial_size);
     let (mut terminal, pty_read_rx) = TerminalEmulator::new(
         args,
         Some(scrollback_limit),
@@ -1036,6 +1124,7 @@ pub fn spawn_pty_tab(
     );
 
     Ok(TabChannels {
+        spawn_grid,
         arc_swap: arc_swap_gui,
         input_tx,
         window_cmd_rx,
@@ -3454,5 +3543,84 @@ mod tests {
             deadline.try_recv().is_ok(),
             "a due timeout arms the idle timer for an immediate wake, not the 15 s cadence"
         );
+    }
+
+    /// Spawns a trivial child through `spawn_pty_tab` at `initial_size` and
+    /// returns the grid the tab reports.
+    #[cfg(unix)]
+    fn spawn_grid_for(initial_size: FreminalTerminalSize) -> (usize, usize) {
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            String::from(":"),
+        ];
+        let cwd = std::env::temp_dir();
+        let args = <Args as clap::Parser>::parse_from(["freminal"]);
+        let channels = spawn_pty_tab(
+            &args,
+            100,
+            PtyTabInitialState {
+                theme: &freminal_common::themes::CATPPUCCIN_MOCHA,
+                auto_detect_urls: false,
+                cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
+                host_capabilities: HostCapabilities::default(),
+            },
+            &Arc::new(OnceLock::new()),
+            initial_size,
+            PtyTabConfig {
+                spawn: PaneSpawnChoice {
+                    program: PaneProgram::Command(&command),
+                    exit_policy: PaneExitPolicy::Close,
+                },
+                cwd: Some(&cwd),
+                shell_override: None,
+                extra_env: None,
+                recording_swap: RecordingSwap::default(),
+                recording_pane_id: 0,
+                term_program: TermProgramEnv::Omit,
+                sudo_terminfo: SudoTerminfo::Unchanged,
+                term: TermName::default(),
+            },
+        )
+        .expect("spawn a PTY child");
+        channels.spawn_grid
+    }
+
+    /// `spawn_pty_tab` records the grid it starts the child at, as columns then
+    /// rows, so the pane's first-frame size matches the PTY. The two axes
+    /// differ here so a swapped pair cannot pass.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_pty_tab_reports_the_spawn_grid_as_columns_then_rows() {
+        let grid = spawn_grid_for(FreminalTerminalSize {
+            width: 132,
+            height: 43,
+            pixel_width: 132 * 7,
+            pixel_height: 43 * 15,
+        });
+
+        assert_eq!(grid, (132, 43));
+    }
+
+    /// A zero axis makes the model start at the default grid, so nothing
+    /// matching was sent: the reported grid is `(0, 0)`, not the non-zero axis.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_pty_tab_reports_no_grid_when_an_axis_is_zero() {
+        let zero_width = spawn_grid_for(FreminalTerminalSize {
+            width: 0,
+            height: 43,
+            pixel_width: 0,
+            pixel_height: 43 * 15,
+        });
+        let zero_height = spawn_grid_for(FreminalTerminalSize {
+            width: 132,
+            height: 0,
+            pixel_width: 132 * 7,
+            pixel_height: 0,
+        });
+
+        assert_eq!(zero_width, (0, 0));
+        assert_eq!(zero_height, (0, 0));
     }
 }

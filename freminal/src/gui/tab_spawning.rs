@@ -454,3 +454,118 @@ mod tests {
         assert_eq!(size.pixel_width, usize::MAX);
     }
 }
+
+/// The spawn sites each entry point passes, observed through the spawns the
+/// entry points make. Each spawns a real child (a plain shell), so this is
+/// Unix only.
+#[cfg(test)]
+#[cfg(unix)]
+mod spawn_site_tests {
+    use super::{PaneSpawnSite, panes, terminal_size_for_grid};
+    use crate::gui::FreminalGui;
+    use crate::gui::pane_exit::PaneExitPolicy;
+    use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
+    use crate::gui::renderer::WindowPostRenderer;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+    use freminal_common::args::Args;
+    use freminal_common::config::Config;
+    use freminal_common::layout::ResolvedLeaf;
+    use freminal_windowing::WindowId;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    /// A GUI started with `freminal --shell /bin/sh --hold btop` and its one
+    /// window of one tab.
+    ///
+    /// The command line makes every spawn site tell apart: only the startup
+    /// pane runs `btop` and is held, so any other site that wrongly took the
+    /// startup choice would record a different spawn. `--shell` points the
+    /// panes the tests really spawn at a plain shell.
+    fn gui_with_one_window() -> (FreminalGui, PerWindowState) {
+        use clap::Parser as _;
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        gui.args = Args::parse_from(["freminal", "--shell", "/bin/sh", "--hold", "btop"])
+            .with_execute_folded();
+        let win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("the fixture window");
+        (gui, win)
+    }
+
+    /// What a pane that opens the shell and closes with its child records.
+    const SHELL_AND_CLOSE: RecordedSpawn = RecordedSpawn {
+        program: RecordedProgram::Shell,
+        exit_policy: PaneExitPolicy::Close,
+    };
+
+    /// A new tab opens the shell and closes with its child; it does not repeat
+    /// the command-line command or hold.
+    #[test]
+    fn a_new_tab_opens_the_shell_and_closes() {
+        let (gui, mut win) = gui_with_one_window();
+        drop(spawn_recorder::take());
+
+        gui.spawn_new_tab(&mut win);
+
+        assert_eq!(spawn_recorder::take(), vec![SHELL_AND_CLOSE]);
+        assert_eq!(win.tabs.iter().count(), 2, "the tab was added");
+    }
+
+    /// A split opens the shell and closes with its child; it does not repeat
+    /// the command-line command or hold.
+    #[test]
+    fn a_split_opens_the_shell_and_closes() {
+        let (gui, mut win) = gui_with_one_window();
+        drop(spawn_recorder::take());
+
+        gui.spawn_split_pane(&mut win, panes::SplitDirection::Horizontal);
+
+        assert_eq!(spawn_recorder::take(), vec![SHELL_AND_CLOSE]);
+        assert_eq!(
+            win.tabs.active_tab().pane_tree.pane_count().ok(),
+            Some(2),
+            "the pane was added"
+        );
+    }
+
+    /// A layout leaf spawns with the site its caller names: the startup first
+    /// pane is held, any other layout pane is not, and neither runs the
+    /// command-line command.
+    #[test]
+    fn a_layout_leaf_spawns_with_the_site_it_is_given() {
+        let (gui, _win) = gui_with_one_window();
+        let leaf = ResolvedLeaf {
+            id: "main".to_owned(),
+            directory: None,
+            command: None,
+            shell: Some("/bin/sh".to_owned()),
+            env: std::collections::HashMap::new(),
+            title: None,
+            active: true,
+        };
+        let repaint_handle = Arc::new(OnceLock::new());
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        let size = terminal_size_for_grid(80, 24, 8, 16);
+
+        for (site, expected_exit_policy) in [
+            (PaneSpawnSite::StartupLayoutFirstPane, PaneExitPolicy::Hold),
+            (PaneSpawnSite::LayoutPane, PaneExitPolicy::Close),
+        ] {
+            drop(spawn_recorder::take());
+
+            let pane =
+                gui.spawn_pane_from_leaf(&leaf, &repaint_handle, &window_post, size.clone(), site);
+
+            assert!(pane.is_some(), "{site:?}: the leaf spawned");
+            assert_eq!(
+                spawn_recorder::take(),
+                vec![RecordedSpawn {
+                    program: RecordedProgram::Shell,
+                    exit_policy: expected_exit_policy,
+                }],
+                "{site:?}"
+            );
+        }
+    }
+}

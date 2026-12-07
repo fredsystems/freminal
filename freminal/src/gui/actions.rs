@@ -1234,59 +1234,10 @@ fn wrap_bracketed_paste(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::panes::{Pane, PaneId};
-    use crate::gui::pty::WindowCommandBudget;
+    use crate::gui::panes::PaneId;
     use crate::gui::tabs::{Tab, TabId};
-    use crate::gui::title_stack::TitleStack;
-    use crate::gui::view_state::ViewState;
-    use arc_swap::ArcSwap;
+    use crate::gui::test_support::tab_with_input_rx;
     use crossbeam_channel::Receiver;
-    use freminal_terminal_emulator::io::SearchCorpus;
-    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-    use std::sync::{Arc, atomic::AtomicBool};
-
-    /// Build a `Tab` whose active pane's `input_rx` is returned to the caller
-    /// so emitted `InputEvent`s can be observed.
-    fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<InputEvent>) {
-        let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
-        let (input_tx, input_rx) = crossbeam_channel::unbounded();
-        let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
-        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
-        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-        let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
-        let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
-
-        let pane = Pane {
-            id: pane_id,
-            arc_swap,
-            reply_tx: Arc::new(input_tx.clone()),
-            input_tx,
-            window_cmd_rx,
-            clipboard_rx,
-            search_buffer_rx,
-            pty_dead_rx,
-            life: crate::gui::panes::PaneLife::Running,
-            command_event_rx,
-            recent_commands: std::collections::VecDeque::new(),
-            history_seed: crate::gui::shell_history::new_seeded_history(),
-            shell_program: None,
-            shell_histfile_last_seen: None,
-            command_texts: std::collections::HashMap::new(),
-            title: format!("pane-{pane_id}"),
-            bell_active: false,
-            title_stack: TitleStack::new(),
-            view_state: ViewState::new(),
-            echo_off: Arc::new(AtomicBool::new(false)),
-            window_cmd_budget: WindowCommandBudget::default(),
-            child_pid: None,
-            render_state: crate::gui::terminal::new_render_state(Arc::new(std::sync::Mutex::new(
-                crate::gui::renderer::WindowPostRenderer::new(),
-            ))),
-            render_cache: crate::gui::terminal::PaneRenderCache::new(),
-        };
-
-        (Tab::new(id, pane), input_rx)
-    }
 
     /// A two-tab manager (tab 0 active) with each tab's single pane's input
     /// receiver returned: `(tabs, pane0, rx0, pane1, rx1)`.
@@ -1549,6 +1500,7 @@ mod tests {
         use freminal_common::config::Config;
         use freminal_terminal_emulator::snapshot::TerminalSnapshot;
         use freminal_windowing::WindowId;
+        use std::sync::Arc;
 
         /// Text the paste guard passes without a prompt.
         const SAFE: &str = "ls";

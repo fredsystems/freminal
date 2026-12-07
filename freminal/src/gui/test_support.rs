@@ -12,9 +12,8 @@
 //!
 //! None of it spawns a PTY or a notification service.
 
-use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use arc_swap::ArcSwap;
 use clap::Parser;
 use conv2::ConvUtil;
 use crossbeam_channel::Receiver;
@@ -25,15 +24,14 @@ use freminal_terminal_emulator::io::{InputEvent, SearchCorpus};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
 
+use super::app_impl::window_bench::detached_pane;
 use super::font_manager::{FaceId, FontManager, GlyphStyle};
 use super::panes::{Pane, PaneId, PaneIdGenerator};
-use super::pty::WindowCommandBudget;
 use super::renderer::WindowPostRenderer;
 use super::shaping::TextRun;
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::FreminalTerminalWidget;
 use super::terminal::input::PaneFocus;
-use super::title_stack::TitleStack;
 use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
 
@@ -94,53 +92,21 @@ pub(super) fn text_run(text: &str, widths: &[usize]) -> TextRun {
 }
 
 /// A pane publishing `snapshot`, with the receiver of its input channel.
+///
+/// Built on [`detached_pane`], the one constructor for a pane with no PTY, so
+/// a field added to `Pane` is set in one place.
 pub(super) fn pane_with_input_rx(
     pane_id: PaneId,
     snapshot: TerminalSnapshot,
 ) -> (Pane, Receiver<InputEvent>) {
-    let arc_swap = Arc::new(ArcSwap::from_pointee(snapshot));
-    let (input_tx, input_rx) = crossbeam_channel::unbounded();
-    let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
-    let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
-    let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-    let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
-    let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
-
-    let pane = Pane {
-        id: pane_id,
-        arc_swap,
-        reply_tx: Arc::new(input_tx.clone()),
-        input_tx,
-        window_cmd_rx,
-        clipboard_rx,
-        search_buffer_rx,
-        pty_dead_rx,
-        life: crate::gui::panes::PaneLife::Running,
-        command_event_rx,
-        recent_commands: std::collections::VecDeque::new(),
-        history_seed: crate::gui::shell_history::new_seeded_history(),
-        shell_program: None,
-        shell_histfile_last_seen: None,
-        command_texts: std::collections::HashMap::new(),
-        title: format!("pane-{pane_id}"),
-        bell_active: false,
-        title_stack: TitleStack::new(),
-        view_state: ViewState::new(),
-        echo_off: Arc::new(AtomicBool::new(false)),
-        window_cmd_budget: WindowCommandBudget::default(),
-        child_pid: None,
-        render_state: crate::gui::terminal::new_render_state(Arc::new(std::sync::Mutex::new(
-            crate::gui::renderer::WindowPostRenderer::new(),
-        ))),
-        render_cache: crate::gui::terminal::PaneRenderCache::new(),
-    };
-
+    let (pane, input_rx) = detached_pane(pane_id);
+    pane.arc_swap.store(Arc::new(snapshot));
     (pane, input_rx)
 }
 
 /// A tab with one pane whose input receiver is returned.
 pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<InputEvent>) {
-    let (pane, input_rx) = pane_with_input_rx(pane_id, TerminalSnapshot::empty());
+    let (pane, input_rx) = detached_pane(pane_id);
     (Tab::new(id, pane), input_rx)
 }
 

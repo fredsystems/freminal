@@ -45,8 +45,10 @@ use crate::{
         tracer::BoundedDisplay,
     },
     input::{FocusReport, TerminalInputPayload},
-    io::PtyWrite,
+    io::{FreminalTerminalSize, PtyWrite},
 };
+
+use conv2::ValueFrom;
 
 use crate::terminal_handler::TerminalHandler as NewHandler;
 
@@ -120,13 +122,72 @@ impl TerminalState {
     ///
     /// `scrollback_limit` overrides the default scrollback history size when
     /// `Some(n)` is provided.  `None` keeps the compiled-in default (10000).
+    ///
+    /// The terminal starts at the default grid size with an unknown cell
+    /// pixel size; use [`Self::with_size`] when the real size is known at
+    /// construction.
     #[must_use]
     pub fn new(
         write_tx: crossbeam_channel::Sender<PtyWrite>,
         scrollback_limit: Option<usize>,
     ) -> Self {
+        Self::with_size(
+            write_tx,
+            scrollback_limit,
+            &FreminalTerminalSize {
+                width: usize::from(DEFAULT_WIDTH),
+                height: usize::from(DEFAULT_HEIGHT),
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        )
+    }
+
+    /// Create a new `TerminalState` whose terminal model starts at `initial_size`.
+    ///
+    /// A pane's child process is told its size when it is spawned, so the model
+    /// must hold the same grid from the first byte: a model that started at the
+    /// default size would report that size until the first resize reached it.
+    ///
+    /// An axis of `0` falls back to the default width or height.  The cell
+    /// pixel size is `pixel_width / width` by `pixel_height / height` and is
+    /// recorded as known (so size queries answer with it) only when both
+    /// results are non-zero; otherwise the cell size stays unknown until a
+    /// resize carries one.
+    ///
+    /// `scrollback_limit` is as for [`Self::new`].
+    #[must_use]
+    pub fn with_size(
+        write_tx: crossbeam_channel::Sender<PtyWrite>,
+        scrollback_limit: Option<usize>,
+        initial_size: &FreminalTerminalSize,
+    ) -> Self {
+        let width = if initial_size.width == 0 {
+            usize::from(DEFAULT_WIDTH)
+        } else {
+            initial_size.width
+        };
+        let height = if initial_size.height == 0 {
+            usize::from(DEFAULT_HEIGHT)
+        } else {
+            initial_size.height
+        };
+        // Divide by the size as given, not the fallback: a pixel size spanning
+        // a grid of unknown extent says nothing about the cell.
+        let cell_pixel_width = initial_size
+            .pixel_width
+            .checked_div(initial_size.width)
+            .and_then(|px| u32::value_from(px).ok())
+            .unwrap_or(0);
+        let cell_pixel_height = initial_size
+            .pixel_height
+            .checked_div(initial_size.height)
+            .and_then(|px| u32::value_from(px).ok())
+            .unwrap_or(0);
+
         let handler = {
-            let mut h = NewHandler::new(DEFAULT_WIDTH as usize, DEFAULT_HEIGHT as usize);
+            let mut h = NewHandler::new(width, height)
+                .with_reported_cell_size(cell_pixel_width, cell_pixel_height);
             if let Some(limit) = scrollback_limit {
                 h = h.with_scrollback_limit(limit);
             }
@@ -835,6 +896,149 @@ impl TerminalState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Starting size ──────────────────────────────────────────────
+
+    /// A state built at `size`, and the receiver of everything it writes to the PTY.
+    fn state_with_size(
+        size: &FreminalTerminalSize,
+    ) -> (TerminalState, crossbeam_channel::Receiver<PtyWrite>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        (TerminalState::with_size(tx, None, size), rx)
+    }
+
+    /// Feed `bytes` and return everything written to the PTY meanwhile.
+    fn feed(
+        state: &mut TerminalState,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        bytes: &[u8],
+    ) -> Vec<u8> {
+        state.handle_incoming_data(bytes);
+        rx.try_iter()
+            .filter_map(|msg| match msg {
+                PtyWrite::Write(bytes) => Some(bytes),
+                PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// An 80x24 grid of 9x17 pixel cells, as the whole-window pixel size.
+    fn size_80x24_cells_9x17() -> FreminalTerminalSize {
+        FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 80 * 9,
+            pixel_height: 24 * 17,
+        }
+    }
+
+    #[test]
+    fn with_size_starts_the_grid_at_the_given_size() {
+        let (mut state, _rx) = state_with_size(&size_80x24_cells_9x17());
+        assert_eq!(state.win_size(), (80, 24));
+    }
+
+    #[test]
+    fn with_size_zero_axes_fall_back_to_the_default_grid() {
+        let default = (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT));
+        let zero_axis = |width, height| FreminalTerminalSize {
+            width,
+            height,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+
+        let (mut both, _rx) = state_with_size(&zero_axis(0, 0));
+        assert_eq!(both.win_size(), default);
+
+        let (mut no_width, _rx) = state_with_size(&zero_axis(0, 24));
+        assert_eq!(no_width.win_size(), (default.0, 24));
+
+        let (mut no_height, _rx) = state_with_size(&zero_axis(80, 0));
+        assert_eq!(no_height.win_size(), (80, default.1));
+    }
+
+    #[test]
+    fn new_starts_at_the_default_grid_with_an_unknown_cell_size() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = TerminalState::new(tx, None);
+        assert_eq!(
+            state.win_size(),
+            (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
+        );
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+    }
+
+    #[test]
+    fn with_size_answers_size_queries_with_the_given_size_before_any_resize() {
+        let (mut state, rx) = state_with_size(&size_80x24_cells_9x17());
+
+        // CSI 14 t: text area in pixels, height then width (24 x 17, 80 x 9).
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[14t"),
+            b"\x1b[4;408;720t".to_vec()
+        );
+        // CSI 16 t: cell size in pixels, height then width.
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;17;9t".to_vec());
+        // CSI 18 t: text area in characters, rows then columns.
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[18t"),
+            b"\x1b[8;24;80t".to_vec()
+        );
+    }
+
+    #[test]
+    fn with_size_and_no_pixel_size_leaves_the_cell_size_unknown() {
+        let (mut state, rx) = state_with_size(&FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+
+        assert_eq!(state.win_size(), (80, 24));
+        assert_eq!(feed(&mut state, &rx, b"\x1b[14t"), b"\x1b[4;0;0t".to_vec());
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[18t"),
+            b"\x1b[8;24;80t".to_vec()
+        );
+    }
+
+    #[test]
+    fn with_size_and_one_zero_pixel_axis_leaves_the_cell_size_unknown() {
+        let (mut state, rx) = state_with_size(&FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 80 * 9,
+            pixel_height: 0,
+        });
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+    }
+
+    #[test]
+    fn with_size_and_a_zero_grid_axis_leaves_the_cell_size_unknown() {
+        // A pixel size over a grid of unknown width gives no cell width.
+        let (mut state, rx) = state_with_size(&FreminalTerminalSize {
+            width: 0,
+            height: 24,
+            pixel_width: 720,
+            pixel_height: 24 * 17,
+        });
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+    }
+
+    #[test]
+    fn with_size_cell_size_is_replaced_by_the_first_resize() {
+        let (mut state, rx) = state_with_size(&size_80x24_cells_9x17());
+        state.set_win_size(100, 30, 10, 20);
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[16t"),
+            b"\x1b[6;20;10t".to_vec()
+        );
+        assert_eq!(state.win_size(), (100, 30));
+    }
 
     // ── Bounded trace logging ──────────────────────────────────────
 

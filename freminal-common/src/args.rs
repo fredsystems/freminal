@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use clap::Parser;
 
 /// Freminal — a modern terminal emulator written in Rust
-#[derive(Parser, Debug, Clone)]
+///
+/// [`Args::default`] is the command line with nothing set: every field at the
+/// value parsing `freminal` with no arguments produces.
+#[derive(Parser, Debug, Clone, Default, PartialEq, Eq)]
 #[command(name = "freminal", version, about)]
 pub struct Args {
     /// Shell to run (overrides config file and default shell)
@@ -249,5 +252,20 @@ impl Args {
                 Some((key, val))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Args::default()` is the no-flag command line, including after the
+    /// post-processing the binary applies, so a caller that wants "no
+    /// arguments" without going through clap gets the same value.
+    #[test]
+    fn default_equals_parsing_no_arguments() {
+        let parsed = Args::parse_from(["freminal"]);
+        assert_eq!(Args::default(), parsed);
+        assert_eq!(Args::default(), parsed.with_execute_folded());
     }
 }

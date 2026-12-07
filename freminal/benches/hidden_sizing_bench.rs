@@ -1,0 +1,101 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! What does keeping hidden tabs' panes at their real size cost?
+//!
+//! Every frame runs `HiddenSizing::frame`: it computes the grid each hidden
+//! pane would have if its tab were shown now, compares that with the last set
+//! it handed the scheduler, and polls the scheduler. A drag of the window
+//! edge runs it with a changing size, then, once the size settles, reflows
+//! each hidden pane once, a few at a time.
+//!
+//! The group is built on `WindowFixture`'s sibling,
+//! `freminal::gui::window_bench::HiddenSizingFixture`: a real `TabManager`
+//! of PTY-less panes and the real `HiddenSizing`, with an injected clock. The
+//! PTY threads are replaced by storing a snapshot at the grid each dispatched
+//! resize asks for.
+//!
+//! IDs are `<operation>/<tabs>x<panes per tab>`, except `active_grid`, whose
+//! ID is the pane count of the single tab it lays out.
+//!
+//! * `steady/1x1`: one frame with nothing changed and no hidden pane, the
+//!   fixed cost of the call.
+//! * `steady/16x4`: the same frame with 60 hidden panes: the cost every frame
+//!   pays whenever more than one tab is open.
+//! * `drag/16x4`: a whole drag (120 frames at different widths, the settle
+//!   wait, then every hidden pane resized once and answered) over 60 hidden
+//!   panes. The batch size is the machine's (half the cores, 1 to 8), so the
+//!   number of frames the settle phase takes depends on the machine.
+//! * `active_grid/4`: the active tab's grid computation for four panes,
+//!   which the shared grid functions put in every frame's active pane loop.
+
+use std::hint::black_box;
+use std::time::Duration;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use freminal::gui::window_bench::{HiddenSizingFixture, HiddenSizingShape};
+
+fn configure() -> Criterion {
+    Criterion::default()
+        .sample_size(20)
+        .warm_up_time(Duration::from_millis(300))
+        .measurement_time(Duration::from_secs(2))
+        .with_plots()
+}
+
+/// A fixture of `tabs` tabs of `panes_per_tab` panes, settled.
+fn fixture(tabs: usize, panes_per_tab: usize) -> HiddenSizingFixture {
+    let Some(fixture) = HiddenSizingFixture::new(HiddenSizingShape {
+        tabs,
+        panes_per_tab,
+    }) else {
+        panic!("the {tabs}x{panes_per_tab} window must build");
+    };
+    fixture
+}
+
+fn bench_hidden_sizing(c: &mut Criterion) {
+    let mut group = c.benchmark_group("hidden_sizing");
+
+    let mut single = fixture(1, 1);
+    assert!(single.steady_frame().is_none());
+    group.bench_function("steady/1x1", |b| {
+        b.iter(|| black_box(single.steady_frame()));
+    });
+
+    let mut many = fixture(16, 4);
+    assert!(many.steady_frame().is_none());
+    group.bench_function("steady/16x4", |b| {
+        b.iter(|| black_box(many.steady_frame()));
+    });
+
+    // Each drag goes the other way from the last, so every iteration reflows
+    // all 60 hidden panes; a drag that did no work would be reported as the
+    // outcome below, and the assertion would stop the run.
+    group.bench_function("drag/16x4", |b| {
+        b.iter(|| {
+            let Some(outcome) = many.drag() else {
+                panic!("the resize queue must drain");
+            };
+            assert_eq!(outcome.resizes, 60, "one resize per hidden pane");
+            black_box(outcome)
+        });
+    });
+
+    let active = fixture(1, 4);
+    assert!(active.active_grid_cells() > 0);
+    group.bench_function("active_grid/4", |b| {
+        b.iter(|| black_box(active.active_grid_cells()));
+    });
+
+    group.finish();
+}
+
+criterion_group!(
+    name = benches;
+    config = configure();
+    targets = bench_hidden_sizing,
+);
+criterion_main!(benches);

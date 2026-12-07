@@ -186,6 +186,28 @@ Note: `bench_lf_heavy` / `bench_lf_heavy_bce` (4,100 LFs) no longer reach
 capacity since the default scrollback rose to 10,000 (Task 118); they measure
 buffer growth, not eviction. Use the groups above for eviction.
 
+## freminal/benches/hidden_sizing_bench.rs
+
+Hidden-tab sizing keeps every hidden pane at the grid it would have if its tab
+were shown, so each frame computes and compares those grids and a window
+resize reflows each hidden pane once after the size settles. The group drives
+the real `HiddenSizing::frame` through the hidden `window_bench` seam
+(`HiddenSizingFixture`): a `TabManager` of PTY-less panes with an injected
+clock, and a stored snapshot standing in for each PTY thread's answer to a
+resize. Group and IDs:
+
+| Group ID        | ID              | What it isolates                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `hidden_sizing` | `steady/1x1`    | One `HiddenSizing::frame` in which nothing changed, with no hidden pane: the fixed cost of the per-frame call (recency, an empty target scan, a scheduler poll)                                                                                                                                                                                                                                  |
+| `hidden_sizing` | `steady/16x4`   | The same unchanged frame over 16 tabs of 4 panes (60 hidden): target computation for every hidden pane and the comparison with the last set. The cost every frame pays whenever more than one tab is open                                                                                                                                                                                        |
+| `hidden_sizing` | `drag/16x4`     | A whole simulated drag over 60 hidden panes: 120 frames at changing widths, the settle wait, then every dispatched resize answered by a stored snapshot until the queue is empty. Each iteration goes the other way from the last, so every one reflows every hidden pane exactly once. The batch size is the machine's (half the cores, 1 to 8), so the settle frame count is machine-dependent |
+| `hidden_sizing` | `active_grid/4` | The active pane loop's grid computation for one four-pane tab (`tab_pane_layout`, then `pane_content_rect` and `pane_grid` per pane)                                                                                                                                                                                                                                                             |
+
+Read `steady/16x4` as a share of a 16.7 ms frame, and `drag/16x4` as the total
+work of one drag (spread over the drag and the following settle, not a
+per-frame cost). Neither is comparable across machines with a different core
+count without noting the batch size.
+
 ## Where the rest of the policy lives
 
 The before/after capture procedure, the 15% regression threshold,
