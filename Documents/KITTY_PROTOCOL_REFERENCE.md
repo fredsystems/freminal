@@ -1912,6 +1912,18 @@ The placement model as built:
   axis that was derived or natural before the ceiling, never to an explicit `c` or
   `r`. `c=0` and `r=0` mean not specified. `a=p` without `c`/`r` sizes from its
   own crop, offset and the current cell size, not from the transmit.
+- **The extent follows the cell size.** When the cell pixel size changes (a font
+  size or display scale change) the terminal re-derives every real placement's
+  footprint, on the active and the parked screen, with the rule above and the new
+  cell size: a placement with neither `c` nor `r` keeps its native pixel size and
+  covers the cells that size now needs; with only one of them the other axis
+  follows the image's aspect ratio at the new cell size; with both it keeps its
+  cells and stretches over them. The `X`/`Y` offset is clamped to the new cell
+  size minus one, and a scroll clip is converted through pixels and rounded up so
+  a cut-away pixel never returns. Draw, clip, damage, deletes by geometry and the
+  spill row all use the new footprint. Virtual placements are not rescaled (their
+  placeholder cells define them). The given `c` or `r` is kept as the count it was
+  clamped to at the put, not as sent (kitty keeps the sent value).
 - **Cursor.** For `C=0` and a non-relative placement the cursor moves to
   column `x + cols` and row `y + rows` (the row below the placement, the spec's
   rule). A column past the last column becomes 0 on that row. Room is made
@@ -2127,6 +2139,12 @@ Placement model:
   cannot be torn the way cells were). kitty has only its own protocol, so it has
   no such rule; the policy keeps what sixel and iTerm2 users saw before, and a
   kitty placement is never affected. The `d=` targets act on these placements too.
+  On a change of the cell size, which placements follow it is decided by their
+  stored size mode alone: a sixel image, and an iTerm2 image sized `auto`, keep
+  their pixel size and cover the cells that now needs, like a kitty put without
+  `c`/`r`. An iTerm2 image given a width or height in any unit (cells, pixels or
+  percent) keeps the cells it came to, because only those cells are stored, not
+  the unit they were given in.
 - **A placement split by a fold draws only its first contiguous part.** A fold
   between a placement's rows hides the rows below it behind its placeholder line;
   the quad covers only the rows from the first one shown. This is a limitation of

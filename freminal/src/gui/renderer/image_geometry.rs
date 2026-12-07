@@ -414,8 +414,15 @@ fn local_quad(
 ///   aspect ratio makes it. The other axis is anchored at the origin and may
 ///   cover a fraction of a cell more than it, which is what the placement's
 ///   cells round up to.
-/// - `NativePixels` draws it at its own pixel size, whatever the cells measure
-///   now: a crop at the crop's size and an image at its own.
+/// - `NativePixels` draws it at its own pixel size: a crop at the crop's size
+///   and an image at its own.
+///
+/// The footprint the placement stores (`size.cols`, `size.rows`) is the same
+/// rectangle in cells: the terminal re-derives it from the image's pixel size
+/// and the cell size whenever the cell size changes, so the draw, the clip,
+/// the damage and the list all describe one extent. A frame drawn before the
+/// terminal has applied a new cell size is the one place they can differ, and
+/// every quad is clipped to the grid regardless.
 ///
 /// A source with no size (a zero-sized crop or image) falls back to the
 /// placement's cells in every mode but `ExplicitCells`, which needs none.
@@ -471,8 +478,10 @@ fn source_window(crop: Option<SourceCrop>, image: &InlineImage) -> Rect {
 
 /// The part of the placement's rectangle a scroll left showing, relative to
 /// its origin: the rows cut from the top and the bottom are outside it. A side
-/// with no cut is unbounded, so a native-size image taller than its cells (the
-/// cells changed size since it was placed) is not cut where nothing was.
+/// with no cut is unbounded, so a quad is cut only where a scroll cut it: an
+/// image that is not cut is never trimmed to its stored rows, which a
+/// footprint held to the terminal, or a frame drawn just before a new cell
+/// size has reached the terminal, can leave shorter than the picture.
 fn row_clip_window(placement: &ResolvedPlacement, cell: CellPixels) -> Rect {
     let clip = placement.clip;
     let mut window = Rect::UNBOUNDED;

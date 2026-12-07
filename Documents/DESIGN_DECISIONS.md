@@ -2019,6 +2019,32 @@ stable `RowNumber`, so a placement stays on its text through scrollback eviction
   No hot production path drops a full store (pane close and RIS are rare, the alternate-screen
   clear's store is normally empty, every other removal drops one image).
 
+### The extent follows the cell size
+
+A placement's footprint in cells is derived from the cell pixel size when it is made, and the
+renderer draws a placement without `c`/`r` at its image's own pixel size, so a font or display
+scale change used to leave the stored footprint, and with it the damage, the placement list and the
+deletes by geometry, describing a different rectangle from the one drawn. The ruling is that an
+image keeps its native pixel size (as in the spec and kitty) and its covered columns and rows
+follow the cell size, so draw, clip, damage and delete all use one extent.
+
+- **Where it runs.** The buffer knows no cell pixel size, so the PTY thread's handler re-runs the
+  put-time sizing rule over what each placement stores, from `handle_resize` and only when the
+  stored cell size changed. The buffer applies it through one closure-taking method over the
+  placements of the active and both parked screens, so no new message, snapshot field or crate
+  edge exists: the new extent reaches the GUI in the placement list as before. The GUI sends the
+  resize message when the cell size changed even if the grid did not, because that case never
+  reached the terminal otherwise.
+- **Which placements.** The stored size mode alone decides. Without `c`/`r` and with only one of
+  them follow the cell size; with both, and every iTerm2 image given a size in any unit, keep their
+  cells, because the unit the size was given in is not kept. A sixel image and an iTerm2 `auto`
+  image follow it.
+- **Why the put-time rule and not kitty's text.** Re-running it makes an unchanged cell size a
+  fixpoint and keeps put and rescale agreeing; the one difference from kitty (the offset is added
+  only to a derived or natural axis) is the documented one in `KITTY_PROTOCOL_REFERENCE.md`.
+- **Clips.** A scroll clip counts rows, so it is converted through pixels at the old cell height,
+  rounded up and held to the new rectangle: the cut never shrinks.
+
 ### Placeholders are text
 
 A U+10EEEE cell keeps its cluster and SGR colours like any text, so a late diacritic attaches and

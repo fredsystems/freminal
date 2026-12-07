@@ -1044,6 +1044,21 @@ pub struct PendingPaste {
     pub bypass_guard: bool,
 }
 
+/// What a pane's current size has changed to, compared with the size last sent
+/// to its PTY thread ([`ViewState::pane_size_change`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneSizeChange {
+    /// Neither the character grid nor the cell pixel size differs: nothing to
+    /// send.
+    Unchanged,
+    /// The cell pixel size differs and the grid does not (a font or display
+    /// scale change that left the column and row counts alone). The PTY thread
+    /// still has to learn it: what a placement covers depends on it.
+    CellSizeOnly,
+    /// The character grid differs (whatever the cell pixel size did).
+    Grid,
+}
+
 /// Everything here belongs to the render thread only.  The PTY thread never
 /// reads or writes any of these fields.
 ///
@@ -1070,6 +1085,12 @@ pub struct ViewState {
     /// as a resize.  Used to debounce resize events so we only send a new
     /// `InputEvent::Resize` when the size actually changes.
     pub last_sent_size: (usize, usize),
+
+    /// The last cell pixel size `(width, height)` that was sent to the PTY with
+    /// a resize. A change of font size or display scale changes it without
+    /// necessarily changing [`Self::last_sent_size`], so the resize debounce
+    /// compares both ([`Self::pane_size_change`]).
+    pub last_sent_cell_px: (usize, usize),
 
     /// The most-recently pressed key, used to suppress auto-repeat on the
     /// first frame a key is held down.
@@ -1303,6 +1324,7 @@ impl Default for ViewState {
             scroll_offset: 0,
             mouse_position: None,
             last_sent_size: (0, 0),
+            last_sent_cell_px: (0, 0),
             previous_key: None,
             previous_scroll_amount: 0.0,
             immediate_mouse_report: ImmediateMouseReportState::default(),
@@ -1341,6 +1363,38 @@ impl ViewState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    // ── Resize debounce ───────────────────────────────────────────────
+
+    /// How the pane's size, a `grid` of character cells on cells of `cell_px`
+    /// pixels, differs from what was last sent to its PTY thread.
+    #[must_use]
+    pub fn pane_size_change(
+        &self,
+        grid: (usize, usize),
+        cell_px: (usize, usize),
+    ) -> PaneSizeChange {
+        if grid != self.last_sent_size {
+            PaneSizeChange::Grid
+        } else if cell_px != self.last_sent_cell_px {
+            PaneSizeChange::CellSizeOnly
+        } else {
+            PaneSizeChange::Unchanged
+        }
+    }
+
+    /// Record that a resize to `grid` on cells of `cell_px` pixels was sent.
+    pub const fn record_sent_size(&mut self, grid: (usize, usize), cell_px: (usize, usize)) {
+        self.last_sent_size = grid;
+        self.last_sent_cell_px = cell_px;
+    }
+
+    /// Forget what was sent, so the next frame sends the pane's size again
+    /// whatever it is (a layout change that moves every pane).
+    pub const fn forget_sent_size(&mut self) {
+        self.last_sent_size = (0, 0);
+        self.last_sent_cell_px = (0, 0);
     }
 
     // ── Command-block folding (OSC 133) ───────────────────────────────
@@ -1959,6 +2013,69 @@ mod tests {
     use freminal_common::buffer_states::cluster_table::ClusterTable;
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::row_number::RowNumber;
+
+    // ── Resize debounce ────────────────────────────────────────────────
+
+    #[test]
+    fn a_new_pane_has_sent_nothing_so_any_size_is_a_grid_change() {
+        let view = ViewState::new();
+        assert_eq!(
+            view.pane_size_change((80, 24), (8, 16)),
+            PaneSizeChange::Grid
+        );
+    }
+
+    #[test]
+    fn the_size_last_sent_is_unchanged() {
+        let mut view = ViewState::new();
+        view.record_sent_size((80, 24), (8, 16));
+        assert_eq!(
+            view.pane_size_change((80, 24), (8, 16)),
+            PaneSizeChange::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_new_cell_size_on_the_same_grid_is_a_cell_size_change_only() {
+        let mut view = ViewState::new();
+        view.record_sent_size((80, 24), (8, 16));
+        assert_eq!(
+            view.pane_size_change((80, 24), (9, 18)),
+            PaneSizeChange::CellSizeOnly
+        );
+        assert_eq!(
+            view.pane_size_change((80, 24), (8, 17)),
+            PaneSizeChange::CellSizeOnly
+        );
+    }
+
+    #[test]
+    fn a_new_grid_is_a_grid_change_whatever_the_cell_size_did() {
+        let mut view = ViewState::new();
+        view.record_sent_size((80, 24), (8, 16));
+        assert_eq!(
+            view.pane_size_change((81, 24), (8, 16)),
+            PaneSizeChange::Grid
+        );
+        assert_eq!(
+            view.pane_size_change((81, 25), (9, 18)),
+            PaneSizeChange::Grid
+        );
+    }
+
+    #[test]
+    fn forgetting_the_sent_size_resets_the_grid_and_the_cell_size_together() {
+        let mut view = ViewState::new();
+        view.record_sent_size((80, 24), (8, 16));
+        view.forget_sent_size();
+        assert_eq!(view.last_sent_size, (0, 0));
+        assert_eq!(view.last_sent_cell_px, (0, 0));
+        assert_eq!(
+            view.pane_size_change((80, 24), (8, 16)),
+            PaneSizeChange::Grid,
+            "the next frame sends again"
+        );
+    }
 
     // ── Command-block folding ──────────────────────────────────────────
 

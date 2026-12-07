@@ -35,7 +35,7 @@ use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
 use super::terminal::RenderState;
 use super::title_stack::TitleStack;
-use super::view_state::ViewState;
+use super::view_state::{PaneSizeChange, ViewState};
 
 /// Maximum number of completed command blocks retained per pane.
 ///
@@ -302,6 +302,39 @@ pub struct Pane {
 }
 
 impl Pane {
+    /// Tell this pane's PTY thread its size, if it differs from what it was
+    /// last told.
+    ///
+    /// `grid` is the pane's size in character cells and `cell_px` the pixel
+    /// size of one cell. The size is sent as one `InputEvent::Resize` when the
+    /// grid or the cell pixel size changed: a font or display scale change can
+    /// change the cell size and leave the grid alone, and the PTY thread
+    /// re-derives what every placed image covers from the cell size.
+    ///
+    /// Returns what was sent: [`PaneSizeChange::Unchanged`] when nothing was
+    /// (the size had not changed, or the PTY thread is gone and the send
+    /// failed, in which case the size is not recorded and the next frame
+    /// tries again).
+    pub fn send_size_if_changed(
+        &mut self,
+        grid: (usize, usize),
+        cell_px: (usize, usize),
+    ) -> PaneSizeChange {
+        let change = self.view_state.pane_size_change(grid, cell_px);
+        if change == PaneSizeChange::Unchanged {
+            return change;
+        }
+        if let Err(e) = self
+            .input_tx
+            .send(InputEvent::Resize(grid.0, grid.1, cell_px.0, cell_px.1))
+        {
+            tracing::error!("Failed to send resize event for {}: {e}", self.id);
+            return PaneSizeChange::Unchanged;
+        }
+        self.view_state.record_sent_size(grid, cell_px);
+        change
+    }
+
     /// Construct a `Pane` from the channels returned by
     /// [`crate::gui::pty::spawn_pty_tab`] (or by the split-pane spawn
     /// path) and the window's shared `WindowPostRenderer` handle.
@@ -1785,6 +1818,106 @@ mod tests {
     /// Create a dummy pane from a `PaneId` (for use as a `make_pane` closure).
     fn make_dummy(id: PaneId) -> Pane {
         dummy_pane(id, &format!("pane-{id}"))
+    }
+
+    /// A dummy pane whose resize events can be read back.
+    fn pane_with_input_rx(id: PaneId) -> (Pane, Receiver<InputEvent>) {
+        let mut pane = dummy_pane(id, "sizing");
+        let (tx, rx) = crossbeam_channel::unbounded();
+        pane.input_tx = tx;
+        (pane, rx)
+    }
+
+    fn resizes(rx: &Receiver<InputEvent>) -> Vec<(usize, usize, usize, usize)> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::Resize(cols, rows, cell_w, cell_h) => {
+                    Some((cols, rows, cell_w, cell_h))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_first_size_is_sent_as_a_grid_change() {
+        let (mut pane, rx) = pane_with_input_rx(PaneId(1));
+
+        let change = pane.send_size_if_changed((80, 24), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::Grid);
+        assert_eq!(resizes(&rx), vec![(80, 24, 8, 16)]);
+    }
+
+    #[test]
+    fn an_unchanged_grid_and_cell_size_send_nothing() {
+        let (mut pane, rx) = pane_with_input_rx(PaneId(1));
+        pane.send_size_if_changed((80, 24), (8, 16));
+        let _ = resizes(&rx);
+
+        let change = pane.send_size_if_changed((80, 24), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::Unchanged);
+        assert_eq!(resizes(&rx), Vec::new());
+    }
+
+    #[test]
+    fn a_new_cell_size_on_an_unchanged_grid_sends_one_resize_and_is_not_a_grid_change() {
+        let (mut pane, rx) = pane_with_input_rx(PaneId(1));
+        pane.send_size_if_changed((80, 24), (8, 16));
+        let _ = resizes(&rx);
+
+        let change = pane.send_size_if_changed((80, 24), (9, 18));
+
+        assert_eq!(
+            change,
+            PaneSizeChange::CellSizeOnly,
+            "the resize overlay keys on a grid change, not this"
+        );
+        assert_eq!(resizes(&rx), vec![(80, 24, 9, 18)]);
+        // Recorded: the same size again is quiet.
+        assert_eq!(
+            pane.send_size_if_changed((80, 24), (9, 18)),
+            PaneSizeChange::Unchanged
+        );
+        assert_eq!(resizes(&rx), Vec::new());
+    }
+
+    #[test]
+    fn a_new_grid_is_sent_and_reported_as_a_grid_change() {
+        let (mut pane, rx) = pane_with_input_rx(PaneId(1));
+        pane.send_size_if_changed((80, 24), (8, 16));
+        let _ = resizes(&rx);
+
+        let change = pane.send_size_if_changed((70, 24), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::Grid);
+        assert_eq!(resizes(&rx), vec![(70, 24, 8, 16)]);
+    }
+
+    #[test]
+    fn a_pane_whose_size_was_forgotten_sends_again_even_with_the_same_cell_size() {
+        let (mut pane, rx) = pane_with_input_rx(PaneId(1));
+        pane.send_size_if_changed((80, 24), (8, 16));
+        let _ = resizes(&rx);
+
+        pane.view_state.forget_sent_size();
+        let change = pane.send_size_if_changed((80, 24), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::Grid);
+        assert_eq!(resizes(&rx), vec![(80, 24, 8, 16)]);
+    }
+
+    #[test]
+    fn a_failed_send_is_not_recorded_so_the_next_frame_tries_again() {
+        // The default dummy pane's receiver is dropped: every send fails.
+        let mut pane = dummy_pane(PaneId(1), "gone");
+
+        let change = pane.send_size_if_changed((80, 24), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::Unchanged);
+        assert_eq!(pane.view_state.last_sent_size, (0, 0));
+        assert_eq!(pane.view_state.last_sent_cell_px, (0, 0));
     }
 
     #[test]

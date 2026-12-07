@@ -298,7 +298,7 @@ pub(super) fn process_dead_panes(
                 let tab = win.tabs.active_tab_mut();
                 if let Ok(panes) = tab.pane_tree.iter_panes_mut() {
                     for pane in panes {
-                        pane.view_state.last_sent_size = (0, 0);
+                        pane.view_state.forget_sent_size();
                     }
                 }
                 // If the active pane was the one that died, pick a new active pane

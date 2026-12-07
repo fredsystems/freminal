@@ -587,12 +587,12 @@ mod image_layer_order {
             .with_cursor(CursorPresence::Shown)
             .with_explicit_background_cell(7, 1);
         for (col, &z_index) in zs.iter().enumerate() {
-            frame = frame.with_image(SyntheticImage {
+            frame = frame.with_image(SyntheticImage::stretched(
                 z_index,
-                origin: (col, 0),
-                span: (1, 1),
-                rgba: [255, 0, 0, 255],
-            });
+                (col, 0),
+                (1, 1),
+                [255, 0, 0, 255],
+            ));
         }
         frame
     }

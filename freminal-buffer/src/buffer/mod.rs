@@ -79,6 +79,7 @@ mod lifecycle;
 mod lines;
 #[cfg(test)]
 mod placeholder_runs_tests;
+mod placement_rescale;
 #[cfg(test)]
 mod placement_scroll_tests;
 #[cfg(test)]

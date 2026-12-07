@@ -6445,6 +6445,18 @@ were green at review time.
   - **GUI:** it sends `Resize` when the cell pixel size changed even though the grid did not. The
     last-sent cell size is kept beside `last_sent_size`, and the resize overlay keeps today's
     trigger.
+- **Done:** `Buffer::rescale_placements` (new `buffer/placement_rescale.rs`) and the handler's
+  `rescale_placements_to_cell` (new `terminal_handler/placement_rescale.rs`), called from
+  `handle_resize` only when the cell size changed. That includes the first report after the 8×16
+  default. The 136.7 formula re-runs from the stored fields: a fixpoint for all 16 mode, crop and
+  offset combinations, and agreement with a put made at the new cell. `ExplicitCells` is untouched.
+  A stored given axis keeps its clamped value, not the client's raw value (documented difference).
+  Clip cuts convert as `ceil(cut × old_h / new_h)`, held to the rows. GUI:
+  `Pane::send_size_if_changed` returns `Grid`, `CellSizeOnly` or `Unchanged`. Only `Grid` feeds the
+  overlay. `last_sent_cell_px` sits beside `last_sent_size`, whose type is unchanged, and
+  `forget_sent_size` resets both. `row_clip_window`'s leniency stays, because a terminal-clamped
+  footprint can still be shorter than the picture; its comment was reworded. Pixel tests cover
+  shrink, grow and `c`/`r` keep-cells (46 pass). Each mechanism was mutation-checked.
 
 #### 136.C31 — Hidden panes are not re-sized on a cell-size-only change (merge with Task 158)
 

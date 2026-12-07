@@ -34,7 +34,7 @@
 
 use std::collections::HashMap;
 
-use conv2::ConvUtil;
+use conv2::{ConvUtil, ValueFrom};
 
 use super::gl_facade::Gl;
 use super::gl_facade::recording::GlCall;
@@ -216,8 +216,9 @@ pub const MAX_SYNTHETIC_IMAGES: usize = 6;
 /// frame, drawn through the real image path (placement, geometry, texture
 /// upload and layered pass).
 ///
-/// The image is a single RGBA pixel stretched over its cells, so every pixel
-/// it covers reads back as exactly [`Self::rgba`] when it is opaque.
+/// Every pixel the image covers reads back as exactly [`Self::rgba`] when it
+/// is opaque. [`Self::stretched`] is a single pixel stretched over its cells;
+/// a native-size image has a real pixel size and is drawn at it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyntheticImage {
     /// The placement's `z`; it decides the layer
@@ -225,10 +226,43 @@ pub struct SyntheticImage {
     pub z_index: i32,
     /// `(col, row)` of the top-left cell.
     pub origin: (usize, usize),
-    /// `(cols, rows)` the image covers.
+    /// `(cols, rows)` the image covers: the placement's stored footprint.
     pub span: (u32, u32),
     /// The image's colour, straight (non-premultiplied) RGBA.
     pub rgba: [u8; 4],
+    /// The image's pixel size `(width, height)`.
+    pub source_px: (u32, u32),
+    /// How the image fills its span.
+    pub mode: ImageSizeMode,
+}
+
+impl SyntheticImage {
+    /// A single pixel stretched over `span` cells.
+    #[must_use]
+    pub const fn stretched(
+        z_index: i32,
+        origin: (usize, usize),
+        span: (u32, u32),
+        rgba: [u8; 4],
+    ) -> Self {
+        Self {
+            z_index,
+            origin,
+            span,
+            rgba,
+            source_px: (1, 1),
+            mode: ImageSizeMode::ExplicitCells,
+        }
+    }
+
+    /// The image's pixels: [`Self::rgba`] repeated over `source_px`, held to
+    /// at least one pixel.
+    fn pixel_data(&self) -> Vec<u8> {
+        let pixels = usize::value_from(self.source_px.0.max(1))
+            .unwrap_or(1)
+            .saturating_mul(usize::value_from(self.source_px.1.max(1)).unwrap_or(1));
+        self.rgba.repeat(pixels)
+    }
 }
 
 /// A description of one synthetic frame to drive through the headless
@@ -438,10 +472,10 @@ impl ImageScene {
                 image_id,
                 Arc::new(InlineImage {
                     id: image_id,
-                    pixels: Arc::from(image.rgba.to_vec()),
+                    pixels: Arc::from(image.pixel_data()),
                     pixel_format: ImagePixelFormat::Rgba8,
-                    width_px: 1,
-                    height_px: 1,
+                    width_px: image.source_px.0,
+                    height_px: image.source_px.1,
                     frames: Vec::new(),
                     root_gap_ms: 0,
                     animation: AnimationControl::default(),
@@ -458,7 +492,7 @@ impl ImageScene {
                 size: PlacementSize {
                     cols: image.span.0,
                     rows: image.span.1,
-                    mode: ImageSizeMode::ExplicitCells,
+                    mode: image.mode,
                 },
                 source_crop: None,
                 subcell_offset: None,

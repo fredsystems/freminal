@@ -271,6 +271,7 @@ impl TerminalHandler {
         cell_pixel_height: u32,
     ) {
         let (old_width, old_height) = self.win_size();
+        let old_cell = (self.cell_pixel_width, self.cell_pixel_height);
 
         if cell_pixel_width > 0 {
             self.cell_pixel_width = cell_pixel_width;
@@ -287,6 +288,9 @@ impl TerminalHandler {
         // A width change reflows the buffer, which leaves its row translation
         // behind; the handler holds no row numbers, so it only drops it.
         self.discard_reflow_remap();
+        // A new cell size changes how many cells a placement covers; the grid
+        // and the anchors are final now, so the new extents are held to them.
+        self.rescale_placements_to_cell(old_cell);
 
         if self.in_band_resize_enabled == InBandResizeMode::Set
             && (old_width != width || old_height != height)

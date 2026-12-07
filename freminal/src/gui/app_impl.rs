@@ -41,7 +41,7 @@ use super::terminal::cursor_appearance::{
 use super::terminal::input::PaneFocus;
 use super::terminal::key_identity::KeyIdentityTable;
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
-use super::view_state;
+use super::view_state::{self, PaneSizeChange};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
 use super::{FreminalGui, PaneBorderDrag};
@@ -2754,20 +2754,16 @@ impl freminal_windowing::App for FreminalGui {
                     continue;
                 };
 
-                // Debounced resize: only send when char dims changed.
+                // Debounced resize: only send when the char dims or the cell
+                // pixel size changed. A new cell size on an unchanged grid is
+                // sent too: the PTY thread re-derives what each placed image
+                // covers from it. Only a grid change counts toward the resize
+                // overlay.
                 let new_size = (pane_width_chars, pane_height_chars);
-                if new_size != pane.view_state.last_sent_size {
-                    if let Err(e) = pane.input_tx.send(InputEvent::Resize(
-                        pane_width_chars,
-                        pane_height_chars,
-                        font_width,
-                        font_height,
-                    )) {
-                        error!("Failed to send resize event for {pane_id}: {e}");
-                    } else {
-                        pane.view_state.last_sent_size = new_size;
-                        grid_size_changed = true;
-                    }
+                if pane.send_size_if_changed(new_size, (font_width, font_height))
+                    == PaneSizeChange::Grid
+                {
+                    grid_size_changed = true;
                 }
 
                 // Load this pane's snapshot and sync scroll offset.

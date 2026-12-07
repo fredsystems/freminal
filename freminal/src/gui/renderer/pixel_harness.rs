@@ -2206,12 +2206,7 @@ mod image_layer_pixel_tests {
     /// An image of `rgba` at `z` over the explicit cell and the default cell
     /// beside it.
     fn over_both_cells(z_index: i32, rgba: [u8; 4]) -> SyntheticImage {
-        SyntheticImage {
-            z_index,
-            origin: EXPLICIT_CELL,
-            span: (2, 1),
-            rgba,
-        }
+        SyntheticImage::stretched(z_index, EXPLICIT_CELL, (2, 1), rgba)
     }
 
     fn cell_size(frame: &PixelFrame) -> (u32, u32) {
@@ -2400,18 +2395,13 @@ mod image_layer_pixel_tests {
     fn all_three_layers_stack_and_a_cursor_only_frame_draws_them_alike() {
         let frame = base()
             .with_image(over_both_cells(BELOW_BACKGROUND, RED))
-            .with_image(SyntheticImage {
-                z_index: BELOW_TEXT,
-                origin: (0, 0),
-                span: (1, 1),
-                rgba: GREEN,
-            })
-            .with_image(SyntheticImage {
-                z_index: ABOVE_TEXT,
-                origin: DEFAULT_CELL,
-                span: (1, 1),
-                rgba: BLUE,
-            });
+            .with_image(SyntheticImage::stretched(BELOW_TEXT, (0, 0), (1, 1), GREEN))
+            .with_image(SyntheticImage::stretched(
+                ABOVE_TEXT,
+                DEFAULT_CELL,
+                (1, 1),
+                BLUE,
+            ));
         let Some(full) = super::tests::capture_or_skip(&frame, "image-layers-full") else {
             return;
         };
@@ -2425,5 +2415,188 @@ mod image_layer_pixel_tests {
             Some(0),
             "the cursor-only frame must draw every layer as the full frame does"
         );
+    }
+}
+
+/// A native-size image is drawn at its own pixel size, and the cells the
+/// terminal says it covers are the cells that pixel rectangle lies in, after a
+/// change of the cell size.
+///
+/// Each case drives a real emulator: an image is displayed on cells of one
+/// size, the cells change to the harness's cell size, and the placement the
+/// emulator then publishes (its extent) is what the frame is drawn from.
+#[cfg(test)]
+mod native_image_cell_size_pixel_tests {
+    use freminal_terminal_emulator::ImageSizeMode;
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+
+    use super::super::headless::{CursorPresence, SyntheticFrame, SyntheticImage};
+    use super::{PixelFrame, capture};
+
+    const COLS: usize = 10;
+    const ROWS: usize = 8;
+    /// The cell the image's top-left sits in.
+    const ORIGIN: (usize, usize) = (1, 1);
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const ABOVE_TEXT: i32 = 0;
+
+    fn base() -> SyntheticFrame {
+        SyntheticFrame::new(COLS, ROWS).with_cursor(CursorPresence::Hidden)
+    }
+
+    fn cell_of(bare: &PixelFrame) -> (u32, u32) {
+        (
+            bare.width / u32::try_from(COLS).unwrap(),
+            bare.height / u32::try_from(ROWS).unwrap(),
+        )
+    }
+
+    /// `bytes` zero bytes, base64 encoded.
+    fn base64_zeros(bytes: usize) -> String {
+        let tail = match bytes % 3 {
+            0 => "",
+            1 => "AA==",
+            _ => "AAA=",
+        };
+        format!("{}{tail}", "AAAA".repeat(bytes / 3))
+    }
+
+    /// The `(cols, rows)` a terminal that placed an image of `image_px` pixels
+    /// (with `keys` added to the put) on cells of `old_cell` pixels has for it
+    /// after the cells become `new_cell`, and the same before.
+    fn extents(
+        image_px: (u32, u32),
+        keys: &str,
+        old_cell: (u32, u32),
+        new_cell: (u32, u32),
+    ) -> ((u32, u32), (u32, u32)) {
+        let to_usize = |n: u32| usize::try_from(n).unwrap();
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(COLS, ROWS, to_usize(old_cell.0), to_usize(old_cell.1));
+        // The put starts at the cursor: move it to the origin cell.
+        emu.handle_incoming_data(format!("\x1b[{};{}H", ORIGIN.1 + 1, ORIGIN.0 + 1).as_bytes());
+        let payload = base64_zeros(to_usize(image_px.0) * to_usize(image_px.1) * 4);
+        let put = format!(
+            "\x1b_Ga=T,f=32,s={},v={},i=1,q=2{keys};{payload}\x1b\\",
+            image_px.0, image_px.1
+        );
+        emu.handle_incoming_data(put.as_bytes());
+
+        let extent = |emu: &mut TerminalEmulator| {
+            let snap = emu.build_snapshot();
+            let placements = snap.image_placements();
+            assert_eq!(placements.len(), 1, "the image is placed");
+            let placement = &placements[0];
+            assert_eq!(
+                (
+                    placement.origin_col,
+                    placement.origin_row.rows_after(snap.row_number_at(0))
+                ),
+                (i64::try_from(ORIGIN.0).unwrap(), Some(ORIGIN.1),),
+                "the image sits at the origin cell"
+            );
+            (placement.size.cols, placement.size.rows)
+        };
+        let before = extent(&mut emu);
+        let _ = emu.set_win_size(COLS, ROWS, to_usize(new_cell.0), to_usize(new_cell.1));
+        let after = extent(&mut emu);
+        (before, after)
+    }
+
+    /// Whether every pixel of the rectangle `[x0, x0 + w) x [y0, y0 + h)` of
+    /// `frame` is [`RED`].
+    fn filled(frame: &PixelFrame, (x0, y0): (u32, u32), (w, h): (u32, u32)) -> bool {
+        (y0..y0 + h).all(|y| (x0..x0 + w).all(|x| frame.pixel(x, y) == Some(RED)))
+    }
+
+    fn origin_px(cell: (u32, u32)) -> (u32, u32) {
+        (
+            u32::try_from(ORIGIN.0).unwrap() * cell.0,
+            u32::try_from(ORIGIN.1).unwrap() * cell.1,
+        )
+    }
+
+    /// A native image of 2.5 x 1.5 cells, drawn from the extent the terminal
+    /// derives once its cells have become the harness's, after they were
+    /// `old_cell`: it is drawn at its pixel size, nothing beyond it is drawn,
+    /// and its pixel rectangle ends inside the last cell of the extent.
+    fn native_image_follows_the_cell_size(old_cell_of: impl Fn((u32, u32)) -> (u32, u32)) {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "native-cell-size-bare") else {
+            return;
+        };
+        let cell = cell_of(&bare);
+        let image_px = (cell.0 * 5 / 2, cell.1 * 3 / 2);
+        let old_cell = old_cell_of(cell);
+
+        let (before, after) = extents(image_px, "", old_cell, cell);
+
+        let expected = (image_px.0.div_ceil(cell.0), image_px.1.div_ceil(cell.1));
+        assert_eq!(expected, (3, 2), "premise: 2.5 x 1.5 cells span 3 x 2");
+        assert_eq!(after, expected, "the extent follows the new cell size");
+        assert_ne!(before, after, "premise: the cells did change the extent");
+
+        let frame = base().with_image(SyntheticImage {
+            z_index: ABOVE_TEXT,
+            origin: ORIGIN,
+            span: after,
+            rgba: RED,
+            source_px: image_px,
+            mode: ImageSizeMode::NativePixels,
+        });
+        let drawn = capture(&frame).expect("capture");
+
+        let (x0, y0) = origin_px(cell);
+        assert!(
+            filled(&drawn, (x0, y0), image_px),
+            "the image is drawn at its own pixel size"
+        );
+        assert_eq!(
+            drawn.pixel(x0 + image_px.0, y0),
+            bare.pixel(x0 + image_px.0, y0),
+            "nothing is drawn right of the image"
+        );
+        assert_eq!(
+            drawn.pixel(x0, y0 + image_px.1),
+            bare.pixel(x0, y0 + image_px.1),
+            "nothing is drawn below the image"
+        );
+        // One region: the rectangle drawn ends inside the last cell the
+        // extent names, so damage over those cells covers every drawn pixel.
+        assert!(image_px.0 <= after.0 * cell.0 && image_px.0 > (after.0 - 1) * cell.0);
+        assert!(image_px.1 <= after.1 * cell.1 && image_px.1 > (after.1 - 1) * cell.1);
+    }
+
+    /// The cells shrank (they were twice the size): the image covers more.
+    #[test]
+    fn a_native_image_covers_more_cells_after_the_cells_shrink() {
+        native_image_follows_the_cell_size(|cell| (cell.0 * 2, cell.1 * 2));
+    }
+
+    /// The cells grew (they were half the size): the image covers fewer.
+    #[test]
+    fn a_native_image_covers_fewer_cells_after_the_cells_grow() {
+        native_image_follows_the_cell_size(|cell| (cell.0 / 2, cell.1 / 2));
+    }
+
+    /// An image given both `c` and `r` keeps its cells and stretches over them
+    /// whatever the cells measure.
+    #[test]
+    fn an_image_with_c_and_r_keeps_its_cells_and_stretches_over_them() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "explicit-cell-size-bare") else {
+            return;
+        };
+        let cell = cell_of(&bare);
+        let image_px = (cell.0 * 5 / 2, cell.1 * 3 / 2);
+
+        let (before, after) = extents(image_px, ",c=3,r=2", (cell.0 * 2, cell.1 * 2), cell);
+
+        assert_eq!((before, after), ((3, 2), (3, 2)));
+        let frame = base().with_image(SyntheticImage::stretched(ABOVE_TEXT, ORIGIN, after, RED));
+        let drawn = capture(&frame).expect("capture");
+        let (x0, y0) = origin_px(cell);
+        let (w, h) = (after.0 * cell.0, after.1 * cell.1);
+        assert!(filled(&drawn, (x0, y0), (w, h)));
+        assert_eq!(drawn.pixel(x0 + w, y0), bare.pixel(x0 + w, y0));
+        assert_eq!(drawn.pixel(x0, y0 + h), bare.pixel(x0, y0 + h));
     }
 }
