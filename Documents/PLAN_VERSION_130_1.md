@@ -5923,6 +5923,46 @@ report; the user decides). Three more rows passed once and failed once
 | `shaping_crossframe/shape_visible_identical_redraw`                               | 8.21 µs [8.08 µs, 8.35 µs] | 8.88 µs [8.74 µs, 8.99 µs] | +8.19%  | +7.44%   | OVER          |
 | `shaping_crossframe/shape_visible_scroll_by_one_line`                             | 204 µs [203 µs, 206 µs]    | 211 µs [211 µs, 213 µs]    | +3.38%  | +4.96%   |               |
 
+#### 136.20a — Profile the over-gate rows (attribution)
+
+Orchestrator ruling 2026-12-07 (the user's standing pattern): trim, re-measure, report; the user
+decides on any row that remains. Scope: no source change; `perf` against the prebuilt criterion
+binaries of both worktrees (`--profile-time`), per regressed group: the 12 confirmed rows and the 3
+that failed one pass. May run while other lanes work (attribution, not the gate). Deliverable: per
+row, the functions that gained (self and inclusive %, instructions per iteration where `perf stat`
+is usable), the source change responsible, and a proposed fix with no behaviour change. The task
+lead turns each proposed fix into a numbered 136.20 fix subtask (one commit each); then all 15 rows
+are re-captured in a quiet slot (two interleaved passes, base worktree unchanged) and reported
+against the 5% gate with the residual per row.
+
+**136.20a done.** Profiles (frame-pointer builds of both worktrees' bench binaries; raw data under
+`target/bench136/profile/` in each worktree) give five causes and two noise rows:
+
+| Cause | Rows | Fix subtask |
+| ----- | ---- | ----------- |
+| A: `flatten_row` tests every non-continuation cell for U+10EEEE through an out-of-line `is_placeholder` (136.12a/b) | `bs_dirty`, `dirty_mixed`, `10k_scrollback_dirty`, `after_feed_mixed`; part of `dirty_cjk`, `dirty_combining` | 136.20b |
+| B: a clean snapshot clones and drops two more cached `Arc`s (`image_placements`, `image_placeholder_runs`) | the three clean rows | 136.20c |
+| C: animation clocks keyed by the derived-`Hash` `ImageKey` (two SipHash writes per key) | `image_animation_tick` | 136.20d |
+| D: the routine drops the whole 257-image store inside the timed region, and `Arc<InlineImage>` adds a third allocation per image (the insert itself is 24× faster) | `image_store_insert_at_quota` | 136.20e |
+| E: text over images now grows empty rows cell by cell (placements are no longer cells) | `text_over_images` | 136.20f |
+| Noise: no changed code on the measured path (ASCII cache hit), atomics-bound loop with identical layout; `partial_dirty`'s variance is its own setup | `shape_visible_cache_hit`, `identical_redraw`, `partial_dirty` | re-measured only |
+
+Fix subtasks, one commit each, no behaviour change, tests unchanged or added:
+
+- **136.20b:** `flatten.rs`'s `is_placeholder_cell` returns early unless the cell is `Utf8` or
+  `Cluster` (U+10EEEE is four UTF-8 bytes); `is_placeholder` becomes `#[inline]` and tests the
+  first byte `0xF4` before the four-byte compare.
+- **136.20c:** the snapshot's `image_placements`, `image_placeholder_runs` and `images` become
+  `Option`s that are `None` when empty (no refcount, no allocation on an image-free snapshot), read
+  through slice/map accessors; the images map stays uncached (an edited image's `Arc` changes without
+  a placements-generation change).
+- **136.20d:** `ImageKey`'s `Hash` feeds one `write_u64` (the id with the screen folded into the top
+  bit); `Eq` unchanged.
+- **136.20e:** `InlineImage.pixels` (and frame pixels) become `Arc<[u8]>`, removing one allocation
+  and free per image (production fix; no bench-method change).
+- **136.20f:** `Row::insert_clusters_with_limit` reserves the destination length once before its
+  cluster loop.
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"
