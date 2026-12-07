@@ -9320,6 +9320,11 @@ Scope: `freminal/benches/render_loop_bench.rs`, the `window_bench` seam in `app_
 window with empty channels) and `drain_window_commands_reports` (16 queued reports). Baseline
 captured at the orchestrator's GO only.
 
+Done: `DrainFixture` (`window_bench.rs`; `drain_frame(window_id, queued_per_pane)` times only
+the drain call inside an egui pass; the id is passed in because `WindowId::for_test` exists
+only with `test-utils`), IDs `drain_window_commands_steady` / `drain_window_commands_reports`
+in `damage_decision`, catalog row. Baseline pending GO. Found: 157.C1.
+
 #### 157.4 — GUI: `ViewportFacts` / `ViewportEffects` and the frameless pass
 
 Scope: `freminal/src/gui/{rendering.rs, frame_drain.rs, app_impl.rs, window.rs,
@@ -9339,6 +9344,16 @@ the windowing layer says unfocused; the reply bound is unchanged (replies still 
 
 Scope: `Documents/DESIGN_DECISIONS.md` (a short "frames withheld from hidden windows" entry),
 `freminal-windowing` crate docs for the hook, this plan. Then the maintainer runs 157.1 after.
+
+#### Cleanup entries
+
+- **157.C1** (nit) — `window_bench.rs`'s new `tab_manager_of` repeats the tab-and-split loop
+  in `HiddenSizingFixture::new`. Surface: 157.3. Impact: two copies of fixture construction
+  that can drift. Fix: `HiddenSizingFixture::new` builds its `TabManager` through
+  `tab_manager_of` (S, `window_bench.rs` only). Verification: the `window_bench` tests and
+  `cargo bench --no-run`; the `hidden_sizing` bench IDs are unchanged. Scheduled: after 157.4,
+  before the final review (it touches the seam 157.4's after-capture uses, so not between the
+  two captures).
 
 ## Task 158 — Hidden tabs are kept at their real size (first tab-switch flash)
 
