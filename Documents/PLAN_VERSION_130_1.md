@@ -7278,6 +7278,9 @@ What: a ranked list of causes with measured shares, laptop results included, and
 Phase 2 fix list with estimated gains and risks. Stop: the maintainer rules on the fix list,
 then Phase 2 is decomposed.
 
+Carried into Phase 2 from Task 158 (include when Phase 2 is decomposed): 158.C3 (hidden tabs with
+their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates per frame).
+
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
 **Goal.** A program waiting for a reply from freminal (a terminal query answer, or anything
@@ -7683,6 +7686,86 @@ total (the reflows themselves run on the panes' PTY threads, K at a time).
 
 Every `158.CN` scheduled to Task 158 is executed here before the final review.
 
+**Done (2026-12-07).** 158.C2 (`34f2625c`) and 158.C4 (`d34927ae`); C1, C5 and C6 were fixed in
+158.2, 158.6 and right after 158.5b. C3 and C8 go to Task 156 Phase 2, C7 and C9 to Task 159.
+
+#### 158.9 — Final-review fixes
+
+The final adversarial review of `3ae7bca8..b0192435` (2026-12-07) reported R1–R18; dispositions:
+
+| Finding                                        | Disposition                               |
+| ---------------------------------------------- | ----------------------------------------- |
+| R1 hidden panes checked against their own zoom | fixed in 158.9a                           |
+| R2 K is per window, not app-wide               | fixed in 158.9a                           |
+| R3 first frame's central rect may not be final | fixed in 158.9a                           |
+| R4 rescheduled entries missing in target tasks | Task 156 pointer added; Task 159 at merge |
+| R5 branch `MASTER_PLAN.md` stale               | orchestrator's merge step                 |
+| R6 158.6 commit message lacks the hand check   | accepted deviation, details in 158.6 note |
+| R7 key ignores a reset `last_sent`             | fixed in 158.9a                           |
+| R8 `spawn_grid` disagrees on a zero axis       | fixed in 158.9b                           |
+| R9 three comments on `(0, 0)` resets are stale | fixed in 158.9a                           |
+| R10 runtime layout keeps old sizing state      | fixed in 158.9a                           |
+| R11 per-frame allocation                       | 158.C8, Task 156 Phase 2                  |
+| R12 fallback error log repeats per hidden pane | fixed in 158.9a                           |
+| R13 no test of the `central_body` call site    | 158.C9, Task 159                          |
+| R14 `Args` built field by field in a test      | fixed in 158.9b                           |
+| R15 plan layout                                | fixed (entries reordered, 158.8 note)     |
+| R16 a non-answering pane holds a slot for 1 s  | contract behaviour; documented in 158.9a  |
+| R17 dead channel logs an error per resize      | fixed in 158.9a                           |
+| R18 font and ppp changes wait out the settle   | maintainer-specified; no change           |
+
+##### 158.9a — Hidden sizing review fixes (R1, R2, R3, R7, R9, R10, R12, R16, R17)
+
+Scope: `freminal/src/gui/hidden_sizing.rs`, `freminal/src/gui/hidden_resize.rs`,
+`freminal/src/gui/app_impl.rs` (the `frame` call and the R9 comment), `freminal/src/gui/window.rs`
+(R9 comments), `freminal/src/gui/layout_ops.rs` (R10), `freminal/src/gui/app_impl/window_bench.rs`
+(seam updates for the new signature). What:
+
+- R1: a hidden tab is measured at its active pane's effective font size (as `central_body` measures
+  a shown tab); the whole tab is skipped when that differs from `fonts.active` (158.C3 still
+  applies to such tabs). Tests: a two-pane hidden tab whose active pane is zoomed is not targeted
+  at all; one whose active pane is unzoomed and sibling zoomed is fully targeted.
+- R2: the batch is app-wide. `HiddenResizeScheduler::poll` takes the number of free slots from
+  the caller (`free_slots: usize`, replacing the internal `k - in_flight` computation) and
+  exposes `in_flight_len`; `HiddenSizing::frame` takes `other_windows_in_flight: usize` and passes
+  `batch_limit - (own in flight + other windows')`, saturating. `central_body` sums
+  `hidden_sizing.in_flight_len()` over `self.windows` (the current window is removed from the map
+  while it draws). Tests: two `HiddenSizing`s sharing a budget of K never exceed K together.
+- R3: startup sizing waits for a stable layout: `HiddenLayoutState::NeverLaidOut` →
+  `FirstSeen { geometry, since: Instant }` on the first frame (no retarget); a later frame
+  retargets `Immediate` when its geometry equals the stored one, and otherwise stores the new
+  geometry (keeping `since`). Bound (orchestrator ruling 2026-12-07): once `SETTLE_DELAY` has
+  passed since `since` without two equal frames, the frame retargets `Settle` instead, so a window
+  whose layout never stabilises is still sized by the ordinary settle path. Tests: a frame-1
+  geometry that changes on frame 2 (pending window geometry) dispatches only at the frame-2 grid,
+  once; a geometry that changes every frame still gets every hidden pane sized once, after the
+  settle, at the final grid.
+- R7: the key includes each target's `last_sent`, so a reset to `(0, 0)` re-queues the pane.
+  Test: resetting a hidden pane's `last_sent_size` with an unchanged target re-sends it once.
+- R9: correct the comments at `window.rs` (the `resize_is_genuine` doc and the overlay comment)
+  and `app_impl.rs` (resize overlay) that say new tabs and splits reset `last_sent_size`.
+- R10: `apply_layout_to_window` resets `win.hidden_sizing` to `HiddenSizing::new()` when it
+  replaces the tabs.
+- R12: `frame` returns early (no targets, no retarget, still polls) when `logical_char_w` or
+  `logical_char_h` is not finite and positive.
+- R16: document in `hidden_resize.rs` that a pane that never reports its grid (DECCOLM, a held
+  synchronized update) holds its slot for `IN_FLIGHT_TIMEOUT`, per the design.
+- R17: a send that fails because the channel is disconnected logs at `debug` (the pane is dead and
+  is reaped by the dead-pane drain); other failures stay at `error`.
+
+Verification: as 158.2, plus `cargo bench --no-run -p freminal`. Prohibitions: no change outside
+scope; no damage triggers; no `bool` fields or parameters.
+
+##### 158.9b — Spawn-grid fallback and `Args::default` (R8, R14)
+
+Scope: `freminal/src/gui/pty.rs`, `freminal-common/src/args.rs`,
+`freminal-terminal-emulator/src/interface.rs` (test helper). What: R8: `spawn_grid` is `(0, 0)`
+when either axis of `initial_size` is 0 (the model then starts at the default grid, so nothing
+matching has been sent); test. R14: `Args` derives (or implements) `Default` with every field at
+its no-flag value, with a test that `Args::default()` equals parsing `["freminal"]` (in
+`freminal-common`, where clap is available); `interface.rs`'s `empty_args()` becomes
+`Args::default()`. Verification: as 158.2. Prohibitions: no CLI behaviour change.
+
 #### 158.C1 — A pane reports no cell size until it is first shown
 
 Surface: 158.1 audit. Impact: `cell_size_knowledge` starts `Unknown`
@@ -7708,6 +7791,17 @@ spawns at the window grid, not 100×100. Scheduled: 158.8, after 158.5.
 (cell size over the scale factor the frame published for the active pane, gutter as the frame
 computes it), else `compute_initial_size` over the last known inner size, else the default; five
 tests.
+
+#### 158.C3 — Hidden panes with their own font zoom are not pre-sized
+
+Surface: decision D2 (2026-12-07). Impact: a hidden pane whose effective font size
+(`view_state.effective_font_size`) differs from the active tab's keeps today's behaviour: its
+first show draws the stale grid for one frame and then reflows (the flash, for zoomed tabs only).
+Scope of fix: the 158.5 scheduler's target computation, `FontManager` (cell metrics for a size
+other than the current one, without rebuilding the atlas). Approach: measure the cell size for
+each distinct effective font size among hidden panes and compute their grids with it. Verification:
+a hidden tab zoomed to a different size has its real grid before first show. Scheduled: Task 156
+Phase 2 (maintainer ruling 2026-12-07).
 
 #### 158.C4 — Copies of the detached test pane constructor
 
@@ -7771,16 +7865,25 @@ reads the 158.6 spawn recorder. Approach: a harness that builds windows without 
 either constant. Scheduled: Task 159 — use 137.5's ShowHarness if Task 137 has merged by then,
 otherwise a window-creation seam.
 
-#### 158.C3 — Hidden panes with their own font zoom are not pre-sized
+#### 158.C8 — Hidden-tab sizing allocates every frame
 
-Surface: decision D2 (2026-12-07). Impact: a hidden pane whose effective font size
-(`view_state.effective_font_size`) differs from the active tab's keeps today's behaviour: its
-first show draws the stale grid for one frame and then reflows (the flash, for zoomed tabs only).
-Scope of fix: the 158.5 scheduler's target computation, `FontManager` (cell metrics for a size
-other than the current one, without rebuilding the atlas). Approach: measure the cell size for
-each distinct effective font size among hidden panes and compute their grids with it. Verification:
-a hidden tab zoomed to a different size has its real grid before first show. Scheduled: Task 156
-Phase 2 (maintainer ruling 2026-12-07).
+Surface: final review R11. Impact: with more than one tab open each frame allocates the target
+list, a layout and grid vector per hidden tab, and the key; measured at 1.35 µs per frame for 16
+tabs × 4 panes (0.008% of a frame), so no user-visible cost. Scope of fix: `hidden_sizing.rs`.
+Approach: a zero-allocation fast path (compare geometry and a walk of `(tab, pane)` ids against
+the stored key before building targets). Verification: `hidden_sizing/steady/16x4` drops and
+behaviour tests still pass. Scheduled: Task 156 Phase 2 (steady-load CPU), as an input to its fix
+list; dropping it needs that task's measured reason.
+
+#### 158.C9 — No test of the `central_body` call site of hidden sizing
+
+Surface: final review R13. Impact: the hidden-sizing tests drive a copy of the active pane loop;
+nothing tests that `central_body` calls `HiddenSizing::frame` after that loop with the same
+central rect, metrics and font sizes. Scope of fix: a frame-level test. Approach: the same
+window harness as 158.C7 (137.5's `ShowHarness` if Task 137 has merged, otherwise a
+window-creation seam), running two frames with a hidden tab and asserting its resize. Verification:
+the test fails if the call moves before the loop or is given another rect. Scheduled: Task 159,
+with 158.C7.
 
 Decisions (raised at decomposition 2026-12-06, ruled by the maintainer 2026-12-07):
 
@@ -7789,6 +7892,12 @@ Decisions (raised at decomposition 2026-12-06, ruled by the maintainer 2026-12-0
   first laid-out frame (`Immediate` retarget, no settle delay, K-batched, before any switch is
   possible); the PTY keeps spawning at the whole-window grid (the shell sees one early `SIGWINCH`,
   as the active tab already does). The spawn-time split-rect alternative was not taken.
+  Refined in 158.9a (final review R3, orchestrator ruling 2026-12-07): sizing runs on the first
+  frame whose layout equals the previous frame's (normally frame 2), because frame 1 can lay out
+  before a restored window geometry or a tiling window manager's resize applies; a layout that
+  never stabilises falls back to the settle path after `SETTLE_DELAY`.
 - **D2 (per-tab zoom), ruled.** A hidden pane with its own font zoom has a different cell size,
   and the font manager measures one size at a time. Such panes are not pre-sized and keep
-  resizing on first show; recorded as 158.C3, scheduled to Task 156 Phase 2.
+  resizing on first show; recorded as 158.C3, scheduled to Task 156 Phase 2. (158.9a, R1: a tab is drawn at its
+  active pane's zoom, so the test is per tab: a hidden tab whose active pane's effective size
+  differs from the shown tab's is skipped whole.)
