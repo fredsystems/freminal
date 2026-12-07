@@ -318,7 +318,7 @@ mod harness {
     fn an_open_or_accepted_vector_without_expected_bytes_passes() {
         let open = [OpenQuestion {
             id: "T1",
-            question: "Q12",
+            question: "Q15",
             candidates: "",
             today_bytes: b"a",
         }];
@@ -412,7 +412,7 @@ mod harness {
             },
             OpenQuestion {
                 id: "T4",
-                question: "Q12",
+                question: "Q15",
                 candidates: "",
                 today_bytes: b"a",
             },

@@ -70,6 +70,11 @@
 //! (a release that happened outside the window). The transition function,
 //! [`next_sides`], is pure over plain data so every rule is unit-testable
 //! without a winit `KeyEvent`, which cannot be constructed outside winit.
+//!
+//! Hyper and Meta are tracked the same way but have no aggregate to reconcile
+//! against: winit's modifier state has no such modifiers, so they are known
+//! only from their own key events. They clear on release and on focus loss,
+//! and a `ModifiersChanged` never touches them.
 
 use winit::event::{Modifiers, WindowEvent};
 use winit::keyboard::{
@@ -206,7 +211,12 @@ impl ModifierSide {
     }
 }
 
-/// Per-side state of the four modifiers a keyboard protocol distinguishes.
+/// Per-side state of the modifiers a keyboard protocol distinguishes.
+///
+/// Shift, Control, Alt and Super are also reported by winit's aggregate
+/// modifier state, which reconciles them. Hyper and Meta are not: winit's
+/// aggregate has no such modifiers, so they are known only from their own key
+/// events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SideModifiers {
     /// Shift keys.
@@ -217,6 +227,11 @@ pub struct SideModifiers {
     pub alt: ModifierSide,
     /// Super (Windows, Command) keys.
     pub super_key: ModifierSide,
+    /// Hyper keys. Tracked from key events only; the aggregate never reports
+    /// them, so a modifier-state change neither sets nor clears this.
+    pub hyper: ModifierSide,
+    /// Meta keys. Tracked from key events only, like [`Self::hyper`].
+    pub meta: ModifierSide,
 }
 
 impl SideModifiers {
@@ -226,6 +241,8 @@ impl SideModifiers {
             SideKind::Control => self.control,
             SideKind::Alt => self.alt,
             SideKind::Super => self.super_key,
+            SideKind::Hyper => self.hyper,
+            SideKind::Meta => self.meta,
         }
     }
 
@@ -235,6 +252,8 @@ impl SideModifiers {
             SideKind::Control => self.control = side,
             SideKind::Alt => self.alt = side,
             SideKind::Super => self.super_key = side,
+            SideKind::Hyper => self.hyper = side,
+            SideKind::Meta => self.meta = side,
         }
         self
     }
@@ -254,10 +273,19 @@ enum SideKind {
     Control,
     Alt,
     Super,
+    Hyper,
+    Meta,
 }
 
 impl SideKind {
-    const ALL: [Self; 4] = [Self::Shift, Self::Control, Self::Alt, Self::Super];
+    const ALL: [Self; 6] = [
+        Self::Shift,
+        Self::Control,
+        Self::Alt,
+        Self::Super,
+        Self::Hyper,
+        Self::Meta,
+    ];
 
     /// Classify by the logical key, not the physical code, so a remapped key
     /// follows what it acts as. `AltGraph` is deliberately not [`Self::Alt`]:
@@ -269,21 +297,28 @@ impl SideKind {
             Key::Named(NamedKey::Control) => Some(Self::Control),
             Key::Named(NamedKey::Alt) => Some(Self::Alt),
             Key::Named(NamedKey::Super) => Some(Self::Super),
+            Key::Named(NamedKey::Hyper) => Some(Self::Hyper),
+            Key::Named(NamedKey::Meta) => Some(Self::Meta),
             _ => None,
         }
     }
 
-    fn held_in(self, aggregate: ModifiersState) -> bool {
+    /// Whether `aggregate` says this modifier is held, or `None` when the
+    /// aggregate does not report this modifier at all (Hyper and Meta): there
+    /// is then nothing to reconcile the tracked state against.
+    fn held_in_aggregate(self, aggregate: ModifiersState) -> Option<bool> {
         match self {
-            Self::Shift => aggregate.shift_key(),
-            Self::Control => aggregate.control_key(),
-            Self::Alt => aggregate.alt_key(),
-            Self::Super => aggregate.super_key(),
+            Self::Shift => Some(aggregate.shift_key()),
+            Self::Control => Some(aggregate.control_key()),
+            Self::Alt => Some(aggregate.alt_key()),
+            Self::Super => Some(aggregate.super_key()),
+            Self::Hyper | Self::Meta => None,
         }
     }
 
     /// The side a physical key code names for this modifier, if it is one of
-    /// this modifier's own keys.
+    /// this modifier's own keys. Hyper and Meta have a single physical code
+    /// each, which names no side; their side comes from the key location.
     const fn side_of_code(self, code: KeyCode) -> Option<KeySide> {
         match (self, code) {
             (Self::Shift, KeyCode::ShiftLeft)
@@ -362,14 +397,15 @@ pub enum SideTrackerEvent<'a> {
 /// The per-side state after `event`, given the state before it.
 ///
 /// - A key event sets (press) or clears (release) that key's side; a repeat
-///   changes nothing; a key that is not Shift, Control, Alt or Super changes
-///   nothing.
+///   changes nothing; a key that is not Shift, Control, Alt, Super, Hyper or
+///   Meta changes nothing.
 /// - `ModifiersChanged` clears a modifier whose aggregate is false (a release
 ///   that happened outside the window), never invents a side, marks a
 ///   modifier held with no known side as [`ModifierSide::Unknown`], and where
 ///   the platform reports pressed sides (macOS) takes them. A reporting
 ///   platform is authoritative: a held modifier it names no side for becomes
-///   `Unknown` rather than keeping the side it carried.
+///   `Unknown` rather than keeping the side it carried. Hyper and Meta are
+///   not in the aggregate, so it leaves them exactly as they are.
 /// - Focus loss clears everything; focus gain is not an input at all.
 pub fn next_sides(current: SideModifiers, event: &SideTrackerEvent<'_>) -> SideModifiers {
     match *event {
@@ -398,8 +434,11 @@ pub fn next_sides(current: SideModifiers, event: &SideTrackerEvent<'_>) -> SideM
             aggregate,
             platform,
         } => SideKind::ALL.iter().fold(current, |sides, &kind| {
+            let Some(held) = kind.held_in_aggregate(aggregate) else {
+                return sides;
+            };
             let before = sides.get(kind);
-            let after = if kind.held_in(aggregate) {
+            let after = if held {
                 match platform {
                     PlatformSides::Reported(reported) => match reported.get(kind) {
                         side @ (ModifierSide::Left | ModifierSide::Right | ModifierSide::Both) => {
@@ -461,6 +500,8 @@ fn platform_sides(modifiers: Modifiers) -> PlatformSides {
             control: pressed_pair(modifiers.lcontrol_state(), modifiers.rcontrol_state()),
             alt: pressed_pair(modifiers.lalt_state(), modifiers.ralt_state()),
             super_key: pressed_pair(modifiers.lsuper_state(), modifiers.rsuper_state()),
+            // winit reports no per-side state for Hyper or Meta.
+            ..SideModifiers::default()
         })
     } else {
         PlatformSides::NotReported
@@ -1087,6 +1128,191 @@ mod side_tests {
         assert_eq!(
             tracker.apply(&press(&ctrl, KeyCode::ControlRight)).control,
             ModifierSide::Both
+        );
+    }
+
+    fn key_at(
+        logical: &Key,
+        code: KeyCode,
+        location: KeyLocation,
+        transition: KeyTransition,
+    ) -> SideTrackerEvent<'_> {
+        SideTrackerEvent::Key {
+            logical_key: logical,
+            physical_key: PhysicalKey::Code(code),
+            location,
+            transition,
+            repeat: KeyRepeat::First,
+        }
+    }
+
+    #[test]
+    fn hyper_and_meta_presses_are_tracked_by_the_location_of_their_key() {
+        let hyper = named(NamedKey::Hyper);
+        let meta = named(NamedKey::Meta);
+        let sides = apply_all(&[
+            key_at(
+                &hyper,
+                KeyCode::Hyper,
+                KeyLocation::Left,
+                KeyTransition::Press,
+            ),
+            key_at(
+                &meta,
+                KeyCode::Meta,
+                KeyLocation::Right,
+                KeyTransition::Press,
+            ),
+        ]);
+        assert_eq!(sides.hyper, ModifierSide::Left);
+        assert_eq!(sides.meta, ModifierSide::Right);
+        assert_eq!(sides.shift, ModifierSide::None);
+        assert_eq!(sides.super_key, ModifierSide::None);
+    }
+
+    #[test]
+    fn a_hyper_press_with_no_location_is_held_with_unknown_side_until_released() {
+        let hyper = named(NamedKey::Hyper);
+        let press = key_at(
+            &hyper,
+            KeyCode::Hyper,
+            KeyLocation::Standard,
+            KeyTransition::Press,
+        );
+        let release = key_at(
+            &hyper,
+            KeyCode::Hyper,
+            KeyLocation::Standard,
+            KeyTransition::Release,
+        );
+        assert_eq!(apply_all(&[press]).hyper, ModifierSide::Unknown);
+        assert_eq!(apply_all(&[press, release]).hyper, ModifierSide::None);
+    }
+
+    #[test]
+    fn a_hyper_or_meta_release_clears_its_side() {
+        let hyper = named(NamedKey::Hyper);
+        let meta = named(NamedKey::Meta);
+        let both_down = [
+            key_at(
+                &hyper,
+                KeyCode::Hyper,
+                KeyLocation::Right,
+                KeyTransition::Press,
+            ),
+            key_at(
+                &meta,
+                KeyCode::Meta,
+                KeyLocation::Left,
+                KeyTransition::Press,
+            ),
+        ];
+        let hyper_up = key_at(
+            &hyper,
+            KeyCode::Hyper,
+            KeyLocation::Right,
+            KeyTransition::Release,
+        );
+        let sides = apply_all(&[both_down[0], both_down[1], hyper_up]);
+        assert_eq!(sides.hyper, ModifierSide::None);
+        assert_eq!(sides.meta, ModifierSide::Left, "Meta is independent");
+    }
+
+    #[test]
+    fn a_hyper_or_meta_repeat_changes_nothing() {
+        let hyper = named(NamedKey::Hyper);
+        let repeat = SideTrackerEvent::Key {
+            logical_key: &hyper,
+            physical_key: PhysicalKey::Code(KeyCode::Hyper),
+            location: KeyLocation::Left,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::Repeat,
+        };
+        assert_eq!(apply_all(&[repeat]).hyper, ModifierSide::None);
+        let held = apply_all(&[
+            key_at(
+                &hyper,
+                KeyCode::Hyper,
+                KeyLocation::Right,
+                KeyTransition::Press,
+            ),
+            repeat,
+        ]);
+        assert_eq!(held.hyper, ModifierSide::Right);
+    }
+
+    #[test]
+    fn modifiers_changed_never_sets_or_clears_hyper_and_meta() {
+        let hyper = named(NamedKey::Hyper);
+        let meta = named(NamedKey::Meta);
+        let held = apply_all(&[
+            key_at(
+                &hyper,
+                KeyCode::Hyper,
+                KeyLocation::Left,
+                KeyTransition::Press,
+            ),
+            key_at(
+                &meta,
+                KeyCode::Meta,
+                KeyLocation::Right,
+                KeyTransition::Press,
+            ),
+        ]);
+        // An aggregate that names every modifier, and one that names none:
+        // neither says anything about Hyper or Meta.
+        for aggregate in [ModifiersState::all(), ModifiersState::empty()] {
+            let after = next_sides(held, &changed(aggregate));
+            assert_eq!(after.hyper, ModifierSide::Left, "{aggregate:?}");
+            assert_eq!(after.meta, ModifierSide::Right, "{aggregate:?}");
+        }
+        // A reporting platform that names no side for them changes nothing.
+        let after = next_sides(
+            held,
+            &reported(ModifiersState::empty(), SideModifiers::default()),
+        );
+        assert_eq!(after.hyper, ModifierSide::Left);
+        assert_eq!(after.meta, ModifierSide::Right);
+        // And an aggregate never invents them.
+        let invented = apply_all(&[changed(ModifiersState::all())]);
+        assert_eq!(invented.hyper, ModifierSide::None);
+        assert_eq!(invented.meta, ModifierSide::None);
+    }
+
+    #[test]
+    fn focus_loss_clears_hyper_and_meta() {
+        let hyper = named(NamedKey::Hyper);
+        let meta = named(NamedKey::Meta);
+        let sides = apply_all(&[
+            key_at(
+                &hyper,
+                KeyCode::Hyper,
+                KeyLocation::Left,
+                KeyTransition::Press,
+            ),
+            key_at(
+                &meta,
+                KeyCode::Meta,
+                KeyLocation::Left,
+                KeyTransition::Press,
+            ),
+            SideTrackerEvent::FocusLost,
+        ]);
+        assert_eq!(sides, SideModifiers::default());
+    }
+
+    #[test]
+    fn hyper_and_meta_are_classified_by_the_logical_key() {
+        // A key physically at the Hyper code that acts as a letter is not Hyper.
+        let letter = Key::Character(SmolStr::new("q"));
+        assert_eq!(
+            apply_all(&[key_at(
+                &letter,
+                KeyCode::Hyper,
+                KeyLocation::Left,
+                KeyTransition::Press
+            )]),
+            SideModifiers::default()
         );
     }
 

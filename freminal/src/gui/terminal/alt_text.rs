@@ -186,6 +186,8 @@ mod tests {
             control,
             alt,
             super_key: command,
+            hyper: ModifierSide::None,
+            meta: ModifierSide::None,
         }
     }
 

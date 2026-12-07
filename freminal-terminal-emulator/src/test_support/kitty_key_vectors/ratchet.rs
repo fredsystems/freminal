@@ -106,13 +106,10 @@ pub const fn unrepresentable(id: &'static str, tag: &'static str) -> Unrepresent
 
 /// The open questions an `OPEN` entry may name, each with what is undecided. The
 /// label is the one `OPEN` entries carry; a question that has been resolved has no entry.
-pub const OPEN_QUESTIONS: [(&str, &str); 2] = [
-    ("Q12", "a lock key's own event carrying its lock bit"),
-    (
-        "Q15",
-        "a lone Ctrl+V: the paste shortcut consumes it, or the key reaches the application under the active encoding",
-    ),
-];
+pub const OPEN_QUESTIONS: [(&str, &str); 1] = [(
+    "Q15",
+    "a lone Ctrl+V: the paste shortcut consumes it, or the key reaches the application under the active encoding",
+)];
 
 /// Whether `question` is one an `open` entry may name.
 #[must_use]
@@ -212,7 +209,7 @@ pub const ALLOWED_TAGS: [(&str, &str); 28] = [
     ),
     (
         "MISSING-KEYS",
-        "keys the GUI cannot send: hyper, meta, ISO level 3 and 5 shifts and six media keys",
+        "keys winit 0.30 has no name for, so the GUI is never given them: the ISO level 5 shift and the media reverse key",
     ),
     (
         "LEGACY-CSI-U",

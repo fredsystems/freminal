@@ -693,6 +693,8 @@ fn sides_after(event: &KeyEvent) -> SideModifiers {
         control: own(ModifierKey::Control, Mods::CTRL, held(Mods::CTRL)),
         alt: own(ModifierKey::Alt, Mods::ALT, held(Mods::ALT)),
         super_key: own(ModifierKey::Super, Mods::SUPER, held(Mods::SUPER)),
+        hyper: own(ModifierKey::Hyper, Mods::HYPER, held(Mods::HYPER)),
+        meta: own(ModifierKey::Meta, Mods::META, held(Mods::META)),
     }
 }
 

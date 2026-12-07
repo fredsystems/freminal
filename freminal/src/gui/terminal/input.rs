@@ -1257,7 +1257,9 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             },
     } = params;
 
-    if input.raw.events.is_empty() {
+    // A key with no egui event (Hyper, Meta) leaves a frame with no events
+    // that still has keyboard input to send.
+    if input.raw.events.is_empty() && !key_identities.has_unemitted() {
         return WriteInputResult {
             carry: InputCarryState {
                 last_reported_mouse_pos,
@@ -1330,6 +1332,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 left_mouse_button_pressed = true;
             }
             continue;
+        }
+
+        // The keys that produced no egui event were queued before this event.
+        if keys.handle_unemitted(event_index) == KeyOutcome::Sent {
+            state_changed = true;
         }
 
         match keys.handle(event_index) {
@@ -1928,6 +1935,13 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 encoded: report,
             });
         }
+    }
+
+    // The keys that produced no egui event and were queued after the last one.
+    if matches!(pane_focus, PaneFocus::Active)
+        && keys.handle_unemitted(input.raw.events.len()) == KeyOutcome::Sent
+    {
+        state_changed = true;
     }
 
     if state_changed {
@@ -2758,6 +2772,8 @@ mod raw_key_tests {
             control: ModifierSide::None,
             alt: ModifierSide::None,
             super_key: side,
+            hyper: ModifierSide::None,
+            meta: ModifierSide::None,
         }
     }
 
@@ -3651,6 +3667,8 @@ mod alt_text_tests {
             control: side(mods.ctrl),
             alt: side(mods.alt),
             super_key: ModifierSide::None,
+            hyper: ModifierSide::None,
+            meta: ModifierSide::None,
         }
     }
 
@@ -5053,6 +5071,82 @@ mod super_hold_state_tests {
 
     fn arrow_up() -> Vec<Event> {
         vec![key_event(Key::ArrowUp, true)]
+    }
+
+    /// A press of the media play key, which egui has no event for.
+    fn media_play_record() -> KeyRecord {
+        let mut play = record(
+            winit::keyboard::Key::Named(NamedKey::MediaPlay),
+            KeyCode::MediaPlayPause,
+            KeyOrigin::Physical,
+            SideModifiers::default(),
+            None,
+        );
+        play.physical_key = PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified);
+        play
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_is_sent_by_the_active_pane_in_a_frame_with_no_events() {
+        let mut window = SideModifiers::default();
+        let sent = pass(
+            vec![],
+            vec![media_play_record()],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![b"\x1b[57428u".to_vec()]);
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_is_sent_before_the_event_that_followed_it() {
+        let mut window = SideModifiers::default();
+        let mut play = media_play_record();
+        play.queued_at = EventIndex::new(0);
+        let sent = pass(
+            arrow_up(),
+            vec![play, arrow_record(SideModifiers::default(), 0)],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(
+            sent,
+            vec![b"\x1b[57428u".to_vec(), ARROW_UP_PLAIN.to_vec()],
+            "the media key was queued before the arrow"
+        );
+
+        // Queued after the arrow, it is sent after it.
+        let mut play = media_play_record();
+        play.queued_at = EventIndex::new(1);
+        let sent = pass(
+            arrow_up(),
+            vec![arrow_record(SideModifiers::default(), 0), play],
+            &mut window,
+            PaneFocus::Active,
+        );
+        assert_eq!(sent, vec![ARROW_UP_PLAIN.to_vec(), b"\x1b[57428u".to_vec()]);
+    }
+
+    #[test]
+    fn an_inactive_pane_sends_no_key_that_had_no_egui_event() {
+        let mut window = SideModifiers::default();
+        let sent = pass(
+            vec![],
+            vec![media_play_record()],
+            &mut window,
+            PaneFocus::Inactive,
+        );
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+
+        let mut play = media_play_record();
+        play.queued_at = EventIndex::new(0);
+        let sent = pass(
+            vec![Event::PointerGone],
+            vec![play],
+            &mut window,
+            PaneFocus::Inactive,
+        );
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
     }
 
     #[test]

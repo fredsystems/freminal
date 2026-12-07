@@ -25,37 +25,12 @@ pub const KNOWN_DEVIATIONS: &[KnownDeviation] = &[
     known("A48/f8", "LOCK-STATE", b"\x1b[97;2u"),
     known("A49/f1", "LOCK-STATE", b"\x1b[97;5u"),
     known("P05/f8", "LOCK-STATE", b"\x1b[57404u"),
-    // winit and egui report no Hyper or Meta modifier, so the key is sent as if the
-    // modifier were not held.
-    known("A42/H/f1", "MISSING-KEYS", b"a"),
-    known("A42/M/f1", "MISSING-KEYS", b"a"),
-    // egui has no key for Hyper or Meta: the windowing layer records the event but
-    // egui-winit emits nothing, so the GUI never sees a key event.
-    known("M09.LHyper/f8", "MISSING-KEYS", b""),
-    known("M09.LMeta/f8", "MISSING-KEYS", b""),
-    known("M09.RHyper/f8", "MISSING-KEYS", b""),
-    known("M09.RMeta/f8", "MISSING-KEYS", b""),
-    // AltGraph arrives as egui `Key::AltRight`, so the right-Alt code is sent.
-    // No egui key and no blocked-key physical code: nothing is sent.
-    known("Y03.Play/f1", "MISSING-KEYS", b""),
-    known("Y03.Play/f8", "MISSING-KEYS", b""),
-    known("Y03.Pause/f1", "MISSING-KEYS", b""),
-    known("Y03.Pause/f8", "MISSING-KEYS", b""),
-    known("Y03.FastForward/f1", "MISSING-KEYS", b""),
-    known("Y03.FastForward/f8", "MISSING-KEYS", b""),
-    known("Y03.Rewind/f1", "MISSING-KEYS", b""),
-    known("Y03.Rewind/f8", "MISSING-KEYS", b""),
-    known("Y03.Record/f1", "MISSING-KEYS", b""),
-    known("Y03.Record/f8", "MISSING-KEYS", b""),
+    // winit reports no lock state, so a lock key's own event cannot carry the bit
+    // for the state it sets.
+    known("L01/CapsLock/f8", "LOCK-STATE", b"\x1b[57358u"),
 ];
 
 pub const OPEN: &[OpenQuestion] = &[
-    open(
-        "L01/CapsLock/f8",
-        "Q12",
-        "`CSI 57358;65 u` (the lock bit set) or `CSI 57358 u`",
-        b"\x1b[57358u",
-    ),
     open(
         "C01.v/f0",
         "Q15",
@@ -78,8 +53,13 @@ pub const OPEN: &[OpenQuestion] = &[
 
 pub const ACCEPTED_DIVERGENCES: &[AcceptedDivergence] = &[];
 
+// winit 0.30 has no key for either of these, so they are never delivered. Their
+// vectors carry the bytes the spec defines, which is why they are not accepted
+// divergences: an accepted divergence is a vector with no single right answer.
 pub const UNREPRESENTABLE: &[UnrepresentableKey] = &[
+    // The ISO level-5 shift.
     unrepresentable("M10.Level5/f8", "MISSING-KEYS"),
+    // The media reverse key.
     unrepresentable("Y03.Reverse/f1", "MISSING-KEYS"),
     unrepresentable("Y03.Reverse/f8", "MISSING-KEYS"),
 ];

@@ -53,12 +53,6 @@ pub const ENCODER_OPEN: &[OpenQuestion] = &[
         "the paste shortcut consumes Ctrl+V (today) or the key reaches the application as Ctrl+V under the active encoding",
         b"\x1b[118;5u",
     ),
-    open(
-        "L01/CapsLock/f8",
-        "Q12",
-        "`CSI 57358;65 u` (the lock bit set) or `CSI 57358 u`",
-        b"\x1b[57358;65u",
-    ),
 ];
 
 /// The policies the specification permits, pinned to the bytes the encoder

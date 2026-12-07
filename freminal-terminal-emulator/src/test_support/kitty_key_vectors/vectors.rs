@@ -1797,12 +1797,14 @@ fn modifier_keys(out: &mut Vec<Vector>) {
 }
 
 fn lock_keys(out: &mut Vec<Vector>) {
-    // A lock key's own event under flag 8: whether it carries its own lock bit is open.
-    add_open(
+    // A lock key's own event under flag 8 carries its own lock bit: the spec sets a
+    // modifier's bit to the state including the effect of the current event.
+    add(
         out,
         "L01/CapsLock/f8".to_owned(),
         press(named(Named::CapsLock), CAPS),
         BASE.flags(8),
+        bytes(b"\x1b[57358;65u"),
         Source::Spec,
     );
     for (name, key) in [

@@ -23,6 +23,14 @@
 //! A record whose key has no identity in the protocol but which produced
 //! printable text sends that text as a key event with no key.
 //!
+//! A record that produced no egui event at all (Hyper, Meta, a media key egui
+//! has no name for) has no event to be read at. The caller hands it over at the
+//! position in the frame's event list it was queued at
+//! ([`KeyInput::handle_unemitted`]), and it takes the same steps from the record
+//! alone, except that the binding map is not asked: there is no egui key to look
+//! up. A press winit synthesised at a focus change is skipped, as egui-winit
+//! skips it.
+//!
 //! An event with no record (production has none for keys, only tests and
 //! fixtures do) takes the same steps through [`build_key_event_from_egui`].
 //! Every other kind of event is left to the caller.
@@ -38,8 +46,8 @@ use freminal_common::send_or_log;
 use freminal_terminal_emulator::input::{EncodeModes, KeyEvent, KeyEventType};
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_terminal_emulator::recording::{EventPayload, RecordingContext};
-use freminal_windowing::KeyTransition;
-use winit::keyboard::PhysicalKey;
+use freminal_windowing::{KeyOrigin, KeyRecord, KeyTransition, SideModifiers};
+use winit::keyboard::{Key, PhysicalKey};
 
 use super::alt_text::HostPlatform;
 use super::input::{
@@ -130,12 +138,7 @@ impl KeyInput<'_> {
         let record = identity.record();
         match record.transition {
             KeyTransition::Release => {
-                if let Some(held) = self
-                    .bound_keys
-                    .iter()
-                    .position(|key| *key == record.physical_key)
-                {
-                    self.bound_keys.swap_remove(held);
+                if self.forget_bound_key(record) {
                     return KeyOutcome::Dropped;
                 }
             }
@@ -151,11 +154,66 @@ impl KeyInput<'_> {
                 }
             }
         }
-        let sides = identities.sides_at(index);
+        self.encode_and_send(record, identities.sides_at(index), KeyName::Event(event))
+    }
+
+    /// The records that produced no egui event and were queued just before
+    /// `events[position]` (the end of the frame when `position` is the number
+    /// of events), each sent in the order it arrived.
+    ///
+    /// [`KeyOutcome::Sent`] when any of them sent bytes, otherwise
+    /// [`KeyOutcome::Dropped`].
+    pub(super) fn handle_unemitted(&mut self, position: usize) -> KeyOutcome {
+        let identities = self.identities;
+        let mut outcome = KeyOutcome::Dropped;
+        for record in identities.unemitted_at(position) {
+            if self.handle_unemitted_record(record) == KeyOutcome::Sent {
+                outcome = KeyOutcome::Sent;
+            }
+        }
+        outcome
+    }
+
+    /// One record with no egui event, read from the record alone.
+    fn handle_unemitted_record(&mut self, record: &KeyRecord) -> KeyOutcome {
+        // winit generates a press at focus-in for each key already held, which
+        // egui-winit ignores. A synthetic release is forwarded.
+        if record.origin == KeyOrigin::FocusSynthesized && record.transition == KeyTransition::Press
+        {
+            return KeyOutcome::Dropped;
+        }
+        if record.transition == KeyTransition::Release && self.forget_bound_key(record) {
+            return KeyOutcome::Dropped;
+        }
+        self.encode_and_send(record, record.sides, KeyName::Record(record))
+    }
+
+    /// Forget the bound press of `record`'s key, and say whether there was one:
+    /// the release of a bound key is not forwarded.
+    fn forget_bound_key(&mut self, record: &KeyRecord) -> bool {
+        let Some(held) = self
+            .bound_keys
+            .iter()
+            .position(|key| *key == record.physical_key)
+        else {
+            return false;
+        };
+        self.bound_keys.swap_remove(held);
+        true
+    }
+
+    /// Describe `record` as a key event under `sides`, falling back to its text
+    /// when the key has no identity in the protocol, and send it.
+    fn encode_and_send(
+        &self,
+        record: &KeyRecord,
+        sides: SideModifiers,
+        name: KeyName<'_>,
+    ) -> KeyOutcome {
         build_key_event(record, sides, self.platform, self.option_policy)
             .or_else(|| build_pure_text_event(record))
             .map_or(KeyOutcome::Dropped, |key_event| {
-                self.send(&key_event, event)
+                self.sender().send_named(&key_event, Some(name))
             })
     }
 
@@ -200,6 +258,11 @@ impl KeyInput<'_> {
 
     /// Encode `key_event` under the pane's modes and send the bytes.
     fn send(&self, key_event: &KeyEvent, source: &Event) -> KeyOutcome {
+        self.sender().send(key_event, Some(source))
+    }
+
+    /// The sender for this pane's modes and targets.
+    const fn sender(&self) -> KeySender<'_> {
         KeySender {
             modes: self.modes,
             input_tx: self.input_tx,
@@ -207,8 +270,16 @@ impl KeyInput<'_> {
             recording_ctx: self.recording_ctx,
             repeat_characters: self.repeat_characters,
         }
-        .send(key_event, Some(source))
     }
+}
+
+/// What names a key in the recording.
+#[derive(Clone, Copy)]
+enum KeyName<'a> {
+    /// The egui event the key came from.
+    Event(&'a Event),
+    /// A key with no egui event: its record.
+    Record(&'a KeyRecord),
 }
 
 /// Where one key event goes, and under which modes: the pane's PTY, the
@@ -234,6 +305,11 @@ impl KeySender<'_> {
     /// `source` is the egui event the key came from, which names it in the
     /// recording. A key with no egui event (a raw key) is not recorded.
     pub(super) fn send(&self, key_event: &KeyEvent, source: Option<&Event>) -> KeyOutcome {
+        self.send_named(key_event, source.map(KeyName::Event))
+    }
+
+    /// [`Self::send`], naming the key in the recording from `name`.
+    fn send_named(&self, key_event: &KeyEvent, name: Option<KeyName<'_>>) -> KeyOutcome {
         if key_event.event == KeyEventType::Repeat && self.repeat_characters != Decarm::RepeatKey {
             return KeyOutcome::Dropped;
         }
@@ -241,10 +317,10 @@ impl KeySender<'_> {
         // A press or repeat is recorded whatever its encoding is, even an
         // empty one (a modifier key under no kitty flag): the recording says
         // what was typed. A release never was.
-        if let (Some(ctx), Some(source)) = (self.recording_ctx, source)
+        if let (Some(ctx), Some(name)) = (self.recording_ctx, name)
             && key_event.event != KeyEventType::Release
         {
-            record_key_input(ctx, source, bytes.clone());
+            record_key_input(ctx, name, bytes.clone());
         }
         if bytes.is_empty() {
             return KeyOutcome::Dropped;
@@ -261,18 +337,12 @@ impl KeySender<'_> {
     }
 }
 
-/// Emit the keyboard-input recording event for `encoded`, named after the
-/// egui event it came from.
-fn record_key_input(ctx: &RecordingContext<'_>, source: &Event, encoded: Vec<u8>) {
-    let (key_name, modifiers) = match source {
-        Event::Text(text) => (text.clone(), 0),
-        Event::Key { key, modifiers, .. } => (
-            key.name().to_string(),
-            modifiers_to_recording_u8(*modifiers),
-        ),
-        Event::Copy => ("Ctrl+C".to_string(), 2),
-        Event::Cut => ("Ctrl+X".to_string(), 2),
-        _ => (String::new(), 0),
+/// Emit the keyboard-input recording event for `encoded`, named after what the
+/// key came from.
+fn record_key_input(ctx: &RecordingContext<'_>, name: KeyName<'_>, encoded: Vec<u8>) {
+    let (key_name, modifiers) = match name {
+        KeyName::Event(source) => event_key_name(source),
+        KeyName::Record(record) => record_key_name(record),
     };
     ctx.emit_input(EventPayload::KeyboardInput {
         window_id: ctx.window_id,
@@ -281,6 +351,52 @@ fn record_key_input(ctx: &RecordingContext<'_>, source: &Event, encoded: Vec<u8>
         modifiers,
         encoded,
     });
+}
+
+/// The recorded name and modifier bits of the egui event a key came from.
+fn event_key_name(source: &Event) -> (String, u8) {
+    match source {
+        Event::Text(text) => (text.clone(), 0),
+        Event::Key { key, modifiers, .. } => (
+            key.name().to_string(),
+            modifiers_to_recording_u8(*modifiers),
+        ),
+        Event::Copy => ("Ctrl+C".to_string(), 2),
+        Event::Cut => ("Ctrl+X".to_string(), 2),
+        _ => (String::new(), 0),
+    }
+}
+
+/// The recorded name and modifier bits of a key with no egui event: the
+/// layout's name for it, else its physical position, and the modifiers its
+/// record says were held.
+fn record_key_name(record: &KeyRecord) -> (String, u8) {
+    let name = match (&record.logical_key, record.physical_key) {
+        (Key::Named(named), _) => format!("{named:?}"),
+        (Key::Character(text), _) => text.to_string(),
+        (_, PhysicalKey::Code(code)) => format!("{code:?}"),
+        (_, PhysicalKey::Unidentified(_)) => String::new(),
+    };
+    (name, sides_to_recording_u8(record.sides))
+}
+
+/// Encode per-side modifier state as a packed `u8` for FREC v2 recording, in
+/// the bit layout of [`modifiers_to_recording_u8`].
+const fn sides_to_recording_u8(sides: SideModifiers) -> u8 {
+    let mut bits = 0u8;
+    if sides.shift.is_held() {
+        bits |= 1;
+    }
+    if sides.control.is_held() {
+        bits |= 2;
+    }
+    if sides.alt.is_held() {
+        bits |= 4;
+    }
+    if sides.super_key.is_held() {
+        bits |= 8;
+    }
+    bits
 }
 
 /// Encode egui [`Modifiers`] as a packed `u8` for FREC v2 recording.
@@ -325,6 +441,8 @@ mod tests {
         shift: ModifierSide::None,
         control: ModifierSide::None,
         super_key: ModifierSide::None,
+        hyper: ModifierSide::None,
+        meta: ModifierSide::None,
     };
 
     fn index(i: usize) -> EventIndex {
@@ -435,7 +553,7 @@ mod tests {
                 option_policy: MacosOptionAsAlt::None,
                 bound_keys: std::mem::take(&mut self.bound_keys),
             };
-            let outcomes = (0..self.events.len()).map(|i| input.handle(i)).collect();
+            let outcomes = run_frame(&mut input, self.events.len());
             self.bound_keys = input.into_bound_keys();
             let sent = rx
                 .try_iter()
@@ -446,6 +564,20 @@ mod tests {
                 .collect();
             (outcomes, sent)
         }
+    }
+
+    /// One frame of `event_count` events as the pane's input loop drives it:
+    /// the records with no event are read before the event they were queued
+    /// at, and the ones queued after the last event at the end. The outcome of
+    /// every event, in order.
+    fn run_frame(input: &mut KeyInput<'_>, event_count: usize) -> Vec<KeyOutcome> {
+        let mut outcomes = Vec::new();
+        for index in 0..event_count {
+            let _ = input.handle_unemitted(index);
+            outcomes.push(input.handle(index));
+        }
+        let _ = input.handle_unemitted(event_count);
+        outcomes
     }
 
     fn bind(combo: KeyCombo, action: KeyAction) -> BindingMap {
@@ -922,9 +1054,7 @@ mod tests {
             option_policy: MacosOptionAsAlt::None,
             bound_keys: Vec::new(),
         };
-        for i in 0..harness.events.len() {
-            let _ = input.handle(i);
-        }
+        let _ = run_frame(&mut input, harness.events.len());
         drop(input);
         drop(handle);
         join.join();
@@ -1011,5 +1141,268 @@ mod tests {
         let mut harness = repeating_a();
         harness.repeat_characters = Decarm::NoRepeatKey;
         assert_eq!(recorded(&harness), Vec::<(String, u8, Vec<u8>)>::new());
+    }
+
+    // ── keys with no egui event ──────────────────────────────────────────
+
+    const HYPER_SIDES: SideModifiers = SideModifiers {
+        shift: ModifierSide::None,
+        control: ModifierSide::None,
+        alt: ModifierSide::None,
+        super_key: ModifierSide::None,
+        hyper: ModifierSide::Left,
+        meta: ModifierSide::None,
+    };
+
+    /// A press of the left Hyper key, which egui has no event for, queued just
+    /// before the event at `queued_at`.
+    fn hyper_press(queued_at: usize) -> KeyRecord {
+        let mut hyper = record(
+            KeyCode::Hyper,
+            "",
+            None,
+            HYPER_SIDES,
+            EmittedEvents::default(),
+        );
+        hyper.logical_key = WinitKey::Named(NamedKey::Hyper);
+        hyper.key_without_modifiers = WinitKey::Named(NamedKey::Hyper);
+        hyper.location = KeyLocation::Left;
+        hyper.queued_at = index(queued_at);
+        hyper
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_is_sent_from_its_record() {
+        let mut harness = Harness::new(vec![], vec![hyper_press(0)]).flags(8);
+        let (outcomes, sent) = harness.run();
+        assert_eq!(outcomes, Vec::<KeyOutcome>::new());
+        assert_eq!(sent, vec![b"\x1b[57445;17u".to_vec()]);
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_sends_nothing_without_a_kitty_flag() {
+        // A bare modifier press has no legacy encoding.
+        let mut harness = Harness::new(vec![], vec![hyper_press(0)]);
+        assert_eq!(harness.run().1, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_is_sent_at_the_position_it_was_queued_at() {
+        let events = vec![
+            key_event(egui::Key::A, true, Modifiers::NONE),
+            key_event(egui::Key::B, true, Modifiers::NONE),
+        ];
+        let records = vec![
+            record(
+                KeyCode::KeyA,
+                "a",
+                None,
+                SideModifiers::default(),
+                EmittedEvents {
+                    key: Some(index(0)),
+                    ..EmittedEvents::default()
+                },
+            ),
+            // Queued after the first event and before the second.
+            hyper_press(1),
+            record(
+                KeyCode::KeyB,
+                "b",
+                None,
+                SideModifiers::default(),
+                EmittedEvents {
+                    key: Some(index(1)),
+                    ..EmittedEvents::default()
+                },
+            ),
+        ];
+        let mut harness = Harness::new(events, records).flags(8);
+        assert_eq!(
+            harness.run().1,
+            vec![
+                b"\x1b[97u".to_vec(),
+                b"\x1b[57445;17u".to_vec(),
+                b"\x1b[98u".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_queued_after_the_last_event_is_sent_last() {
+        let events = vec![key_event(egui::Key::A, true, Modifiers::NONE)];
+        let first = record(
+            KeyCode::KeyA,
+            "a",
+            None,
+            SideModifiers::default(),
+            EmittedEvents {
+                key: Some(index(0)),
+                ..EmittedEvents::default()
+            },
+        );
+        let mut harness = Harness::new(events, vec![first, hyper_press(1)]).flags(8);
+        assert_eq!(
+            harness.run().1,
+            vec![b"\x1b[97u".to_vec(), b"\x1b[57445;17u".to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_is_not_looked_up_in_the_binding_map() {
+        // Alt+A is bound, and a record for it that egui made no event of is
+        // still the key it is: there is no egui key to look up.
+        let mut alt_a_record = record(
+            KeyCode::KeyA,
+            "a",
+            None,
+            ALT_SIDES,
+            EmittedEvents::default(),
+        );
+        alt_a_record.queued_at = index(0);
+        let mut harness =
+            Harness::new(vec![], vec![alt_a_record]).bound(bind(alt_a(), KeyAction::NextTab));
+        harness = harness.flags(8);
+        let (_, sent) = harness.run();
+        assert_eq!(sent, vec![b"\x1b[97;3u".to_vec()]);
+        assert_eq!(harness.bound_keys, Vec::<PhysicalKey>::new());
+    }
+
+    #[test]
+    fn a_press_winit_synthesised_at_a_focus_change_is_skipped() {
+        let mut synthetic = hyper_press(0);
+        synthetic.origin = freminal_windowing::KeyOrigin::FocusSynthesized;
+        let mut harness = Harness::new(vec![], vec![synthetic.clone()]).flags(8);
+        assert_eq!(harness.run().1, Vec::<Vec<u8>>::new());
+
+        // Its release is forwarded.
+        synthetic.transition = KeyTransition::Release;
+        synthetic.sides = SideModifiers::default();
+        let mut harness = Harness::new(vec![], vec![synthetic]).flags(2 | 8);
+        assert_eq!(harness.run().1, vec![b"\x1b[57445;1:3u".to_vec()]);
+    }
+
+    #[test]
+    fn a_repeat_with_no_egui_event_is_dropped_while_decarm_is_reset() {
+        let mut repeat = hyper_press(0);
+        repeat.repeat = KeyRepeat::Repeat;
+        let mut harness = Harness::new(vec![], vec![repeat]).flags(2 | 8);
+        harness.repeat_characters = Decarm::NoRepeatKey;
+        assert_eq!(harness.run().1, Vec::<Vec<u8>>::new());
+        harness.repeat_characters = Decarm::RepeatKey;
+        assert_eq!(harness.run().1, vec![b"\x1b[57445;17:2u".to_vec()]);
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_and_no_identity_or_text_sends_nothing() {
+        // A dead key: neither a protocol key nor printable text.
+        let mut dead = unidentified(None);
+        dead.emitted = EmittedEvents::default();
+        dead.logical_key = WinitKey::Dead(Some('`'));
+        let mut harness = Harness::new(vec![], vec![dead]).flags(8);
+        assert_eq!(harness.run().1, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_and_printable_text_sends_the_text() {
+        let mut typed = unidentified(Some("é"));
+        typed.emitted = EmittedEvents::default();
+        let mut harness = Harness::new(vec![], vec![typed]);
+        assert_eq!(harness.run().1, vec!["é".as_bytes().to_vec()]);
+    }
+
+    #[test]
+    fn handling_the_keys_with_no_egui_event_reports_whether_any_was_sent() {
+        let table = KeyIdentityTable::build(&[], SideModifiers::default(), vec![hyper_press(0)]);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let map = BindingMap::empty();
+        let modes = |flags: u32| {
+            let mut modes = EncodeModes::from_snapshot(&TerminalSnapshot::empty());
+            modes.kitty_keyboard_flags = flags;
+            modes
+        };
+        for (flags, position, expected) in [
+            (8, 0, KeyOutcome::Sent),
+            (0, 0, KeyOutcome::Dropped),
+            // Nothing was queued at position 1.
+            (8, 1, KeyOutcome::Dropped),
+        ] {
+            let mut input = KeyInput {
+                events: &[],
+                identities: &table,
+                modes: modes(flags),
+                binding_map: &map,
+                input_tx: &tx,
+                broadcast_targets: &[],
+                recording_ctx: None,
+                frame_modifiers: Modifiers::NONE,
+                repeat_characters: Decarm::RepeatKey,
+                platform: HostPlatform::Other,
+                option_policy: MacosOptionAsAlt::None,
+                bound_keys: Vec::new(),
+            };
+            assert_eq!(
+                input.handle_unemitted(position),
+                expected,
+                "flags {flags} position {position}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_is_broadcast_to_the_other_panes() {
+        let harness = Harness::new(vec![], vec![hyper_press(0)]).flags(8);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let (other_tx, other_rx) = crossbeam_channel::unbounded();
+        let targets = [other_tx];
+        let mut input = KeyInput {
+            events: &harness.events,
+            identities: &harness.table,
+            modes: harness.modes,
+            binding_map: &harness.binding_map,
+            input_tx: &tx,
+            broadcast_targets: &targets,
+            recording_ctx: None,
+            frame_modifiers: Modifiers::NONE,
+            repeat_characters: Decarm::RepeatKey,
+            platform: HostPlatform::Other,
+            option_policy: MacosOptionAsAlt::None,
+            bound_keys: Vec::new(),
+        };
+        let _ = input.handle_unemitted(0);
+        let received: Vec<_> = other_rx.try_iter().collect();
+        assert_eq!(received.len(), 1, "one keystroke, one broadcast");
+        assert!(matches!(&received[0], InputEvent::Key(bytes) if bytes == b"\x1b[57445;17u"));
+    }
+
+    #[test]
+    fn a_key_with_no_egui_event_is_recorded_by_the_name_of_its_key() {
+        let harness = Harness::new(vec![], vec![hyper_press(0)]).flags(8);
+        assert_eq!(
+            recorded(&harness),
+            vec![("Hyper".to_owned(), 0, b"\x1b[57445;17u".to_vec())]
+        );
+    }
+
+    #[test]
+    fn a_recorded_key_with_no_egui_event_carries_the_modifiers_of_its_record() {
+        let mut shift_hyper = hyper_press(0);
+        shift_hyper.sides.shift = ModifierSide::Left;
+        shift_hyper.sides.super_key = ModifierSide::Right;
+        let harness = Harness::new(vec![], vec![shift_hyper]).flags(8);
+        let keys = recorded(&harness);
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert_eq!(keys[0].1, 1 | 8);
+    }
+
+    #[test]
+    fn a_record_key_name_falls_back_to_the_physical_key_then_to_nothing() {
+        use winit::keyboard::NativeKeyCode;
+        let mut dead = hyper_press(0);
+        dead.logical_key = WinitKey::Dead(None);
+        assert_eq!(record_key_name(&dead).0, "Hyper");
+        dead.physical_key = PhysicalKey::Unidentified(NativeKeyCode::Unidentified);
+        assert_eq!(record_key_name(&dead).0, "");
+        let typed = a_record(SideModifiers::default(), 0, 1);
+        assert_eq!(record_key_name(&typed).0, "a");
     }
 }

@@ -5732,6 +5732,7 @@ The other findings:
   `AltGraph` encoded from the record).
 - **Verification:** the 17 GUI-level `KNOWN_DEVIATIONS` entries (tag `MISSING-KEYS`) flip.
 - **Scheduling:** 137.19.
+- **Done** in 137.19.
 
 #### 137.C7 — The GUI-level pure-text vectors do not drive the real IME path
 
@@ -6912,6 +6913,28 @@ pane-switching binding. Out-of-scope edits accepted: `egui_integration.rs` (the 
   `KNOWN_DEVIATIONS` by 137.8 (A42/H, A42/M, M09 ×4, M10.Level3, Y03 Play, Pause, FastForward,
   Rewind and Record ×2), and the event half of K14. Closes 137.C6.
 - **Verification** includes `cargo xtask check-windows`.
+
+**Done** (2026-12-06). `SideModifiers` gains `hyper` and `meta`, tracked from their key events
+only (`ModifiersChanged` never touches them; focus loss clears them); the builder sets the two
+bits. `KeyIdentityTable` keeps the records that produced no egui event at their position, and
+`write_input_to_terminal` hands them to `KeyInput::handle_unemitted` before the event at that
+position (or after the last event): builder, DECARM, recording, send, broadcast, no binding
+lookup; a press synthesized at focus-in is skipped. Correction applied: `M10.Level5` and
+`Y03.Reverse` stay `UNREPRESENTABLE` (`MISSING-KEYS`, winit 0.30 names neither key), because
+`ACCEPTED_DIVERGENCES` holds only vectors with no expected bytes.
+
+- GUI ratchet: 16 `MISSING-KEYS` entries flipped (A42/H, A42/M, M09 ×4, Y03 Play, Pause,
+  FastForward, Rewind, Record ×2); `M10.Level3` already matched (AltGraph sits on physical
+  AltRight, so egui emits a key event). Closes 137.C6.
+- L01 (CapsLock press, flag 8) expects the spec bytes `CSI 57358;65u` (Q12 answered by the
+  spec's "Modifiers" section); GUI level pins it as `LOCK-STATE` (`CSI 57358u`, no lock state
+  from winit, P2-D6). `OPEN_QUESTIONS` now holds only Q15. The lock keys always had an egui
+  event (egui names them), so their behaviour is unchanged.
+- Behaviour change noted for 137.20/137.21: a Ctrl+V with an empty clipboard falls through the
+  windowing paste intercept and egui-winit emits nothing, so its record now reaches the
+  application as Ctrl+V; before, it was dropped.
+- No existing test's asserted bytes changed; two ratchet self-tests swapped the label `Q12`
+  for `Q15` (accepted out-of-scope edits, with the `encoder.rs` L01 entry removal).
 
 ##### 137.20 — Q15 audit: the paste shortcut path (READ-ONLY)
 

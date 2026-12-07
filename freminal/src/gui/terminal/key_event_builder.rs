@@ -29,8 +29,10 @@
 //! The modifiers come from the per-side state of the event itself, with a held
 //! modifier whose side is unknown counting as held. A modifier key's own press
 //! therefore shows that modifier held, and a release shows it gone, whatever
-//! egui's aggregate modifiers still say. Hyper, Meta and the lock bits are not
-//! reported.
+//! egui's aggregate modifiers still say. Hyper and Meta come from the same
+//! per-side state, which the windowing layer follows from the Hyper and Meta
+//! keys themselves because the aggregate never reports them. The lock bits are
+//! not reported.
 //!
 //! When the held modifiers composed the text, the composing modifiers are not
 //! reported as held:
@@ -309,6 +311,8 @@ fn modifiers(
         ctrl: sides.control.is_held(),
         alt: sides.alt.is_held(),
         super_key: sides.super_key.is_held(),
+        hyper: sides.hyper.is_held(),
+        meta: sides.meta.is_held(),
         ..KeyModifiers::NONE
     };
     if !has_composed_text(record) {
@@ -705,6 +709,8 @@ mod tests {
             control,
             alt,
             super_key,
+            hyper: ModifierSide::None,
+            meta: ModifierSide::None,
         }
     }
 
@@ -1558,6 +1564,114 @@ mod tests {
                 ModifierKey::IsoLevel3Shift
             )))
         );
+    }
+
+    // ── Hyper and Meta ───────────────────────────────────────────────────
+
+    const HYPER_HELD: KeyModifiers = KeyModifiers {
+        hyper: true,
+        ..KeyModifiers::NONE
+    };
+    const META_HELD: KeyModifiers = KeyModifiers {
+        meta: true,
+        ..KeyModifiers::NONE
+    };
+
+    fn hyper_and_meta(hyper: ModifierSide, meta: ModifierSide) -> SideModifiers {
+        SideModifiers {
+            hyper,
+            meta,
+            ..SideModifiers::default()
+        }
+    }
+
+    #[test]
+    fn a_held_hyper_or_meta_is_a_modifier_of_a_text_key() {
+        let a = typed(KeyCode::KeyA, "a", "a", "a");
+        assert_eq!(
+            build(&a, hyper_and_meta(ModifierSide::Left, ModifierSide::None)),
+            Some(press(text_key_id('a', None, None), HYPER_HELD, Some("a")))
+        );
+        assert_eq!(
+            build(&a, hyper_and_meta(ModifierSide::None, ModifierSide::Right)),
+            Some(press(text_key_id('a', None, None), META_HELD, Some("a")))
+        );
+        // A modifier whose side is unknown still counts as held.
+        assert_eq!(
+            build(
+                &a,
+                hyper_and_meta(ModifierSide::Unknown, ModifierSide::None)
+            ),
+            Some(press(text_key_id('a', None, None), HYPER_HELD, Some("a")))
+        );
+    }
+
+    #[test]
+    fn a_hyper_press_shows_its_own_modifier_held() {
+        let record = KeyRecord {
+            location: KeyLocation::Left,
+            ..named(KeyCode::Hyper, NamedKey::Hyper)
+        };
+        assert_eq!(
+            build(
+                &record,
+                hyper_and_meta(ModifierSide::Left, ModifierSide::None)
+            ),
+            Some(press(
+                KeyId::Functional(FunctionalKey::Modifier(ModifierKey::Hyper(KeySide::Left))),
+                HYPER_HELD,
+                None
+            ))
+        );
+    }
+
+    #[test]
+    fn hyper_and_meta_held_together_set_both_bits() {
+        let both = hyper_and_meta(ModifierSide::Left, ModifierSide::Left);
+        let mods = build(&typed(KeyCode::KeyA, "a", "a", "a"), both).map(|e| e.mods);
+        assert_eq!(
+            mods,
+            Some(KeyModifiers {
+                hyper: true,
+                meta: true,
+                ..KeyModifiers::NONE
+            })
+        );
+    }
+
+    #[test]
+    fn no_hyper_or_meta_held_leaves_both_bits_clear() {
+        let mods = build(&typed(KeyCode::KeyA, "a", "a", "a"), NONE).map(|e| e.mods);
+        assert_eq!(mods, Some(KeyModifiers::NONE));
+    }
+
+    // ── keys with no egui event ──────────────────────────────────────────
+
+    #[test]
+    fn the_media_keys_with_no_physical_code_are_described_from_the_logical_key() {
+        let unidentified = PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified);
+        let rows = [
+            (NamedKey::MediaPlay, MediaKey::Play),
+            (NamedKey::MediaPause, MediaKey::Pause),
+            (NamedKey::MediaFastForward, MediaKey::FastForward),
+            (NamedKey::MediaRewind, MediaKey::Rewind),
+            (NamedKey::MediaRecord, MediaKey::Record),
+        ];
+        for (key, expected) in rows {
+            let record = KeyRecord {
+                physical_key: unidentified,
+                ..named(KeyCode::MediaPlayPause, key)
+            };
+            assert_eq!(
+                build(&record, NONE),
+                Some(press(
+                    KeyId::Functional(FunctionalKey::Media(expected)),
+                    KeyModifiers::NONE,
+                    None
+                )),
+                "{key:?}"
+            );
+        }
     }
 
     // ── event type ───────────────────────────────────────────────────────
