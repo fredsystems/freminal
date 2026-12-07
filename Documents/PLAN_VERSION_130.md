@@ -25,7 +25,7 @@ span milestones. Each milestone's tasks live in their own document:
 | Milestone | Codename                                   | Tasks                        | Plan document                                         | Status      |
 | --------- | ------------------------------------------ | ---------------------------- | ----------------------------------------------------- | ----------- |
 | v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151    | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
-| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–157             | `PLAN_VERSION_130_1.md`                               | In progress |
+| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–158             | `PLAN_VERSION_130_1.md`                               | In progress |
 | v0.13.2   | New Protocols: Small & Medium              | 103, 141, 142, 143, 144, 145 | `PLAN_VERSION_130_2.md`                               | Planned     |
 | v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 133, 104, 102, 146           | `PLAN_VERSION_130_3.md`                               | Planned     |
 | v0.13.4   | Drag & Drop                                | 105                          | `PLAN_VERSION_130_4.md`                               | Planned     |
@@ -69,6 +69,7 @@ re-decomposed at activation.
 | 155 | Missing-Repaint Audit & Fixes (#570)        | v0.13.1   | M     | Complete    | None                               |
 | 156 | Steady-Load CPU Diagnosis & Fixes           | v0.13.1   | L     | Planned     | None                               |
 | 157 | Replies While a Window Is Hidden            | v0.13.1   | L     | Planned     | 155                                |
+| 158 | Hidden-Tab Sizing (first-switch flash)      | v0.13.1   | M     | Planned     | 154 (shared files)                 |
 | 103 | Multiple Cursors                            | v0.13.2   | L     | Planned     | 127, 128, 131, 132, 141            |
 | 141 | Misc Protocol Extensions                    | v0.13.2   | M     | Planned     | 128, 131                           |
 | 142 | Unscroll (`CSI Ps + T`)                     | v0.13.2   | M     | Planned     | 128                                |

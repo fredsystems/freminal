@@ -30,6 +30,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Complete    | None                           |
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Planned     | 155 (windowing scheduler)      |
+| 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | Planned     | 154 (shared files)             |
 
 ## Activation record (2026-11-21)
 
@@ -78,7 +79,7 @@ Lane B: 135 part A ─► 137.1–137.4 ─► 152 ─► 137 K2–K14 ───
                                       └──► 153 ─► 136 + 135 part B (after 134 merges)
 Lane C: 155 ─► 154 (after `main` is merged in)
 Quiet slots: 156 Phase 1 ─► 156 Phase 2 (decomposed from its findings)
-After 155 merges: 157
+After 155 merges: 157; after 154: 158
 ```
 
 Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
@@ -114,6 +115,7 @@ Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
 | `task-155/repaint-audit`         | 155                          |
 | `task-156/steady-load-cpu`       | 156                          |
 | `task-157/hidden-window-replies` | 157 (after 155 merges)       |
+| `task-158/hidden-tab-sizing`     | 158 (after 154)              |
 
 ---
 
@@ -7049,3 +7051,61 @@ grow GUI policy), and so do `freminal-reply-path` (reply ordering, the bounded q
 builds on. Lane C, after 154. Decomposed when it starts, against the code 155 leaves. Needs a
 Wayland reproduction first (this machine runs Hyprland); the first subtask writes it as a test
 where the windowing layer allows, and as a recorded manual procedure otherwise.
+
+## Task 158 — Hidden tabs are kept at their real size (first tab-switch flash)
+
+**Goal.** With several tabs open at startup, switching to a tab for the first time no longer
+flashes, and no tab is ever at a stale size when it is shown. Added to v0.13.1 on 2026-12-06
+(maintainer report and decision).
+
+**Diagnosis (2026-12-06, read-only, against `9a39cc4c`).**
+
+- Startup (`create_first_window_from_layout_or_restore` → `build_tabs_for_window` →
+  `spawn_pane_from_leaf`) spawns every pane of every tab at once, at one window-derived grid
+  (`compute_initial_size`, `layout_ops.rs`): the whole inner window, chrome and split halves
+  ignored.
+- The emulator model starts at 100×100 (`TerminalState::new`, `DEFAULT_WIDTH`/`DEFAULT_HEIGHT`);
+  the spawn size reaches only the OS PTY, so the shell lays out for one width and the buffer
+  records another.
+- Only the active tab is laid out and sent `InputEvent::Resize` (`app_impl.rs`, the multi-pane
+  loop over `active_tab()`); hidden tabs get no size until first shown, after a window resize
+  too.
+- First switch: frame N draws the stale 100-column snapshot in the real pane rect while sending
+  the resize; frame N+1 shows the reflow and the shell's SIGWINCH redraw. That jump is the flash.
+- Secondary: each pane's GL programs and glyph atlas are built lazily on first show (slow frame,
+  not blank).
+- The root cause predates v0.13.1 (Task 67 sized the PTY at spawn but never the model), but the
+  maintainer has not seen the flash in a year of daily use, so something on this branch made it
+  visible. Finding that is the first subtask.
+
+**Design (maintainer decisions, 2026-12-06).**
+
+- Every tab's panes are sized at startup, before first show.
+- Each pane's emulator model is created at the size its PTY is spawned with (no 100×100 reflow).
+- On a window resize (and any cell-size change: font size, zoom applied to all panes), the active
+  tab follows live as today; hidden tabs are resized once the resize settles (about 100–200 ms
+  with no further change), so a hidden pane reflows once per resize, however long a drag lasts.
+- Hidden-pane resizes are batched: at most K panes reflow at once, K = half the available cores,
+  at least 1, capped at 8. A pane is done when its published snapshot reports the new grid; the
+  next queued pane is then sent its resize. The GUI is woken by the snapshot, so no polling.
+- Queue order: most recently used tabs first. Switching to a tab whose panes are still queued moves
+  them to the front and resizes them immediately. A further size change retargets the queue;
+  waiting panes are never resized twice.
+- GUI-side scheduling only; PTY threads and the emulator are unchanged apart from the starting
+  model size (`freminal-architecture`: PTY thread owns the emulator, GUI reads snapshots).
+
+### Subtasks (Task 158)
+
+Decomposed when it starts (Lane C, after Task 154 merges; it shares `app_impl.rs`,
+`layout_ops.rs` and `pty.rs` with 154.2), against the code then. Planned shape:
+
+1. READ-ONLY: what on this branch made the flash visible (compare the startup and first-show
+   paths, frame presentation and damage between `main` and the integration branch); fix it in this
+   task if it is a regression.
+2. The model starts at the spawn size.
+3. Startup sizes every tab's panes from the real layout (chrome, split rects, gutter inset).
+4. The settle-then-batch resize queue for hidden panes, with MRU ordering and switch priority.
+5. Tests: hidden tabs have their real size before first show; after a resize settles, hidden panes
+   match; during a drag hidden panes receive at most one resize; at most K resizes are in flight;
+   switching to a queued tab resizes it first; switching to a sized tab sends no resize. Measure a
+   simulated drag with many hidden panes (`freminal-bench-table` / `performance-benchmarks`).
