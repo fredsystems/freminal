@@ -5802,6 +5802,127 @@ Groups absent from `before_136` whose code changed in this task (`shaping_ligatu
 `shaping_crossframe`, from 136.12b's placeholder shaping) are measured against that base worktree
 too.
 
+**Capture (2026-12-07, 08:18–08:44).** Orchestrator GO with Tasks 137 and 158 idle. Driver
+`target/bench136/capture136.py`: for each of 26 group filters, base (worktree
+`freminal-136-base` at `2eb2e1da`, bench-only edits: the 136.2 groups and `039efb19`) then HEAD
+(`02a4432f` plus the same `039efb19` hunks, uncommitted and dropped afterwards), each run preceded
+by the CPU quiet test (90 of 90 passed first time: PSI `some avg10` < 2.00, `vmstat` idle ≥ 90%);
+every group with a row beyond 5% got a second interleaved pair. `systemd-inhibit` was refused
+(it now needs interactive authentication), so the run had no sleep inhibitor. The `build_image_verts`
+and `image_animation_tick` inputs differ only by API (per-cell vector and plain images on base;
+the placement list and `Arc` images on HEAD), same workload.
+
+**Verdict: 12 rows over the 5% gate on both passes. Stopped and reported** (options: trim, re-measure,
+report; the user decides). Three more rows passed once and failed once
+(`bench_build_snapshot/build_snapshot_80x24_dirty_cjk` +2.3%/+5.8%,
+`.../dirty_combining` +3.5%/+7.5%, `shaping_ligatures/shape_visible_partial_dirty_200x50`
+−0.3%/+15.8%). Large improvements: `build_image_verts` −83%, `bench_build_snapshot_images` −49% to
+−77%, `bench_lf_heavy` −49%, `bench_erase_display*` −18% to −30%, `bench_kitty_place` −17% to
+−23%, text insert and `handle_incoming_data` −7% to −18%, `render_terminal_text` −9% to −13%.
+
+| Benchmark                                                                         | Base mean [95% CI]         | HEAD mean [95% CI]         | Δ       | Re-run Δ | Gate          |
+| --------------------------------------------------------------------------------- | -------------------------- | -------------------------- | ------- | -------- | ------------- |
+| `bench_build_snapshot_images/clean/0`                                             | 126 ns [126 ns, 126 ns]    | 135 ns [135 ns, 136 ns]    | +7.29%  | +7.68%   | OVER          |
+| `bench_build_snapshot_images/text_change/0`                                       | 1.11 µs [1.1 µs, 1.11 µs]  | 1.06 µs [1.05 µs, 1.06 µs] | -4.62%  | -5.97%   |               |
+| `bench_build_snapshot_images/clean/8`                                             | 720 ns [714 ns, 726 ns]    | 215 ns [214 ns, 216 ns]    | -70.11% | -70.91%  |               |
+| `bench_build_snapshot_images/text_change/8`                                       | 4.79 µs [4.78 µs, 4.79 µs] | 1.43 µs [1.42 µs, 1.43 µs] | -70.22% | -70.85%  |               |
+| `bench_build_snapshot_images/clean/64`                                            | 2.57 µs [2.56 µs, 2.57 µs] | 582 ns [579 ns, 584 ns]    | -77.34% | -77.05%  |               |
+| `bench_build_snapshot_images/text_change/64`                                      | 6.01 µs [6 µs, 6.01 µs]    | 2.96 µs [2.96 µs, 2.97 µs] | -50.73% | -50.99%  |               |
+| `bench_build_snapshot_images/placeholder/1x10x5`                                  | 5.23 µs [5.22 µs, 5.24 µs] | 2.67 µs [2.65 µs, 2.68 µs] | -49.02% | -48.82%  |               |
+| `bench_kitty_place/p0`                                                            | 37.5 µs [37 µs, 37.8 µs]   | 31 µs [29.9 µs, 31.6 µs]   | -17.17% | -20.07%  |               |
+| `bench_kitty_place/pN`                                                            | 48.3 µs [47.7 µs, 48.8 µs] | 37.5 µs [36.4 µs, 38.5 µs] | -22.53% | -19.92%  |               |
+| `bench_insert_text_over_images/full_screen_8_placements`                          | 60.3 µs [57.5 µs, 61.8 µs] | 66.5 µs [64 µs, 67.8 µs]   | +10.32% | +8.76%   | OVER          |
+| `bench_build_snapshot/build_snapshot_80x24_dirty`                                 | 12.1 µs [12.1 µs, 12.1 µs] | 14.2 µs [14.2 µs, 14.3 µs] | +17.71% | +17.59%  | OVER          |
+| `bench_build_snapshot/build_snapshot_80x24_clean`                                 | 126 ns [126 ns, 126 ns]    | 134 ns [134 ns, 134 ns]    | +6.00%  | +6.49%   | OVER          |
+| `bench_build_snapshot/build_snapshot_80x24_partial_dirty`                         | 5.68 µs [5.63 µs, 5.73 µs] | 5.45 µs [5.45 µs, 5.46 µs] | -4.00%  | -2.08%   |               |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_cjk`                             | 11 µs [10.9 µs, 11 µs]     | 11.2 µs [11.2 µs, 11.2 µs] | +2.28%  | +5.75%   |               |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_combining`                       | 8.84 µs [8.82 µs, 8.85 µs] | 9.15 µs [9.12 µs, 9.18 µs] | +3.54%  | +7.48%   |               |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_emoji_zwj_flags`                 | 8.95 µs [8.93 µs, 8.96 µs] | 9.56 µs [9.54 µs, 9.58 µs] | +6.92%  | -3.24%   | not confirmed |
+| `bench_build_snapshot/build_snapshot_80x24_dirty_mixed`                           | 13.4 µs [13.4 µs, 13.4 µs] | 14.8 µs [14.6 µs, 15 µs]   | +10.05% | +13.19%  | OVER          |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_dirty`              | 3.96 ms [3.93 ms, 4.04 ms] | 6.07 ms [5.99 ms, 6.18 ms] | +53.22% | +52.79%  | OVER          |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean`              | 126 ns [125 ns, 127 ns]    | 135 ns [134 ns, 135 ns]    | +6.92%  | +5.10%   | OVER          |
+| `bench_parse_plain_text/parser_push/4096`                                         | 17.6 µs [17.4 µs, 17.7 µs] | 18.1 µs [18 µs, 18.3 µs]   | +2.68%  |          |               |
+| `bench_parse_plain_text/parser_push_cjk/3960`                                     | 17.5 µs [17.5 µs, 17.6 µs] | 17.6 µs [17.5 µs, 17.7 µs] | +0.28%  |          |               |
+| `bench_parse_plain_text/parser_push_combining/4028`                               | 20 µs [19.7 µs, 20.2 µs]   | 20.2 µs [20.1 µs, 20.3 µs] | +1.01%  |          |               |
+| `bench_parse_plain_text/parser_push_emoji_zwj_flags/4050`                         | 20.1 µs [20 µs, 20.2 µs]   | 20 µs [20 µs, 20.1 µs]     | -0.20%  |          |               |
+| `bench_parse_plain_text/parser_push_mixed/3920`                                   | 18.4 µs [18.3 µs, 18.4 µs] | 19.1 µs [18.8 µs, 19.2 µs] | +3.85%  |          |               |
+| `bench_parse_kitty_apc_chunks/parser_push/65904`                                  | 326 µs [326 µs, 327 µs]    | 326 µs [326 µs, 327 µs]    | -0.05%  |          |               |
+| `bench_handle_incoming_data/handle_incoming_data_4096`                            | 102 µs [101 µs, 103 µs]    | 92.6 µs [92.1 µs, 93 µs]   | -9.11%  | -11.87%  |               |
+| `bench_handle_incoming_data/handle_incoming_data_cjk/3960`                        | 144 µs [144 µs, 145 µs]    | 128 µs [128 µs, 129 µs]    | -11.06% | -10.64%  |               |
+| `bench_handle_incoming_data/handle_incoming_data_combining/4028`                  | 164 µs [164 µs, 164 µs]    | 150 µs [150 µs, 151 µs]    | -8.28%  | -8.30%   |               |
+| `bench_handle_incoming_data/handle_incoming_data_emoji_zwj_flags/4050`            | 133 µs [133 µs, 134 µs]    | 119 µs [119 µs, 120 µs]    | -10.37% | -11.15%  |               |
+| `bench_handle_incoming_data/handle_incoming_data_mixed/3920`                      | 134 µs [133 µs, 134 µs]    | 124 µs [124 µs, 125 µs]    | -7.16%  | -7.97%   |               |
+| `bench_sustained_output_at_capacity/seq_200_burst`                                | 24.8 µs [24.8 µs, 24.8 µs] | 25.1 µs [25.1 µs, 25.2 µs] | +1.35%  |          |               |
+| `bench_alt_screen_transition_e2e/enter_alt_80x24`                                 | 3.06 µs [2.97 µs, 3.1 µs]  | 2.95 µs [2.68 µs, 3.09 µs] | -3.60%  |          |               |
+| `bench_alt_screen_transition_e2e/leave_alt_to_primary_80x24`                      | 1.25 µs [1.18 µs, 1.28 µs] | 1.21 µs [1.14 µs, 1.23 µs] | -3.50%  |          |               |
+| `bench_alt_screen_transition_e2e/alt_roundtrip_80x24`                             | 3.81 µs [3.69 µs, 3.89 µs] | 3.62 µs [3.46 µs, 3.72 µs] | -4.95%  |          |               |
+| `bench_lf_eviction_at_capacity/plain`                                             | 192 µs [190 µs, 193 µs]    | 181 µs [180 µs, 182 µs]    | -5.64%  | -4.58%   |               |
+| `bench_lf_eviction_at_capacity/compressed`                                        | 132 µs [130 µs, 134 µs]    | 125 µs [124 µs, 126 µs]    | -5.45%  | -6.39%   |               |
+| `bench_lf_eviction_at_capacity/prompts`                                           | 200 µs [199 µs, 202 µs]    | 186 µs [183 µs, 192 µs]    | -6.91%  | -6.77%   |               |
+| `bench_lf_eviction_at_capacity/image`                                             | 216 µs [214 µs, 218 µs]    | 194 µs [193 µs, 196 µs]    | -10.13% | -13.61%  |               |
+| `image_store_insert_at_quota`                                                     | 24.6 µs [23.1 µs, 25.3 µs] | 44.4 µs [42.9 µs, 45.1 µs] | +80.79% | +80.38%  | OVER          |
+| `buffer_insert_large_line/insert_full/500000`                                     | 17.6 ms [17.5 ms, 17.7 ms] | 16.1 ms [16.1 ms, 16.2 ms] | -8.41%  | -6.33%   |               |
+| `buffer_insert_chunks/insert_chunks_1000/500`                                     | 15.8 ms [15.6 ms, 15.9 ms] | 15 ms [15 ms, 15.1 ms]     | -4.63%  | -9.32%   |               |
+| `buffer_insert_chunks/insert_chunks_1000_cjk/192`                                 | 10.1 ms [10.1 ms, 10.2 ms] | 8.96 ms [8.93 ms, 8.98 ms] | -11.28% | -18.14%  |               |
+| `buffer_insert_chunks/insert_chunks_1000_combining/208`                           | 6.13 ms [6.08 ms, 6.16 ms] | 6.12 ms [6.08 ms, 6.15 ms] | -0.10%  | -8.29%   |               |
+| `buffer_insert_chunks/insert_chunks_1000_emoji_zwj_flags/112`                     | 2.83 ms [2.82 ms, 2.84 ms] | 2.52 ms [2.52 ms, 2.53 ms] | -10.70% | -14.23%  |               |
+| `buffer_insert_chunks/insert_chunks_1000_mixed/370`                               | 12.9 ms [12.6 ms, 13.1 ms] | 10.9 ms [10.9 ms, 10.9 ms] | -15.56% | -17.76%  |               |
+| `bench_cursor_ops/cup_then_data_24x80`                                            | 30 µs [29.7 µs, 30.4 µs]   | 28.8 µs [28.7 µs, 28.8 µs] | -3.98%  |          |               |
+| `bench_erase_display/erase_to_end_of_display_80x24`                               | 8.95 µs [8.6 µs, 9.14 µs]  | 7.37 µs [7.01 µs, 7.54 µs] | -17.67% | -20.44%  |               |
+| `bench_erase_display_full/erase_display_200x50`                                   | 48.2 µs [43.2 µs, 50.4 µs] | 36 µs [33.7 µs, 37.2 µs]   | -25.29% | -30.03%  |               |
+| `bench_lf_heavy/lf_4100_times`                                                    | 9.08 ms [8.96 ms, 9.19 ms] | 4.62 ms [4.57 ms, 4.65 ms] | -49.11% | -47.44%  |               |
+| `bench_visible_flatten/visible_200x50`                                            | 1.42 µs [1.41 µs, 1.43 µs] | 1.43 µs [1.43 µs, 1.43 µs] | +0.56%  |          |               |
+| `buffer_resize/reflow_width/40`                                                   | 19.7 ms [19.1 ms, 20 ms]   | 19.8 ms [18.9 ms, 21.3 ms] | +0.85%  | -3.20%   |               |
+| `buffer_resize/shrink_height/20`                                                  | 2.73 ms [2.71 ms, 2.78 ms] | 2.67 ms [2.64 ms, 2.7 ms]  | -2.17%  | -17.40%  |               |
+| `buffer_resize/reflow_width_cjk/40`                                               | 17 ms [16.8 ms, 17.2 ms]   | 16.7 ms [16.6 ms, 16.8 ms] | -1.80%  | -10.84%  |               |
+| `buffer_resize/reflow_width_combining/40`                                         | 6.79 ms [6.75 ms, 6.85 ms] | 7.06 ms [6.98 ms, 7.16 ms] | +4.02%  | -8.67%   |               |
+| `buffer_resize/reflow_width_emoji_zwj_flags/40`                                   | 5.02 ms [4.75 ms, 5.24 ms] | 4.93 ms [4.85 ms, 4.98 ms] | -1.84%  | -14.53%  |               |
+| `buffer_resize/reflow_width_mixed/40`                                             | 22.4 ms [22 ms, 22.5 ms]   | 19.2 ms [19.1 ms, 19.2 ms] | -14.25% | -16.47%  |               |
+| `buffer_resize/grow_height/200`                                                   | 3.18 ms [3.11 ms, 3.24 ms] | 2.71 ms [2.67 ms, 2.75 ms] | -14.53% | -20.16%  |               |
+| `build_image_verts/8_images_4x4_cells`                                            | 1.91 µs [1.91 µs, 1.92 µs] | 322 ns [321 ns, 322 ns]    | -83.17% | -83.37%  |               |
+| `image_animation_tick/tick_8_images_10_frames`                                    | 309 ns [303 ns, 311 ns]    | 413 ns [403 ns, 417 ns]    | +33.65% | +34.37%  | OVER          |
+| `render_terminal_text/feed_data_incremental/100_lines`                            | 145 µs [144 µs, 146 µs]    | 130 µs [129 µs, 131 µs]    | -10.18% | -11.40%  |               |
+| `render_terminal_text/feed_data_incremental/1000_lines`                           | 1.53 ms [1.48 ms, 1.59 ms] | 1.34 ms [1.32 ms, 1.34 ms] | -12.72% | -11.05%  |               |
+| `render_terminal_text_ansi_heavy/feed_data_ansi_heavy/24_lines`                   | 173 µs [173 µs, 173 µs]    | 169 µs [169 µs, 169 µs]    | -2.27%  | -3.03%   |               |
+| `render_terminal_text_ansi_heavy/feed_data_ansi_heavy/240_lines`                  | 1.67 ms [1.66 ms, 1.67 ms] | 1.63 ms [1.62 ms, 1.63 ms] | -2.38%  | -3.35%   |               |
+| `render_terminal_text_bursty/feed_data_bursty_5_rounds`                           | 557 µs [553 µs, 560 µs]    | 504 µs [502 µs, 506 µs]    | -9.45%  | -10.96%  |               |
+| `render_terminal_text_snapshot/build_snapshot_after_ansi_feed`                    | 24.7 µs [22.9 µs, 25.6 µs] | 25.7 µs [24.3 µs, 26.3 µs] | +3.78%  | +2.41%   |               |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_cjk`                     | 44.5 µs [42.7 µs, 45.3 µs] | 43.9 µs [42.2 µs, 44.7 µs] | -1.39%  | -0.03%   |               |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_combining`               | 38.5 µs [36.7 µs, 39.3 µs] | 38.8 µs [37.5 µs, 39.3 µs] | +0.69%  | -1.72%   |               |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_emoji_zwj_flags`         | 41.5 µs [39.4 µs, 42.5 µs] | 39.4 µs [37.9 µs, 40.1 µs] | -5.06%  | -6.08%   |               |
+| `render_terminal_text_snapshot/build_snapshot_after_feed_mixed`                   | 46.4 µs [44.8 µs, 47.1 µs] | 48.8 µs [46.9 µs, 49.5 µs] | +5.16%  | +6.47%   | OVER          |
+| `render_terminal_text_arcswap/store_and_load`                                     | 38.1 ns [38.1 ns, 38.2 ns] | 38 ns [38 ns, 38.2 ns]     | -0.27%  | -0.73%   |               |
+| `render_terminal_text_arcswap/load_only`                                          | 8.56 ns [8.51 ns, 8.6 ns]  | 8.75 ns [8.74 ns, 8.76 ns] | +2.29%  | +2.14%   |               |
+| `instanced_bg/build_bg_instances/80x24`                                           | 53.7 ns [53.6 ns, 53.8 ns] | 54.7 ns [54.5 ns, 54.9 ns] | +1.87%  |          |               |
+| `instanced_bg/build_bg_instances/200x50`                                          | 97.6 ns [97.4 ns, 97.9 ns] | 99.3 ns [99.1 ns, 99.5 ns] | +1.71%  |          |               |
+| `instanced_bg_decorated/build_bg_instances/80x24`                                 | 17.1 µs [17 µs, 17.2 µs]   | 16.5 µs [16.5 µs, 16.5 µs] | -3.11%  |          |               |
+| `instanced_bg_decorated/build_bg_instances/200x50`                                | 90.7 µs [90.5 µs, 91 µs]   | 89.7 µs [89.4 µs, 90 µs]   | -1.14%  |          |               |
+| `instanced_bg_decorated_dhl/build_bg_instances/80x24`                             | 23.4 µs [23.4 µs, 23.5 µs] | 23.4 µs [23.3 µs, 23.5 µs] | -0.08%  |          |               |
+| `instanced_bg_decorated_dhl/build_bg_instances/200x50`                            | 125 µs [125 µs, 126 µs]    | 126 µs [125 µs, 127 µs]    | +0.57%  |          |               |
+| `instanced_fg/build_fg_instances/80x24`                                           | 756 µs [750 µs, 762 µs]    | 756 µs [755 µs, 759 µs]    | +0.02%  |          |               |
+| `instanced_fg/build_fg_instances/200x50`                                          | 887 µs [885 µs, 888 µs]    | 899 µs [898 µs, 901 µs]    | +1.39%  |          |               |
+| `instanced_bg_indexed/build_bg_instances/80x24`                                   | 3.93 µs [3.92 µs, 3.95 µs] | 3.89 µs [3.88 µs, 3.9 µs]  | -1.10%  |          |               |
+| `instanced_bg_indexed/build_bg_instances/200x50`                                  | 19.6 µs [19.5 µs, 19.6 µs] | 19.6 µs [19.5 µs, 19.6 µs] | -0.04%  |          |               |
+| `instanced_fg_indexed/build_fg_instances/80x24`                                   | 1.75 ms [1.75 ms, 1.75 ms] | 1.75 ms [1.75 ms, 1.75 ms] | +0.06%  |          |               |
+| `instanced_fg_indexed/build_fg_instances/200x50`                                  | 1.9 ms [1.9 ms, 1.91 ms]   | 1.9 ms [1.89 ms, 1.9 ms]   | -0.36%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_all_rows/200x50`                   | 92.9 ns [92.7 ns, 93.1 ns] | 94.5 ns [94.2 ns, 95.2 ns] | +1.73%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_one_row/200x50`                    | 9.71 ns [9.71 ns, 9.72 ns] | 9.43 ns [9.42 ns, 9.45 ns] | -2.89%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_all_rows/200x50_sparse_10_percent` | 4.16 µs [4.13 µs, 4.18 µs] | 4.05 µs [4.04 µs, 4.07 µs] | -2.47%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_one_row/200x50_sparse_10_percent`  | 89.3 ns [86.9 ns, 90.7 ns] | 85 ns [84.6 ns, 86 ns]     | -4.80%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_all_rows/200x50_dense_100_percent` | 18.2 µs [18 µs, 18.3 µs]   | 17.9 µs [17.8 µs, 17.9 µs] | -1.84%  |          |               |
+| `instanced_bg_partial_dirty/build_bg_instances_one_row/200x50_dense_100_percent`  | 357 ns [356 ns, 360 ns]    | 352 ns [351 ns, 352 ns]    | -1.56%  |          |               |
+| `instanced_fg_partial_dirty/build_fg_instances_all_rows/200x50`                   | 166 µs [166 µs, 166 µs]    | 164 µs [164 µs, 164 µs]    | -1.25%  |          |               |
+| `instanced_fg_partial_dirty/build_fg_instances_one_row/200x50`                    | 3.32 µs [3.31 µs, 3.34 µs] | 3.29 µs [3.29 µs, 3.29 µs] | -1.10%  |          |               |
+| `instanced_fg_atlas_rasterization/build_fg_instances_cold_atlas/200x50`           | 970 µs [960 µs, 976 µs]    | 962 µs [955 µs, 965 µs]    | -0.84%  |          |               |
+| `shaping_ligatures/shape_visible/ligatures_off`                                   | 194 µs [189 µs, 202 µs]    | 198 µs [196 µs, 200 µs]    | +1.97%  | +3.88%   |               |
+| `shaping_ligatures/shape_visible/ligatures_on`                                    | 563 µs [555 µs, 574 µs]    | 570 µs [558 µs, 583 µs]    | +1.24%  | -5.09%   |               |
+| `shaping_ligatures/shape_visible_cache_hit`                                       | 3.51 µs [3.44 µs, 3.57 µs] | 3.7 µs [3.68 µs, 3.74 µs]  | +5.54%  | +8.28%   | OVER          |
+| `shaping_ligatures/shape_visible_partial_dirty_200x50`                            | 20.3 µs [19.8 µs, 20.6 µs] | 20.2 µs [19.9 µs, 20.7 µs] | -0.28%  | +15.79%  |               |
+| `shaping_ligatures/shape_visible_clusters`                                        | 549 µs [539 µs, 559 µs]    | 530 µs [524 µs, 537 µs]    | -3.38%  | +2.35%   |               |
+| `shaping_crossframe/shape_visible_persistent_fm_cache`                            | 382 µs [381 µs, 383 µs]    | 391 µs [390 µs, 392 µs]    | +2.31%  | +3.33%   |               |
+| `shaping_crossframe/shape_visible_identical_redraw`                               | 8.21 µs [8.08 µs, 8.35 µs] | 8.88 µs [8.74 µs, 8.99 µs] | +8.19%  | +7.44%   | OVER          |
+| `shaping_crossframe/shape_visible_scroll_by_one_line`                             | 204 µs [203 µs, 206 µs]    | 211 µs [211 µs, 213 µs]    | +3.38%  | +4.96%   |               |
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"
