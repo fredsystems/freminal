@@ -1,6 +1,23 @@
 # Escape Sequence Gaps
 
-Last updated: 2026-12-06 — Task 152 (macOS Option as Alt). Closed and removed:
+Last updated: 2026-12-07 — Task 136 (kitty graphics placement model). Closed and
+removed from "DCS / Graphics Gaps": the "Kitty graphics placement model and
+z-layers" row (images always drew over text with no negative-z layering; text and
+EL / ED 0 / ED 1 / ECH / ICH / DCH destroyed image tiles; a placement pre-cleared
+unrelated images; overlapping placements could not coexist and size was shared per
+image; `c` or `r` alone did not derive the other axis; the cursor after a
+placement went to column 0 of the next row and the screen scrolled past DECSTBM
+margins; relative children did not follow a moved parent, lowercase deletes did not
+cascade, re-putting a child left stale cells, a self-parent answered `ECYCLE`;
+Unicode placeholders stretched, ignored an unset placement id, refused 16-colour
+ids, inherited from the last placeholder processed, and a delete or re-transmit
+erased the placeholder cells; `d=a` / `d=A` wiped virtual placements and `d=n` /
+`d=N` ignored `p`; the same id on both screens shared a texture and animation
+clock). Nothing remains open for kitty graphics: the table keeps only the kitten
+transport row, which is not planned. The deliberate differences from kitty are in
+`KITTY_PROTOCOL_REFERENCE.md` ("Documented differences from kitty (graphics)").
+
+Earlier: 2026-12-06 — Task 152 (macOS Option as Alt). Closed and removed:
 the "macOS Option as Alt" row in "Keyboard Gaps", its bullet in the summary list
 and its entry under "Priority 2 — Polish", which is now empty. The option
 `macos_option_as_alt` in the `[keyboard]` section (`left`, `right`, `both`;
@@ -412,10 +429,8 @@ visual + audible.
 Blinking text renders. IRM is implemented. DCS sub-commands (DECRQSS, XTGETTCAP) and the
 APC parser (dispatching `_G…` to Kitty graphics) are implemented. Sixel and iTerm2 inline
 images (OSC 1337) are fully implemented (Task 13). The Kitty graphics protocol is
-conformant with kitty 0.51.0 apart from the placement model (Task 135, v0.13.1):
-text and erase commands still destroy image tiles, z-index does not layer against
-text, and the relative-placement, placeholder and cursor rules have gaps, tracked
-by Task 136 (v0.13.1). The Kitty keyboard protocol
+conformant with kitty 0.51.0 (Tasks 135 and 136, v0.13.1), apart from the deliberate
+differences recorded in `KITTY_PROTOCOL_REFERENCE.md`. The Kitty keyboard protocol
 (Task 35, the Task 101 encoding-only wins, and Task 114's raw-winit delivery of
 keypad/media/print/pause/menu keys) has a sound encoder, but the GUI layer feeding it
 drops Super on text keys, Alt on text keys while a kitty flag is active (legacy Alt+text sends ESC since Task 147.24) and modified Enter; that is Task 137 (v0.13.1). The
@@ -425,8 +440,8 @@ lock-key half of Task 114 was reverted (see below). OSC 99 is conformant with ki
 remaining gaps are:
 
 - **Kitty protocol compliance (v0.13.x):** see the 2026-10-08 audit in
-  `PLAN_VERSION_130.md` and the "Kitty Protocol Gaps" tables below. Graphics (the
-  placement model, Task 136), keyboard (Task 137), misc extensions (Task 141), unscroll (Task 142), DECCARA/DECSACE
+  `PLAN_VERSION_130.md` and the "Kitty Protocol Gaps" tables below. Keyboard
+  (Task 137), misc extensions (Task 141), unscroll (Task 142), DECCARA/DECSACE
   (Task 143), colour control (Task 144), multiple cursors (Task 103), text sizing
   (Task 104), file transfer (Task 102), clipboard (Task 146), drag and drop (Task 105)
 - **OSC gaps:** OSC 66 (kitty text sizing; a vestigial no-op, Task 104)
@@ -525,15 +540,15 @@ be produced correctly or uniformly:
   `NamedKey::AltGraph`, which carries no physical-key identity to intercept).
 - **hyper/meta modifier bits** have no source on any platform freminal targets.
 
-| Feature                                 | Importance | Type            | Planned          | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| --------------------------------------- | ---------- | --------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| caps_lock / num_lock modifier state     | medium     | not implemented | —                | Bits 64 / 128 — no uniform cross-platform source (Wayland compositor-consumed; Win/macOS level-only query). Reverted; tracked upstream (egui#3653, winit#1426)                                                                                                                                                                                                                                                                           |
-| CapsLock / NumLock / ScrollLock as keys | low        | not implemented | —                | `CSI 57358 u` / `57359 u` / `57360 u` — transition not observable off X11 (Wayland consumes; Win/macOS give a level, not an edge). Declined; tracked upstream                                                                                                                                                                                                                                                                            |
-| ISO_Level3/5_Shift                      | low        | not implemented | —                | `CSI 57453 u` / `57454 u` — no winit `KeyCode` variant (winit 0.30.13; closest is the logical `NamedKey::AltGraph`); blocked on upstream winit, unscheduled                                                                                                                                                                                                                                                                              |
-| hyper / meta modifier bits              | low        | not implemented | —                | Modifier bits 16 / 32 — no platform source on any target; `KeyModifiers` fields exist but stay `0`                                                                                                                                                                                                                                                                                                                                       |
-| Kitty keyboard conformance (GUI layer)  | high       | partial         | v0.13.1 Task 137 | Super never applied to text keys; Alt applied only on the legacy path (Task 147.24), not under a kitty flag; modified Enter dropped; Enter/Tab/BS/Esc carry no modifiers; key identity from typed text; flag-4 shifted-key rule violated; F13–F35 unreachable                                                                                                                                                                            |
-| Application keypad modifiers            | low        | not implemented | v0.13.1 Task 137 | Application-keypad keys (DECPAM) send the plain VT220 `SS3` form with no modifier parameter; xterm adds one (`SS3 <mod> <final>`, `input.c:1394-1396`). In VT52 mode the keypad keys should send `ESC ? <final>` (xterm `input.c:855-859`); freminal sends the ANSI forms                                                                                                                                                                |
-| `modifyOtherKeys` Alt+letter            | low        | partial         | v0.13.1 Task 137 | Under `modifyOtherKeys`, xterm sends some Alt+letter keys as `CSI 27 ; mod ; code ~`; freminal always uses the ESC prefix for them                                                                                                                                                                                                                                                                                                       |
+| Feature                                 | Importance | Type            | Planned          | Notes                                                                                                                                                                                                                                                                     |
+| --------------------------------------- | ---------- | --------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| caps_lock / num_lock modifier state     | medium     | not implemented | —                | Bits 64 / 128 — no uniform cross-platform source (Wayland compositor-consumed; Win/macOS level-only query). Reverted; tracked upstream (egui#3653, winit#1426)                                                                                                            |
+| CapsLock / NumLock / ScrollLock as keys | low        | not implemented | —                | `CSI 57358 u` / `57359 u` / `57360 u` — transition not observable off X11 (Wayland consumes; Win/macOS give a level, not an edge). Declined; tracked upstream                                                                                                             |
+| ISO_Level3/5_Shift                      | low        | not implemented | —                | `CSI 57453 u` / `57454 u` — no winit `KeyCode` variant (winit 0.30.13; closest is the logical `NamedKey::AltGraph`); blocked on upstream winit, unscheduled                                                                                                               |
+| hyper / meta modifier bits              | low        | not implemented | —                | Modifier bits 16 / 32 — no platform source on any target; `KeyModifiers` fields exist but stay `0`                                                                                                                                                                        |
+| Kitty keyboard conformance (GUI layer)  | high       | partial         | v0.13.1 Task 137 | Super never applied to text keys; Alt applied only on the legacy path (Task 147.24), not under a kitty flag; modified Enter dropped; Enter/Tab/BS/Esc carry no modifiers; key identity from typed text; flag-4 shifted-key rule violated; F13–F35 unreachable             |
+| Application keypad modifiers            | low        | not implemented | v0.13.1 Task 137 | Application-keypad keys (DECPAM) send the plain VT220 `SS3` form with no modifier parameter; xterm adds one (`SS3 <mod> <final>`, `input.c:1394-1396`). In VT52 mode the keypad keys should send `ESC ? <final>` (xterm `input.c:855-859`); freminal sends the ANSI forms |
+| `modifyOtherKeys` Alt+letter            | low        | partial         | v0.13.1 Task 137 | Under `modifyOtherKeys`, xterm sends some Alt+letter keys as `CSI 27 ; mod ; code ~`; freminal always uses the ESC prefix for them                                                                                                                                        |
 
 ---
 
@@ -621,28 +636,24 @@ Fully implemented and removed from prior gap lists during v0.3.0–v0.7.0:
 ## DCS / Graphics Gaps
 
 The table below lists the remaining DCS and graphics gaps. Sixel (DCS) and iTerm2
-inline images (OSC 1337 `File=` / `MultipartFile=`) are otherwise fully implemented. The Kitty graphics
-protocol (APC `_G`) conforms to kitty 0.51.0 apart from the placement model: the
-2026-10-08 audit's protocol-level deviations (replies to id-less commands, `t=t`
-deleting arbitrary files, the limits, animation and delete semantics, the window
-size reports) are closed, and what remains is text and erase commands destroying
-image tiles, an image placement pre-clearing others below it, no negative-z
-layering, the wrong cursor-after-placement rule, and the relative-placement and
-placeholder gaps. They are tracked by Task 136 (placement model and z-layers),
-v0.13.1. The accepted differences from kitty are listed in
+inline images (OSC 1337 `File=` / `MultipartFile=`) are fully implemented. The Kitty
+graphics protocol (APC `_G`) conforms to kitty 0.51.0: the 2026-10-08 audit's
+protocol-level deviations (Task 135) and its placement-model deviations (Task 136:
+text and erase commands destroying image tiles, z layering, the cursor rule, the
+relative-placement and Unicode-placeholder rules, the delete family) are all
+closed. The deliberate differences from kitty are listed in
 `KITTY_PROTOCOL_REFERENCE.md` ("Documented differences from kitty (graphics)").
 
-| Behaviour                                   | Importance | Type            | Planned          | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------------------------------------------- | ---------- | --------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kitty graphics placement model and z-layers | high       | partial         | v0.13.1 Task 136 | Images always draw over text (no negative-z layering, nothing under cell backgrounds); text and EL / ED 0 / ED 1 / ECH / ICH / DCH destroy image tiles; a placement pre-clears unrelated images below it; overlapping placements cannot coexist and size is shared per image; `c` or `r` alone does not derive the other axis, and `c` with `r` stretches where the spec letterboxes; the cursor after a placement goes to column 0 of the next row, and the screen scrolls past DECSTBM margins; relative children do not follow a moved parent, lowercase deletes do not cascade, re-putting a child leaves stale cells, a self-parent answers `ECYCLE` not `EINVAL`; Unicode placeholders stretch rather than aspect-fit, ignore an unset placement id, refuse 16-colour ids and inherit from the last placeholder processed, and a delete or re-transmit erases the placeholder cells; `d=a` / `d=A` wipes virtual placements, `d=n` / `d=N` ignores `p`; the same id on both screens of a pane shares a texture and animation clock |
-| Kitty kitten transport (`DCS @kitty-…`)     | low        | not implemented | —                | Not implemented and not planned: private kitten plumbing (`@kitty-print`, `echo`, `ssh`, `ask`, `clone`, `edit`) and the `@kitty-cmd` remote-control API are out of scope (`PLAN_VERSION_130.md` Out of scope). Consumed silently since Task 129.14: no warn, and a dedicated debug line with the length only (the generic, bounded `DCS received` debug line still applies).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Behaviour                               | Importance | Type            | Planned | Notes                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------- | ---------- | --------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kitty kitten transport (`DCS @kitty-…`) | low        | not implemented | —       | Not implemented and not planned: private kitten plumbing (`@kitty-print`, `echo`, `ssh`, `ask`, `clone`, `edit`) and the `@kitty-cmd` remote-control API are out of scope (`PLAN_VERSION_130.md` Out of scope). Consumed silently since Task 129.14: no warn, and a dedicated debug line with the length only (the generic, bounded `DCS received` debug line still applies). |
 
 The Kitty graphics feature surface — animation, image-number references,
 relative placements, storage quotas + eviction, shared memory (`t=s`, POSIX and
 Windows), zlib (`o=z`), source-rect crop, delete targets, indexed colour, feature
-queries, the usage hint and z-index ordering among images — is conformant apart
-from the placement-model rows above. The APC parser dispatches `_G…` to the
-Kitty handler; non-Kitty APCs are logged and ignored, which is spec-compliant.
+queries, the usage hint, z-index layering and the placement model — is conformant.
+The APC parser dispatches `_G…` to the Kitty handler; non-Kitty APCs are logged
+and ignored, which is spec-compliant.
 
 ---
 

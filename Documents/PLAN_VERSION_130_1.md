@@ -4952,7 +4952,7 @@ aspect derivation), and its crop and `X`/`Y` are ignored (kitty). Underline id 0
 an arbitrary virtual placement; freminal takes the **most recently created** virtual placement
 of the image (deterministic; the spec allows any). A non-zero id with no match draws nothing
 (no fallback to `(id, 0)`; kitty). SGR 30–37 and 90–97 give ids 0–15, `38;5;N` gives N,
-truecolour the 24-bit value, default 0 (kitty). The third diacritic adds `(value − 1) << 24`.
+truecolour the 24-bit value, default 0 (kitty). The third diacritic's 0-based table index is the id's most significant byte (`index << 24`; the spec's example is 42 + (2 << 24); corrected in 136.21, this audit first said `(value − 1) << 24`).
 **Layer: always `z = -1` (`BelowText`)**, ignoring the virtual placement's `z` (kitty).
 A combining mark not in the diacritic table leaves only that slot unknown (the placeholder
 survives; positions still count; marks after the third are ignored). A missing image or virtual
@@ -6097,6 +6097,40 @@ not under D3 (a)).
 
 Verification: `cargo xtask lint-markdown`.
 
+**136.21 done.** `KITTY_PROTOCOL_REFERENCE.md`: the "Known gaps (placement model)" section is gone.
+The as-built placement, placeholder, relative and delete rules are written up, the feature-query
+table reports `z` for `e=p`/`e=T`, and a "Placement model" group of documented differences covers
+every accepted difference above. It also lists four more that are already recorded in this plan: a
+scroll that discards the top line clips an image over it (136.6), `c` with `r` stretches (ruled at
+activation), a placement split by a fold draws only its first part (136.9a), and the `d=` targets act
+on sixel and iTerm2 placements too (D1). COVERAGE: the APC `_G` and summary rows are `done`. GAPS: the
+placement-model row is closed and only the kitten-transport row remains. DESIGN_DECISIONS: the
+background-opacity paragraph follows D4 revised; a new "Graphics Placement Model (Task 136)" entry;
+and six stale references to the deleted image-cell model are corrected. `kitty_graphics.py` has
+steps 17–20 (z layers, text and erases over images, relative follow and cascade, placeholders after
+CR LF).
+
+Two script cases were wrong against the as-built code and the conformance tests, and are fixed:
+
+- `ECYCLE`: step 10 placed image 5 with no placement id, so `(5,2)` could not be an ancestor. It now
+  names `p=1`.
+- `ETOODEEP`: the chain was a root plus 8 links, which is accepted. It is now ten placements.
+
+The depth rule: the spec says _"It is implementation dependent how long a chain of such placements
+is allowed, but implementation must allow a chain of length at least 8. If the implementation max
+depth is exceeded, the terminal must respond with the ETOODEEP error code."_ (graphics protocol,
+"Relative placements"). The maximum is the implementation's, so kitty's behaviour is the tie-breaker.
+kitty counts the links from the new placement up to its root and rejects the 9th. Its
+`test_image_parents` requires `ETOODEEP` by the 9th link at the latest. This is behaviour only;
+nothing was copied. freminal matches: `MAX_RELATIVE_PLACEMENT_DEPTH = 8`
+(`freminal-buffer/src/placement_store.rs:67`), checked in
+`terminal_handler/graphics_kitty.rs:3123`, and pinned by
+`a_chain_of_eight_relative_links_is_accepted_and_a_ninth_is_etoodeep`
+(`freminal-terminal-emulator/tests/kitty_graphics_conformance.rs:790`). A root plus 8 links meets
+"at least 8" whether the spec counts links or placements. Not a difference.
+
+The new script steps were not run in a freminal window; manual verification is still to do.
+
 ### Cleanup entries (Task 136)
 
 #### 136.C1 — Images are not translated through the fold and extra-row mapping (closed in 136.9a)
@@ -6125,6 +6159,8 @@ Verification: `cargo xtask lint-markdown`.
 
 - **Surfaced:** recon (`GK` `resolve_kitty_parent_key`, 3554-3578: `HashMap::keys().find`).
 - **Scheduling:** 136.11 (deterministic choice per 136.1 item 8, tested).
+- **Done in 136.11:** `Q=0` takes the image's oldest placement (lowest instance, virtual included),
+  tested; listed among the documented differences.
 
 #### 136.C5 — `ImageStore::insert` re-sums every image on each insert
 
