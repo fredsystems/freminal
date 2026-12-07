@@ -7704,6 +7704,11 @@ published yet) with the 158.3 grid function, as the startup sites do; hidden tab
 go through the 158.5 scheduler like any other. Verification: a test that a runtime layout load
 spawns at the window grid, not 100×100. Scheduled: 158.8, after 158.5.
 
+**Fixed (2026-12-07, 158.8).** `runtime_layout_spawn_size`: the published central rect's grid
+(cell size over the scale factor the frame published for the active pane, gutter as the frame
+computes it), else `compute_initial_size` over the last known inner size, else the default; five
+tests.
+
 #### 158.C4 — Four copies of the detached test pane constructor
 
 Surface: 158.3 review. Impact: `pane_grid.rs` tests, `panes/mod.rs` tests, `test_support.rs`

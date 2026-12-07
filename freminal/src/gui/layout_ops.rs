@@ -560,8 +560,79 @@ impl FreminalGui {
         all_commands
     }
 
+    /// The PTY size a layout loaded into the running window `win` spawns its
+    /// panes at, chosen as the startup sites choose theirs:
+    ///
+    /// 1. the grid of the window's published central rect, measured with the
+    ///    same cell and gutter arithmetic the frame uses, when a frame has
+    ///    rendered and published the scale factor it measured at;
+    /// 2. else the grid that fits the window's last known inner size;
+    /// 3. else the default grid.
+    ///
+    /// The scale factor comes from the active pane's published pointer
+    /// geometry: no egui context is reachable here, and the font manager's
+    /// synced value is private to the terminal widget.
+    fn runtime_layout_spawn_size(
+        &self,
+        win: &PerWindowState,
+    ) -> freminal_common::pty_write::FreminalTerminalSize {
+        use conv2::ApproxFrom as _;
+
+        let (cell_w, cell_h) = win.terminal_widget.cell_size();
+
+        let pixels_per_point = win
+            .published
+            .pane_pointer_report_inputs(win.tabs.active_tab().active_pane)
+            .map(|inputs| inputs.pixels_per_point)
+            .filter(|ppp| ppp.is_finite() && *ppp > 0.0);
+
+        if let (Some(central_rect), Some(ppp)) =
+            (win.published.cached_central_rect(), pixels_per_point)
+            && cell_w > 0
+            && cell_h > 0
+        {
+            // Mirrors the per-frame computation: the logical cell is the
+            // physical cell over the scale factor, and the command-block
+            // gutter is reserved off the width only when it is enabled.
+            let gutter_inset_logical = if self.config.command_blocks.enabled {
+                self.config.command_blocks.gutter.total_inset_px() / ppp
+            } else {
+                0.0
+            };
+            let grid = super::pane_grid::pane_grid(
+                super::geometry_interop::rect_from_egui(central_rect),
+                &super::pane_grid::PaneGridMetrics {
+                    logical_char_w: f32::approx_from(cell_w).unwrap_or(0.0) / ppp,
+                    logical_char_h: f32::approx_from(cell_h).unwrap_or(0.0) / ppp,
+                    gutter_inset_logical,
+                },
+            );
+            return super::tab_spawning::terminal_size_for_grid(
+                grid.cols, grid.rows, cell_w, cell_h,
+            );
+        }
+
+        if let Some([width, height]) = win.last_known_size {
+            return Self::compute_initial_size(width, height, cell_w, cell_h);
+        }
+
+        super::tab_spawning::terminal_size_for_grid(
+            usize::from(freminal_common::terminal_size::DEFAULT_WIDTH),
+            usize::from(freminal_common::terminal_size::DEFAULT_HEIGHT),
+            cell_w,
+            cell_h,
+        )
+    }
+
     /// Replace the tabs of the window `window_id` with those of
-    /// `first_window`, spawning every pane at the default grid.
+    /// `first_window`, spawning every pane at the window's own grid (see
+    /// [`Self::runtime_layout_spawn_size`]).
+    ///
+    /// Every pane of the layout is spawned at that one grid, whatever its
+    /// share of the split: the active pane loop corrects the visible tab's
+    /// panes on the next frame, and hidden-tab sizing corrects the others.
+    /// What matters is that a layout's panes do not start at an arbitrary
+    /// default grid and reflow on first show.
     ///
     /// Does nothing when the window is gone. The panes are ordinary layout
     /// panes ([`PaneSpawnSite::LayoutPane`]): a layout loaded at runtime is
@@ -572,22 +643,13 @@ impl FreminalGui {
         first_window: &freminal_common::layout::ResolvedWindow,
         window_id: freminal_windowing::WindowId,
     ) -> Vec<(panes::PaneId, String)> {
-        use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
-
         let mut commands: Vec<(panes::PaneId, String)> = Vec::new();
         // Extract the Arc handles before any &self method calls to avoid borrow conflicts.
         if let Some(win) = self.windows.get(&window_id) {
             let repaint_handle = Arc::clone(&win.repaint_handle);
             let window_post = Arc::clone(&win.window_post);
-            let (cell_w, cell_h) = win.terminal_widget.cell_size();
+            let initial_size = self.runtime_layout_spawn_size(win);
             // `win` borrow ends here; we can now call &self methods.
-
-            let initial_size = super::tab_spawning::terminal_size_for_grid(
-                usize::from(DEFAULT_WIDTH),
-                usize::from(DEFAULT_HEIGHT),
-                cell_w,
-                cell_h,
-            );
 
             let (new_tabs_opt, cmds) = self.build_tabs_for_window(
                 first_window,
@@ -1027,15 +1089,17 @@ mod spawn_site_tests {
     use crate::gui::pane_exit::PaneExitPolicy;
     use crate::gui::pane_spawn_site::PaneSpawnSite;
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
+    use crate::gui::published_frame_state::PanePointerReportInputs;
     use crate::gui::renderer::WindowPostRenderer;
     use crate::gui::tab_spawning::terminal_size_for_grid;
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::args::Args;
-    use freminal_common::config::Config;
+    use freminal_common::config::{Config, GutterPosition};
     use freminal_common::layout::{
         LayoutSplitDirection, ResolvedLeaf, ResolvedNode, ResolvedTab, ResolvedWindow,
     };
+    use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
     use freminal_windowing::WindowId;
     use std::sync::{Arc, Mutex, OnceLock};
 
@@ -1193,5 +1257,141 @@ mod spawn_site_tests {
             Some(2),
             "the layout's tabs replaced the window's"
         );
+    }
+
+    /// The scale factor the fixture window publishes in the tests below.
+    const PUBLISHED_PPP: f32 = 2.0;
+
+    /// A GUI with one window; its terminal cell size in physical pixels.
+    fn gui_with_one_window(config: &Config) -> (FreminalGui, (u32, u32)) {
+        let (gui, _) = gui_with_windows(config, &[1]);
+        let cell = gui
+            .windows
+            .get(&WindowId::for_test(1))
+            .map_or((0, 0), |win| win.terminal_widget.cell_size());
+        assert!(cell.0 > 0 && cell.1 > 0, "the fixture font is measured");
+        (gui, cell)
+    }
+
+    /// Make the window look as if a frame had rendered at `central_rect`.
+    fn publish_frame(gui: &mut FreminalGui, central_rect: egui::Rect, ppp: f32) {
+        let win = gui
+            .windows
+            .get_mut(&WindowId::for_test(1))
+            .unwrap_or_else(|| panic!("window 1 exists"));
+        let active = win.tabs.active_tab().active_pane;
+        win.published.publish_cached_central_rect(central_rect);
+        win.published.publish_pane_pointer_report_inputs(
+            active,
+            PanePointerReportInputs {
+                pixels_per_point: ppp,
+                ..PanePointerReportInputs::default()
+            },
+        );
+    }
+
+    /// Load a layout of three panes into window 1 and return the grid each
+    /// pane was spawned at.
+    fn grids_of_a_runtime_layout_load(gui: &mut FreminalGui) -> Vec<(usize, usize)> {
+        let _commands = gui.apply_layout_to_window(
+            &window_of(vec![split_tab(), single_tab("other")]),
+            WindowId::for_test(1),
+        );
+        let Some(win) = gui.windows.get(&WindowId::for_test(1)) else {
+            panic!("window 1 exists");
+        };
+        let mut grids = Vec::new();
+        for tab in &win.tabs {
+            let Ok(panes) = tab.pane_tree.iter_panes() else {
+                panic!("a layout tab has panes");
+            };
+            grids.extend(panes.into_iter().map(|pane| pane.view_state.last_sent_size));
+        }
+        grids
+    }
+
+    /// A window that has rendered a frame hands its layout's panes the grid
+    /// of its central rect, gutter and scale factor included, not the default
+    /// grid, so the visible panes do not reflow on first show.
+    #[test]
+    fn a_runtime_layout_load_spawns_at_the_grid_of_the_published_central_rect() {
+        let (mut gui, (cell_w, cell_h)) = gui_with_one_window(&Config::default());
+        let logical_w = f32::from(u16::try_from(cell_w).unwrap_or(u16::MAX)) / PUBLISHED_PPP;
+        let logical_h = f32::from(u16::try_from(cell_h).unwrap_or(u16::MAX)) / PUBLISHED_PPP;
+        let gutter = GutterPosition::Left.total_inset_px() / PUBLISHED_PPP;
+        // 50 columns and 20 rows, plus half a cell of slack on each axis.
+        let central_rect = egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(logical_w.mul_add(50.5, gutter), logical_h * 20.5),
+        );
+        publish_frame(&mut gui, central_rect, PUBLISHED_PPP);
+
+        let grids = grids_of_a_runtime_layout_load(&mut gui);
+
+        assert_eq!(grids, vec![(50, 20); 3]);
+    }
+
+    /// With the command-block gutter disabled no width is reserved for it.
+    #[test]
+    fn a_runtime_layout_load_reserves_no_gutter_when_command_blocks_are_off() {
+        let mut config = Config::default();
+        config.command_blocks.enabled = false;
+        let (mut gui, (cell_w, cell_h)) = gui_with_one_window(&config);
+        let logical_w = f32::from(u16::try_from(cell_w).unwrap_or(u16::MAX)) / PUBLISHED_PPP;
+        let logical_h = f32::from(u16::try_from(cell_h).unwrap_or(u16::MAX)) / PUBLISHED_PPP;
+        let central_rect = egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(logical_w * 50.5, logical_h * 20.5),
+        );
+        publish_frame(&mut gui, central_rect, PUBLISHED_PPP);
+
+        let grids = grids_of_a_runtime_layout_load(&mut gui);
+
+        assert_eq!(grids, vec![(50, 20); 3]);
+    }
+
+    /// Without a published scale factor the central rect cannot be measured,
+    /// so the window's inner size is used.
+    #[test]
+    fn a_runtime_layout_load_without_a_published_scale_uses_the_inner_size() {
+        let (mut gui, (cell_w, cell_h)) = gui_with_one_window(&Config::default());
+        if let Some(win) = gui.windows.get_mut(&WindowId::for_test(1)) {
+            win.published
+                .publish_cached_central_rect(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(10_000.0, 10_000.0),
+                ));
+            win.last_known_size = Some([cell_w * 60 + 1, cell_h * 30 + 1]);
+        }
+
+        let grids = grids_of_a_runtime_layout_load(&mut gui);
+
+        assert_eq!(grids, vec![(60, 30); 3]);
+    }
+
+    /// A window that has not rendered yet but has a known inner size spawns
+    /// the grid that size fits, as the startup sites do.
+    #[test]
+    fn a_runtime_layout_load_into_an_unrendered_window_uses_the_inner_size() {
+        let (mut gui, (cell_w, cell_h)) = gui_with_one_window(&Config::default());
+        if let Some(win) = gui.windows.get_mut(&WindowId::for_test(1)) {
+            win.last_known_size = Some([cell_w * 70 + 1, cell_h * 25 + 1]);
+        }
+
+        let grids = grids_of_a_runtime_layout_load(&mut gui);
+
+        assert_eq!(grids, vec![(70, 25); 3]);
+    }
+
+    /// A window with neither a published frame nor a known size spawns the
+    /// default grid.
+    #[test]
+    fn a_runtime_layout_load_with_no_geometry_uses_the_default_grid() {
+        let (mut gui, _) = gui_with_one_window(&Config::default());
+
+        let grids = grids_of_a_runtime_layout_load(&mut gui);
+
+        let default = (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT));
+        assert_eq!(grids, vec![default; 3]);
     }
 }
