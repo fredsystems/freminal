@@ -61,7 +61,7 @@ impl HostPlatform {
 
 /// What the held modifiers make of the text typed with them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TextModifier {
+pub(super) enum TextModifier {
     /// Alt is held and acts as the prefix key.
     AltPrefix,
     /// The text is typed as it is: no Alt, or not Alt as far as text goes.
@@ -97,7 +97,7 @@ const fn option_modifier(policy: MacosOptionAsAlt, alt_side: ModifierSide) -> Te
 /// names the held Option side, all read from `sides`, the state recorded for
 /// the key event the text belongs to. An [`ModifierSide::Unknown`] Control or
 /// Command counts as held, as it does in winit's aggregate flags.
-const fn text_modifier(
+pub(super) const fn text_modifier(
     mods: Modifiers,
     platform: HostPlatform,
     policy: MacosOptionAsAlt,

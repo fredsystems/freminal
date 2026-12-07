@@ -6694,6 +6694,14 @@ alone sends no alternates (spec over kitty; `A28/f4` expects `CSI 97;6u`, record
   - F13, the modifier keys with stale egui modifiers (B14), and repeat versus release.
 - **Prohibitions.** No consumer yet; `write_input_to_terminal` is unchanged.
 
+**Done** (2026-12-06). `gui/terminal/key_event_builder.rs`: `build_key_event` and
+`build_key_event_from_egui`, with a literal PC-101 US base-layout table and one function-key
+table shared by the winit and egui paths; 52 row tests. `alt_text.rs`'s `TextModifier` and
+`text_modifier` are `pub(super)` (unchanged behaviour). The module carries one temporary
+`expect(dead_code)` with `TODO(137.17)`. Composition is recognised only when the record's text
+is printable, so a real Ctrl+Alt chord (control text) and macOS Option+Arrow keep their
+modifiers.
+
 ##### 137.17 — K9: the GUI sends `KeyEvent` (the switch)
 
 - **Scope:**
