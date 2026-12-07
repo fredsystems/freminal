@@ -6601,6 +6601,34 @@ Not `#[cold]`, because non-ASCII text is ordinary output. Both now inline into `
 pre-sized from the previous call's line count. It is kept only if the re-capture shows it helps on
 both passes.
 
+**Re-capture after 136.20k–m (2026-12-07, 16:30; `target/bench136/after5/`).** Three-way and
+interleaved over the `instanced_` and `shaping_ligatures` groups, two passes, quiet-checked:
+`base` (`2eb2e1da`), `head_m` (HEAD `e0cd3a17`) and `head_nom` (HEAD without 136.20m).
+
+| Row | Pass | Base | HEAD | HEAD vs base | 20m effect (m vs nom) |
+| --- | ---- | ---- | ---- | ------------ | --------------------- |
+| `shape_visible_cache_hit` | 1 | 3416.3 [3405.7, 3440.3] | 3323.6 [3258.5, 3379.5] | -2.71% | -5.02% |
+| `shape_visible_cache_hit` | 2 | 3435.4 [3388.7, 3489.0] | 3261.4 [3249.1, 3274.4] | -5.06% | -6.64% |
+| `shape_visible_partial_dirty_200x50` | 1 | 19885 [19742, 20101] | 19902 [19337, 20950] | +0.09% | -6.16% |
+| `shape_visible_partial_dirty_200x50` | 2 | 19733 [19515, 19921] | 19204 [18794, 19659] | -2.68% | -4.60% |
+| `instanced_bg_decorated/80x24` | 1 | 16816 [16778, 16841] | 17292 [17279, 17318] | +2.83% | -0.17% |
+| `instanced_bg_decorated/80x24` | 2 | 17407 [17329, 17443] | 17104 [17057, 17135] | -1.74% | -1.16% |
+| `instanced_bg/200x50` | 1 | 92.8 [92.5, 93.0] | 103.9 [102.6, 105.6] | +12.00% | +8.27% |
+| `instanced_bg/200x50` | 2 | 93.7 [93.2, 94.0] | 92.5 [92.3, 92.7] | -1.29% | -5.36% |
+| `bg_partial_dirty/all_rows/200x50` | 1 | 92.5 [92.3, 92.6] | 98.4 [97.2, 100.6] | +6.42% | +6.92% |
+| `bg_partial_dirty/all_rows/200x50` | 2 | 92.8 [92.5, 93.2] | 93.4 [93.2, 93.7] | +0.69% | -2.58% |
+
+- **136.20m kept.** It helps both shaping rows on both passes, by 4.6–6.6%.
+- **Gate (HEAD vs base):** no row in either group is over 5% on both passes. The only one-pass
+  outliers are the two ~93 ns rows above, both in HEAD's first pass. Neither row confirms, and they
+  do not use shaping, so 20m cannot be the cause. Their m-vs-nom deltas flip sign between passes;
+  this is one-pass variance on very short rows.
+- **`instanced_bg_decorated`** is back within the gate (+2.8% / -1.7%).
+- **`ligatures_on`** is +4.7% on pass 2 only; it was -4.4% on pass 1.
+
+The full table is in `after5/summary.tsv`. Every gated row of Task 136 is now within the gate on
+confirmation, except `image_store_teardown_full`, which is an accepted cost.
+
 #### 136.C37 — `FontManager`'s glyph cache hashes with SipHash
 
 - **Surfaced:** the post-cleanup attribution. `glyph_cache: HashMap<(char, GlyphStyle), (FaceId,
