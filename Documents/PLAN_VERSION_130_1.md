@@ -6308,8 +6308,8 @@ The new script steps were not run in a freminal window; manual verification is s
 
 #### Final-review findings (2026-12-07)
 
-The final adversarial review over `2eb2e1da..HEAD` reported R1–R15. Each one is fixed below, all
-in this task, before the final report. Test, clippy, docs, markdown, the Windows check and fuzz replay
+The final adversarial review over `2eb2e1da..HEAD` reported R1–R15. Each one is fixed below in
+this task, before the final report, except 136.C27 and 136.C31, which are scheduled where stated. Test, clippy, docs, markdown, the Windows check and fuzz replay
 were green at review time.
 
 #### 136.C17 — A virtual parent's removal leaves its relative children (R1, R2, R15)
@@ -6525,7 +6525,9 @@ were green at review time.
 - **Surfaced:** final review R12 and R13 (`placement_store.rs:742-752`). It runs on every line
   feed at scrollback capacity.
 - **Approach:** return early when `roots` is empty, and correct the doc comment.
-- **Done (`d20821bd`):** an early return with no roots, and the doc rewritten. Tested.
+- **Done (`d20821bd`):** an early return with no roots, and the doc rewritten. The added test pins
+  the empty-roots result but passes on the old code too (cost-only change). The LF-eviction bench row
+  is the real check (136.C35).
 
 #### 136.C28 — Two virtual-removal helpers have no production caller
 
@@ -6546,6 +6548,60 @@ were green at review time.
 - **Scheduling:** this task, with 136.C26.
 - **Done:** a `cfg(debug_assertions)` method plus a release `const fn` no-op. Workspace
   `clippy --release` is clean.
+
+#### Follow-up review findings (2026-12-07)
+
+The reviewer's second pass over `3b9026b8..HEAD` confirmed R1–R5 and R7–R15 fixed (C27 and C31
+scheduled). It found R6 only partly fixed (N1), plus N2–N5.
+
+#### 136.C32 — A native image taller than the screen draws outside its damage extent (N1)
+
+- **Surfaced:** follow-up review N1. `clamp_cells` (`kitty_placement_size.rs:57-61`, and the sixel
+  and iTerm2 equivalents) holds the row count to the terminal at put and at rescale. `NativePixels`
+  draws at its pixel height and `row_clip_window` does not trim it. A 50-row image on a 24-row
+  screen stores 24 rows and draws 50, so the rows past the footprint have no damage mark and drop out
+  of the list once the footprint is in the scrollback.
+- **Impact:** stale pixels after a move or delete. The one-region docs are untrue in this case.
+- **Options:** (a) do not clamp the row axis for native and derived sizes. kitty does not clamp:
+  the image scrolls by its full height and the cursor ends below it. That changes the cursor and
+  scroll behaviour of 136.10. (b) clip the drawn quad to the stored rows when the footprint was
+  clamped, so the image is cut at the screen height.
+- **Scheduling:** this task, after an orchestrator ruling on (a) or (b).
+
+#### 136.C33 — Cascaded children's images are not freed on the buffer's other removal paths (N2)
+
+- **Surfaced:** follow-up review N2. Row eviction (`drop_placements_below`), margin scrolls
+  (`scroll_placements`), a reflow that loses an origin (`remap_placements`) and the sixel/iTerm2
+  whole deletes (`delete_placements_whole`) remove through `remove_where` and then free with
+  `cascaded = []`. So a child with a client-named image whose parent leaves this way keeps its
+  image, against the spec ("the image is deleted as well").
+- **Approach:** `remove_where` reports each removal's cause, as `insert` now does. Every one of these
+  paths passes the cascaded children's image ids to `free_images_left_without_placements`.
+- **Verification:** one test per path in which a named child image is freed when its parent leaves.
+- **Scheduling:** this task.
+
+#### 136.C34 — `d=a` and ED 2 treat an unpositionable child differently (N3)
+
+- **Surfaced:** follow-up review N3. `d=a` skips a child it cannot position, because it is not
+  visible. ED 2 removes it, because it is not wholly in the scrollback.
+- **Approach:** keep both, since each follows its own rule: `d=a` deletes what is visible on
+  screen, and ED 2 clears everything not in the scrollback. Document the difference in
+  KITTY_PROTOCOL_REFERENCE's delete and ED 2 descriptions, with a test for each.
+- **Scheduling:** this task, with 136.C33.
+
+#### 136.C35 — The C26 test is cost-only (N4)
+
+- **Done (this commit):** the C26 note is reworded. The LF-eviction row of the post-cleanup bench
+  capture is the check.
+
+#### 136.C36 — A cell-size-only change now resizes the child's tty (N5)
+
+- **Surfaced:** follow-up review N5. A font or display-scale change now sends `Resize`, so the child
+  gets a window-size change with new pixel dimensions even when the grid is unchanged. This is
+  correct (`ws_xpixel`/`ws_ypixel` change) but undocumented.
+- **Approach:** one sentence in DESIGN_DECISIONS' "The extent follows the cell size" and in the C21
+  note.
+- **Scheduling:** this task, with 136.C33.
 
 #### 136.C27 — `kitty_graphics.py` steps 17–20 not run in freminal (R14)
 
