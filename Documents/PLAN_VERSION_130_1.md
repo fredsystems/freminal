@@ -7535,15 +7535,24 @@ published yet) with the 158.3 grid function, as the startup sites do; hidden tab
 go through the 158.5 scheduler like any other. Verification: a test that a runtime layout load
 spawns at the window grid, not 100×100. Scheduled: 158.8, after 158.5.
 
-Decisions for the orchestrator (raised at decomposition, 2026-12-06):
+#### 158.C3 — Hidden panes with their own font zoom are not pre-sized
 
-- **D1 (startup sizing).** The chrome heights (menu bar, tab bar) are known only after the first
-  frame, so a pre-frame spawn cannot use the real central rect. Proposed: hidden tabs are sized on
-  the first laid-out frame (`Immediate` retarget, K-batched, before any switch is possible), and
-  the PTY keeps spawning at the whole-window grid (the shell sees one early `SIGWINCH`, as the
-  active tab already does today). Alternative: compute each leaf's split rect from the resolved
-  layout over the inner window at spawn (exact columns, rows still off by the chrome) and then
-  correct on the first frame.
-- **D2 (per-tab zoom).** A hidden tab with its own font zoom has a different cell size, and the
-  font manager measures one size at a time. Proposed: such tabs are not pre-sized and keep
-  today's on-show resize, recorded as a numbered cleanup entry for a later task.
+Surface: decision D2 (2026-12-07). Impact: a hidden pane whose effective font size
+(`view_state.effective_font_size`) differs from the active tab's keeps today's behaviour: its
+first show draws the stale grid for one frame and then reflows (the flash, for zoomed tabs only).
+Scope of fix: the 158.5 scheduler's target computation, `FontManager` (cell metrics for a size
+other than the current one, without rebuilding the atlas). Approach: measure the cell size for
+each distinct effective font size among hidden panes and compute their grids with it. Verification:
+a hidden tab zoomed to a different size has its real grid before first show. Scheduled: Task 156
+Phase 2 (maintainer ruling 2026-12-07).
+
+Decisions (raised at decomposition 2026-12-06, ruled by the maintainer 2026-12-07):
+
+- **D1 (startup sizing), ruled.** The chrome heights (menu bar, tab bar) are known only after the
+  first frame, so a pre-frame spawn cannot use the real central rect. Hidden tabs are sized on the
+  first laid-out frame (`Immediate` retarget, no settle delay, K-batched, before any switch is
+  possible); the PTY keeps spawning at the whole-window grid (the shell sees one early `SIGWINCH`,
+  as the active tab already does). The spawn-time split-rect alternative was not taken.
+- **D2 (per-tab zoom), ruled.** A hidden pane with its own font zoom has a different cell size,
+  and the font manager measures one size at a time. Such panes are not pre-sized and keep
+  resizing on first show; recorded as 158.C3, scheduled to Task 156 Phase 2.
