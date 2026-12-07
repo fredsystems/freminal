@@ -6072,6 +6072,19 @@ instructions -4%, IPC 0.67 against 0.47. No hot production path drops a full sto
 RIS are rare, the alternate-screen clear's store is normally empty, and every other removal path
 drops one image at a time.
 
+**136.20 final re-capture (2026-12-07, two interleaved passes, quiet-checked; base `2eb2e1da` plus
+the bench edits, HEAD `a9c9f707`).** Mean ns with the Criterion CI:
+
+| Row | Base | HEAD | Pass 1 | Pass 2 | Gate |
+| --- | ---- | ---- | ------ | ------ | ---- |
+| `image_store_insert_at_quota` | 4397.3 [4072.3, 4540.3] | 970.7 [894.4, 1039.3] | -77.92% | -77.93% | pass |
+| `image_store_teardown_full` | 66792 [60451, 69530] | 70967 [64991, 73369] | +6.25% | -1.36% | accepted cost |
+| `image_animation_tick/tick_8_images_10_frames` | 314.5 [306.6, 318.2] | 227.9 [221.5, 231.0] | -27.55% | -26.93% | pass |
+
+With the earlier re-capture, every gated row of the 136.20 table is within the 5% gate or faster.
+Teardown's CIs overlap and its two passes disagree in sign; it stays recorded as accepted.
+**136.20 done.**
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"
