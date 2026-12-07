@@ -39,11 +39,21 @@ fn scroll(emu: &mut TerminalEmulator, n: usize) {
 }
 
 fn listed_ids(snap: &TerminalSnapshot) -> Vec<u64> {
-    snap.image_placements.iter().map(|p| p.image_id).collect()
+    snap.image_placements().iter().map(|p| p.image_id).collect()
+}
+
+/// Whether two snapshots hold the same placement list allocation; two empty
+/// lists (both `None`) count as the same.
+fn same_list(a: &TerminalSnapshot, b: &TerminalSnapshot) -> bool {
+    match (&a.image_placements, &b.image_placements) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 fn image_map_ids(snap: &TerminalSnapshot) -> Vec<u64> {
-    let mut ids: Vec<u64> = snap.images.keys().copied().collect();
+    let mut ids: Vec<u64> = snap.images().keys().copied().collect();
     ids.sort_unstable();
     ids
 }
@@ -63,8 +73,9 @@ fn a_terminal_without_images_has_an_empty_list() {
     let (mut emu, _rx) = emulator();
     emu.handle_incoming_data(b"hello");
     let snap = emu.build_snapshot();
-    assert!(snap.image_placements.is_empty());
-    assert!(snap.images.is_empty());
+    assert!(snap.image_placements.is_none());
+    assert!(snap.images.is_none());
+    assert!(snap.image_placeholder_runs.is_none());
 }
 
 #[test]
@@ -74,7 +85,7 @@ fn the_list_holds_a_visible_placement_and_its_image() {
     let snap = emu.build_snapshot();
     assert_eq!(listed_ids(&snap), vec![7]);
     assert_eq!(image_map_ids(&snap), vec![7]);
-    assert_eq!(snap.image_placements[0].size.rows, 2);
+    assert_eq!(snap.image_placements()[0].size.rows, 2);
 }
 
 #[test]
@@ -102,12 +113,12 @@ fn with_scrollback_the_list_holds_only_placements_in_the_window() {
 fn an_image_only_in_the_extra_rows_reaches_the_snapshot() {
     let (mut emu, _rx) = emulator();
     put(&mut emu, 1, 1);
-    let origin = emu.build_snapshot().image_placements[0].origin_row.get();
+    let origin = emu.build_snapshot().image_placements()[0].origin_row.get();
     scroll(&mut emu, 12);
 
     let plain = emu.build_snapshot();
-    assert!(plain.image_placements.is_empty());
-    assert!(plain.images.is_empty());
+    assert!(plain.image_placements.is_none());
+    assert!(plain.images.is_none());
 
     let extra = extra_rows_to_reach(&plain, origin);
     emu.set_requested_scroll_window(0, extra);
@@ -131,20 +142,20 @@ fn each_screen_has_its_own_list() {
     let alt = emu.build_snapshot();
     assert_eq!(alt.active_screen, BufferType::Alternate);
     assert!(
-        alt.image_placements.is_empty(),
+        alt.image_placements().is_empty(),
         "the primary screen's placement is not on the alternate screen"
     );
 
     put(&mut emu, 2, 1);
     let alt = emu.build_snapshot();
     assert_eq!(listed_ids(&alt), vec![2]);
-    assert!(alt.image_placements[0].origin_row.is_alternate());
+    assert!(alt.image_placements()[0].origin_row.is_alternate());
 
     emu.handle_incoming_data(b"\x1b[?1049l");
     let primary = emu.build_snapshot();
     assert_eq!(primary.active_screen, BufferType::Primary);
     assert_eq!(listed_ids(&primary), vec![1]);
-    assert!(!primary.image_placements[0].origin_row.is_alternate());
+    assert!(!primary.image_placements()[0].origin_row.is_alternate());
 }
 
 #[test]
@@ -158,17 +169,14 @@ fn an_unchanged_terminal_reuses_the_list() {
     let first = emu.build_snapshot();
     let second = emu.build_snapshot();
     assert!(
-        Arc::ptr_eq(&first.image_placements, &second.image_placements),
+        same_list(&first, &second),
         "no change in the placements or the window: the same allocation"
     );
 
     // Text elsewhere changes no placement.
     emu.handle_incoming_data(b"\x1b[5;1Hx");
     let third = emu.build_snapshot();
-    assert!(Arc::ptr_eq(
-        &first.image_placements,
-        &third.image_placements
-    ));
+    assert!(same_list(&first, &third));
 }
 
 #[test]
@@ -176,10 +184,9 @@ fn an_empty_list_is_reused_too() {
     let (mut emu, _rx) = emulator();
     let first = emu.build_snapshot();
     let second = emu.build_snapshot();
-    assert!(Arc::ptr_eq(
-        &first.image_placements,
-        &second.image_placements
-    ));
+    assert!(first.image_placements.is_none());
+    assert!(second.image_placements.is_none());
+    assert!(same_list(&first, &second));
 }
 
 #[test]
@@ -189,10 +196,7 @@ fn a_placement_change_gives_a_new_list() {
     let first = emu.build_snapshot();
     put(&mut emu, 2, 1);
     let second = emu.build_snapshot();
-    assert!(!Arc::ptr_eq(
-        &first.image_placements,
-        &second.image_placements
-    ));
+    assert!(!same_list(&first, &second));
     assert_eq!(listed_ids(&second), vec![1, 2]);
 }
 
@@ -204,10 +208,7 @@ fn a_window_change_gives_a_new_list() {
     let live = emu.build_snapshot();
     emu.set_requested_scroll_window(0, extra_rows_to_reach(&live, 0));
     let extended = emu.build_snapshot();
-    assert!(!Arc::ptr_eq(
-        &live.image_placements,
-        &extended.image_placements
-    ));
+    assert!(!same_list(&live, &extended));
 }
 
 #[test]
@@ -251,7 +252,7 @@ fn put_stored(emu: &mut TerminalEmulator, id: u32, keys: &str) {
 /// `(row, column)` of the listed placement of image `id`.
 fn listed_origin(snap: &TerminalSnapshot, id: u64) -> (u64, i64) {
     let placement = snap
-        .image_placements
+        .image_placements()
         .iter()
         .find(|p| p.image_id == id)
         .unwrap_or_else(|| panic!("image {id} is not in the list"));
@@ -259,7 +260,7 @@ fn listed_origin(snap: &TerminalSnapshot, id: u64) -> (u64, i64) {
 }
 
 fn listed_instance(snap: &TerminalSnapshot, id: u64) -> u64 {
-    snap.image_placements
+    snap.image_placements()
         .iter()
         .find(|p| p.image_id == id)
         .unwrap_or_else(|| panic!("image {id} is not in the list"))
@@ -370,7 +371,7 @@ fn deleting_a_parent_removes_its_child_whatever_the_case_of_the_delete() {
         let after = emu.build_snapshot();
 
         assert!(
-            after.image_placements.is_empty(),
+            after.image_placements().is_empty(),
             "{delete}: the parent and its child are gone from the list"
         );
     }
@@ -383,7 +384,7 @@ const VIRTUAL_42: &[u8] = b"\x1b_Ga=T,f=24,s=1,v=1,c=4,r=4,i=42,U=1,q=2;AAAA\x1b
 /// `(origin row, origin col, len, tile row, tile col)` of each run, the row
 /// counted from the snapshot's first retained row.
 fn run_shapes(snap: &TerminalSnapshot) -> Vec<(u64, u32, u32, u32, u32)> {
-    snap.image_placeholder_runs
+    snap.image_placeholder_runs()
         .iter()
         .map(|run| {
             (
@@ -447,7 +448,7 @@ fn retransmitting_an_image_leaves_placeholder_text_and_a_new_virtual_placement_s
     // placements; the cells keep their text.
     emu.handle_incoming_data(b"\x1b_Ga=t,f=24,s=1,v=1,i=42,q=2;AAAA\x1b\\");
     let after = emu.build_snapshot();
-    assert!(after.image_placeholder_runs.is_empty());
+    assert!(after.image_placeholder_runs.is_none());
     assert_eq!(after.visible_chars, before.visible_chars, "the text stays");
 
     // A new virtual placement of the same image brings the cells back.
@@ -476,7 +477,7 @@ fn a_placeholder_written_before_its_virtual_placement_shows_once_it_exists() {
     let (mut emu, _rx) = emulator();
     emu.handle_incoming_data("\x1b[38;5;42m\u{10EEEE}\u{0305}\u{0305}\u{10EEEE}".as_bytes());
     let before = emu.build_snapshot();
-    assert!(before.image_placeholder_runs.is_empty());
+    assert!(before.image_placeholder_runs.is_none());
 
     emu.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,c=4,r=4,i=42,U=1,q=2;AAAA\x1b\\");
     let after = emu.build_snapshot();

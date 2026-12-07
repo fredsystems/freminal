@@ -49,15 +49,24 @@ type FlattenResult = (
 /// virtual placement (without one there is no run and no virtual parent), so
 /// text typed on a screen without any leaves the cache valid: the placement
 /// store's generation changes whenever a virtual placement appears or goes.
-/// While all of the key is unchanged the same `Arc`s are handed out again.
+/// While all of the key is unchanged the same `Arc`s are handed out again; an
+/// empty list or run set is stored and handed out as `None`, which clones
+/// nothing.
 struct ImagePlacementsCache {
     generation: PlacementsGeneration,
     window_start: RowNumber,
     window_rows: usize,
     row_epochs: Arc<[u64]>,
-    list: Arc<[ResolvedPlacement]>,
-    runs: Arc<[PlaceholderRun]>,
+    list: Option<Arc<[ResolvedPlacement]>>,
+    runs: Option<Arc<[PlaceholderRun]>>,
 }
+
+/// The placement list and the placeholder runs of a snapshot, each `None`
+/// when empty.
+type SnapshotPlacementLists = (
+    Option<Arc<[ResolvedPlacement]>>,
+    Option<Arc<[PlaceholderRun]>>,
+);
 
 // Re-export input types from `input` so existing `interface::` import paths
 // continue to compile without modification.
@@ -1051,7 +1060,10 @@ impl TerminalEmulator {
         // After the row epochs above: the image caches are keyed on them.
         let (image_placements, image_placeholder_runs) =
             self.snapshot_image_placements(scroll_offset, extra_rows, &row_epochs);
-        let images = self.collect_visible_images(&image_placements, &image_placeholder_runs);
+        let images = self.collect_visible_images(
+            image_placements.as_deref().unwrap_or(&[]),
+            image_placeholder_runs.as_deref().unwrap_or(&[]),
+        );
 
         // An `Arc` clone of the cluster table's entries. The table is
         // append-only, so a fresh view resolves every id in `visible_chars`,
@@ -1146,7 +1158,7 @@ impl TerminalEmulator {
         scroll_offset: usize,
         extra_rows: usize,
         row_epochs: &Arc<[u64]>,
-    ) -> (Arc<[ResolvedPlacement]>, Arc<[PlaceholderRun]>) {
+    ) -> SnapshotPlacementLists {
         let buffer = self.internal.handler.buffer();
         let generation = buffer.placements().generation();
         let (window_start, window_rows) = buffer.placement_window(scroll_offset, extra_rows);
@@ -1156,17 +1168,19 @@ impl TerminalEmulator {
             && cached.window_rows == window_rows
             && (!buffer.has_virtual_placements() || Arc::ptr_eq(&cached.row_epochs, row_epochs))
         {
-            return (Arc::clone(&cached.list), Arc::clone(&cached.runs));
+            return (cached.list.clone(), cached.runs.clone());
         }
-        let list = buffer.placements_in_window(scroll_offset, extra_rows);
-        let runs = buffer.placeholder_runs_in_window(scroll_offset, extra_rows);
+        let list = Some(buffer.placements_in_window(scroll_offset, extra_rows))
+            .filter(|list| !list.is_empty());
+        let runs = Some(buffer.placeholder_runs_in_window(scroll_offset, extra_rows))
+            .filter(|runs| !runs.is_empty());
         self.image_placements_cache = Some(ImagePlacementsCache {
             generation,
             window_start,
             window_rows,
             row_epochs: Arc::clone(row_epochs),
-            list: Arc::clone(&list),
-            runs: Arc::clone(&runs),
+            list: list.clone(),
+            runs: runs.clone(),
         });
         (list, runs)
     }
@@ -1298,14 +1312,16 @@ impl TerminalEmulator {
     /// never copied, so its frames are shared with the store, and the store
     /// replaces an edited image rather than changing it, so the snapshot keeps
     /// the data it was built from.
-    /// The common case (no images) returns an empty map with zero allocation.
+    /// `None` when nothing is listed (the common case) or none of the listed
+    /// images is in the store, with zero allocation; the snapshot field is
+    /// `None` exactly when its map is empty.
     fn collect_visible_images(
         &self,
         image_placements: &[ResolvedPlacement],
         placeholder_runs: &[PlaceholderRun],
-    ) -> Arc<HashMap<u64, Arc<InlineImage>>> {
+    ) -> Option<Arc<HashMap<u64, Arc<InlineImage>>>> {
         if placeholder_runs.is_empty() && image_placements.is_empty() {
-            return Arc::new(HashMap::new());
+            return None;
         }
 
         // Collect only the images a listed placement or a run names so the
@@ -1322,7 +1338,7 @@ impl TerminalEmulator {
             }
         }
 
-        Arc::new(img_map)
+        (!img_map.is_empty()).then(|| Arc::new(img_map))
     }
 }
 
@@ -2214,7 +2230,48 @@ mod tests {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         emu.handle_incoming_data(b"plain text");
         let snap = emu.build_snapshot();
-        assert!(snap.images.is_empty(), "no images in plain text buffer");
+        assert!(snap.images().is_empty(), "no images in plain text buffer");
+    }
+
+    #[test]
+    fn image_free_snapshot_has_none_for_all_three_image_fields() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"plain text");
+        // The first snapshot builds the cache, the second serves from it.
+        for snap in [emu.build_snapshot(), emu.build_snapshot()] {
+            assert!(snap.images.is_none());
+            assert!(snap.image_placements.is_none());
+            assert!(snap.image_placeholder_runs.is_none());
+            assert_eq!(snap.images().len(), 0);
+            assert_eq!(snap.image_placements().len(), 0);
+            assert_eq!(snap.image_placeholder_runs().len(), 0);
+        }
+    }
+
+    #[test]
+    fn image_snapshot_has_some_for_all_three_image_fields_it_uses() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=T,i=5");
+        let snap = emu.build_snapshot();
+        assert!(snap.images.is_some());
+        assert!(snap.image_placements.is_some());
+        assert!(
+            snap.image_placeholder_runs.is_none(),
+            "no virtual placement, so no runs"
+        );
+        assert_eq!(snap.image_placements().len(), 1);
+    }
+
+    #[test]
+    fn unchanged_terminal_with_a_placement_reuses_the_placement_list() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        send_kitty_pixel(&mut emu, "a=T,i=5");
+        let first = emu.build_snapshot();
+        let second = emu.build_snapshot();
+        assert!(Arc::ptr_eq(
+            first.image_placements.as_ref().expect("placed image"),
+            second.image_placements.as_ref().expect("placed image"),
+        ));
     }
 
     #[test]
@@ -2232,7 +2289,7 @@ mod tests {
         // Note: The actual rendering may or may not produce placements
         // depending on whether the image was successfully decoded and placed.
         // We primarily verify the code path doesn't panic.
-        let _ = snap.images;
+        let _ = snap.images();
     }
 
     // ── snapshot image sharing ──────────────────────────────────────────────
@@ -2264,13 +2321,13 @@ mod tests {
         let first = emu.build_snapshot();
         let stored = stored_image(&emu, 5);
         assert!(
-            Arc::ptr_eq(&stored, &first.images[&5]),
+            Arc::ptr_eq(&stored, &first.images()[&5]),
             "the snapshot shares the store's image, not a copy"
         );
 
         // Nothing changed, so a second snapshot shares the same image too.
         let second = emu.build_snapshot();
-        assert!(Arc::ptr_eq(&first.images[&5], &second.images[&5]));
+        assert!(Arc::ptr_eq(&first.images()[&5], &second.images()[&5]));
     }
 
     #[test]
@@ -2278,22 +2335,22 @@ mod tests {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         send_kitty_pixel(&mut emu, "a=T,i=5");
         let before = emu.build_snapshot();
-        assert!(before.images[&5].frames.is_empty());
+        assert!(before.images()[&5].frames.is_empty());
 
         // Adding a frame edits the stored image.
         send_kitty_pixel(&mut emu, "a=f,i=5");
         let after = emu.build_snapshot();
 
         assert!(
-            before.images[&5].frames.is_empty(),
+            before.images()[&5].frames.is_empty(),
             "the earlier snapshot keeps the data it was built from"
         );
         assert_eq!(
-            after.images[&5].frames.len(),
+            after.images()[&5].frames.len(),
             1,
             "the next one sees the edit"
         );
-        assert!(!Arc::ptr_eq(&before.images[&5], &after.images[&5]));
+        assert!(!Arc::ptr_eq(&before.images()[&5], &after.images()[&5]));
     }
 
     #[test]
@@ -2841,8 +2898,8 @@ mod tests {
 
         let snap = emu.build_snapshot();
 
-        assert_eq!(snap.image_placeholder_runs.len(), 1);
-        let run = snap.image_placeholder_runs[0];
+        assert_eq!(snap.image_placeholder_runs().len(), 1);
+        let run = snap.image_placeholder_runs()[0];
         assert_eq!(
             (
                 run.image_id,
@@ -2855,7 +2912,7 @@ mod tests {
         );
         assert_eq!(run.virtual_size, (2, 1));
         assert!(
-            snap.images.contains_key(&42),
+            snap.images().contains_key(&42),
             "the image a run names is in the snapshot's image map"
         );
     }
@@ -2869,8 +2926,8 @@ mod tests {
         let second = emu.build_snapshot();
         assert!(
             Arc::ptr_eq(
-                &first.image_placeholder_runs,
-                &second.image_placeholder_runs
+                first.image_placeholder_runs.as_ref().expect("has runs"),
+                second.image_placeholder_runs.as_ref().expect("has runs"),
             ),
             "an idle terminal hands out the same runs"
         );
@@ -2887,7 +2944,7 @@ mod tests {
 
         assert_eq!(
             third
-                .image_placeholder_runs
+                .image_placeholder_runs()
                 .iter()
                 .map(|r| r.len)
                 .collect::<Vec<_>>(),
@@ -2895,8 +2952,8 @@ mod tests {
             "the run shrank with the text, so the cache did not serve a stale list"
         );
         assert!(!Arc::ptr_eq(
-            &second.image_placeholder_runs,
-            &third.image_placeholder_runs
+            second.image_placeholder_runs.as_ref().expect("has runs"),
+            third.image_placeholder_runs.as_ref().expect("has runs"),
         ));
     }
 
@@ -2904,6 +2961,6 @@ mod tests {
     fn snapshot_without_virtual_placements_has_no_runs() {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         emu.handle_incoming_data(b"plain");
-        assert!(emu.build_snapshot().image_placeholder_runs.is_empty());
+        assert!(emu.build_snapshot().image_placeholder_runs.is_none());
     }
 }

@@ -5975,6 +5975,13 @@ reported as noise; `partial_dirty` likewise if it confirms.
 `is_placeholder` is `#[inline]` and checks the lead byte first. Results unchanged (tests for each
 storage form).
 
+**136.20c done.** `images`, `image_placements` and `image_placeholder_runs` are `Option`s, `None`
+exactly when empty (documented invariant; fields stay `pub` because GUI tests assign them), read
+through `images()` (a static empty map when `None`), `image_placements()` and
+`image_placeholder_runs()`; the snapshot caches return `None` for an empty list without touching an
+`Arc`. `buffer_benches.rs`'s assertion helpers use the accessors (outside timing; the base side keeps
+its fields).
+
 #### 136.21 — Documentation
 
 Scope: `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: the "Known gaps (placement model)"

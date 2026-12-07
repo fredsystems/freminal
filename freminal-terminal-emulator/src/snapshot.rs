@@ -11,7 +11,11 @@
 //! thread loads the snapshot with a single atomic pointer load — no lock, no
 //! blocking.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
 
 use freminal_buffer::{
     image_store::InlineImage,
@@ -469,7 +473,11 @@ pub struct TerminalSnapshot {
     /// snapshot copies no frames. An image is never changed behind its `Arc`:
     /// an edit puts a new image in the store, and an older snapshot keeps the
     /// data it was built from.
-    pub images: Arc<HashMap<u64, Arc<InlineImage>>>,
+    ///
+    /// `None` exactly when the map is empty, so a snapshot of a terminal
+    /// without images neither allocates nor reference-counts for it. Read it
+    /// through [`TerminalSnapshot::images()`]; a writer must keep the invariant.
+    pub images: Option<Arc<HashMap<u64, Arc<InlineImage>>>>,
 
     /// The active screen's image placements that show at least one row of the
     /// snapshot window, oldest first.
@@ -484,7 +492,10 @@ pub struct TerminalSnapshot {
     /// Shared across snapshots for as long as the placements and the window are
     /// unchanged, so consecutive snapshots of an idle terminal hold the same
     /// allocation.
-    pub image_placements: Arc<[ResolvedPlacement]>,
+    ///
+    /// `None` exactly when the list is empty (see [`Self::images()`]). Read it
+    /// through [`TerminalSnapshot::image_placements()`].
+    pub image_placements: Option<Arc<[ResolvedPlacement]>>,
 
     /// The runs of Unicode placeholder cells in the snapshot window, row by row
     /// and left to right.
@@ -498,7 +509,10 @@ pub struct TerminalSnapshot {
     ///
     /// Shared across snapshots for as long as the placements, the window and the
     /// window's rows are unchanged.
-    pub image_placeholder_runs: Arc<[PlaceholderRun]>,
+    ///
+    /// `None` exactly when there are no runs (see [`Self::images()`]). Read it
+    /// through [`TerminalSnapshot::image_placeholder_runs()`].
+    pub image_placeholder_runs: Option<Arc<[PlaceholderRun]>>,
 
     /// Per-row line-width attribute for the visible window.
     ///
@@ -536,6 +550,28 @@ impl TerminalSnapshot {
     pub fn retained_index_of(&self, row: RowNumber) -> Option<usize> {
         row.rows_after(self.row_base)
             .filter(|&index| index < self.total_rows)
+    }
+
+    /// The inline images the visible window shows, by image id; empty when the
+    /// snapshot has none. Allocates nothing.
+    #[must_use]
+    pub fn images(&self) -> &HashMap<u64, Arc<InlineImage>> {
+        static NO_IMAGES: LazyLock<HashMap<u64, Arc<InlineImage>>> = LazyLock::new(HashMap::new);
+        self.images.as_deref().unwrap_or(&NO_IMAGES)
+    }
+
+    /// The active screen's image placements that show at least one row of the
+    /// snapshot window, oldest first; empty when there are none.
+    #[must_use]
+    pub fn image_placements(&self) -> &[ResolvedPlacement] {
+        self.image_placements.as_deref().unwrap_or(&[])
+    }
+
+    /// The runs of Unicode placeholder cells in the snapshot window; empty when
+    /// there are none.
+    #[must_use]
+    pub fn image_placeholder_runs(&self) -> &[PlaceholderRun] {
+        self.image_placeholder_runs.as_deref().unwrap_or(&[])
     }
 
     /// Construct a blank snapshot suitable as the initial value for an
@@ -594,9 +630,9 @@ impl TerminalSnapshot {
                 &ColorPalette::default(),
                 &DynamicColorOverrides::default(),
             )),
-            images: Arc::new(HashMap::new()),
-            image_placements: Arc::from([]),
-            image_placeholder_runs: Arc::from([]),
+            images: None,
+            image_placements: None,
+            image_placeholder_runs: None,
             visible_line_widths: Arc::new(Vec::new()),
             cursor_color_override: None,
             pointer_shape: PointerShape::Default,

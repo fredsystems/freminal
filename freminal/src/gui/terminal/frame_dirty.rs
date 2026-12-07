@@ -1005,7 +1005,7 @@ pub(super) fn evaluate_frame_dirty_state(
     // the full-rebuild path below (via `image_frame_changed`) so the
     // cloned `snap_images` picks up the newly-selected frame's pixels
     // before `sync_image_textures` runs.
-    let anim_tick = view_state.tick_image_animations(snap.active_screen, &snap.images);
+    let anim_tick = view_state.tick_image_animations(snap.active_screen, snap.images());
     let image_frame_changed = !anim_tick.changed.is_empty();
 
     // ── Store-level image pixel mutation detection ────
@@ -1026,7 +1026,7 @@ pub(super) fn evaluate_frame_dirty_state(
     // saw.
     let image_pixels_changed = image_pixels_changed(
         snap.active_screen,
-        &snap.images,
+        snap.images(),
         |id| view_state.selected_frame(snap.active_screen, id),
         &cache.last_rendered_image_pixel_ptrs,
     );
@@ -1063,7 +1063,7 @@ pub(super) fn evaluate_frame_dirty_state(
             snap.cursor_color_override,
         ))
         && snap
-            .images
+            .images()
             .values()
             .any(|img| img.pixel_format.is_indexed());
 
@@ -2608,7 +2608,7 @@ mod evaluate_frame_dirty_state_tests {
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, Arc::new(image));
-        snap.images = Arc::new(images);
+        snap.images = Some(Arc::new(images));
         let cache = settled_cache(&snap, true, solid());
 
         let mut changed = snap;
@@ -2681,7 +2681,7 @@ mod evaluate_frame_dirty_state_tests {
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, Arc::new(image));
-        snap.images = Arc::new(images);
+        snap.images = Some(Arc::new(images));
 
         let mut cache = settled_cache(&snap, true, solid());
         cache.last_rendered_image_pixel_ptrs.insert(
@@ -3497,7 +3497,7 @@ mod evaluate_frame_dirty_state_tests {
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, Arc::new(image));
-        snap.images = Arc::new(images);
+        snap.images = Some(Arc::new(images));
         let cache = settled_cache(&snap, true, solid());
         let mut view_state = ViewState::new();
         let render_state = render_state_with_deco_verts(true);
@@ -3555,7 +3555,7 @@ mod evaluate_frame_dirty_state_tests {
         };
         let mut images = std::collections::HashMap::new();
         images.insert(1, Arc::new(image));
-        snap.images = Arc::new(images);
+        snap.images = Some(Arc::new(images));
 
         let mut cache = settled_cache(&snap, true, solid());
         cache.last_rendered_image_pixel_ptrs.insert(
@@ -3610,7 +3610,7 @@ mod evaluate_frame_dirty_state_tests {
         let ptr = Arc::as_ptr(&image.pixels).addr();
         let mut images = std::collections::HashMap::new();
         images.insert(1, Arc::new(image));
-        snap.images = Arc::new(images);
+        snap.images = Some(Arc::new(images));
         let mut cache = settled_cache(&snap, true, solid());
         cache
             .last_rendered_image_pixel_ptrs
@@ -3674,7 +3674,7 @@ mod evaluate_frame_dirty_state_tests {
                 ..still_image(ImagePixelFormat::Rgba8)
             }),
         );
-        switched.images = Arc::new(images);
+        switched.images = Some(Arc::new(images));
         let mut view_state = ViewState::new();
         let render_state = render_state_with_deco_verts(true);
 

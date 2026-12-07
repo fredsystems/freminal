@@ -1144,11 +1144,11 @@ fn kitty_emulator_with_image(id: u32) -> TerminalEmulator {
 fn visible_image_entries(emulator: &mut TerminalEmulator) -> usize {
     let snapshot = emulator.build_snapshot();
     let run_cells: usize = snapshot
-        .image_placeholder_runs
+        .image_placeholder_runs()
         .iter()
         .map(|run| usize::try_from(run.len).unwrap())
         .sum();
-    snapshot.image_placements.len() + run_cells
+    snapshot.image_placements().len() + run_cells
 }
 
 /// Assert (outside timing) that `emulator`'s snapshot shows exactly
@@ -1162,7 +1162,7 @@ fn assert_image_entries(emulator: &mut TerminalEmulator, expected_entries: usize
         "{what}: visible image entry count"
     );
     assert_eq!(
-        emulator.build_snapshot().images.is_empty(),
+        emulator.build_snapshot().images().is_empty(),
         expected_entries == 0,
         "{what}: snapshot image map must be non-empty iff images are visible"
     );

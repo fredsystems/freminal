@@ -359,9 +359,9 @@ fn build_pane_image_verts(
     };
     build_image_verts(
         &ImageVertsInput {
-            placements: &snap.image_placements,
-            runs: &snap.image_placeholder_runs,
-            images: &snap.images,
+            placements: snap.image_placements(),
+            runs: snap.image_placeholder_runs(),
+            images: snap.images(),
             rows: &rows,
             grid: CellGrid {
                 cols: snap.term_width,
@@ -4222,7 +4222,7 @@ impl FreminalTerminalWidget {
                     );
                     // Clone the image map into RenderState so the PaintCallback
                     // (which must be Send+Sync+'static) can pass it to the renderer.
-                    rs_ref.snap_images.clone_from(snap.images.as_ref());
+                    rs_ref.snap_images.clone_from(snap.images());
                     rs_ref.snap_images_screen = snap.active_screen;
                     // The colours palette-indexed images resolve through at
                     // upload. Built here, once per full rebuild, so a
@@ -4319,7 +4319,7 @@ impl FreminalTerminalWidget {
                     // otherwise a one-off pixel mutation would pin the pane in
                     // the full-rebuild path forever.
                     cache.last_rendered_image_pixel_ptrs =
-                        build_image_pixel_ptrs(snap.active_screen, &snap.images, |id| {
+                        build_image_pixel_ptrs(snap.active_screen, snap.images(), |id| {
                             view_state.selected_frame(snap.active_screen, id)
                         });
                     // The cursor colours the indexed-image textures resolve
@@ -8810,7 +8810,7 @@ mod image_row_mapping_tests {
             animation: AnimationControl::default(),
             usage_hint: ImageUsageHint::Persistent,
         };
-        snap.images = Arc::new(HashMap::from([(7, Arc::new(image))]));
+        snap.images = Some(Arc::new(HashMap::from([(7, Arc::new(image))])));
         (snap, id)
     }
 
@@ -8867,7 +8867,7 @@ mod image_row_mapping_tests {
     fn an_image_below_a_fold_with_extra_rows_is_on_the_screen_row_of_its_origin_text() {
         let (mut snap, block) = snapshot_with_block();
         // Buffer row 18 is snapshot row 8 (the window starts at row 10).
-        snap.image_placements = Arc::from(vec![placement_at(18, 1)]);
+        snap.image_placements = Some(Arc::from(vec![placement_at(18, 1)]));
         let folded = HashSet::from([block]);
         let layout = FoldLayout::new(&snap, &folded);
         assert_eq!(layout.flat_window_start, 10);
@@ -8888,7 +8888,7 @@ mod image_row_mapping_tests {
     fn an_image_scrolled_partly_above_the_screen_by_extra_rows_is_clipped_to_the_screen() {
         let (mut snap, block) = snapshot_with_block();
         // Buffer rows 11 and 12 are snapshot rows 1 and 2: screen rows -1 and 0.
-        snap.image_placements = Arc::from(vec![placement_at(11, 2)]);
+        snap.image_placements = Some(Arc::from(vec![placement_at(11, 2)]));
         let folded = HashSet::from([block]);
         let layout = FoldLayout::new(&snap, &folded);
         assert_eq!(layout.snapshot_to_screen(1), Some(-1), "setup");
@@ -8904,7 +8904,7 @@ mod image_row_mapping_tests {
         let (mut snap, _) = snapshot_with_block();
         snap.window_extra_rows = 0;
         // The window is buffer rows 14..20; row 15 is snapshot and screen row 1.
-        snap.image_placements = Arc::from(vec![placement_at(15, 1)]);
+        snap.image_placements = Some(Arc::from(vec![placement_at(15, 1)]));
         let layout = FoldLayout::new(&snap, &HashSet::new());
         assert_near(first_quad_y(&pane_verts(&snap, &layout)), [16.0, 32.0]);
     }
@@ -8912,7 +8912,7 @@ mod image_row_mapping_tests {
     #[test]
     fn a_placeholder_run_follows_the_same_row_mapping() {
         let (mut snap, block) = snapshot_with_block();
-        snap.image_placeholder_runs = Arc::from(vec![PlaceholderRun {
+        snap.image_placeholder_runs = Some(Arc::from(vec![PlaceholderRun {
             image_id: 7,
             virtual_instance: PlacementInstance::new(),
             origin_row: RowNumber::new(18),
@@ -8921,7 +8921,7 @@ mod image_row_mapping_tests {
             tile_row: 0,
             tile_col: 0,
             virtual_size: (1, 2),
-        }]);
+        }]));
         let folded = HashSet::from([block]);
         let layout = FoldLayout::new(&snap, &folded);
         // The first tile row of a 1x2 virtual placement of a 1x2 image: the top

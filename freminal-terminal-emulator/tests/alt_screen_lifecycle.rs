@@ -162,7 +162,7 @@ const fn cursor(snap: &TerminalSnapshot) -> (usize, usize) {
 
 /// Whether the snapshot lists a placement or a placeholder run.
 fn has_image(snap: &TerminalSnapshot) -> bool {
-    !snap.image_placements.is_empty() || !snap.image_placeholder_runs.is_empty()
+    !snap.image_placements().is_empty() || !snap.image_placeholder_runs().is_empty()
 }
 
 /// A kitty graphics transmit-and-display of a 1x1 RGB image into one cell.
