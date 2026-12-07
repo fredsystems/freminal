@@ -18,11 +18,14 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
-    kitty_graphics::ImageUsageHint, row_number::RowNumber, tchar::TChar,
+    cursor::CursorPos, kitty_graphics::ImageUsageHint, row_number::RowNumber, tchar::TChar,
 };
 
 use crate::{
-    buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlacementCursor},
+    buffer::{
+        Buffer, ImagePlacementMode, PlaceImageRequest, PlacementCursor, ReflowRemap,
+        reflow_remap::OldRowMeta,
+    },
     image_store::{
         AnimationControl, ImagePixelFormat, ImageProtocol, ImageSizeMode, InlineImage,
         next_image_id,
@@ -370,4 +373,214 @@ fn on_the_alternate_screen_the_top_row_is_numbered_from_the_alternate_base() {
         "the last that fits"
     );
     assert_eq!(alt(14), RowClip { top: 0, bottom: 11 }, "one past it: M2");
+}
+
+// ── reflow ──────────────────────────────────────────────────────────────────
+
+/// Write `text` at the start of the retained row `index`.
+fn write_at(buf: &mut Buffer, index: usize, text: &[u8]) {
+    buf.set_cursor_pos_raw(CursorPos { x: 0, y: index });
+    let chars: Vec<TChar> = text.iter().map(|&b| TChar::Ascii(b)).collect();
+    buf.insert_text(&chars);
+}
+
+/// The number of the first row `instance` still shows that is retained.
+fn first_retained_shown_row(buf: &Buffer, instance: u64) -> RowNumber {
+    let placed = stored(buf, instance);
+    let first =
+        origin_number(buf, instance).saturating_add(usize::try_from(placed.clip.top).unwrap());
+    first.max(buf.rows.base())
+}
+
+/// An image taller than the screen and its scrollback outlives its evicted
+/// origin, and a width change follows it through the first row it still shows.
+#[test]
+fn a_tall_image_with_an_evicted_origin_survives_a_reflow_on_its_first_shown_row() {
+    let mut buf = screen(10, 5);
+    buf.scrollback_limit = 10;
+    place_tall(&mut buf, 1, 40);
+    assert!(
+        origin_number(&buf, 1) < buf.rows.base(),
+        "setup: origin evicted"
+    );
+    buf.scrollback_limit = 100;
+    // A marker on the first retained row, and a ten-character line below it
+    // that wraps in five columns.
+    write_at(&mut buf, 0, b"Z");
+    write_at(&mut buf, 5, b"AAAAAAAAAA");
+
+    let _ = buf.set_size(5, 5, 0);
+
+    assert_eq!(
+        buf.placements().len(),
+        1,
+        "the placement survives the reflow"
+    );
+    let first = first_retained_shown_row(&buf, 1);
+    let index = buf
+        .row_index_of(first)
+        .expect("the first shown row is retained");
+    assert_eq!(
+        letter(&buf, index),
+        Some(TChar::Ascii(b'Z')),
+        "it still starts on its first shown row's text"
+    );
+    assert_eq!(stored(&buf, 1).size.rows, 40, "the size is unchanged");
+    buf.debug_assert_invariants();
+}
+
+/// A margin-aligned image's origin names a row above the region that the image
+/// does not occupy: a reflow follows the first row it shows, the region's top
+/// row, and keeps the cut.
+#[test]
+fn a_margin_aligned_image_follows_the_text_of_its_first_shown_row_through_a_reflow() {
+    let mut buf = region_with_history();
+    place_tall(&mut buf, 1, 7);
+    assert_eq!(stored(&buf, 1).clip, RowClip { top: 4, bottom: 0 });
+    assert_eq!(shown_rows(&buf), vec![12, 13, 14]);
+    // A marker on the region's top row, and a ten-character line between the
+    // origin (row 8) and that row, which wraps in five columns.
+    write_at(&mut buf, 12, b"M");
+    write_at(&mut buf, 11, b"xxxxxxxxxx");
+
+    let _ = buf.set_size(5, 8, 0);
+
+    let placed = stored(&buf, 1);
+    assert_eq!(
+        placed.clip,
+        RowClip { top: 4, bottom: 0 },
+        "the cut is kept"
+    );
+    assert_eq!(placed.size.rows, 7);
+    let first_shown = origin_number(&buf, 1).saturating_add(4);
+    let index = buf.row_index_of(first_shown).expect("retained");
+    assert_eq!(
+        letter(&buf, index),
+        Some(TChar::Ascii(b'M')),
+        "the first shown row is still the one with its text"
+    );
+    buf.debug_assert_invariants();
+}
+
+/// An old row that now maps before row 0 once the cut is taken back cannot
+/// hold the origin: the placement is removed rather than shown misaligned.
+#[test]
+fn a_placement_whose_origin_cannot_be_numbered_after_a_reflow_is_removed() {
+    let mut buf = screen(10, 8);
+    // Origin row 2, eight rows, the top four cut: the first shown row is 6.
+    let id = {
+        let image = image(1, 8);
+        let id = image.id;
+        buf.insert_image(image);
+        let _ = buf.place_image_at(
+            id,
+            2,
+            0,
+            PlacementSize {
+                cols: 1,
+                rows: 8,
+                mode: ImageSizeMode::NativePixels,
+            },
+            ImageProtocol::Kitty,
+            None,
+            None,
+            0,
+            None,
+            1,
+            None,
+        );
+        id
+    };
+    let _ = buf.placements.update(PlacementInstance::from_raw(1), |p| {
+        p.clip = RowClip { top: 4, bottom: 0 };
+    });
+    // Rows 0..=5 join into one logical line that re-wraps into one row; row 6
+    // is its own line: it now sits on new row 1, one above where the cut
+    // would put the origin.
+    let metas: Vec<OldRowMeta> = (0..6)
+        .map(|flat_start| OldRowMeta {
+            line: 0,
+            flat_start,
+            cells: 1,
+        })
+        .chain([
+            OldRowMeta {
+                line: 1,
+                flat_start: 0,
+                cells: 1,
+            },
+            OldRowMeta {
+                line: 2,
+                flat_start: 0,
+                cells: 1,
+            },
+        ])
+        .collect();
+    let remap = ReflowRemap::single(
+        RowNumber::new(0),
+        RowNumber::new(0),
+        metas,
+        vec![0, 1, 2],
+        vec![6, 1, 1],
+    );
+
+    buf.remap_placements(&remap);
+
+    assert!(
+        buf.placements()
+            .get(PlacementInstance::from_raw(1))
+            .is_none()
+    );
+    assert!(
+        buf.image_store().get(id).is_none(),
+        "the unnameable image is freed with its last placement"
+    );
+}
+
+/// A placement none of whose shown rows is retained is removed, and an image
+/// the client cannot name is freed with it.
+#[test]
+fn a_placement_whose_shown_rows_are_all_gone_is_removed_and_its_image_freed() {
+    let mut buf = screen(10, 8);
+    let image = image(1, 2);
+    let id = image.id;
+    buf.insert_image(image);
+    let _ = buf.place_image_at(
+        id,
+        1,
+        0,
+        PlacementSize {
+            cols: 1,
+            rows: 2,
+            mode: ImageSizeMode::NativePixels,
+        },
+        ImageProtocol::Kitty,
+        None,
+        None,
+        0,
+        None,
+        1,
+        None,
+    );
+    // A reflow whose rows begin at row 50: rows 1 and 2 are before them.
+    let remap = ReflowRemap::single(
+        RowNumber::new(50),
+        RowNumber::new(50),
+        vec![OldRowMeta {
+            line: 0,
+            flat_start: 0,
+            cells: 0,
+        }],
+        vec![0],
+        vec![0],
+    );
+
+    buf.remap_placements(&remap);
+
+    assert!(
+        buf.placements()
+            .get(PlacementInstance::from_raw(1))
+            .is_none()
+    );
+    assert!(buf.image_store().get(id).is_none(), "freed");
 }

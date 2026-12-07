@@ -1908,9 +1908,14 @@ The placement model as built:
   partly outside is clipped for good (it never regrows). Relative children are
   not moved themselves: they follow their parent. An unnameable image (its id came
   from the terminal's counter) left with no placement by a scroll-out is freed.
-- **Reflow.** A width change moves an absolute placement's origin with the text of
-  its origin cell (through the buffer's reflow remap); the placement keeps its size
-  and is clipped at the right edge when drawn.
+- **Reflow.** A width change moves an absolute placement with the text of the
+  first row it still shows (through the buffer's reflow remap): its origin row
+  moved down by the rows a scroll clipped from its top, or the oldest retained row
+  when its origin was evicted, as happens to an image taller than the screen.
+  The origin is then moved back up by the same distance, so it can lie before the
+  first retained row. The placement keeps its size and its clip and is clipped at
+  the right edge when drawn. One with no shown row retained, or whose origin
+  would be before row 0, is removed.
 - **Size.** The size lives on the placement. With neither `c` nor `r` the image
   is drawn at its native size of the source rectangle (after the crop) anchored at
   the origin cell; `c` and `r` together fill that many cells (stretch); only `r`
@@ -1952,7 +1957,13 @@ The placement model as built:
   placeholder cells define them). The given `c` or `r` is kept as the count it was
   cut to at the put (the cap above), not as sent (kitty keeps the sent value). A
   tall image's row count changes with the cell height like any other; it is held
-  to the cap, not to the terminal.
+  to the cap, not to the terminal. A font change that grows a tall image's rows
+  makes no room, like `C=1`: nothing scrolls and no row is appended, so the extra
+  rows show as text scrolls into them. A margin-aligned placement (aligned to the
+  bottom margin or cut at its bottom, see "A tall image in a scroll region")
+  keeps a clip that is converted through pixels like any other, so after a font
+  change its shown rows can reach outside the page area in row terms; margin
+  scrolls then leave it alone. It stays consistent in pixels and bounded.
 - **Cursor.** For `C=0` and a non-relative placement the cursor moves to
   column `x + cols` and row `y + rows` (the row below the placement, the spec's
   rule). A column past the last column becomes 0 on that row. Room is made

@@ -310,6 +310,31 @@ pub(in crate::buffer) fn resolved_touched_rows(
     Some((first, if spills { last.saturating_add(1) } else { last }))
 }
 
+/// Where a placement's origin goes through `remap`: the origin row and column
+/// after the reflow, or `None` when the placement is lost.
+///
+/// Follows the cell at (`old_col`, the placement's first row that is still
+/// retained and shown) and moves the result back up by the rows between that
+/// row and the origin. See [`Buffer::remap_placements`].
+fn remapped_origin(
+    placement: &Placement,
+    origin_row: RowNumber,
+    old_col: usize,
+    remap: &ReflowRemap,
+) -> Option<(RowNumber, usize)> {
+    let shown_first = first_covered_row(placement)?;
+    let shown_last = last_covered_row(placement)?;
+    let anchor = remap.first_retained(shown_first);
+    if anchor > shown_last {
+        return None;
+    }
+    let (new_anchor, new_col) = remap.map_cell(anchor, old_col)?;
+    // `anchor` is at or after `origin_row`, in its namespace.
+    let above = anchor.get().checked_sub(origin_row.get())?;
+    let new_origin = new_anchor.checked_offset(-i64::value_from(above).ok()?)?;
+    Some((new_origin, new_col))
+}
+
 /// The cells an overwrite takes, as retained row indices and columns: the
 /// columns `first_row_cols` on the first row of `rows` and `other_row_cols` on
 /// every later one.
@@ -848,12 +873,21 @@ impl Buffer {
     }
 
     /// Remove every placement of `image_id` from the active screen's store,
-    /// and the placements relative to them.
+    /// and the placements relative to them. The images of the relative
+    /// placements that went with them are freed when nothing else shows them
+    /// (see [`Self::free_images_left_without_placements`]); `image_id` itself
+    /// is the caller's to settle.
     ///
-    /// For an image whose data has just been freed: nothing is left to show.
-    /// Virtual placements are not removed here.
+    /// For tests that need a store with no placement of an image. Virtual
+    /// placements are not removed here.
+    #[cfg(test)]
     pub fn remove_placements_of_image(&mut self, image_id: u64) {
-        self.drop_placements_of_images(&[image_id]);
+        if self.placements.is_empty() {
+            return;
+        }
+        let removed = self.placements.remove_where(|p| p.key.image_id == image_id);
+        let cascaded = Self::cascaded_image_ids(&removed);
+        self.free_images_left_without_placements(&[], &cascaded);
     }
 
     /// The placement instance a put of `(image_id, placement_id)` is recorded
@@ -949,22 +983,6 @@ impl Buffer {
             clip,
             revision: PlacementsGeneration::default(),
         })
-    }
-
-    /// Remove every placement of one of `image_ids`, with the placements
-    /// relative to them. The images of those placements are the caller's to
-    /// settle; the images of the relative placements that went with them are
-    /// freed when nothing else shows them (see
-    /// [`Self::free_images_left_without_placements`]).
-    fn drop_placements_of_images(&mut self, image_ids: &[u64]) {
-        if image_ids.is_empty() || self.placements.is_empty() {
-            return;
-        }
-        let removed = self
-            .placements
-            .remove_where(|p| image_ids.contains(&p.key.image_id));
-        let cascaded = Self::cascaded_image_ids(&removed);
-        self.free_images_left_without_placements(&[], &cascaded);
     }
 
     /// Remove every placement whose last covered row is before `base`: its
@@ -1128,11 +1146,21 @@ impl Buffer {
     ///
     /// The origin follows its own cell ([`ReflowRemap::map_cell`]): a row that
     /// re-wraps sends each of its cells to the piece that now holds it, so the
-    /// origin takes the new row and the new column. The size is unchanged; a
-    /// placement that now reaches past the right edge is clipped when drawn. A
-    /// placement whose origin cell no longer maps (its row was evicted) is
-    /// removed, with the placements relative to it, and the images left with
-    /// no placement are freed as a delete frees them
+    /// origin takes the new row and the new column. The size and the clip are
+    /// unchanged; a placement that now reaches past the right edge is clipped
+    /// when drawn.
+    ///
+    /// The placement is followed through the first row it still shows, not
+    /// through its origin row: the origin of a tall image can be an evicted
+    /// row, and a margin-aligned image's origin names a row the image does not
+    /// occupy. That row is the origin moved down by the rows a scroll clipped
+    /// from its top, or the oldest retained row when that one was evicted. The
+    /// new origin is the new position of that row moved back up by the same
+    /// distance, so it can lie before the first retained row, as an evicted
+    /// origin does. A placement none of whose shown rows is retained, or whose
+    /// new origin cannot be numbered (it would be before row 0), is removed,
+    /// with the placements relative to it, and the images left with no
+    /// placement are freed as a delete frees them
     /// ([`Self::settle_removed_images`]).
     pub(in crate::buffer) fn remap_placements(&mut self, remap: &ReflowRemap) {
         if self.placements.is_empty() {
@@ -1149,11 +1177,11 @@ impl Buffer {
                 continue;
             };
             let old_col = usize::value_from(origin_col).unwrap_or(usize::MAX);
-            match remap.map_cell(origin_row, old_col) {
-                Some((new_row, new_col)) => {
+            match remapped_origin(placement, origin_row, old_col, remap) {
+                Some((new_origin, new_col)) => {
                     let new_col = saturating_u32(new_col);
-                    if new_row != origin_row || new_col != origin_col {
-                        moved.push((placement.instance, new_row, new_col));
+                    if new_origin != origin_row || new_col != origin_col {
+                        moved.push((placement.instance, new_origin, new_col));
                     }
                 }
                 None => {

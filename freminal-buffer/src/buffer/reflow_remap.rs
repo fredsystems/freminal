@@ -210,6 +210,20 @@ impl ReflowRemap {
         Some(current)
     }
 
+    /// The first row at or after `row` that the reflow still had: `row`
+    /// itself, or the oldest retained row of its namespace when `row` was
+    /// already evicted before the reflow.
+    ///
+    /// For a reference that spans rows (a placement) and so can be followed
+    /// through the part of it that survived. A row in a namespace no stage
+    /// renumbers is returned unchanged.
+    pub(in crate::buffer) fn first_retained(&self, row: RowNumber) -> RowNumber {
+        self.stages
+            .iter()
+            .find(|stage| stage.covers_namespace(row))
+            .map_or(row, |stage| row.max(stage.old_base))
+    }
+
     fn fold(
         &self,
         row: RowNumber,

@@ -367,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn reflow_frees_the_sixel_whose_origin_row_was_already_evicted() {
+    fn reflow_follows_a_sixel_whose_origin_row_was_evicted_through_the_rows_it_still_shows() {
         let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
         let id = place(&mut buf, ImageProtocol::Sixel, 2, 3);
         // Row 0, the origin, goes; rows 1 and 2 still show the placement.
@@ -376,8 +376,12 @@ mod tests {
 
         buf.reflow_to_width(7);
 
-        assert!(buf.placements().is_empty(), "its origin cell cannot map");
-        assert!(!buf.image_store().contains(id), "and nothing names it");
+        assert_eq!(
+            buf.placements().len(),
+            1,
+            "the placement is followed through its first shown row"
+        );
+        assert!(buf.image_store().contains(id), "so its image stays");
         buf.debug_assert_invariants();
     }
 

@@ -2069,7 +2069,12 @@ follow the cell size, so draw, clip, damage and delete all use one extent.
   fixpoint and keeps put and rescale agreeing; the one difference from kitty (the offset is added
   only to a derived or natural axis) is the documented one in `KITTY_PROTOCOL_REFERENCE.md`.
 - **Clips.** A scroll clip counts rows, so it is converted through pixels at the old cell height,
-  rounded up and held to the new rectangle: the cut never shrinks.
+  rounded up and held to the new rectangle: the cut never shrinks. This holds for the clip of a
+  margin-aligned placement (a tall image aligned to the bottom margin, or cut at its bottom) too:
+  after a font change its shown rows can reach outside the page area in row terms, and later margin
+  scrolls leave it alone. It stays consistent in pixels and bounded.
+- **No room is made.** A font change that grows a tall image's rows neither scrolls the screen nor
+  appends rows, like a `C=1` put: the extra rows show as text scrolls into them.
 
 ### Placeholders are text
 

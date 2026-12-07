@@ -6763,6 +6763,12 @@ change, and C37 recorded. It found S1–S5.
   first retained covered row), then subtract the same offset.
 - **Verification:** reflow tests for an evicted-origin tall image and for an M3 image.
 - **Scheduling:** this task.
+- **Done:** `remap_placements` maps through the first shown row, `origin + clip.top`, moved up to
+  the oldest retained row when that row was evicted (`ReflowRemap::first_retained`). It then moves
+  back by the same distance and keeps `clip`. A placement is lost when no shown row is retained, or,
+  by the implementer's choice, when the new origin would fall before row 0 (the alternative was a
+  misaligned clamp). `reflow_frees_the_sixel_whose_origin_row_was_already_evicted` asserted the old
+  behaviour and is renamed and inverted. Mutation-checked.
 
 #### 136.C39 — A derived row count cut to the cap is shorter than what is drawn (S2)
 
@@ -6780,11 +6786,15 @@ change, and C37 recorded. It found S1–S5.
 - **Approach:** make it `#[cfg(test)]`, or delete it and move its tests to the store API, as
   136.C28 did.
 - **Scheduling:** this task.
+- **Done:** `#[cfg(test)]`, with `drop_placements_of_images` inlined into it; its six test callers
+  are unchanged.
 
 #### 136.C41 — The "a font change makes no room" rule is only in the plan (S4)
 
 - **Approach:** one sentence in KITTY_PROTOCOL_REFERENCE's cell-size paragraph.
 - **Scheduling:** this task.
+- **Done:** a sentence in the cell-size paragraph, and a "No room is made" bullet in
+  DESIGN_DECISIONS.
 
 #### 136.C42 — A rescaled margin clip can leave the page area in row terms (S5)
 
@@ -6793,6 +6803,7 @@ change, and C37 recorded. It found S1–S5.
   Later margin scrolls then leave it alone. It stays consistent in pixels and bounded.
 - **Approach:** document it (KITTY_PROTOCOL_REFERENCE cell-size paragraph and DESIGN_DECISIONS).
 - **Scheduling:** this task.
+- **Done:** in both documents.
 
 #### 136.C27 — `kitty_graphics.py` steps 17–20 not run in freminal (R14)
 
