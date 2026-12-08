@@ -1026,7 +1026,7 @@ impl freminal_windowing::App for FreminalGui {
                 if let Some(cmds) = self.build_window_from_pending_layout(
                     window_id,
                     ctx,
-                    handle,
+                    Some(handle.event_loop_proxy()),
                     inner_size,
                     os_dark_mode,
                     None,
@@ -5491,7 +5491,7 @@ impl FreminalGui {
         let cmds_opt = self.build_window_from_pending_layout(
             window_id,
             ctx,
-            handle,
+            Some(handle.event_loop_proxy()),
             inner_size,
             os_dark_mode,
             Some((repaint_handle, window_post)),

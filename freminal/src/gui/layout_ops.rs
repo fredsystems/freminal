@@ -757,11 +757,16 @@ impl FreminalGui {
     /// reuse the handles created by `main::normal_run` before the event
     /// loop started (so the shared shader state set during
     /// `FreminalGui::new` is not lost).  Subsequent windows pass `None`.
+    ///
+    /// `proxy` is the only thing the function needs from the event loop: it is
+    /// installed in the window's repaint handle so background threads can wake
+    /// the window.  Tests have no event loop and pass `None`, which leaves the
+    /// repaint handle unset.
     pub(super) fn build_window_from_pending_layout(
         &mut self,
         window_id: freminal_windowing::WindowId,
         ctx: &egui::Context,
-        handle: &freminal_windowing::WindowHandle<'_>,
+        proxy: Option<RepaintProxy>,
         inner_size: (u32, u32),
         os_dark_mode: bool,
         prealloc: Option<FirstWindowPrealloc>,
@@ -783,13 +788,15 @@ impl FreminalGui {
             // First window: the repaint handle was allocated before the
             // event loop started and has not yet been populated.  Install
             // the real proxy now.
-            let proxy = handle.event_loop_proxy();
-            let _ = rh.set((proxy, window_id));
+            if let Some(proxy) = proxy {
+                let _ = rh.set((proxy, window_id));
+            }
             (rh, wp)
         } else {
             let rh = Arc::new(OnceLock::new());
-            let proxy = handle.event_loop_proxy();
-            let _ = rh.set((proxy, window_id));
+            if let Some(proxy) = proxy {
+                let _ = rh.set((proxy, window_id));
+            }
             let wp = Arc::new(Mutex::new(renderer::WindowPostRenderer::new()));
             // A pane retired after `update()` returned must still get a
             // draining frame.
@@ -879,7 +886,7 @@ mod tests {
     use freminal_common::config::Config;
     use freminal_terminal_emulator::io::InputEvent;
 
-    fn startup_window_handles() -> FirstWindowPrealloc {
+    pub(super) fn startup_window_handles() -> FirstWindowPrealloc {
         (
             std::sync::Arc::new(std::sync::OnceLock::new()),
             std::sync::Arc::new(std::sync::Mutex::new(
@@ -1271,6 +1278,52 @@ mod spawn_site_tests {
         assert!(
             !win.hidden_sizing.has_laid_out(),
             "the replaced tabs are sized afresh"
+        );
+    }
+
+    /// The window built from the pre-allocated startup handles is the startup
+    /// window: only its first pane is held. The next layout window, built with
+    /// no pre-allocated handles, is an ordinary one: none of its panes is.
+    /// This pins the hand-off from `build_window_from_pending_layout` to
+    /// `build_tabs_for_window`, which neither half's own test covers.
+    #[test]
+    fn the_startup_layout_window_alone_holds_its_first_pane() {
+        let mut gui = gui_started_with_hold_and_a_command();
+        gui.pending_layout_windows
+            .push_back(window_of(vec![split_tab(), single_tab("other")]));
+        gui.pending_layout_windows
+            .push_back(window_of(vec![split_tab()]));
+        let ctx = egui::Context::default();
+        drop(spawn_recorder::take());
+
+        let startup = gui.build_window_from_pending_layout(
+            WindowId::for_test(2),
+            &ctx,
+            None,
+            (800, 600),
+            true,
+            Some(super::tests::startup_window_handles()),
+        );
+        assert!(startup.is_some(), "the startup window was built");
+        assert_eq!(
+            spawn_recorder::take(),
+            vec![shell_and_hold(), shell_and_close(), shell_and_close()],
+            "only the startup window's first pane is held"
+        );
+
+        let later = gui.build_window_from_pending_layout(
+            WindowId::for_test(3),
+            &ctx,
+            None,
+            (800, 600),
+            true,
+            None,
+        );
+        assert!(later.is_some(), "the later window was built");
+        assert_eq!(
+            spawn_recorder::take(),
+            vec![shell_and_close(), shell_and_close()],
+            "no pane of a later layout window is held"
         );
     }
 

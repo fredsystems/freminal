@@ -12518,6 +12518,9 @@ requests tagged with the applied generation. 23 tests, each break-checked. The s
 
 #### 159.4 — After capture and docs
 
+Runs after 159.5–159.7 and 159.C1–159.C3, since 159.6 also changes the frame path, so one
+quiet-machine capture covers every change. Adds a `hidden_sizing` bench ID for the per-frame
+`follow_reflows_in_tabs` pass (`follow_reflows/steady/16x4`; new code, so absolute numbers only).
 Same benches as 159.0 on the branch; the `freminal-row-addressing` skill text and
 `DESIGN_DECISIONS.md` (the RowStore section) say the GUI follows the log.
 
@@ -12526,6 +12529,10 @@ Same benches as 159.0 on the branch; the `freminal-row-addressing` skill text an
 Scope: `freminal/src/gui/layout_ops.rs`, its two callers in `app_impl.rs`. What: the proxy seam
 above; a test in `spawn_site_tests` drives the first and a later layout window and reads the
 spawn recorder. Verification: the test fails with either constant at the call site.
+
+**Done (2026-12-08).** `build_window_from_pending_layout` takes `Option<RepaintProxy>`;
+`the_startup_layout_window_alone_holds_its_first_pane` fails with either constant (break-checked).
+Closes 158.C7.
 
 #### 159.6 — 158.C9: sizing-phase order test
 
