@@ -2613,7 +2613,7 @@ impl Buffer {
     /// block. A missing next row never continues.
     fn row_continues_on_next(&self, row_idx: usize) -> bool {
         self.rows
-            .get(row_idx + 1)
+            .get(row_idx.saturating_add(1))
             .is_some_and(|next| next.join == RowJoin::ContinueLogicalLine)
     }
 
@@ -2634,7 +2634,9 @@ impl Buffer {
     /// begins with a wide head; nothing is added then. (A wide glyph never wraps
     /// while two columns remain, so there is no "wrapped although it fit" case.)
     fn wrapped_row_padding(&self, row_idx: usize, cells: &[Cell], col_begin: usize) -> usize {
-        let row = &self.rows[row_idx];
+        let Some(row) = self.rows.get(row_idx) else {
+            return 0;
+        };
         let wrap_width = if row.line_width.is_double_width() {
             (row.width() / 2).max(1)
         } else {
@@ -2646,7 +2648,7 @@ impl Buffer {
         }
         if wrap_width - stored == 1
             && self
-                .row_cells_for_read(row_idx + 1)
+                .row_cells_for_read(row_idx.saturating_add(1))
                 .first()
                 .is_some_and(Cell::is_head)
         {

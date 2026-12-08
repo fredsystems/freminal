@@ -780,8 +780,11 @@ impl HiddenSizingFixture {
     /// One frame's reflow-anchor pass over every pane of every tab, as
     /// `App::update` runs it, in a window where nothing was reflowed: each pane
     /// loads its snapshot and finds its anchors already current.
-    pub fn follow_reflows_frame(&mut self) {
-        follow_reflows_in_tabs(&mut self.tabs);
+    ///
+    /// Returns how many panes were not already current, so a timed call has a
+    /// result to keep and the pass cannot be optimised away; it is 0 here.
+    pub fn follow_reflows_frame(&mut self) -> usize {
+        follow_reflows_in_tabs(&mut self.tabs)
     }
 
     /// A whole simulated drag: [`DRAG_FRAMES`] frames, each at a different
@@ -1272,7 +1275,7 @@ mod tests {
     fn a_follow_reflows_frame_acknowledges_only_panes_that_were_reflowed() {
         let mut fixture = hidden_fixture();
 
-        fixture.follow_reflows_frame();
+        assert_eq!(fixture.follow_reflows_frame(), 0);
         assert_eq!(reflow_acknowledgements(&fixture), 0);
 
         let hidden = fixture
@@ -1287,10 +1290,10 @@ mod tests {
         Arc::make_mut(&mut snapshot.reflow_log).invalidate();
         hidden.arc_swap.store(Arc::new(snapshot));
 
-        fixture.follow_reflows_frame();
+        assert_eq!(fixture.follow_reflows_frame(), 1);
         assert_eq!(reflow_acknowledgements(&fixture), 1);
 
-        fixture.follow_reflows_frame();
+        assert_eq!(fixture.follow_reflows_frame(), 0);
         assert_eq!(reflow_acknowledgements(&fixture), 0);
     }
 

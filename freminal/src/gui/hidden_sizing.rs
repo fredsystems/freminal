@@ -46,7 +46,7 @@ use std::time::Instant;
 
 use freminal_common::geometry::Rect;
 use freminal_terminal_emulator::io::InputEvent;
-use tracing::{debug, error};
+use tracing::debug;
 
 use super::hidden_resize::{
     HiddenPaneTarget, HiddenResizeScheduler, RetargetUrgency, SETTLE_DELAY, TabRecency, batch_limit,
@@ -542,8 +542,9 @@ pub(super) fn size_window_panes(
         let PaneGrid { cols, rows } = pane_grid(content_rect, &geometry.metrics);
 
         let Some(pane) = tabs.active_tab_mut().pane_tree.find_mut(pane_id) else {
-            // Should never happen: the layout returned this id.
-            error!("Pane {pane_id} not found in tree during sizing");
+            // A dialog earlier in the frame (a forced close) can remove a pane
+            // after the layout was taken, so the layout may still name it.
+            debug!("Pane {pane_id} was closed after the layout was taken; not sizing it");
             continue;
         };
 

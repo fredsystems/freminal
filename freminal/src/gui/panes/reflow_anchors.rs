@@ -141,6 +141,21 @@ fn drop_anchors(view_state: &mut ViewState) {
 /// nothing. In every other case the pane's `applied_reflow` becomes the
 /// snapshot's latest generation and that generation is acknowledged on
 /// `input_tx`. A failed send means the pane is closing and is only logged.
+///
+/// Search matches are not translated. A match is a single-row span, and a
+/// re-wrap can split it across rows or join it with another, so there is
+/// nothing sound to translate it to. They are dropped instead, and the search
+/// asks for a fresh corpus on the next frame regardless of its refresh
+/// throttle ([`SearchState::invalidate_for_reflow`]), so no highlight is drawn
+/// on the wrong text in the meantime.
+///
+/// A block selection's two corners each follow their own cell. After a
+/// re-wrap the rectangle between them therefore covers different text than it
+/// did: a rectangle has no reflow-invariant meaning, because the columns it
+/// spans are defined by a width that no longer exists, and following the
+/// corners is the chosen behaviour.
+///
+/// [`SearchState::invalidate_for_reflow`]: crate::gui::view_state::SearchState::invalidate_for_reflow
 pub fn follow_reflow(
     view_state: &mut ViewState,
     snap: &TerminalSnapshot,
@@ -161,6 +176,7 @@ pub fn follow_reflow(
             ReflowFollow::Lost
         }
     };
+    view_state.search_state.invalidate_for_reflow();
     let latest = snap.reflow_log.latest();
     view_state.applied_reflow = latest;
     if let Err(e) = input_tx.send(InputEvent::ReflowApplied(latest)) {
@@ -171,16 +187,23 @@ pub fn follow_reflow(
 
 /// [`follow_reflow`] for every pane of every tab of a window, shown or not,
 /// each against its own latest published snapshot.
-pub fn follow_reflows_in_tabs(tabs: &mut TabManager) {
+///
+/// Returns how many panes were not already current, that is, how many had a
+/// reflow to follow.
+pub fn follow_reflows_in_tabs(tabs: &mut TabManager) -> usize {
+    let mut followed: usize = 0;
     for tab in tabs.iter_mut() {
         let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
             continue;
         };
         for pane in panes {
             let snap = pane.arc_swap.load();
-            follow_reflow(&mut pane.view_state, &snap, &pane.input_tx);
+            if follow_reflow(&mut pane.view_state, &snap, &pane.input_tx) != ReflowFollow::Current {
+                followed = followed.saturating_add(1);
+            }
         }
     }
+    followed
 }
 
 #[cfg(test)]
@@ -851,6 +874,83 @@ mod tests {
         );
         search.replace_matches(found.clone());
         found
+    }
+
+    /// A pane whose open search holds a match for fixture line 42, found in a
+    /// real corpus, with a corpus request just made.
+    fn world_with_a_search_match() -> World {
+        let mut world = World::new(40);
+        world.view.search_state = crate::gui::view_state::SearchState {
+            is_open: true,
+            query: "L042".to_owned(),
+            ..crate::gui::view_state::SearchState::default()
+        };
+        let snap = world.snapshot();
+        let found = matches_for(&mut world.emu, &mut world.view.search_state, &snap);
+        assert_eq!(found.len(), 1, "fixture");
+        world.view.search_state.last_corpus_request_at = Some(10.0);
+        world
+    }
+
+    /// Between a reflow and the throttled corpus refresh the old matches name
+    /// rows that now hold other text. They are dropped when the reflow is
+    /// followed, and the next frame asks for a corpus without waiting out the
+    /// throttle.
+    #[test]
+    fn a_followed_reflow_drops_stale_search_highlights_and_refreshes_at_once() {
+        let mut world = world_with_a_search_match();
+        let stale_row = world.view.search_state.matches[0].row;
+
+        world.resize(20);
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        let search = &mut world.view.search_state;
+        assert!(
+            search.matches.iter().all(|m| m.row != stale_row),
+            "no highlight is left on the pre-reflow row: {:?}",
+            search.matches
+        );
+        assert_eq!(search.matches, Vec::new());
+        assert_eq!(
+            search.step_corpus(None, snap.extent(), 10.01),
+            crate::gui::view_state::CorpusRequest::Send,
+            "a request goes out inside the throttle that follows the last one"
+        );
+
+        let found = matches_for(&mut world.emu, &mut world.view.search_state, &snap);
+        assert_eq!(
+            found.iter().map(|m| m.row).collect::<Vec<_>>(),
+            vec![row_of_line(&world.emu, &snap, 42)],
+            "the re-run finds the text where it is now"
+        );
+    }
+
+    /// With no reflow to follow the search is untouched.
+    #[test]
+    fn a_current_pane_keeps_its_search_matches() {
+        let mut world = world_with_a_search_match();
+        let snap = world.snapshot();
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Current);
+
+        assert_eq!(world.view.search_state.matches.len(), 1);
+        assert!(world.view.search_state.cached_full_buffer.is_some());
+    }
+
+    /// A pane that lost the log (no chain to translate through) drops its
+    /// search matches too.
+    #[test]
+    fn a_lost_reflow_drops_search_matches() {
+        let mut world = world_with_a_search_match();
+        for i in 0..=MAX_REFLOW_LOG_ENTRIES {
+            world.resize(20 + (i % 2) * 10);
+        }
+        let snap = world.snapshot();
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Lost);
+
+        assert_eq!(world.view.search_state.matches, Vec::new());
     }
 
     /// Search matches are recomputed, not translated: a reflow changes the

@@ -945,6 +945,33 @@ impl SearchState {
         h.finish()
     }
 
+    /// The buffer was reflowed: nothing this search holds names the right rows
+    /// any more.
+    ///
+    /// Drops the matches, which are single-row spans and cannot be translated
+    /// when a match re-wraps, and the cached corpus, whose rows are numbered
+    /// from before the reflow. Forgets the throttle and any request in flight
+    /// (it may have been cut from the buffer before the reflow), so the next
+    /// [`Self::step_corpus`] sends a fresh request and the search re-runs from
+    /// the reply. The query and the toggles are kept. The focused match cannot
+    /// be kept: it is recognised by its row number, which the reflow changed.
+    ///
+    /// Does nothing while the overlay is closed, which holds none of this.
+    pub fn invalidate_for_reflow(&mut self) {
+        if !self.is_open {
+            return;
+        }
+        self.matches.clear();
+        self.current_match = 0;
+        self.cached_full_buffer = None;
+        self.cached_full_buffer_widths = Arc::default();
+        self.cached_full_buffer_clusters = ClusterTableView::default();
+        self.last_known_extent = None;
+        self.searched_extent = None;
+        self.last_corpus_request_at = None;
+        self.buffer_request_state = BufferRequestState::Idle;
+    }
+
     /// Move to the next match, wrapping around.
     ///
     /// Does nothing when there are no matches.
@@ -4150,6 +4177,79 @@ mod tests {
         );
         st.close();
         assert!(st.cached_full_buffer_widths.is_empty());
+    }
+
+    /// An open search with a corpus, matches, a request just made and another
+    /// still in flight.
+    fn search_with_matches_and_a_pending_request() -> SearchState {
+        let mut st = SearchState {
+            is_open: true,
+            query: "needle".to_owned(),
+            regex_mode: true,
+            case_sensitive: true,
+            ..SearchState::default()
+        };
+        let _ = st.step_corpus(Some(corpus(extent(0, 50))), extent(0, 50), 1.0);
+        st.replace_matches(vec![MatchSpan {
+            row: RowNumber::new(3),
+            col_start: 0,
+            col_end: 5,
+        }]);
+        assert_eq!(
+            st.step_corpus(None, extent(1, 50), 2.0),
+            CorpusRequest::Send,
+            "fixture: a request is in flight"
+        );
+        st
+    }
+
+    #[test]
+    fn a_reflow_drops_the_matches_and_the_corpus_but_keeps_the_query() {
+        let mut st = search_with_matches_and_a_pending_request();
+
+        st.invalidate_for_reflow();
+
+        assert_eq!(st.matches, Vec::new());
+        assert_eq!(st.current(), None);
+        assert!(st.cached_full_buffer.is_none());
+        assert_eq!(st.last_known_extent, None);
+        assert_eq!(st.searched_extent, None);
+        assert_eq!(st.query, "needle");
+        assert!(st.regex_mode && st.case_sensitive, "the toggles are kept");
+    }
+
+    /// The throttle and the in-flight request both hold a refresh back; a
+    /// reflow must get past both, because the request in flight may predate it.
+    #[test]
+    fn a_reflow_makes_the_next_corpus_request_immediate() {
+        let mut st = search_with_matches_and_a_pending_request();
+        assert_eq!(
+            st.step_corpus(None, extent(1, 50), 2.01),
+            CorpusRequest::NotNeeded,
+            "fixture: the pending request holds a new one back"
+        );
+
+        st.invalidate_for_reflow();
+
+        assert_eq!(
+            st.step_corpus(None, extent(1, 50), 2.01),
+            CorpusRequest::Send,
+            "inside the throttle, with a request already in flight"
+        );
+    }
+
+    #[test]
+    fn a_reflow_leaves_a_closed_search_alone() {
+        let mut st = SearchState {
+            buffer_request_state: BufferRequestState::Pending,
+            last_corpus_request_at: Some(4.0),
+            ..SearchState::default()
+        };
+
+        st.invalidate_for_reflow();
+
+        assert_eq!(st.buffer_request_state, BufferRequestState::Pending);
+        assert_eq!(st.last_corpus_request_at, Some(4.0));
     }
 
     #[test]

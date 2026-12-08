@@ -12537,8 +12537,9 @@ Closes 158.C7.
 #### 159.6 — 158.C9: sizing-phase order test
 
 Scope: `app_impl.rs` (`central_body`), `hidden_sizing.rs` or a new `gui/window_sizing.rs`,
-tests. What: per D4. Verification: the test fails if hidden sizing runs before the active
-resizes or with another rect.
+tests. What: per D4. Verification: the test fails if hidden sizing is given another rect; the
+order (shown tab first) is held by `size_window_panes`'s structure, since the two steps touch
+disjoint panes and the order is not observable (amended after final review R3).
 
 **Done (2026-12-08).** `hidden_sizing::size_window_panes` (shown tab's resizes, then
 `HiddenSizing::frame`, one `TabPaneLayout` and one `HiddenGeometry`), called once before the
@@ -12615,6 +12616,44 @@ to gone. Scheduled: this task, after 159.C2.
 keeps its distance past the new end; only an evicted row is gone. Used by `follow_reflow` and
 `extract_selection_text_since`. Select All and a past-end click survive both directions; three
 existing tests that used a past-end row as "gone" now use an evicted one.
+
+#### 159.C4 — Search highlights are stale between a reflow and the corpus refresh
+
+Surface: final review R10. Search matches (`MatchSpan`, single-row) keep pre-reflow row numbers
+until the throttled corpus refresh (0.25 s plus the round trip) re-runs the search, so they
+highlight the wrong text for that window. They cannot be translated as single-row spans when a
+match re-wraps. Scope: `view_state.rs` (`SearchState`), `panes/reflow_anchors.rs`. Approach: on a
+followed or lost reflow, drop the match positions and make the corpus refresh due at once.
+Verification: no stale highlight after a reflow; `step_corpus` requests a corpus on the next frame
+regardless of the throttle. Scheduled: this task, with the final-review fixes.
+**Done (2026-12-08).** `SearchState::invalidate_for_reflow` (open overlay only) drops matches,
+corpus and extents, forgets the throttle and the in-flight request; `follow_reflow` calls it on
+`Followed`/`Lost`. A reply already in flight from before the reflow is still accepted for one
+frame (its extent no longer matches, so it is replaced at once); accepted, no discard state added.
+
+#### Final review (2026-12-08)
+
+Adversarial review of `529b14cd..HEAD`; no blocking findings. Dispositions:
+
+- R1 (should-fix) — `run_frameless_pass` never followed reflows, so a window getting no frames
+  lost anchors after 8 reflows and kept the stages: fixed (the pass calls
+  `follow_reflows_in_tabs`; test).
+- R2 (should-fix) — the two PTY-loop acknowledgement tests could sample the 80-column snapshot
+  and wait forever: fixed (wait for the 40-column reflow; looped 50 times).
+- R3 (should-fix) — 159.6's "fails if hidden sizing runs first" cannot be met: the two steps
+  touch disjoint panes (the active tab is never a hidden target), so the order is not observable;
+  it is held by `size_window_panes`'s structure. The 159.6 verification is amended to that.
+- R4 (nit) — duplicate `error!` for a pane missing from the tree, reachable via the close
+  dialog: fixed (`debug!` with the reason).
+- R5 (nit) — `dirty_bench` fixture lacked `last_rendered_reflow`: fixed.
+- R6 (nit) — the new bench body was not `black_box`ed: fixed.
+- R7 (nit) — direct indexing in `wrapped_row_padding`: fixed (`get`, `saturating_add`).
+- R8 (nit) — block-selection semantics after a reflow undocumented: documented (corners follow
+  their cells; the rectangle between them is not reflow-invariant).
+- R9 (nit) — the ordering of the three `follow_reflow` call sites in `App::update` is held by
+  comments only, since `update` cannot run in a test (needs GL and a `WindowHandle`): accepted
+  and recorded here; the frameless pass (R1) and the per-function tests cover the behaviour.
+- R10 (nit) — stale search highlights after a reflow: 159.C4, fixed in this task.
 
 #### Release-notes material (Task 159)
 

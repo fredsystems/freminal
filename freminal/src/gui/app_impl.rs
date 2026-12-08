@@ -3079,8 +3079,12 @@ impl freminal_windowing::App for FreminalGui {
                 let pane_id = *pane_id;
                 let tab = win.tabs.active_tab_mut();
                 let Some(pane) = tab.pane_tree.find_mut(pane_id) else {
-                    // Should never happen — layout returned this id.
-                    error!("Pane {pane_id} not found in tree during render");
+                    // A dialog earlier in the frame (a forced close) can remove
+                    // a pane after the layout was taken, so the layout may
+                    // still name it.
+                    debug!(
+                        "Pane {pane_id} was closed after the layout was taken; not rendering it"
+                    );
                     continue;
                 };
 
@@ -5061,6 +5065,11 @@ impl FreminalGui {
         let Some(mut win) = self.windows.remove(&window_id) else {
             return DeadPaneOutcome::Continue;
         };
+
+        // A window that gets no frames still follows and acknowledges its
+        // panes' reflows, or the log would drop them and the anchors be lost.
+        follow_reflows_in_tabs(&mut win.tabs);
+
         let (window_focus, window_minimized) = frameless_window_state(
             geometry,
             WindowFocus::from_bool(win.prev_window_focused),
@@ -8514,6 +8523,95 @@ mod frameless_pass_tests {
 
         assert_eq!(outcome, DeadPaneOutcome::Continue);
         assert_eq!(sink.requests(), []);
+    }
+
+    /// A window that is hidden or minimised runs only the frameless pass. Its
+    /// pane's emulator still reflows when the window resizes, so the pass must
+    /// move the pane's anchors onto their text and acknowledge the reflow.
+    #[test]
+    fn a_window_without_frames_still_follows_its_reflows() {
+        use crate::gui::view_state::{LogicalCell, SelectionState};
+        use freminal_terminal_emulator::interface::TerminalEmulator;
+        use freminal_terminal_emulator::io::SelectionShape;
+
+        // 36 characters: one row at 40 columns, two at 20.
+        let line = |n: usize| format!("L{n:03}abcdefghijklmnopqrstuvwxyz012345");
+        let first_row_of = |emu: &TerminalEmulator,
+                            snap: &freminal_terminal_emulator::snapshot::TerminalSnapshot,
+                            n: usize| {
+            let label = format!("L{n:03}");
+            (0..snap.total_rows)
+                .map(|index| snap.row_number_at(index))
+                .find(|&row| {
+                    emu.extract_selection_text(row, 0, row, 3, SelectionShape::Linear) == label
+                })
+                .unwrap_or_else(|| panic!("no row holds {label}"))
+        };
+
+        let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[1]);
+        let (pane_id, input_rx) = panes.remove(0).remove(0);
+        let (mut emu, _pty_write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(40, 10, 8, 16);
+        for n in 0..30 {
+            emu.handle_incoming_data(format!("{}\r\n", line(n)).as_bytes());
+        }
+
+        // The pane holds a selection on character 30 of line 20, up to date
+        // with the 40-column buffer.
+        let before = emu.build_snapshot();
+        let held = LogicalCell {
+            row: first_row_of(&emu, &before, 20),
+            col: 30,
+        };
+        {
+            let pane = pane_mut(&mut gui, window_id(WINDOW), pane_id);
+            pane.view_state.applied_reflow = before.reflow_log.latest();
+            pane.view_state.selection = SelectionState {
+                anchor: Some(held),
+                end: Some(held),
+                ..SelectionState::default()
+            };
+        }
+
+        // The window is withheld; the pane narrows and publishes the reflow.
+        emu.handle_resize_event(20, 10, 8, 16);
+        let after = emu.build_snapshot();
+        let latest = after.reflow_log.latest();
+        assert!(latest > before.reflow_log.latest(), "fixture: a reflow");
+        pane_mut(&mut gui, window_id(WINDOW), pane_id)
+            .arc_swap
+            .store(std::sync::Arc::new(after.clone()));
+
+        pass(&mut gui, None, &RecordingSink::default());
+
+        // Character 30 of a 36-character line is column 10 of its second row.
+        let expected = LogicalCell {
+            row: first_row_of(&emu, &after, 20).saturating_add(1),
+            col: 10,
+        };
+        let pane = pane_mut(&mut gui, window_id(WINDOW), pane_id);
+        assert_eq!(pane.view_state.applied_reflow, latest);
+        assert_eq!(pane.view_state.selection.anchor, Some(expected));
+        assert_eq!(pane.view_state.selection.end, Some(expected));
+        assert_eq!(
+            emu.extract_selection_text(
+                expected.row,
+                expected.col,
+                expected.row,
+                expected.col,
+                SelectionShape::Linear
+            ),
+            "0",
+            "the selection is on the text it was made on"
+        );
+        let acknowledged: Vec<_> = input_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                InputEvent::ReflowApplied(generation) => Some(generation),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acknowledged, [latest]);
     }
 
     #[test]

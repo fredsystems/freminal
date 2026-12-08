@@ -78,7 +78,7 @@ fn bench_hidden_sizing(c: &mut Criterion) {
     // here with nothing reflowed: a snapshot load and one generation compare
     // per pane.
     group.bench_function("follow_reflows/steady/16x4", |b| {
-        b.iter(|| many.follow_reflows_frame());
+        b.iter(|| black_box(many.follow_reflows_frame()));
     });
 
     // Each drag goes the other way from the last, so every iteration reflows

@@ -2053,6 +2053,9 @@ of these must be translated or it names different text.
 - **Past-the-end rows keep their distance.** An anchor beyond the last row (Select All in a young
   terminal, a click below the text) has no text to follow; `ReflowRemap::follow_cell` keeps its
   distance from the end of the rows.
+- **A block selection follows its corners, not its rectangle.** Each of the two corners follows its
+  own cell, so after a re-wrap the rectangle between them covers different text; a rectangle has no
+  reflow-invariant meaning, and following the corners is the chosen behaviour.
 
 ### Benchmark-validity cautions
 

@@ -175,6 +175,7 @@ impl DirtyFrame {
         cache.previous_term_height = snap.term_height;
         cache.previous_fold_epoch = 0;
         cache.last_rendered_visible = Some(Arc::clone(&snap.visible_chars));
+        cache.last_rendered_reflow = snap.reflow_log.latest();
         cache.last_rendered_row_epochs = Some(Arc::clone(&snap.row_epochs));
         cache.previous_selection = None;
         cache.previous_selection_screen_rows = None;

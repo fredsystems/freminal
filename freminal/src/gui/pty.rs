@@ -2742,14 +2742,22 @@ mod tests {
     }
 
     /// Feed a line wider than 40 columns at 80 columns, then narrow the pane
-    /// to 40, and return the snapshot that carries the resulting reflow.
+    /// to 40, and return the first snapshot published at 40 columns.
+    ///
+    /// Waiting for the final width, not merely for any reflow, matters: the
+    /// reflow from the first resize is published before the narrowing is
+    /// applied, and acknowledging that earlier generation would leave the later
+    /// one in the log. Nothing is sent after the narrowing, so the returned
+    /// snapshot's latest generation is the last the pane will ever have.
     fn reflowed_snapshot(h: &ExitHarness) -> Arc<TerminalSnapshot> {
         h.input_tx.send(resize(80)).unwrap();
         h.pty_read_tx
             .send(pty_read(&format!("{}\r\n", "x".repeat(60))))
             .unwrap();
         h.input_tx.send(resize(40)).unwrap();
-        wait_for_snapshot(h, |snap| snap.reflow_log.latest() > ReflowGeneration::ZERO)
+        wait_for_snapshot(h, |snap| {
+            snap.term_width == 40 && snap.reflow_log.latest() > ReflowGeneration::ZERO
+        })
     }
 
     /// The GUI's acknowledgement reaches the emulator and the snapshot the
