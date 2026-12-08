@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+"""Tests for the unattended steady capture: the session guards in workloads.sh,
+the per-window check in run-matrix.sh, and the `--unattended` plumbing in
+capture-steady.sh.
+
+Nothing real is touched. `hyprctl`, `loginctl`, `sudo`, `systemd-inhibit`, `nix`,
+`git` and `fc-list` are fakes placed first on PATH, /proc is replaced by a fake
+tree where the guard scans for lock screens, and the runner that capture-steady.sh
+calls is a stand-in that only records its arguments. No window is ever opened.
+
+Run with: python3 -m unittest assets/profiling/parity/test_unattended.py
+(or `python3 test_unattended.py` from this directory).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+PARITY = Path(__file__).resolve().parent
+WORKLOADS = PARITY / "workloads.sh"
+RUN_MATRIX = PARITY / "run-matrix.sh"
+CAPTURE = PARITY / "capture-steady.sh"
+PINS = PARITY / "pins.sh"
+BASH = shutil.which("bash")
+JQ = shutil.which("jq")
+SYSTEM_BASH = Path("/run/current-system/sw/bin/bash")
+
+HEALTHY_MONITORS = [
+    {"name": "DP-1", "disabled": False, "dpmsStatus": True},
+    {"name": "HDMI-A-1", "disabled": False, "dpmsStatus": True},
+]
+
+
+def write_executable(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+class FakeSession:
+    """Fake `hyprctl`, `loginctl` and `sudo` plus a fake /proc, in one temp dir."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.bin = root / "bin"
+        self.proc = root / "proc"
+        self.bin.mkdir(parents=True)
+        self.proc.mkdir()
+        write_executable(
+            self.bin / "hyprctl",
+            textwrap.dedent(
+                f"""\
+                #!{BASH}
+                case "$*" in
+                "monitors all -j") cat {root}/monitors.json; exit "$(cat {root}/hyprctl_rc)" ;;
+                "version") echo "Hyprland fake" ;;
+                "monitors -j") cat {root}/monitors.json ;;
+                "clients -j") echo '[]' ;;
+                *) exit 1 ;;
+                esac
+                """
+            ),
+        )
+        write_executable(
+            self.bin / "loginctl",
+            textwrap.dedent(
+                f"""\
+                #!{BASH}
+                [[ $1 == show-session ]] && {{ cat {root}/locked_hint; exit 0; }}
+                [[ $1 == show-user ]] && {{ echo 7; exit 0; }}
+                exit 1
+                """
+            ),
+        )
+        write_executable(
+            self.bin / "sudo",
+            textwrap.dedent(
+                f"""\
+                #!{BASH}
+                [[ $1 == -n ]] || exit 99
+                exit "$(cat {root}/sudo_rc)"
+                """
+            ),
+        )
+        self.set_monitors(HEALTHY_MONITORS)
+        self.set_locked_hint("no")
+        self.set_sudo_rc(0)
+        (root / "hyprctl_rc").write_text("0\n", encoding="utf-8")
+
+    def set_monitors(self, monitors: list[dict]) -> None:
+        (self.root / "monitors.json").write_text(json.dumps(monitors), encoding="utf-8")
+
+    def set_locked_hint(self, value: str) -> None:
+        (self.root / "locked_hint").write_text(value + "\n", encoding="utf-8")
+
+    def set_sudo_rc(self, rc: int) -> None:
+        (self.root / "sudo_rc").write_text(f"{rc}\n", encoding="utf-8")
+
+    def add_process(self, pid: int, exe: str) -> None:
+        """A fake process whose /proc/PID/exe points at EXE (need not exist)."""
+        directory = self.proc / str(pid)
+        directory.mkdir()
+        os.symlink(exe, directory / "exe")
+
+    def env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        env["PATH"] = f"{self.bin}:{env['PATH']}"
+        env["PARITY_PROC_ROOT"] = str(self.proc)
+        env["XDG_SESSION_ID"] = "7"
+        return env
+
+
+def run_bash(script: str, env: dict[str, str], cwd: Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [BASH or "bash", "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=cwd,
+        timeout=60,
+        check=False,
+    )
+
+
+@unittest.skipUnless(BASH and JQ, "needs bash and jq")
+class SessionGuardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.session = FakeSession(Path(self._tmp.name))
+
+    def guard(self) -> subprocess.CompletedProcess:
+        return run_bash(f"source '{WORKLOADS}'; parity_session_guard", self.session.env())
+
+    def test_a_healthy_session_passes(self) -> None:
+        result = self.guard()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("guard passed", result.stdout)
+        self.assertEqual(result.stderr, "")
+
+    def test_a_locked_session_fails(self) -> None:
+        self.session.set_locked_hint("yes")
+        result = self.guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("session 7 is locked", result.stderr)
+
+    def test_a_running_lock_screen_fails_even_when_logind_says_unlocked(self) -> None:
+        self.session.add_process(4242, "/nix/store/x-hyprlock-0.9/bin/.hyprlock-wrapped")
+        result = self.guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("a lock screen is running (hyprlock, pid 4242)", result.stderr)
+
+    def test_an_unrelated_process_is_not_a_lock_screen(self) -> None:
+        self.session.add_process(4243, "/nix/store/x-bash/bin/bash")
+        self.session.add_process(4244, "/nix/store/x-hyprland/bin/Hyprland")
+        self.assertEqual(self.guard().returncode, 0)
+
+    def test_dpms_off_fails_and_names_the_monitor(self) -> None:
+        self.session.set_monitors(
+            [HEALTHY_MONITORS[0], {"name": "HDMI-A-1", "disabled": False, "dpmsStatus": False}]
+        )
+        result = self.guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("monitor HDMI-A-1 has DPMS off", result.stderr)
+        self.assertNotIn("DP-1", result.stderr)
+
+    def test_a_disabled_monitor_fails(self) -> None:
+        self.session.set_monitors(
+            [HEALTHY_MONITORS[0], {"name": "eDP-1", "disabled": True, "dpmsStatus": True}]
+        )
+        result = self.guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("monitor eDP-1 is disabled", result.stderr)
+
+    def test_no_monitors_fails(self) -> None:
+        self.session.set_monitors([])
+        result = self.guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no monitors", result.stderr)
+
+    def test_an_unreachable_compositor_fails(self) -> None:
+        (self.session.root / "hyprctl_rc").write_text("1\n", encoding="utf-8")
+        result = self.guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot list the monitors", result.stderr)
+
+    def test_sudo_needing_a_password_fails(self) -> None:
+        self.session.set_sudo_rc(1)
+        result = self.guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("sudo cannot run without a password", result.stderr)
+
+    def test_every_problem_is_reported_together(self) -> None:
+        self.session.set_locked_hint("yes")
+        self.session.set_sudo_rc(1)
+        self.session.set_monitors([{"name": "DP-1", "disabled": False, "dpmsStatus": False}])
+        stderr = self.guard().stderr
+        for expected in ("is locked", "DPMS off", "sudo cannot"):
+            self.assertIn(expected, stderr)
+
+
+@unittest.skipUnless(BASH and JQ, "needs bash and jq")
+class WindowGuardTests(unittest.TestCase):
+    """The per-window check, driven through the real run_series_capture loop with
+    every step that would open or measure a window stubbed out."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.session = FakeSession(self.root / "session")
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.launches = self.root / "launches"
+
+    def series(self, attendance: str, flip_after_first_launch: bool) -> subprocess.CompletedProcess:
+        off = json.dumps([{"name": "DP-1", "disabled": False, "dpmsStatus": False}])
+        flip = (
+            f"printf '%s' '{off}' >'{self.session.root}/monitors.json'"
+            if flip_after_first_launch
+            else ":"
+        )
+        script = f"""
+        source '{RUN_MATRIX}'
+        ASSUME_READY=true
+        ATTENDANCE={attendance}
+        SAMPLE_WARMUP=0 SAMPLE_DURATION=1 SAMPLE_REPEATS=1
+        collector_preflight() {{ :; }}
+        record_metadata() {{ :; }}
+        collector_overhead_control() {{ :; }}
+        interaction_notice() {{ :; }}
+        verify_series_geometry() {{ :; }}
+        prepare_workload_before_warmup() {{ :; }}
+        verify_grid() {{ :; }}
+        verify_grid_stable() {{ :; }}
+        record_gpu_status() {{ :; }}
+        verify_freminal_renderer() {{ :; }}
+        assert_workload_live() {{ :; }}
+        start_workload_after_warmup() {{ :; }}
+        capture_collectors() {{ :; }}
+        append_sample_csv() {{ :; }}
+        parity_terminate_tree() {{ :; }}
+        launch_terminal() {{
+            printf '%s\\n' "$1" >>'{self.launches}'
+            {flip}
+            LAUNCHED_PID=999 LAUNCHED_SHELL_PID=999
+            OWNED_START_TIMES[999]=1
+        }}
+        run_series_capture steady '{self.root}/out' idle-steady
+        """
+        return run_bash(textwrap.dedent(script), self.session.env(), cwd=self.work)
+
+    def launched(self) -> list[str]:
+        return self.launches.read_text(encoding="utf-8").split() if self.launches.exists() else []
+
+    def test_a_healthy_unattended_series_runs_every_window(self) -> None:
+        result = self.series("unattended", flip_after_first_launch=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.launched(), ["freminal", "wezterm", "ghostty"])
+
+    def test_the_screen_going_dark_mid_series_aborts_before_the_next_window(self) -> None:
+        result = self.series("unattended", flip_after_first_launch=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.launched(), ["freminal"], "no window may open after the guard fails")
+        self.assertIn("aborting before the wezterm window for workload idle-steady", result.stderr)
+        self.assertIn("DPMS off", result.stderr)
+
+    def test_an_attended_series_does_not_consult_the_guard(self) -> None:
+        result = self.series("attended", flip_after_first_launch=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.launched(), ["freminal", "wezterm", "ghostty"])
+
+
+@unittest.skipUnless(BASH and JQ, "needs bash and jq")
+class RunnerArgumentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.session = FakeSession(self.root / "session")
+
+    def parsed(self, *args: str) -> list[str]:
+        quoted = " ".join(f"'{a}'" for a in args)
+        result = run_bash(
+            f"source '{RUN_MATRIX}'; parse_args {quoted}; printf '%s %s' \"$ASSUME_READY\" \"$ATTENDANCE\"",
+            self.session.env(),
+            cwd=self.root,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.split()
+
+    def test_default_is_attended_and_not_assumed_ready(self) -> None:
+        self.assertEqual(self.parsed("/tmp/out"), ["false", "attended"])
+
+    def test_assume_ready_alone_stays_attended(self) -> None:
+        self.assertEqual(self.parsed("--assume-ready"), ["true", "attended"])
+
+    def test_unattended_implies_assume_ready(self) -> None:
+        self.assertEqual(self.parsed("/tmp/out", "--unattended"), ["true", "unattended"])
+
+    def test_unattended_flag_is_not_taken_for_the_output_directory(self) -> None:
+        result = run_bash(
+            f"source '{RUN_MATRIX}'; matrix_output_dir --unattended --assume-ready /tmp/dir",
+            self.session.env(),
+            cwd=self.root,
+        )
+        self.assertEqual(result.stdout.strip(), "/tmp/dir")
+
+    def test_the_session_guard_subcommand_runs_the_guard_and_opens_no_window(self) -> None:
+        ok = subprocess.run(
+            [str(RUN_MATRIX), "session-guard"], capture_output=True, text=True, env=self.session.env(), timeout=60
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.session.set_locked_hint("yes")
+        locked = subprocess.run(
+            [str(RUN_MATRIX), "session-guard"], capture_output=True, text=True, env=self.session.env(), timeout=60
+        )
+        self.assertEqual(locked.returncode, 1)
+        self.assertIn("is locked", locked.stderr)
+
+    def test_environment_txt_records_the_attendance(self) -> None:
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name in ("wezterm", "ghostty"):
+            write_executable(tools / name, f"#!{BASH}\necho '{name} 0.0'\n")
+        write_executable(tools / "freminal", f"#!{BASH}\n:\n")
+        write_executable(self.session.bin / "lspci", f"#!{BASH}\n:\n")
+        for attendance, expected in (("attended", "unattended=no"), ("unattended", "unattended=yes")):
+            out = self.root / attendance
+            out.mkdir()
+            env = self.session.env()
+            env.update(
+                WEZTERM_BIN=str(tools / "wezterm"),
+                GHOSTTY_BIN=str(tools / "ghostty"),
+                FREMINAL_BIN=str(tools / "freminal"),
+                PARITY_GPU_PCI="none",
+            )
+            result = run_bash(
+                f"source '{RUN_MATRIX}'; ATTENDANCE={attendance}; "
+                f"git() {{ echo deadbeef; }}; record_metadata '{out}'",
+                env,
+                cwd=self.root,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = (out / "environment.txt").read_text(encoding="utf-8").splitlines()
+            self.assertIn(expected, lines)
+
+
+FAKE_RUNNER = """#!{bash}
+printf '%s\\n' "$*" >>"$FAKE_LOG/runner-calls"
+case "$1" in
+preflight) echo "fake preflight passed" ;;
+session-guard)
+    echo "fake guard" ;
+    [[ ${{FAKE_GUARD_RC:-0}} -eq 0 ]] || {{ echo "unattended session guard FAILED: fake" >&2; exit "$FAKE_GUARD_RC"; }}
+    ;;
+steady)
+    printf 'fake summary\\n' >"$2/steady-summary.txt"
+    exit "${{FAKE_STEADY_RC:-0}}"
+    ;;
+esac
+"""
+
+FAKE_NIX = """#!{bash}
+args=("$@")
+case " ${{args[*]}} " in
+*" config show system "*) echo x86_64-linux; exit 0 ;;
+esac
+. "$PARITY_FAKE_PINS"
+for a in "${{args[@]}}"; do
+    case "$a" in
+    *'#'*)
+        attr=${{a##*#}}
+        found=
+        while read -r pin_attr pin_out; do
+            [[ $pin_attr == "$attr" ]] && {{ echo "$pin_out"; found=1; }}
+        done < <(parity_pin_table)
+        if [[ -z $found ]]; then
+            mkdir -p "$FAKE_STORE/$attr/bin"
+            echo "$FAKE_STORE/$attr"
+        fi
+        ;;
+    esac
+done
+"""
+
+FAKE_GIT = """#!{bash}
+while [[ $1 == -C ]]; do shift 2; done
+case "$1 $2" in
+"rev-parse --show-toplevel") echo "$FAKE_ROOT" ;;
+"rev-parse HEAD") echo 0123456789abcdef0123456789abcdef01234567 ;;
+"status --porcelain") ;;
+esac
+"""
+
+FAKE_INHIBIT = """#!{bash}
+printf '%s\\n' "$*" >>"$FAKE_LOG/inhibit-calls"
+[[ ${{FAKE_INHIBIT_RC:-0}} -eq 0 ]] || exit "$FAKE_INHIBIT_RC"
+while [[ $1 == --* ]]; do shift; done
+exec "$@"
+"""
+
+
+@unittest.skipUnless(BASH and JQ and SYSTEM_BASH.exists(), "needs bash, jq and the NixOS system bash")
+class CaptureSteadyTests(unittest.TestCase):
+    """capture-steady.sh run end to end against fakes and a stand-in runner."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.parity = self.root / "parity"
+        self.parity.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.store = self.root / "store"
+        self.log = self.root / "log"
+        self.log.mkdir()
+        shutil.copy(CAPTURE, self.parity / "capture-steady.sh")
+        # The `watch` pin's out path is where the quiet check finds vmstat.
+        procps = self.store / "procps-4.0.7"
+        (procps / "bin").mkdir(parents=True)
+        write_executable(
+            procps / "bin" / "vmstat",
+            f"#!{BASH}\n"
+            "echo 'procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------'\n"
+            "echo ' r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu'\n"
+            "for i in 1 2 3 4 5; do echo ' 0  0      0      0      0      0    0    0     0     0    0    0  1  0 99  0  0  0'; done\n",
+        )
+        pins = PINS.read_text(encoding="utf-8").splitlines()
+        rewritten = [
+            f'readonly PARITY_WATCH_OUT="{procps}"' if line.startswith("readonly PARITY_WATCH_OUT=") else line
+            for line in pins
+        ]
+        (self.parity / "pins.sh").write_text("\n".join(rewritten) + "\n", encoding="utf-8")
+        write_executable(self.parity / "run-matrix.sh", FAKE_RUNNER.format(bash=BASH))
+        write_executable(self.bin / "nix", FAKE_NIX.format(bash=BASH))
+        write_executable(self.bin / "git", FAKE_GIT.format(bash=BASH))
+        write_executable(self.bin / "systemd-inhibit", FAKE_INHIBIT.format(bash=BASH))
+        write_executable(self.bin / "hyprctl", f"#!{BASH}\n[[ $1 == version ]] && echo fake\nexit 0\n")
+        write_executable(self.bin / "fc-list", f"#!{BASH}\necho 'CaskaydiaCove Nerd Font'\n")
+        freminal = self.root / "freminal"
+        write_executable(freminal, f"#!{BASH}\n:\n")
+        (self.root / "psi").write_text(
+            "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+            encoding="utf-8",
+        )
+        self.output = self.root / "result.txt"
+        self.env = dict(os.environ)
+        self.env.update(
+            PATH=f"{self.bin}:{os.environ['PATH']}",
+            HOME=str(self.root),
+            TMPDIR=str(self.root),
+            WAYLAND_DISPLAY="wayland-fake",
+            XDG_RUNTIME_DIR=str(self.root),
+            HYPRLAND_INSTANCE_SIGNATURE="fake",
+            FREMINAL_BIN=str(freminal),
+            PARITY_GPU_PCI="none",
+            PARITY_PSI_FILE=str(self.root / "psi"),
+            PARITY_FAKE_PINS=str(self.parity / "pins.sh"),
+            FAKE_STORE=str(self.store),
+            FAKE_LOG=str(self.log),
+            FAKE_ROOT=str(self.root),
+        )
+
+    def capture(self, *args: str, **extra_env: str) -> subprocess.CompletedProcess:
+        env = dict(self.env)
+        env.update(extra_env)
+        return subprocess.run(
+            [str(self.parity / "capture-steady.sh"), *args, str(self.output)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=120,
+            check=False,
+        )
+
+    def runner_calls(self) -> list[str]:
+        path = self.log / "runner-calls"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def inhibit_calls(self) -> list[str]:
+        path = self.log / "inhibit-calls"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def header(self) -> list[str]:
+        text = self.output.read_text(encoding="utf-8")
+        section = text.split("==== capture-header ====\n", 1)[1].split("\n==== ", 1)[0]
+        return section.splitlines()
+
+    def steady_calls(self) -> list[str]:
+        return [c for c in self.runner_calls() if c.startswith("steady ")]
+
+    def test_the_default_stays_interactive(self) -> None:
+        result = self.capture()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(len(self.steady_calls()), 1)
+        self.assertNotIn("--assume-ready", self.steady_calls()[0])
+        self.assertNotIn("--unattended", self.steady_calls()[0])
+        self.assertIn("unattended=no", self.header())
+        self.assertFalse(any(c.startswith("session-guard") for c in self.runner_calls()))
+        self.assertEqual(self.inhibit_calls(), [], "no inhibitor outside unattended mode")
+
+    def test_unattended_forwards_assume_ready_and_records_unattended_yes(self) -> None:
+        result = self.capture("--unattended")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        calls = self.steady_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--assume-ready", calls[0])
+        self.assertIn("--unattended", calls[0])
+        self.assertIn("unattended=yes", self.header())
+        guard_index = next(i for i, c in enumerate(self.runner_calls()) if c.startswith("session-guard"))
+        steady_index = next(i for i, c in enumerate(self.runner_calls()) if c.startswith("steady "))
+        self.assertLess(guard_index, steady_index, "the guard must run before the matrix")
+
+    def test_unattended_holds_an_idle_and_sleep_inhibitor_for_the_run(self) -> None:
+        self.assertEqual(self.capture("--unattended").returncode, 0)
+        calls = self.inhibit_calls()
+        self.assertGreaterEqual(len(calls), 2, "one probe and one run")
+        run = calls[-1]
+        for expected in ("--what=idle:sleep", "--who=freminal-parity", "--mode=block", "run-matrix.sh steady"):
+            self.assertIn(expected, run)
+        self.assertTrue(any("idle_inhibitor=systemd-inhibit" in line for line in self.header()))
+
+    def test_without_an_inhibitor_the_run_continues_and_says_so(self) -> None:
+        result = self.capture("--unattended", FAKE_INHIBIT_RC="1")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(len(self.steady_calls()), 1)
+        self.assertIn("--unattended", self.steady_calls()[0])
+        self.assertTrue(any(line.startswith("idle_inhibitor=unavailable") for line in self.header()))
+
+    def test_a_failed_guard_stops_before_any_window_and_is_in_the_result_file(self) -> None:
+        result = self.capture("--unattended", FAKE_GUARD_RC="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.steady_calls(), [], "the matrix must not start")
+        text = self.output.read_text(encoding="utf-8")
+        self.assertIn("the session is not ready for an unattended run", text)
+        self.assertIn("unattended session guard FAILED", text)
+
+    def test_prepare_only_with_unattended_runs_the_checks_and_nothing_else(self) -> None:
+        result = self.capture("--prepare-only", "--unattended")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertTrue(any(c.startswith("session-guard") for c in self.runner_calls()))
+        self.assertEqual(self.steady_calls(), [])
+        self.assertIn("unattended=yes", self.header())
+
+    def test_unattended_is_rejected_with_the_live_reading_mode(self) -> None:
+        result = self.capture("--live-reading", "--unattended")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--unattended applies to the steady capture", result.stderr)
+        self.assertEqual(self.runner_calls(), [])
+
+    def test_unattended_alone_is_rejected_for_unknown_combinations_only(self) -> None:
+        # `--pid` without --live-reading was already rejected; unattended must not hide that.
+        result = self.capture("--unattended", "--pid", "1")
+        self.assertEqual(result.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

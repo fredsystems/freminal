@@ -65,6 +65,10 @@ declare -a COLLECTOR_PIDS=()
 declare -A COLLECTOR_START_TIMES=()
 INPUT_LOOP_PID=
 ASSUME_READY=false
+# `unattended` (--unattended) skips every prompt and checks, before each window,
+# that the session is still unlocked, awake and sudo-capable; `attended` is the
+# default.
+ATTENDANCE=attended
 # `wayland` adds WAYLAND_DEBUG=1 to the launched terminal's environment (the
 # steady frame pass); `none` leaves the environment untouched.
 PROTOCOL_LOG_MODE=none
@@ -81,9 +85,14 @@ usage() {
 		'  run-matrix.sh collector-smoke-one TERMINAL [OUTPUT_DIR] [--assume-ready]' \
 		'  run-matrix.sh collector-smoke [OUTPUT_DIR] [--assume-ready]' \
 		'  run-matrix.sh screen [OUTPUT_DIR] [--assume-ready]' \
-		'  run-matrix.sh steady [OUTPUT_DIR] [--assume-ready]' \
+		'  run-matrix.sh steady [OUTPUT_DIR] [--assume-ready | --unattended]' \
+		'  run-matrix.sh session-guard' \
 		'  run-matrix.sh pointer-screen [OUTPUT_DIR]' \
 		'  run-matrix.sh confirm OUTPUT_DIR WORKLOAD [WORKLOAD...] [--assume-ready]' \
+		'' \
+		'--unattended implies --assume-ready and aborts the run before any window if the session' \
+		'is locked, a monitor is off or disabled, or sudo would prompt; session-guard runs those' \
+		'checks once and opens no window.' \
 		'' \
 		'TERMINAL: freminal | wezterm | ghostty' \
 		'CURSOR: blink | steady'
@@ -188,8 +197,11 @@ parity_verify_process_gpu() {
 }
 
 record_metadata() {
-	local output_dir=$1
+	local output_dir=$1 unattended=no
 	local freminal_bin=${FREMINAL_BIN:-${PWD}/target/release/freminal}
+	if [[ ${ATTENDANCE} == unattended ]]; then
+		unattended=yes
+	fi
 	{
 		printf 'captured_at=%s\n' "$(date --iso-8601=seconds)"
 		printf 'git_commit=%s\n' "$(git rev-parse HEAD)"
@@ -198,6 +210,7 @@ record_metadata() {
 		printf 'freminal_rust_log=%s\n' "${PARITY_FREMINAL_RUST_LOG}"
 		printf 'expected_renderer=%s\n' "${PARITY_EXPECTED_RENDERER}"
 		printf 'allow_gpu_unavailable=%s\n' "${PARITY_ALLOW_GPU_UNAVAILABLE}"
+		printf 'unattended=%s\n' "${unattended}"
 		printf 'gpu_pci=%s\n' "${PARITY_GPU_PCI}"
 		printf 'equal_grid=%s\n' "$(parity_equal_grid_mode)"
 		printf 'target_grid_rows_cols=%s\n' "$(parity_target_grid)"
@@ -943,9 +956,23 @@ start_workload_after_warmup() {
 	esac
 }
 
+# Before every window of an unattended run: the session must still be unlocked,
+# awake and sudo-capable. Nothing is running yet at this point, so failing here
+# ends the run through the normal cleanup path with no half-measured window.
+unattended_window_guard() {
+	local terminal=$1 workload=$2
+	[[ ${ATTENDANCE} == unattended ]] || return 0
+	if ! parity_session_guard >/dev/null; then
+		printf 'aborting before the %s window for workload %s: the session changed during an unattended run\n' \
+			"${terminal}" "${workload}" >&2
+		return 1
+	fi
+}
+
 capture_one() {
 	local output_dir=$1 repeat=$2 workload=$3 terminal=$4 csv=$5
 	local cursor run_dir pid
+	unattended_window_guard "${terminal}" "${workload}" || return 1
 	cursor=$(cursor_for_workload "${workload}")
 	interaction_notice "${terminal}" "${cursor}" "${workload}"
 	run_dir="${output_dir}/raw/${workload}/repeat-${repeat}/${terminal}"
@@ -976,7 +1003,7 @@ capture_one() {
 matrix_output_dir() {
 	local arg
 	for arg in "$@"; do
-		if [[ ${arg} != --assume-ready ]]; then
+		if [[ ${arg} != --assume-ready && ${arg} != --unattended ]]; then
 			printf '%s\n' "${arg}"
 			return 0
 		fi
@@ -1063,6 +1090,7 @@ parity_log_size() {
 capture_frames_one() {
 	local output_dir=$1 workload=$2 terminal=$3 frames_csv=$4
 	local cursor run_dir pid log start_bytes end_bytes start_time end_time wall counts
+	unattended_window_guard "${terminal}" "${workload}" || return 1
 	cursor=$(cursor_for_workload "${workload}")
 	interaction_notice "${terminal}" "${cursor}" "${workload}"
 	run_dir="${output_dir}/raw-frames/${workload}/${terminal}"
@@ -1180,7 +1208,7 @@ run_confirmation() {
 	local -a workloads=()
 	local arg
 	for arg in "$@"; do
-		[[ ${arg} == --assume-ready ]] || workloads+=("${arg}")
+		[[ ${arg} == --assume-ready || ${arg} == --unattended ]] || workloads+=("${arg}")
 	done
 	((${#workloads[@]} > 0)) || {
 		printf 'confirmation requires at least one workload\n' >&2
@@ -1198,9 +1226,15 @@ parse_args() {
 	# would return 1 and end the script under `set -e` whenever the final
 	# argument is not --assume-ready.
 	for arg in "$@"; do
-		if [[ ${arg} == --assume-ready ]]; then
+		case "${arg}" in
+		--assume-ready)
 			ASSUME_READY=true
-		fi
+			;;
+		--unattended)
+			ASSUME_READY=true
+			ATTENDANCE=unattended
+			;;
+		esac
 	done
 }
 
@@ -1215,6 +1249,9 @@ main() {
 	case "${command}" in
 	preflight)
 		preflight
+		;;
+	session-guard)
+		parity_session_guard
 		;;
 	collector-preflight)
 		preflight

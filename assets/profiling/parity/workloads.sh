@@ -786,3 +786,95 @@ parity_process_start_time() {
 	read -ra fields <<<"${stat}"
 	printf '%s\n' "${fields[19]}"
 }
+
+# ---------------------------------------------------------------------------
+# Unattended-session guards
+#
+# An unattended run has nobody to notice that the screen locked, a monitor
+# blanked or sudo started asking for a password; the measurement would then
+# silently record a locked or dark session. Each function below prints one
+# problem per line (nothing when healthy) and always succeeds, so the caller
+# decides what a problem means. `parity_session_guard` is the one-call form.
+# ---------------------------------------------------------------------------
+
+# Programs that draw a lock screen as a separate client. Matched on the
+# executable's basename, wrapped (`.name-wrapped`) or not.
+readonly -a PARITY_LOCK_CLIENTS=(hyprlock swaylock gtklock waylock i3lock xsecurelock)
+
+# The lock state of the user's session: logind's LockedHint (set by lock
+# screens that integrate with logind) and any lock client the user is running
+# (for lock screens that do not set the hint). PARITY_PROC_ROOT replaces /proc
+# in tests.
+parity_session_lock_problems() {
+	local sid=${XDG_SESSION_ID:-} hint='' root=${PARITY_PROC_ROOT:-/proc}
+	local dir exe base client uid
+	if [[ -z ${sid} ]]; then
+		sid=$(loginctl show-user "$(id -u)" -p Display --value 2>/dev/null || true)
+	fi
+	if [[ -n ${sid} ]]; then
+		hint=$(loginctl show-session "${sid}" -p LockedHint --value 2>/dev/null || true)
+		if [[ ${hint} == yes ]]; then
+			printf 'session %s is locked (logind LockedHint=yes)\n' "${sid}"
+		fi
+	fi
+	uid=$(id -u)
+	for dir in "${root}"/[0-9]*; do
+		[[ -d ${dir} && $(stat -c %u "${dir}" 2>/dev/null) == "${uid}" ]] || continue
+		exe=$(readlink "${dir}/exe" 2>/dev/null) || continue
+		base=${exe##*/}
+		base=${base% (deleted)}
+		base=${base#.}
+		base=${base%-wrapped}
+		for client in "${PARITY_LOCK_CLIENTS[@]}"; do
+			if [[ ${base} == "${client}" ]]; then
+				printf 'a lock screen is running (%s, pid %s)\n' "${client}" "${dir##*/}"
+			fi
+		done
+	done
+	return 0
+}
+
+# Every monitor, including inactive ones, must be enabled with DPMS on.
+parity_monitor_problems() {
+	local json
+	if ! json=$(hyprctl monitors all -j 2>/dev/null) || [[ -z ${json} ]]; then
+		printf 'hyprctl cannot list the monitors\n'
+		return 0
+	fi
+	jq -r '
+		if length == 0 then "hyprctl reports no monitors"
+		else .[] | (
+			(select(.disabled == true) | "monitor \(.name) is disabled"),
+			(select(.dpmsStatus == false) | "monitor \(.name) has DPMS off (the screen is blanked)")
+		) end' <<<"${json}" 2>/dev/null || printf 'hyprctl monitors output could not be parsed\n'
+	return 0
+}
+
+# The scheduler collectors run under `sudo perf`, so sudo must not prompt.
+parity_sudo_problems() {
+	if ! sudo -n true >/dev/null 2>&1; then
+		printf 'sudo cannot run without a password (sudo -n true failed); the sudo perf collectors would stall\n'
+	fi
+	return 0
+}
+
+# All problems, one per line.
+parity_session_problems() {
+	parity_session_lock_problems
+	parity_monitor_problems
+	parity_sudo_problems
+}
+
+# Fails, naming every problem on stderr, when an unattended run cannot proceed.
+parity_session_guard() {
+	local problems line
+	problems=$(parity_session_problems)
+	if [[ -n ${problems} ]]; then
+		printf 'unattended session guard FAILED:\n' >&2
+		while IFS= read -r line; do
+			printf '  - %s\n' "${line}" >&2
+		done <<<"${problems}"
+		return 1
+	fi
+	printf 'unattended session guard passed: session unlocked, every monitor enabled with DPMS on, sudo non-interactive\n'
+}

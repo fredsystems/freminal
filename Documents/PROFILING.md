@@ -845,6 +845,58 @@ build and use a binary; recorded as such), `PARITY_GPU_PCI`,
 `PARITY_STEADY_DURATION`, `PARITY_STEADY_REPEATS` (for a shortened smoke run) and
 `TMPDIR`.
 
+### Unattended steady capture
+
+`capture-steady.sh --unattended` runs the steady matrix with nobody at the
+machine (for example from an agent shell while the maintainer is remote). The
+default stays interactive. It is for the steady capture only: combining it with
+`--live-reading` is rejected, and `--prepare-only --unattended` runs the checks
+below (and the inhibitor probe) without opening a window, which is how to see
+whether a host is ready:
+
+```sh
+assets/profiling/parity/capture-steady.sh --unattended [OUTPUT_FILE]
+```
+
+What it changes:
+
+- **No prompts.** It passes `--assume-ready --unattended` to
+  `run-matrix.sh steady`, skipping the matrix authorisation and the per-window
+  "desktop is ready" prompt. `--unattended` on the runner implies
+  `--assume-ready`.
+- **Session guards, before any window.** `run-matrix.sh session-guard` (also
+  usable on its own; it opens no window) fails, naming every problem, unless:
+  the session is not locked (logind `LockedHint` of `$XDG_SESSION_ID`, or the
+  user's Display session when that is unset, is not `yes`, and no lock screen
+  client is running among the user's processes: `hyprlock`, `swaylock`,
+  `gtklock`, `waylock`, `i3lock` or `xsecurelock`, matched on the executable's
+  basename and never by a pattern kill); every monitor in `hyprctl monitors all
+  -j` is enabled (`disabled` false) with DPMS on (`dpmsStatus` true); and `sudo
+  -n true` succeeds, because the wakeup collectors run under `sudo perf` and
+  would otherwise wait for a password nobody can type. Hyprland itself exposes
+  no lock state, so lock detection rests on logind and the lock-client scan; a
+  lock screen that does neither would not be seen.
+- **An idle and sleep inhibitor for the run only.** The runner is started under
+  `systemd-inhibit --what=idle:sleep --who=freminal-parity --mode=block`, so the
+  lock timer, screen blanking and suspend are held off while it runs and released
+  when it exits, however it ends. Whether the idle daemon honours a logind
+  inhibitor depends on the daemon; if the host cannot grant one the header says
+  `idle_inhibitor=unavailable` and the run continues on the per-window check
+  alone. No global configuration is changed.
+- **A check before every window.** Whatever the inhibitor does, the runner
+  repeats the session guard immediately before each `capture_one` and
+  `capture_frames_one` window and, if it fails (the screen was locked or
+  blanked, a monitor dropped, sudo started asking), aborts through the normal
+  cleanup path with the reason on stderr, before any further window opens.
+  Completed samples are kept; the result file's `failure` section carries the
+  runner's output tail.
+
+It records `unattended=yes` (or `no`) in the result file's `capture-header`,
+`idle_inhibitor=...` there, and `unattended=` in the runner's `environment.txt`.
+`PARITY_PROC_ROOT` and `PARITY_PSI_FILE` replace `/proc` and
+`/proc/pressure/cpu` for the guard's lock-client scan and the quiet check; they
+exist for the tests (`test_unattended.py`) and are not needed in use.
+
 ### Live per-thread reading (own config)
 
 The matched harness runs every terminal on a fixed configuration and window, so

@@ -14,6 +14,13 @@
 # `--prepare-only` stops after the builds, the preflight and the system-info
 # capture, and opens no window.
 #
+# `--unattended` runs the steady matrix with nobody at the machine. It forwards
+# `--assume-ready` (no authorisation or per-window prompt), refuses to start
+# unless the session is unlocked, every monitor is enabled with DPMS on and
+# `sudo -n true` works, holds an idle/sleep inhibitor for the run only, and the
+# runner re-checks the session before every window. With `--prepare-only` it
+# performs those checks and nothing else.
+#
 #   assets/profiling/parity/capture-steady.sh --live-reading [--pid PID] [--seconds N] [OUTPUT_FILE]
 #
 # `--live-reading` builds nothing and opens nothing: it measures the Freminal
@@ -80,6 +87,8 @@ QUIET_IDLE=
 QUIET_VMSTAT=
 QUIET_VERDICT=
 TOOL_PATH=
+ATTENDANCE=attended
+declare -a INHIBIT_CMD=()
 LIVE_PID_ARG=
 LIVE_SECONDS=${LIVE_DEFAULT_SECONDS}
 LIVE_PID=
@@ -88,11 +97,13 @@ HYPR_STATE=unavailable
 
 usage() {
 	printf '%s\n' \
-		'usage: capture-steady.sh [--prepare-only] [OUTPUT_FILE]' \
+		'usage: capture-steady.sh [--prepare-only] [--unattended] [OUTPUT_FILE]' \
 		'       capture-steady.sh --live-reading [--pid PID] [--seconds N] [OUTPUT_FILE]' \
 		'' \
 		'  --prepare-only  build, verify and run the preflight, then write the result file;' \
 		'                  opens no window' \
+		'  --unattended    run with nobody present: no prompts, guarded and held awake' \
+		'                  (steady mode; with --prepare-only it only runs the checks)' \
 		'  --live-reading  measure the already-running Freminal (with btop in it) per thread;' \
 		'                  builds no Freminal and opens no window' \
 		'  --pid PID       the process to read (default: the one Freminal you own)' \
@@ -109,6 +120,7 @@ parse_args() {
 		case "${arg}" in
 		--prepare-only) MODE=prepare-only ;;
 		--live-reading) MODE=live-reading ;;
+		--unattended) ATTENDANCE=unattended ;;
 		--pid | --seconds)
 			(($# > 0)) || {
 				printf '%s needs a value\n' "${arg}" >&2
@@ -139,6 +151,10 @@ parse_args() {
 	done
 	if [[ ${MODE} != live-reading && (-n ${LIVE_PID_ARG} || ${LIVE_SECONDS} != "${LIVE_DEFAULT_SECONDS}") ]]; then
 		printf -- '--pid and --seconds apply only to --live-reading\n' >&2
+		exit 2
+	fi
+	if [[ ${MODE} == live-reading && ${ATTENDANCE} == unattended ]]; then
+		printf -- '--unattended applies to the steady capture, not to --live-reading\n' >&2
 		exit 2
 	fi
 	if [[ ${MODE} == live-reading ]]; then
@@ -488,8 +504,10 @@ system_info() {
 # dropped, is at least QUIET_IDLE_FLOOR).
 quiet_sample() {
 	QUIET_PSI='' QUIET_IDLE='' QUIET_VMSTAT='' QUIET_VERDICT=no
-	if [[ -r /proc/pressure/cpu ]]; then
-		QUIET_PSI=$(awk '$1 == "some" { for (i = 2; i <= NF; i++) if ($i ~ /^avg10=/) { sub(/^avg10=/, "", $i); print $i; exit } }' /proc/pressure/cpu || true)
+	# PARITY_PSI_FILE replaces /proc/pressure/cpu in tests.
+	local psi_file=${PARITY_PSI_FILE:-/proc/pressure/cpu}
+	if [[ -r ${psi_file} ]]; then
+		QUIET_PSI=$(awk '$1 == "some" { for (i = 2; i <= NF; i++) if ($i ~ /^avg10=/) { sub(/^avg10=/, "", $i); print $i; exit } }' "${psi_file}" || true)
 	fi
 	if [[ -x ${VMSTAT} ]]; then
 		QUIET_VMSTAT=$("${VMSTAT}" 1 5 2>/dev/null || true)
@@ -1012,15 +1030,53 @@ record_overrides() {
 	done
 }
 
+# Before any window in an unattended run: the session must be unlocked, every
+# monitor enabled with DPMS on, and sudo non-interactive; then take the idle
+# inhibitor (or record that none is available). The runner repeats the session
+# checks before each window.
+preflight_unattended() {
+	log 'Unattended: checking the session (lock, monitors, sudo) before any window'
+	if ! (
+		cd "${ROOT}"
+		"${SCRIPT_DIR}/run-matrix.sh" session-guard
+	) 2>&1 | tee -a "${CAPTURE_LOG}"; then
+		fail 'the session is not ready for an unattended run'
+	fi
+	setup_idle_inhibitor
+}
+
+# An idle/sleep inhibitor held only while the runner is alive: it is the
+# runner's parent process, so it is released when the runner exits, however it
+# ends. Where the host cannot grant one, the per-window session checks are the
+# remaining protection and the header says so.
+setup_idle_inhibitor() {
+	local -a cmd=(systemd-inhibit --what=idle:sleep --who=freminal-parity
+		--why='steady parity capture is running' --mode=block)
+	if command -v systemd-inhibit >/dev/null 2>&1 && "${cmd[@]}" true >/dev/null 2>&1; then
+		INHIBIT_CMD=("${cmd[@]}")
+		note idle_inhibitor "systemd-inhibit --what=idle:sleep, held for the run only"
+	else
+		INHIBIT_CMD=()
+		note idle_inhibitor "unavailable (the per-window session checks still run)"
+		log 'WARNING: no idle/sleep inhibitor could be taken; only the per-window session checks protect the run.'
+	fi
+}
+
 run_steady() {
 	local status
+	local -a runner=("${SCRIPT_DIR}/run-matrix.sh" steady "${RAW_DIR}")
 	PHASE=running
-	log 'Starting run-matrix.sh steady. It asks you to authorise the matrix and for sudo once;'
-	log 'then leave every spawned window focused and untouched until it finishes.'
+	if [[ ${ATTENDANCE} == unattended ]]; then
+		log 'Starting run-matrix.sh steady unattended: no prompts; the session is checked before every window.'
+		runner=("${INHIBIT_CMD[@]}" "${runner[@]}" --assume-ready --unattended)
+	else
+		log 'Starting run-matrix.sh steady. It asks you to authorise the matrix and for sudo once;'
+		log 'then leave every spawned window focused and untouched until it finishes.'
+	fi
 	set +e
 	(
 		cd "${ROOT}"
-		FREMINAL_BIN="${FREMINAL_EXE}" "${SCRIPT_DIR}/run-matrix.sh" steady "${RAW_DIR}"
+		FREMINAL_BIN="${FREMINAL_EXE}" "${runner[@]}"
 	) 2>&1 | tee "${RAW_DIR}/runner.log"
 	status=${PIPESTATUS[0]}
 	set -e
@@ -1053,6 +1109,7 @@ main() {
 
 	note started_at "$(date --iso-8601=seconds)"
 	note mode "${MODE}"
+	note unattended "$([[ ${ATTENDANCE} == unattended ]] && printf yes || printf no)"
 	note raw_dir "${RAW_DIR}"
 	note result_file "${OUTPUT_FILE}"
 	record_overrides
@@ -1078,6 +1135,9 @@ main() {
 	) >"${RAW_DIR}/system-info.txt"
 	quiet_check before "${RAW_DIR}/quiet-before.txt" "${QUIET_BEFORE_ATTEMPTS}"
 	PHASE=prepared
+	if [[ ${ATTENDANCE} == unattended ]]; then
+		preflight_unattended
+	fi
 
 	if [[ ${MODE} == prepare-only ]]; then
 		log 'Prepare-only: builds, pins and preflight passed; no window opened.'
