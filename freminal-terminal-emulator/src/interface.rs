@@ -1109,6 +1109,8 @@ impl TerminalEmulator {
         // including ids carried over unchanged from the previous snapshot.
         let clusters = self.internal.handler.buffer().clusters().view();
 
+        let (reflow_latest, reflow_log) = self.internal.handler.reflow_snapshot();
+
         TerminalSnapshot {
             visible_chars,
             visible_widths,
@@ -1161,7 +1163,8 @@ impl TerminalEmulator {
             image_placements,
             image_placeholder_runs,
             visible_line_widths,
-            reflow_log: Arc::clone(self.internal.handler.reflow_log()),
+            reflow_latest,
+            reflow_log,
             cursor_color_override: self.internal.handler.cursor_color_override(),
             pointer_shape: self.internal.handler.pointer_shape(),
             progress: self.internal.handler.progress(),

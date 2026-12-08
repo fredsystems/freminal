@@ -1395,6 +1395,22 @@ impl TerminalHandler {
         &self.reflow_log
     }
 
+    /// What a snapshot carries of the reflow log: the newest generation, and
+    /// the log itself only while it holds entries.
+    ///
+    /// With no entries there is nothing to translate through, so no `Arc` is
+    /// cloned: a snapshot built in steady state pays no reference-count
+    /// traffic for the log.
+    #[must_use]
+    pub fn reflow_snapshot(&self) -> (ReflowGeneration, Option<Arc<ReflowLog>>) {
+        let log = if self.reflow_log.is_empty() {
+            None
+        } else {
+            Some(Arc::clone(&self.reflow_log))
+        };
+        (self.reflow_log.latest(), log)
+    }
+
     /// The consumer has applied every reflow up to and including `generation`:
     /// drop them from the log.
     ///

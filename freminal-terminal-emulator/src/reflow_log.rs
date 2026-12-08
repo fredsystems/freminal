@@ -16,6 +16,10 @@
 //! remembers the newest generation it has applied and asks
 //! [`ReflowLog::since`] for the stages it has missed.
 //!
+//! A snapshot carries the log only while it holds entries, together with the
+//! newest generation on its own; an empty log (the steady state) costs a
+//! snapshot nothing, not even a reference-count increment.
+//!
 //! The log is bounded on the emulator side ([`MAX_REFLOW_LOG_ENTRIES`]) even
 //! if no consumer ever acknowledges anything, so a consumer that stops
 //! reading cannot make it grow. A consumer that falls further behind than the
@@ -112,6 +116,13 @@ impl ReflowLog {
     #[must_use]
     pub fn oldest_generation(&self) -> Option<ReflowGeneration> {
         self.entries.front().map(ReflowEntry::generation)
+    }
+
+    /// Whether the log holds no entries: nothing has been reflowed, or every
+    /// reflow has been acknowledged. [`Self::latest`] is unaffected.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// The reflows still held, oldest first.
@@ -386,11 +397,19 @@ mod tests {
 
     /// The single reflow `snapshot`'s log holds beyond `applied`.
     fn only_stage_since(snapshot: &TerminalSnapshot, applied: ReflowGeneration) -> &ReflowRemap {
-        let ReflowSince::Stages(stages) = snapshot.reflow_log.since(applied) else {
+        let ReflowSince::Stages(stages) = snapshot.reflow_since(applied) else {
             panic!("expected exactly one reflow since {applied:?}");
         };
         assert_eq!(stages.len(), 1, "exactly one reflow since {applied:?}");
         stages[0]
+    }
+
+    /// How many reflows `snapshot` carries: none when it carries no log.
+    fn held_entries(snapshot: &TerminalSnapshot) -> usize {
+        snapshot
+            .reflow_log
+            .as_ref()
+            .map_or(0, |log| log.entries().len())
     }
 
     /// The text of the one cell at `(row, col)` in the emulator's buffer.
@@ -401,7 +420,7 @@ mod tests {
     #[test]
     fn narrowing_resize_records_one_entry_that_maps_a_cell_to_where_its_text_went() {
         let mut emu = emulator_with_lines(40);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
 
         // Column 3 holds the last digit of the line number, so it differs
         // between neighbouring lines; column 30 is in the part that wraps.
@@ -419,7 +438,7 @@ mod tests {
 
         emu.handle_resize_event(20, 10, 8, 16);
         let snapshot = emu.build_snapshot();
-        assert_eq!(snapshot.reflow_log.latest(), before.next());
+        assert_eq!(snapshot.reflow_latest, before.next());
         let stage = only_stage_since(&snapshot, before);
 
         let (digit_row, digit_col) = stage
@@ -450,7 +469,7 @@ mod tests {
     #[test]
     fn widening_resize_records_one_entry_that_maps_a_cell_to_where_its_text_went() {
         let mut emu = emulator_with_lines(20);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
 
         // At 20 columns line 42 is two rows; column 5 of the second piece is
         // column 25 of the line.
@@ -466,7 +485,7 @@ mod tests {
 
         emu.handle_resize_event(40, 10, 8, 16);
         let snapshot = emu.build_snapshot();
-        assert_eq!(snapshot.reflow_log.latest(), before.next());
+        assert_eq!(snapshot.reflow_latest, before.next());
         let stage = only_stage_since(&snapshot, before);
 
         let (new_row, new_col) = stage
@@ -484,15 +503,15 @@ mod tests {
     #[test]
     fn height_only_resize_records_nothing() {
         let mut emu = emulator_with_lines(40);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
 
         emu.handle_resize_event(40, 14, 8, 16);
         emu.handle_resize_event(40, 6, 8, 16);
 
         let snapshot = emu.build_snapshot();
-        assert_eq!(snapshot.reflow_log.latest(), before);
+        assert_eq!(snapshot.reflow_latest, before);
         assert!(matches!(
-            snapshot.reflow_log.since(before),
+            snapshot.reflow_since(before),
             ReflowSince::Current
         ));
     }
@@ -500,40 +519,34 @@ mod tests {
     #[test]
     fn deccolm_records_an_entry_for_each_width_change() {
         let mut emu = emulator_with_lines(40);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
 
         emu.handle_incoming_data(b"\x1b[?3h");
         let wide = emu.build_snapshot();
         assert_eq!(wide.term_width, 132);
-        assert_eq!(wide.reflow_log.latest(), before.next());
+        assert_eq!(wide.reflow_latest, before.next());
         let _ = only_stage_since(&wide, before);
 
         emu.handle_incoming_data(b"\x1b[?3l");
         let restored = emu.build_snapshot();
         assert_eq!(restored.term_width, 40);
-        assert_eq!(restored.reflow_log.latest(), before.next().next());
+        assert_eq!(restored.reflow_latest, before.next().next());
     }
 
     #[test]
     fn full_reset_invalidates_the_log() {
         let mut emu = emulator_with_lines(40);
-        let initial = emu.build_snapshot().reflow_log.latest();
+        let initial = emu.build_snapshot().reflow_latest;
         emu.handle_resize_event(20, 10, 8, 16);
-        let reflowed = emu.build_snapshot().reflow_log.latest();
+        let reflowed = emu.build_snapshot().reflow_latest;
         assert!(reflowed > initial);
 
         emu.handle_incoming_data(b"\x1bc");
         let snapshot = emu.build_snapshot();
-        assert!(snapshot.reflow_log.latest() > reflowed);
-        assert_eq!(snapshot.reflow_log.entries().len(), 0);
-        assert!(matches!(
-            snapshot.reflow_log.since(reflowed),
-            ReflowSince::Gap
-        ));
-        assert!(matches!(
-            snapshot.reflow_log.since(initial),
-            ReflowSince::Gap
-        ));
+        assert!(snapshot.reflow_latest > reflowed);
+        assert!(snapshot.reflow_log.is_none());
+        assert!(matches!(snapshot.reflow_since(reflowed), ReflowSince::Gap));
+        assert!(matches!(snapshot.reflow_since(initial), ReflowSince::Gap));
     }
 
     #[test]
@@ -543,16 +556,116 @@ mod tests {
         let first = emu.build_snapshot();
         emu.handle_incoming_data(b"more output\r\n");
         let second = emu.build_snapshot();
-        assert!(Arc::ptr_eq(&first.reflow_log, &second.reflow_log));
+        let (Some(first_log), Some(second_log)) = (&first.reflow_log, &second.reflow_log) else {
+            panic!("a reflow is in the log until it is acknowledged");
+        };
+        assert!(Arc::ptr_eq(first_log, second_log));
 
         // A reflow replaces the log for later snapshots and leaves the earlier
         // snapshot's untouched.
-        let held = first.reflow_log.entries().len();
+        let held = held_entries(&first);
         emu.handle_resize_event(30, 10, 8, 16);
         let third = emu.build_snapshot();
-        assert!(!Arc::ptr_eq(&first.reflow_log, &third.reflow_log));
-        assert_eq!(first.reflow_log.entries().len(), held);
-        assert_eq!(third.reflow_log.entries().len(), held + 1);
+        let Some(third_log) = &third.reflow_log else {
+            panic!("a reflow is in the log until it is acknowledged");
+        };
+        assert!(!Arc::ptr_eq(first_log, third_log));
+        assert_eq!(held_entries(&first), held);
+        assert_eq!(held_entries(&third), held + 1);
+    }
+
+    #[test]
+    fn a_snapshot_carries_no_log_while_it_is_empty() {
+        // The fixture's first resize reflows the initial grid; acknowledging
+        // it empties the log, which is the steady state.
+        let mut emu = emulator_with_lines(40);
+        let latest = emu.build_snapshot().reflow_latest;
+        emu.internal.handler.acknowledge_reflow(latest);
+        let steady = emu.build_snapshot();
+        assert!(steady.reflow_log.is_none(), "everything was acknowledged");
+        assert_eq!(steady.reflow_latest, latest);
+        assert!(matches!(steady.reflow_since(latest), ReflowSince::Current));
+
+        // A snapshot of a terminal that never reflowed is at generation zero
+        // with no log either.
+        let (mut fresh, _rx) = TerminalEmulator::new_headless(None);
+        let fresh = fresh.build_snapshot();
+        assert!(fresh.reflow_log.is_none());
+        assert_eq!(fresh.reflow_latest, ReflowGeneration::ZERO);
+    }
+
+    #[test]
+    fn a_reflow_makes_the_snapshot_carry_the_log_and_acknowledging_it_drops_it_again() {
+        let mut emu = emulator_with_lines(40);
+        let before = emu.build_snapshot().reflow_latest;
+        emu.internal.handler.acknowledge_reflow(before);
+        assert!(emu.build_snapshot().reflow_log.is_none(), "fixture");
+
+        emu.handle_resize_event(20, 10, 8, 16);
+        let reflowed = emu.build_snapshot();
+        assert_eq!(held_entries(&reflowed), 1);
+        assert_eq!(reflowed.reflow_latest, before.next());
+        let _ = only_stage_since(&reflowed, before);
+
+        emu.internal
+            .handler
+            .acknowledge_reflow(reflowed.reflow_latest);
+        let acknowledged = emu.build_snapshot();
+        assert!(
+            acknowledged.reflow_log.is_none(),
+            "everything was acknowledged"
+        );
+        assert_eq!(
+            acknowledged.reflow_latest, reflowed.reflow_latest,
+            "acknowledging does not move the latest generation"
+        );
+        assert!(matches!(
+            acknowledged.reflow_since(reflowed.reflow_latest),
+            ReflowSince::Current
+        ));
+        assert!(
+            matches!(acknowledged.reflow_since(before), ReflowSince::Gap),
+            "a consumer behind the latest, with nothing to translate through, has a gap"
+        );
+    }
+
+    #[test]
+    fn reflow_since_answers_current_stages_and_gap() {
+        let mut emu = emulator_with_lines(40);
+        let initial = emu.build_snapshot().reflow_latest;
+        emu.handle_resize_event(20, 10, 8, 16);
+        emu.handle_resize_event(30, 10, 8, 16);
+        let snapshot = emu.build_snapshot();
+
+        assert!(matches!(
+            snapshot.reflow_since(snapshot.reflow_latest),
+            ReflowSince::Current
+        ));
+        assert!(matches!(
+            snapshot.reflow_since(snapshot.reflow_latest.next()),
+            ReflowSince::Current
+        ));
+        let ReflowSince::Stages(all) = snapshot.reflow_since(initial) else {
+            panic!("both reflows are held");
+        };
+        assert_eq!(all.len(), 2);
+        let ReflowSince::Stages(tail) = snapshot.reflow_since(initial.next()) else {
+            panic!("the second reflow is held");
+        };
+        assert_eq!(tail.len(), 1);
+
+        // A reset discards the log and leaves nothing to translate through.
+        emu.handle_incoming_data(b"\x1bc");
+        let reset = emu.build_snapshot();
+        assert!(reset.reflow_log.is_none());
+        assert!(matches!(
+            reset.reflow_since(snapshot.reflow_latest),
+            ReflowSince::Gap
+        ));
+        assert!(matches!(
+            reset.reflow_since(reset.reflow_latest),
+            ReflowSince::Current
+        ));
     }
 
     #[test]
@@ -562,9 +675,9 @@ mod tests {
             emu.handle_resize_event(20 + (i % 2) * 10, 10, 8, 16);
         }
         let snapshot = emu.build_snapshot();
-        assert_eq!(snapshot.reflow_log.entries().len(), MAX_REFLOW_LOG_ENTRIES);
+        assert_eq!(held_entries(&snapshot), MAX_REFLOW_LOG_ENTRIES);
         assert!(matches!(
-            snapshot.reflow_log.since(ReflowGeneration::ZERO),
+            snapshot.reflow_since(ReflowGeneration::ZERO),
             ReflowSince::Gap
         ));
     }
@@ -573,25 +686,23 @@ mod tests {
     fn acknowledging_prunes_through_the_generation_and_keeps_the_rest() {
         let mut emu = emulator_with_lines(40);
         let initial = emu.build_snapshot();
-        let before = initial.reflow_log.latest();
+        let before = initial.reflow_latest;
         emu.handle_resize_event(20, 10, 8, 16);
         emu.handle_resize_event(30, 10, 8, 16);
         let both = emu.build_snapshot();
-        assert_eq!(both.reflow_log.latest(), before.next().next());
+        assert_eq!(both.reflow_latest, before.next().next());
 
         emu.internal.handler.acknowledge_reflow(before.next());
         let pruned = emu.build_snapshot();
         let held: Vec<_> = pruned
             .reflow_log
-            .entries()
+            .iter()
+            .flat_map(|log| log.entries())
             .map(ReflowEntry::generation)
             .collect();
         assert_eq!(held, vec![before.next().next()]);
         // The earlier snapshot still holds everything it did.
-        assert_eq!(
-            both.reflow_log.entries().len(),
-            initial.reflow_log.entries().len() + 2
-        );
+        assert_eq!(held_entries(&both), held_entries(&initial) + 2);
     }
 
     // ── Copy requests that outlive a reflow ─────────────────────────────────
@@ -605,7 +716,7 @@ mod tests {
     #[test]
     fn a_request_tagged_before_a_narrowing_reflow_still_extracts_its_text() {
         let mut emu = emulator_with_lines(40);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
         let row = row_of_line_42(&emu);
         assert_eq!(
             line_42_request(&emu, before, row),
@@ -628,10 +739,10 @@ mod tests {
     #[test]
     fn the_generation_tag_decides_whether_a_request_is_translated() {
         let mut emu = emulator_with_lines(40);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
         let row = row_of_line_42(&emu);
         emu.handle_resize_event(20, 10, 8, 16);
-        let after = emu.build_snapshot().reflow_log.latest();
+        let after = emu.build_snapshot().reflow_latest;
         assert!(after > before);
 
         // The same row numbers tagged as already current are taken at face
@@ -654,16 +765,13 @@ mod tests {
     #[test]
     fn a_request_older_than_the_log_extracts_nothing() {
         let mut emu = emulator_with_lines(40);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
         let row = row_of_line_42(&emu);
         for i in 0..=MAX_REFLOW_LOG_ENTRIES {
             emu.handle_resize_event(20 + (i % 2) * 10, 10, 8, 16);
         }
         let snapshot = emu.build_snapshot();
-        assert!(matches!(
-            snapshot.reflow_log.since(before),
-            ReflowSince::Gap
-        ));
+        assert!(matches!(snapshot.reflow_since(before), ReflowSince::Gap));
 
         assert_eq!(line_42_request(&emu, before, row), "");
     }
@@ -671,7 +779,7 @@ mod tests {
     #[test]
     fn a_request_older_than_a_full_reset_extracts_nothing() {
         let mut emu = emulator_with_lines(40);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
         let row = row_of_line_42(&emu);
         emu.handle_incoming_data(b"\x1bc");
 
@@ -681,7 +789,7 @@ mod tests {
     #[test]
     fn a_request_whose_corner_was_evicted_before_the_reflow_extracts_nothing() {
         let mut emu = emulator_with_lines(40);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
         let row = row_of_line_42(&emu);
         // Row 0 is below the buffer's first row: the first resize advanced it.
         let evicted = RowNumber::ZERO;
@@ -706,7 +814,7 @@ mod tests {
     /// test.
     fn assert_past_end_request_survives(width: usize, resize_to: usize) {
         let mut emu = emulator_with_lines(width);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
         let row = row_of_line_42(&emu);
         let past_the_end = RowNumber::new(5_000);
         let request = |emu: &TerminalEmulator| {
@@ -744,7 +852,7 @@ mod tests {
     #[test]
     fn a_block_request_is_carried_through_a_widening_reflow() {
         let mut emu = emulator_with_lines(20);
-        let before = emu.build_snapshot().reflow_log.latest();
+        let before = emu.build_snapshot().reflow_latest;
         // At 20 columns line 42 is two rows; its first piece starts with `L042`.
         let first_piece = row_of_line_42(&emu);
         let request = |emu: &TerminalEmulator, reflow| {
@@ -778,6 +886,9 @@ mod tests {
             .handler
             .acknowledge_reflow(ReflowGeneration::ZERO);
         let second = emu.build_snapshot();
-        assert!(Arc::ptr_eq(&first.reflow_log, &second.reflow_log));
+        let (Some(first_log), Some(second_log)) = (&first.reflow_log, &second.reflow_log) else {
+            panic!("the unacknowledged reflow is still in the log");
+        };
+        assert!(Arc::ptr_eq(first_log, second_log));
     }
 }

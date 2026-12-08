@@ -1287,7 +1287,7 @@ mod tests {
             .and_then(|panes| panes.into_iter().next())
             .expect("a hidden tab has a pane");
         let mut snapshot = TerminalSnapshot::empty();
-        Arc::make_mut(&mut snapshot.reflow_log).invalidate();
+        snapshot.reflow_latest = freminal_terminal_emulator::ReflowGeneration::ZERO.next();
         hidden.arc_swap.store(Arc::new(snapshot));
 
         assert_eq!(fixture.follow_reflows_frame(), 1);

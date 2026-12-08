@@ -2034,6 +2034,13 @@ of these must be translated or it names different text.
   are published per frame) or a hidden tab is not drawn. Composing the remaps into one was rejected:
   it needs new composition code over every row and still has to know how far the GUI has got, which
   the generation already tells it.
+- **An empty log costs a snapshot nothing.** The snapshot carries the newest generation as a plain
+  value (`reflow_latest`) and the log itself only while it holds entries (`Option<Arc<ReflowLog>>`).
+  In steady state (nothing reflowed, or everything acknowledged) there is no `Arc` to clone, so
+  every snapshot build avoids an atomic increment and its matching decrement; cloning it
+  unconditionally measured as a regression of several percent on every clean `build_snapshot` path.
+  Consumers ask `TerminalSnapshot::reflow_since`, which answers `Current` from the generation alone
+  and reports a gap for a consumer that is behind with no log to translate through.
 - **Acknowledged on the input channel.** After applying, the GUI sends `InputEvent::ReflowApplied`,
   and the PTY thread prunes the log through that generation. Riding the same channel as resizes keeps
   the acknowledgement ordered with the reflows it answers. A copy request carries the generation its

@@ -4418,7 +4418,7 @@ impl FreminalTerminalWidget {
                     // next frame's `diff_row_epochs` diffs against -- the
                     // primary content-change signal.
                     cache.last_rendered_visible = Some(Arc::clone(&snap.visible_chars));
-                    cache.last_rendered_reflow = snap.reflow_log.latest();
+                    cache.last_rendered_reflow = snap.reflow_latest;
                     cache.last_rendered_row_epochs = Some(Arc::clone(&snap.row_epochs));
                     cache.previous_theme = Some(snap.theme);
                     cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
@@ -10909,7 +10909,7 @@ mod show_frame_tests {
     /// of line 22, in the rows `snap` numbers. The pane's anchors are up to
     /// date with `snap`.
     fn select_lines_20_to_22(harness: &mut ShowHarness, snap: &TerminalSnapshot) {
-        harness.view_state.applied_reflow = snap.reflow_log.latest();
+        harness.view_state.applied_reflow = snap.reflow_latest;
         let anchor = LogicalCell {
             row: harness.row_starting_with(snap, "L020"),
             col: 3,
@@ -10955,8 +10955,7 @@ mod show_frame_tests {
         assert_eq!(harness.text_at(anchor), char_of(20, 3));
         assert_eq!(harness.text_at(end), char_of(22, 20));
         assert_eq!(
-            harness.cache.last_rendered_reflow,
-            narrow.reflow_log.latest(),
+            harness.cache.last_rendered_reflow, narrow.reflow_latest,
             "the frame that drew the reflowed text records its generation"
         );
 

@@ -2756,7 +2756,7 @@ mod tests {
             .unwrap();
         h.input_tx.send(resize(40)).unwrap();
         wait_for_snapshot(h, |snap| {
-            snap.term_width == 40 && snap.reflow_log.latest() > ReflowGeneration::ZERO
+            snap.term_width == 40 && snap.reflow_latest > ReflowGeneration::ZERO
         })
     }
 
@@ -2766,17 +2766,16 @@ mod tests {
     fn reflow_applied_prunes_the_published_reflow_log() {
         let h = exit_harness(PaneExitPolicy::Close);
         let reflowed = reflowed_snapshot(&h);
-        let latest = reflowed.reflow_log.latest();
+        let latest = reflowed.reflow_latest;
         assert!(
-            reflowed.reflow_log.entries().len() > 0,
+            reflowed.reflow_log.is_some(),
             "the reflow is in the log until it is acknowledged"
         );
 
         h.input_tx.send(InputEvent::ReflowApplied(latest)).unwrap();
-        let pruned = wait_for_snapshot(&h, |snap| snap.reflow_log.entries().len() == 0);
+        let pruned = wait_for_snapshot(&h, |snap| snap.reflow_log.is_none());
         assert_eq!(
-            pruned.reflow_log.latest(),
-            latest,
+            pruned.reflow_latest, latest,
             "acknowledging does not move the latest generation"
         );
     }
@@ -2787,13 +2786,13 @@ mod tests {
     fn reflow_applied_is_handled_after_the_child_has_ended() {
         let h = exit_harness(PaneExitPolicy::Hold);
         let reflowed = reflowed_snapshot(&h);
-        let latest = reflowed.reflow_log.latest();
+        let latest = reflowed.reflow_latest;
 
         h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
         assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
 
         h.input_tx.send(InputEvent::ReflowApplied(latest)).unwrap();
-        wait_for_snapshot(&h, |snap| snap.reflow_log.entries().len() == 0);
+        wait_for_snapshot(&h, |snap| snap.reflow_log.is_none());
     }
 
     /// A held pane drains the child's output, shows the status line in the

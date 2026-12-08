@@ -8565,7 +8565,7 @@ mod frameless_pass_tests {
         };
         {
             let pane = pane_mut(&mut gui, window_id(WINDOW), pane_id);
-            pane.view_state.applied_reflow = before.reflow_log.latest();
+            pane.view_state.applied_reflow = before.reflow_latest;
             pane.view_state.selection = SelectionState {
                 anchor: Some(held),
                 end: Some(held),
@@ -8576,8 +8576,8 @@ mod frameless_pass_tests {
         // The window is withheld; the pane narrows and publishes the reflow.
         emu.handle_resize_event(20, 10, 8, 16);
         let after = emu.build_snapshot();
-        let latest = after.reflow_log.latest();
-        assert!(latest > before.reflow_log.latest(), "fixture: a reflow");
+        let latest = after.reflow_latest;
+        assert!(latest > before.reflow_latest, "fixture: a reflow");
         pane_mut(&mut gui, window_id(WINDOW), pane_id)
             .arc_swap
             .store(std::sync::Arc::new(after.clone()));

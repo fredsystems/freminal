@@ -10,7 +10,8 @@
 //! selection an in-flight copy will clear. A width-changing resize renumbers
 //! every buffer row, so an anchor left alone names different text afterwards.
 //! The emulator publishes each reflow in the snapshot's [`ReflowLog`]
-//! ([`freminal_terminal_emulator::ReflowLog`]); [`follow_reflow`] translates the
+//! ([`freminal_terminal_emulator::ReflowLog`]), carried only while it holds
+//! entries; [`follow_reflow`] translates the
 //! anchors through every reflow the pane has not yet applied and records, in
 //! `ViewState::applied_reflow`, how far it got. It then acknowledges that
 //! generation to the PTY thread so the log can be pruned.
@@ -23,9 +24,9 @@
 //! only caught up when it was next shown could find the reflows it missed
 //! already dropped.
 //!
-//! The common case is no reflow at all. Then [`ReflowLog::since`] reports
-//! `Current` after a single generation comparison, and nothing is allocated,
-//! translated or sent.
+//! The common case is no reflow at all. Then
+//! [`TerminalSnapshot::reflow_since`] reports `Current` after a single
+//! generation comparison, and nothing is allocated, translated or sent.
 //!
 //! # When the log does not reach back
 //!
@@ -35,7 +36,7 @@
 //! anchor translated through an incomplete chain would point at the wrong text.
 //!
 //! [`ReflowLog`]: freminal_terminal_emulator::ReflowLog
-//! [`ReflowLog::since`]: freminal_terminal_emulator::ReflowLog::since
+//! [`TerminalSnapshot::reflow_since`]: freminal_terminal_emulator::snapshot::TerminalSnapshot::reflow_since
 
 use crossbeam_channel::Sender;
 use freminal_terminal_emulator::{
@@ -161,7 +162,7 @@ pub fn follow_reflow(
     snap: &TerminalSnapshot,
     input_tx: &Sender<InputEvent>,
 ) -> ReflowFollow {
-    let followed = match snap.reflow_log.since(view_state.applied_reflow) {
+    let followed = match snap.reflow_since(view_state.applied_reflow) {
         ReflowSince::Current => return ReflowFollow::Current,
         ReflowSince::Stages(stages) => {
             Translation {
@@ -177,7 +178,7 @@ pub fn follow_reflow(
         }
     };
     view_state.search_state.invalidate_for_reflow();
-    let latest = snap.reflow_log.latest();
+    let latest = snap.reflow_latest;
     view_state.applied_reflow = latest;
     if let Err(e) = input_tx.send(InputEvent::ReflowApplied(latest)) {
         debug!("could not acknowledge a reflow to the PTY thread: {e}");
@@ -315,7 +316,7 @@ mod tests {
             let mut emu = emulator_with_lines(width);
             let (tx, rx) = crossbeam_channel::unbounded();
             let mut view = ViewState::new();
-            view.applied_reflow = emu.build_snapshot().reflow_log.latest();
+            view.applied_reflow = emu.build_snapshot().reflow_latest;
             Self {
                 emu,
                 view,
@@ -470,7 +471,7 @@ mod tests {
         world.hold_anchors(SelectionShape::Linear);
         world.resize(20);
         let snap = world.snapshot();
-        let latest = snap.reflow_log.latest();
+        let latest = snap.reflow_latest;
 
         assert_eq!(world.follow(&snap), ReflowFollow::Followed);
         assert_eq!(world.view.applied_reflow, latest);
@@ -497,7 +498,7 @@ mod tests {
         }
         let snap = world.snapshot();
         assert!(
-            matches!(snap.reflow_log.since(applied), ReflowSince::Stages(s) if s.len() == 3),
+            matches!(snap.reflow_since(applied), ReflowSince::Stages(s) if s.len() == 3),
             "fixture: three reflows were missed"
         );
 
@@ -507,7 +508,7 @@ mod tests {
         world.assert_anchors_on_their_text(&snap, SelectionShape::Linear);
         let sent = world.sent();
         assert!(
-            matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == snap.reflow_log.latest()),
+            matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == snap.reflow_latest),
             "one acknowledgement covers all three: {sent:?}"
         );
     }
@@ -522,7 +523,7 @@ mod tests {
         }
         let snap = world.snapshot();
         assert!(
-            matches!(snap.reflow_log.since(applied), ReflowSince::Gap),
+            matches!(snap.reflow_since(applied), ReflowSince::Gap),
             "fixture: the log no longer reaches back"
         );
 
@@ -532,10 +533,10 @@ mod tests {
         assert_eq!(world.view.selection.end, None);
         assert_eq!(world.view.last_click_pos, None);
         assert_eq!(world.view.context_menu_cell, None);
-        assert_eq!(world.view.applied_reflow, snap.reflow_log.latest());
+        assert_eq!(world.view.applied_reflow, snap.reflow_latest);
         let sent = world.sent();
         assert!(
-            matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == snap.reflow_log.latest()),
+            matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == snap.reflow_latest),
             "the acknowledgement still goes out: {sent:?}"
         );
     }
@@ -667,7 +668,7 @@ mod tests {
         let mut emu = young_emulator(width);
         let snap = emu.build_snapshot();
         let mut view = ViewState::new();
-        view.applied_reflow = snap.reflow_log.latest();
+        view.applied_reflow = snap.reflow_latest;
         view.selection.select_all(&snap);
         let end = view.selection.end.expect("Select All sets an end");
         assert_eq!(
@@ -778,7 +779,7 @@ mod tests {
                 .ok()
                 .and_then(|panes| panes.into_iter().next())
                 .expect("one pane");
-            pane.view_state.applied_reflow = snap.reflow_log.latest();
+            pane.view_state.applied_reflow = snap.reflow_latest;
             pane.view_state.selection = SelectionState {
                 anchor: Some(cell_of(
                     emu,
@@ -842,7 +843,7 @@ mod tests {
             assert_eq!(text_at(emu, end), char_of(SELECTION_END.0, SELECTION_END.1));
             let sent: Vec<InputEvent> = rx.try_iter().collect();
             assert!(
-                matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == snap.reflow_log.latest()),
+                matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == snap.reflow_latest),
                 "acknowledged: {sent:?}"
             );
         }
