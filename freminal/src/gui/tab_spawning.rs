@@ -458,6 +458,10 @@ mod tests {
 /// The spawn sites each entry point passes, observed through the spawns the
 /// entry points make. Each spawns a real child (a plain shell), so this is
 /// Unix only.
+///
+/// Every spawn names an existing working directory: with none, the child
+/// starts in `$HOME`, which does not exist in a build sandbox, and the spawn
+/// fails.
 #[cfg(test)]
 #[cfg(unix)]
 mod spawn_site_tests {
@@ -490,8 +494,17 @@ mod spawn_site_tests {
             .windows
             .remove(&WindowId::for_test(1))
             .expect("the fixture window");
+        // New tabs and splits start in the active pane's directory.
+        if let Some(pane) = win.tabs.active_tab().active_pane() {
+            let mut snapshot = (**pane.arc_swap.load()).clone();
+            snapshot.cwd = Some(EXISTING_DIRECTORY.to_owned());
+            pane.arc_swap.store(Arc::new(snapshot));
+        }
         (gui, win)
     }
+
+    /// A directory that exists wherever the tests run.
+    const EXISTING_DIRECTORY: &str = "/";
 
     /// What a pane that opens the shell and closes with its child records.
     const SHELL_AND_CLOSE: RecordedSpawn = RecordedSpawn {
@@ -537,7 +550,7 @@ mod spawn_site_tests {
         let (gui, _win) = gui_with_one_window();
         let leaf = ResolvedLeaf {
             id: "main".to_owned(),
-            directory: None,
+            directory: Some(EXISTING_DIRECTORY.to_owned()),
             command: None,
             shell: Some("/bin/sh".to_owned()),
             env: std::collections::HashMap::new(),

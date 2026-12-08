@@ -2220,6 +2220,9 @@ mod shell_integration_injection_tests {
 /// output-triggered termios check (which replaced the old 100 ms writer-thread
 /// poll) flips `echo_off` when a child disables `ECHO` while keeping `ICANON`,
 /// and that resize still reaches the child after the re-architecture.
+///
+/// Every child starts in `/`: with no working directory it would start in
+/// `$HOME`, which does not exist in a build sandbox, and the spawn would fail.
 #[cfg(all(test, unix))]
 mod echo_off_event_driven_tests {
     use super::{PtySpawnConfig, PtyWrite, ReplyQueue, RunTerminalResult, run_terminal};
@@ -2350,7 +2353,7 @@ mod echo_off_event_driven_tests {
                 ],
             )),
             shell: None,
-            cwd: None,
+            cwd: Some(std::path::Path::new("/")),
             extra_env: None,
             term: &TermName::default(),
             term_program: TermProgramEnv::Omit,
@@ -2410,7 +2413,7 @@ mod echo_off_event_driven_tests {
                 ],
             )),
             shell: None,
-            cwd: None,
+            cwd: Some(std::path::Path::new("/")),
             extra_env: None,
             term: &TermName::default(),
             term_program: TermProgramEnv::Omit,
@@ -2492,7 +2495,7 @@ mod echo_off_event_driven_tests {
                 ],
             )),
             shell: None,
-            cwd: None,
+            cwd: Some(std::path::Path::new("/")),
             extra_env: None,
             term: &TermName::default(),
             term_program: TermProgramEnv::Omit,
@@ -2544,7 +2547,7 @@ mod echo_off_event_driven_tests {
                 vec![String::from("-c"), String::from("exec cat")],
             )),
             shell: None,
-            cwd: None,
+            cwd: Some(std::path::Path::new("/")),
             extra_env: None,
             term: &TermName::default(),
             term_program: TermProgramEnv::Omit,
