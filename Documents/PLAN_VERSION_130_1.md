@@ -6769,6 +6769,11 @@ change, and C37 recorded. It found S1–S5.
   by the implementer's choice, when the new origin would fall before row 0 (the alternative was a
   misaligned clamp). `reflow_frees_the_sixel_whose_origin_row_was_already_evicted` asserted the old
   behaviour and is renamed and inverted. Mutation-checked.
+- **The drop is accepted (orchestrator, 2026-12-07).** Moving the origin down and raising
+  `clip.top` by the same amount would draw each shown row that many rows below its text, because the
+  renderer draws image row `k` at `origin + k` (`image_geometry.rs:361`, `:490-491`). An aligned
+  version needs an offset `RowClip` cannot express; M3 has the same limit and falls back to M2. No
+  offset field is added.
 
 #### 136.C39 — A derived row count cut to the cap is shorter than what is drawn (S2)
 
@@ -6779,7 +6784,18 @@ change, and C37 recorded. It found S1–S5.
 - **Options:** (i) when a derived axis is cut, scale the given axis down in proportion, so the image
   keeps its aspect within the cap and `c` shrinks; (ii) clip the drawn quad to `size.rows ×
   cell_height` when the derived axis was cut, so the image keeps `c` and is cut at the cap.
-- **Scheduling:** this task, after an orchestrator ruling.
+- **Maintainer ruling (2026-12-07): (ii) clip.** The client's `c` is kept; a derived row count above
+  the cap is cut to 10 000 and the drawn quad is clipped to the stored rows (one region for draw, clip
+  and damage). Added to the cap's documented-difference entry.
+- **Done:** `shown_window` (it replaces `row_clip_window`) cuts the quad at `rows × cell_height` when
+  `size.rows` reached the cap, and at `cols × cell_width` when `size.cols` did. `ExplicitRows` can
+  derive 40 000 columns from a wide image, so the width cut is real. `Quad::clipped` cuts the source
+  in proportion, so the top or left of the image shows at its own scale. The Y offset spills after the
+  clip. The clip applies only at the cap: below it the stored count is the picture rounded up, so the
+  picture fits. Clipping every mode would truncate the picture for the frame or two between a GUI
+  cell-size change and the terminal's rescaled snapshot. The only leniency left is that frame. Tests:
+  both axes, the spill, a real put, the cap boundary, below-cap unchanged, and a pixel test.
+  Mutation-checked.
 
 #### 136.C40 — `Buffer::remove_placements_of_image` has no production caller (S3)
 

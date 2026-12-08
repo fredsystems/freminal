@@ -1940,7 +1940,13 @@ The placement model as built:
   a given `c` or `r` above the cap is cut to it (kitty keeps the number and
   bounds the work by scrolling at most 10 000 blank lines into the history and
   shifting the image's position for the rest), and a derived axis follows the
-  cut count. A sixel image and an iTerm2 image sized `auto` on both axes are
+  cut count. The client's `c` or `r` is kept; only a derived count that comes to
+  more than the cap (the rows of a `c` placement of a tall narrow image, or the
+  columns of an `r` placement of a wide short one) is cut to it, and the drawn
+  picture is clipped there, in proportion, so what shows is the part of the image
+  nearest the origin at its own scale (not squashed). Draw, clip, list and damage
+  then describe one region. A count below the cap is never cut, since a derived
+  count is the picture's size rounded up. A sixel image and an iTerm2 image sized `auto` on both axes are
   native-size images and keep their extent too; an iTerm2 size given in any unit
   is a rectangle of cells the image is stretched over and stays held to the
   terminal.

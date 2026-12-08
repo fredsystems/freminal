@@ -2610,8 +2610,8 @@ mod native_image_cell_size_pixel_tests {
 /// terminal's, and the frame is drawn from the placement it published.
 #[cfg(test)]
 mod tall_native_image_pixel_tests {
-    use freminal_terminal_emulator::ImageSizeMode;
     use freminal_terminal_emulator::interface::TerminalEmulator;
+    use freminal_terminal_emulator::{ImageSizeMode, MAX_PLACEMENT_EXTENT};
 
     use super::super::headless::{CursorPresence, SyntheticFrame, SyntheticImage};
     use super::{PixelFrame, capture};
@@ -2717,5 +2717,53 @@ mod tall_native_image_pixel_tests {
                 "row {row} is drawn on but not damaged when the image goes: {damaged:?}"
             );
         }
+    }
+    /// A one-axis placement whose derived rows came to more than the cap is
+    /// cut to the cap: its last two stored rows are on the grid and the row
+    /// after them, which the terminal neither damages nor lists, is not drawn.
+    ///
+    /// The image is one pixel wide and 16 000 tall, four columns wide: on any
+    /// cell it is far more than 10 000 rows tall.
+    #[test]
+    fn nothing_is_drawn_below_the_stored_extent_of_a_placement_cut_to_the_cap() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "cut-extent-bare") else {
+            return;
+        };
+        let cell = (
+            bare.width / u32::try_from(COLS).unwrap(),
+            bare.height / u32::try_from(ROWS).unwrap(),
+        );
+        let source_px = (1, 16_000);
+        let cols = 4;
+        // Rows the picture is drawn over: 4 columns of cell-width pixels wide,
+        // scaled to the image's 1 : 16 000 aspect.
+        let derived_rows = u64::from(cols) * u64::from(cell.0) * u64::from(source_px.1)
+            / u64::from(source_px.0)
+            / u64::from(cell.1);
+        assert!(
+            derived_rows > 2 * u64::from(MAX_PLACEMENT_EXTENT),
+            "premise: cut"
+        );
+
+        // The last two stored rows are the first two rows of the grid.
+        let frame = base().with_image(SyntheticImage {
+            z_index: 0,
+            origin: (0, 0),
+            span: (cols, MAX_PLACEMENT_EXTENT),
+            rgba: RED,
+            source_px,
+            mode: ImageSizeMode::ExplicitColumns,
+            rows_above_grid: MAX_PLACEMENT_EXTENT - 2,
+        });
+        let drawn_frame = capture(&frame).expect("capture");
+
+        let drawn: Vec<u32> = (0..u32::try_from(ROWS).unwrap())
+            .filter(|&row| row_is_drawn(&drawn_frame, cell, row, cell.0))
+            .collect();
+        assert_eq!(
+            drawn,
+            vec![0, 1],
+            "the stored rows are drawn and the row below them is not"
+        );
     }
 }

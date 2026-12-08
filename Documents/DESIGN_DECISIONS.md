@@ -2033,6 +2033,12 @@ footprint scrolled away. The footprint is now the image's whole extent, bounded 
   at its own size never reaches it. kitty bounds the work differently (at most 10 000 blank history
   lines, then it only shifts the image); freminal numbers rows without gaps, so it bounds the count
   instead and a given `r` or `c` above the cap is cut (documented in `KITTY_PROTOCOL_REFERENCE.md`).
+  A derived count above the cap is cut too, and the renderer clips the picture at the stored count
+  (in proportion, so the visible part is the image's top at its own scale) rather than shrinking the
+  client's `c` or `r` to fit: the stored extent, the placement list and the damage marks are then
+  one region with what is drawn. The clip applies only to a count at the cap; a stored count
+  below it is the picture rounded up and never cuts, and a frame drawn before a font change reaches
+  the terminal keeps its whole picture rather than being trimmed to a stale count.
 - **Cursor and scroll.** The screen scrolls by the whole height and the cursor ends on the row below
   the image (the spec's rule, one row more than kitty's); the cursor is located by the image's row
   number, not an index, because eviction can remove the image's top rows during the put.

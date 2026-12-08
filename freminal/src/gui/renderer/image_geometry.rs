@@ -36,7 +36,8 @@ use std::sync::Arc;
 use conv2::{ApproxFrom, ValueFrom};
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_terminal_emulator::{
-    ImageLayer, ImageSizeMode, InlineImage, PlaceholderRun, ResolvedPlacement, SourceCrop,
+    ImageLayer, ImageSizeMode, InlineImage, MAX_PLACEMENT_EXTENT, PlaceholderRun,
+    ResolvedPlacement, SourceCrop,
 };
 use tracing::error;
 
@@ -387,7 +388,7 @@ fn local_quad(
     cell: CellPixels,
 ) -> Option<Quad> {
     let (dest, uv) = destination_and_source(placement, image, cell);
-    let cut = row_clip_window(placement, cell);
+    let cut = shown_window(placement, cell);
     let quad = Quad { pos: dest, uv }.clipped(cut)?;
 
     let (dx, dy) = placement.subcell_offset.map_or((0.0, 0.0), |offset| {
@@ -420,9 +421,10 @@ fn local_quad(
 /// The footprint the placement stores (`size.cols`, `size.rows`) is the same
 /// rectangle in cells: the terminal re-derives it from the image's pixel size
 /// and the cell size whenever the cell size changes, so the draw, the clip,
-/// the damage and the list all describe one extent. A frame drawn before the
-/// terminal has applied a new cell size is the one place they can differ, and
-/// every quad is clipped to the grid regardless.
+/// the damage and the list all describe one extent. Two cases are left where
+/// the picture is larger than the stored extent, and [`shown_window`] decides
+/// them: a count cut to the placement cap (the picture is clipped at the cap),
+/// and a frame drawn before the terminal has applied a new cell size.
 ///
 /// A source with no size (a zero-sized crop or image) falls back to the
 /// placement's cells in every mode but `ExplicitCells`, which needs none.
@@ -476,15 +478,25 @@ fn source_window(crop: Option<SourceCrop>, image: &InlineImage) -> Rect {
     }
 }
 
-/// The part of the placement's rectangle a scroll left showing, relative to
-/// its origin: the rows cut from the top and the bottom are outside it. A side
-/// with no cut is unbounded, so a quad is cut only where a scroll cut it: an
-/// image that is not cut is never trimmed to its stored rows. The stored
-/// footprint is the picture's whole extent (an image taller than the screen
-/// keeps all its rows, held only to the placement cap), so the one case where it
-/// is shorter than the picture is a frame drawn just before a new cell size has
-/// reached the terminal.
-fn row_clip_window(placement: &ResolvedPlacement, cell: CellPixels) -> Rect {
+/// The part of the placement's rectangle that may be drawn, relative to its
+/// origin: what a scroll left showing, and what the placement cap left.
+///
+/// - The rows cut from the top and the bottom by a scroll are outside it.
+/// - A count the terminal cut to [`MAX_PLACEMENT_EXTENT`] bounds the picture:
+///   an axis the terminal derived from the aspect ratio (the columns of an
+///   `ExplicitRows` placement, the rows of an `ExplicitColumns` one) can come to
+///   more cells than the cap, and what lies past the stored count is neither
+///   damaged nor listed. The picture is cut there, in proportion, so what shows
+///   is the part nearest the origin at its own scale, never squashed. An axis
+///   below the cap is never cut: a derived count is the picture's size rounded
+///   up, so the picture always fits it.
+///
+/// Every other side is unbounded, which leaves one case where a quad is larger
+/// than its stored extent: a frame drawn just before a new cell size has
+/// reached the terminal, which still holds the extent it derived for the old
+/// one. That frame is left whole rather than trimmed to a stale count; the next
+/// snapshot carries the new extent.
+fn shown_window(placement: &ResolvedPlacement, cell: CellPixels) -> Rect {
     let clip = placement.clip;
     let mut window = Rect::UNBOUNDED;
     if clip.top > 0 {
@@ -492,6 +504,12 @@ fn row_clip_window(placement: &ResolvedPlacement, cell: CellPixels) -> Rect {
     }
     if clip.bottom > 0 {
         window.y1 = gl_f32_u32(placement.size.rows.saturating_sub(clip.bottom)) * cell.height;
+    }
+    if placement.size.rows >= MAX_PLACEMENT_EXTENT {
+        window.y1 = window.y1.min(gl_f32_u32(placement.size.rows) * cell.height);
+    }
+    if placement.size.cols >= MAX_PLACEMENT_EXTENT {
+        window.x1 = gl_f32_u32(placement.size.cols) * cell.width;
     }
     window
 }
@@ -974,6 +992,128 @@ mod tests {
         columns.size.mode = ImageSizeMode::ExplicitColumns;
         let (verts, _) = build(&[columns], &[], &images(&[image(1, 0, 0)]));
         assert_one_quad(&verts, [0.0, 0.0, 16.0, 16.0], [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    // ── a count cut to the placement cap ───────────────────────────────────
+
+    /// Whether `got` is `want` to a relative 1e-4 (the cap's pixel coordinates
+    /// are in the hundreds of thousands, past what an absolute `EPS` can hold).
+    #[track_caller]
+    fn assert_rect(name: &str, got: Rect, want: [f32; 4]) {
+        for (g, w) in [got.x0, got.y0, got.x1, got.y1].iter().zip(want.iter()) {
+            assert!(
+                (g - w).abs() <= 1e-4 * w.abs().max(1.0),
+                "{name}: got {got:?}, want {want:?}"
+            );
+        }
+    }
+
+    fn local(p: &ResolvedPlacement, image: &InlineImage) -> Quad {
+        local_quad(p, image, GRID, CellPixels::of(GRID)).expect("a quad")
+    }
+
+    /// A 1 x 10000 px image given `c = 10` on 8 x 16 cells is 80 px wide and
+    /// 800 000 px tall: 50 000 rows, of which the terminal stores the cap. The
+    /// quad stops at the stored rows, and what shows is the top of the image
+    /// at its own scale.
+    #[test]
+    fn a_derived_row_count_cut_to_the_cap_clips_the_quad_at_the_stored_rows() {
+        let mut p = placement(1, (0, 0), (10, MAX_PLACEMENT_EXTENT));
+        p.size.mode = ImageSizeMode::ExplicitColumns;
+
+        let quad = local(&p, &image(1, 1, 10_000));
+
+        assert_rect("pos", quad.pos, [0.0, 0.0, 80.0, 160_000.0]);
+        // 160 000 of 800 000 px: the top fifth of the image, full width.
+        assert_rect("uv", quad.uv, [0.0, 0.0, 1.0, 0.2]);
+    }
+
+    /// The columns of an `ExplicitRows` placement are derived the same way: a
+    /// 10000 x 1 px image given `r = 2` is 32 px tall and 320 000 px wide.
+    #[test]
+    fn a_derived_column_count_cut_to_the_cap_clips_the_quad_at_the_stored_columns() {
+        let mut p = placement(1, (0, 0), (MAX_PLACEMENT_EXTENT, 2));
+        p.size.mode = ImageSizeMode::ExplicitRows;
+
+        let quad = local(&p, &image(1, 10_000, 1));
+
+        assert_rect("pos", quad.pos, [0.0, 0.0, 80_000.0, 32.0]);
+        assert_rect("uv", quad.uv, [0.0, 0.0, 0.25, 1.0]);
+    }
+
+    /// The Y offset moves the clipped quad down by part of a cell, into the row
+    /// below the stored ones, which the damage marks count.
+    #[test]
+    fn a_clipped_quad_spills_into_the_row_below_by_its_y_offset() {
+        let mut p = placement(1, (0, 0), (10, MAX_PLACEMENT_EXTENT));
+        p.size.mode = ImageSizeMode::ExplicitColumns;
+        p.subcell_offset = Some(SubCellOffset { x: 0, y: 5 });
+
+        let quad = local(&p, &image(1, 1, 10_000));
+
+        assert_rect("pos", quad.pos, [0.0, 5.0, 80.0, 160_005.0]);
+    }
+
+    /// A derived count that comes to exactly the cap is not cut: the whole
+    /// picture is drawn.
+    #[test]
+    fn a_derived_count_of_exactly_the_cap_draws_the_whole_picture() {
+        let mut p = placement(1, (0, 0), (20, MAX_PLACEMENT_EXTENT));
+        p.size.mode = ImageSizeMode::ExplicitColumns;
+
+        // 20 columns of 8 px: 160 px wide, 160 000 px tall for a 1 x 1000 image.
+        let quad = local(&p, &image(1, 1, 1000));
+
+        assert_rect("pos", quad.pos, [0.0, 0.0, 160.0, 160_000.0]);
+        assert_rect("uv", quad.uv, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    /// Below the cap a one-axis placement draws exactly its picture: the derived
+    /// count is the picture rounded up, so the stored extent never cuts it.
+    #[test]
+    fn a_one_axis_size_below_the_cap_is_not_cut() {
+        let mut columns = placement(1, (0, 0), (1, 4));
+        columns.size.mode = ImageSizeMode::ExplicitColumns;
+        let quad = local(&columns, &image(1, 8, 60));
+        // 8 px wide, 60 px tall: 4 rows cover it with 4 px to spare.
+        assert_rect("columns pos", quad.pos, [0.0, 0.0, 8.0, 60.0]);
+        assert_rect("columns uv", quad.uv, [0.0, 0.0, 1.0, 1.0]);
+
+        let mut rows = placement(1, (0, 0), (3, 2));
+        rows.size.mode = ImageSizeMode::ExplicitRows;
+        let quad = local(&rows, &image(1, 20, 32));
+        // 32 px tall, 20 px wide: 3 columns cover it.
+        assert_rect("rows pos", quad.pos, [0.0, 0.0, 20.0, 32.0]);
+        assert_rect("rows uv", quad.uv, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    /// The same through a real terminal: a 1 x 10000 px image put with `c=10`
+    /// is stored as 10 x 10 000 cells, and the quad built from that placement
+    /// ends at its last stored row.
+    #[test]
+    fn a_real_put_with_a_cut_derived_axis_agrees_with_its_quad() {
+        use freminal_terminal_emulator::interface::TerminalEmulator;
+
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        // 40 000 zero bytes: 13 333 whole groups of three and one byte over.
+        let payload = format!("{}AA==", "AAAA".repeat(13_333));
+        let put = format!("\x1b_Ga=T,f=32,s=1,v=10000,c=10,i=1,q=2;{payload}\x1b\\");
+        emu.handle_incoming_data(put.as_bytes());
+
+        let snap = emu.build_snapshot();
+        let placement = snap.image_placements()[0];
+        assert_eq!(
+            (placement.size.cols, placement.size.rows),
+            (10, MAX_PLACEMENT_EXTENT),
+            "the client's c is kept; the derived rows are cut to the cap"
+        );
+        assert_eq!(placement.size.mode, ImageSizeMode::ExplicitColumns);
+        let image = snap.images().get(&placement.image_id).expect("the image");
+        let quad = local_quad(&placement, image, GRID, CellPixels::of(GRID)).expect("a quad");
+
+        assert_rect("pos", quad.pos, [0.0, 0.0, 80.0, 160_000.0]);
+        assert_rect("uv", quad.uv, [0.0, 0.0, 1.0, 0.2]);
     }
 
     // ── row clip and offset ────────────────────────────────────────────────
