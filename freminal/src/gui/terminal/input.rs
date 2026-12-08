@@ -542,7 +542,7 @@ fn request_output_range_copy(
         start_col: 0,
         end_row: snap.row_number_at(end_row),
         end_col,
-        reflow: snap.reflow_log.latest(),
+        reflow: view_state.applied_reflow,
         is_block: false,
     }) {
         Ok(()) => view_state.copy_request.begin(
@@ -590,7 +590,7 @@ pub(super) fn dispatch_binding_action(
                 start_col: start.col,
                 end_row: end.row,
                 end_col: end.col,
-                reflow: snap.reflow_log.latest(),
+                reflow: view_state.applied_reflow,
                 is_block: view_state.selection.is_block,
             }) {
                 error!("Failed to send ExtractSelection to PTY consumer: {e}");
@@ -6739,5 +6739,70 @@ mod held_pane_input_tests {
         );
         assert!(sent.is_empty(), "nothing reaches the PTY: {sent:?}");
         assert_eq!(life, PaneLife::CloseRequested);
+    }
+}
+
+/// A copy request carries the generation its row numbers are in: the pane's
+/// applied reflow, not whatever the snapshot has since published.
+#[cfg(test)]
+mod copy_reflow_tag_tests {
+    use super::*;
+    use crate::gui::view_state::{LogicalCell, SelectionState};
+    use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_terminal_emulator::ReflowGeneration;
+
+    fn selected_view_state(applied: ReflowGeneration) -> ViewState {
+        let mut vs = ViewState::new();
+        vs.applied_reflow = applied;
+        vs.selection = SelectionState {
+            anchor: Some(LogicalCell {
+                col: 0,
+                row: RowNumber::new(1),
+            }),
+            end: Some(LogicalCell {
+                col: 4,
+                row: RowNumber::new(2),
+            }),
+            ..SelectionState::default()
+        };
+        vs
+    }
+
+    /// The generation the one `ExtractSelection` on `rx` is tagged with.
+    fn tag_of(rx: &crossbeam_channel::Receiver<InputEvent>) -> ReflowGeneration {
+        let sent: Vec<InputEvent> = rx.try_iter().collect();
+        match sent.as_slice() {
+            [InputEvent::ExtractSelection { reflow, .. }] => *reflow,
+            other => panic!("expected one ExtractSelection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_copy_binding_tags_the_request_with_the_applied_generation() {
+        // The pane has applied one reflow; its snapshot is still at zero.
+        let applied = ReflowGeneration::ZERO.next();
+        let mut vs = selected_view_state(applied);
+        let (tx, rx) = crossbeam_channel::unbounded();
+
+        dispatch_binding_action(
+            KeyAction::Copy,
+            &mut vs,
+            &tx,
+            &TerminalSnapshot::empty(),
+            &mut Vec::new(),
+        );
+
+        assert_eq!(tag_of(&rx), applied);
+    }
+
+    #[test]
+    fn a_command_output_copy_tags_the_request_with_the_applied_generation() {
+        let applied = ReflowGeneration::ZERO.next();
+        let mut vs = selected_view_state(applied);
+        let (tx, rx) = crossbeam_channel::unbounded();
+
+        request_output_range_copy(&mut vs, &tx, &TerminalSnapshot::empty(), 0, 1);
+
+        assert_eq!(tag_of(&rx), applied);
     }
 }

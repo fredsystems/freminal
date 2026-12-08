@@ -1,0 +1,814 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Keeping a pane's row anchors on their text through a reflow.
+//!
+//! An *anchor* is a row number the GUI holds outside the emulator: the
+//! selection's two endpoints, the last click, the context-menu cell, and the
+//! selection an in-flight copy will clear. A width-changing resize renumbers
+//! every buffer row, so an anchor left alone names different text afterwards.
+//! The emulator publishes each reflow in the snapshot's [`ReflowLog`]
+//! ([`freminal_terminal_emulator::ReflowLog`]); [`follow_reflow`] translates the
+//! anchors through every reflow the pane has not yet applied and records, in
+//! `ViewState::applied_reflow`, how far it got. It then acknowledges that
+//! generation to the PTY thread so the log can be pruned.
+//!
+//! # Every pane, every frame
+//!
+//! [`follow_reflows_in_tabs`] runs once per frame over every pane of every tab,
+//! hidden tabs included. A hidden tab's pane is not drawn, but its PTY thread
+//! still reflows when the window resizes, and the log is bounded: a pane that
+//! only caught up when it was next shown could find the reflows it missed
+//! already dropped.
+//!
+//! The common case is no reflow at all. Then [`ReflowLog::since`] reports
+//! `Current` after a single generation comparison, and nothing is allocated,
+//! translated or sent.
+//!
+//! # When the log does not reach back
+//!
+//! A pane that fell further behind than the log keeps (or whose row numbers
+//! were reset outright) gets [`ReflowFollow::Lost`]: there is no chain to
+//! translate through, so every anchor is dropped. Dropping is always safe; an
+//! anchor translated through an incomplete chain would point at the wrong text.
+//!
+//! [`ReflowLog`]: freminal_terminal_emulator::ReflowLog
+//! [`ReflowLog::since`]: freminal_terminal_emulator::ReflowLog::since
+
+use crossbeam_channel::Sender;
+use freminal_terminal_emulator::{
+    ReflowRemap, ReflowSince, io::InputEvent, snapshot::TerminalSnapshot,
+};
+use tracing::debug;
+
+use crate::gui::tabs::TabManager;
+use crate::gui::view_state::{LogicalCell, SelectionState, ViewState};
+
+/// What [`follow_reflow`] did to a pane's anchors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReflowFollow {
+    /// No reflow newer than the pane's applied generation: nothing changed.
+    Current,
+    /// The anchors were translated through every reflow the pane had missed.
+    /// An individual anchor whose text no longer exists was dropped.
+    Followed,
+    /// The log no longer reaches back to the pane's generation, so every
+    /// anchor was dropped.
+    Lost,
+}
+
+/// The reflows a pane missed, applied to a [`LogicalCell`].
+struct Translation<'a> {
+    /// The missed reflows, oldest first.
+    stages: &'a [&'a ReflowRemap],
+    /// The last column of the snapshot's grid. A cell in blank space past a
+    /// line's content maps past the last cell of its new row; it is brought
+    /// back onto the grid.
+    last_col: usize,
+}
+
+impl Translation<'_> {
+    /// Where `cell`'s text is after every stage, or `None` if it is gone.
+    fn cell(&self, cell: LogicalCell) -> Option<LogicalCell> {
+        let (row, col) = self
+            .stages
+            .iter()
+            .try_fold((cell.row, cell.col), |(row, col), stage| {
+                stage.map_cell(row, col)
+            })?;
+        Some(LogicalCell {
+            row,
+            col: col.min(self.last_col),
+        })
+    }
+
+    /// `selection` with both endpoints translated, or `None` if either text
+    /// is gone. The drag and shape state is kept.
+    ///
+    /// Also what the selection held by an in-flight copy is rewritten with, so
+    /// the live and held selections stay equal when they were equal.
+    fn selection(&self, selection: &SelectionState) -> Option<SelectionState> {
+        let carry = |endpoint: Option<LogicalCell>| {
+            endpoint.map_or(Some(None), |cell| self.cell(cell).map(Some))
+        };
+        Some(SelectionState {
+            anchor: carry(selection.anchor)?,
+            end: carry(selection.end)?,
+            ..selection.clone()
+        })
+    }
+
+    /// Translate every anchor `view_state` holds.
+    fn apply(&self, view_state: &mut ViewState) {
+        match self.selection(&view_state.selection) {
+            Some(translated) => view_state.selection = translated,
+            None => view_state.selection.clear(),
+        }
+        view_state.last_click_pos = view_state.last_click_pos.and_then(|cell| self.cell(cell));
+        view_state.context_menu_cell = view_state
+            .context_menu_cell
+            .and_then(|cell| self.cell(cell));
+        view_state
+            .copy_request
+            .remap_held_selection(|held| self.selection(held));
+    }
+}
+
+/// Drop every anchor `view_state` holds.
+fn drop_anchors(view_state: &mut ViewState) {
+    view_state.selection.clear();
+    view_state.last_click_pos = None;
+    view_state.context_menu_cell = None;
+    // The held selection names text that can no longer be found. The copy
+    // itself still completes (the PTY thread answers it with nothing), and a
+    // selection made afterwards must survive its completion.
+    view_state.copy_request.remap_held_selection(|_| None);
+}
+
+/// Bring `view_state`'s row anchors up to the reflows published in `snap`.
+///
+/// Idempotent per generation: once it has run for a snapshot, running it again
+/// for that snapshot (or an older one) is [`ReflowFollow::Current`] and does
+/// nothing. In every other case the pane's `applied_reflow` becomes the
+/// snapshot's latest generation and that generation is acknowledged on
+/// `input_tx`. A failed send means the pane is closing and is only logged.
+pub fn follow_reflow(
+    view_state: &mut ViewState,
+    snap: &TerminalSnapshot,
+    input_tx: &Sender<InputEvent>,
+) -> ReflowFollow {
+    let followed = match snap.reflow_log.since(view_state.applied_reflow) {
+        ReflowSince::Current => return ReflowFollow::Current,
+        ReflowSince::Stages(stages) => {
+            Translation {
+                stages: &stages,
+                last_col: snap.term_width.saturating_sub(1),
+            }
+            .apply(view_state);
+            ReflowFollow::Followed
+        }
+        ReflowSince::Gap => {
+            drop_anchors(view_state);
+            ReflowFollow::Lost
+        }
+    };
+    let latest = snap.reflow_log.latest();
+    view_state.applied_reflow = latest;
+    if let Err(e) = input_tx.send(InputEvent::ReflowApplied(latest)) {
+        debug!("could not acknowledge a reflow to the PTY thread: {e}");
+    }
+    followed
+}
+
+/// [`follow_reflow`] for every pane of every tab of a window, shown or not,
+/// each against its own latest published snapshot.
+pub fn follow_reflows_in_tabs(tabs: &mut TabManager) {
+    for tab in tabs.iter_mut() {
+        let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
+            continue;
+        };
+        for pane in panes {
+            let snap = pane.arc_swap.load();
+            follow_reflow(&mut pane.view_state, &snap, &pane.input_tx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    use crossbeam_channel::Receiver;
+    use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_terminal_emulator::{MAX_REFLOW_LOG_ENTRIES, interface::TerminalEmulator};
+
+    use crate::gui::panes::PaneIdGenerator;
+    use crate::gui::panes::copy_request::{CopyPoll, SelectionAfterCopy};
+    use crate::gui::tabs::{Tab, TabId};
+    use crate::gui::test_support::pane_with_input_rx;
+
+    /// 32 distinct characters, so a column identifies its character.
+    const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz012345";
+
+    /// Line `n` of the fixture text: `L` and a three-digit number, then the
+    /// alphabet. 36 characters, so it fits a 40-column terminal in one row and
+    /// wraps into two at 20 columns.
+    fn fixture_line(n: usize) -> String {
+        format!("L{n:03}{ALPHABET}")
+    }
+
+    /// A headless emulator `width` columns wide holding 100 fixture lines on a
+    /// 10-row grid, so most of them are scrollback.
+    fn emulator_with_lines(width: usize) -> TerminalEmulator {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(width, 10, 8, 16);
+        for n in 0..100 {
+            emu.handle_incoming_data(format!("{}\r\n", fixture_line(n)).as_bytes());
+        }
+        emu
+    }
+
+    /// The row of `snap`'s buffer holding the first piece of fixture line `n`,
+    /// found by its text. Not computed from `n`: a reflow renumbers rows, and
+    /// the first resize of a fresh emulator already does.
+    fn row_of_line(emu: &TerminalEmulator, snap: &TerminalSnapshot, n: usize) -> RowNumber {
+        let label = format!("L{n:03}");
+        (0..snap.total_rows)
+            .map(|index| snap.row_number_at(index))
+            .find(|&row| emu.extract_selection_text(row, 0, row, 3, false) == label)
+            .unwrap_or_else(|| panic!("no row holds {label}"))
+    }
+
+    /// Character `idx` of fixture line `n`, where a terminal `width` columns
+    /// wide has put it, as `snap` numbers rows.
+    fn cell_of(
+        emu: &TerminalEmulator,
+        snap: &TerminalSnapshot,
+        n: usize,
+        idx: usize,
+        width: usize,
+    ) -> LogicalCell {
+        LogicalCell {
+            row: row_of_line(emu, snap, n).saturating_add(idx / width),
+            col: idx % width,
+        }
+    }
+
+    /// The text of the one cell `cell` names.
+    fn text_at(emu: &TerminalEmulator, cell: LogicalCell) -> String {
+        emu.extract_selection_text(cell.row, cell.col, cell.row, cell.col, false)
+    }
+
+    /// Character `idx` of fixture line `n`.
+    fn char_of(n: usize, idx: usize) -> String {
+        fixture_line(n)
+            .chars()
+            .nth(idx)
+            .map(String::from)
+            .unwrap_or_default()
+    }
+
+    /// The anchors every test holds, as `(fixture line, character index)`.
+    /// Index 30 and 33 wrap onto a second row at 20 columns.
+    const SELECTION_START: (usize, usize) = (42, 3);
+    const SELECTION_END: (usize, usize) = (45, 30);
+    const CLICK: (usize, usize) = (60, 7);
+    const MENU: (usize, usize) = (61, 33);
+
+    #[derive(Clone, Copy)]
+    enum Shape {
+        Linear,
+        Block,
+    }
+
+    /// A pane's emulator and view state, and the channel its acknowledgements
+    /// travel on.
+    struct World {
+        emu: TerminalEmulator,
+        view: ViewState,
+        width: usize,
+        tx: Sender<InputEvent>,
+        rx: Receiver<InputEvent>,
+    }
+
+    impl World {
+        /// A pane `width` columns wide whose view state is up to date.
+        fn new(width: usize) -> Self {
+            let mut emu = emulator_with_lines(width);
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut view = ViewState::new();
+            view.applied_reflow = emu.build_snapshot().reflow_log.latest();
+            Self {
+                emu,
+                view,
+                width,
+                tx,
+                rx,
+            }
+        }
+
+        fn snapshot(&mut self) -> TerminalSnapshot {
+            self.emu.build_snapshot()
+        }
+
+        /// Hold the four anchors on the text named by the constants above.
+        fn hold_anchors(&mut self, shape: Shape) {
+            let snap = self.snapshot();
+            let at = |emu: &TerminalEmulator, (n, idx): (usize, usize)| {
+                cell_of(emu, &snap, n, idx, self.width)
+            };
+            self.view.selection = SelectionState {
+                anchor: Some(at(&self.emu, SELECTION_START)),
+                end: Some(at(&self.emu, SELECTION_END)),
+                is_selecting: false,
+                is_block: matches!(shape, Shape::Block),
+            };
+            self.view.last_click_pos = Some(at(&self.emu, CLICK));
+            self.view.context_menu_cell = Some(at(&self.emu, MENU));
+        }
+
+        fn resize(&mut self, width: usize) {
+            self.emu.handle_resize_event(width, 10, 8, 16);
+            self.width = width;
+        }
+
+        fn follow(&mut self, snap: &TerminalSnapshot) -> ReflowFollow {
+            follow_reflow(&mut self.view, snap, &self.tx)
+        }
+
+        fn sent(&self) -> Vec<InputEvent> {
+            self.rx.try_iter().collect()
+        }
+
+        /// Assert that every anchor is on the text it was placed on, at the
+        /// snapshot's width, both by position and by reading the cell.
+        fn assert_anchors_on_their_text(&self, snap: &TerminalSnapshot, shape: Shape) {
+            let width = snap.term_width;
+            let check = |held: Option<LogicalCell>, what: &str, (n, idx): (usize, usize)| {
+                let cell = held.unwrap_or_else(|| panic!("{what} was dropped"));
+                assert_eq!(cell, cell_of(&self.emu, snap, n, idx, width), "{what}");
+                assert_eq!(text_at(&self.emu, cell), char_of(n, idx), "{what}'s text");
+            };
+            check(
+                self.view.selection.anchor,
+                "selection anchor",
+                SELECTION_START,
+            );
+            check(self.view.selection.end, "selection end", SELECTION_END);
+            check(self.view.last_click_pos, "last click", CLICK);
+            check(self.view.context_menu_cell, "context-menu cell", MENU);
+            assert_eq!(
+                self.view.selection.is_block,
+                matches!(shape, Shape::Block),
+                "the selection keeps its shape"
+            );
+        }
+    }
+
+    #[test]
+    fn a_linear_selection_and_clicks_follow_a_narrowing_reflow() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Linear);
+        let untranslated_end = world.view.selection.end;
+
+        world.resize(20);
+        let snap = world.snapshot();
+        assert_eq!(snap.term_width, 20);
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        world.assert_anchors_on_their_text(&snap, Shape::Linear);
+        assert_ne!(
+            untranslated_end.map(|cell| text_at(&world.emu, cell)),
+            Some(char_of(SELECTION_END.0, SELECTION_END.1)),
+            "fixture: the old row numbers name other text after the reflow"
+        );
+    }
+
+    #[test]
+    fn a_linear_selection_and_clicks_follow_a_widening_reflow() {
+        let mut world = World::new(20);
+        world.hold_anchors(Shape::Linear);
+        let untranslated_end = world.view.selection.end;
+
+        world.resize(40);
+        let snap = world.snapshot();
+        assert_eq!(snap.term_width, 40);
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        world.assert_anchors_on_their_text(&snap, Shape::Linear);
+        assert_ne!(
+            untranslated_end.map(|cell| text_at(&world.emu, cell)),
+            Some(char_of(SELECTION_END.0, SELECTION_END.1)),
+            "fixture: the old row numbers name other text after the reflow"
+        );
+    }
+
+    #[test]
+    fn a_block_selection_follows_narrowing_and_widening_reflows() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Block);
+
+        world.resize(20);
+        let narrow = world.snapshot();
+        assert_eq!(world.follow(&narrow), ReflowFollow::Followed);
+        world.assert_anchors_on_their_text(&narrow, Shape::Block);
+
+        world.resize(40);
+        let wide = world.snapshot();
+        assert_eq!(world.follow(&wide), ReflowFollow::Followed);
+        world.assert_anchors_on_their_text(&wide, Shape::Block);
+    }
+
+    #[test]
+    fn nothing_new_changes_and_sends_nothing() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Linear);
+        let snap = world.snapshot();
+        let before = (
+            world.view.selection.anchor,
+            world.view.selection.end,
+            world.view.last_click_pos,
+            world.view.context_menu_cell,
+            world.view.applied_reflow,
+        );
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Current);
+
+        assert_eq!(
+            before,
+            (
+                world.view.selection.anchor,
+                world.view.selection.end,
+                world.view.last_click_pos,
+                world.view.context_menu_cell,
+                world.view.applied_reflow,
+            )
+        );
+        assert!(world.sent().is_empty(), "no acknowledgement is sent");
+    }
+
+    #[test]
+    fn a_followed_reflow_is_acknowledged_once() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Linear);
+        world.resize(20);
+        let snap = world.snapshot();
+        let latest = snap.reflow_log.latest();
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+        assert_eq!(world.view.applied_reflow, latest);
+        let sent = world.sent();
+        assert!(
+            matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == latest),
+            "exactly one acknowledgement of the latest generation: {sent:?}"
+        );
+
+        // The same snapshot again is the per-frame fast path.
+        assert_eq!(world.follow(&snap), ReflowFollow::Current);
+        assert!(world.sent().is_empty());
+        world.assert_anchors_on_their_text(&snap, Shape::Linear);
+    }
+
+    #[test]
+    fn every_reflow_a_snapshot_skipped_is_applied() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Linear);
+        let applied = world.view.applied_reflow;
+        // Three reflows happen before the pane sees a snapshot again.
+        for width in [20, 30, 25] {
+            world.resize(width);
+        }
+        let snap = world.snapshot();
+        assert!(
+            matches!(snap.reflow_log.since(applied), ReflowSince::Stages(s) if s.len() == 3),
+            "fixture: three reflows were missed"
+        );
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        assert_eq!(snap.term_width, 25);
+        world.assert_anchors_on_their_text(&snap, Shape::Linear);
+        let sent = world.sent();
+        assert!(
+            matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == snap.reflow_log.latest()),
+            "one acknowledgement covers all three: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_gap_in_the_log_drops_every_anchor_and_still_acknowledges() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Linear);
+        let applied = world.view.applied_reflow;
+        for i in 0..=MAX_REFLOW_LOG_ENTRIES {
+            world.resize(20 + (i % 2) * 10);
+        }
+        let snap = world.snapshot();
+        assert!(
+            matches!(snap.reflow_log.since(applied), ReflowSince::Gap),
+            "fixture: the log no longer reaches back"
+        );
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Lost);
+
+        assert_eq!(world.view.selection.anchor, None);
+        assert_eq!(world.view.selection.end, None);
+        assert_eq!(world.view.last_click_pos, None);
+        assert_eq!(world.view.context_menu_cell, None);
+        assert_eq!(world.view.applied_reflow, snap.reflow_log.latest());
+        let sent = world.sent();
+        assert!(
+            matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == snap.reflow_log.latest()),
+            "the acknowledgement still goes out: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn an_anchor_whose_text_is_gone_is_dropped_alone() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Linear);
+        // A click far past the last row names no text.
+        world.view.last_click_pos = Some(LogicalCell {
+            row: RowNumber::new(1_000_000),
+            col: 0,
+        });
+        world.resize(20);
+        let snap = world.snapshot();
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        assert_eq!(world.view.last_click_pos, None);
+        assert!(
+            world.view.context_menu_cell.is_some(),
+            "an anchor on retained text is kept"
+        );
+    }
+
+    #[test]
+    fn a_selection_with_an_endpoint_whose_text_is_gone_is_cleared() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Linear);
+        world.view.selection.end = Some(LogicalCell {
+            row: RowNumber::new(1_000_000),
+            col: 0,
+        });
+        world.resize(20);
+        let snap = world.snapshot();
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        assert_eq!(world.view.selection.anchor, None);
+        assert_eq!(world.view.selection.end, None);
+    }
+
+    /// Complete the copy `world` has in flight with a reply, and return what
+    /// `poll` reports.
+    fn complete_copy(world: &mut World) -> CopyPoll {
+        let (reply_tx, reply_rx) = crossbeam_channel::unbounded::<String>();
+        reply_tx.send("copied".to_owned()).unwrap();
+        world
+            .view
+            .copy_request
+            .poll(&reply_rx, Instant::now(), &mut world.view.selection)
+    }
+
+    #[test]
+    fn a_copy_in_flight_across_a_reflow_still_clears_the_translated_selection() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Linear);
+        world.view.copy_request.begin(
+            SelectionAfterCopy::ClearIfUnchanged(world.view.selection.clone()),
+            Instant::now(),
+        );
+        world.resize(20);
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+        assert!(world.view.selection.has_selection(), "fixture");
+
+        assert_eq!(
+            complete_copy(&mut world),
+            CopyPoll::Copied("copied".to_owned())
+        );
+
+        assert!(
+            !world.view.selection.has_selection(),
+            "the held and the live selection were translated the same way"
+        );
+    }
+
+    #[test]
+    fn a_copy_in_flight_across_a_gap_leaves_a_later_selection_alone() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Linear);
+        world.view.copy_request.begin(
+            SelectionAfterCopy::ClearIfUnchanged(world.view.selection.clone()),
+            Instant::now(),
+        );
+        for i in 0..=MAX_REFLOW_LOG_ENTRIES {
+            world.resize(20 + (i % 2) * 10);
+        }
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Lost);
+
+        // The user selects again before the reply arrives.
+        world.hold_anchors(Shape::Linear);
+        let reselected = world.view.selection.clone();
+
+        assert_eq!(
+            complete_copy(&mut world),
+            CopyPoll::Copied("copied".to_owned())
+        );
+
+        assert_eq!(world.view.selection.anchor, reselected.anchor);
+        assert_eq!(world.view.selection.end, reselected.end);
+    }
+
+    #[test]
+    fn a_column_in_blank_space_is_kept_on_the_grid() {
+        let mut world = World::new(40);
+        world.hold_anchors(Shape::Linear);
+        world.emu.handle_incoming_data(b"short\r\n");
+        let snap = world.snapshot();
+        let short = (0..snap.total_rows)
+            .map(|index| snap.row_number_at(index))
+            .find(|&row| world.emu.extract_selection_text(row, 0, row, 4, false) == "short")
+            .expect("the short line is in the buffer");
+        // Column 39 of a five-character line is blank space past its text.
+        world.view.last_click_pos = Some(LogicalCell {
+            row: short,
+            col: 39,
+        });
+        world.resize(20);
+        let snap = world.snapshot();
+
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        let held = world.view.last_click_pos.expect("the click is kept");
+        assert_eq!(held.col, 19, "brought back to the last column of the grid");
+        assert_eq!(
+            text_at(&world.emu, LogicalCell { col: 0, ..held }),
+            "s",
+            "and still on the short line's row"
+        );
+    }
+
+    /// A pane showing `emu`'s latest snapshot in a tab of its own.
+    fn tab_showing(
+        ids: &mut PaneIdGenerator,
+        tab_id: TabId,
+        emu: &mut TerminalEmulator,
+    ) -> (Tab, Receiver<InputEvent>) {
+        let (pane, rx) = pane_with_input_rx(ids.next_id(), emu.build_snapshot());
+        (Tab::new(tab_id, pane), rx)
+    }
+
+    #[test]
+    fn panes_in_hidden_tabs_follow_reflows_too() {
+        let mut ids = PaneIdGenerator::new(0);
+        let mut hidden_emu = emulator_with_lines(40);
+        let mut shown_emu = emulator_with_lines(40);
+        let (hidden_tab, hidden_rx) = tab_showing(&mut ids, TabId::first(), &mut hidden_emu);
+        let (shown_tab, shown_rx) = tab_showing(&mut ids, TabId::offset(1), &mut shown_emu);
+        let mut tabs = TabManager::new(hidden_tab);
+        // Adding a tab switches to it, so the first tab is the hidden one.
+        tabs.add_tab(shown_tab);
+        assert_eq!(tabs.active_index(), 1, "fixture");
+
+        // Each pane holds a selection on line 42..45 at the width it has.
+        for (tab, emu) in tabs.iter_mut().zip([&mut hidden_emu, &mut shown_emu]) {
+            let snap = emu.build_snapshot();
+            let pane = tab
+                .pane_tree
+                .iter_panes_mut()
+                .ok()
+                .and_then(|panes| panes.into_iter().next())
+                .expect("one pane");
+            pane.view_state.applied_reflow = snap.reflow_log.latest();
+            pane.view_state.selection = SelectionState {
+                anchor: Some(cell_of(
+                    emu,
+                    &snap,
+                    SELECTION_START.0,
+                    SELECTION_START.1,
+                    40,
+                )),
+                end: Some(cell_of(emu, &snap, SELECTION_END.0, SELECTION_END.1, 40)),
+                ..SelectionState::default()
+            };
+        }
+
+        // Both emulators reflow several times; each pane's snapshot is
+        // published and nothing draws either of them.
+        for (tab, emu) in tabs.iter_mut().zip([&mut hidden_emu, &mut shown_emu]) {
+            for width in [20, 30, 25] {
+                emu.handle_resize_event(width, 10, 8, 16);
+            }
+            let snap = emu.build_snapshot();
+            let pane = tab
+                .pane_tree
+                .iter_panes_mut()
+                .ok()
+                .and_then(|panes| panes.into_iter().next())
+                .expect("one pane");
+            pane.arc_swap.store(std::sync::Arc::new(snap));
+        }
+
+        follow_reflows_in_tabs(&mut tabs);
+
+        for ((tab, emu), rx) in tabs
+            .iter_mut()
+            .zip([&mut hidden_emu, &mut shown_emu])
+            .zip([&hidden_rx, &shown_rx])
+        {
+            let snap = emu.build_snapshot();
+            let pane = tab
+                .pane_tree
+                .iter_panes_mut()
+                .ok()
+                .and_then(|panes| panes.into_iter().next())
+                .expect("one pane");
+            let selection = &pane.view_state.selection;
+            let (anchor, end) = (
+                selection.anchor.expect("anchor kept"),
+                selection.end.expect("end kept"),
+            );
+            assert_eq!(
+                anchor,
+                cell_of(emu, &snap, SELECTION_START.0, SELECTION_START.1, 25)
+            );
+            assert_eq!(
+                text_at(emu, anchor),
+                char_of(SELECTION_START.0, SELECTION_START.1)
+            );
+            assert_eq!(
+                end,
+                cell_of(emu, &snap, SELECTION_END.0, SELECTION_END.1, 25)
+            );
+            assert_eq!(text_at(emu, end), char_of(SELECTION_END.0, SELECTION_END.1));
+            let sent: Vec<InputEvent> = rx.try_iter().collect();
+            assert!(
+                matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == snap.reflow_log.latest()),
+                "acknowledged: {sent:?}"
+            );
+        }
+    }
+
+    /// The search corpus is cut from the buffer the emulator has now, and the
+    /// search numbers its matches from the corpus's own base row.
+    fn matches_for(
+        emu: &mut TerminalEmulator,
+        search: &mut crate::gui::view_state::SearchState,
+        snap: &TerminalSnapshot,
+    ) -> Vec<crate::gui::view_state::MatchSpan> {
+        let corpus = emu.internal.handler.search_corpus(0);
+        let _ = search.step_corpus(Some(corpus), snap.extent(), 10.0);
+        assert!(
+            search.needs_refresh(),
+            "a new corpus makes the search re-run"
+        );
+        let extent = search.last_known_extent.expect("corpus accepted");
+        let buffer = search.cached_full_buffer.clone().expect("corpus cached");
+        let (found, _) = crate::gui::search::run_search(
+            &search.query,
+            search.regex_mode,
+            search.case_sensitive,
+            &buffer,
+            &search.cached_full_buffer_widths,
+            &search.cached_full_buffer_clusters,
+            extent.row_base,
+        );
+        search.replace_matches(found.clone());
+        found
+    }
+
+    /// Search matches are recomputed, not translated: a reflow changes the
+    /// buffer extent, which makes the cached corpus stale, and the re-run
+    /// numbers the matches from the reflowed buffer. This runs the same
+    /// `SearchState` and `run_search` calls the widget makes, over corpora cut
+    /// from a real emulator; the widget's request round trip is not driven.
+    #[test]
+    fn search_matches_are_recomputed_onto_the_reflowed_rows() {
+        let mut emu = emulator_with_lines(40);
+        let mut search = crate::gui::view_state::SearchState {
+            is_open: true,
+            query: "L042".to_owned(),
+            ..crate::gui::view_state::SearchState::default()
+        };
+        let before = emu.build_snapshot();
+        let first = matches_for(&mut emu, &mut search, &before);
+        assert_eq!(
+            first.iter().map(|m| m.row).collect::<Vec<_>>(),
+            vec![row_of_line(&emu, &before, 42)],
+            "fixture"
+        );
+
+        emu.handle_resize_event(20, 10, 8, 16);
+        let after = emu.build_snapshot();
+        assert!(
+            search.corpus_is_stale(after.extent()),
+            "the reflow alone makes the cached corpus stale"
+        );
+        assert!(matches!(
+            search.step_corpus(None, after.extent(), 10.0),
+            crate::gui::view_state::CorpusRequest::Send
+        ));
+
+        let second = matches_for(&mut emu, &mut search, &after);
+        let line_42 = row_of_line(&emu, &after, 42);
+        assert_eq!(
+            second
+                .iter()
+                .map(|m| (m.row, m.col_start))
+                .collect::<Vec<_>>(),
+            vec![(line_42, 0)]
+        );
+        assert_ne!(second[0].row, first[0].row, "the match moved with its text");
+        assert_eq!(
+            emu.extract_selection_text(second[0].row, 0, second[0].row, 3, false),
+            "L042"
+        );
+    }
+}

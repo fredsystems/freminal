@@ -34,6 +34,7 @@ use super::osc99::WindowMinimized;
 use super::pane_grid;
 use super::pane_spawn_site::{PaneSpawnChoice, PaneSpawnSite, pane_spawn_choice};
 use super::panes;
+use super::panes::reflow_anchors::{follow_reflow, follow_reflows_in_tabs};
 use super::pointer_motion::{
     self, PaneSnapshotInputs, PointerMotionInputs, PointerObservations,
     animation_in_flight_composed, pointer_motion_needs_repaint_decision,
@@ -1848,6 +1849,10 @@ impl freminal_windowing::App for FreminalGui {
             return;
         };
 
+        // Translate every pane's row anchors through the reflows it has not
+        // seen, before anything below reads one.
+        follow_reflows_in_tabs(&mut win.tabs);
+
         // Resolve this pass's key records against its egui events. First, so
         // that it runs before any early return below and whether or not any
         // pane runs its input path: a modifier press or release in a frame
@@ -2133,7 +2138,7 @@ impl freminal_windowing::App for FreminalGui {
 
         // Load the latest snapshot from the PTY thread — no lock, single atomic load.
         let (snap, pane_scroll_offset) = {
-            let Some(active_pane_ref) = win.tabs.active_tab().active_pane() else {
+            let Some(active_pane_ref) = win.tabs.active_tab_mut().active_pane_mut() else {
                 warn!("update: active tab has no active pane; skipping render frame");
                 // `win` was moved out of `self.windows` at the
                 // top of this frame (`self.windows.remove(&window_id)`); every
@@ -2153,10 +2158,15 @@ impl freminal_windowing::App for FreminalGui {
                 self.wake_toast_displays(handle);
                 return;
             };
-            (
-                active_pane_ref.arc_swap.load_full(),
-                active_pane_ref.view_state.scroll_offset,
-            )
+            let snap = active_pane_ref.arc_swap.load_full();
+            // The snapshot loaded here can be newer than the one the frame's
+            // first pass saw.
+            follow_reflow(
+                &mut active_pane_ref.view_state,
+                &snap,
+                &active_pane_ref.input_tx,
+            );
+            (snap, active_pane_ref.view_state.scroll_offset)
         };
 
         // Sync the GUI's scroll offset from the snapshot.  When new PTY output
@@ -3074,6 +3084,7 @@ impl freminal_windowing::App for FreminalGui {
 
                 // Load this pane's snapshot and sync scroll offset.
                 let pane_snap = pane.arc_swap.load();
+                follow_reflow(&mut pane.view_state, &pane_snap, &pane.input_tx);
                 if pane.view_state.scroll_offset != pane_snap.scroll_offset {
                     pane.view_state.scroll_offset = pane_snap.scroll_offset;
                 }

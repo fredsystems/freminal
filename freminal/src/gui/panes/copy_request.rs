@@ -141,6 +141,31 @@ impl CopyTracker {
             .map(|flight| flight.deadline.saturating_duration_since(now))
     }
 
+    /// Rewrite the selection a [`SelectionAfterCopy::ClearIfUnchanged`] copy
+    /// holds, when the live selection's row numbers have changed (a reflow).
+    ///
+    /// `remap` must be the function the live selection was rewritten with, so
+    /// the later equality check between the two still holds. If it returns
+    /// `None` the held selection no longer names any text: the copy becomes
+    /// [`SelectionAfterCopy::Keep`], which leaves whatever selection the user
+    /// has made since untouched when the copy completes. A copy that holds no
+    /// selection, or none is in flight, is left alone.
+    pub fn remap_held_selection(
+        &mut self,
+        remap: impl FnOnce(&SelectionState) -> Option<SelectionState>,
+    ) {
+        let Some(flight) = self.in_flight.as_mut() else {
+            return;
+        };
+        let SelectionAfterCopy::ClearIfUnchanged(held) = &flight.after else {
+            return;
+        };
+        flight.after = remap(held).map_or(
+            SelectionAfterCopy::Keep,
+            SelectionAfterCopy::ClearIfUnchanged,
+        );
+    }
+
     /// Receive whatever replies have arrived, without blocking, and advance
     /// the in-flight copy.
     ///
@@ -268,6 +293,62 @@ mod tests {
         assert_eq!(tracker.poll(&rx, Instant::now(), &mut sel), CopyPoll::Quiet);
         assert!(!tracker.is_in_flight());
         assert_eq!(tracker.time_remaining(Instant::now()), None);
+    }
+
+    #[test]
+    fn remapping_the_held_selection_keeps_the_copy_matching_the_remapped_live_one() {
+        let (tx, rx) = crossbeam_channel::unbounded::<String>();
+        let mut tracker = CopyTracker::default();
+        let mut sel = selection(1, 2);
+        tracker.begin(clear_if_unchanged(&sel), Instant::now());
+
+        // Both are renumbered by the same function, as a reflow does.
+        let renumber = |s: &SelectionState| {
+            let mut moved = s.clone();
+            moved.anchor = s.anchor.map(|c| LogicalCell {
+                row: RowNumber::new(50),
+                ..c
+            });
+            Some(moved)
+        };
+        sel = renumber(&sel).unwrap();
+        tracker.remap_held_selection(renumber);
+
+        tx.send("hello".to_owned()).unwrap();
+        assert_eq!(
+            tracker.poll(&rx, Instant::now(), &mut sel),
+            CopyPoll::Copied("hello".to_owned())
+        );
+        assert!(!sel.has_selection(), "the renumbered selection is cleared");
+    }
+
+    #[test]
+    fn a_held_selection_that_cannot_be_remapped_no_longer_clears_anything() {
+        let (tx, rx) = crossbeam_channel::unbounded::<String>();
+        let mut tracker = CopyTracker::default();
+        let mut sel = selection(1, 2);
+        tracker.begin(clear_if_unchanged(&sel), Instant::now());
+
+        tracker.remap_held_selection(|_| None);
+
+        tx.send("hello".to_owned()).unwrap();
+        assert_eq!(
+            tracker.poll(&rx, Instant::now(), &mut sel),
+            CopyPoll::Copied("hello".to_owned())
+        );
+        assert!(
+            sel.has_selection(),
+            "the copy no longer holds the selection, so it clears nothing"
+        );
+    }
+
+    #[test]
+    fn remapping_with_no_copy_in_flight_or_a_kept_selection_does_nothing() {
+        let mut tracker = CopyTracker::default();
+        tracker.remap_held_selection(|_| panic!("nothing is held"));
+        tracker.begin(SelectionAfterCopy::Keep, Instant::now());
+        tracker.remap_held_selection(|_| panic!("a kept selection is not held"));
+        assert!(tracker.is_in_flight());
     }
 
     #[test]

@@ -30,7 +30,7 @@ use freminal_common::{
     themes::ThemePalette,
 };
 use freminal_terminal_emulator::{
-    InlineImage, LineWidth,
+    InlineImage, LineWidth, ReflowGeneration,
     io::{InputEvent, SearchCorpus},
     snapshot::{ImageKey, TerminalSnapshot},
 };
@@ -1235,7 +1235,7 @@ fn dispatch_context_menu_action(
                 start_col: start.col,
                 end_row: end.row,
                 end_col: end.col,
-                reflow: snap.reflow_log.latest(),
+                reflow: view_state.applied_reflow,
                 is_block: view_state.selection.is_block,
             }) {
                 error!("Context menu: failed to send ExtractSelection: {e}");
@@ -1281,7 +1281,7 @@ fn dispatch_context_menu_action(
                 start_col: 0,
                 end_row,
                 end_col,
-                reflow: snap.reflow_log.latest(),
+                reflow: view_state.applied_reflow,
                 is_block: false,
             }) {
                 error!("Context menu Copy Command Output: failed to send ExtractSelection: {e}");
@@ -1690,6 +1690,14 @@ pub struct PaneRenderCache {
     /// text in a different colour) does not clear the user's selection. See
     /// that call site's comment for the full rationale.
     pub(super) last_rendered_visible: Option<Arc<Vec<TChar>>>,
+    /// The newest reflow generation the last full vertex rebuild's snapshot
+    /// carried, recorded wherever [`Self::last_rendered_visible`] is.
+    ///
+    /// A snapshot whose generation differs has had its rows re-wrapped since
+    /// this pane last drew: its visible text moved, and the selection was
+    /// translated to follow it. The selection auto-clear in `frame_dirty.rs`
+    /// reads it to tell that apart from the text being rewritten.
+    pub(super) last_rendered_reflow: ReflowGeneration,
     /// Per-row content epochs from the last full vertex rebuild, parallel to
     /// [`freminal_terminal_emulator::snapshot::TerminalSnapshot::row_epochs`].
     ///
@@ -2001,6 +2009,7 @@ impl PaneRenderCache {
             previous_cursor_appearance: CursorAppearance::Hidden,
             previous_cursor_color_override: None,
             last_rendered_visible: None,
+            last_rendered_reflow: ReflowGeneration::ZERO,
             last_rendered_row_epochs: None,
             previous_theme: None,
             previous_resolved_colors: None,
@@ -4409,6 +4418,7 @@ impl FreminalTerminalWidget {
                     // next frame's `diff_row_epochs` diffs against -- the
                     // primary content-change signal.
                     cache.last_rendered_visible = Some(Arc::clone(&snap.visible_chars));
+                    cache.last_rendered_reflow = snap.reflow_log.latest();
                     cache.last_rendered_row_epochs = Some(Arc::clone(&snap.row_epochs));
                     cache.previous_theme = Some(snap.theme);
                     cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
@@ -10532,6 +10542,9 @@ mod show_frame_tests {
     use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
     use crate::gui::terminal::key_identity::KeyIdentityTable;
     use crate::gui::test_support::ShowHarness;
+    use crate::gui::view_state::SelectionState;
+    use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_terminal_emulator::ReflowGeneration;
     use freminal_windowing::{
         EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition, ModifierSide,
         SideModifiers,
@@ -10864,6 +10877,160 @@ mod show_frame_tests {
         let table = KeyIdentityTable::resolve_pass(&events, &mut pending, &mut window_sides);
         harness.widget.set_key_identities(table);
         harness.show_frame(snap, events);
+    }
+
+    /// 32 distinct characters, so a column identifies its character.
+    const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz012345";
+
+    /// Line `n` of the fixture text: 36 characters, one row at 40 columns and
+    /// two at 20.
+    fn fixture_line(n: usize) -> String {
+        format!("L{n:03}{ALPHABET}")
+    }
+
+    /// 30 fixture lines, so the first ones are scrollback in a 12-row grid.
+    fn thirty_lines() -> Vec<u8> {
+        (0..30)
+            .flat_map(|n| format!("{}\r\n", fixture_line(n)).into_bytes())
+            .collect()
+    }
+
+    /// Character `idx` of fixture line `n`.
+    fn char_of(n: usize, idx: usize) -> String {
+        fixture_line(n)
+            .chars()
+            .nth(idx)
+            .map(String::from)
+            .unwrap_or_default()
+    }
+
+    /// Hold a committed selection from character 3 of line 20 to character 20
+    /// of line 22, in the rows `snap` numbers. The pane's anchors are up to
+    /// date with `snap`.
+    fn select_lines_20_to_22(harness: &mut ShowHarness, snap: &TerminalSnapshot) {
+        harness.view_state.applied_reflow = snap.reflow_log.latest();
+        let anchor = LogicalCell {
+            row: harness.row_starting_with(snap, "L020"),
+            col: 3,
+        };
+        let end = LogicalCell {
+            row: harness.row_starting_with(snap, "L022"),
+            col: 20,
+        };
+        harness.view_state.selection = SelectionState {
+            anchor: Some(anchor),
+            end: Some(end),
+            ..SelectionState::default()
+        };
+    }
+
+    /// A width-changing reflow moves the visible text without rewriting it.
+    /// The selection was translated onto its text, so the first frame drawn
+    /// after the reflow must not discard it as stale, and it is still on the
+    /// text it covered.
+    #[test]
+    fn a_committed_selection_survives_the_first_frame_after_a_reflow() {
+        let mut harness = ShowHarness::new();
+        let snap = harness.feed(&thirty_lines());
+        harness.show_frame(&snap, Vec::new());
+        select_lines_20_to_22(&mut harness, &snap);
+        harness.follow_reflow(&snap);
+        harness.show_frame(&snap, Vec::new());
+        assert!(
+            harness.view_state.selection.has_selection(),
+            "fixture: a selection survives a frame with nothing changed"
+        );
+
+        let narrow = harness.resize_to_cols(20);
+        harness.follow_reflow(&narrow);
+        harness.show_frame(&narrow, Vec::new());
+
+        let selection = harness.view_state.selection.clone();
+        assert!(selection.has_selection(), "the reflow did not clear it");
+        let (anchor, end) = (
+            selection.anchor.expect("anchor kept"),
+            selection.end.expect("end kept"),
+        );
+        assert_eq!(harness.text_at(anchor), char_of(20, 3));
+        assert_eq!(harness.text_at(end), char_of(22, 20));
+        assert_eq!(
+            harness.cache.last_rendered_reflow,
+            narrow.reflow_log.latest(),
+            "the frame that drew the reflowed text records its generation"
+        );
+
+        // The exemption covers that one frame: text rewritten afterwards
+        // clears the selection as it always did.
+        let rewritten = harness.feed(b"\x1b[1;1HXXXX");
+        harness.show_frame(&rewritten, Vec::new());
+        assert!(
+            !harness.view_state.selection.has_selection(),
+            "a rewrite after the reflow frame still clears the selection"
+        );
+    }
+
+    /// The context menu's Copy tags its request with the pane's applied
+    /// reflow generation, as the other copy paths do.
+    #[test]
+    fn context_menu_copy_tags_the_request_with_the_applied_generation() {
+        let applied = ReflowGeneration::ZERO.next();
+        let mut view_state = ViewState::new();
+        view_state.applied_reflow = applied;
+        view_state.selection = SelectionState {
+            anchor: Some(LogicalCell {
+                col: 0,
+                row: RowNumber::new(1),
+            }),
+            end: Some(LogicalCell {
+                col: 4,
+                row: RowNumber::new(2),
+            }),
+            ..SelectionState::default()
+        };
+        let snap = TerminalSnapshot::empty();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut copied = false;
+
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            dispatch_context_menu_action(
+                Some(ContextMenuAction::Copy),
+                ui,
+                &mut view_state,
+                &snap,
+                &tx,
+                &mut Vec::new(),
+                &mut copied,
+            );
+        });
+        output.drop_without_applying_deltas();
+
+        let sent: Vec<InputEvent> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [InputEvent::ExtractSelection { reflow, .. }] if *reflow == applied
+            ),
+            "one request tagged with the applied generation: {sent:?}"
+        );
+    }
+
+    /// Without a reflow, text rewritten under a committed selection clears it.
+    #[test]
+    fn a_rewrite_without_a_reflow_still_clears_a_committed_selection() {
+        let mut harness = ShowHarness::new();
+        let snap = harness.feed(&thirty_lines());
+        harness.show_frame(&snap, Vec::new());
+        select_lines_20_to_22(&mut harness, &snap);
+        harness.follow_reflow(&snap);
+        harness.show_frame(&snap, Vec::new());
+        assert!(harness.view_state.selection.has_selection(), "fixture");
+
+        let rewritten = harness.feed(b"\x1b[1;1HXXXX");
+        harness.follow_reflow(&rewritten);
+        harness.show_frame(&rewritten, Vec::new());
+
+        assert!(!harness.view_state.selection.has_selection());
     }
 
     /// A binding press that changes the active pane leaves the release to

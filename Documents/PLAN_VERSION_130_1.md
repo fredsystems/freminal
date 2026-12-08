@@ -12501,9 +12501,20 @@ the load sites in `app_impl.rs` / `hidden_sizing.rs`, the `ExtractSelection` sen
 What: per pane `applied_reflow: ReflowGeneration`; `follow_reflow(pane, &snapshot)` maps the
 selection ends, the held copy, last click and context-menu cell through `map_cell` (a gap or a
 lost cell clears that anchor), records the generation and sends the acknowledgement. Called per
-D3. Deliverable: tests that each anchor lands on the same text after a narrowing and a
+D3. The content-change auto-clear in `frame_dirty.rs` (which clears a selection when the visible
+text differs from the last rendered frame) is exempted when a reflow happened since that frame
+(`PaneRenderCache.last_rendered_reflow`), as it already is for scrolling: otherwise every
+translated selection would be wiped on the next frame. Copy requests are tagged with the pane's
+applied generation. Deliverable: tests that each anchor lands on the same text after a narrowing and a
 widening, with scrollback present, for a block selection, for a pane in a hidden tab across
 several background reflows, and after a gap; a search test that matches still land right.
+
+**Done (2026-12-08).** `panes/reflow_anchors.rs` (`ReflowFollow`, `follow_reflow`,
+`follow_reflows_in_tabs`), `ViewState.applied_reflow`, `CopyTracker::remap_held_selection`,
+three call sites in `App::update`, the frame_dirty exemption (`last_rendered_reflow`), copy
+requests tagged with the applied generation. 23 tests, each break-checked. The search test drives
+`step_corpus`/`run_search` directly (the widget's corpus round trip is not reachable from
+`ShowHarness`). `command_history` holds no row numbers. Surfaced 159.C3.
 
 #### 159.4 — After capture and docs
 
@@ -12553,8 +12564,38 @@ reflow translation of 159.2/159.3 is unaffected (it maps cells, not text). Scope
 tests in the buffer crate. Approach: emit `'\n'` between rows only when the next row is not a
 soft-wrap continuation of the current one; trailing-space trimming applies only at a hard line
 end. Verification: buffer tests for a wrapped line, a hard break, and a wrapped line ending in
-spaces; the existing copy tests. Scheduled: this task, after 159.C1 (it changes copy output,
-so the orchestrator may re-schedule it).
+spaces; the existing copy tests. Scheduled: this task, after 159.C1.
+**Confirmed (maintainer, 2026-12-08):** join soft-wrapped rows on copy as xterm, kitty and
+WezTerm do (only hard line ends become newlines). Tests also cover a wrapped line inside a block
+selection, trailing blanks at a wrap, and a wide character split across a wrap; plus a
+release-notes line.
+
+#### 159.C3 — A selection end past the last row is dropped by a reflow
+
+Surface: 159.3 implementer report. A selection endpoint in a row beyond the last created row
+(Select All, or a drag below the text in a young terminal) is past the end of every reflow
+stage, so `ReflowRemap::map_cell` returns `None` and `follow_reflow` clears the selection.
+Impact: such a selection is lost on a width change (it was mis-numbered before 159.3). Scope of
+fix: `freminal-buffer/src/buffer/reflow_remap.rs` (a public mapping that distinguishes "gone"
+from "past the end": a past-end row keeps its distance from the end of the rows), and
+`freminal/src/gui/panes/reflow_anchors.rs` (use it for the selection endpoints and the other
+anchors). Verification: a Select All selection and a drag below the text each survive a
+narrowing and a widening reflow, ending past the new last row; an evicted endpoint still maps
+to gone. Scheduled: this task, after 159.C2.
+
+#### Release-notes material (Task 159)
+
+Collected for the final PR description (there is no release-notes file):
+
+- A selection, a pending context menu and a multi-click survive a window resize that changes the
+  width: they follow the text as it re-wraps, in hidden tabs too.
+- A selection is no longer cleared just because a width change re-wrapped the text under it.
+  Side effect: a pane that reflows while hidden keeps its selection when shown, even if new
+  output also arrived while it was hidden.
+- Copying a soft-wrapped line gives one line: only hard line ends become newlines (as in xterm,
+  kitty and WezTerm). (159.C2)
+- Broadcast input skips panes held open after their program ended (`--hold`): they receive
+  nothing and stay open. (159.7)
 
 #### 159.8 — Final review and branch checks
 

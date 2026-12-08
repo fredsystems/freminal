@@ -920,6 +920,14 @@ pub(super) fn evaluate_frame_dirty_state(
     // row, or clears the selection when nothing of it remains. Nothing here
     // compensates for eviction any more.
     //
+    // We also exclude a snapshot carrying a reflow this pane has not drawn
+    // yet (`reflow_log.latest()` against `last_rendered_reflow`). A width
+    // change re-wraps the rows, so the visible text differs from the last
+    // rendered frame even though no text was rewritten, and the selection
+    // was already translated onto its text by `follow_reflow`. A chars
+    // comparison cannot tell a re-wrap from a rewrite, so the generation is
+    // what says which one this is.
+    //
     // We also exclude frames where a selection was just finalized by
     // a mouse release (`selection_committed_this_frame`). Input is
     // processed before this auto-clear runs each frame, so by the
@@ -970,6 +978,7 @@ pub(super) fn evaluate_frame_dirty_state(
     if view_state.selection.has_selection()
         && rows_changed.any()
         && !snap.scroll_changed
+        && snap.reflow_log.latest() == cache.last_rendered_reflow
         && !view_state.selection.is_selecting
         && !view_state.selection_committed_this_frame
         && cache
@@ -1465,6 +1474,7 @@ mod evaluate_frame_dirty_state_tests {
         cache.previous_term_height = snap.term_height;
         cache.previous_fold_epoch = 0;
         cache.last_rendered_visible = Some(Arc::clone(&snap.visible_chars));
+        cache.last_rendered_reflow = snap.reflow_log.latest();
         cache.last_rendered_row_epochs = Some(Arc::clone(&snap.row_epochs));
         cache.previous_selection = None;
         // Must agree with `previous_selection` -- see that

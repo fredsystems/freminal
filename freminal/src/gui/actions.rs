@@ -496,7 +496,7 @@ impl super::FreminalGui {
                     start_col: start.col,
                     end_row: end.row,
                     end_col: end.col,
-                    reflow: pane.arc_swap.load().reflow_log.latest(),
+                    reflow: pane.view_state.applied_reflow,
                     is_block: pane.view_state.selection.is_block,
                 }) {
                     error!("Menu Copy: failed to send ExtractSelection to PTY: {e}");
@@ -2266,6 +2266,37 @@ mod menu_copy_tests {
 
         let pane = win.tabs.active_tab().active_pane().expect("active pane");
         assert!(!pane.view_state.selection.has_selection());
+    }
+
+    #[test]
+    fn menu_copy_tags_the_request_with_the_panes_applied_reflow() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_pane_id, input_rx) = &panes[0][0];
+        // The pane has applied one reflow; its snapshot is still at zero.
+        let applied = freminal_terminal_emulator::ReflowGeneration::ZERO.next();
+        {
+            let pane = win
+                .tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("active pane");
+            pane.view_state.selection = selection(1, 2);
+            pane.view_state.applied_reflow = applied;
+        }
+
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::Copy, &mut Vec::new());
+
+        assert!(
+            matches!(
+                input_rx.try_recv(),
+                Ok(InputEvent::ExtractSelection { reflow, .. }) if reflow == applied
+            ),
+            "the request carries the generation the selection is numbered in"
+        );
     }
 
     /// The window's only pane, with its life state forced to `life`.

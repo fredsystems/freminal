@@ -25,7 +25,7 @@ use freminal_common::buffer_states::{
     row_number::RowNumber, tchar::TChar,
 };
 use freminal_terminal_emulator::{
-    AnimationControl, AnimationRunMode, InlineImage,
+    AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration,
     io::SearchCorpus,
     snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
@@ -1479,6 +1479,17 @@ pub struct ViewState {
     /// a later frame's non-blocking receive, so the GUI thread never waits for
     /// the reply.
     pub copy_request: CopyTracker,
+
+    /// The newest reflow generation this pane's held row anchors are numbered
+    /// in: the selection, the last click, the context-menu cell and the
+    /// selection held by an in-flight copy.
+    ///
+    /// A width-changing resize renumbers the buffer's rows. The frame
+    /// translates the anchors through every reflow it has not yet applied
+    /// (`panes::reflow_anchors::follow_reflow`) and records the generation it
+    /// reached here. Copy requests are tagged with it so the PTY thread
+    /// translates the rows through anything newer.
+    pub applied_reflow: ReflowGeneration,
 }
 
 impl Default for ViewState {
@@ -1518,6 +1529,7 @@ impl Default for ViewState {
             image_anim_clocks: HashMap::new(),
             selection_committed_this_frame: false,
             copy_request: CopyTracker::default(),
+            applied_reflow: ReflowGeneration::ZERO,
         }
     }
 }
