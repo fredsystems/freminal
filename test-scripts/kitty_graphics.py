@@ -450,7 +450,10 @@ def step_13_shared_memory() -> None:
         "object's name. Expect the orange square to appear and an OK "
         "response; freminal unlinks the shm object after a successful "
         "read, so our own unlink may report 'already gone' -- that's "
-        "expected and handled below.",
+        "expected and handled below. Needs `allow_kitty_file_transfer = "
+        "true` in the `[security]` section of freminal's config.toml: it is "
+        "off by default, and then freminal refuses every t=f/t=t/t=s "
+        "transmission with the same file-read error reply and draws nothing.",
     )
     try:
         import multiprocessing.shared_memory as shm_module
@@ -501,21 +504,22 @@ def step_15_delete() -> None:
     step_header(
         15,
         "Delete (d=i / d=I / d=a)",
-        "First d=i,i=1 removes image 1's placements but keeps its pixel "
+        "Every delete is the delete action a=d with a d= target. First "
+        "d=i,i=1 removes image 1's placements but keeps its pixel "
         "data (the four-quadrant square from step 2 should vanish). Then "
         "d=I,i=1 would free the data too (image already placement-less, "
         "so this is a no-op visually but exercises the data-free path). "
         "Finally d=a removes every remaining visible placement -- expect "
         "everything on screen from earlier steps to disappear. None of "
-        "these produce a response (delete does not echo i=/OK).",
+        "these produce a response: a delete never replies, in kitty or freminal.",
     )
-    emit_apc("d=i,i=1")
+    emit_apc("a=d,d=i,i=1")
     print("    Image 1's placement should be gone; data is retained.")
     pause("Press Enter to continue...")
-    emit_apc("d=I,i=1")
+    emit_apc("a=d,d=I,i=1")
     print("    Image 1's data is now freed too (no visible change expected).")
     pause("Press Enter to delete everything else...")
-    emit_apc("d=a")
+    emit_apc("a=d,d=a")
     print("    All remaining visible placements should now be gone.")
 
 
@@ -675,7 +679,7 @@ def step_19_relative_follow() -> None:
     write_text(cursor_down(5))
     print("    Parent re-put 6 rows lower: the child should have followed it.")
     pause("Press Enter to delete the parent's placement...")
-    emit_apc_silent("d=i,i=72,p=1")
+    emit_apc_silent("a=d,d=i,i=72,p=1,q=2")
     print("    Parent and child should both be gone.")
 
 
@@ -708,7 +712,7 @@ def step_20_placeholders_after_cr_lf() -> None:
     write_text(sequence)
     print("    Expected: row 1 red green, row 2 red, row 3 blue yellow.")
     pause("Press Enter to free the image (the placeholder text stays)...")
-    emit_apc(f"d=I,i={image_id}")
+    emit_apc(f"a=d,d=I,i={image_id}")
     print("    The three rows should now show nothing, but remain text.")
     pause("Press Enter to transmit the image again and put the virtual placement...")
     emit_apc(f"a=t,f=32,s=2,v=2,i={image_id},q=2", rgba_quadrants(2))

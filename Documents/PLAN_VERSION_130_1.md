@@ -6891,6 +6891,13 @@ Scheduled: 136.C27 (manual test before merge), 136.C31 (the merge with Task 158)
 
 - **Scheduled:** the maintainer's manual test of the Task 136 branch before merge. The steps print
   their expected result. A GUI run is not possible from the task lane.
+- **Maintainer run (2026-12-07):** every delete in the script lacked `a=d`, so it was a transmit
+  (`a=t` is the default action) and freminal correctly answered `ENODATA:no payload`; nothing was
+  deleted. Fixed in steps 15, 19 and 20 (`a=d,d=...`); no other control string relies on an unstated
+  action. kitty sends no reply to a delete (its delete path returns no response), and freminal
+  matches (`delete_never_answers`); the steps' expectations hold. No automated test or authored
+  fuzz seed omits `a=d` (the `a=q,e=d,d=...` feature queries are correct as written). Step 13 now
+  says it needs `[security] allow_kitty_file_transfer = true`. Steps 15, 19 and 20 to be re-run.
 
 ### Size
 
