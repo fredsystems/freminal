@@ -11745,6 +11745,23 @@ condition.
   That is about 10 frames/s for 10 updates/s. Process user instructions over 20 s were
   101 M.
 - **btop (156.C3 check):** two 40 s harness frame passes gave one frame per update.
+- **Gate capture (2026-12-08, quiet, against `before_156p2`, all 156.6 groups):**
+  - Every group is within 5% except three, and none of those three touches code that P1
+    changes. `git diff 7e2e1f8f 540f12d5` shows no change in `freminal-buffer`,
+    `freminal-terminal-emulator`, `freminal-common`, `shaping.rs` or `font_manager.rs`.
+  - `shaping_ligatures/shape_visible/ligatures_off` read +6.2% (CI +0.4 to +13.6%), then +7.5%
+    and +4.2% on reruns. A/B runs alternating the baseline commit's bench binary with the
+    current one, at 40 samples each, gave 204.9, 199.6, 192.4 and 199.6 µs: noise of about
+    ±5%, with no ordering effect.
+  - `bench_idle_compaction_tick` and `bench_idle_compression_tick` are bimodal on this
+    machine. The same unchanged binary reads compaction at 0.88 ms or 1.5 ms, and compression
+    at 4.4 to 5.9 ms, from run to run. Their `before_156p2` baseline was re-saved with the
+    same code (1.52 ms and 4.36 ms).
+  - Any later gate on these groups (156.10) uses alternated A/B runs of the baseline binary
+    against the new one, not a single comparison.
+  - Notable improvements: `shaping_crossframe/shape_visible_identical_redraw` -10.6% and
+    `shape_visible_partial_dirty_200x50` -4.9%. Both are also outside P1's code, so they are
+    noise or layout effects too.
 
 #### 156.8 — P2 investigation: clipboard without the per-event worker wakes (READ-ONLY plus throwaway prototypes)
 
