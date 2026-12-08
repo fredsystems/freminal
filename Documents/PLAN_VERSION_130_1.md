@@ -12570,6 +12570,10 @@ fix: a `SelectionShape { Linear, Block }` enum (in `freminal-common` if the emul
 else the emulator's `io` module), used by `SelectionState`, `ExtractSelection` and the
 extraction methods; about 125 mechanical sites. Verification: the suite and clippy; no `bool`
 left for the shape. Scheduled: this task, after 159.7 and before 159.8.
+**Done (2026-12-08).** `io::SelectionShape { Linear, Block }` replaces the bool in
+`SelectionState`, `ExtractSelection`, both extraction methods, and the renderer
+(`selection_shape` on the render options, `is_cell_selected`). The FREC
+`SelectionEvent { is_block }` keeps the recording format's bool, converted at its one site.
 
 #### 159.C2 — Copying a soft-wrapped line inserts a newline at each wrap
 

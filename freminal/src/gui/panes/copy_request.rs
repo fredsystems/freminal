@@ -257,7 +257,7 @@ pub fn earliest_copy_deadline(tabs: &TabManager, now: Instant) -> Option<Duratio
 /// are logical row numbers, so they stay comparable across frames and
 /// scrollback eviction.
 fn same_selection(a: &SelectionState, b: &SelectionState) -> bool {
-    a.anchor == b.anchor && a.end == b.end && a.is_block == b.is_block
+    a.anchor == b.anchor && a.end == b.end && a.shape == b.shape
 }
 
 #[cfg(test)]
@@ -265,6 +265,7 @@ mod tests {
     use super::*;
     use crate::gui::view_state::LogicalCell;
     use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_terminal_emulator::io::SelectionShape;
 
     fn selection(anchor_row: u64, end_row: u64) -> SelectionState {
         SelectionState {
@@ -471,7 +472,7 @@ mod tests {
         let t0 = Instant::now();
         tracker.begin(clear_if_unchanged(&sel), t0);
 
-        sel.is_block = true;
+        sel.shape = SelectionShape::Block;
         tx.send("text".to_owned()).unwrap();
         tracker.poll(&rx, t0, &mut sel);
 

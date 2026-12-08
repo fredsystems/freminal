@@ -28,7 +28,7 @@ use freminal_terminal_emulator::{
         EncodeModes, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
         TerminalInputPayload,
     },
-    io::InputEvent,
+    io::{InputEvent, SelectionShape},
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
 };
@@ -543,7 +543,7 @@ fn request_output_range_copy(
         end_row: snap.row_number_at(end_row),
         end_col,
         reflow: view_state.applied_reflow,
-        is_block: false,
+        shape: SelectionShape::Linear,
     }) {
         Ok(()) => view_state.copy_request.begin(
             SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
@@ -591,7 +591,7 @@ pub(super) fn dispatch_binding_action(
                 end_row: end.row,
                 end_col: end.col,
                 reflow: view_state.applied_reflow,
-                is_block: view_state.selection.is_block,
+                shape: view_state.selection.shape,
             }) {
                 error!("Failed to send ExtractSelection to PTY consumer: {e}");
             } else {
@@ -1143,7 +1143,8 @@ fn finalize_selection_drag(
             start_col: u32::try_from(anchor_at.col).unwrap_or(u32::MAX),
             end_row: u32::try_from(end_at.row).unwrap_or(u32::MAX),
             end_col: u32::try_from(end_at.col).unwrap_or(u32::MAX),
-            is_block: view_state.selection.is_block,
+            // The recording keeps the format's bool field.
+            is_block: view_state.selection.shape == SelectionShape::Block,
         });
     }
 
@@ -1637,7 +1638,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // Keep block mode in sync with the current Alt state so
                     // releasing or pressing Alt mid-drag switches mode live.
                     if view_state.click_count <= 1 {
-                        view_state.selection.is_block = input.modifiers.alt;
+                        view_state.selection.shape = if input.modifiers.alt {
+                            SelectionShape::Block
+                        } else {
+                            SelectionShape::Linear
+                        };
                     }
                     state_changed = true;
                 }
@@ -1832,7 +1837,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 // Alt+drag activates rectangular block selection.
                                 view_state.selection.anchor = Some(coord);
                                 view_state.selection.end = Some(coord);
-                                view_state.selection.is_block = modifiers.alt;
+                                view_state.selection.shape = if modifiers.alt {
+                                    SelectionShape::Block
+                                } else {
+                                    SelectionShape::Linear
+                                };
                             }
                             view_state.selection.is_selecting = true;
                         } else if view_state.selection.is_selecting {
@@ -5119,7 +5128,7 @@ mod logical_row_seam_tests {
                         start_col: 1,
                         end_row,
                         end_col: 6,
-                        is_block: false,
+                        shape: SelectionShape::Linear,
                         ..
                     }] if *start_row == RowNumber::new(105) && *end_row == RowNumber::new(107)
                 ),

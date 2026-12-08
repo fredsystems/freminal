@@ -1538,7 +1538,7 @@ fn spawn_pty_consumer_thread(
                             end_row,
                             end_col,
                             reflow,
-                            is_block,
+                            shape,
                         } => {
                             // Read-only extraction. The reply is sent first, then
                             // the trailing `post_event` wakes the GUI
@@ -1547,7 +1547,7 @@ fn spawn_pty_consumer_thread(
                             // are carried through any reflow that landed after
                             // the GUI numbered them.
                             let text = emulator.extract_selection_text_since(
-                                reflow, start_row, start_col, end_row, end_col, is_block,
+                                reflow, start_row, start_col, end_row, end_col, shape,
                             );
                             send_clipboard_reply(clipboard_tx, text);
                         }
@@ -1933,7 +1933,7 @@ mod tests {
     };
     use freminal_common::pty_write::PtyWrite;
     use freminal_terminal_emulator::ReflowGeneration;
-    use freminal_terminal_emulator::io::{GuiReply, WindowStateReport};
+    use freminal_terminal_emulator::io::{GuiReply, SelectionShape, WindowStateReport};
 
     /// Helper: build a fresh `CommandBlock` with the given fid.
     fn block_with_fid(fid: &str) -> CommandBlock {
@@ -2053,7 +2053,13 @@ mod tests {
             emu.handle_incoming_data(&read.buf[0..read.read_amount]);
         });
 
-        let text = emu.extract_selection_text(RowNumber::ZERO, 0, RowNumber::ZERO, 5, false);
+        let text = emu.extract_selection_text(
+            RowNumber::ZERO,
+            0,
+            RowNumber::ZERO,
+            5,
+            SelectionShape::Linear,
+        );
         assert!(
             text.contains("ABCDEF"),
             "batched chunks must be parsed in arrival order; got: {text:?}"
@@ -2241,7 +2247,7 @@ mod tests {
             end_row: RowNumber::new(1),
             end_col: 1,
             reflow: ReflowGeneration::ZERO,
-            is_block: false,
+            shape: SelectionShape::Linear,
         }));
         // ReflowApplied only prunes the reflow log; nothing visible changes.
         assert!(!input_event_needs_repaint(&InputEvent::ReflowApplied(

@@ -183,7 +183,9 @@ mod tests {
 
     use crossbeam_channel::Receiver;
     use freminal_common::buffer_states::row_number::RowNumber;
-    use freminal_terminal_emulator::{MAX_REFLOW_LOG_ENTRIES, interface::TerminalEmulator};
+    use freminal_terminal_emulator::{
+        MAX_REFLOW_LOG_ENTRIES, interface::TerminalEmulator, io::SelectionShape,
+    };
 
     use crate::gui::panes::PaneIdGenerator;
     use crate::gui::panes::copy_request::{CopyPoll, SelectionAfterCopy};
@@ -218,7 +220,9 @@ mod tests {
         let label = format!("L{n:03}");
         (0..snap.total_rows)
             .map(|index| snap.row_number_at(index))
-            .find(|&row| emu.extract_selection_text(row, 0, row, 3, false) == label)
+            .find(|&row| {
+                emu.extract_selection_text(row, 0, row, 3, SelectionShape::Linear) == label
+            })
             .unwrap_or_else(|| panic!("no row holds {label}"))
     }
 
@@ -239,7 +243,13 @@ mod tests {
 
     /// The text of the one cell `cell` names.
     fn text_at(emu: &TerminalEmulator, cell: LogicalCell) -> String {
-        emu.extract_selection_text(cell.row, cell.col, cell.row, cell.col, false)
+        emu.extract_selection_text(
+            cell.row,
+            cell.col,
+            cell.row,
+            cell.col,
+            SelectionShape::Linear,
+        )
     }
 
     /// Character `idx` of fixture line `n`.
@@ -257,12 +267,6 @@ mod tests {
     const SELECTION_END: (usize, usize) = (45, 30);
     const CLICK: (usize, usize) = (60, 7);
     const MENU: (usize, usize) = (61, 33);
-
-    #[derive(Clone, Copy)]
-    enum Shape {
-        Linear,
-        Block,
-    }
 
     /// A pane's emulator and view state, and the channel its acknowledgements
     /// travel on.
@@ -295,7 +299,7 @@ mod tests {
         }
 
         /// Hold the four anchors on the text named by the constants above.
-        fn hold_anchors(&mut self, shape: Shape) {
+        fn hold_anchors(&mut self, shape: SelectionShape) {
             let snap = self.snapshot();
             let at = |emu: &TerminalEmulator, (n, idx): (usize, usize)| {
                 cell_of(emu, &snap, n, idx, self.width)
@@ -304,7 +308,7 @@ mod tests {
                 anchor: Some(at(&self.emu, SELECTION_START)),
                 end: Some(at(&self.emu, SELECTION_END)),
                 is_selecting: false,
-                is_block: matches!(shape, Shape::Block),
+                shape,
             };
             self.view.last_click_pos = Some(at(&self.emu, CLICK));
             self.view.context_menu_cell = Some(at(&self.emu, MENU));
@@ -325,7 +329,7 @@ mod tests {
 
         /// Assert that every anchor is on the text it was placed on, at the
         /// snapshot's width, both by position and by reading the cell.
-        fn assert_anchors_on_their_text(&self, snap: &TerminalSnapshot, shape: Shape) {
+        fn assert_anchors_on_their_text(&self, snap: &TerminalSnapshot, shape: SelectionShape) {
             let width = snap.term_width;
             let check = |held: Option<LogicalCell>, what: &str, (n, idx): (usize, usize)| {
                 let cell = held.unwrap_or_else(|| panic!("{what} was dropped"));
@@ -341,8 +345,7 @@ mod tests {
             check(self.view.last_click_pos, "last click", CLICK);
             check(self.view.context_menu_cell, "context-menu cell", MENU);
             assert_eq!(
-                self.view.selection.is_block,
-                matches!(shape, Shape::Block),
+                self.view.selection.shape, shape,
                 "the selection keeps its shape"
             );
         }
@@ -351,7 +354,7 @@ mod tests {
     #[test]
     fn a_linear_selection_and_clicks_follow_a_narrowing_reflow() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         let untranslated_end = world.view.selection.end;
 
         world.resize(20);
@@ -359,7 +362,7 @@ mod tests {
         assert_eq!(snap.term_width, 20);
         assert_eq!(world.follow(&snap), ReflowFollow::Followed);
 
-        world.assert_anchors_on_their_text(&snap, Shape::Linear);
+        world.assert_anchors_on_their_text(&snap, SelectionShape::Linear);
         assert_ne!(
             untranslated_end.map(|cell| text_at(&world.emu, cell)),
             Some(char_of(SELECTION_END.0, SELECTION_END.1)),
@@ -370,7 +373,7 @@ mod tests {
     #[test]
     fn a_linear_selection_and_clicks_follow_a_widening_reflow() {
         let mut world = World::new(20);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         let untranslated_end = world.view.selection.end;
 
         world.resize(40);
@@ -378,7 +381,7 @@ mod tests {
         assert_eq!(snap.term_width, 40);
         assert_eq!(world.follow(&snap), ReflowFollow::Followed);
 
-        world.assert_anchors_on_their_text(&snap, Shape::Linear);
+        world.assert_anchors_on_their_text(&snap, SelectionShape::Linear);
         assert_ne!(
             untranslated_end.map(|cell| text_at(&world.emu, cell)),
             Some(char_of(SELECTION_END.0, SELECTION_END.1)),
@@ -389,23 +392,23 @@ mod tests {
     #[test]
     fn a_block_selection_follows_narrowing_and_widening_reflows() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Block);
+        world.hold_anchors(SelectionShape::Block);
 
         world.resize(20);
         let narrow = world.snapshot();
         assert_eq!(world.follow(&narrow), ReflowFollow::Followed);
-        world.assert_anchors_on_their_text(&narrow, Shape::Block);
+        world.assert_anchors_on_their_text(&narrow, SelectionShape::Block);
 
         world.resize(40);
         let wide = world.snapshot();
         assert_eq!(world.follow(&wide), ReflowFollow::Followed);
-        world.assert_anchors_on_their_text(&wide, Shape::Block);
+        world.assert_anchors_on_their_text(&wide, SelectionShape::Block);
     }
 
     #[test]
     fn nothing_new_changes_and_sends_nothing() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         let snap = world.snapshot();
         let before = (
             world.view.selection.anchor,
@@ -433,7 +436,7 @@ mod tests {
     #[test]
     fn a_followed_reflow_is_acknowledged_once() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         world.resize(20);
         let snap = world.snapshot();
         let latest = snap.reflow_log.latest();
@@ -449,13 +452,13 @@ mod tests {
         // The same snapshot again is the per-frame fast path.
         assert_eq!(world.follow(&snap), ReflowFollow::Current);
         assert!(world.sent().is_empty());
-        world.assert_anchors_on_their_text(&snap, Shape::Linear);
+        world.assert_anchors_on_their_text(&snap, SelectionShape::Linear);
     }
 
     #[test]
     fn every_reflow_a_snapshot_skipped_is_applied() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         let applied = world.view.applied_reflow;
         // Three reflows happen before the pane sees a snapshot again.
         for width in [20, 30, 25] {
@@ -470,7 +473,7 @@ mod tests {
         assert_eq!(world.follow(&snap), ReflowFollow::Followed);
 
         assert_eq!(snap.term_width, 25);
-        world.assert_anchors_on_their_text(&snap, Shape::Linear);
+        world.assert_anchors_on_their_text(&snap, SelectionShape::Linear);
         let sent = world.sent();
         assert!(
             matches!(sent.as_slice(), [InputEvent::ReflowApplied(g)] if *g == snap.reflow_log.latest()),
@@ -481,7 +484,7 @@ mod tests {
     #[test]
     fn a_gap_in_the_log_drops_every_anchor_and_still_acknowledges() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         let applied = world.view.applied_reflow;
         for i in 0..=MAX_REFLOW_LOG_ENTRIES {
             world.resize(20 + (i % 2) * 10);
@@ -509,7 +512,7 @@ mod tests {
     #[test]
     fn an_anchor_whose_text_is_gone_is_dropped_alone() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         // A click far past the last row names no text.
         world.view.last_click_pos = Some(LogicalCell {
             row: RowNumber::new(1_000_000),
@@ -530,7 +533,7 @@ mod tests {
     #[test]
     fn a_selection_with_an_endpoint_whose_text_is_gone_is_cleared() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         world.view.selection.end = Some(LogicalCell {
             row: RowNumber::new(1_000_000),
             col: 0,
@@ -558,7 +561,7 @@ mod tests {
     #[test]
     fn a_copy_in_flight_across_a_reflow_still_clears_the_translated_selection() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         world.view.copy_request.begin(
             SelectionAfterCopy::ClearIfUnchanged(world.view.selection.clone()),
             Instant::now(),
@@ -582,7 +585,7 @@ mod tests {
     #[test]
     fn a_copy_in_flight_across_a_gap_leaves_a_later_selection_alone() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         world.view.copy_request.begin(
             SelectionAfterCopy::ClearIfUnchanged(world.view.selection.clone()),
             Instant::now(),
@@ -594,7 +597,7 @@ mod tests {
         assert_eq!(world.follow(&snap), ReflowFollow::Lost);
 
         // The user selects again before the reply arrives.
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         let reselected = world.view.selection.clone();
 
         assert_eq!(
@@ -609,12 +612,17 @@ mod tests {
     #[test]
     fn a_column_in_blank_space_is_kept_on_the_grid() {
         let mut world = World::new(40);
-        world.hold_anchors(Shape::Linear);
+        world.hold_anchors(SelectionShape::Linear);
         world.emu.handle_incoming_data(b"short\r\n");
         let snap = world.snapshot();
         let short = (0..snap.total_rows)
             .map(|index| snap.row_number_at(index))
-            .find(|&row| world.emu.extract_selection_text(row, 0, row, 4, false) == "short")
+            .find(|&row| {
+                world
+                    .emu
+                    .extract_selection_text(row, 0, row, 4, SelectionShape::Linear)
+                    == "short"
+            })
             .expect("the short line is in the buffer");
         // Column 39 of a five-character line is blank space past its text.
         world.view.last_click_pos = Some(LogicalCell {
@@ -807,7 +815,7 @@ mod tests {
         );
         assert_ne!(second[0].row, first[0].row, "the match moved with its text");
         assert_eq!(
-            emu.extract_selection_text(second[0].row, 0, second[0].row, 3, false),
+            emu.extract_selection_text(second[0].row, 0, second[0].row, 3, SelectionShape::Linear),
             "L042"
         );
     }

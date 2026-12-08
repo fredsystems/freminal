@@ -20,7 +20,7 @@ use crossbeam_channel::{Receiver, Sender};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
 use freminal_common::config::Config;
-use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
+use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, SelectionShape, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
 
@@ -418,7 +418,7 @@ impl ShowHarness {
             .map(|index| snap.row_number_at(index))
             .find(|&row| {
                 self.emulator
-                    .extract_selection_text(row, 0, row, last_col, false)
+                    .extract_selection_text(row, 0, row, last_col, SelectionShape::Linear)
                     == prefix
             })
             .unwrap_or_else(|| panic!("no row starts with {prefix:?}"))
@@ -426,8 +426,13 @@ impl ShowHarness {
 
     /// The text of the one cell `cell` names in the harness's buffer.
     pub(super) fn text_at(&self, cell: super::view_state::LogicalCell) -> String {
-        self.emulator
-            .extract_selection_text(cell.row, cell.col, cell.row, cell.col, false)
+        self.emulator.extract_selection_text(
+            cell.row,
+            cell.col,
+            cell.row,
+            cell.col,
+            SelectionShape::Linear,
+        )
     }
 
     /// The cell size the widget measured, in physical pixels as `f32`.

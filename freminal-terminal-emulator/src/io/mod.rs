@@ -32,6 +32,21 @@ pub struct PtyRead {
     pub read_amount: usize,
 }
 
+/// The geometry of a text selection.
+///
+/// Carried on the input channel with [`InputEvent::ExtractSelection`] so the
+/// PTY thread extracts the same text the GUI highlights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SelectionShape {
+    /// A stream selection: from the anchor to the end in reading order, with
+    /// every row between the two endpoints taken whole.
+    #[default]
+    Linear,
+    /// A rectangular selection: the block between the two corners, covering
+    /// the same column range on every row.
+    Block,
+}
+
 /// Events sent from the GUI thread to the PTY processing thread.
 ///
 /// The GUI sends these through a `crossbeam_channel::Sender<InputEvent>`.
@@ -108,10 +123,10 @@ pub enum InputEvent {
         /// extracting, so a resize that lands between the GUI forming the
         /// request and the PTY thread serving it does not change the text.
         reflow: ReflowGeneration,
-        /// When `true` the selection is a rectangular block: every row from
-        /// `start_row` to `end_row` is extracted between `start_col` and
-        /// `end_col` (the same column range on each row).
-        is_block: bool,
+        /// With [`SelectionShape::Block`] the selection is a rectangular
+        /// block: every row from `start_row` to `end_row` is extracted between
+        /// `start_col` and `end_col` (the same column range on each row).
+        shape: SelectionShape,
     },
     /// Erase the scrollback buffer, leaving the visible display intact.
     ///

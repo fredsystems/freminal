@@ -77,7 +77,7 @@ use conv2::ValueFrom;
 use crate::error::InterfaceError;
 use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
-use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite};
+use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::TerminalSnapshot;
 use crate::state::{TerminalSections, internal::TerminalState};
@@ -554,8 +554,8 @@ impl TerminalEmulator {
     /// Extract text from the full buffer for a selection range.
     ///
     /// Rows are stable logical [`RowNumber`]s and columns are 0-indexed.
-    /// When `is_block` is `true` the same `start_col`..=`end_col` column range
-    /// is extracted from every row, producing a rectangular block of text.
+    /// With [`SelectionShape::Block`] the same `start_col`..=`end_col` column
+    /// range is extracted from every row, producing a rectangular block of text.
     /// Delegates to `Buffer::extract_text` or `Buffer::extract_block_text`,
     /// which clamp a start row that has been evicted to the oldest retained row.
     #[must_use]
@@ -565,13 +565,12 @@ impl TerminalEmulator {
         start_col: usize,
         end_row: RowNumber,
         end_col: usize,
-        is_block: bool,
+        shape: SelectionShape,
     ) -> String {
         let buf = self.internal.handler.buffer();
-        if is_block {
-            buf.extract_block_text(start_row, start_col, end_row, end_col)
-        } else {
-            buf.extract_text(start_row, start_col, end_row, end_col)
+        match shape {
+            SelectionShape::Block => buf.extract_block_text(start_row, start_col, end_row, end_col),
+            SelectionShape::Linear => buf.extract_text(start_row, start_col, end_row, end_col),
         }
     }
 
@@ -593,11 +592,11 @@ impl TerminalEmulator {
         start_col: usize,
         end_row: RowNumber,
         end_col: usize,
-        is_block: bool,
+        shape: SelectionShape,
     ) -> String {
         match self.internal.handler.reflow_log().since(reflow) {
             ReflowSince::Current => {
-                self.extract_selection_text(start_row, start_col, end_row, end_col, is_block)
+                self.extract_selection_text(start_row, start_col, end_row, end_col, shape)
             }
             ReflowSince::Stages(stages) => {
                 let carry = |row: RowNumber, col: usize| {
@@ -606,8 +605,9 @@ impl TerminalEmulator {
                         .try_fold((row, col), |(row, col), stage| stage.map_cell(row, col))
                 };
                 match (carry(start_row, start_col), carry(end_row, end_col)) {
-                    (Some((start_row, start_col)), Some((end_row, end_col))) => self
-                        .extract_selection_text(start_row, start_col, end_row, end_col, is_block),
+                    (Some((start_row, start_col)), Some((end_row, end_col))) => {
+                        self.extract_selection_text(start_row, start_col, end_row, end_col, shape)
+                    }
                     _ => String::new(),
                 }
             }
@@ -1444,7 +1444,13 @@ mod tests {
     fn extract_selection_text_empty_buffer() {
         let emu = make_headless();
         // An all-zero range on an empty buffer should return empty or whitespace.
-        let text = emu.extract_selection_text(RowNumber::ZERO, 0, RowNumber::ZERO, 0, false);
+        let text = emu.extract_selection_text(
+            RowNumber::ZERO,
+            0,
+            RowNumber::ZERO,
+            0,
+            SelectionShape::Linear,
+        );
         // We just care that it doesn't panic; the exact content depends on buffer state.
         let _ = text;
     }
@@ -1455,7 +1461,13 @@ mod tests {
         // Write "Hello" into the buffer.
         emu.handle_incoming_data(b"Hello");
         // Extract across row 0 columns 0-4.
-        let text = emu.extract_selection_text(RowNumber::ZERO, 0, RowNumber::ZERO, 4, false);
+        let text = emu.extract_selection_text(
+            RowNumber::ZERO,
+            0,
+            RowNumber::ZERO,
+            4,
+            SelectionShape::Linear,
+        );
         assert!(
             text.contains("Hello"),
             "expected 'Hello' in selection, got: {text:?}"
@@ -1481,7 +1493,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text:?} is not in the buffer"))
         };
         let (first, last) = (find(&emu, "old 6"), find(&emu, "old 7"));
-        let before = emu.extract_selection_text(first, 0, last, 19, false);
+        let before = emu.extract_selection_text(first, 0, last, 19, SelectionShape::Linear);
         assert_eq!(before, "old 6\nold 7");
 
         // Push at capacity until the base has advanced, with the rows retained.
@@ -1506,11 +1518,12 @@ mod tests {
             "setup: the selected rows must still be retained"
         );
 
-        let after = emu.extract_selection_text(first, 0, last, 19, false);
+        let after = emu.extract_selection_text(first, 0, last, 19, SelectionShape::Linear);
         assert_eq!(after, before, "same logical rows, same copied text");
 
         // A start row that was evicted clamps to the oldest retained row.
-        let clamped = emu.extract_selection_text(RowNumber::ZERO, 4, last, 19, false);
+        let clamped =
+            emu.extract_selection_text(RowNumber::ZERO, 4, last, 19, SelectionShape::Linear);
         assert!(
             !clamped.is_empty() && clamped.ends_with("old 7"),
             "evicted start must clamp, not drop the copy: {clamped:?}"
@@ -1523,7 +1536,13 @@ mod tests {
         // Write two lines.
         emu.handle_incoming_data(b"AB\r\nCD");
         // Block selection on column 0 only, rows 0-1.
-        let text = emu.extract_selection_text(RowNumber::ZERO, 0, RowNumber::new(1), 0, true);
+        let text = emu.extract_selection_text(
+            RowNumber::ZERO,
+            0,
+            RowNumber::new(1),
+            0,
+            SelectionShape::Block,
+        );
         // Block should give us column 0 from each row.
         let _ = text; // Content may vary; just verify no panic.
     }

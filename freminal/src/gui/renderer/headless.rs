@@ -71,6 +71,7 @@ use freminal_common::themes::CATPPUCCIN_MOCHA;
 use freminal_terminal_emulator::{
     AnimationControl, ImageLayer, ImagePixelFormat, ImageSizeMode, ImageUsageHint, InlineImage,
     PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement, RowClip,
+    io::SelectionShape,
 };
 use std::sync::Arc;
 
@@ -723,7 +724,7 @@ impl HeadlessRenderer {
                 stroke_size: font_manager.stroke_size(),
                 cursor: &cursor,
                 selection: None,
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: frame.cols,

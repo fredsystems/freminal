@@ -15,6 +15,7 @@ use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::colors::ResolvedColors;
 use freminal_common::cursor::CursorVisualStyle;
 use freminal_terminal_emulator::LineWidth;
+use freminal_terminal_emulator::io::SelectionShape;
 use std::sync::Arc;
 
 use super::super::{
@@ -202,11 +203,12 @@ pub struct FgRenderOptions {
     /// Normalised selection region `(start_col, start_row, end_col, end_row)`,
     /// or `None` when no selection is active.
     pub selection: Option<(usize, usize, usize, usize)>,
-    /// `true` when the selection is a rectangular block (Alt+drag).
+    /// The geometry of the selection.
     ///
-    /// When `false` the selection is a linear span.  When `true` every row in
-    /// the range uses the same column boundaries (`start_col`..=`end_col`).
-    pub selection_is_block: bool,
+    /// [`SelectionShape::Linear`] is a linear span; with
+    /// [`SelectionShape::Block`] (Alt+drag) every row in the range uses the
+    /// same column boundaries (`start_col`..=`end_col`).
+    pub selection_shape: SelectionShape,
     /// Whether slow-blink (SGR 5) text is currently in its visible phase.
     pub text_blink_slow_visible: bool,
     /// Whether fast-blink (SGR 6) text is currently in its visible phase.
@@ -224,7 +226,7 @@ impl FgRenderOptions {
     pub const fn all_visible(selection: Option<(usize, usize, usize, usize)>) -> Self {
         Self {
             selection,
-            selection_is_block: false,
+            selection_shape: SelectionShape::Linear,
             text_blink_slow_visible: true,
             text_blink_fast_visible: true,
             screen_inversion: ScreenInversion::Normal,
@@ -443,7 +445,7 @@ pub struct BackgroundFrame<'a> {
     /// path, avoiding a clone of the appearance).
     pub cursor: &'a CursorDrawParams,
     pub selection: Option<(usize, usize, usize, usize)>,
-    pub selection_is_block: bool,
+    pub selection_shape: SelectionShape,
     pub match_highlights: &'a [MatchHighlight],
     /// Inclusive rendered-row range `[start, end]` for the OSC 133
     /// command block currently under the mouse, if any.  Drawn full
@@ -509,7 +511,7 @@ pub fn build_background_instances(
     let cell_width = frame.cell_width;
     let cell_height = frame.cell_height;
     let selection = frame.selection;
-    let selection_is_block = frame.selection_is_block;
+    let selection_shape = frame.selection_shape;
     let match_highlights = frame.match_highlights;
     let command_block_hover_rows = frame.command_block_hover_rows;
     let term_width_cols = frame.term_width_cols;
@@ -655,7 +657,7 @@ pub fn build_background_instances(
             .take(sel_end_row + 1)
             .skip(sel_start_row)
         {
-            let (col_begin, col_end) = if selection_is_block {
+            let (col_begin, col_end) = if selection_shape == SelectionShape::Block {
                 // Block selection: same column range on every row.
                 (block_col_begin, block_col_end)
             } else {
@@ -786,7 +788,7 @@ pub fn build_foreground_instances(
 
             for glyph in &run.glyphs {
                 let fg_color =
-                    if is_cell_selected(row_idx, col, opts.selection, opts.selection_is_block) {
+                    if is_cell_selected(row_idx, col, opts.selection, opts.selection_shape) {
                         selection_fg_f(colors)
                     } else {
                         normal_fg
@@ -1414,15 +1416,15 @@ pub(super) fn run_col_count(run: &super::super::shaping::ShapedRun) -> usize {
 /// Check whether a cell at `(row, col)` falls within the normalised selection
 /// `(start_col, start_row, end_col, end_row)`.
 ///
-/// When `is_block` is `true` the selection is rectangular: every row in the
-/// range is considered selected between `start_col` and `end_col` (inclusive).
-/// When `is_block` is `false` the standard linear (stream) selection logic
-/// applies.
+/// With [`SelectionShape::Block`] the selection is rectangular: every row in
+/// the range is considered selected between `start_col` and `end_col`
+/// (inclusive). With [`SelectionShape::Linear`] the standard linear (stream)
+/// selection logic applies.
 pub(super) fn is_cell_selected(
     row: usize,
     col: usize,
     selection: Option<(usize, usize, usize, usize)>,
-    is_block: bool,
+    shape: SelectionShape,
 ) -> bool {
     let Some((sel_start_col, sel_start_row, sel_end_col, sel_end_row)) = selection else {
         return false;
@@ -1432,7 +1434,7 @@ pub(super) fn is_cell_selected(
         return false;
     }
 
-    if is_block {
+    if shape == SelectionShape::Block {
         // Block selection: same column range on every row.
         let col_min = sel_start_col.min(sel_end_col);
         let col_max = sel_start_col.max(sel_end_col);
@@ -1644,7 +1646,7 @@ mod tests {
                 stroke_size: 1.0,
                 cursor: &cursor,
                 selection: None,
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -1681,7 +1683,7 @@ mod tests {
                 stroke_size: 1.0,
                 cursor: &hidden_cursor(),
                 selection: None,
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -2773,7 +2775,7 @@ mod tests {
                 stroke_size: 1.0,
                 cursor: &hidden_cursor(),
                 selection,
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -3323,7 +3325,7 @@ mod tests {
                 stroke_size: 1.0,
                 cursor: &hidden_cursor(),
                 selection: None,
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: Some((0, 0)),
                 term_width_cols: 4,
@@ -3655,7 +3657,7 @@ mod tests {
                 cursor: &cursor,
                 // A single-row selection spanning the whole shaped line.
                 selection: Some((0, 0, 2, 0)),
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -4016,7 +4018,7 @@ mod tests {
                             stroke_size: 1.0,
                             cursor: &params,
                             selection: None,
-                            selection_is_block: false,
+                            selection_shape: SelectionShape::Linear,
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -4062,7 +4064,7 @@ mod tests {
                     stroke_size: 1.0,
                     cursor,
                     selection: Some((0, 0, 2, 0)),
-                    selection_is_block: false,
+                    selection_shape: SelectionShape::Linear,
                     match_highlights: &[],
                     command_block_hover_rows: None,
                     term_width_cols: 0,
@@ -4140,21 +4142,21 @@ mod tests {
     #[test]
     fn is_cell_selected_no_selection() {
         // No selection → always false.
-        assert!(!is_cell_selected(0, 0, None, false));
-        assert!(!is_cell_selected(5, 5, None, true));
+        assert!(!is_cell_selected(0, 0, None, SelectionShape::Linear));
+        assert!(!is_cell_selected(5, 5, None, SelectionShape::Block));
     }
 
     #[test]
     fn is_cell_selected_linear_single_row() {
         // Linear selection on row 2, cols 3..=6.
         let sel = Some((3, 2, 6, 2));
-        assert!(is_cell_selected(2, 3, sel, false));
-        assert!(is_cell_selected(2, 5, sel, false));
-        assert!(is_cell_selected(2, 6, sel, false));
-        assert!(!is_cell_selected(2, 2, sel, false));
-        assert!(!is_cell_selected(2, 7, sel, false));
-        assert!(!is_cell_selected(1, 4, sel, false));
-        assert!(!is_cell_selected(3, 4, sel, false));
+        assert!(is_cell_selected(2, 3, sel, SelectionShape::Linear));
+        assert!(is_cell_selected(2, 5, sel, SelectionShape::Linear));
+        assert!(is_cell_selected(2, 6, sel, SelectionShape::Linear));
+        assert!(!is_cell_selected(2, 2, sel, SelectionShape::Linear));
+        assert!(!is_cell_selected(2, 7, sel, SelectionShape::Linear));
+        assert!(!is_cell_selected(1, 4, sel, SelectionShape::Linear));
+        assert!(!is_cell_selected(3, 4, sel, SelectionShape::Linear));
     }
 
     #[test]
@@ -4162,19 +4164,19 @@ mod tests {
         // Linear selection: start row 1 col 3, end row 3 col 5.
         let sel = Some((3, 1, 5, 3));
         // Start row: only cols >= 3 are selected.
-        assert!(is_cell_selected(1, 3, sel, false));
-        assert!(is_cell_selected(1, 9, sel, false));
-        assert!(!is_cell_selected(1, 2, sel, false));
+        assert!(is_cell_selected(1, 3, sel, SelectionShape::Linear));
+        assert!(is_cell_selected(1, 9, sel, SelectionShape::Linear));
+        assert!(!is_cell_selected(1, 2, sel, SelectionShape::Linear));
         // Middle row: entire row is selected.
-        assert!(is_cell_selected(2, 0, sel, false));
-        assert!(is_cell_selected(2, 99, sel, false));
+        assert!(is_cell_selected(2, 0, sel, SelectionShape::Linear));
+        assert!(is_cell_selected(2, 99, sel, SelectionShape::Linear));
         // End row: only cols <= 5 are selected.
-        assert!(is_cell_selected(3, 0, sel, false));
-        assert!(is_cell_selected(3, 5, sel, false));
-        assert!(!is_cell_selected(3, 6, sel, false));
+        assert!(is_cell_selected(3, 0, sel, SelectionShape::Linear));
+        assert!(is_cell_selected(3, 5, sel, SelectionShape::Linear));
+        assert!(!is_cell_selected(3, 6, sel, SelectionShape::Linear));
         // Row outside range.
-        assert!(!is_cell_selected(0, 0, sel, false));
-        assert!(!is_cell_selected(4, 0, sel, false));
+        assert!(!is_cell_selected(0, 0, sel, SelectionShape::Linear));
+        assert!(!is_cell_selected(4, 0, sel, SelectionShape::Linear));
     }
 
     #[test]
@@ -4182,15 +4184,30 @@ mod tests {
         // Block selection: rows 1..=3, cols 2..=5.
         let sel = Some((2, 1, 5, 3));
         for row in 1..=3_usize {
-            assert!(is_cell_selected(row, 2, sel, true), "row {row} col 2");
-            assert!(is_cell_selected(row, 4, sel, true), "row {row} col 4");
-            assert!(is_cell_selected(row, 5, sel, true), "row {row} col 5");
-            assert!(!is_cell_selected(row, 1, sel, true), "row {row} col 1");
-            assert!(!is_cell_selected(row, 6, sel, true), "row {row} col 6");
+            assert!(
+                is_cell_selected(row, 2, sel, SelectionShape::Block),
+                "row {row} col 2"
+            );
+            assert!(
+                is_cell_selected(row, 4, sel, SelectionShape::Block),
+                "row {row} col 4"
+            );
+            assert!(
+                is_cell_selected(row, 5, sel, SelectionShape::Block),
+                "row {row} col 5"
+            );
+            assert!(
+                !is_cell_selected(row, 1, sel, SelectionShape::Block),
+                "row {row} col 1"
+            );
+            assert!(
+                !is_cell_selected(row, 6, sel, SelectionShape::Block),
+                "row {row} col 6"
+            );
         }
         // Row outside range is never selected.
-        assert!(!is_cell_selected(0, 3, sel, true));
-        assert!(!is_cell_selected(4, 3, sel, true));
+        assert!(!is_cell_selected(0, 3, sel, SelectionShape::Block));
+        assert!(!is_cell_selected(4, 3, sel, SelectionShape::Block));
     }
 
     #[test]
@@ -4198,11 +4215,11 @@ mod tests {
         // Block selection dragged right-to-left: start_col > end_col.
         let sel = Some((7, 0, 3, 2)); // cols 7 to 3 → col_min=3, col_max=7
         for row in 0..=2_usize {
-            assert!(is_cell_selected(row, 3, sel, true));
-            assert!(is_cell_selected(row, 5, sel, true));
-            assert!(is_cell_selected(row, 7, sel, true));
-            assert!(!is_cell_selected(row, 2, sel, true));
-            assert!(!is_cell_selected(row, 8, sel, true));
+            assert!(is_cell_selected(row, 3, sel, SelectionShape::Block));
+            assert!(is_cell_selected(row, 5, sel, SelectionShape::Block));
+            assert!(is_cell_selected(row, 7, sel, SelectionShape::Block));
+            assert!(!is_cell_selected(row, 2, sel, SelectionShape::Block));
+            assert!(!is_cell_selected(row, 8, sel, SelectionShape::Block));
         }
     }
 
@@ -4210,11 +4227,11 @@ mod tests {
     fn is_cell_selected_block_single_row() {
         // Block mode on a single row: column bounds apply like any row.
         let sel = Some((2, 4, 5, 4)); // row 4, cols 2..=5
-        assert!(is_cell_selected(4, 2, sel, true));
-        assert!(is_cell_selected(4, 5, sel, true));
-        assert!(!is_cell_selected(4, 1, sel, true));
-        assert!(!is_cell_selected(4, 6, sel, true));
-        assert!(!is_cell_selected(3, 3, sel, true));
+        assert!(is_cell_selected(4, 2, sel, SelectionShape::Block));
+        assert!(is_cell_selected(4, 5, sel, SelectionShape::Block));
+        assert!(!is_cell_selected(4, 1, sel, SelectionShape::Block));
+        assert!(!is_cell_selected(4, 6, sel, SelectionShape::Block));
+        assert!(!is_cell_selected(3, 3, sel, SelectionShape::Block));
     }
 
     #[test]
@@ -4223,11 +4240,11 @@ mod tests {
         // In BLOCK mode, middle rows respect the column bounds just like edge rows.
         let sel = Some((3, 0, 5, 2));
         // Linear: middle row 1, col 0 → selected (full row).
-        assert!(is_cell_selected(1, 0, sel, false));
+        assert!(is_cell_selected(1, 0, sel, SelectionShape::Linear));
         // Block: middle row 1, col 0 → NOT selected (col 0 < col_min=3).
-        assert!(!is_cell_selected(1, 0, sel, true));
+        assert!(!is_cell_selected(1, 0, sel, SelectionShape::Block));
         // Block: middle row 1, col 4 → selected.
-        assert!(is_cell_selected(1, 4, sel, true));
+        assert!(is_cell_selected(1, 4, sel, SelectionShape::Block));
     }
 
     // -----------------------------------------------------------------------
@@ -4441,7 +4458,7 @@ mod tests {
                 stroke_size: 1.0,
                 cursor: &hidden_cursor(),
                 selection: None,
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: Some((0, 0)),
                 term_width_cols: 80,
@@ -4500,7 +4517,7 @@ mod tests {
                 stroke_size: 1.0,
                 cursor: &hidden_cursor(),
                 selection: None,
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: Some((0, 0)),
                 term_width_cols: 0,

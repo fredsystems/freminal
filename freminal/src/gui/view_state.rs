@@ -26,7 +26,7 @@ use freminal_common::buffer_states::{
 };
 use freminal_terminal_emulator::{
     AnimationControl, AnimationRunMode, InlineImage, ReflowGeneration,
-    io::SearchCorpus,
+    io::{SearchCorpus, SelectionShape},
     snapshot::{BufferExtent, ImageKey, TerminalSnapshot},
 };
 
@@ -423,7 +423,7 @@ pub struct ImageAnimationTick {
 /// [`Self::reconcile`] to apply the eviction rules each frame and
 /// [`Self::resolved`] to read the endpoints back as retained buffer indices.
 ///
-/// When `is_block` is `true` the selection is a rectangular block: every row
+/// With [`SelectionShape::Block`] the selection is a rectangular block: every row
 /// from `anchor.row` to `end.row` is highlighted from
 /// `min(anchor.col, end.col)` to `max(anchor.col, end.col)`.  Block mode is
 /// activated by holding Alt while starting a drag (Alt+drag).
@@ -435,12 +435,12 @@ pub struct SelectionState {
     pub end: Option<LogicalCell>,
     /// `true` while the primary button is held down and dragging.
     pub is_selecting: bool,
-    /// `true` when the selection is a rectangular block (Alt+drag).
+    /// The geometry of the selection.
     ///
-    /// When `false` the selection is a linear span (normal left-to-right,
-    /// wrapping across rows).  When `true` every row in the range is
-    /// highlighted between the same two column boundaries.
-    pub is_block: bool,
+    /// [`SelectionShape::Linear`] is a linear span (normal left-to-right,
+    /// wrapping across rows).  [`SelectionShape::Block`] (Alt+drag) highlights
+    /// every row in the range between the same two column boundaries.
+    pub shape: SelectionShape,
 }
 
 impl SelectionState {
@@ -455,7 +455,7 @@ impl SelectionState {
     #[must_use]
     pub fn normalised(&self) -> Option<(LogicalCell, LogicalCell)> {
         let (a, e) = (self.anchor?, self.end?);
-        if self.is_block {
+        if self.shape == SelectionShape::Block {
             // Block mode: normalise rows only.  Keep the original column
             // values so renderers use `min`/`max` of the two directly.
             if a.row <= e.row {
@@ -495,7 +495,8 @@ impl SelectionState {
         let (start, end) = self.normalised()?;
         let place = |cell: LogicalCell| {
             let at = cell.resolve(snap)?;
-            if !self.is_block && cell.residency(snap) == RowResidency::PastEnd {
+            if self.shape == SelectionShape::Linear && cell.residency(snap) == RowResidency::PastEnd
+            {
                 Some(CellCoord {
                     col: snap.term_width.saturating_sub(1),
                     row: at.row,
@@ -575,11 +576,11 @@ impl SelectionState {
             self.clear();
             return;
         }
-        let is_block = self.is_block;
+        let shape = self.shape;
         let clamp = |cell: &mut Option<LogicalCell>| {
             if let Some(cell) = cell {
                 cell.row = snap.row_base;
-                if !is_block {
+                if shape == SelectionShape::Linear {
                     cell.col = 0;
                 }
             }
@@ -622,7 +623,7 @@ impl SelectionState {
         self.anchor = None;
         self.end = None;
         self.is_selecting = false;
-        self.is_block = false;
+        self.shape = SelectionShape::Linear;
     }
 
     /// Returns `true` if there is a visible selection (anchor and end differ).
@@ -3568,19 +3569,20 @@ mod tests {
         );
     }
 
-    // ── SelectionState::is_block tests ───────────────────────────────
+    // ── SelectionState::shape tests ───────────────────────────────
 
     #[test]
     fn selection_state_default_is_not_block() {
         let sel = SelectionState::default();
-        assert!(
-            !sel.is_block,
+        assert_eq!(
+            sel.shape,
+            SelectionShape::Linear,
             "default SelectionState must not be block mode"
         );
     }
 
     #[test]
-    fn selection_state_clear_resets_is_block() {
+    fn selection_state_clear_resets_shape() {
         let mut sel = SelectionState {
             anchor: Some(LogicalCell {
                 col: 2,
@@ -3591,10 +3593,14 @@ mod tests {
                 row: RowNumber::new(3),
             }),
             is_selecting: false,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         sel.clear();
-        assert!(!sel.is_block, "clear() must reset is_block to false");
+        assert_eq!(
+            sel.shape,
+            SelectionShape::Linear,
+            "clear() must reset the shape to linear"
+        );
         assert!(sel.anchor.is_none(), "clear() must reset anchor");
         assert!(sel.end.is_none(), "clear() must reset end");
         assert!(!sel.is_selecting, "clear() must reset is_selecting");
@@ -3602,7 +3608,7 @@ mod tests {
 
     #[test]
     fn selection_state_has_selection_block_mode() {
-        // has_selection only cares that anchor != end; is_block does not affect it.
+        // has_selection only cares that anchor != end; shape does not affect it.
         let sel = SelectionState {
             anchor: Some(LogicalCell {
                 col: 1,
@@ -3613,7 +3619,7 @@ mod tests {
                 row: RowNumber::new(2),
             }),
             is_selecting: false,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         assert!(
             sel.has_selection(),
@@ -3634,7 +3640,7 @@ mod tests {
                 row: RowNumber::new(2),
             }),
             is_selecting: false,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         let (s, e) = sel.normalised().unwrap();
         assert_eq!(
@@ -3746,7 +3752,7 @@ mod tests {
             anchor: Some(lc(6, 101)),
             end: Some(lc(2, 105)),
             is_selecting: false,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3763,7 +3769,7 @@ mod tests {
             anchor: Some(lc(6, 101)),
             end: Some(lc(2, 105)),
             is_selecting: false,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         sel.reconcile(&snap_at_base(103, 10));
         assert_eq!(
@@ -3792,13 +3798,13 @@ mod tests {
             anchor: Some(lc(1, 100)),
             end: Some(lc(4, 102)),
             is_selecting: true,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         sel.reconcile(&snap_at_base(110, 10));
         assert_eq!(sel.anchor, None);
         assert_eq!(sel.end, None);
         assert!(!sel.is_selecting);
-        assert!(!sel.is_block);
+        assert_eq!(sel.shape, SelectionShape::Linear);
     }
 
     #[test]
@@ -3809,7 +3815,7 @@ mod tests {
             anchor: Some(lc(5, 100)),
             end: None,
             is_selecting: true,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.reconcile(&snap_at_base(101, 10));
         assert_eq!(sel.anchor, Some(lc(0, 101)));
@@ -3837,13 +3843,13 @@ mod tests {
             anchor: Some(lc(1, 102)),
             end: Some(lc(4, 105)),
             is_selecting: true,
-            is_block: true,
+            shape: SelectionShape::Block,
         };
         sel.reconcile(&snap_at_base(100, 10));
         assert_eq!(sel.anchor, Some(lc(1, 102)));
         assert_eq!(sel.end, Some(lc(4, 105)));
         assert!(sel.is_selecting);
-        assert!(sel.is_block);
+        assert_eq!(sel.shape, SelectionShape::Block);
     }
 
     #[test]
@@ -3880,7 +3886,7 @@ mod tests {
         sel: &SelectionState,
     ) -> String {
         let (start, end) = sel.normalised().unwrap();
-        emu.extract_selection_text(start.row, start.col, end.row, end.col, sel.is_block)
+        emu.extract_selection_text(start.row, start.col, end.row, end.col, sel.shape)
     }
 
     #[test]
@@ -3935,7 +3941,7 @@ mod tests {
         let sel = SelectionState {
             anchor: Some(lc(2, 103)),
             end: Some(lc(5, 130)),
-            is_block: true,
+            shape: SelectionShape::Block,
             ..SelectionState::default()
         };
         assert_eq!(sel.resolved(&snap), Some((cc(2, 3), cc(5, 9))));
@@ -4395,7 +4401,7 @@ mod tests {
                 row: RowNumber::new(0),
             }),
             is_selecting: true,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.finalize_interrupted_drag();
         assert_eq!(
@@ -4433,7 +4439,7 @@ mod tests {
                 row: RowNumber::new(1),
             }),
             is_selecting: true,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none(), "point selection anchor must clear");
@@ -4452,7 +4458,7 @@ mod tests {
             }),
             end: None,
             is_selecting: true,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.finalize_interrupted_drag();
         assert!(sel.anchor.is_none());
@@ -4476,7 +4482,7 @@ mod tests {
                 row: RowNumber::new(0),
             }),
             is_selecting: true,
-            is_block: false,
+            shape: SelectionShape::Linear,
         };
         sel.finalize_interrupted_drag();
         assert!(

@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use conv2::ConvUtil;
 use egui::Rect;
+use freminal_terminal_emulator::io::SelectionShape;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use crate::gui::renderer::{
@@ -1042,20 +1043,20 @@ pub(super) fn evaluate_frame_dirty_state(
             .saturating_sub(win_start)
             .min(snap_rows.saturating_sub(1));
 
-        let is_block = view_state.selection.is_block;
+        let shape = view_state.selection.shape;
 
         // For linear selections, when the start row is above the
         // visible window the selection begins at column 0 of the first
         // visible row.  Block selections always preserve the original
         // column bounds regardless of row clamping.
-        let s_col = if !is_block && s.row < win_start {
+        let s_col = if shape == SelectionShape::Linear && s.row < win_start {
             0
         } else {
             s.col
         };
         // Similarly, linear selections that extend below the window
         // run to the last column.  Block selections keep their column.
-        let e_col = if !is_block && e.row >= win_end {
+        let e_col = if shape == SelectionShape::Linear && e.row >= win_end {
             snap.term_width.saturating_sub(1)
         } else {
             e.col

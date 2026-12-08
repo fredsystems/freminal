@@ -31,7 +31,7 @@ use freminal_common::{
 };
 use freminal_terminal_emulator::{
     InlineImage, LineWidth, ReflowGeneration,
-    io::{InputEvent, SearchCorpus},
+    io::{InputEvent, SearchCorpus, SelectionShape},
     snapshot::{ImageKey, TerminalSnapshot},
 };
 
@@ -1236,7 +1236,7 @@ fn dispatch_context_menu_action(
                 end_row: end.row,
                 end_col: end.col,
                 reflow: view_state.applied_reflow,
-                is_block: view_state.selection.is_block,
+                shape: view_state.selection.shape,
             }) {
                 error!("Context menu: failed to send ExtractSelection: {e}");
             } else {
@@ -1282,7 +1282,7 @@ fn dispatch_context_menu_action(
                 end_row,
                 end_col,
                 reflow: view_state.applied_reflow,
-                is_block: false,
+                shape: SelectionShape::Linear,
             }) {
                 error!("Context menu Copy Command Output: failed to send ExtractSelection: {e}");
             } else {
@@ -4324,7 +4324,7 @@ impl FreminalTerminalWidget {
                             stroke_size: self.font_manager.stroke_size(),
                             cursor: &cursor_draw,
                             selection: screen_selection_rendered,
-                            selection_is_block: view_state.selection.is_block,
+                            selection_shape: view_state.selection.shape,
                             match_highlights: &search_highlights,
                             command_block_hover_rows,
                             term_width_cols: snap.term_width,
@@ -4340,7 +4340,7 @@ impl FreminalTerminalWidget {
 
                     let fg_opts = FgRenderOptions {
                         selection: screen_selection_rendered,
-                        selection_is_block: view_state.selection.is_block,
+                        selection_shape: view_state.selection.shape,
                         text_blink_slow_visible: view_state.text_blink_slow_visible,
                         text_blink_fast_visible: view_state.text_blink_fast_visible,
                         // See the matching `BackgroundFrame`
@@ -6437,6 +6437,7 @@ mod patch_cursor_only_deco_verts_tests {
         themes::CATPPUCCIN_MOCHA,
     };
     use freminal_terminal_emulator::LineWidth;
+    use freminal_terminal_emulator::io::SelectionShape;
     use std::sync::Arc;
 
     const CELL_W: u32 = 8;
@@ -6512,7 +6513,7 @@ mod patch_cursor_only_deco_verts_tests {
                 stroke_size: 1.0,
                 cursor,
                 selection,
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
