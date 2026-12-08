@@ -12,9 +12,11 @@
 //! The GUI reads only the latest published snapshot and may skip any number
 //! of them, so a single "the last reflow" would lose reflows it never saw.
 //! Instead the emulator keeps the last few reflows, each stamped with a
-//! [`ReflowGeneration`], and every snapshot carries the whole log. A consumer
-//! remembers the newest generation it has applied and asks
-//! [`ReflowLog::since`] for the stages it has missed.
+//! [`ReflowGeneration`], and a snapshot carries the log while it holds
+//! entries (see below). A consumer remembers the newest generation it has
+//! applied and asks [`crate::snapshot::TerminalSnapshot::reflow_since`] for the
+//! stages it has missed; [`ReflowLog::since`] is the emulator-side entry point
+//! that answers it.
 //!
 //! A snapshot carries the log only while it holds entries, together with the
 //! newest generation on its own; an empty log (the steady state) costs a
@@ -203,6 +205,29 @@ mod tests {
         assert_eq!(log.latest(), ReflowGeneration::ZERO);
         assert_eq!(log.entries().len(), 0);
         assert_eq!(log.oldest_generation(), None);
+    }
+
+    #[test]
+    fn is_empty_tracks_whether_entries_are_held() {
+        let mut log = ReflowLog::default();
+        assert!(log.is_empty(), "a default log holds nothing");
+
+        let latest = log.push(ReflowRemap::default());
+        assert!(!log.is_empty(), "a pushed reflow is held");
+
+        log.prune_through(latest);
+        assert!(log.is_empty(), "acknowledging everything empties the log");
+        assert_eq!(log.latest(), latest, "pruning does not move latest");
+
+        log.push(ReflowRemap::default());
+        assert!(!log.is_empty());
+        let before_invalidate = log.latest();
+        log.invalidate();
+        assert!(log.is_empty(), "invalidate forgets every entry");
+        assert!(
+            log.latest() > before_invalidate,
+            "invalidate advances latest"
+        );
     }
 
     #[test]

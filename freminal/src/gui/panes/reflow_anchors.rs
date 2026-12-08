@@ -11,10 +11,10 @@
 //! every buffer row, so an anchor left alone names different text afterwards.
 //! The emulator publishes each reflow in the snapshot's [`ReflowLog`]
 //! ([`freminal_terminal_emulator::ReflowLog`]), carried only while it holds
-//! entries; [`follow_reflow`] translates the
-//! anchors through every reflow the pane has not yet applied and records, in
-//! `ViewState::applied_reflow`, how far it got. It then acknowledges that
-//! generation to the PTY thread so the log can be pruned.
+//! entries; [`follow_reflow`] translates the anchors through every reflow the
+//! pane has not yet applied and records, in `ViewState::applied_reflow`, how
+//! far it got. It then acknowledges that generation to the PTY thread so the
+//! log can be pruned.
 //!
 //! # Every pane, every frame
 //!

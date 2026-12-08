@@ -12557,8 +12557,27 @@ quiet-checked), then an interleaved base (`529b14cd`, `git archive`, own target 
   binary with the fixture acknowledging that reflow, as the GUI does on its next frame, measures
   108.2 / 107.4 ns, +2.7% / +1.6% (one-off experiment, not committed). In production the log
   is empty once the GUI has acknowledged, so the steady state is the acknowledged case.
-  **Decision pending (maintainer):** accept as is, or change the clean fixtures to acknowledge
-  (a bench-only edit, so it measures the production steady state).
+  **Ruling (maintainer, 2026-12-08):** benchmark fixtures acknowledge their setup reflow, as the
+  GUI does (the base side has no log, so the two are equivalent), plus one row with a pending
+  reflow so that cost stays visible. Done in `1bcdeb27` (clean fixtures,
+  `build_snapshot_80x24_clean_pending_reflow`) and extended to every `build_snapshot` fixture
+  after the follow-up review (R1). Re-capture of the clean rows, two quiet passes against
+  `before_159` (base 105.0 ns for `80x24_clean`):
+
+  | Benchmark | Pass 1 | Pass 2 |
+  | --- | --- | --- |
+  | `bench_build_snapshot/build_snapshot_80x24_clean` | 105.1 ns, −0.5% | 107.7 ns, +2.2% |
+  | `snapshot_10k_scrollback_clean` | +1.6% | +3.4% |
+  | `command_blocks/clean/0` | −0.2% | +2.4% |
+  | `command_blocks/clean/500` | +3.9% | +2.5% |
+  | `command_blocks/clean/10000` | −7.0% | −8.4% |
+  | `images/clean/0` | +3.9% | +1.8% |
+  | `images/clean/8` | +5.0% | +2.9% |
+  | `images/clean/64` | −0.6% | −2.6% |
+  | `build_snapshot_80x24_clean_pending_reflow` (new, absolute) | 113.8 ns | 112.7 ns |
+
+  No row is over 5% in both passes (`images/clean/8` touched +5.02% once). The pending row is
+  the unacknowledged cost: about +8 ns per snapshot until the GUI's next frame.
 
 #### 159.5 — 158.C7: first-pane hand-off test
 

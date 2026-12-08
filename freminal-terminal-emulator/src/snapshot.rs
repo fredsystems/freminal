@@ -559,6 +559,9 @@ pub struct TerminalSnapshot {
     /// Present even when [`Self::reflow_log`] is `None`, so a consumer can
     /// tell whether it is current without touching the log. Compare it
     /// against the generation last applied, or ask [`Self::reflow_since`].
+    ///
+    /// Invariant: when [`Self::reflow_log`] is `Some`, this equals its
+    /// [`ReflowLog::latest`].
     pub reflow_latest: ReflowGeneration,
 
     /// The recent width-changing reflows, oldest first, each stamped with a
@@ -622,6 +625,12 @@ impl TerminalSnapshot {
     /// log's answer.
     #[must_use]
     pub fn reflow_since(&self, applied: ReflowGeneration) -> ReflowSince<'_> {
+        debug_assert!(
+            self.reflow_log
+                .as_ref()
+                .is_none_or(|log| log.latest() == self.reflow_latest),
+            "a snapshot's reflow_latest must equal its log's latest generation"
+        );
         if applied >= self.reflow_latest {
             return ReflowSince::Current;
         }
