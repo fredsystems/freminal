@@ -42,10 +42,12 @@
 //! A pane whose child has ended (a held pane) has nobody to read a key. Every
 //! key that would be sent to it, from any of the paths above, goes through
 //! [`PaneLife::gate_input`] instead: the pane is marked to close, nothing is
-//! sent to it, and nothing is broadcast. The pane's modes are those of
-//! [`encode_modes_for_pane`], which count its keyboard protocol as legacy, so a
-//! release or a modifier press, which a plain terminal would not send either,
-//! produces no bytes and does not close the pane.
+//! sent to it, and nothing is broadcast. A held pane is never a broadcast
+//! destination either: [`broadcast_targets`] leaves it out, so a key typed
+//! in another pane neither reaches it nor closes it. The pane's modes are
+//! those of [`encode_modes_for_pane`], which count its keyboard protocol as
+//! legacy, so a release or a modifier press, which a plain terminal would not
+//! send either, produces no bytes and does not close the pane.
 
 use std::sync::Arc;
 
@@ -63,7 +65,8 @@ use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::{KeyOrigin, KeyRecord, KeyTransition, SideModifiers};
 use winit::keyboard::{Key, PhysicalKey};
 
-use crate::gui::panes::{PaneInputGate, PaneLife};
+use crate::gui::panes::{PaneId, PaneInputGate, PaneLife};
+use crate::gui::tabs::Tab;
 
 use super::alt_text::HostPlatform;
 use super::input::{egui_key_to_binding_key, egui_mods_to_binding_mods, payload_bytes};
@@ -101,8 +104,9 @@ pub(super) struct KeyInput<'a> {
     pub(super) modes: EncodeModes,
     pub(super) binding_map: &'a BindingMap,
     pub(super) input_tx: &'a Sender<InputEvent>,
-    /// The other panes of the tab while broadcast input is on, otherwise empty.
-    /// Each one encodes the key under its own modes.
+    /// The other running panes of the tab while broadcast input is on,
+    /// otherwise empty (see [`broadcast_targets`]: a held pane is not a
+    /// destination). Each one encodes the key under its own modes.
     pub(super) broadcast_targets: &'a [BroadcastTarget],
     pub(super) recording_ctx: Option<&'a RecordingContext<'a>>,
     /// egui's modifiers at the end of the frame.
@@ -331,8 +335,9 @@ pub(super) struct KeySender<'a> {
     /// The pane's modes, as the encoder reads them.
     pub(super) modes: EncodeModes,
     pub(super) input_tx: &'a Sender<InputEvent>,
-    /// The other panes of the tab while broadcast input is on, otherwise empty.
-    /// Each one encodes the key under its own modes.
+    /// The other running panes of the tab while broadcast input is on,
+    /// otherwise empty (see [`broadcast_targets`]: a held pane is not a
+    /// destination). Each one encodes the key under its own modes.
     pub(super) broadcast_targets: &'a [BroadcastTarget],
     pub(super) recording_ctx: Option<&'a RecordingContext<'a>>,
     /// DECARM: whether a key that is held repeats.
@@ -471,6 +476,39 @@ impl BroadcastTarget {
         };
         (target, rx)
     }
+}
+
+/// The broadcast destinations of `tab`: the `(pane id, target)` of every leaf
+/// pane that takes broadcast input, in tree order.
+///
+/// Empty when the tab has broadcast input off (the common case). A pane whose
+/// child has ended ([`PaneLife::takes_broadcast_input`]) is left out: it
+/// receives nothing and stays open, and only input aimed at it closes it. The
+/// pane the key is typed in is still in the list while it runs; the caller
+/// skips its own entry.
+#[must_use]
+pub fn broadcast_targets(tab: &Tab) -> Vec<(PaneId, BroadcastTarget)> {
+    if !tab.broadcast_input {
+        return Vec::new();
+    }
+    tab.pane_tree
+        .iter_panes()
+        .map(|panes| {
+            panes
+                .into_iter()
+                .filter(|pane| pane.life.takes_broadcast_input())
+                .map(|pane| {
+                    (
+                        pane.id,
+                        BroadcastTarget {
+                            input_tx: pane.input_tx.clone(),
+                            snapshot: Arc::clone(&pane.arc_swap),
+                        },
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Emit the keyboard-input recording event for `encoded`, named after what the
@@ -1398,6 +1436,136 @@ mod tests {
         let received: Vec<_> = other_rx.try_iter().collect();
         assert_eq!(received.len(), 1, "one keystroke, one broadcast");
         assert!(matches!(&received[0], InputEvent::Key(bytes) if bytes == b"a"));
+    }
+
+    /// A tab of three panes, each with its input receiver and the life given
+    /// in `lives`, in tree order. Broadcast is off.
+    fn tab_of_panes(
+        lives: [PaneLife; 3],
+    ) -> (Tab, Vec<(PaneId, crossbeam_channel::Receiver<InputEvent>)>) {
+        use crate::gui::panes::{PaneIdGenerator, SplitDirection};
+        use crate::gui::tabs::TabId;
+        use crate::gui::test_support::{pane_with_input_rx, tab_with_input_rx};
+
+        let mut ids = PaneIdGenerator::new(0);
+        let first_id = ids.next_id();
+        let (mut tab, first_rx) = tab_with_input_rx(TabId::first(), first_id);
+        let mut panes = vec![(first_id, first_rx)];
+        for _ in 1..3 {
+            let id = ids.next_id();
+            let (pane, rx) = pane_with_input_rx(id, TerminalSnapshot::empty());
+            if let Err(e) = tab
+                .pane_tree
+                .split_with_id(first_id, SplitDirection::Horizontal, pane)
+            {
+                panic!("split: {e}");
+            }
+            panes.push((id, rx));
+        }
+        for ((id, _), life) in panes.iter().zip(lives) {
+            if let Some(pane) = tab.pane_tree.find_mut(*id) {
+                pane.life = life;
+            }
+        }
+        (tab, panes)
+    }
+
+    fn target_ids(targets: &[(PaneId, BroadcastTarget)]) -> Vec<PaneId> {
+        targets.iter().map(|(id, _)| *id).collect()
+    }
+
+    #[test]
+    fn broadcast_targets_are_empty_while_broadcast_is_off() {
+        let (tab, _panes) = tab_of_panes([PaneLife::Running; 3]);
+        assert!(!tab.broadcast_input);
+        assert!(broadcast_targets(&tab).is_empty());
+    }
+
+    #[test]
+    fn broadcast_targets_are_every_running_pane_including_the_source() {
+        let (mut tab, panes) = tab_of_panes([PaneLife::Running; 3]);
+        tab.broadcast_input = true;
+        let got: std::collections::HashSet<PaneId> =
+            target_ids(&broadcast_targets(&tab)).into_iter().collect();
+        let want: std::collections::HashSet<PaneId> = panes.iter().map(|(id, _)| *id).collect();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn broadcast_targets_leave_out_a_held_pane_and_one_marked_to_close() {
+        let (mut tab, panes) =
+            tab_of_panes([PaneLife::Running, PaneLife::Held, PaneLife::CloseRequested]);
+        tab.broadcast_input = true;
+        let running = panes[0].0;
+        assert_eq!(target_ids(&broadcast_targets(&tab)), vec![running]);
+    }
+
+    #[test]
+    fn a_key_typed_in_a_running_pane_skips_a_held_pane_and_leaves_it_held() {
+        let (mut tab, panes) = tab_of_panes([PaneLife::Running; 3]);
+        tab.broadcast_input = true;
+        let (source, running, held) = (panes[0].0, panes[1].0, panes[2].0);
+        if let Some(pane) = tab.pane_tree.find_mut(held) {
+            pane.life = PaneLife::Held;
+        }
+        // The caller's own filter: every destination but the pane typed in.
+        let targets: Vec<BroadcastTarget> = broadcast_targets(&tab)
+            .into_iter()
+            .filter(|(id, _)| *id != source)
+            .map(|(_, target)| target)
+            .collect();
+
+        let harness = Harness::new(
+            vec![
+                key_event(egui::Key::A, true, Modifiers::NONE),
+                Event::Text("a".into()),
+            ],
+            vec![a_record(SideModifiers::default(), 0, 1)],
+        );
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut input = KeyInput {
+            events: &harness.events,
+            identities: &harness.table,
+            modes: harness.modes,
+            binding_map: &harness.binding_map,
+            input_tx: &tx,
+            broadcast_targets: &targets,
+            recording_ctx: None,
+            frame_modifiers: Modifiers::NONE,
+            repeat_characters: Decarm::RepeatKey,
+            platform: HostPlatform::Other,
+            option_policy: MacosOptionAsAlt::None,
+            pane_life: &mut PaneLife::Running,
+            bound_keys: Vec::new(),
+        };
+        let _ = input.handle(0);
+        let _ = input.handle(1);
+
+        let received_by = |id: PaneId| -> Vec<InputEvent> {
+            panes
+                .iter()
+                .find(|(pane_id, _)| *pane_id == id)
+                .map(|(_, rx)| rx.try_iter().collect())
+                .unwrap_or_default()
+        };
+        let running_got = received_by(running);
+        assert_eq!(
+            running_got.len(),
+            1,
+            "the running destination is sent the key"
+        );
+        assert!(matches!(&running_got[0], InputEvent::Key(bytes) if bytes == b"a"));
+        assert!(
+            received_by(held).is_empty(),
+            "the held destination gets nothing"
+        );
+        assert!(received_by(source).is_empty());
+        assert_eq!(
+            tab.pane_tree.find(held).map(|pane| pane.life),
+            Some(PaneLife::Held),
+            "the held destination is not asked to close"
+        );
     }
 
     /// A press that has no identity in the protocol: neither logical nor

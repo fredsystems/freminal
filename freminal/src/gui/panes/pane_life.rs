@@ -58,9 +58,9 @@ impl PaneLife {
     /// [`PaneLife::accepts_reports`]).
     ///
     /// Input that does not come from the user's own gesture on this pane is
-    /// not gated here: a running pane's broadcast fan-out reaches a held pane's
-    /// `input_tx` directly, and the PTY thread drops it (the program is gone)
-    /// without closing the pane.
+    /// not gated here: a broadcast fan-out never reaches a held pane at all,
+    /// because [`PaneLife::takes_broadcast_input`] leaves it out of the
+    /// destinations, so such input neither closes it nor is lost to it.
     pub const fn gate_input(&mut self) -> PaneInputGate {
         match *self {
             Self::Running => PaneInputGate::Send,
@@ -77,6 +77,18 @@ impl PaneLife {
     /// unlike keys these never close the pane.
     #[must_use]
     pub const fn accepts_reports(self) -> bool {
+        matches!(self, Self::Running)
+    }
+
+    /// Whether the pane is a destination of a broadcast key or paste made in
+    /// another pane.
+    ///
+    /// `true` only while the child runs.  A held pane has nobody to read the
+    /// input, and the user did not aim it at this pane, so it is left out of
+    /// the fan-out: it receives nothing and stays open.  A held pane closes
+    /// only by input aimed at it ([`PaneLife::gate_input`]).
+    #[must_use]
+    pub const fn takes_broadcast_input(self) -> bool {
         matches!(self, Self::Running)
     }
 }
@@ -170,6 +182,13 @@ mod tests {
         assert!(pane.life.accepts_reports());
         assert_eq!(pane.gate_input(), PaneInputGate::Send);
         assert_eq!(pane.life, PaneLife::Running);
+    }
+
+    #[test]
+    fn only_a_running_pane_takes_broadcast_input() {
+        assert!(PaneLife::Running.takes_broadcast_input());
+        assert!(!PaneLife::Held.takes_broadcast_input());
+        assert!(!PaneLife::CloseRequested.takes_broadcast_input());
     }
 
     #[test]

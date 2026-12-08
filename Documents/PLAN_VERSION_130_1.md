@@ -12556,6 +12556,10 @@ Deliverable: tests that a held destination receives no key and no paste, running
 unaffected, a held source still closes and sends nothing; the existing
 `a_held_broadcast_destination_is_not_gated_by_a_paste_into_another_pane` is rewritten.
 
+**Done (2026-12-08).** `PaneLife::takes_broadcast_input`; `terminal::key_input::broadcast_targets`
+(extracted from `App::update`, re-exported through `terminal::input`) and `paste_destinations`
+keep only running destinations. Four tests fail with the filter removed. Closes 137.C18.
+
 #### 159.C1 — Block selection is a bare `bool` across the input channel
 
 Surface: 159.2 recon. `SelectionState::is_block` (`freminal/src/gui/view_state.rs`) and

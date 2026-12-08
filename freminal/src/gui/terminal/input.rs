@@ -42,7 +42,7 @@ use super::coords::{
 };
 use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
-pub use super::key_input::BroadcastTarget;
+pub use super::key_input::{BroadcastTarget, broadcast_targets};
 use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;

@@ -50,7 +50,7 @@ use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     cursor_focus, resolve_cursor_appearance,
 };
-use super::terminal::input::{BroadcastTarget, PaneFocus};
+use super::terminal::input::{BroadcastTarget, PaneFocus, broadcast_targets};
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
 use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
@@ -2498,36 +2498,15 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Broadcast input: when the active tab has broadcast
-            // enabled, collect the (pane id, target) of every leaf pane up
-            // front; a target is a pane's input sender and its snapshot, both
-            // cheap to clone. The active pane's render call sends its
-            // keyboard input to every *other* pane in this list, encoded under
-            // that pane's own modes. Empty when broadcast is off (the common
-            // case).
+            // enabled, collect the (pane id, target) of every running leaf
+            // pane up front; a target is a pane's input sender and its
+            // snapshot, both cheap to clone. A held pane is not a destination:
+            // it receives nothing and stays open. The active pane's render
+            // call sends its keyboard input to every *other* pane in this
+            // list, encoded under that pane's own modes. Empty when broadcast
+            // is off (the common case).
             let broadcast_senders: Vec<(panes::PaneId, BroadcastTarget)> =
-                if win.tabs.active_tab().broadcast_input {
-                    win.tabs
-                        .active_tab()
-                        .pane_tree
-                        .iter_panes()
-                        .map(|panes| {
-                            panes
-                                .into_iter()
-                                .map(|p| {
-                                    (
-                                        p.id,
-                                        BroadcastTarget {
-                                            input_tx: p.input_tx.clone(),
-                                            snapshot: Arc::clone(&p.arc_swap),
-                                        },
-                                    )
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+                broadcast_targets(win.tabs.active_tab());
 
             // When a pane is zoomed, render only that pane at full size.
             // Borders are hidden during zoom since there is only one visible pane.
