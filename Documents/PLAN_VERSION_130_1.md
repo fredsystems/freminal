@@ -9120,6 +9120,37 @@ What: a ranked list of causes with measured shares, laptop results included, and
 Phase 2 fix list with estimated gains and risks. Stop: the maintainer rules on the fix list,
 then Phase 2 is decomposed.
 
+Input recorded 2026-12-08: the laptop capture (Daytona, Ryzen AI 7 PRO 360 / Radeon 880M, on
+battery, power-saver, `powersave`/EPP `power`, capped at 2.0 GHz, the state of the original
+0.3% reading; script at `bbf29683`, tree clean; quiet before and after). The table gives
+medians of 3 x 30 s, all grids 31x124, and frames/s from the `WAYLAND_DEBUG` pass:
+
+| Workload     | freminal ms/s | WezTerm ms/s | Ghostty ms/s | freminal / WezTerm wakeups/s | frames/s (all three) |
+| ------------ | ------------- | ------------ | ------------ | ---------------------------- | -------------------- |
+| idle-steady  | 0.24          | 0.18         | 6.58         | 2.1 / 1.7                    | 0 / 0 / 1.7          |
+| btop-default | 6.83          | 8.75         | 11.92        | 21.8 / 17.1                  | 1.0 / 2.5 / 3.3      |
+| htop         | 4.65          | 4.36         | 8.74         | 25.6 / 15.4                  | 0.6 / 0.6 / 2.0      |
+| watch        | 7.44          | 4.89         | 8.02         | 40.7 / 17.4                  | 2.0 each             |
+| status-line  | 7.19          | 4.58         | 7.87         | 40.2 / 17.7                  | 2.0 each             |
+| spinner      | 28.95         | 17.32        | 29.93        | 188.2 / 78.2                 | 9.9 / 9.6 / 9.6      |
+
+Reading:
+
+- The harness does not reproduce "freminal 0.3% in btop, peers 0.0%". In btop freminal is
+  below both peers. btop's default per-process figure is a share of all 16 threads, so 0.3%
+  is about 48 ms/s of one core, about 7x what freminal measures here.
+- The real gap is small updates. At the same frame rate freminal spends 1.5-1.7x WezTerm's
+  CPU and wakes about 2.2x as often per frame. The desktop (9950X smoke) shows the same
+  ratios.
+- The eyeball reading is therefore not this harness's configuration. Candidates for 156.3:
+  - the maintainer's real config (blinking cursor, theme, opacity, tabs, panes, shell
+    integration) and a maximised 1920x1200 window, against the fixture's 124x31;
+  - btop's tick-granular sampling at 2 s (one 10 ms tick is 0.03% of 16 threads);
+  - GPU time, which btop does not attribute.
+
+  The measurement that settles it is a per-thread `/proc` reading (`pidstat -t`) of
+  freminal running btop under the maintainer's own config and window size.
+
 Carried into Phase 2 from Task 158 (include when Phase 2 is decomposed): 158.C3 (hidden tabs with
 their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates per frame).
 
