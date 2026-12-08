@@ -11418,6 +11418,50 @@ are 20%. Halving the frames, and so dropping the `None` follow-up's egui pass, i
 lever; skipping unchanged chrome layout is next. The idle run wakes 2.4 times a second (main
 1.1, clipboard 1.3).
 
+**WezTerm, same method (spinner):** about 8.2 wakes per update.
+
+- main ← compositor socket: 2.0
+- main ← its own I/O thread (pipe): 1.0
+- main ↔ Mesa `cs0`: 2.0
+- PTY reader: 1.0
+- a parser thread: 1.0 from main, plus 1.0 from its own timer
+
+It draws one frame per update and has no clipboard thread.
+
+**Prototypes.** Built in a throwaway copy of the tree (`target/proto-clip`, never committed),
+spinner, 20 s.
+
+- **egui-winit without its `clipboard` feature** (arboard only, so no `smithay-clipboard`
+  worker): the worker thread is gone, and wakes fall from about 17 to 10.5 per update.
+- **No 16 ms follow-up repaint for a new snapshot** (`content_wants_repaint` dropped from
+  the delay), on top of the clipboard change:
+
+  | Metric                         | Follow-up kept    | Follow-up dropped    |
+  | ------------------------------ | ----------------- | -------------------- |
+  | frames drawn                   | 1320              | 600 (all `None` gone) |
+  | instructions:u (process, 20 s) | 143.8 M           | 98.6 M (-31%)         |
+  | wakes per update               | 11.1              | 9.6                  |
+
+  Spinner output was still correct by eye in both runs, but no pixel check was made.
+
+**Pointer motion.** By code reading (no live run), motion the gate classifies as needing no
+frame schedules none. It still costs the egui-winit event translation and
+`resolve_pointer_observations`, which calls `PaneTree::layout` (a `Vec`) and two snapshot
+loads per event. The maintainer's laptop read is that freminal's motion spikes are as good as
+the peers' or better. A matched `pointer-screen` run belongs to Phase 2's verification, not
+here.
+
+**Hypotheses.**
+
+- (a) Parser and (b) buffer: minor on these workloads. The PTY consumer thread is about 3% of
+  samples. The exception is the idle compaction tick's two full scrollback scans per update,
+  which an empty harness scrollback under-represents.
+- (c) Damage: the CPU rebuilds the whole pane every drawn frame (see 156.4).
+- (d) egui per frame: confirmed. The egui pass is about 48% of samples, and chrome (menu bar
+  plus tab bar) about 27%, even when only one cell changed.
+- (e) Frames and wakeups: confirmed as the main gap. There are two frames per update, and
+  about twice WezTerm's wakes.
+
 #### 156.4 — Damage extent and present cost
 
 Scope: profiling and the `gl-pixel` / call-recording harnesses.
@@ -11430,6 +11474,51 @@ present.
 Input from Task 155 (155.C8): PTY output in a background tab wakes the GUI at 16 ms and runs
 a whole frame whose damage is `FrameDamage::None`. Count these wakes and their cost in 156.3
 and include them in 156.4's frames-versus-changed-cells account.
+
+Findings (2026-12-08, by code reading with citations from the 156.4 audit; the frame counts
+are from the `frame-profiling` runs in 156.3):
+
+- **The bounding box.** `DamageHistory::redraw_region` (`frame_paint.rs:189-215`) unions
+  this frame's rects with the previous frame's (buffer age is 2), so a frame's damage becomes
+  one box. That box drives the scissored clear, the clip of every egui primitive, the
+  terminal callback's scissor and the swap damage.
+- **Rects are always full pane width.** `build_bounded_damage` (`widget.rs:2880-3009`) emits
+  one full-width rect per contiguous run of changed rows, plus the cursor cells. A one-cell
+  change therefore damages a whole row, and the box only ever saves vertical space.
+- **The CPU rebuilds the whole pane on every drawn frame.** `VertexRebuild::Bounded` changes
+  only the damage that is reported (`frame_dirty.rs:127-132`). `shape_visible` still hashes
+  every line; the background, foreground and decoration instance buffers are cleared and
+  rebuilt for all rows (`renderer/vertex.rs:503-526`, `748-761`); and the upload is
+  whole-buffer (`gpu.rs:2671-2687`).
+- **The GPU draws every instance** and lets the scissor clip (`gpu.rs:1681-1745`). Its cost is
+  every instance through the vertex stage, plus the box area through the fill stage.
+- **Cells changed versus work done:**
+  - spinner: 1 cell changes per update. The damage is 1 row plus the cursor; the box is that
+    row. The CPU rebuilds about 3844 cells for each of two frames per update.
+  - status line: 1 cell changes, on the bottom row. The box spans from the cursor row to the
+    bottom (nearly the whole pane, because of the age-2 union), and the CPU work is the whole
+    pane again.
+  - btop: scattered rows, so the box is about the whole pane.
+- **What multi-rect present would cost.** The EGL helper already takes a rect list
+  (`gl_context.rs:82-120`); only the call site passes one. Correct per-rect drawing needs N
+  scissored passes, or a stencil mask, because a single egui clip cannot express disjoint
+  rects and translucent primitives would double-blend. That is about 600-900 lines with
+  tests, at medium-high risk. The gain is only fill-stage and compositor damage area, and
+  only for vertical gaps. The cheap part is passing the per-rect list to
+  `swap_buffers_with_damage` while still drawing the box: about 30 lines, compositor damage
+  only. No prototype was built, because the CPU-side rebuild, not the box, dominates.
+- **Background tabs (155.C8).** `post_event` (`pty.rs:1402`) asks for a 16 ms repaint
+  whatever the pane's visibility. The frame then runs the full egui pass and resolves to
+  `None`. A hidden pane can still need a frame for some things: window commands and query
+  replies drained in the frame, command-finished events, dead panes, and hidden-tab sizing.
+  So any suppression must keep those paths.
+
+  Measured (build `59dfb5d2`, two tabs; the spinner in the hidden tab, the visible tab
+  idle): freminal runs about 10 frames a second, one per background update, and nearly
+  all of them are `FrameDamage::None`. Per update that is about 3.3 main-thread wakes, about
+  1 wake of the clipboard worker, about 2 PTY-consumer wakes and 1 PTY-reader wake. The process
+  executes 80 M user instructions in 20 s. That is about 55% of a visible spinner's
+  instruction count, for nothing presented.
 
 #### 156.5 — Findings and fix proposal
 
@@ -11491,6 +11580,61 @@ Conclusions:
 - Pointer motion is added to 156.3's list. The harness's existing `pointer` workload
   (`run-matrix.sh pointer-screen`, physical motion) covers it.
 
+**Ranked causes (156.3/156.4, 2026-12-08).** Shares are for the spinner unless stated.
+
+1. **A second, empty frame after every update.** A new snapshot requests a 16 ms repaint
+   (`app_impl.rs:3474`, `4224`). The next frame finds nothing new, resolves to
+   `FrameDamage::None` and still runs the full egui pass. That is half of all frames drawn.
+   The prototype removing it cut process instructions by 31% and wakes by about 1.5 per
+   update.
+2. **egui-winit's `smithay-clipboard` worker.** It shares winit's Wayland connection, so every
+   compositor event batch wakes it and the main thread, which then wake each other. That is
+   about 6 of 17 wakes per update, and it also wakes on every pointer and key event. It costs
+   little CPU (about 1% of samples).
+3. **Chrome laid out every frame.** The menu bar and tab bar are about 27% of samples. The
+   egui pass is about 48% in total, even when one cell changed.
+4. **The whole pane is rebuilt on the CPU every drawn frame.** Every line is hashed in
+   `shape_visible`, all instance buffers are rebuilt, and the upload is whole-buffer. The
+   terminal panel is about 13% of samples on the spinner; full-screen apps carry more.
+5. **The deferred frame.** The PTY's repaint request only arms a 16 ms timer, which costs
+   1 extra wake per update and adds 16 ms of latency.
+6. **The idle compaction tick.** It is re-armed after every update and does two full
+   scrollback scans. That is about 0.8 wakes per update, and the scans grow with scrollback
+   depth, so the empty harness scrollback under-states the cost.
+7. **Background-tab output (155.C8).** Each background update costs one full egui pass that
+   resolves to `None`.
+8. **The bounding box.** It is not a CPU cost. It matters only for GPU fill and compositor
+   damage, and the rects are already full-width rows.
+
+Laptop numbers, for scale: spinner 29.0 ms/s against WezTerm 17.3, with the same ratios as the
+desktop. Removing causes 1, 2, 5 and 6 brings freminal to about WezTerm's wake count, 8-9 per
+update. Removing cause 1 alone cuts the main-thread CPU for small updates by about a third.
+
+**Proposed Phase 2 fix list (for the maintainer's ruling).**
+
+| #  | Fix                                                                                                   | Estimated gain                                                    | Risk / cost                                                                                                                       |
+| -- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| P1 | Drop the 16 ms follow-up repaint for a new snapshot; keep the blink and animation terms               | half the frames on small updates; ~30% CPU; ~1.5 wakes/update     | Low-medium, small. Anything that relied on a second frame must be found; verify with the frame-profiling counters and pixel tests |
+| P2 | egui-winit `clipboard` feature off (arboard / `wl-clipboard-rs` only)                                 | ~6 wakes per update and per input batch; worker thread gone       | **Decision.** GNOME lacks wlr data-control and falls back to the XWayland X11 clipboard. PRIMARY needs data-control. A middle click costs a fresh connection round trip. One line plus manual tests on each compositor |
+| P3 | Run the PTY-requested frame at `max(now, last_frame + 16 ms)` (or a 2-4 ms coalescing window)        | 1 wake per update; up to 16 ms less latency                       | Medium: chunked bursts may render twice. Measure on btop and sustained output                                                      |
+| P4 | Arm the idle compaction tick only when the scrollback boundary moved or a backlog remains             | ~0.8 wakes and two O(scrollback) scans per update                 | Low, small. Check whether the row number can move backwards on reflow or resize                                                   |
+| P5 | Skip re-hashing unchanged lines in `shape_visible` (row epoch / `Arc` identity; the committed candidate) | 80-90% of `shape_visible_cache_hit`; helps btop and full rewrites | Medium; adds an input to `shape_visible`; benchmarks gate it                                                                     |
+| P6 | 136.C37: glyph cache hasher. Use a _keyed_ fast hasher (`foldhash`'s per-process `RandomState`), not unkeyed Fx; bound the cache (156.C2) | about 15-20% of `shape_visible_partial_dirty`                    | Low. Keeps seeded HashDoS resistance at near-Fx speed; adds `foldhash` as a direct dependency (it is already in the graph)       |
+| P7 | 155.C8: a per-pane "shown" flag; a hidden pane's pure output posts no repaint                         | ~55% of a visible update's cost, per hidden update                          | Medium: replies, command-finished events, dead panes and hidden sizing still need frames (Task 157 paths)                         |
+| P8 | Pass the per-rect list to `swap_buffers_with_damage`, still drawing the box                           | compositor damage area only                                       | Low, about 30 lines; optional                                                                                                     |
+| P9 | 158.C3 (hidden tabs with their own font zoom) and 158.C8 (hidden-tab sizing allocates per frame)      | as recorded in Task 158                                           | As recorded                                                                                                                       |
+
+Not proposed:
+
+- **Multi-rect drawing** (N scissored passes or a stencil mask): 600-900 lines at medium-high
+  risk, for fill-stage savings only.
+- **Chrome layout caching** (cause 3): a chrome cache was tried and deleted in Task 124. P1
+  already halves chrome passes. A fresh design would need its own task.
+- **Incremental per-row instance rebuild:** Task 125 measured and refuted the fixed-stride
+  relayout. Revisit only if P5 leaves the rebuild dominant.
+- **Pointer-motion per-event costs:** these run with no frame, and the eyeball read is parity.
+  A matched `pointer-screen` run joins Phase 2's verification instead.
+
 Carried into Phase 2 from Task 158 (include when Phase 2 is decomposed): 158.C3 (hidden tabs with
 their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates per frame).
 
@@ -11513,6 +11657,21 @@ their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates p
   HOME does not exist and portable-pty starts a cwd-less child in `$HOME`; the spawn and
   echo_off tests now use cwd `/`, and the `checkFlags` skips are gone. The capture script keeps
   `doCheck = false` (the tests are not what it measures).
+- **156.C2 — `FontManager`'s glyph cache is unbounded.** Surface: 156.3, while reviewing
+  136.C37.
+  - **Problem:** `glyph_cache: HashMap<(char, GlyphStyle), (FaceId, u16)>`
+    (`freminal/src/gui/font_manager.rs:460`) is cleared only on font changes
+    (`font_manager.rs:1078`, `1128`, `1178`). A program can print every codepoint in every
+    style, and the cache keeps every entry.
+  - **Impact:** memory grows with distinct (codepoint, style) pairs, which is terminal-controlled
+    (`freminal-trust-boundary`). It is bounded only by Unicode times styles: millions of
+    entries, tens of MB or more. It also amplifies any hash-collision attack until P6
+    lands.
+  - **Fix:** cap the cache with a named constant. Clear it, or evict, at the cap, with a
+    boundary test.
+  - **Verification:** a test that inserts past the cap and checks the size stays bounded, and
+    the shaping benchmarks unchanged.
+  - **Scheduled:** Task 156 Phase 2, with P6 (the same map).
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
