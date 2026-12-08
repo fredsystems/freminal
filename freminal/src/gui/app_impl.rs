@@ -52,7 +52,7 @@ use super::terminal::cursor_appearance::{
 };
 use super::terminal::input::{BroadcastTarget, PaneFocus};
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
-use super::view_state::{self, PaneSizeChange, PasteGuardMode};
+use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
@@ -2539,10 +2539,13 @@ impl freminal_windowing::App for FreminalGui {
             // `pane_layout` below is consumed by many egui-painting loops
             // further down, so convert once here (eagerly) rather than at
             // each of those use sites.
+            //
+            // `tab_layout` itself is kept: the sizing pass below measures
+            // every pane from this same layout, not a re-derived copy.
             let pane_layout: Vec<(panes::PaneId, egui::Rect)> = tab_layout
                 .panes
-                .into_iter()
-                .map(|(id, r)| (id, geometry_interop::rect_to_egui(r)))
+                .iter()
+                .map(|(id, r)| (*id, geometry_interop::rect_to_egui(*r)))
                 .collect();
             let grid_metrics = pane_grid::PaneGridMetrics {
                 logical_char_w,
@@ -3015,7 +3018,7 @@ impl freminal_windowing::App for FreminalGui {
             let present_region_for_panes = std::sync::Arc::clone(&win.present_region);
 
             // Resize overlay: whether any pane's char grid
-            // changed this frame (the debounced-resize check below). Only a
+            // changed this frame (reported by the sizing pass below). Only a
             // trigger — the displayed dimensions are recomputed from the
             // whole window content area after the loop, where `win.tabs` is
             // no longer borrowed. Captured here rather than written straight
@@ -3044,24 +3047,56 @@ impl freminal_windowing::App for FreminalGui {
             // handle, cloned here because the loop below borrows `win.tabs`.
             let history_wake_handle = Arc::clone(&win.repaint_handle);
 
+            // Size every pane before any is drawn: the shown tab's panes are
+            // sent their live resizes, then the panes of hidden tabs are kept
+            // at the size they would have if shown, from the same layout,
+            // central rect, cell metrics and font size so the two cannot
+            // disagree. Nothing hidden is drawn: that half only sends resizes.
+            //
+            // The batch of panes resizing at once is shared by every window.
+            // This window was removed from the map for the frame, so the sum
+            // over the map is exactly the other windows' share.
+            let other_windows_in_flight: usize = self
+                .windows
+                .values()
+                .map(|other| other.hidden_sizing.in_flight_len())
+                .sum();
+            let sizing = hidden_sizing::size_window_panes(
+                &mut win.tabs,
+                &mut win.hidden_sizing,
+                &tab_layout,
+                hidden_sizing::HiddenGeometry {
+                    central_rect,
+                    metrics: grid_metrics,
+                    fonts: hidden_sizing::FontSizes {
+                        base: self.config.font.size,
+                        active: effective,
+                    },
+                },
+                (font_width, font_height),
+                now,
+                other_windows_in_flight,
+            );
+            if sizing.grid == hidden_sizing::ActiveGridChange::Changed {
+                grid_size_changed = true;
+            }
+            if let Some(wake) = sizing.wake {
+                let delay = wake.saturating_duration_since(now);
+                shortest_repaint_delay =
+                    Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
+            }
+
             for (pane_id, pane_rect) in &pane_layout {
-                // Shrink the pane rect slightly to leave room for borders, then
-                // measure the character grid of what is left.
+                // The interior of the pane rect once room is left for the
+                // borders: what the pane draws into.
                 let content_rect = geometry_interop::rect_to_egui(pane_grid::pane_content_rect(
                     geometry_interop::rect_from_egui(*pane_rect),
                     central_rect,
                     pane_multiplicity,
                     border_width,
                 ));
-                let pane_grid::PaneGrid {
-                    cols: pane_width_chars,
-                    rows: pane_height_chars,
-                } = pane_grid::pane_grid(
-                    geometry_interop::rect_from_egui(content_rect),
-                    &grid_metrics,
-                );
 
-                // Look up the pane mutably for resize + render.
+                // Look up the pane mutably for render.
                 let pane_id = *pane_id;
                 let tab = win.tabs.active_tab_mut();
                 let Some(pane) = tab.pane_tree.find_mut(pane_id) else {
@@ -3069,18 +3104,6 @@ impl freminal_windowing::App for FreminalGui {
                     error!("Pane {pane_id} not found in tree during render");
                     continue;
                 };
-
-                // Debounced resize: only send when the char dims or the cell
-                // pixel size changed. A new cell size on an unchanged grid is
-                // sent too: the PTY thread re-derives what each placed image
-                // covers from it. Only a grid change counts toward the resize
-                // overlay.
-                let new_size = (pane_width_chars, pane_height_chars);
-                if pane.send_size_if_changed(new_size, (font_width, font_height))
-                    == PaneSizeChange::Grid
-                {
-                    grid_size_changed = true;
-                }
 
                 // Load this pane's snapshot and sync scroll offset.
                 let pane_snap = pane.arc_swap.load();
@@ -3519,40 +3542,6 @@ impl freminal_windowing::App for FreminalGui {
                     shortest_repaint_delay =
                         Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
                 }
-            }
-
-            // Keep the panes of hidden tabs at the size they would have if
-            // shown. Runs after the active pane loop so a tab that became
-            // active this frame has already been resized live (it leaves the
-            // hidden queue here), and with the same central rect, cell
-            // metrics and font size that loop used, so the two cannot
-            // disagree. Nothing hidden is drawn: this only sends resizes.
-            //
-            // The batch of panes resizing at once is shared by every window.
-            // This window was removed from the map for the frame, so the sum
-            // over the map is exactly the other windows' share.
-            let other_windows_in_flight: usize = self
-                .windows
-                .values()
-                .map(|other| other.hidden_sizing.in_flight_len())
-                .sum();
-            if let Some(wake) = win.hidden_sizing.frame(
-                &mut win.tabs,
-                now,
-                hidden_sizing::HiddenGeometry {
-                    central_rect,
-                    metrics: grid_metrics,
-                    fonts: hidden_sizing::FontSizes {
-                        base: self.config.font.size,
-                        active: effective,
-                    },
-                },
-                (font_width, font_height),
-                other_windows_in_flight,
-            ) {
-                let delay = wake.saturating_duration_since(now);
-                shortest_repaint_delay =
-                    Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
             }
 
             // Resize overlay: show a transient cols×rows HUD only

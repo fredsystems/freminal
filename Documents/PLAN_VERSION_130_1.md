@@ -12540,6 +12540,13 @@ Scope: `app_impl.rs` (`central_body`), `hidden_sizing.rs` or a new `gui/window_s
 tests. What: per D4. Verification: the test fails if hidden sizing runs before the active
 resizes or with another rect.
 
+**Done (2026-12-08).** `hidden_sizing::size_window_panes` (shown tab's resizes, then
+`HiddenSizing::frame`, one `TabPaneLayout` and one `HiddenGeometry`), called once before the
+drawing loop; the hidden-sizing tests drive it instead of a copy of the loop. Five new tests; a
+wrong rect fails four of them. Swapping the two steps fails none: they touch disjoint panes
+(the active tab is never a hidden target), so the order is held by the function's structure and
+not observable. Closes 158.C9.
+
 #### 159.7 — 137.C18: broadcast skips held destinations
 
 Scope: `app_impl.rs` (broadcast target list, extracted into a tested function),
