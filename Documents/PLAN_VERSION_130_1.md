@@ -12524,6 +12524,42 @@ quiet-machine capture covers every change. Adds a `hidden_sizing` bench ID for t
 Same benches as 159.0 on the branch; the `freminal-row-addressing` skill text and
 `DESIGN_DECISIONS.md` (the RowStore section) say the GUI follows the log.
 
+**Results (2026-12-08).** Pass 1 and 2 against the saved `before_159` baseline (7 groups,
+quiet-checked), then an interleaved base (`529b14cd`, `git archive`, own target dir) / head
+(`68b287fe`) re-measure, two passes, base and head alternating:
+
+| Benchmark | Before | After | Change |
+| --- | --- | --- | --- |
+| `bench_build_snapshot/build_snapshot_80x24_clean` | 105.0 ns | 113.2 ns | +7.9% / +8.2% |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean` | 105.1 ns | 113.1 ns | +7.7% / +9.5% |
+| `bench_build_snapshot_command_blocks/clean/0` | 106.5 ns | 116.2 ns | +9.1% / +6.7% |
+| `bench_build_snapshot_command_blocks/clean/500` | 149.7 ns | 156.5 ns | +4.6% / +6.6% |
+| `bench_build_snapshot_command_blocks/clean/10000` | 770.5 ns | 795.3 ns | +3.2% / +7.1% |
+| `bench_build_snapshot_images/clean/0` | 107.3 ns | 116.6 ns | +8.7% / +5.2% |
+| `bench_build_snapshot_images/clean/8` | 210.8 ns | 219.6 ns | +4.2% / +4.5% |
+| `bench_build_snapshot_images/clean/64` | 582.6 ns | 582.5 ns | 0.0% / +0.3% |
+| `buffer_resize/shrink_height/20` | 1.944 ms | 1.889 ms | −2.8% / −1.9% |
+| `buffer_resize/reflow_width_emoji_zwj_flags/40` | 2.435 ms | 2.439 ms | +0.2% / 0.0% |
+| other `buffer_resize` IDs | | | −3.0% to +3.6% |
+| dirty / partial-dirty `bench_build_snapshot*` | | | −5.3% to +3.5% (saved baseline) |
+| `render_terminal_text_snapshot`, `_arcswap` | | | not significant (saved baseline) |
+| `damage_decision` (12 IDs) | | | −2.1% to +5.0% / +2.7% (`drain_window_commands_steady`) |
+| `hidden_sizing` steady / drag / active_grid | | | +4.4% / +0.5% at most |
+| `reflow_full_depth` (9 IDs) | | | −5.6% to +7.3%, no ID over 5% in both passes |
+| `hidden_sizing/follow_reflows/steady/16x4` (new) | — | 864.7 ns | 64 panes, 13.5 ns each |
+
+- The two `buffer_resize` rows over 5% against the morning's saved baseline do not reproduce
+  interleaved against a base build: drift, not this branch.
+- The clean `build_snapshot` rows confirm (+5% to +9.5%, every pass). Attribution: the bench's
+  setup (`set_win_size(80, 24)` on the dummy emulator) reflows once and never acknowledges, so the
+  log keeps one entry and every snapshot clones its `Arc` (an atomic increment and decrement),
+  which the `68b287fe` trim (no `Arc` while the log is empty) cannot remove. Proof: the same head
+  binary with the fixture acknowledging that reflow, as the GUI does on its next frame, measures
+  108.2 / 107.4 ns, +2.7% / +1.6% (one-off experiment, not committed). In production the log
+  is empty once the GUI has acknowledged, so the steady state is the acknowledged case.
+  **Decision pending (maintainer):** accept as is, or change the clean fixtures to acknowledge
+  (a bench-only edit, so it measures the production steady state).
+
 #### 159.5 — 158.C7: first-pane hand-off test
 
 Scope: `freminal/src/gui/layout_ops.rs`, its two callers in `app_impl.rs`. What: the proxy seam
@@ -12630,6 +12666,18 @@ regardless of the throttle. Scheduled: this task, with the final-review fixes.
 corpus and extents, forgets the throttle and the in-flight request; `follow_reflow` calls it on
 `Followed`/`Lost`. A reply already in flight from before the reflow is still accepted for one
 frame (its extent no longer matches, so it is replaced at once); accepted, no discard state added.
+
+#### 159.C5 — One `fuzz-replay` run failed to execute `target/debug/xtask`
+
+Surface: 159.8 branch checks. The first `nix develop .#fuzz --command cargo xtask fuzz-replay` after
+the default-shell checks failed with "could not execute process `target/debug/xtask` (never
+executed) ... No such file or directory", although the binary existed; four later runs (one right
+after, two after the bench capture) passed every target. Likely cause, unconfirmed: the `fuzz` and
+`default` shells share `target/debug/xtask` but not necessarily a toolchain, so one shell rebuilds
+it while the other runs it (ENOENT on exec also fits a missing ELF interpreter). Impact: a
+spurious red branch check. Scope: the lane mechanics, not this task's code. Approach: reproduce by
+alternating the two shells' `cargo xtask` runs; if confirmed, give the fuzz shell its own target
+dir for xtask. Scheduled: the v0.13.1 release sequence, item 1 (lane mechanics into skills).
 
 #### Final review (2026-12-08)
 
