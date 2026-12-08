@@ -778,13 +778,24 @@ parity_shell_has_child() {
 # the workload (typing into a not-yet-ready shell, a crashed btop, a loop that
 # was never entered).
 assert_workload_live() {
-	local workload=$1 shell_pid=$2 phase=$3
+	local workload=$1 shell_pid=$2 phase=$3 run_dir=${4:-}
+	local detail=''
 	case "${workload}" in
 	sparse-row | btop | btop-default | htop | watch | spinner | status-line | \
 		sustained-output | sustained-output-varying | sustained-output-marked | streaming-output)
 		parity_shell_has_child "${shell_pid}" || {
-			printf 'workload %s is not running %s (shell %s has no live child); sample is invalid\n' \
-				"${workload}" "${phase}" "${shell_pid}" >&2
+			# A scripted workload writes a marker as its first action, which
+			# separates "never started" (the sourcing line failed or was not
+			# received) from "started, then exited".
+			if parity_workload_is_scripted "${workload}" && [[ -n ${run_dir} ]]; then
+				if [[ -e "${run_dir}/home/${PARITY_WORKLOAD_STARTED_MARKER}" ]]; then
+					detail='; loop started, then exited'
+				else
+					detail='; loop never started'
+				fi
+			fi
+			printf 'workload %s is not running %s (shell %s has no live child%s); sample is invalid\n' \
+				"${workload}" "${phase}" "${shell_pid}" "${detail}" >&2
 			return 1
 		}
 		;;
@@ -857,6 +868,9 @@ prepare_workload_before_warmup() {
 	idle-blink | idle-steady | pointer) ;;
 	*) parity_focus_guard ;;
 	esac
+	if parity_workload_is_scripted "${workload}"; then
+		parity_verify_shell_home "${LAUNCHED_SHELL_PID}" "${run_dir}"
+	fi
 	case "${workload}" in
 	chrome-blink | chrome-steady)
 		parity_setup_chrome_topology
@@ -900,10 +914,10 @@ capture_one() {
 	if [[ ${terminal} == freminal ]]; then
 		verify_freminal_renderer "${run_dir}"
 	fi
-	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the capture interval"
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the capture interval" "${run_dir}"
 	start_workload_after_warmup "${workload}" "${run_dir}"
 	capture_collectors "${pid}" "${SAMPLE_DURATION}" "${run_dir}" "${workload}"
-	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the capture interval"
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the capture interval" "${run_dir}"
 	append_sample_csv "${csv}" "${repeat}" "${workload}" "${terminal}" "${run_dir}"
 	parity_terminate_tree "${pid}" "${OWNED_START_TIMES[${pid}]}"
 	if [[ ${LAUNCHED_SHELL_PID} != "${pid}" ]]; then
@@ -1016,13 +1030,13 @@ capture_frames_one() {
 	if [[ ${terminal} == freminal ]]; then
 		verify_freminal_renderer "${run_dir}"
 	fi
-	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the frame interval"
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "before the frame interval" "${run_dir}"
 	start_bytes=$(parity_log_size "${log}")
 	start_time=$(date +%s.%N)
 	sleep "${SAMPLE_DURATION}"
 	end_bytes=$(parity_log_size "${log}")
 	end_time=$(date +%s.%N)
-	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the frame interval"
+	assert_workload_live "${workload}" "${LAUNCHED_SHELL_PID}" "at the end of the frame interval" "${run_dir}"
 	wall=$(awk -v a="${start_time}" -v b="${end_time}" 'BEGIN { printf "%.3f", b - a }')
 	counts=$(python3 "${SCRIPT_DIR}/wayland_frames.py" "${log}" "${start_bytes}" "${end_bytes}")
 	printf '%s\n' "${counts}" >"${run_dir}/frame-counts"

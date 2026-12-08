@@ -445,6 +445,7 @@ def steady_samples(
     user: list[float | None] | None = None,
     kernel: list[float | None] | None = None,
     wakeups: list[float | None] | None = None,
+    grids: list[tuple[int, int] | None] | None = None,
 ) -> list[summarize.Sample]:
     """Samples over a 30 s interval, one per repeat."""
     return [
@@ -457,6 +458,8 @@ def steady_samples(
             user_task_clock_ms=user[index - 1] if user else None,
             kernel_task_clock_ms=kernel[index - 1] if kernel else None,
             wakeups=wakeups[index - 1] if wakeups else None,
+            grid_rows=grids[index - 1][0] if grids and grids[index - 1] else None,
+            grid_cols=grids[index - 1][1] if grids and grids[index - 1] else None,
         )
         for index, value in enumerate(task_clock, start=1)
     ]
@@ -567,6 +570,59 @@ class SteadyRowTests(unittest.TestCase):
         )
 
 
+class GridTests(unittest.TestCase):
+    def row(self, grids: list[tuple[int, int] | None]) -> dict[str, object]:
+        samples = steady_samples("w", "ghostty", [300.0] * len(grids), grids=grids)
+        return row_for(summarize.steady_rows(samples, []), "w", "ghostty")
+
+    def test_identical_grids_show_rows_by_cols_and_the_cell_count(self) -> None:
+        row = self.row([(31, 139)] * 3)
+        self.assertEqual(row["grid"], "31x139")
+        self.assertEqual(row["cells"], 31 * 139)
+
+    def test_differing_grids_are_mixed_with_the_median_cell_count(self) -> None:
+        row = self.row([(31, 139), (29, 137), (31, 139)])
+        self.assertEqual(row["grid"], "mixed")
+        self.assertEqual(row["cells"], 31 * 139)
+
+    def test_a_grid_recorded_in_only_some_repeats_ignores_the_blank_ones(self) -> None:
+        row = self.row([None, (29, 123), (29, 123)])
+        self.assertEqual(row["grid"], "29x123")
+        self.assertEqual(row["cells"], 29 * 123)
+
+    def test_no_recorded_grid_is_na(self) -> None:
+        row = self.row([None, None])
+        self.assertEqual(row["grid"], "n/a")
+        self.assertIsNone(row["cells"])
+
+    def test_grid_columns_are_read_from_the_capture_csv(self) -> None:
+        rows = [
+            capture_row(1, "w", "freminal", 600),
+            capture_row(1, "w", "wezterm", 300).replace(",31,124,", ",29,137,"),
+            capture_row(1, "w", "ghostty", 150).replace(",31,124,", ",,,"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            samples = summarize.read_samples(
+                write_csv(directory, "s.csv", CAPTURE_HEADER, rows)
+            )
+        by_terminal = {s.terminal: (s.grid_rows, s.grid_cols) for s in samples}
+        self.assertEqual(
+            by_terminal,
+            {"freminal": (31, 124), "wezterm": (29, 137), "ghostty": (None, None)},
+        )
+
+    def test_table_shows_each_terminals_own_grid(self) -> None:
+        samples = (
+            steady_samples("w", "freminal", [30.0], grids=[(29, 123)])
+            + steady_samples("w", "wezterm", [30.0], grids=[(29, 137)])
+            + steady_samples("w", "ghostty", [30.0], grids=[(31, 139)])
+        )
+        lines = summarize.format_steady_table(summarize.steady_rows(samples, []))
+        self.assertIn("29x123    3567", lines[2])
+        self.assertIn("29x137    3973", lines[3])
+        self.assertIn("31x139    4309", lines[4])
+
+
 class SteadyTableFormatTests(unittest.TestCase):
     def test_table_is_fixed_width_with_na_for_missing_metrics(self) -> None:
         samples = steady_samples(
@@ -576,6 +632,7 @@ class SteadyTableFormatTests(unittest.TestCase):
             user=[150.0] * 3,
             kernel=[30.0] * 3,
             wakeups=[60.0] * 3,
+            grids=[(29, 123)] * 3,
         ) + steady_samples("spinner", "wezterm", [60.0] * 3)
         frames = [frame_count("spinner", "freminal", 30.0, commits=330, buffer_commits=300)]
         lines = summarize.format_steady_table(summarize.steady_rows(samples, frames))
@@ -583,9 +640,9 @@ class SteadyTableFormatTests(unittest.TestCase):
             lines,
             [
                 "steady table: medians across repeats, per wall-second",
-                "workload  terminal     cpu_ms/s    user_ms/s  system_ms/s    wakeups/s     frames/s    commits/s",
-                "spinner   freminal       10.000        5.000        1.000        2.000       10.000       11.000",
-                "spinner   wezterm         2.000          n/a          n/a          n/a          n/a          n/a",
+                "workload  terminal       grid   cells     cpu_ms/s    user_ms/s  system_ms/s    wakeups/s     frames/s    commits/s",
+                "spinner   freminal     29x123    3567       10.000        5.000        1.000        2.000       10.000       11.000",
+                "spinner   wezterm         n/a     n/a        2.000          n/a          n/a          n/a          n/a          n/a",
             ],
         )
 

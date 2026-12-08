@@ -41,6 +41,10 @@ class Sample:
     user_task_clock_ms: float | None = None
     kernel_task_clock_ms: float | None = None
     wakeups: float | None = None
+    # PTY grid the terminal delivered, recorded per sample. Terminals get the
+    # same pixel area but differ in cell metrics, so these differ per terminal.
+    grid_rows: int | None = None
+    grid_cols: int | None = None
 
     @property
     def task_clock_ms_per_second(self) -> float:
@@ -58,6 +62,12 @@ class FrameCount:
     toplevel_buffer_commits: int
     frame_callbacks: int
     all_commits: int
+
+
+def optional_int(row: dict[str, str], key: str) -> int | None:
+    """An integer cell, or None when the column is absent or the cell blank."""
+    value = optional_float(row, key)
+    return None if value is None else int(value)
 
 
 def optional_float(row: dict[str, str], key: str) -> float | None:
@@ -91,6 +101,8 @@ def read_samples(path: Path) -> list[Sample]:
                 user_task_clock_ms=optional_float(row, "user_task_clock_ms"),
                 kernel_task_clock_ms=optional_float(row, "kernel_task_clock_ms"),
                 wakeups=optional_float(row, "wakeups"),
+                grid_rows=optional_int(row, "grid_rows"),
+                grid_cols=optional_int(row, "grid_cols"),
             )
             for row in rows
         ]
@@ -216,6 +228,26 @@ def median_or_none(values: list[float]) -> float | None:
     return statistics.median(values) if values else None
 
 
+def grid_summary(group: list[Sample]) -> tuple[str, float | None]:
+    """The grid label and median cell count across a group's repeats.
+
+    The label is ``ROWSxCOLS`` when every repeat had the same grid, ``mixed``
+    when they differ, and ``n/a`` when none recorded one.
+    """
+    grids = [
+        (s.grid_rows, s.grid_cols)
+        for s in group
+        if s.grid_rows is not None and s.grid_cols is not None
+    ]
+    if not grids:
+        return NOT_AVAILABLE, None
+    cells = statistics.median(rows * cols for rows, cols in grids)
+    if len(set(grids)) == 1:
+        rows, cols = grids[0]
+        return f"{rows}x{cols}", cells
+    return "mixed", cells
+
+
 def steady_rows(
     samples: list[Sample], frames: list[FrameCount]
 ) -> list[dict[str, object]]:
@@ -223,7 +255,9 @@ def steady_rows(
 
     Rates that were not collected (blank cells, or no frame-pass row for the
     workload and terminal) are None. Frames are toplevel commits that followed a
-    buffer attach; commits are all toplevel commits.
+    buffer attach; commits are all toplevel commits. Each row also carries the
+    PTY grid the terminal delivered, because per-cell cost only compares across
+    terminals that drew the same number of cells.
     """
     by_key: dict[tuple[str, str], list[Sample]] = defaultdict(list)
     for sample in samples:
@@ -239,10 +273,13 @@ def steady_rows(
             if not group:
                 continue
             counted = frames_by_key.get((workload, terminal), [])
+            grid, cells = grid_summary(group)
             rows.append(
                 {
                     "workload": workload,
                     "terminal": terminal,
+                    "grid": grid,
+                    "cells": cells,
                     "cpu_ms_per_second": statistics.median(
                         s.task_clock_ms_per_second for s in group
                     ),
@@ -278,6 +315,10 @@ def steady_rows(
     return rows
 
 
+# Widths of the grid ("ROWSxCOLS", "mixed", "n/a") and cell-count columns.
+GRID_WIDTH = 9
+CELLS_WIDTH = 6
+
 STEADY_COLUMNS = (
     ("cpu_ms_per_second", "cpu_ms/s"),
     ("user_ms_per_second", "user_ms/s"),
@@ -291,8 +332,10 @@ STEADY_COLUMNS = (
 def format_steady_table(rows: list[dict[str, object]]) -> list[str]:
     """Fixed-width table lines; a missing metric prints as ``n/a``."""
     workload_width = max([len("workload"), *(len(str(r["workload"])) for r in rows)])
-    header = f"{'workload':<{workload_width}}  {'terminal':<8}" + "".join(
-        f"  {title:>11}" for _, title in STEADY_COLUMNS
+    header = (
+        f"{'workload':<{workload_width}}  {'terminal':<8}  {'grid':>{GRID_WIDTH}}"
+        f"  {'cells':>{CELLS_WIDTH}}"
+        + "".join(f"  {title:>11}" for _, title in STEADY_COLUMNS)
     )
     lines = [
         "steady table: medians across repeats, per wall-second",
@@ -304,8 +347,11 @@ def format_steady_table(rows: list[dict[str, object]]) -> list[str]:
             value = row[key]
             text = NOT_AVAILABLE if value is None else f"{value:.3f}"
             cells.append(f"  {text:>11}")
+        cell_count = row["cells"]
+        cell_text = NOT_AVAILABLE if cell_count is None else f"{cell_count:.0f}"
         lines.append(
             f"{row['workload']!s:<{workload_width}}  {row['terminal']!s:<8}"
+            f"  {row['grid']!s:>{GRID_WIDTH}}  {cell_text:>{CELLS_WIDTH}}"
             + "".join(cells)
         )
     return lines

@@ -232,31 +232,101 @@ parity_marked_command() {
 	printf '%s' "n=0; while :; do n=\$((n + 1)); printf '${PARITY_MARKED_PROMPT_FORMAT}' \"\$n\" \"\$n\" \"\$n\"; seq 1 200; printf '${PARITY_MARKED_FINISH_FORMAT}' \"\$n\"; if ((n % 25)); then sleep 0.02; else sleep 0.15; fi; done"
 }
 
-# The shell line typed for spinner: one cell rewritten at 10 Hz. A carriage
-# return and a single character in turn from `| / - \`, so the screen changes
-# in exactly one cell per update.
-parity_spinner_command() {
-	printf '%s' "while :; do for c in '|' / - '\\'; do printf '\\r%s' \"\$c\"; sleep 0.1; done; done"
+# The spinner and status-line workloads are loops of a few lines. Typing a long
+# line into the terminal under test through wtype risks dropped or reordered
+# keystrokes (and so a broken line that never starts the loop), so each loop is
+# written to a script file in the run's isolated HOME and the shell is only
+# typed one short command that sources it. The script's first action is to
+# create a marker file, so a sample that fails its liveness check can say
+# whether the loop never started or started and then exited.
+readonly PARITY_WORKLOAD_SCRIPT_NAME='w.bash'
+readonly PARITY_WORKLOAD_STARTED_MARKER='workload-started'
+
+# The line typed to start a script-driven workload. HOME is the per-run isolated
+# HOME the runner set for the terminal, so `~` is the directory the script was
+# written to.
+parity_workload_script_command() {
+	printf '. ~/%s' "${PARITY_WORKLOAD_SCRIPT_NAME}"
 }
 
-# Fixed part of the status-line text. The runner pads it with dots to 99
-# characters; the one changing character is the final digit, so the line is
-# exactly 100 characters wide.
+# First statement of every workload script.
+parity_workload_script_header() {
+	printf '%s\n' ": >\"\${HOME}/${PARITY_WORKLOAD_STARTED_MARKER}\""
+}
+
+# spinner: one cell rewritten at 10 Hz. A carriage return and a single character
+# in turn from `| / - \`, so the screen changes in exactly one cell per update.
+parity_spinner_script() {
+	parity_workload_script_header
+	printf '%s\n' \
+		'while :; do' \
+		"	for c in '|' / - '\\'; do" \
+		"		printf '\\r%s' \"\$c\"" \
+		'		sleep 0.1' \
+		'	done' \
+		'done'
+}
+
+# Fixed part of the status-line text. It is padded with dots to 99 characters;
+# the one changing character is the final digit, so the line is exactly 100
+# characters wide.
 readonly PARITY_STATUS_LINE_LABEL='Parity status line:'
 readonly PARITY_STATUS_LINE_FIXED_WIDTH=99
 
-# The shell line typed for status-line: every 0.5 s save the cursor (ESC 7),
-# move to the last row (CSI 999;1 H, which clamps), print the text with a final
-# digit n%10, and restore the cursor (ESC 8) -- the way a status line redraws
-# one row while the cursor stays elsewhere. The escapes are \x1b hex: a bash
-# printf octal escape would swallow the digit that follows (\0337 is one byte).
-parity_status_line_command() {
-	local pad text quoted
+# status-line: every 0.5 s save the cursor (ESC 7), move to the last row
+# (CSI 999;1 H, which clamps), print the text with a final digit n%10, and
+# restore the cursor (ESC 8) -- the way a status line redraws one row while the
+# cursor stays elsewhere. The escapes are \x1b hex: a bash printf octal escape
+# would swallow the digit that follows (\0337 is one byte).
+parity_status_line_script() {
+	local pad text
 	printf -v pad '%*s' "$((PARITY_STATUS_LINE_FIXED_WIDTH - ${#PARITY_STATUS_LINE_LABEL}))" ''
 	text="${PARITY_STATUS_LINE_LABEL}${pad// /.}"
-	# %q quotes for the interactive bash that receives the typed text.
-	printf -v quoted '%q' "${text}"
-	printf '%s' "n=0; while :; do n=\$((n + 1)); printf '\\x1b7\\x1b[999;1H%s%d\\x1b8' ${quoted} \"\$((n % 10))\"; sleep 0.5; done"
+	parity_workload_script_header
+	printf '%s\n' \
+		'n=0' \
+		'while :; do' \
+		"	n=\$((n + 1))" \
+		"	printf '\\x1b7\\x1b[999;1H%s%d\\x1b8' '${text}' \"\$((n % 10))\"" \
+		'	sleep 0.5' \
+		'done'
+}
+
+# True for the workloads whose loop lives in a script file rather than on the
+# typed line.
+parity_workload_is_scripted() {
+	case "$1" in
+	spinner | status-line) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# Write a scripted workload's script into the run's isolated HOME.
+parity_write_workload_script() {
+	local workload=$1 run_dir=$2
+	mkdir -p "${run_dir}/home"
+	case "${workload}" in
+	spinner) parity_spinner_script >"${run_dir}/home/${PARITY_WORKLOAD_SCRIPT_NAME}" ;;
+	status-line) parity_status_line_script >"${run_dir}/home/${PARITY_WORKLOAD_SCRIPT_NAME}" ;;
+	*)
+		printf 'not a scripted workload: %s\n' "${workload}" >&2
+		return 2
+		;;
+	esac
+}
+
+# Fail early, with a clear message, when the shell under test does not see the
+# isolated HOME the script was written to (the sourced `~/w.bash` would not
+# exist). Reads the shell's initial environment from /proc.
+parity_verify_shell_home() {
+	local shell_pid=$1 run_dir=$2 home
+	home=$(tr '\0' '\n' <"/proc/${shell_pid}/environ" 2>/dev/null |
+		sed -n 's/^HOME=//p' | head -n 1)
+	if [[ ${home} != "${run_dir}/home" ]]; then
+		printf 'shell %s has HOME=%s, expected %s; scripted workloads would not find their script\n' \
+			"${shell_pid}" "${home:-<unset>}" "${run_dir}/home" >&2
+		return 1
+	fi
 }
 
 parity_start_workload() {
@@ -301,11 +371,9 @@ parity_start_workload() {
 		printf -v watch_command '%q -n 0.5 date +%%T.%%N' "${watch_bin}"
 		wtype "${watch_command}" -k Return
 		;;
-	spinner)
-		wtype "$(parity_spinner_command)" -k Return
-		;;
-	status-line)
-		wtype "$(parity_status_line_command)" -k Return
+	spinner | status-line)
+		parity_write_workload_script "${workload}" "${run_dir}"
+		wtype "$(parity_workload_script_command)" -k Return
 		;;
 	sustained-output)
 		wtype "while :; do seq 1 200; sleep 0.02; done" -k Return

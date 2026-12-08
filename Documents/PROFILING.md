@@ -402,7 +402,10 @@ allocation, CaskaydiaCove Nerd Font at 12
 points, 1.05 line height, enabled ligatures, opaque background, block cursor,
 no cursor trail, no background image, and no custom shader. Blink and steady
 cursor modes are separate fixtures. Scrollback capacity has headroom above the
-10,000-line scrolling corpus in every terminal.
+10,000-line scrolling corpus in every terminal: 20,000 lines in each (Ghostty
+1.4.0 through `scrollback-limit-lines`, with its byte limit removed so the line
+limit is the only bound; its older `scrollback-limit` key is only accepted
+through a compatibility handler that converts it to bytes).
 
 Hyprland controls geometry. Every test window spawns into the same tiled slot
 with the pointer left at the same position, so outer pixel bounds are stable
@@ -411,9 +414,15 @@ workspace, position, and size tuple and rejects any later sample in that series
 that differs. `stty` against the spawned shell's PTY records each terminal's
 actual grid. CaskaydiaCove's integer-pixel metrics differ by backend, so forcing
 an exact common grid would require unequal font sizes or coarse cell-width
-steps; that is a worse confound than recording the difference. Synthetic
-workloads stay within the common 124x31 region. `btop` remains a product-level
-same-window-size workload and is not claimed to be cell-count-normalized.
+steps; that is a worse confound than recording the difference. The fixtures
+request 124x31, but the grid a terminal actually delivers is whatever fits the
+tile: one recorded run delivered 123x29 (Freminal), 137x29 (WezTerm) and
+139x31 (Ghostty). Synthetic workloads therefore stay within the narrowest grid
+observed rather than a fixed 124x31 region (the 100-character status line and
+the one-cell spinner fit in every observed grid), and the steady summary prints
+each row's grid so a per-cell comparison is visibly qualified. `btop` and `htop`
+remain product-level same-window-size workloads and are not claimed to be
+cell-count-normalized: they fill whatever grid they get.
 
 ### Window-spawn discipline
 
@@ -562,9 +571,10 @@ mixing sequential runs.
 Terminal order rotates by repeat to reduce thermal/order bias. The deterministic
 summary uses seed 125 and 10,000 bootstrap resamples (`summarize.py`, covered
 by `test_summarize.py`; `wayland_frames.py` is covered by
-`test_wayland_frames.py`: `python3 -m unittest
-assets/profiling/parity/test_summarize.py
-assets/profiling/parity/test_wayland_frames.py`). Screening selects work; a
+`test_wayland_frames.py`; the scripted workloads by `test_workloads.py`:
+`python3 -m unittest assets/profiling/parity/test_summarize.py
+assets/profiling/parity/test_wayland_frames.py
+assets/profiling/parity/test_workloads.py`). Screening selects work; a
 material final gap is declared only from confirmation when the paired median
 task-clock delta is at least 0.5 ms per wall-second and its bootstrap 95%
 confidence interval excludes zero. A bootstrap percentile interval over fewer
@@ -590,11 +600,25 @@ fixture shell exactly like the other shell-driven workloads:
   `HOME`/XDG directories keep the operator's `htoprc` out of the run.
 - `watch`: `watch -n 0.5 date +%T.%N`, whose output changes on every refresh.
 - `spinner`: a shell loop rewriting one cell at 10 Hz (a carriage return, then
-  one of `| / - \` in turn, `sleep 0.1`).
+  one of `| / - \` in turn, `sleep 0.1`). Its loop is a script file (see below).
 - `status-line`: every 0.5 s save the cursor (`ESC 7`), move to the last row
   (`CSI 999;1 H`), print a fixed 100-character text whose only changing
   character is a final digit `n % 10`, and restore the cursor (`ESC 8`). The
-  shell, not `wtype`, expands the escapes, as in the other workloads.
+  shell, not `wtype`, expands the escapes, as in the other workloads. Its loop
+  is a script file (see below).
+
+`spinner` and `status-line` do not type their loop. A long line typed through
+`wtype` into the terminal under test can lose or reorder keystrokes, which
+leaves a broken line and no loop (a smoke run lost a Ghostty `status-line`
+sample to a shell with no live child). The runner instead writes the loop to
+`home/w.bash` in the run's isolated `HOME` and types only `. ~/w.bash`. The
+script's first action creates `home/workload-started`; when the liveness check
+fails, its message says `loop never started` (no marker) or `loop started, then
+exited` (marker present). Before typing, the runner also checks from
+`/proc/<shell>/environ` that the shell's `HOME` is that isolated directory. The
+other workloads, including those the earlier published numbers depend on, keep
+their original typed lines. `test_workloads.py` runs each script body for about
+a second and checks the bytes it emits.
 
 All five new workloads and `idle-steady` run with a **steady cursor**. A
 blinking cursor adds a frame at the blink rate in every terminal, which would
@@ -647,8 +671,13 @@ per-workload, per-terminal medians across repeats, per wall-second: `cpu_ms/s`
 (task-clock), `user_ms/s`, `system_ms/s`, `wakeups/s`, `frames/s`
 (`toplevel_buffer_commits / wall_seconds`) and `commits/s`
 (`toplevel_commits / wall_seconds`). A metric that was not collected, or a frame
-row that is missing, prints as `n/a`, never as zero. The table and the paired
-lines are written to `steady-summary.txt`.
+row that is missing, prints as `n/a`, never as zero. Each row also shows the PTY
+`grid` the terminal delivered (`ROWSxCOLS`, or `mixed` when the repeats
+differed) and its `cells` count (median across repeats). Compare per-cell cost
+only between rows with comparable cell counts: `btop` and `htop` fill whatever
+grid they get, so a larger grid costs the peer more (in the recorded run
+Freminal's grid had about 17% fewer cells than Ghostty's). The table and the
+paired lines are written to `steady-summary.txt`.
 
 ### Laptop / other-host capture
 
@@ -752,7 +781,8 @@ what its label says:
 - **Workload liveness.** Shell-driven workloads (`sparse-row`, `btop`,
   `btop-default`, `htop`, `watch`, `spinner`, `status-line`,
   `sustained-output*`, `streaming-output`) must have a live child of the
-  fixture shell both before the interval and at its end. The typing and
+  fixture shell both before the interval and at its end (the scripted
+  workloads add whether their loop ever started to the failure message). The typing and
   scrollback input loops must still be running half a second after they start
   and must reach their deadline.
 - **Focus.** Synthetic input is sent only to the window this run spawned. Every
