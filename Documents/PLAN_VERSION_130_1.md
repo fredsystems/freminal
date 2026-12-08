@@ -11840,6 +11840,9 @@ Manual checks needed before relying on any option:
 because it needs `unsafe` approval. If it does, it sits behind the same probe as the
 non-data-control path.
 
+**Ruling (maintainer, 2026-12-08):** option 1 ships in v0.13.1 as 156.19. Option 2 is
+Task 160 in v0.13.2.
+
 **Process note:** the read-only investigator's `curl` created an empty file in
 `/tmp/opencode`, a breach of its read-only class. It deleted the file at once.
 
@@ -11861,6 +11864,83 @@ non-data-control path.
   - The existing schedule tests stay green.
 - **Verification:** the commands above. The frame counts for `sustained-output` and btop are
   rechecked in 156.17, to catch bursts that now render twice.
+
+**Stopped (2026-12-08): frames rise.** The change was implemented and passed tests, clippy and
+check-windows, but it is not committed.
+
+Frame counts are presented frames, from `WAYLAND_DEBUG`, with frame-profiling builds. The
+workload runs as the window's own command (btop through the harness frame pass). Columns are
+before P3 (156.7 build) and after P3:
+
+| Workload                                 | Before   | After         |
+| ---------------------------------------- | -------- | ------------- |
+| redraw in 2 chunks 3 ms apart, 2/s, 20 s | 40       | 80            |
+| same, chunks 10 ms apart                 | 39       | 78            |
+| sustained-output-varying, 20 s           | 832      | 949 (+14%)    |
+| sustained-output (identical screen), 20 s | 61       | 43            |
+| btop-default, 30 s                       | 31       | 45 (+45%)     |
+
+**What the numbers mean:**
+
+- **Before P3, the 16 ms deferral coalesced.** Each chunked update was one frame, with commits
+  500 ms apart. With P3, the first chunk renders at once and the second 16 ms later.
+- **btop writes its 2 s redraw in more than one chunk** (the 1 s clock is a single write), so
+  it gains a frame on those updates.
+- **The saving and the coalescing are the same timer.** P3's saving is the timer wake. That
+  timer is also what coalesces, so a short coalescing window (`max(now + c, last + 16 ms)`,
+  with c about 4 ms) keeps both the timer wake and the frame count. It would gain only
+  latency (16 ms becomes c).
+
+Decision for the maintainer:
+
+- (a) drop P3;
+- (b) take the coalescing window, for latency only;
+- (c) take P3 as ruled, accepting extra frames for chunked redraws.
+
+#### 156.19 — P2: hybrid clipboard (runs after 156.9)
+
+Maintainer ruling 2026-12-08: option 1 of the 156.8 findings. Option 2, the single shared
+main-thread clipboard, is Task 160 in v0.13.2.
+
+- **Scope:**
+  - `freminal-windowing/src/egui_integration.rs` (how `egui_winit::State` is given its
+    display handle);
+  - a new module in `freminal-windowing` for the protocol check and the display-handle
+    wrapper (`freminal-module-cohesion`);
+  - `Cargo.toml` and `freminal-windowing/Cargo.toml`, only if `wl-clipboard-rs` must become
+    a direct dependency for the probe (it is already in the graph through arboard);
+  - tests;
+  - `Documents/PROFILING.md`, or the clipboard notes, for the manual checklist.
+- **What:**
+  - Once per process on Wayland, check whether the compositor offers a data-control global
+    (`ext-data-control` or `zwlr-data-control`). Use `wl_clipboard_rs::utils` or an
+    equivalent, and no `unsafe`.
+  - When one is offered, give each window's `egui_winit::State` a display-handle wrapper that
+    makes egui-winit skip smithay-clipboard. Copy, paste and PRIMARY then go through arboard
+    and wl-clipboard-rs, and the smithay worker thread is never started.
+  - When none is offered, or the check fails or times out, pass the real handle. GNOME then
+    behaves exactly as today.
+  - X11, macOS and Windows are unchanged.
+  - Log the chosen path once at `info`, with no payload.
+  - Keep the existing cross-window paste workaround (`event_loop.rs`) on the smithay path.
+    On the data-control path, record whether it is still needed.
+- **Tests:**
+  - The path-selection logic, for each probe outcome: present, absent, error and
+    non-Wayland.
+  - The wrapper's display handle makes egui-winit build no smithay clipboard on the
+    data-control path. Assert through egui-winit's observable behaviour, or a seam, not by
+    re-implementing it.
+  - The smithay path receives the real handle.
+- **Verification:**
+  - the commands above;
+  - an attribution run (spinner) showing no `smithay-clipboard` thread and the wakes gone,
+    recorded in the done note;
+  - a manual checklist for the maintainer, on Hyprland now and on GNOME and KDE where
+    available:
+    - copy and paste in a second window;
+    - paste in another application after copying in freminal, with freminal left idle;
+    - middle-click PRIMARY;
+    - copy from an unfocused window (OSC 52).
 
 #### 156.10 — P4: arm the idle compaction tick only when scrollback changed
 
