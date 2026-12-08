@@ -845,6 +845,73 @@ build and use a binary; recorded as such), `PARITY_GPU_PCI`,
 `PARITY_STEADY_DURATION`, `PARITY_STEADY_REPEATS` (for a shortened smoke run) and
 `TMPDIR`.
 
+### Live per-thread reading (own config)
+
+The matched harness runs every terminal on a fixed configuration and window, so
+it cannot say what the Freminal you actually run costs. When a live figure
+disagrees with the harness (for example `btop` showing Freminal at 0.3% of a
+16-thread machine, about 48 ms/s, where the harness measures about 7 ms/s with
+`btop` inside it), use the live reading. It opens no window, builds no Freminal
+and starts no benchmark: it measures the already-running Freminal, with `btop`
+inside it, exactly as you use it.
+
+```sh
+assets/profiling/parity/capture-steady.sh --live-reading [--pid PID] [--seconds N] [OUTPUT_FILE]
+```
+
+`--seconds` defaults to 60. The process is `--pid`, or else the single process
+you own whose executable is `freminal` or `.freminal-wrapped`; with zero or
+several it fails and lists the candidates with their window titles. `--pid`
+accepts any process you own (useful for a self-test) and refuses one owned by
+another user. From a terminal the reading starts five seconds after the
+instructions, so you can switch to the Freminal window; then keep it as you
+normally use it and do not type, click or move the pointer over it. When it ends
+you are asked to type the CPU% `btop` shows for Freminal (free text, may be
+blank; recorded verbatim). The result is `~/freminal-live-<host>-<timestamp>.txt`
+with the usual `==== name ====` sections:
+
+- `system-info` and `quiet-before` / `quiet-after`: the same power, governor and
+  CPU state as the steady capture. The quiet check is a single sample and does
+  not retry, because `btop` and Freminal are deliberately running.
+- `live-state`: the executable path and SHA-256, the command line, the thread
+  count, the child and descendant processes (a proxy for panes and tabs), every
+  configuration layer in effect copied verbatim (`--config` alone if given, else
+  `/etc/freminal/config.toml`, `$XDG_CONFIG_HOME/freminal/config.toml`, then
+  `$FREMINAL_CONFIG`), the effective `cursor.blink` and `cursor.shape` (the
+  built-in defaults, from `CursorConfig::default()`, are `blink = true` and
+  `shape = "block"`), the Hyprland window (size, position, floating, fullscreen,
+  monitor, workspace) with its monitor's resolution, refresh rate and scale, the
+  PTY grid read with `stty -F` on the child shell's pty (`unknown` if it cannot
+  be found), and `btop`'s pid, `update_ms` and `proc_per_core` from the `btop`
+  configuration it is actually using.
+- `live-reading`: from `/proc`, every two seconds, per-thread `utime + stime`
+  ticks and names, the process total, and the all-CPU tick total. It reports, per
+  thread and for the process, ms/s of one core and the share of all CPUs, the
+  process's `btop_equivalent_pct` per interval as min, median and max, the DRM
+  `drm-engine-gfx` delta as GPU ms/s (taken from whichever render node the
+  process holds open; `unavailable`, never zero, when there is none), and
+  voluntary and non-voluntary context switches per thread as a wakeup proxy that
+  needs no `sudo`. A thread that appears mid-reading is attributed in full and a
+  thread that exits is listed, with its unread final ticks shown as unattributed
+  process time. The arithmetic is in `live_reading.py`, tested by
+  `test_live_reading.py` against synthetic `/proc` contents.
+- `pidstat`: the raw per-thread `pidstat -t -u -p PID 2 N/2` output over the
+  same interval, from the pinned nixpkgs `sysstat` (its store path is in the
+  header; it is built, not added to `pins.sh`).
+- `btop-reported-cpu`: what you typed.
+
+To compare with `btop`: `btop`'s default (`proc_per_core = false`) shows the
+process's share of all CPUs, which is `process_share_of_all_cpus_pct`, and the
+report's `btop_equivalent_pct` when the setting is false or unknown. With
+`proc_per_core = true` `btop` multiplies that by the CPU count, and the report
+does the same, so a core's worth reads 100%. Compare the number you typed with
+the min/median/max: `btop` redraws every `update_ms` (2000 by default), so one
+displayed value is one interval's figure and should fall near that range. If it
+does, and the per-thread table shows where the time goes, the difference from the
+harness is in your configuration or window (blinking cursor, cursor trail,
+theme, tabs and panes, a maximised window), which the recorded configuration and
+window state identify.
+
 ### Sample integrity checks
 
 The driver fails a sample, rather than recording a number that does not mean

@@ -14,6 +14,13 @@
 # `--prepare-only` stops after the builds, the preflight and the system-info
 # capture, and opens no window.
 #
+#   assets/profiling/parity/capture-steady.sh --live-reading [--pid PID] [--seconds N] [OUTPUT_FILE]
+#
+# `--live-reading` builds nothing and opens nothing: it measures the Freminal
+# that is already running with `btop` inside it, per thread, for N seconds
+# (default 60), alongside the machine's power and CPU state and Freminal's
+# effective configuration, and writes one result file. See live_reading.py.
+#
 # Environment overrides (all optional):
 #   FREMINAL_FLAKE_REF   flake to build Freminal from (default: this checkout
 #                        at its exact commit); it must name a flake, and the
@@ -42,6 +49,9 @@ readonly QUIET_IDLE_FLOOR=90
 readonly QUIET_BEFORE_ATTEMPTS=6
 readonly QUIET_RETRY_SECONDS=10
 readonly LOG_TAIL_LINES=80
+readonly LIVE_DEFAULT_SECONDS=60
+readonly LIVE_INTERVAL_SECONDS=2
+readonly LIVE_LEAD_IN_SECONDS=5
 # Variables whose values are recorded when the caller set them.
 readonly -a OVERRIDE_VARS=(
 	FREMINAL_FLAKE_REF FREMINAL_BIN PARITY_GPU_PCI PARITY_EXPECTED_RENDERER
@@ -70,21 +80,45 @@ QUIET_IDLE=
 QUIET_VMSTAT=
 QUIET_VERDICT=
 TOOL_PATH=
+LIVE_PID_ARG=
+LIVE_SECONDS=${LIVE_DEFAULT_SECONDS}
+LIVE_PID=
+LIVE_PIDSTAT_PID=
+HYPR_STATE=unavailable
 
 usage() {
 	printf '%s\n' \
 		'usage: capture-steady.sh [--prepare-only] [OUTPUT_FILE]' \
+		'       capture-steady.sh --live-reading [--pid PID] [--seconds N] [OUTPUT_FILE]' \
 		'' \
 		'  --prepare-only  build, verify and run the preflight, then write the result file;' \
 		'                  opens no window' \
-		'  OUTPUT_FILE     result file (default: ~/freminal-steady-<host>-<timestamp>.txt)'
+		'  --live-reading  measure the already-running Freminal (with btop in it) per thread;' \
+		'                  builds no Freminal and opens no window' \
+		'  --pid PID       the process to read (default: the one Freminal you own)' \
+		"  --seconds N     reading length (default: ${LIVE_DEFAULT_SECONDS})" \
+		'  OUTPUT_FILE     result file (default: ~/freminal-steady-<host>-<timestamp>.txt,' \
+		'                  or ~/freminal-live-<host>-<timestamp>.txt for --live-reading)'
 }
 
 parse_args() {
 	local arg
-	for arg in "$@"; do
+	while (($# > 0)); do
+		arg=$1
+		shift
 		case "${arg}" in
 		--prepare-only) MODE=prepare-only ;;
+		--live-reading) MODE=live-reading ;;
+		--pid | --seconds)
+			(($# > 0)) || {
+				printf '%s needs a value\n' "${arg}" >&2
+				exit 2
+			}
+			if [[ ${arg} == --pid ]]; then LIVE_PID_ARG=$1; else LIVE_SECONDS=$1; fi
+			shift
+			;;
+		--pid=*) LIVE_PID_ARG=${arg#--pid=} ;;
+		--seconds=*) LIVE_SECONDS=${arg#--seconds=} ;;
 		-h | --help)
 			usage
 			exit 0
@@ -103,6 +137,20 @@ parse_args() {
 			;;
 		esac
 	done
+	if [[ ${MODE} != live-reading && (-n ${LIVE_PID_ARG} || ${LIVE_SECONDS} != "${LIVE_DEFAULT_SECONDS}") ]]; then
+		printf -- '--pid and --seconds apply only to --live-reading\n' >&2
+		exit 2
+	fi
+	if [[ ${MODE} == live-reading ]]; then
+		[[ ${LIVE_SECONDS} =~ ^[1-9][0-9]*$ ]] || {
+			printf -- '--seconds must be a positive integer: %s\n' "${LIVE_SECONDS}" >&2
+			exit 2
+		}
+		[[ -z ${LIVE_PID_ARG} || ${LIVE_PID_ARG} =~ ^[1-9][0-9]*$ ]] || {
+			printf -- '--pid must be a positive integer: %s\n' "${LIVE_PID_ARG}" >&2
+			exit 2
+		}
+	fi
 }
 
 log() {
@@ -196,40 +244,40 @@ build_freminal() {
 # Pins and runner tools
 # ---------------------------------------------------------------------------
 
+# Realise one pinned attribute and fail unless it builds to the pinned out path.
+verify_pin() {
+	local attr=$1 expected=$2 printed
+	log "Realising pin ${attr} at ${PARITY_NIXPKGS_REV}"
+	printed=$(nix_build "${NIXPKGS_REF}#${attr}") ||
+		fail "nix build of ${NIXPKGS_REF}#${attr} failed"
+	if ! printf '%s\n' "${printed}" | grep -Fxq -- "${expected}"; then
+		fail "pin mismatch for ${attr}: expected ${expected}, built $(printf '%s' "${printed}" | tr '\n' ' ')"
+	fi
+	printf '%s %s verified\n' "${attr}" "${expected}" >>"${RAW_DIR}/pins-verified.txt"
+	log "pin ${attr} verified: ${expected}"
+}
+
 verify_pins() {
-	local attr expected printed
+	local attr expected
 	: >"${RAW_DIR}/pins-verified.txt"
 	while read -r attr expected; do
-		log "Realising pin ${attr} at ${PARITY_NIXPKGS_REV}"
-		printed=$(nix_build "${NIXPKGS_REF}#${attr}") ||
-			fail "nix build of ${NIXPKGS_REF}#${attr} failed"
-		if ! printf '%s\n' "${printed}" | grep -Fxq -- "${expected}"; then
-			fail "pin mismatch for ${attr}: expected ${expected}, built $(printf '%s' "${printed}" | tr '\n' ' ')"
-		fi
-		printf '%s %s verified\n' "${attr}" "${expected}" >>"${RAW_DIR}/pins-verified.txt"
-		log "pin ${attr} verified: ${expected}"
+		verify_pin "${attr}" "${expected}"
 	done < <(parity_pin_table)
 	note pins_verified "all (see pins-verified section)"
 	note nixpkgs_rev "${PARITY_NIXPKGS_REV}"
 }
 
-# Build the tools run-matrix.sh requires, from the pinned nixpkgs revision, and
-# remember their bin directories. hyprctl and sudo come from the system.
-build_runner_tools() {
+# Build nixpkgs attributes from the pinned revision and put their bin
+# directories first on PATH. vmstat for the quiet check comes from the pinned
+# procps (already built as the `watch` pin), not from whatever the host provides.
+build_pinned_tools() {
 	local attr printed path
-	local -a attrs=(perf wtype jq pciutils python3)
 	local -a installables=()
-	if [[ ${GPU_PCI} != none ]]; then
-		attrs+=(amdgpu_top)
-	fi
-	if ! command -v fc-list >/dev/null 2>&1; then
-		attrs+=(fontconfig)
-	fi
-	for attr in "${attrs[@]}"; do
+	for attr in "$@"; do
 		installables+=("${NIXPKGS_REF}#${attr}")
 	done
-	log "Building runner tools: ${attrs[*]}"
-	printed=$(nix_build "${installables[@]}") || fail 'building the runner tools failed'
+	log "Building tools: $*"
+	printed=$(nix_build "${installables[@]}") || fail 'building the tools failed'
 	TOOL_PATH=
 	while read -r path; do
 		if [[ -d ${path}/bin ]]; then
@@ -239,9 +287,19 @@ build_runner_tools() {
 	done <<<"${printed}"
 	PATH="${TOOL_PATH}${PATH}"
 	export PATH
-	# vmstat for the quiet check comes from the pinned procps (already built
-	# as the `watch` pin), not from whatever the host provides.
 	VMSTAT="${PARITY_WATCH_OUT}/bin/vmstat"
+}
+
+# The tools run-matrix.sh requires. hyprctl and sudo come from the system.
+build_runner_tools() {
+	local -a attrs=(perf wtype jq pciutils python3)
+	if [[ ${GPU_PCI} != none ]]; then
+		attrs+=(amdgpu_top)
+	fi
+	if ! command -v fc-list >/dev/null 2>&1; then
+		attrs+=(fontconfig)
+	fi
+	build_pinned_tools "${attrs[@]}"
 }
 
 # ---------------------------------------------------------------------------
@@ -485,6 +543,371 @@ quiet_check() {
 }
 
 # ---------------------------------------------------------------------------
+# Live reading: the Freminal the maintainer already runs, with btop inside it
+# ---------------------------------------------------------------------------
+
+# The live reading needs only nix (for pinned tools) and /proc. A compositor
+# is optional: without one the window section reads unavailable.
+preflight_live() {
+	command -v nix >/dev/null 2>&1 || fail 'nix is required'
+	if command -v hyprctl >/dev/null 2>&1 && hyprctl version >/dev/null 2>&1; then
+		HYPR_STATE=available
+	fi
+	note hyprctl "${HYPR_STATE}"
+}
+
+# Direct children of a process, taken from every thread's children list (the
+# shell is forked by a thread that need not be the main one).
+proc_children() {
+	local file
+	for file in /proc/"$1"/task/*/children; do
+		[[ -r ${file} ]] && tr ' ' '\n' <"${file}"
+	done | grep -v '^$' || true
+}
+
+proc_descendants() {
+	local child
+	while read -r child; do
+		printf '%s\n' "${child}"
+		proc_descendants "${child}"
+	done < <(proc_children "$1")
+}
+
+# One variable of a process's environment.
+proc_environ() {
+	local pid=$1 var=$2
+	tr '\0' '\n' <"/proc/${pid}/environ" 2>/dev/null |
+		awk -v key="${var}" 'index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }' || true
+}
+
+# The value following LONG or SHORT (or LONG=value) in the remaining arguments.
+arg_value() {
+	local long=$1 short=$2 previous='' arg
+	shift 2
+	for arg in "$@"; do
+		if [[ -n ${previous} && (${previous} == "${long}" || ${previous} == "${short}") ]]; then
+			printf '%s\n' "${arg}"
+			return 0
+		fi
+		if [[ ${arg} == "${long}="* ]]; then
+			printf '%s\n' "${arg#"${long}="}"
+			return 0
+		fi
+		previous=${arg}
+	done
+	return 1
+}
+
+# The last value `KEY = value` takes inside the [cursor] table across FILES, in
+# the order given (later layers override earlier ones).
+cursor_value() {
+	local key=$1
+	shift
+	awk -v key="${key}" '
+		FNR == 1 { in_cursor = 0 }
+		/^[[:space:]]*\[/ { in_cursor = ($0 ~ /^[[:space:]]*\[cursor\]/); next }
+		in_cursor && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+			v = $0
+			sub(/^[^=]*=[[:space:]]*/, "", v)
+			sub(/[[:space:]]*#.*$/, "", v)
+			gsub(/"/, "", v)
+			last = v
+		}
+		END { if (last != "") print last }' "$@"
+}
+
+# A `key = value` line of btop's flat config, quotes and case ignored.
+btop_value() {
+	local key=$1 file=$2
+	awk -F= -v key="${key}" '
+		$1 ~ "^[[:space:]]*" key "[[:space:]]*$" {
+			v = $2
+			gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", v)
+			print tolower(v)
+			exit
+		}' "${file}"
+}
+
+# True for processes of the invoking user (the only ones this mode may read).
+owned_by_me() {
+	[[ -d /proc/$1 && $(stat -c %u "/proc/$1" 2>/dev/null) == "$(id -u)" ]]
+}
+
+# Windows of a process, `pid<TAB>title<TAB>class`, from hyprctl.
+hypr_windows() {
+	[[ ${HYPR_STATE} == available ]] || return 0
+	hyprctl clients -j 2>/dev/null |
+		jq -r '.[] | [.pid, .title, .class] | @tsv' 2>/dev/null || true
+}
+
+describe_process() {
+	local pid=$1 exe title
+	exe=$(readlink "/proc/${pid}/exe" 2>/dev/null || printf unknown)
+	title=$(hypr_windows | awk -F'\t' -v pid="${pid}" '$1 == pid { printf "%s\"%s\" (%s)", sep, $2, $3; sep = ", " }')
+	printf '  pid %s  exe %s  windows: %s\n' "${pid}" "${exe}" "${title:-none found}"
+}
+
+# The one Freminal process the invoking user owns. A running freminal is
+# `.freminal-wrapped` (the nix wrapper script execs it) or `freminal`.
+select_live_pid() {
+	local dir pid exe base
+	local -a found=()
+	if [[ -n ${LIVE_PID_ARG} ]]; then
+		[[ -d /proc/${LIVE_PID_ARG} ]] || fail "no such process: ${LIVE_PID_ARG}"
+		owned_by_me "${LIVE_PID_ARG}" || fail "refusing process ${LIVE_PID_ARG}: it is not owned by user $(id -un)"
+		LIVE_PID=${LIVE_PID_ARG}
+		note live_pid_source "--pid"
+		return 0
+	fi
+	for dir in /proc/[0-9]*; do
+		pid=${dir#/proc/}
+		owned_by_me "${pid}" || continue
+		exe=$(readlink "${dir}/exe" 2>/dev/null) || continue
+		base=${exe##*/}
+		base=${base% (deleted)}
+		if [[ ${base} == freminal || ${base} == .freminal-wrapped ]]; then
+			found+=("${pid}")
+		fi
+	done
+	if ((${#found[@]} == 1)); then
+		LIVE_PID=${found[0]}
+		note live_pid_source "the only freminal process owned by $(id -un)"
+		return 0
+	fi
+	log "ERROR: expected exactly one freminal process owned by $(id -un), found ${#found[@]}."
+	for pid in "${found[@]}"; do
+		describe_process "${pid}" | tee -a "${CAPTURE_LOG}"
+	done
+	log 'Pass --pid PID to choose one.'
+	return 1
+}
+
+# Everything about the process and its surroundings that decides what it costs.
+# Never fatal: a missing source reads `unavailable`.
+live_state() {
+	local pid=$1
+	local exe config_arg xdg layer file shell_pid pty grid btop_pid btop_conf update_ms per_core
+	local -a args=() layers=() btop_args=() kids=() all=()
+	local blink shape
+
+	printf '== process ==\n'
+	exe=$(readlink "/proc/${pid}/exe" 2>/dev/null || printf unavailable)
+	printf 'pid=%s\nexe=%s\n' "${pid}" "${exe}"
+	printf 'exe_sha256=%s\n' "$(sha256sum "/proc/${pid}/exe" 2>/dev/null | cut -d' ' -f1)"
+	printf 'cmdline=%s\n' "$(tr '\0' ' ' <"/proc/${pid}/cmdline" 2>/dev/null)"
+	printf 'threads=%s\n' "$(find "/proc/${pid}/task" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)"
+	mapfile -t kids < <(proc_children "${pid}")
+	mapfile -t all < <(proc_descendants "${pid}")
+	printf 'child_processes_direct=%s\n' "${#kids[@]}"
+	printf 'descendant_processes_total=%s\n' "${#all[@]}"
+	printf 'descendants (pid comm), a proxy for panes and tabs:\n'
+	for file in "${all[@]}"; do
+		printf '  %s %s\n' "${file}" "$(tr -d '\n' <"/proc/${file}/comm" 2>/dev/null)"
+	done
+
+	printf '\n== configuration ==\n'
+	mapfile -d '' -t args <"/proc/${pid}/cmdline" 2>/dev/null
+	if config_arg=$(arg_value --config '' "${args[@]:1}"); then
+		layers=("${config_arg}")
+		printf 'config_source=--config on the command line (all other layers skipped)\n'
+	else
+		xdg=$(proc_environ "${pid}" XDG_CONFIG_HOME)
+		if [[ -z ${xdg} || ${xdg} != /* ]]; then
+			xdg="$(proc_environ "${pid}" HOME)"
+			xdg="${xdg:-${HOME}}/.config"
+		fi
+		layers=(/etc/freminal/config.toml "${xdg}/freminal/config.toml")
+		file=$(proc_environ "${pid}" FREMINAL_CONFIG)
+		[[ -n ${file} ]] && layers+=("${file}")
+		printf 'config_source=layered: system, user, FREMINAL_CONFIG (in that order, later wins)\n'
+	fi
+	local -a present=()
+	for layer in "${layers[@]}"; do
+		if [[ -r ${layer} ]]; then
+			present+=("${layer}")
+			printf -- '-- config layer: %s (verbatim) --\n' "${layer}"
+			cat "${layer}"
+			printf -- '-- end of %s --\n' "${layer}"
+		else
+			printf -- '-- config layer: %s: absent --\n' "${layer}"
+		fi
+	done
+	if ((${#present[@]} == 0)); then
+		printf 'config_in_effect=absent / defaults\n'
+	fi
+	blink='' shape=''
+	if ((${#present[@]} > 0)); then
+		blink=$(cursor_value blink "${present[@]}" 2>/dev/null || true)
+		shape=$(cursor_value shape "${present[@]}" 2>/dev/null || true)
+	fi
+	# CursorConfig::default() in freminal-common/src/config.rs: shape = Block, blink = true.
+	printf 'cursor_blink=%s\n' "${blink:-true (not set; the built-in default is true)}"
+	printf 'cursor_shape=%s\n' "${shape:-block (not set; the built-in default is block)}"
+	for layer in "${present[@]}"; do
+		printf 'cursor lines in %s:\n' "${layer}"
+		awk '/^[[:space:]]*\[/ { in_cursor = ($0 ~ /^[[:space:]]*\[cursor\]/); next }
+			in_cursor && /^[[:space:]]*(shape|blink)[[:space:]]*=/ { print "  " $0 }' "${layer}"
+	done
+
+	printf '\n== window ==\n'
+	if [[ ${HYPR_STATE} == available ]]; then
+		hyprctl clients -j 2>/dev/null |
+			jq -r --argjson pid "${pid}" '.[] | select(.pid == $pid) |
+				"window address=\(.address) title=\(.title) class=\(.class)\n  size=\(.size[0])x\(.size[1]) at=\(.at[0]),\(.at[1]) floating=\(.floating) fullscreen=\(.fullscreen) monitor=\(.monitor) workspace=\(.workspace.id) (\(.workspace.name))"' 2>/dev/null
+		hyprctl clients -j 2>/dev/null |
+			jq -r --argjson pid "${pid}" '.[] | select(.pid == $pid) | .monitor' 2>/dev/null |
+			while read -r monitor; do
+				hyprctl monitors -j 2>/dev/null |
+					jq -r --argjson id "${monitor}" '.[] | select(.id == $id) |
+						"monitor \(.name): \(.width)x\(.height)@\(.refreshRate)Hz scale=\(.scale)"' 2>/dev/null
+			done
+		hyprctl clients -j 2>/dev/null | jq -e --argjson pid "${pid}" 'any(.[]; .pid == $pid)' >/dev/null 2>&1 ||
+			printf 'window=none found for this pid\n'
+	else
+		printf 'window=unavailable (hyprctl cannot reach a compositor)\n'
+	fi
+	grid=unknown
+	for shell_pid in "${kids[@]}"; do
+		pty=$(readlink "/proc/${shell_pid}/fd/0" 2>/dev/null || true)
+		if [[ ${pty} == /dev/pts/* ]]; then
+			grid=$(stty -F "${pty}" size 2>/dev/null || printf unknown)
+			grid="${grid} (rows cols, from ${pty} of child ${shell_pid})"
+			break
+		fi
+	done
+	printf 'pty_grid=%s\n' "${grid}"
+
+	printf '\n== btop ==\n'
+	btop_pid=
+	for file in "${all[@]}"; do
+		case "$(tr -d '\n' <"/proc/${file}/comm" 2>/dev/null)" in
+		btop | .btop-wrapped)
+			btop_pid=${file}
+			break
+			;;
+		esac
+	done
+	if [[ -z ${btop_pid} ]]; then
+		printf 'btop_pid=none found among the descendants of %s\n' "${pid}"
+		printf 'btop_proc_per_core=unknown\n'
+		return 0
+	fi
+	mapfile -d '' -t btop_args <"/proc/${btop_pid}/cmdline" 2>/dev/null
+	printf 'btop_pid=%s\nbtop_cmdline=%s\n' "${btop_pid}" "$(tr '\0' ' ' <"/proc/${btop_pid}/cmdline" 2>/dev/null)"
+	if ! btop_conf=$(arg_value --config -c "${btop_args[@]:1}"); then
+		xdg=$(proc_environ "${btop_pid}" XDG_CONFIG_HOME)
+		if [[ -z ${xdg} ]]; then
+			xdg="$(proc_environ "${btop_pid}" HOME)"
+			xdg="${xdg:-${HOME}}/.config"
+		fi
+		btop_conf="${xdg}/btop/btop.conf"
+	fi
+	printf 'btop_config=%s\n' "${btop_conf}"
+	if [[ -r ${btop_conf} ]]; then
+		update_ms=$(btop_value update_ms "${btop_conf}")
+		per_core=$(btop_value proc_per_core "${btop_conf}")
+		printf 'btop_update_ms=%s\n' "${update_ms:-unavailable}"
+		printf 'btop_proc_per_core=%s\n' "${per_core:-unavailable}"
+	else
+		printf 'btop_update_ms=unavailable (config absent; btop then uses its default of 2000)\n'
+		printf 'btop_proc_per_core=unavailable (config absent; btop then uses its default of false)\n'
+	fi
+}
+
+# `yes`, `no` or `unknown`, from the `btop_proc_per_core=` line of live-state.txt.
+live_btop_per_core() {
+	local value
+	value=$(sed -n 's/^btop_proc_per_core=//p' "${RAW_DIR}/live-state.txt" | head -n 1)
+	case "${value}" in
+	true) printf 'yes\n' ;;
+	false) printf 'no\n' ;;
+	unavailable*) printf 'no\n' ;; # config absent: btop's default is false
+	*) printf 'unknown\n' ;;
+	esac
+}
+
+live_instructions() {
+	local seconds=$1
+	printf '%s\n' \
+		'' \
+		"Live reading of pid ${LIVE_PID}: ${seconds} seconds, ${LIVE_INTERVAL_SECONDS}-second intervals." \
+		'Keep the freminal window exactly as you normally use it, with btop running in it.' \
+		'Do not type, click, scroll, resize or move the pointer over it until this finishes.' \
+		'When it ends you will be asked for the CPU% btop shows for freminal.' |
+		tee -a "${CAPTURE_LOG}"
+}
+
+# Sample for LIVE_SECONDS: pidstat per thread and the /proc reader, over the
+# same interval. The /proc reader is the one that computes btop's figure.
+live_sample() {
+	local count status=0
+	count=$(((LIVE_SECONDS + LIVE_INTERVAL_SECONDS - 1) / LIVE_INTERVAL_SECONDS))
+	LC_ALL=C S_TIME_FORMAT=ISO pidstat -t -u -p "${LIVE_PID}" "${LIVE_INTERVAL_SECONDS}" "${count}" \
+		>"${RAW_DIR}/pidstat.txt" 2>&1 &
+	LIVE_PIDSTAT_PID=$!
+	python3 "${SCRIPT_DIR}/live_reading.py" run --pid "${LIVE_PID}" \
+		--seconds "${LIVE_SECONDS}" --interval "${LIVE_INTERVAL_SECONDS}" \
+		--btop-proc-per-core "$(live_btop_per_core)" \
+		--snapshots "${RAW_DIR}/live-snapshots.json" >"${RAW_DIR}/live-reading.txt" 2>>"${CAPTURE_LOG}" ||
+		status=$?
+	wait "${LIVE_PIDSTAT_PID}" || true
+	LIVE_PIDSTAT_PID=
+	return "${status}"
+}
+
+# Free text the maintainer read off btop; recorded verbatim, may be empty.
+ask_btop_reading() {
+	local reply=
+	if [[ -t 0 ]]; then
+		read -r -p "CPU% btop shows for freminal (free text, may be blank): " reply || true
+	else
+		reply='(not asked: stdin is not a terminal)'
+	fi
+	printf '%s\n' "${reply}" >"${RAW_DIR}/btop-reported.txt"
+}
+
+run_live_reading() {
+	local pid_exe
+	PHASE=running
+	log "Reading pid ${LIVE_PID} for ${LIVE_SECONDS} s (no freminal build, no window)."
+	live_instructions "${LIVE_SECONDS}"
+	if [[ -t 0 ]]; then
+		log "Starting in ${LIVE_LEAD_IN_SECONDS} seconds: switch to the freminal window now."
+		sleep "${LIVE_LEAD_IN_SECONDS}"
+	fi
+	quiet_check before "${RAW_DIR}/quiet-before.txt" 1
+	live_sample || fail 'the live reading failed; see the live-reading section'
+	PHASE=finished
+	pid_exe=$(readlink "/proc/${LIVE_PID}/exe" 2>/dev/null || printf 'exited')
+	note live_exe_after "${pid_exe}"
+	ask_btop_reading
+}
+
+main_live() {
+	preflight_live
+	select_live_pid
+	note live_pid "${LIVE_PID}"
+	note live_seconds "${LIVE_SECONDS}"
+	detect_gpu
+	: >"${RAW_DIR}/pins-verified.txt"
+	verify_pin "${PARITY_WATCH_ATTR}" "${PARITY_WATCH_OUT}"
+	build_pinned_tools sysstat python3 jq pciutils
+	note pidstat "$(command -v pidstat || printf unavailable)"
+	note pidstat_version "$(pidstat -V 2>&1 | head -n 1)"
+	(
+		set +e
+		set +o pipefail
+		system_info
+	) >"${RAW_DIR}/system-info.txt"
+	(
+		set +e
+		set +o pipefail
+		live_state "${LIVE_PID}"
+	) >"${RAW_DIR}/live-state.txt"
+	run_live_reading
+}
+
+# ---------------------------------------------------------------------------
 # Result file
 # ---------------------------------------------------------------------------
 
@@ -511,12 +934,22 @@ write_result() {
 	note finished_at "$(date --iso-8601=seconds)"
 	mkdir -p "$(dirname -- "${out}")"
 	{
-		printf 'freminal steady-workload parity capture\n'
+		if [[ ${MODE} == live-reading ]]; then
+			printf 'freminal live per-thread reading\n'
+		else
+			printf 'freminal steady-workload parity capture\n'
+		fi
 		section capture-header "${HEADER_FILE}"
 		section pins-verified "${RAW_DIR}/pins-verified.txt"
 		section system-info "${RAW_DIR}/system-info.txt"
 		section quiet-before "${RAW_DIR}/quiet-before.txt"
-		if [[ ${MODE} == prepare-only ]]; then
+		if [[ ${MODE} == live-reading ]]; then
+			section live-state "${RAW_DIR}/live-state.txt"
+			section live-reading "${RAW_DIR}/live-reading.txt"
+			section pidstat "${RAW_DIR}/pidstat.txt"
+			section btop-reported-cpu "${RAW_DIR}/btop-reported.txt"
+			section quiet-after "${RAW_DIR}/quiet-after.txt"
+		elif [[ ${MODE} == prepare-only ]]; then
 			section prepare-only
 			printf 'no window was opened and no measurement was taken\n'
 		else
@@ -550,6 +983,11 @@ finalize() {
 	local status=$?
 	trap - EXIT
 	set +e
+	# A pidstat still running means the reading was interrupted.
+	if [[ -n ${LIVE_PIDSTAT_PID} ]]; then
+		kill "${LIVE_PIDSTAT_PID}" 2>/dev/null
+		wait "${LIVE_PIDSTAT_PID}" 2>/dev/null
+	fi
 	# After any run that started, whether it finished or was interrupted.
 	if [[ (${PHASE} == running || ${PHASE} == finished) && ! -e ${RAW_DIR}/quiet-after.txt ]]; then
 		quiet_check after "${RAW_DIR}/quiet-after.txt"
@@ -597,8 +1035,13 @@ main() {
 	cd "${ROOT}"
 	HOST=$(uname -n)
 	STAMP=$(date +%Y%m%d-%H%M%S)
-	RAW_DIR="${TMPDIR:-/tmp}/freminal-steady-${HOST}-${STAMP}"
-	: "${OUTPUT_FILE:=${HOME}/freminal-steady-${HOST}-${STAMP}.txt}"
+	if [[ ${MODE} == live-reading ]]; then
+		RAW_DIR="${TMPDIR:-/tmp}/freminal-live-${HOST}-${STAMP}"
+		: "${OUTPUT_FILE:=${HOME}/freminal-live-${HOST}-${STAMP}.txt}"
+	else
+		RAW_DIR="${TMPDIR:-/tmp}/freminal-steady-${HOST}-${STAMP}"
+		: "${OUTPUT_FILE:=${HOME}/freminal-steady-${HOST}-${STAMP}.txt}"
+	fi
 	mkdir -p "${RAW_DIR}"
 	CAPTURE_LOG="${RAW_DIR}/capture.log"
 	HEADER_FILE="${RAW_DIR}/capture-header.txt"
@@ -613,6 +1056,12 @@ main() {
 	note raw_dir "${RAW_DIR}"
 	note result_file "${OUTPUT_FILE}"
 	record_overrides
+
+	if [[ ${MODE} == live-reading ]]; then
+		note script_commit "$(git -C "${ROOT}" rev-parse HEAD)"
+		main_live
+		return
+	fi
 	record_worktree_state
 
 	preflight_session
