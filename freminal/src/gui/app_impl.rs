@@ -15,6 +15,7 @@ use freminal_common::send_or_log;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::io::InputEvent;
+use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::{GlContextState, WindowId};
 use tracing::{debug, error, trace, warn};
 
@@ -51,7 +52,7 @@ use super::terminal::cursor_appearance::{
     cursor_focus, resolve_cursor_appearance,
 };
 use super::terminal::input::{BroadcastTarget, PaneFocus, broadcast_targets};
-use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
+use super::terminal::{FreminalTerminalWidget, PaneRenderCache, SplitBorderHover};
 use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
@@ -184,6 +185,88 @@ fn os_prefers_dark(ctx: &egui::Context) -> bool {
 /// `inputs.focus` with the shared `cursor_focus`.
 fn cursor_wants_blink_wake(inputs: &CursorAppearanceInputs) -> bool {
     cursor_blink_wants_repaint(&resolve_cursor_appearance(inputs), inputs.focus)
+}
+
+/// How often a focused, visible, blink-style cursor needs a frame.
+const CURSOR_BLINK_WAKE_PERIOD: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether the cursor-blink gate held back a periodic wake this frame.
+///
+/// A diagnostic only (`FrameStats::blink_wake_suppressed`): it never changes
+/// what is scheduled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlinkWakeGate {
+    /// A blink-style cursor sat on the active pane over unchanged content,
+    /// with no blinking text, but the cursor is not blinking on screen
+    /// (hidden by DECTCEM or echo-off, or not focused), so the ~500 ms wake
+    /// a blink *style* alone would once have scheduled was not requested.
+    Suppressed,
+    /// Any other frame.
+    NotSuppressed,
+}
+
+/// What one pane asks of the frame scheduler after a frame drew it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PaneRepaintNeed {
+    /// The soonest the pane needs another frame for something that changes
+    /// with time on its own: the text-blink tick, else the cursor-blink
+    /// period. `None` when nothing in the pane animates by itself.
+    ///
+    /// A snapshot the pane has not drawn before is deliberately not a reason
+    /// for a delay. The PTY thread requests a wake with every snapshot it
+    /// publishes, and that wake arrives after any frame already running, so
+    /// a snapshot published mid-frame is drawn by the frame that wake
+    /// causes. A second frame asked for here would re-draw the snapshot the
+    /// first one just drew and resolve to no damage.
+    delay: Option<std::time::Duration>,
+    blink_wake: BlinkWakeGate,
+}
+
+/// Observe `snapshot` for `render_cache`'s pane and decide what the pane asks
+/// of the scheduler: the periodic wakes of a blinking cursor and of blinking
+/// text.
+///
+/// Observes the snapshot's row epochs exactly once per pane per frame; only
+/// the [`BlinkWakeGate`] diagnostic reads the result (whether the content is
+/// new), because content changes are scheduled by the PTY thread, not here.
+/// Comparing epoch values rather than the `Arc` pointer keeps a
+/// byte-identical re-flatten in a fresh `Arc` (a cursor-blink repaint) from
+/// counting as new.
+fn pane_repaint_need(
+    render_cache: &mut PaneRenderCache,
+    snapshot: &TerminalSnapshot,
+    cursor: &CursorAppearanceInputs,
+    pane: PaneFocus,
+) -> PaneRepaintNeed {
+    let is_new_snapshot = render_cache.observe_row_epochs(&snapshot.row_epochs);
+    let cursor_blinks = cursor_wants_blink_wake(cursor);
+
+    let delay = if snapshot.has_blinking_text {
+        Some(view_state::TEXT_BLINK_TICK_DURATION)
+    } else if cursor_blinks {
+        Some(CURSOR_BLINK_WAKE_PERIOD)
+    } else {
+        None
+    };
+
+    let blink_style = matches!(
+        cursor.style,
+        freminal_common::cursor::CursorVisualStyle::BlockCursorBlink
+            | freminal_common::cursor::CursorVisualStyle::UnderlineCursorBlink
+            | freminal_common::cursor::CursorVisualStyle::VerticalLineCursorBlink,
+    );
+    let blink_wake = if pane == PaneFocus::Active
+        && !is_new_snapshot
+        && !snapshot.has_blinking_text
+        && !cursor_blinks
+        && blink_style
+    {
+        BlinkWakeGate::Suppressed
+    } else {
+        BlinkWakeGate::NotSuppressed
+    };
+
+    PaneRepaintNeed { delay, blink_wake }
 }
 
 /// Whether pointer motion this frame must force a full present.
@@ -3095,41 +3178,6 @@ impl freminal_windowing::App for FreminalGui {
                     pane.view_state.scroll_offset = pane_snap.scroll_offset;
                 }
 
-                // First-observation gate.
-                //
-                // The PTY thread publishes a new `Arc<TerminalSnapshot>` only
-                // when real output arrives (a few times/sec under a settled
-                // full-screen TUI like btop), but this `update()` runs every
-                // frame (~60fps) and re-reads whatever snapshot is currently
-                // published.
-                //
-                // Compare the current `row_epochs` `Arc` against the one
-                // observed last frame: `is_new_snapshot` is `true` only on the
-                // first frame a genuinely-new snapshot's row_epochs differ
-                // from the previous observation. We update the cache
-                // unconditionally (every frame, before the widget draws) —
-                // distinct from `last_rendered_row_epochs`, which the widget
-                // updates only on a full rebuild. Missing a real update is
-                // impossible: every `build_snapshot` in the PTY thread is
-                // paired with its own `request_repaint_after` (min-merged into
-                // the wake schedule), so a new snapshot always gets at least
-                // one wake independent of this gate; the gate only suppresses
-                // the redundant self-scheduled repaints of already-drawn
-                // content.
-                //
-                // This compares `row_epochs` values rather than using an
-                // `Arc::ptr_eq` test on `visible_chars`. The
-                // pointer test reported "new" for a byte-identical re-flatten
-                // in a fresh `Arc` (e.g. a cursor-blink repaint), which
-                // re-armed a 16ms wake for pixels that were not changing;
-                // comparing epoch values suppresses that too. A skipped
-                // (`skip_draw`) frame cannot desync this from the rebuild
-                // decision either — see this method's `is_new_snapshot`
-                // caller and `PaneRenderCache::observe_row_epochs`'s doc
-                // comment for why repaint scheduling is independent of the
-                // vertex-rebuild trigger.
-                let is_new_snapshot = pane.render_cache.observe_row_epochs(&pane_snap.row_epochs);
-
                 // OSC 1338 HISTFILE reload trigger.  When the
                 // shell-integration scripts publish a new HISTFILE path
                 // through `OSC 1338 ; HISTFILE=<path> ST`, the snapshot's
@@ -3187,6 +3235,37 @@ impl freminal_windowing::App for FreminalGui {
                 let is_echo_off = self.config.security.password_indicator
                     && pane.echo_off.load(std::sync::atomic::Ordering::Relaxed);
                 let is_active = pane_id == active_pane_id;
+
+                // What this pane asks the scheduler for.
+                //
+                // The PTY thread publishes a new `Arc<TerminalSnapshot>` only
+                // when real output arrives (a few times/sec under a settled
+                // full-screen TUI like btop), but this `update()` runs every
+                // frame and re-reads whatever snapshot is currently published.
+                // Missing a real update is impossible without any wake from
+                // here: every `build_snapshot` in the PTY thread that changes
+                // what is drawn is paired with its own `request_repaint_after`
+                // (min-merged into the wake schedule after any frame already
+                // running), so a new snapshot always gets a frame that draws
+                // it. This only asks for the periodic wakes of a blinking
+                // cursor or blinking text.
+                let pane_focus = if is_active {
+                    PaneFocus::Active
+                } else {
+                    PaneFocus::Inactive
+                };
+                let repaint_need = pane_repaint_need(
+                    &mut pane.render_cache,
+                    &pane_snap,
+                    &CursorAppearanceInputs {
+                        snapshot_visible: CursorVisibility::from_bool(pane_snap.show_cursor),
+                        echo: EchoState::from_echo_off(is_echo_off),
+                        focus: cursor_focus(pane_focus, WindowFocus::from_bool(window_focused)),
+                        style: pane_snap.cursor_visual_style.clone(),
+                        unfocused_style: self.config.cursor.unfocused_style,
+                    },
+                    pane_focus,
+                );
 
                 // Broadcast input: only the active pane fans out its
                 // keyboard input, and only to the *other* panes. Non-active
@@ -3439,7 +3518,7 @@ impl freminal_windowing::App for FreminalGui {
                     }
                 }
 
-                // Determine repaint delay for this pane.
+                // Fold this pane's repaint delay into the frame's.
                 //
                 // A blink-style cursor only needs the periodic ~500ms wake
                 // when the cursor is ACTUALLY on screen — i.e. exactly the
@@ -3467,61 +3546,14 @@ impl freminal_windowing::App for FreminalGui {
                 // passed through for fidelity with the drawing side, but the
                 // wake decision never depends on it: every non-`Focused`
                 // focus is steady whatever the style.
-                let cursor_blink_wants_repaint = cursor_wants_blink_wake(&CursorAppearanceInputs {
-                    snapshot_visible: CursorVisibility::from_bool(pane_snap.show_cursor),
-                    echo: EchoState::from_echo_off(is_echo_off),
-                    focus: cursor_focus(
-                        if is_active {
-                            PaneFocus::Active
-                        } else {
-                            PaneFocus::Inactive
-                        },
-                        WindowFocus::from_bool(window_focused),
-                    ),
-                    style: pane_snap.cursor_visual_style.clone(),
-                    unfocused_style: self.config.cursor.unfocused_style,
-                });
-                // Honour a content change only on the first observation of a
-                // genuinely-new snapshot. Re-reading the
-                // same published `Arc` on a later frame sees the same
-                // (byte-identical) pixels, so scheduling another content
-                // repaint buys nothing and only perpetuates the 60fps wake.
-                // `is_new_snapshot` (a `row_epochs` value comparison) already IS the content-changed signal, so there is
-                // nothing further to AND it against.
-                let content_wants_repaint = is_new_snapshot;
-                // Diagnostic: count the ~2Hz phantom wakes the `show_cursor`
-                // gate now suppresses — a blink-STYLE cursor on the active
-                // pane, content unchanged, no blinking text, but the cursor
-                // is actually hidden (DECTCEM / echo-off), so the old code
-                // would have scheduled a 500ms wake and the new code does not.
-                // Uses `content_wants_repaint` (the gated signal actually
-                // driving scheduling) rather than the raw sticky flag so the
-                // counter tracks the real scheduling decision.
-                if is_active
-                    && !content_wants_repaint
-                    && !pane_snap.has_blinking_text
-                    && !cursor_blink_wants_repaint
-                    && matches!(
-                        pane_snap.cursor_visual_style,
-                        freminal_common::cursor::CursorVisualStyle::BlockCursorBlink
-                            | freminal_common::cursor::CursorVisualStyle::UnderlineCursorBlink
-                            | freminal_common::cursor::CursorVisualStyle::VerticalLineCursorBlink,
-                    )
-                {
+                //
+                // `pane_repaint_need` applied all of that before the pane was
+                // drawn; this folds its answer into the frame's delay.
+                if repaint_need.blink_wake == BlinkWakeGate::Suppressed {
                     win.frame_stats.blink_wake_suppressed =
                         win.frame_stats.blink_wake_suppressed.saturating_add(1);
                 }
-                if content_wants_repaint
-                    || cursor_blink_wants_repaint
-                    || pane_snap.has_blinking_text
-                {
-                    let delay = if content_wants_repaint {
-                        std::time::Duration::from_millis(16)
-                    } else if pane_snap.has_blinking_text {
-                        view_state::TEXT_BLINK_TICK_DURATION
-                    } else {
-                        std::time::Duration::from_millis(500)
-                    };
+                if let Some(delay) = repaint_need.delay {
                     shortest_repaint_delay =
                         Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
                 }
@@ -6482,6 +6514,200 @@ mod tests {
             !small_hovered,
             "expected the dedicated-layer scheme to reproduce the cross-layer \
              hidden-widget blocker (this pins down WHY that approach was reverted)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod pane_repaint_need_tests {
+    //! What a pane asks the frame scheduler for after a frame draws it.
+    //!
+    //! A snapshot the pane has not drawn before is never a reason for a
+    //! delay: the PTY thread's own wake already pairs every published snapshot
+    //! with a frame. Only a blinking cursor, blinking text, or an in-frame
+    //! animation (the cursor trail among them) schedule a further frame.
+
+    use super::{BlinkWakeGate, CURSOR_BLINK_WAKE_PERIOD, PaneRepaintNeed, pane_repaint_need};
+    use crate::gui::frame_drain::WindowFocus;
+    use crate::gui::terminal::PaneRenderCache;
+    use crate::gui::terminal::cursor_appearance::{
+        CursorAppearanceInputs, CursorVisibility, EchoState, cursor_focus,
+    };
+    use crate::gui::terminal::input::PaneFocus;
+    use crate::gui::test_support::ShowHarness;
+    use crate::gui::view_state::TEXT_BLINK_TICK_DURATION;
+    use freminal_common::config::UnfocusedCursorStyle;
+    use freminal_common::cursor::CursorVisualStyle;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A snapshot whose rows carry `epochs`, with a shown cursor of `style`.
+    fn snapshot(epochs: &[u64], style: CursorVisualStyle) -> TerminalSnapshot {
+        let mut snapshot = TerminalSnapshot::empty();
+        snapshot.row_epochs = Arc::from(epochs);
+        snapshot.show_cursor = true;
+        snapshot.cursor_visual_style = style;
+        snapshot
+    }
+
+    /// What the scheduler gate sees for `snapshot` on a pane with `pane`
+    /// focus in a focused window, as the frame builds it.
+    fn cursor_for(
+        snapshot: &TerminalSnapshot,
+        echo: EchoState,
+        pane: PaneFocus,
+    ) -> CursorAppearanceInputs {
+        CursorAppearanceInputs {
+            snapshot_visible: CursorVisibility::from_bool(snapshot.show_cursor),
+            echo,
+            focus: cursor_focus(pane, WindowFocus::Focused),
+            style: snapshot.cursor_visual_style.clone(),
+            unfocused_style: UnfocusedCursorStyle::Hollow,
+        }
+    }
+
+    /// One frame's decision for the active pane.
+    fn need(cache: &mut PaneRenderCache, snapshot: &TerminalSnapshot) -> PaneRepaintNeed {
+        pane_repaint_need(
+            cache,
+            snapshot,
+            &cursor_for(snapshot, EchoState::Normal, PaneFocus::Active),
+            PaneFocus::Active,
+        )
+    }
+
+    #[test]
+    fn a_new_snapshot_with_nothing_animating_requests_no_delay() {
+        let mut cache = PaneRenderCache::new();
+        let steady = CursorVisualStyle::BlockCursorSteady;
+
+        // The first observation, and each later one that carries different
+        // row content, is a "new snapshot". None of them asks for a delay.
+        for epochs in [&[1_u64, 1][..], &[1, 2], &[3, 2], &[3, 2, 9]] {
+            let drawn = snapshot(epochs, steady.clone());
+            let need = need(&mut cache, &drawn);
+            assert_eq!(need.delay, None, "epochs {epochs:?}");
+            assert_eq!(need.blink_wake, BlinkWakeGate::NotSuppressed);
+        }
+    }
+
+    #[test]
+    fn re_reading_an_unchanged_snapshot_requests_no_delay() {
+        let mut cache = PaneRenderCache::new();
+        let drawn = snapshot(&[1, 2], CursorVisualStyle::BlockCursorSteady);
+
+        for _ in 0..3 {
+            assert_eq!(need(&mut cache, &drawn).delay, None);
+        }
+    }
+
+    #[test]
+    fn a_focused_blinking_cursor_requests_its_period_on_every_frame() {
+        let mut cache = PaneRenderCache::new();
+        let blinking = snapshot(&[1, 2], CursorVisualStyle::BlockCursorBlink);
+
+        // The first frame observes a new snapshot; the later ones re-read it.
+        // The cursor's period is requested either way.
+        for _ in 0..3 {
+            let need = need(&mut cache, &blinking);
+            assert_eq!(need.delay, Some(CURSOR_BLINK_WAKE_PERIOD));
+            assert_eq!(need.blink_wake, BlinkWakeGate::NotSuppressed);
+        }
+        assert_eq!(CURSOR_BLINK_WAKE_PERIOD, Duration::from_millis(500));
+    }
+
+    #[test]
+    fn blinking_text_requests_the_text_blink_tick_and_wins_over_the_cursor() {
+        let mut cache = PaneRenderCache::new();
+        for style in [
+            CursorVisualStyle::BlockCursorSteady,
+            CursorVisualStyle::BlockCursorBlink,
+        ] {
+            let mut text = snapshot(&[1, 2], style);
+            text.has_blinking_text = true;
+
+            // Once as a new snapshot and once re-read.
+            for _ in 0..2 {
+                assert_eq!(
+                    need(&mut cache, &text).delay,
+                    Some(TEXT_BLINK_TICK_DURATION)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_blinking_cursor_requests_nothing_and_is_counted_only_over_unchanged_content() {
+        let mut cache = PaneRenderCache::new();
+        let mut hidden = snapshot(&[1, 2], CursorVisualStyle::BlockCursorBlink);
+        hidden.show_cursor = false;
+
+        // New content: no delay, and the diagnostic does not count it.
+        let first = need(&mut cache, &hidden);
+        assert_eq!(first.delay, None);
+        assert_eq!(first.blink_wake, BlinkWakeGate::NotSuppressed);
+
+        // The same content re-read: the wake a blink style alone would have
+        // scheduled is the one the gate held back.
+        let again = need(&mut cache, &hidden);
+        assert_eq!(again.delay, None);
+        assert_eq!(again.blink_wake, BlinkWakeGate::Suppressed);
+    }
+
+    #[test]
+    fn the_blink_wake_diagnostic_counts_only_the_active_pane() {
+        let mut cache = PaneRenderCache::new();
+        let mut hidden = snapshot(&[1, 2], CursorVisualStyle::BlockCursorBlink);
+        hidden.show_cursor = false;
+
+        for _ in 0..2 {
+            let need = pane_repaint_need(
+                &mut cache,
+                &hidden,
+                &cursor_for(&hidden, EchoState::Normal, PaneFocus::Inactive),
+                PaneFocus::Inactive,
+            );
+            assert_eq!(need.blink_wake, BlinkWakeGate::NotSuppressed);
+        }
+    }
+
+    #[test]
+    fn echo_off_suppresses_the_cursor_wake_like_a_hidden_cursor() {
+        let mut cache = PaneRenderCache::new();
+        let blinking = snapshot(&[1, 2], CursorVisualStyle::UnderlineCursorBlink);
+        let echo_off = |cache: &mut PaneRenderCache| {
+            pane_repaint_need(
+                cache,
+                &blinking,
+                &cursor_for(&blinking, EchoState::EchoOff, PaneFocus::Active),
+                PaneFocus::Active,
+            )
+        };
+
+        assert_eq!(echo_off(&mut cache).delay, None);
+        assert_eq!(echo_off(&mut cache).blink_wake, BlinkWakeGate::Suppressed);
+    }
+
+    /// The cursor trail asks for its next frame from inside the pane's draw,
+    /// not from the decision above, so a new snapshot's removal must leave it.
+    #[test]
+    fn a_cursor_trail_in_flight_still_requests_the_next_frame() {
+        let mut harness = ShowHarness::new();
+        harness.widget.set_cursor_trail_preview(true, 250);
+
+        let first = harness.feed(b"\x1b[3;4H");
+        harness.show_frame(&first, Vec::new());
+        // The first frame has no earlier position to glide from.
+        let _ = harness.cache.take_pending_repaint_delay();
+
+        let moved = harness.feed(b"\x1b[9;30H");
+        harness.show_frame(&moved, Vec::new());
+
+        assert_eq!(
+            harness.cache.take_pending_repaint_delay(),
+            Some(Duration::from_millis(16)),
+            "a gliding cursor needs a frame every 16 ms until it arrives"
         );
     }
 }

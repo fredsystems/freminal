@@ -2092,10 +2092,12 @@ impl PaneRenderCache {
     /// see this field's doc comment).
     ///
     /// Always updates the stored `Arc` (a cheap refcount bump), so it must be
-    /// called exactly once per pane per frame, before the content-driven
-    /// repaint decision. `last_observed_row_epochs` is `pub(super)`
-    /// (render-pipeline internal); this narrow accessor lets `app_impl.rs`'s
-    /// repaint scheduler consult it without widening the field's visibility,
+    /// called exactly once per pane per frame, before the pane is drawn. Only
+    /// the scheduler's cursor-blink wake diagnostic reads the result: content
+    /// changes get their frame from the PTY thread's own wake.
+    /// `last_observed_row_epochs` is `pub(super)` (render-pipeline internal);
+    /// this narrow accessor lets `app_impl.rs`'s repaint scheduler consult it
+    /// without widening the field's visibility,
     /// mirroring [`Self::hover_tooltip_active`].
     pub(crate) fn observe_row_epochs(&mut self, row_epochs: &Arc<[u64]>) -> bool {
         let is_new = self

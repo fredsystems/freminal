@@ -11732,6 +11732,20 @@ Steady harness, run unattended (`capture-steady.sh --unattended`, script `d53cd0
 - **Verification:** the commands above, plus one attribution run (`frame-profiling`, the
   spinner) showing no `FrameDamage::None` follow-up frames, recorded in the done note.
 
+**Done.** The per-pane repaint decision is now `pane_repaint_need`, which asks only for the
+text-blink tick and the cursor-blink period. The `BlinkWakeGate` diagnostic keeps its
+condition.
+
+- **Wake-pairing audit:** every snapshot publish goes through `post_event` and
+  `request_repaint_after`. Inputs that change nothing visible leave `row_epochs` unchanged.
+  A mid-frame publish is drawn by the next wake.
+- **Tests:** 8 new, and 6 of them fail with the old content term restored. The trail test
+  goes through `ShowHarness`.
+- **Attribution (spinner, frame-profiling build):** 600 frames drawn, 0 `FrameDamage::None`.
+  That is about 10 frames/s for 10 updates/s. Process user instructions over 20 s were
+  101 M.
+- **btop (156.C3 check):** two 40 s harness frame passes gave one frame per update.
+
 #### 156.8 — P2 investigation: clipboard without the per-event worker wakes (READ-ONLY plus throwaway prototypes)
 
 - **Scope:**
@@ -11968,6 +11982,34 @@ scheduled.
   - **Verification:** a test that inserts past the cap and checks the size stays bounded, and
     the shaping benchmarks unchanged.
   - **Scheduled:** Task 156 Phase 2, with P6 (the same map).
+- **156.C3 — btop sometimes draws two frames per update.** Surface: the 156.6 baseline, where
+  btop ran at 1.87 frames/s against Phase 1's 1.0. Attribution (2026-12-08):
+  - **It is not Tasks 136 or 159.** In the harness's own frame pass (window floated to
+    31x124, `WAYLAND_DEBUG`), frame-profiling builds of `bbf29683` (before Task 136) and
+    `7e2e1f8f` (after both) each present exactly 30 frames in 30 s. The baseline's own
+    Nix binary, re-run twice the same way, also presents 30 and 30.
+  - **What the baseline recorded instead.** Its Wayland log shows two presented frames per
+    btop update, exactly 16 ms apart (`0.016 / 0.984 s` gaps). They switched back to one
+    frame per update for the last three updates.
+  - **btop writes once per update.** `strace` of btop at 124x31 shows one 104-byte write per
+    second (its clock). So the second frame is not a second chunk of output.
+  - **What the second frame is.** It is the 16 ms follow-up repaint that P1 removes. In that
+    run it presented, with damage, where it normally resolves to `FrameDamage::None`. What
+    damaged it is not yet identified. Intermittent damage on a frame with no new content
+    would be a bug in its own right.
+  - **The second frame repeats the first's damage.** In the baseline log, both frames report
+    the same damage: the clock row, `damage_buffer(15, 39, 1248, 22)`. So the follow-up
+    frame saw that row's damage again.
+  - **Not reproduced since.** Five later harness passes of 30-70 s each, frame-profiling and
+    Nix builds, gave one frame per update.
+
+  Scope of fix: wherever that damage comes from. Approach: reproduce with the frame-profiling
+  build under the harness (repeated btop frame passes); log the follow-up frame's damage
+  composition (pane rects against chrome signals); then fix the source. Removing the
+  follow-up in P1 must not hide this. A frame with no new content must not present, so after
+  P1 the same reproduction must show no second frame from any other trigger. Verification:
+  repeated runs present one frame per btop update. Scheduled: investigated alongside
+  156.7's attribution run, before 156.7 is committed.
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
