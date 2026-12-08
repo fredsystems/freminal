@@ -501,26 +501,44 @@ def step_14_clean_quadrant_crop() -> None:
 
 
 def step_15_delete() -> None:
+    # Self-contained: clear the screen and place this step's own images on the
+    # live screen, so the result does not depend on what earlier steps left in
+    # the scrollback.
+    write_text(f"{ESC}[H{ESC}[2J")
     step_header(
         15,
         "Delete (d=i / d=I / d=a)",
-        "Every delete is the delete action a=d with a d= target. First "
-        "d=i,i=1 removes image 1's placements but keeps its pixel "
-        "data (the four-quadrant square from step 2 should vanish). Then "
-        "d=I,i=1 would free the data too (image already placement-less, "
-        "so this is a no-op visually but exercises the data-free path). "
-        "Finally d=a removes every remaining visible placement -- expect "
-        "everything on screen from earlier steps to disappear. None of "
-        "these produce a response: a delete never replies, in kitty or freminal.",
+        "Clears the screen and places three images on it: a four-quadrant "
+        "square (id 81, left) and two green squares (ids 82 and 83). Every "
+        "delete is the delete action a=d with a d= target. d=i,i=81 removes "
+        "id 81's placement but keeps its pixel data; d=I,i=81 then frees the "
+        "data too (no visible change). d=a removes every placement on the "
+        "live screen: both green squares disappear. Placements already "
+        "scrolled into the scrollback are not on the live screen and stay, "
+        "as in kitty, so do not scroll back before the deletes. None of "
+        "these produce a response: a delete never replies, in kitty or "
+        "freminal.",
     )
-    emit_apc("a=d,d=i,i=1")
-    print("    Image 1's placement should be gone; data is retained.")
-    pause("Press Enter to continue...")
-    emit_apc("a=d,d=I,i=1")
-    print("    Image 1's data is now freed too (no visible change expected).")
-    pause("Press Enter to delete everything else...")
+    print("    Placing the three images below...")
+    make_room(5)
+    emit_apc_silent("a=T,f=32,s=4,v=4,i=81,c=8,r=4,C=1,q=2", rgba_quadrants(4))
+    write_text(f"{ESC}[10C")
+    for image_id in (82, 83):
+        emit_apc_silent(
+            f"a=T,f=32,s=4,v=4,i={image_id},c=8,r=4,C=1,q=2",
+            rgba_solid(4, 4, (0, 200, 0, 255)),
+        )
+        write_text(f"{ESC}[10C")
+    write_text("\r" + cursor_down(5))
+    pause("Three images are on screen. Press Enter for d=i,i=81...")
+    emit_apc("a=d,d=i,i=81")
+    print("    The four-quadrant square should be gone; its data is retained.")
+    pause("Press Enter for d=I,i=81...")
+    emit_apc("a=d,d=I,i=81")
+    print("    Its data is now freed too (no visible change expected).")
+    pause("Press Enter for d=a...")
     emit_apc("a=d,d=a")
-    print("    All remaining visible placements should now be gone.")
+    print("    Both green squares should now be gone.")
 
 
 def step_16_quota_stress() -> None:

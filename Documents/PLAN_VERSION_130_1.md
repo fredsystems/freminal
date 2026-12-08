@@ -6898,6 +6898,12 @@ Scheduled: 136.C27 (manual test before merge), 136.C31 (the merge with Task 158)
   matches (`delete_never_answers`); the steps' expectations hold. No automated test or authored
   fuzz seed omits `a=d` (the `a=q,e=d,d=...` feature queries are correct as written). Step 13 now
   says it needs `[security] allow_kitty_file_transfer = true`. Steps 15, 19 and 20 to be re-run.
+- **Step 15 `d=a` report (2026-12-08):** not a bug. A headless replay of the real step 2–4 and 15
+  byte stream shows `d=a`/`d=A` take every placement on the live screen. At 31 rows both green
+  images were already in the scrollback, which `d=a` leaves, as kitty does (its `d=a` filter keeps
+  only placements reaching the live screen). Step 15 is now self-contained: it clears the screen,
+  places its own three images (id 81 for `d=i`/`d=I`, ids 82 and 83 for `d=a`) on the live screen,
+  and says that scrolled-back placements stay.
 
 ### Size
 
