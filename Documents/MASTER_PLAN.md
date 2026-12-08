@@ -263,10 +263,10 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 153 | Cursor-Trail Damage (#592)                  | `PLAN_VERSION_130_1.md` (Task 153)            | Complete    | Task 134 (merge order)        |
 | 154 | xdg-terminal-exec: --app-id, --hold (#593)  | `PLAN_VERSION_130_1.md` (Task 154)            | Complete    | `main` merged (#594, #595)    |
 | 155 | Missing-Repaint Audit & Fixes (#570)        | `PLAN_VERSION_130_1.md` (Task 155)            | Complete    | None                          |
-| 156 | Steady-Load CPU Diagnosis & Fixes           | `PLAN_VERSION_130_1.md` (Task 156)            | Planned     | None                          |
+| 156 | Steady-Load CPU Diagnosis & Fixes           | `PLAN_VERSION_130_1.md` (Task 156)            | In progress | None                          |
 | 157 | Replies While a Window Is Hidden            | `PLAN_VERSION_130_1.md` (Task 157)            | Complete    | Task 155                      |
 | 158 | Hidden-Tab Sizing (first-switch flash)      | `PLAN_VERSION_130_1.md` (Task 158)            | Complete    | Task 154 (shared files)       |
-| 159 | GUI Anchors Through Reflow                  | `PLAN_VERSION_130_1.md` (Task 159)            | Planned     | Task 158 (same lane)          |
+| 159 | GUI Anchors Through Reflow                  | `PLAN_VERSION_130_1.md` (Task 159)            | Complete    | Task 158 (same lane)          |
 
 ---
 
@@ -885,6 +885,8 @@ Update this section as tasks complete:
 | 154  | 2026-12-06 | 2026-12-06 | 154.1-154.3 (+1b), C1; merged into v0.13.1-conformance (C2 to Task 158)            |
 | 158  | 2026-12-06 | 2026-12-07 | 158.1-158.9b, C1-C9 (C3/C8 to 156, C7/C9 to 159); merged into v0.13.1-conformance  |
 | 157  | 2026-12-07 | 2026-12-07 | 157.1-157.5, C1-C3, review R1-R15; Hyprland check passed; merged to v0.13.1        |
+| 159  | 2026-12-08 | 2026-12-08 | 159.1-159.8, C1-C5 (C5 to release seq.); 136.C16, 158.C7/C9, 137.C18; in v0.13.1   |
+| 156  | 2026-12-07 |            | On task-156/steady-load-cpu: Phase 1 done (95ae1fbb); Phase 2 156.6-156.18 ruled   |
 
 ---
 

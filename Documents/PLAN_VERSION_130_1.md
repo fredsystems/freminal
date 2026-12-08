@@ -31,7 +31,7 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | In progress | None (Phase 2: its Phase 1)    |
 | 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Complete    | 155 (windowing scheduler)      |
 | 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | Complete    | 154 (shared files)             |
-| 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | Planned     | 158 (same lane)                |
+| 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | Complete    | 158 (same lane)                |
 
 ## Activation record (2026-11-21)
 
@@ -12936,6 +12936,371 @@ Task 137 has merged by then, otherwise a window-creation seam. 158.C9: no test p
 `central_body` calls hidden-pane sizing (after the active pane loop). Task 137 merged first, so 158.C7 uses
 137.5's `ShowHarness`. 137.C18: broadcast input skips a `--hold` pane whose program has ended
 (maintainer ruling, option 2; see that entry).
+
+### Activation recon (2026-12-08, at `529b14cd`)
+
+Two READ-ONLY passes. Facts the breakdown rests on:
+
+- `ReflowRemap` (`freminal-buffer/src/buffer/reflow_remap.rs`) is a list of stages, O(rows) each
+  (about 330–400 KB per stage at a full 10,000-row scrollback). `map_cell` is
+  `pub(in crate::buffer)`; the GUI crate reaches buffer types only through the emulator's
+  re-exports, and `ReflowRemap` is not one. The handler takes and drops the pending remap after
+  every resize, DECCOLM and RIS (`discard_reflow_remap`); nothing reaches a snapshot.
+- The PTY thread publishes any number of snapshots between two GUI frames. A hidden tab's panes
+  reflow in the background (Task 158) but their snapshots are loaded only for their grid, and
+  their selection is reconciled only when drawn, so a hidden pane can miss many reflows. Only the
+  latest remap is therefore not enough: every stage since the GUI's last application is needed.
+- GUI-held logical anchors: `SelectionState` anchor and end, `last_click_pos`,
+  `context_menu_cell`, and the held selection copy in `SelectionAfterCopy::ClearIfUnchanged`.
+  `InputEvent::ExtractSelection` carries row numbers in flight. Not needing the remap: search
+  matches (re-run when the extent changes, which every reflow does), `previous_selection` in the
+  render cache (a remapped selection reads as changed and rebuilds, and a reflow repaints fully
+  anyway), the hover and gutter caches (screen space), `folded_blocks` (keyed by block id; the
+  buffer remaps the blocks), `CopyCommandOutput` (within one frame).
+- `ShowHarness` drives one widget's `show`; it cannot reach `central_body` (a closure in
+  `App::update`, which needs a GL context and a `WindowHandle`) or
+  `build_window_from_pending_layout` (needs a `WindowHandle` only for its event-loop proxy).
+
+### Decisions (proposed 2026-12-08; ruled by the maintainer 2026-12-08)
+
+**Ruling:** D1 option (c) (log plus acknowledgement, cap 8 as a backstop, so the log stays
+bounded on the PTY side even if the GUI never acknowledges); D2, D3 and D4 as recommended; the
+158.C7 seam (an optional event-loop proxy argument) accepted. The acknowledgement is a GUI→PTY
+`InputEvent` on the same channel as resizes, so it stays ordered with them.
+
+- **D1 — remaps across skipped snapshots.** Options: (a) the snapshot carries only the latest
+  remap (loses stages; rejected); (b) the emulator keeps a bounded log of generation-stamped
+  remaps, the snapshot carries an `Arc` of it, the GUI applies every stage newer than what it
+  last applied; capped by count, so each pane keeps up to K O(rows) stages for good;
+  (c) as (b), plus an acknowledgement: the GUI sends `InputEvent::ReflowApplied(generation)`
+  after applying and the PTY thread drops the stages up to it, with a cap of 8 as a backstop; a
+  gap (the GUI is behind the oldest kept stage) drops the anchors, which is today's behaviour;
+  (d) compose stages into one cumulative stage (new O(rows) composition code, still needs to know
+  where the consumer is). **Recommended: (c).** Memory returns to nothing once applied, and the
+  same generation lets the PTY thread translate an in-flight `ExtractSelection`.
+- **D2 — anchors in scope.** Selection (with its `SelectionAfterCopy` copy), last click,
+  context-menu cell, and in-flight `ExtractSelection` (tagged with the generation the GUI had
+  applied). The others listed in the recon need no remap; search gets a test that proves it.
+- **D3 — when the GUI applies it.** Every frame, for every pane of every tab of the window (one
+  generation compare per pane when nothing reflowed), right after the snapshot load and before
+  input handling; again at the active-pane load site (idempotent by generation).
+- **D4 — 158.C9 seam.** Extract the sizing phase of `central_body` (each laid-out active pane's
+  `send_size_if_changed`, then `HiddenSizing::frame`, from one `HiddenGeometry`) into one
+  method called once before the drawing loop; tests pin the order and the shared geometry.
+  The resizes are then sent before any pane is drawn instead of interleaved with drawing, still
+  before each pane's snapshot load, so nothing observable changes. Alternative: a headless
+  `update` (much larger, out of scope).
+- **158.C7 seam (decided).** `build_window_from_pending_layout` takes the event-loop proxy as an
+  input instead of the `WindowHandle`; tests pass none.
+
+### Subtasks
+
+Strictly sequential, one implementer at a time, one commit each. 159.0 runs first and needs a
+quiet machine.
+
+#### 159.0 — Baseline bench capture
+
+Scope: no source change. What: capture `bench_build_snapshot`,
+`bench_build_snapshot_with_scrollback`, `render_terminal_text_snapshot`,
+`render_terminal_text_arcswap`, `damage_decision`, `hidden_sizing` and `buffer_resize` /
+`reflow_full_depth` at `529b14cd` (baseline name `before_159`). Gate: 5% on the affected IDs.
+Stop: numbers recorded here.
+
+**Done (2026-12-08).** Criterion baseline `before_159` saved in the worktree's `target/` (each
+group behind a PSI/vmstat quiet check; idle 96–97%). Headline means: `bench_build_snapshot`
+clean 105 ns, 80x24 dirty 12.4 µs, with scrollback 3.78 ms; `render_terminal_text_snapshot`
+24–39 µs (the noisiest group); `render_terminal_text_arcswap` 38 ns / 8.8 ns;
+`hidden_sizing` steady/16x4 1.43 µs, drag/16x4 313 µs; `reflow_full_depth` 11.8–27.3 ms. The
+per-ID comparison is reported in 159.4.
+
+#### 159.1 — Reflow log in the emulator, carried by the snapshot
+
+Scope: `freminal-buffer/src/buffer/reflow_remap.rs` (`map_cell` public), the emulator's
+`lib.rs` re-exports, the handler (`terminal_handler/mod.rs`, `scroll_ops.rs`), a new
+`freminal-terminal-emulator/src/reflow_log.rs`, `snapshot.rs`, `interface.rs`, tests.
+What: `ReflowGeneration(u64)`; `ReflowLog` (generation-stamped `Arc<ReflowRemap>` entries, cap
+8, `prune_through(gen)`, `stages_after(gen) -> ReflowSince` that is `Stages(..)` or `Gap`); the
+handler pushes each taken remap instead of discarding it (RIS clears the entries and keeps the
+generation counter); `TerminalSnapshot.reflow: Arc<ReflowLog>` cloned per build (no copy).
+Deliverable: tests for push, prune, cap, gap, RIS, narrowing and widening via the emulator.
+Prohibitions: no GUI change.
+
+**Done (2026-12-08).** `reflow_log.rs` (`ReflowGeneration`, `ReflowEntry`, `ReflowLog`,
+`ReflowSince`, cap 8); the handler records each taken remap (resize, DECCOLM), RIS invalidates,
+`acknowledge_reflow` prunes without unsharing when there is nothing to drop;
+`TerminalSnapshot.reflow_log` shares the handler's `Arc`. 23 tests. `reset.rs` gained the field
+in its exhaustive destructure (compile-forced).
+
+#### 159.2 — Acknowledgement and in-flight copy requests
+
+Scope: `freminal-terminal-emulator/src/io/mod.rs`, `interface.rs`, `freminal/src/gui/pty.rs`,
+tests. What: `InputEvent::ReflowApplied(ReflowGeneration)` prunes the log (no repaint);
+`ExtractSelection` gains `reflow: ReflowGeneration` and the PTY thread maps its cells through
+the stages after it before extracting (a gap extracts nothing: the request no longer names
+known text).
+Deliverable: tests for pruning and for a copy request formed before a reflow. Until 159.3 the
+GUI senders tag a request with the generation of the snapshot they hold; 159.3 switches them to
+the pane's applied generation.
+
+**Done (2026-12-08).** `InputEvent::ReflowApplied` (NoRepaint, handled after the child ends),
+`ExtractSelection.reflow`, `TerminalEmulator::extract_selection_text_since`; emulator and
+PTY-loop tests. The 159.1 narrowing test was found to check a column shared by neighbouring
+lines and now locates line 42 by its text. Surfaced 159.C1 and 159.C2.
+
+#### 159.3 — GUI anchors follow the log
+
+Scope: a new `freminal/src/gui/panes/reflow_anchors.rs`, `view_state.rs`, `copy_request.rs`,
+the load sites in `app_impl.rs` / `hidden_sizing.rs`, the `ExtractSelection` senders, tests.
+What: per pane `applied_reflow: ReflowGeneration`; `follow_reflow(pane, &snapshot)` maps the
+selection ends, the held copy, last click and context-menu cell through `map_cell` (a gap or a
+lost cell clears that anchor), records the generation and sends the acknowledgement. Called per
+D3. The content-change auto-clear in `frame_dirty.rs` (which clears a selection when the visible
+text differs from the last rendered frame) is exempted when a reflow happened since that frame
+(`PaneRenderCache.last_rendered_reflow`), as it already is for scrolling: otherwise every
+translated selection would be wiped on the next frame. Copy requests are tagged with the pane's
+applied generation. Deliverable: tests that each anchor lands on the same text after a narrowing and a
+widening, with scrollback present, for a block selection, for a pane in a hidden tab across
+several background reflows, and after a gap; a search test that matches still land right.
+
+**Done (2026-12-08).** `panes/reflow_anchors.rs` (`ReflowFollow`, `follow_reflow`,
+`follow_reflows_in_tabs`), `ViewState.applied_reflow`, `CopyTracker::remap_held_selection`,
+three call sites in `App::update`, the frame_dirty exemption (`last_rendered_reflow`), copy
+requests tagged with the applied generation. 23 tests, each break-checked. The search test drives
+`step_corpus`/`run_search` directly (the widget's corpus round trip is not reachable from
+`ShowHarness`). `command_history` holds no row numbers. Surfaced 159.C3.
+
+#### 159.4 — After capture and docs
+
+Runs after 159.5–159.7 and 159.C1–159.C3, since 159.6 also changes the frame path, so one
+quiet-machine capture covers every change. Adds a `hidden_sizing` bench ID for the per-frame
+`follow_reflows_in_tabs` pass (`follow_reflows/steady/16x4`; new code, so absolute numbers only).
+Same benches as 159.0 on the branch; the `freminal-row-addressing` skill text and
+`DESIGN_DECISIONS.md` (the RowStore section) say the GUI follows the log.
+
+**Results (2026-12-08).** Pass 1 and 2 against the saved `before_159` baseline (7 groups,
+quiet-checked), then an interleaved base (`529b14cd`, `git archive`, own target dir) / head
+(`68b287fe`) re-measure, two passes, base and head alternating:
+
+| Benchmark | Before | After | Change |
+| --- | --- | --- | --- |
+| `bench_build_snapshot/build_snapshot_80x24_clean` | 105.0 ns | 113.2 ns | +7.9% / +8.2% |
+| `bench_build_snapshot_with_scrollback/snapshot_10k_scrollback_clean` | 105.1 ns | 113.1 ns | +7.7% / +9.5% |
+| `bench_build_snapshot_command_blocks/clean/0` | 106.5 ns | 116.2 ns | +9.1% / +6.7% |
+| `bench_build_snapshot_command_blocks/clean/500` | 149.7 ns | 156.5 ns | +4.6% / +6.6% |
+| `bench_build_snapshot_command_blocks/clean/10000` | 770.5 ns | 795.3 ns | +3.2% / +7.1% |
+| `bench_build_snapshot_images/clean/0` | 107.3 ns | 116.6 ns | +8.7% / +5.2% |
+| `bench_build_snapshot_images/clean/8` | 210.8 ns | 219.6 ns | +4.2% / +4.5% |
+| `bench_build_snapshot_images/clean/64` | 582.6 ns | 582.5 ns | 0.0% / +0.3% |
+| `buffer_resize/shrink_height/20` | 1.944 ms | 1.889 ms | −2.8% / −1.9% |
+| `buffer_resize/reflow_width_emoji_zwj_flags/40` | 2.435 ms | 2.439 ms | +0.2% / 0.0% |
+| other `buffer_resize` IDs | | | −3.0% to +3.6% |
+| dirty / partial-dirty `bench_build_snapshot*` | | | −5.3% to +3.5% (saved baseline) |
+| `render_terminal_text_snapshot`, `_arcswap` | | | not significant (saved baseline) |
+| `damage_decision` (12 IDs) | | | −2.1% to +5.0% / +2.7% (`drain_window_commands_steady`) |
+| `hidden_sizing` steady / drag / active_grid | | | +4.4% / +0.5% at most |
+| `reflow_full_depth` (9 IDs) | | | −5.6% to +7.3%, no ID over 5% in both passes |
+| `hidden_sizing/follow_reflows/steady/16x4` (new) | — | 864.7 ns | 64 panes, 13.5 ns each |
+
+- The two `buffer_resize` rows over 5% against the morning's saved baseline do not reproduce
+  interleaved against a base build: drift, not this branch.
+- The clean `build_snapshot` rows confirm (+5% to +9.5%, every pass). Attribution: the bench's
+  setup (`set_win_size(80, 24)` on the dummy emulator) reflows once and never acknowledges, so the
+  log keeps one entry and every snapshot clones its `Arc` (an atomic increment and decrement),
+  which the `68b287fe` trim (no `Arc` while the log is empty) cannot remove. Proof: the same head
+  binary with the fixture acknowledging that reflow, as the GUI does on its next frame, measures
+  108.2 / 107.4 ns, +2.7% / +1.6% (one-off experiment, not committed). In production the log
+  is empty once the GUI has acknowledged, so the steady state is the acknowledged case.
+  **Ruling (maintainer, 2026-12-08):** benchmark fixtures acknowledge their setup reflow, as the
+  GUI does (the base side has no log, so the two are equivalent), plus one row with a pending
+  reflow so that cost stays visible. Done in `1bcdeb27` (clean fixtures,
+  `build_snapshot_80x24_clean_pending_reflow`) and extended to every `build_snapshot` fixture
+  after the follow-up review (R1). Re-capture of the clean rows, two quiet passes against
+  `before_159` (base 105.0 ns for `80x24_clean`):
+
+  | Benchmark | Pass 1 | Pass 2 |
+  | --- | --- | --- |
+  | `bench_build_snapshot/build_snapshot_80x24_clean` | 105.1 ns, −0.5% | 107.7 ns, +2.2% |
+  | `snapshot_10k_scrollback_clean` | +1.6% | +3.4% |
+  | `command_blocks/clean/0` | −0.2% | +2.4% |
+  | `command_blocks/clean/500` | +3.9% | +2.5% |
+  | `command_blocks/clean/10000` | −7.0% | −8.4% |
+  | `images/clean/0` | +3.9% | +1.8% |
+  | `images/clean/8` | +5.0% | +2.9% |
+  | `images/clean/64` | −0.6% | −2.6% |
+  | `build_snapshot_80x24_clean_pending_reflow` (new, absolute) | 113.8 ns | 112.7 ns |
+
+  No row is over 5% in both passes (`images/clean/8` touched +5.02% once). The pending row is
+  the unacknowledged cost: about +8 ns per snapshot until the GUI's next frame.
+
+#### 159.5 — 158.C7: first-pane hand-off test
+
+Scope: `freminal/src/gui/layout_ops.rs`, its two callers in `app_impl.rs`. What: the proxy seam
+above; a test in `spawn_site_tests` drives the first and a later layout window and reads the
+spawn recorder. Verification: the test fails with either constant at the call site.
+
+**Done (2026-12-08).** `build_window_from_pending_layout` takes `Option<RepaintProxy>`;
+`the_startup_layout_window_alone_holds_its_first_pane` fails with either constant (break-checked).
+Closes 158.C7.
+
+#### 159.6 — 158.C9: sizing-phase order test
+
+Scope: `app_impl.rs` (`central_body`), `hidden_sizing.rs` or a new `gui/window_sizing.rs`,
+tests. What: per D4. Verification: the test fails if hidden sizing is given another rect; the
+order (shown tab first) is held by `size_window_panes`'s structure, since the two steps touch
+disjoint panes and the order is not observable (amended after final review R3).
+
+**Done (2026-12-08).** `hidden_sizing::size_window_panes` (shown tab's resizes, then
+`HiddenSizing::frame`, one `TabPaneLayout` and one `HiddenGeometry`), called once before the
+drawing loop; the hidden-sizing tests drive it instead of a copy of the loop. Five new tests; a
+wrong rect fails four of them. Swapping the two steps fails none: they touch disjoint panes
+(the active tab is never a hidden target), so the order is held by the function's structure and
+not observable. Closes 158.C9.
+
+#### 159.7 — 137.C18: broadcast skips held destinations
+
+Scope: `app_impl.rs` (broadcast target list, extracted into a tested function),
+`actions.rs` (`paste_destinations`), `panes/pane_life.rs` and `key_input.rs` comments, tests.
+What: destinations other than the source are kept only when `life == PaneLife::Running`.
+Deliverable: tests that a held destination receives no key and no paste, running ones are
+unaffected, a held source still closes and sends nothing; the existing
+`a_held_broadcast_destination_is_not_gated_by_a_paste_into_another_pane` is rewritten.
+
+**Done (2026-12-08).** `PaneLife::takes_broadcast_input`; `terminal::key_input::broadcast_targets`
+(extracted from `App::update`, re-exported through `terminal::input`) and `paste_destinations`
+keep only running destinations. Four tests fail with the filter removed. Closes 137.C18.
+
+#### 159.C1 — Block selection is a bare `bool` across the input channel
+
+Surface: 159.2 recon. `SelectionState::is_block` (`freminal/src/gui/view_state.rs`) and
+`InputEvent::ExtractSelection { is_block: bool }` carry the selection shape across the GUI→PTY
+channel as a bare `bool`, against `freminal-state-representation`. Impact: readability and
+bool-parameter call sites (`extract_selection_text(.., is_block)`); no behaviour bug. Scope of
+fix: a `SelectionShape { Linear, Block }` enum (in `freminal-common` if the emulator needs it,
+else the emulator's `io` module), used by `SelectionState`, `ExtractSelection` and the
+extraction methods; about 125 mechanical sites. Verification: the suite and clippy; no `bool`
+left for the shape. Scheduled: this task, after 159.7 and before 159.8.
+**Done (2026-12-08).** `io::SelectionShape { Linear, Block }` replaces the bool in
+`SelectionState`, `ExtractSelection`, both extraction methods, and the renderer
+(`selection_shape` on the render options, `is_cell_selected`). The FREC
+`SelectionEvent { is_block }` keeps the recording format's bool, converted at its one site.
+
+#### 159.C2 — Copying a soft-wrapped line inserts a newline at each wrap
+
+Surface: 159.2 implementer report. `Buffer::extract_text` (`freminal-buffer/src/buffer/flatten.rs`)
+joins every pair of rows with `'\n'`, including a row that continues its predecessor
+(`RowOrigin::SoftWrap`), so a copied long line comes back broken at the terminal width. xterm,
+kitty and WezTerm join wrapped rows without a newline. Impact: user-visible copy output; the
+reflow translation of 159.2/159.3 is unaffected (it maps cells, not text). Scope of fix:
+`extract_text` (and `extract_block_text` keeps its per-row newlines: a block is rectangular);
+tests in the buffer crate. Approach: emit `'\n'` between rows only when the next row is not a
+soft-wrap continuation of the current one; trailing-space trimming applies only at a hard line
+end. Verification: buffer tests for a wrapped line, a hard break, and a wrapped line ending in
+spaces; the existing copy tests. Scheduled: this task, after 159.C1.
+**Confirmed (maintainer, 2026-12-08):** join soft-wrapped rows on copy as xterm, kitty and
+WezTerm do (only hard line ends become newlines). Tests also cover a wrapped line inside a block
+selection, trailing blanks at a wrap, and a wide character split across a wrap; plus a
+release-notes line.
+**Done (2026-12-08).** `extract_text` joins across `RowJoin::ContinueLogicalLine`, trims only
+at a hard line end, and pads a wrapping row whose tail was erased with spaces to its wrap column
+(half the width on a DECDWL/DECDHL row), within the selection; a row one column short whose next
+row starts with a wide head is the wide-glyph wrap and gets no space. 15 tests (compacted and
+compressed scrollback included; block selection pinned unchanged). Two ambiguities storage cannot
+resolve, accepted: a row one column short from an erase followed by a wide glyph copies with no
+space, and a row wrapped inside DECSLRM margins pads to the full row width.
+
+#### 159.C3 — A selection end past the last row is dropped by a reflow
+
+Surface: 159.3 implementer report. A selection endpoint in a row beyond the last created row
+(Select All, or a drag below the text in a young terminal) is past the end of every reflow
+stage, so `ReflowRemap::map_cell` returns `None` and `follow_reflow` clears the selection.
+Impact: such a selection is lost on a width change (it was mis-numbered before 159.3). Scope of
+fix: `freminal-buffer/src/buffer/reflow_remap.rs` (a public mapping that distinguishes "gone"
+from "past the end": a past-end row keeps its distance from the end of the rows), and
+`freminal/src/gui/panes/reflow_anchors.rs` (use it for the selection endpoints and the other
+anchors). Verification: a Select All selection and a drag below the text each survive a
+narrowing and a widening reflow, ending past the new last row; an evicted endpoint still maps
+to gone. Scheduled: this task, after 159.C2.
+**Done (2026-12-08).** `ReflowRemap::follow_cell` -> `MappedCell { At, Gone }`: a past-end row
+keeps its distance past the new end; only an evicted row is gone. Used by `follow_reflow` and
+`extract_selection_text_since`. Select All and a past-end click survive both directions; three
+existing tests that used a past-end row as "gone" now use an evicted one.
+
+#### 159.C4 — Search highlights are stale between a reflow and the corpus refresh
+
+Surface: final review R10. Search matches (`MatchSpan`, single-row) keep pre-reflow row numbers
+until the throttled corpus refresh (0.25 s plus the round trip) re-runs the search, so they
+highlight the wrong text for that window. They cannot be translated as single-row spans when a
+match re-wraps. Scope: `view_state.rs` (`SearchState`), `panes/reflow_anchors.rs`. Approach: on a
+followed or lost reflow, drop the match positions and make the corpus refresh due at once.
+Verification: no stale highlight after a reflow; `step_corpus` requests a corpus on the next frame
+regardless of the throttle. Scheduled: this task, with the final-review fixes.
+**Done (2026-12-08).** `SearchState::invalidate_for_reflow` (open overlay only) drops matches,
+corpus and extents, forgets the throttle and the in-flight request; `follow_reflow` calls it on
+`Followed`/`Lost`. A reply already in flight from before the reflow is still accepted for one
+frame (its extent no longer matches, so it is replaced at once); accepted, no discard state added.
+
+#### 159.C5 — One `fuzz-replay` run failed to execute `target/debug/xtask`
+
+Surface: 159.8 branch checks. The first `nix develop .#fuzz --command cargo xtask fuzz-replay` after
+the default-shell checks failed with "could not execute process `target/debug/xtask` (never
+executed) ... No such file or directory", although the binary existed; four later runs (one right
+after, two after the bench capture) passed every target. Likely cause, unconfirmed: the `fuzz` and
+`default` shells share `target/debug/xtask` but not necessarily a toolchain, so one shell rebuilds
+it while the other runs it (ENOENT on exec also fits a missing ELF interpreter). Impact: a
+spurious red branch check. Scope: the lane mechanics, not this task's code. Approach: reproduce by
+alternating the two shells' `cargo xtask` runs; if confirmed, give the fuzz shell its own target
+dir for xtask. Scheduled: the v0.13.1 release sequence, item 1 (lane mechanics into skills).
+
+#### Final review (2026-12-08)
+
+Adversarial review of `529b14cd..HEAD`; no blocking findings. Dispositions:
+
+- R1 (should-fix) — `run_frameless_pass` never followed reflows, so a window getting no frames
+  lost anchors after 8 reflows and kept the stages: fixed (the pass calls
+  `follow_reflows_in_tabs`; test).
+- R2 (should-fix) — the two PTY-loop acknowledgement tests could sample the 80-column snapshot
+  and wait forever: fixed (wait for the 40-column reflow; looped 50 times).
+- R3 (should-fix) — 159.6's "fails if hidden sizing runs first" cannot be met: the two steps
+  touch disjoint panes (the active tab is never a hidden target), so the order is not observable;
+  it is held by `size_window_panes`'s structure. The 159.6 verification is amended to that.
+- R4 (nit) — duplicate `error!` for a pane missing from the tree, reachable via the close
+  dialog: fixed (`debug!` with the reason).
+- R5 (nit) — `dirty_bench` fixture lacked `last_rendered_reflow`: fixed.
+- R6 (nit) — the new bench body was not `black_box`ed: fixed.
+- R7 (nit) — direct indexing in `wrapped_row_padding`: fixed (`get`, `saturating_add`).
+- R8 (nit) — block-selection semantics after a reflow undocumented: documented (corners follow
+  their cells; the rectangle between them is not reflow-invariant).
+- R9 (nit) — the ordering of the three `follow_reflow` call sites in `App::update` is held by
+  comments only, since `update` cannot run in a test (needs GL and a `WindowHandle`): accepted
+  and recorded here; the frameless pass (R1) and the per-function tests cover the behaviour.
+- R10 (nit) — stale search highlights after a reflow: 159.C4, fixed in this task.
+
+Follow-up review of `68b287fe` (trim) and `1bcdeb27` (fixtures), no blocking findings; all fixed
+in `828e3782`: R1/R2 every `build_snapshot` fixture settles its setup reflow by generation (no
+extra snapshot build; asserts an empty log), the pending-reflow row the one exception; R3 the
+ruling recorded above; R4 `reflow_log.rs` module doc; R5 `ReflowLog::is_empty` test; R6
+`reflow_latest` invariant documented and `debug_assert!`ed; R7 DESIGN_DECISIONS wording and
+figures; R8 row-addressing skill wrap and gap rule; R9 assert exactness, group headers, doc
+wrap.
+
+#### Release-notes material (Task 159)
+
+Collected for the final PR description (there is no release-notes file):
+
+- A selection, a pending context menu and a multi-click survive a window resize that changes the
+  width: they follow the text as it re-wraps, in hidden tabs too.
+- A selection is no longer cleared just because a width change re-wrapped the text under it.
+  Side effect: a pane that reflows while hidden keeps its selection when shown, even if new
+  output also arrived while it was hidden.
+- Copying a soft-wrapped line gives one line: only hard line ends become newlines (as in xterm,
+  kitty and WezTerm). (159.C2)
+- Broadcast input skips panes held open after their program ended (`--hold`): they receive
+  nothing and stay open. (159.7)
+
+#### 159.8 — Final review and branch checks
+
+Adversarial reviewer over the branch; every finding fixed or a numbered 159.CN; machete,
+check-windows, check-docs, check-gl-pixel, lint-markdown, fmt, fuzz-replay.
 
 ## Release sequence (maintainer decision, 2026-12-07)
 

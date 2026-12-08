@@ -20,7 +20,7 @@ use crossbeam_channel::{Receiver, Sender};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontWeight};
 use freminal_common::config::Config;
-use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
+use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, SelectionShape, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
 
@@ -385,6 +385,54 @@ impl ShowHarness {
     pub(super) fn feed(&mut self, bytes: &[u8]) -> TerminalSnapshot {
         self.emulator.handle_incoming_data(bytes);
         self.emulator.build_snapshot()
+    }
+
+    /// Resize the harness's emulator to `cols` columns, keeping the grid's
+    /// height, and snapshot the result. A width change reflows the buffer.
+    pub(super) fn resize_to_cols(&mut self, cols: u16) -> TerminalSnapshot {
+        let (cell_w, cell_h) = self.widget.cell_size();
+        self.emulator.handle_resize_event(
+            usize::from(cols),
+            usize::from(HARNESS_ROWS),
+            usize::try_from(cell_w).unwrap_or(1),
+            usize::try_from(cell_h).unwrap_or(1),
+        );
+        self.emulator.build_snapshot()
+    }
+
+    /// Bring the harness's row anchors up to `snap`'s reflows, as the window
+    /// does each frame before the pane is shown.
+    pub(super) fn follow_reflow(&mut self, snap: &TerminalSnapshot) {
+        super::panes::reflow_anchors::follow_reflow(&mut self.view_state, snap, &self.input_tx);
+    }
+
+    /// The row of the harness's buffer that starts with `prefix`, searched
+    /// through the rows `snap` retains. Panics if there is none.
+    pub(super) fn row_starting_with(
+        &self,
+        snap: &TerminalSnapshot,
+        prefix: &str,
+    ) -> freminal_common::buffer_states::row_number::RowNumber {
+        let last_col = prefix.chars().count().saturating_sub(1);
+        (0..snap.total_rows)
+            .map(|index| snap.row_number_at(index))
+            .find(|&row| {
+                self.emulator
+                    .extract_selection_text(row, 0, row, last_col, SelectionShape::Linear)
+                    == prefix
+            })
+            .unwrap_or_else(|| panic!("no row starts with {prefix:?}"))
+    }
+
+    /// The text of the one cell `cell` names in the harness's buffer.
+    pub(super) fn text_at(&self, cell: super::view_state::LogicalCell) -> String {
+        self.emulator.extract_selection_text(
+            cell.row,
+            cell.col,
+            cell.row,
+            cell.col,
+            SelectionShape::Linear,
+        )
     }
 
     /// The cell size the widget measured, in physical pixels as `f32`.

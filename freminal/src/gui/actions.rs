@@ -496,7 +496,8 @@ impl super::FreminalGui {
                     start_col: start.col,
                     end_row: end.row,
                     end_col: end.col,
-                    is_block: pane.view_state.selection.is_block,
+                    reflow: pane.view_state.applied_reflow,
+                    shape: pane.view_state.selection.shape,
                 }) {
                     error!("Menu Copy: failed to send ExtractSelection to PTY: {e}");
                 } else {
@@ -1102,8 +1103,8 @@ impl super::FreminalGui {
     ///
     /// The held-pane gate applies to `source` only, the pane the user pasted
     /// into: a paste for a held pane sends nothing to any pane and marks the
-    /// pane to close. A broadcast destination that is held is not gated; the
-    /// PTY thread drops what it is sent.
+    /// pane to close. A broadcast destination that is held is skipped (see
+    /// [`paste_destinations`]): it receives nothing and stays open.
     ///
     /// Returns `None` when `source` is not a pane of `tab`, otherwise the life
     /// of `source` after the gate.
@@ -1144,9 +1145,9 @@ impl super::FreminalGui {
 /// The panes a paste headed for `source` is delivered to.
 ///
 /// `source` comes first. When `tab` has broadcast input on, every other leaf
-/// pane of that same tab follows, the same set that receives typed keys; a
-/// pane of another tab is never a destination. Empty when `source` is not a
-/// pane of `tab`.
+/// pane of that same tab whose child still runs follows, the same set that
+/// receives typed keys; a held pane is skipped, and a pane of another tab is
+/// never a destination. Empty when `source` is not a pane of `tab`.
 fn paste_destinations(tab: &Tab, source: PaneId) -> Vec<&Pane> {
     let Some(first) = tab.pane_tree.find(source) else {
         return Vec::new();
@@ -1155,7 +1156,11 @@ fn paste_destinations(tab: &Tab, source: PaneId) -> Vec<&Pane> {
     if tab.broadcast_input
         && let Ok(leaves) = tab.pane_tree.iter_panes()
     {
-        destinations.extend(leaves.into_iter().filter(|pane| pane.id != source));
+        destinations.extend(
+            leaves
+                .into_iter()
+                .filter(|pane| pane.id != source && pane.life.takes_broadcast_input()),
+        );
     }
     destinations
 }
@@ -1693,7 +1698,7 @@ mod tests {
         }
 
         #[test]
-        fn a_held_broadcast_destination_is_not_gated_by_a_paste_into_another_pane() {
+        fn a_held_broadcast_destination_is_skipped_by_a_paste_into_another_pane() {
             use crate::gui::panes::PaneLife;
             let mut f = Fixture::new();
             f.set_broadcast(0);
@@ -1702,7 +1707,12 @@ mod tests {
 
             FreminalGui::send_paste_to_active_pane(&mut f.win, SAFE.to_owned());
 
-            assert_eq!(f.tab_received(), ls_per_pane());
+            let [active, _, raw, eight_bit] = ls_per_pane();
+            assert_eq!(
+                f.tab_received(),
+                [active, Vec::new(), raw, eight_bit],
+                "the running panes receive the paste, the held one nothing"
+            );
             assert_eq!(
                 life_of(&f, held),
                 Some(PaneLife::Held),
@@ -1832,6 +1842,54 @@ mod tests {
             assert_eq!(ids.len(), 4);
             assert!(!ids.contains(&f.other_tab.0));
             assert!(paste_destinations(tab, f.other_tab.0).is_empty());
+        }
+
+        #[test]
+        fn destinations_exclude_a_held_pane_and_keep_the_source_first() {
+            use crate::gui::panes::PaneLife;
+            let mut f = Fixture::new();
+            f.set_broadcast(0);
+            let held = f.plain.0;
+            let closing = f.eight_bit.0;
+            set_life(&mut f, held, PaneLife::Held);
+            set_life(&mut f, closing, PaneLife::CloseRequested);
+            let tab = f.win.tabs.active_tab();
+
+            let ids: Vec<PaneId> = paste_destinations(tab, f.raw.0)
+                .into_iter()
+                .map(|pane| pane.id)
+                .collect();
+
+            assert_eq!(
+                ids.first(),
+                Some(&f.raw.0),
+                "the source stays the first destination"
+            );
+            assert_eq!(
+                ids.len(),
+                2,
+                "only the source and the other running pane remain"
+            );
+            assert!(ids.contains(&f.active.0));
+            assert!(!ids.contains(&held));
+            assert!(!ids.contains(&closing));
+        }
+
+        #[test]
+        fn a_held_source_stays_its_own_destination_so_the_gate_can_close_it() {
+            use crate::gui::panes::PaneLife;
+            let mut f = Fixture::new();
+            f.set_broadcast(0);
+            let source = f.raw.0;
+            set_life(&mut f, source, PaneLife::Held);
+            let tab = f.win.tabs.active_tab();
+
+            let ids: Vec<PaneId> = paste_destinations(tab, source)
+                .into_iter()
+                .map(|pane| pane.id)
+                .collect();
+
+            assert_eq!(ids.first(), Some(&source));
         }
     }
 }
@@ -2265,6 +2323,37 @@ mod menu_copy_tests {
 
         let pane = win.tabs.active_tab().active_pane().expect("active pane");
         assert!(!pane.view_state.selection.has_selection());
+    }
+
+    #[test]
+    fn menu_copy_tags_the_request_with_the_panes_applied_reflow() {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (_pane_id, input_rx) = &panes[0][0];
+        // The pane has applied one reflow; its snapshot is still at zero.
+        let applied = freminal_terminal_emulator::ReflowGeneration::ZERO.next();
+        {
+            let pane = win
+                .tabs
+                .active_tab_mut()
+                .active_pane_mut()
+                .expect("active pane");
+            pane.view_state.selection = selection(1, 2);
+            pane.view_state.applied_reflow = applied;
+        }
+
+        FreminalGui::dispatch_menu_action(&mut win, KeyAction::Copy, &mut Vec::new());
+
+        assert!(
+            matches!(
+                input_rx.try_recv(),
+                Ok(InputEvent::ExtractSelection { reflow, .. }) if reflow == applied
+            ),
+            "the request carries the generation the selection is numbered in"
+        );
     }
 
     /// The window's only pane, with its life state forced to `life`.

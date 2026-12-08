@@ -1434,6 +1434,7 @@ mod tests {
     #[test]
     fn selection_and_search_text_keep_every_code_point_of_a_cell() {
         use freminal_terminal_emulator::interface::TerminalEmulator;
+        use freminal_terminal_emulator::io::SelectionShape;
 
         let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
         let line = format!("ae\u{0301}\u{0915}\u{093F}{family}b");
@@ -1444,12 +1445,12 @@ mod tests {
         let corpus = emu.internal.handler.search_corpus(0);
         let row = corpus.extent.row_base;
         assert_eq!(
-            emu.extract_selection_text(row, 0, row, 19, false),
+            emu.extract_selection_text(row, 0, row, 19, SelectionShape::Linear),
             line,
             "stream selection"
         );
         assert_eq!(
-            emu.extract_selection_text(row, 0, row, 19, true),
+            emu.extract_selection_text(row, 0, row, 19, SelectionShape::Block),
             line,
             "block selection"
         );

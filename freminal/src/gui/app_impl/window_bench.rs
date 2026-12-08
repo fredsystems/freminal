@@ -43,7 +43,7 @@
 //! # What [`HiddenSizingFixture`] covers
 //!
 //! It builds a `TabManager` of PTY-less panes (split trees, with their input
-//! receivers kept) and a real `HiddenSizing`, and exposes three timed
+//! receivers kept) and a real `HiddenSizing`, and exposes four timed
 //! operations:
 //!
 //! * [`HiddenSizingFixture::steady_frame`] is one `HiddenSizing::frame` in
@@ -58,6 +58,10 @@
 //! * [`HiddenSizingFixture::active_grid_cells`] is the active pane loop's grid
 //!   computation for one tab, the cost the shared grid functions add to a
 //!   frame that was always paid.
+//! * [`HiddenSizingFixture::follow_reflows_frame`] is `follow_reflows_in_tabs`
+//!   for one frame in which nothing was reflowed: one snapshot load and one
+//!   generation comparison per pane of every tab, hidden ones included, with
+//!   nothing translated or sent. This runs every frame.
 //!
 //! The batch size is `HiddenSizing::new()`'s, which depends on the machine's
 //! core count, so a drag's frame count differs between machines.
@@ -127,6 +131,7 @@ use crate::gui::geometry_interop;
 use crate::gui::hidden_resize::SETTLE_DELAY;
 use crate::gui::hidden_sizing::{FontSizes, HiddenGeometry, HiddenSizing};
 use crate::gui::pane_grid::{PaneGridMetrics, pane_content_rect, pane_grid, tab_pane_layout};
+use crate::gui::panes::reflow_anchors::follow_reflows_in_tabs;
 use crate::gui::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
 use crate::gui::pointer_motion::{
     self, PaneHoverTargets, PointerMotionInputs, animation_in_flight_composed,
@@ -772,6 +777,16 @@ impl HiddenSizingFixture {
         self.frame(self.width)
     }
 
+    /// One frame's reflow-anchor pass over every pane of every tab, as
+    /// `App::update` runs it, in a window where nothing was reflowed: each pane
+    /// loads its snapshot and finds its anchors already current.
+    ///
+    /// Returns how many panes were not already current, so a timed call has a
+    /// result to keep and the pass cannot be optimised away; it is 0 here.
+    pub fn follow_reflows_frame(&mut self) -> usize {
+        follow_reflows_in_tabs(&mut self.tabs)
+    }
+
     /// A whole simulated drag: [`DRAG_FRAMES`] frames, each at a different
     /// width, from the window's current width to the other end of its range
     /// (alternating wide and narrow, so every drag moves every grid); then the
@@ -1241,6 +1256,45 @@ mod tests {
             assert!(fixture.steady_frame().is_none());
             assert_eq!(fixture.complete_dispatched(), 0);
         }
+    }
+
+    /// Every `ReflowApplied` read off every pane's input channel.
+    fn reflow_acknowledgements(fixture: &HiddenSizingFixture) -> usize {
+        fixture
+            .channels
+            .iter()
+            .flat_map(|channel| channel.input_rx.try_iter())
+            .filter(|event| matches!(event, InputEvent::ReflowApplied(_)))
+            .count()
+    }
+
+    /// With nothing reflowed the timed pass sends nothing, which is what makes
+    /// it the every-frame cost; a pane whose snapshot publishes a reflow is
+    /// acknowledged exactly once, hidden tab or not.
+    #[test]
+    fn a_follow_reflows_frame_acknowledges_only_panes_that_were_reflowed() {
+        let mut fixture = hidden_fixture();
+
+        assert_eq!(fixture.follow_reflows_frame(), 0);
+        assert_eq!(reflow_acknowledgements(&fixture), 0);
+
+        let hidden = fixture
+            .tabs
+            .iter()
+            .enumerate()
+            .find(|(index, _)| *index != fixture.tabs.active_index())
+            .and_then(|(_, tab)| tab.pane_tree.iter_panes().ok())
+            .and_then(|panes| panes.into_iter().next())
+            .expect("a hidden tab has a pane");
+        let mut snapshot = TerminalSnapshot::empty();
+        snapshot.reflow_latest = freminal_terminal_emulator::ReflowGeneration::ZERO.next();
+        hidden.arc_swap.store(Arc::new(snapshot));
+
+        assert_eq!(fixture.follow_reflows_frame(), 1);
+        assert_eq!(reflow_acknowledgements(&fixture), 1);
+
+        assert_eq!(fixture.follow_reflows_frame(), 0);
+        assert_eq!(reflow_acknowledgements(&fixture), 0);
     }
 
     #[test]

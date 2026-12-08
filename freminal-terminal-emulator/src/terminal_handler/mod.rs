@@ -6,6 +6,7 @@
 use crate::ansi_components::csi_commands::ed::EraseDisplayMode;
 use crate::ansi_components::csi_commands::el::EraseLineMode;
 use crate::io::SearchCorpus;
+use crate::reflow_log::{ReflowGeneration, ReflowLog};
 use crate::snapshot::BufferExtent;
 use arc_swap::ArcSwapOption;
 use crossbeam_channel::Sender;
@@ -285,6 +286,11 @@ pub struct TerminalHandler {
     /// (80-column reset) restores the actual GUI window width rather than
     /// hardcoding 80.  `None` means DECCOLM has not changed the width.
     pre_deccolm_width: Option<usize>,
+    /// The recent width-changing reflows, for consumers that hold row numbers
+    /// outside the emulator. Shared with every snapshot; mutated through
+    /// `Arc::make_mut`, so a snapshot that still holds the previous log keeps
+    /// it unchanged.
+    reflow_log: Arc<ReflowLog>,
     /// Host-dependent capability facts (configuration and platform) the GUI
     /// supplies; see [`HostCapabilities`]. Default is everything unsupported.
     host_capabilities: HostCapabilities,
@@ -470,6 +476,7 @@ impl TerminalHandler {
             allow_column_mode_switch: AllowColumnModeSwitch::AllowColumnModeSwitch,
             allow_alt_screen: AllowAltScreen::Allow,
             pre_deccolm_width: None,
+            reflow_log: Arc::default(),
             host_capabilities: HostCapabilities::default(),
             term_name: TermName::default(),
             pointer_shape_stack: ScreenScoped::default(),
@@ -733,9 +740,13 @@ impl TerminalHandler {
             && prev_width != restore_width
         {
             self.buffer.set_column_mode(restore_width);
-            self.discard_reflow_remap();
             self.send_pty_resize(restore_width);
         }
+        // A reset renumbers rows without translating them, and the restore
+        // above may have left a reflow behind that no anchor survives either:
+        // drop it and make every consumer see a gap.
+        let _ = self.buffer.take_reflow_remap();
+        Arc::make_mut(&mut self.reflow_log).invalidate();
     }
 
     /// Soft terminal reset (DECSTR — `CSI ! p`).
@@ -1363,16 +1374,57 @@ impl TerminalHandler {
         }
     }
 
-    /// Drop the translation a reflow left in the buffer.
+    /// Move the translation a reflow left in the buffer into the reflow log.
     ///
     /// The buffer applies a reflow's remap to every row number it holds
     /// itself (marks, command blocks, placements); it keeps the remap only for
-    /// a consumer that holds row numbers elsewhere. The handler holds none, so
-    /// it takes the remap after every operation that may reflow (a resize,
-    /// DECCOLM) and discards it: left alone, the remaps of successive reflows
-    /// would accumulate in the buffer.
-    fn discard_reflow_remap(&mut self) {
-        let _ = self.buffer.take_reflow_remap();
+    /// a consumer that holds row numbers elsewhere, the GUI. The handler takes
+    /// it after every operation that may reflow (a resize, DECCOLM): left
+    /// alone, the remaps of successive reflows would accumulate in the buffer.
+    /// Does nothing when the operation did not reflow.
+    fn record_reflow_remap(&mut self) {
+        if let Some(remap) = self.buffer.take_reflow_remap() {
+            Arc::make_mut(&mut self.reflow_log).push(remap);
+        }
+    }
+
+    /// The recent reflows, shared with every snapshot built from this
+    /// handler. See [`ReflowLog`].
+    #[must_use]
+    pub const fn reflow_log(&self) -> &Arc<ReflowLog> {
+        &self.reflow_log
+    }
+
+    /// What a snapshot carries of the reflow log: the newest generation, and
+    /// the log itself only while it holds entries.
+    ///
+    /// With no entries there is nothing to translate through, so no `Arc` is
+    /// cloned: a snapshot built in steady state pays no reference-count
+    /// traffic for the log.
+    #[must_use]
+    pub fn reflow_snapshot(&self) -> (ReflowGeneration, Option<Arc<ReflowLog>>) {
+        let log = if self.reflow_log.is_empty() {
+            None
+        } else {
+            Some(Arc::clone(&self.reflow_log))
+        };
+        (self.reflow_log.latest(), log)
+    }
+
+    /// The consumer has applied every reflow up to and including `generation`:
+    /// drop them from the log.
+    ///
+    /// The log stays bounded without this; acknowledging only frees entries
+    /// early. A no-op, that does not unshare the log from the snapshots
+    /// holding it, when there is nothing at or below `generation` to drop.
+    pub fn acknowledge_reflow(&mut self, generation: ReflowGeneration) {
+        if self
+            .reflow_log
+            .oldest_generation()
+            .is_some_and(|oldest| oldest <= generation)
+        {
+            Arc::make_mut(&mut self.reflow_log).prune_through(generation);
+        }
     }
 
     /// Process a single `TerminalOutput` command as part of a batch.
@@ -1656,7 +1708,7 @@ impl TerminalHandler {
                         self.pre_deccolm_width = Some(self.buffer.terminal_width());
                     }
                     self.buffer.set_column_mode(132);
-                    self.discard_reflow_remap();
+                    self.record_reflow_remap();
                     self.send_pty_resize(132);
                 }
                 Mode::Deccolm(Deccolm::Column80)
@@ -1668,7 +1720,7 @@ impl TerminalHandler {
                     // preceding CSI?3h).
                     let restore_width = self.pre_deccolm_width.take().unwrap_or(80);
                     self.buffer.set_column_mode(restore_width);
-                    self.discard_reflow_remap();
+                    self.record_reflow_remap();
                     self.send_pty_resize(restore_width);
                 }
                 Mode::Deccolm(Deccolm::Query) => {

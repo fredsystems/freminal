@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use conv2::ConvUtil;
 use egui::Rect;
+use freminal_terminal_emulator::io::SelectionShape;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use crate::gui::renderer::{
@@ -920,6 +921,14 @@ pub(super) fn evaluate_frame_dirty_state(
     // row, or clears the selection when nothing of it remains. Nothing here
     // compensates for eviction any more.
     //
+    // We also exclude a snapshot carrying a reflow this pane has not drawn
+    // yet (`reflow_latest` against `last_rendered_reflow`). A width
+    // change re-wraps the rows, so the visible text differs from the last
+    // rendered frame even though no text was rewritten, and the selection
+    // was already translated onto its text by `follow_reflow`. A chars
+    // comparison cannot tell a re-wrap from a rewrite, so the generation is
+    // what says which one this is.
+    //
     // We also exclude frames where a selection was just finalized by
     // a mouse release (`selection_committed_this_frame`). Input is
     // processed before this auto-clear runs each frame, so by the
@@ -970,6 +979,7 @@ pub(super) fn evaluate_frame_dirty_state(
     if view_state.selection.has_selection()
         && rows_changed.any()
         && !snap.scroll_changed
+        && snap.reflow_latest == cache.last_rendered_reflow
         && !view_state.selection.is_selecting
         && !view_state.selection_committed_this_frame
         && cache
@@ -1033,20 +1043,20 @@ pub(super) fn evaluate_frame_dirty_state(
             .saturating_sub(win_start)
             .min(snap_rows.saturating_sub(1));
 
-        let is_block = view_state.selection.is_block;
+        let shape = view_state.selection.shape;
 
         // For linear selections, when the start row is above the
         // visible window the selection begins at column 0 of the first
         // visible row.  Block selections always preserve the original
         // column bounds regardless of row clamping.
-        let s_col = if !is_block && s.row < win_start {
+        let s_col = if shape == SelectionShape::Linear && s.row < win_start {
             0
         } else {
             s.col
         };
         // Similarly, linear selections that extend below the window
         // run to the last column.  Block selections keep their column.
-        let e_col = if !is_block && e.row >= win_end {
+        let e_col = if shape == SelectionShape::Linear && e.row >= win_end {
             snap.term_width.saturating_sub(1)
         } else {
             e.col
@@ -1465,6 +1475,7 @@ mod evaluate_frame_dirty_state_tests {
         cache.previous_term_height = snap.term_height;
         cache.previous_fold_epoch = 0;
         cache.last_rendered_visible = Some(Arc::clone(&snap.visible_chars));
+        cache.last_rendered_reflow = snap.reflow_latest;
         cache.last_rendered_row_epochs = Some(Arc::clone(&snap.row_epochs));
         cache.previous_selection = None;
         // Must agree with `previous_selection` -- see that

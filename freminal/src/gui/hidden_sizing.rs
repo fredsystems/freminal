@@ -37,6 +37,10 @@
 //! Nothing here is drawn, so nothing here triggers damage. A hidden pane's
 //! resize completes when its PTY thread publishes a snapshot, which already
 //! wakes the window.
+//!
+//! [`size_window_panes`] is the one entry point a frame uses: it resizes the
+//! shown tab's panes and then runs [`HiddenSizing`], from one geometry, so the
+//! two halves cannot disagree about a pane's size or about which one runs first.
 
 use std::time::Instant;
 
@@ -47,7 +51,9 @@ use tracing::debug;
 use super::hidden_resize::{
     HiddenPaneTarget, HiddenResizeScheduler, RetargetUrgency, SETTLE_DELAY, TabRecency, batch_limit,
 };
-use super::pane_grid::{PaneGrid, PaneGridMetrics, tab_pane_grids};
+use super::pane_grid::{
+    PaneGrid, PaneGridMetrics, TabPaneLayout, pane_content_rect, pane_grid, tab_pane_grids,
+};
 use super::panes::PaneId;
 use super::tabs::{TabId, TabManager};
 use super::view_state::PaneSizeChange;
@@ -188,7 +194,8 @@ impl HiddenSizing {
     /// Run one frame of hidden-pane sizing.
     ///
     /// Call once per frame after the active tab's panes have been laid out
-    /// and sent their live resizes. `geometry` is what that frame used: its
+    /// and sent their live resizes ([`size_window_panes`] does both, in that
+    /// order). `geometry` is what that frame used: its
     /// central rect, its cell metrics and the font size those metrics belong
     /// to. `cell_px` is the cell size in physical pixels (sent with each
     /// resize). `other_windows_in_flight` is the number of hidden panes the
@@ -473,6 +480,90 @@ fn send_resize(
     Ok(())
 }
 
+/// Whether a sizing pass changed the character grid of any shown pane.
+///
+/// A cell pixel size change on an unchanged grid is not a grid change: it
+/// reflows nothing, and the resize overlay is not shown for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActiveGridChange {
+    /// At least one shown pane was sent a different column or row count.
+    Changed,
+    /// Every shown pane kept its column and row counts.
+    Unchanged,
+}
+
+/// What one [`size_window_panes`] pass reports to the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SizingOutcome {
+    /// Whether the shown tab's grid moved; the resize overlay's trigger.
+    pub(super) grid: ActiveGridChange,
+    /// The instant the window must wake by itself for hidden-pane sizing, if
+    /// any.
+    pub(super) wake: Option<Instant>,
+}
+
+/// Size every pane of the window for this frame: the shown tab's panes first,
+/// then the panes of the hidden tabs.
+///
+/// `layout` is the shown tab's layout inside `geometry.central_rect`, the same
+/// value the frame then draws from. Each laid-out pane is given the grid its
+/// content rect holds at `geometry.metrics` and is sent a resize when that
+/// grid or `cell_px` differs from what it was last sent. Then
+/// [`HiddenSizing::frame`] sizes the hidden tabs from that same `geometry`.
+///
+/// Invariant: hidden tabs are sized after the shown tab's panes and from the
+/// same geometry, so the two cannot disagree about a pane's grid, and a tab
+/// that became active this frame has already been resized live by the time it
+/// leaves the hidden queue. The shown tab's resizes are all sent before any of
+/// its panes is drawn, and still before the snapshot each pane draws from is
+/// loaded in the same frame.
+///
+/// `other_windows_in_flight` is the number of hidden panes the application's
+/// other windows have in flight: the hidden batch is shared by every window.
+pub(super) fn size_window_panes(
+    tabs: &mut TabManager,
+    sizing: &mut HiddenSizing,
+    layout: &TabPaneLayout,
+    geometry: HiddenGeometry,
+    cell_px: (usize, usize),
+    now: Instant,
+    other_windows_in_flight: usize,
+) -> SizingOutcome {
+    let mut grid_change = ActiveGridChange::Unchanged;
+    for &(pane_id, pane_rect) in &layout.panes {
+        // Shrink the pane rect slightly to leave room for borders, then
+        // measure the character grid of what is left.
+        let content_rect = pane_content_rect(
+            pane_rect,
+            geometry.central_rect,
+            layout.multiplicity,
+            layout.border_width,
+        );
+        let PaneGrid { cols, rows } = pane_grid(content_rect, &geometry.metrics);
+
+        let Some(pane) = tabs.active_tab_mut().pane_tree.find_mut(pane_id) else {
+            // A dialog earlier in the frame (a forced close) can remove a pane
+            // after the layout was taken, so the layout may still name it.
+            debug!("Pane {pane_id} was closed after the layout was taken; not sizing it");
+            continue;
+        };
+
+        // Debounced resize: only send when the char dims or the cell pixel
+        // size changed. A new cell size on an unchanged grid is sent too: the
+        // PTY thread re-derives what each placed image covers from it. Only
+        // a grid change counts toward the resize overlay.
+        if pane.send_size_if_changed((cols, rows), cell_px) == PaneSizeChange::Grid {
+            grid_change = ActiveGridChange::Changed;
+        }
+    }
+
+    let wake = sizing.frame(tabs, now, geometry, cell_px, other_windows_in_flight);
+    SizingOutcome {
+        grid: grid_change,
+        wake,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -485,6 +576,7 @@ mod tests {
     use super::*;
     use crate::gui::app_impl::window_bench::detached_pane;
     use crate::gui::hidden_resize::{IN_FLIGHT_TIMEOUT, SETTLE_DELAY};
+    use crate::gui::pane_grid::tab_pane_layout;
     use crate::gui::panes::{Pane, PaneIdGenerator, SplitDirection};
     use crate::gui::test_support::window_of;
 
@@ -566,18 +658,8 @@ mod tests {
             self.pane_by_id_mut(id)
         }
 
-        /// What the active pane loop does each frame: resize the active
-        /// tab's panes whose grid differs from the last one sent.
-        fn active_loop(&mut self, central_rect: Rect) {
-            let grids = tab_pane_grids(self.tabs.active_tab(), central_rect, &METRICS);
-            for (id, grid) in grids {
-                let pane = self.tabs.active_tab_mut().pane_tree.find_mut(id).unwrap();
-                pane.send_size_if_changed((grid.cols, grid.rows), CELL_PX);
-            }
-        }
-
-        /// One frame at `ms` after the base instant: the active loop, then
-        /// hidden-pane sizing.
+        /// One frame at `ms` after the base instant: the shown tab's panes,
+        /// then hidden-pane sizing, through the function a real frame uses.
         fn frame(&mut self, ms: u64, central_rect: Rect) -> Option<Instant> {
             self.frame_with_others(ms, central_rect, 0)
         }
@@ -590,13 +672,27 @@ mod tests {
             central_rect: Rect,
             others: usize,
         ) -> Option<Instant> {
-            self.active_loop(central_rect);
+            self.size(ms, central_rect, CELL_PX, others).wake
+        }
+
+        /// One sizing pass at `ms` with the cell pixel size `cell_px`, as the
+        /// frame's `central_rect` and [`METRICS`] lay it out.
+        fn size(
+            &mut self,
+            ms: u64,
+            central_rect: Rect,
+            cell_px: (usize, usize),
+            others: usize,
+        ) -> SizingOutcome {
+            let layout = tab_pane_layout(self.tabs.active_tab(), central_rect);
             let now = self.at(ms);
-            self.sizing.frame(
+            size_window_panes(
                 &mut self.tabs,
-                now,
+                &mut self.sizing,
+                &layout,
                 geometry_of(central_rect, METRICS),
-                CELL_PX,
+                cell_px,
+                now,
                 others,
             )
         }
@@ -1579,6 +1675,168 @@ mod tests {
             "the finished pane's slot went to the next waiting pane"
         );
         assert_eq!(f.sizing.in_flight_len(), 1);
+    }
+
+    // ── one pass sizes the shown tab, then the hidden ones ────────────
+
+    /// Two tabs, each split side by side; tab 0 is shown. The receivers of
+    /// the panes are, in order: tab 0, tab 1, tab 0's sibling, tab 1's
+    /// sibling.
+    fn two_split_tabs() -> Fixture {
+        let mut f = Fixture::new(2, 8);
+        f.split_tab(0);
+        f.split_tab(1);
+        f
+    }
+
+    /// The resize every pane of tab `tab_index` would be sent for a window
+    /// laid out in `rect`, computed from the layout functions alone, in
+    /// receiver order.
+    fn expected_grids(f: &Fixture, tab_index: usize, rect: Rect) -> Vec<Resized> {
+        let tab = f.tabs.iter().nth(tab_index).unwrap();
+        let mut grids: Vec<Resized> = tab_pane_grids(tab, rect, &METRICS)
+            .into_iter()
+            .map(|(id, grid)| {
+                let index = f.pane_ids.iter().position(|p| *p == id).unwrap();
+                (index, (grid.cols, grid.rows))
+            })
+            .collect();
+        grids.sort_unstable();
+        grids
+    }
+
+    #[test]
+    fn a_pass_resizes_every_shown_pane_and_then_sizes_the_hidden_tab_to_the_same_grids() {
+        let mut f = two_split_tabs();
+        let rect = central(1000.0);
+        let shown = expected_grids(&f, 0, rect);
+        let hidden = expected_grids(&f, 1, rect);
+        assert_eq!(shown, vec![(0, (49, 30)), (2, (49, 30))]);
+        assert_eq!(hidden, vec![(1, (49, 30)), (3, (49, 30))]);
+
+        f.size(0, rect, CELL_PX, 0);
+        assert_eq!(
+            f.drain(),
+            shown,
+            "the first pass resizes both shown panes, and no hidden pane yet"
+        );
+
+        f.size(1, rect, CELL_PX, 0);
+        assert_eq!(
+            f.drain(),
+            hidden,
+            "the confirming pass sizes the hidden tab and no shown pane again"
+        );
+    }
+
+    #[test]
+    fn hidden_tabs_are_sized_from_the_central_rect_not_the_shown_tabs_pane_rects() {
+        let mut f = Fixture::new(2, 8);
+        // The shown tab is split, so each of its panes is half the central
+        // rect; the hidden tab is a single pane and fills the whole rect.
+        f.split_tab(0);
+        let rect = central(1000.0);
+
+        f.size(0, rect, CELL_PX, 0);
+        f.size(1, rect, CELL_PX, 0);
+
+        assert_eq!(
+            f.drain(),
+            vec![(0, (49, 30)), (1, (100, 30)), (2, (49, 30))],
+            "the hidden pane's grid is the whole central rect's, not half of it"
+        );
+        assert_eq!(f.last_sent(1), (100, 30));
+        assert_eq!(
+            expected_grids(&f, 1, rect),
+            vec![(1, (100, 30))],
+            "which is what showing the tab would measure"
+        );
+    }
+
+    #[test]
+    fn a_tab_shown_after_a_pass_needs_no_resize_in_any_of_its_panes() {
+        let mut f = two_split_tabs();
+        let rect = central(1000.0);
+        f.size(0, rect, CELL_PX, 0);
+        f.size(1, rect, CELL_PX, 0);
+        f.drain();
+
+        f.tabs.switch_to(1).unwrap();
+        let outcome = f.size(2, rect, CELL_PX, 0);
+
+        assert_eq!(f.drain(), no_resizes(), "both of its panes were pre-sized");
+        assert_eq!(
+            outcome.grid,
+            ActiveGridChange::Unchanged,
+            "so showing it is not a grid change"
+        );
+    }
+
+    #[test]
+    fn the_layout_is_trusted_on_the_first_pass_that_repeats_the_one_before() {
+        /// The resizes found in tab 1's two panes (receivers 1 and 3).
+        fn hidden_tab(resized: Vec<Resized>) -> Vec<Resized> {
+            resized
+                .into_iter()
+                .filter(|(index, _)| matches!(index, 1 | 3))
+                .collect()
+        }
+
+        let mut f = two_split_tabs();
+
+        let first = f.size(0, central(800.0), CELL_PX, 0);
+        assert_eq!(
+            first.wake,
+            Some(f.at(0)),
+            "the confirming pass is requested"
+        );
+        assert_eq!(hidden_tab(f.drain()), no_resizes());
+
+        // The second pass lays out differently, as a window manager's resize
+        // landing after the first frame would: it is not trusted either.
+        f.size(10, central(1000.0), CELL_PX, 0);
+        assert_eq!(hidden_tab(f.drain()), no_resizes());
+
+        // The third repeats the second, so the hidden tab is sized now, to
+        // the grids of the layout that was confirmed.
+        f.size(20, central(1000.0), CELL_PX, 0);
+        assert_eq!(
+            hidden_tab(f.drain()),
+            expected_grids(&f, 1, central(1000.0)),
+            "never the grids of the unconfirmed first layout"
+        );
+    }
+
+    #[test]
+    fn the_grid_outcome_reports_a_changed_grid_but_not_a_changed_cell_size() {
+        let mut f = Fixture::new(1, 8);
+        let rect = central(800.0);
+
+        assert_eq!(
+            f.size(0, rect, CELL_PX, 0).grid,
+            ActiveGridChange::Changed,
+            "the first pane size is a grid change"
+        );
+        assert_eq!(
+            f.size(1, rect, CELL_PX, 0).grid,
+            ActiveGridChange::Unchanged,
+            "nothing moved"
+        );
+        assert_eq!(
+            f.size(2, rect, OTHER_CELL_PX, 0).grid,
+            ActiveGridChange::Unchanged,
+            "a new cell size on the same grid is sent but is not a grid change"
+        );
+        assert_eq!(
+            drain_with_cells(&f).last(),
+            Some(&(0, (80, 30, OTHER_CELL_PX.0, OTHER_CELL_PX.1))),
+            "the cell size reached the pane"
+        );
+        assert_eq!(
+            f.size(3, central(1000.0), OTHER_CELL_PX, 0).grid,
+            ActiveGridChange::Changed,
+            "a wider window is a grid change"
+        );
     }
 
     // ── a closed channel is logged quietly ────────────────────────────

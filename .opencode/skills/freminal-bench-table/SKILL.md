@@ -39,6 +39,10 @@ work:
 | Foreground vertex instances    | `instanced_fg_partial_dirty`       | `bench_fg_instances_partial_dirty` | Warm-atlas steady-state construction for all 50 rows vs. one middle row; NOT itself incremental                             |
 | Foreground atlas rasterization | `instanced_fg_atlas_rasterization` | `bench_fg_atlas_rasterization`     | Cold-atlas full-screen foreground build, separate from steady-state vertex construction                                     |
 
+Every fixture in that group acknowledges its setup reflow, as the GUI does on
+its next frame, so it measures the steady state (no reflow log on the
+snapshot). See the `buffer_benches.rs` section below.
+
 The plain (non-`_partial_dirty`) `instanced_bg` / `instanced_fg`
 groups (functions `bench_bg_instances` / `bench_fg_instances`, below)
 quantify the raw vertex-instance-build cost at 80x24 and 200x50 — the
@@ -106,6 +110,17 @@ mismatches here).
 | Alternate-screen transition, end-to-end (parser -> handler -> `build_snapshot`, cache-invalidation tax on `previous_visible_snap`)                                                   | `bench_alt_screen_transition_e2e`                                                                                                                               |
 | Real-world scrollback memory (bytes/line, colored corpora)                                                                                                                           | `scrollback_memory_realworld_build_output` / `scrollback_memory_realworld_ls_color` (bare ids, no group; defining function `bench_scrollback_memory_realworld`) |
 | Sustained output at default 10,000-row capacity (`seq 1 200` burst through `handle_incoming_data`, Task 125.12)                                                                      | `bench_sustained_output_at_capacity` (ID `seq_200_burst`)                                                                                                       |
+
+Every `build_snapshot` fixture in `buffer_benches.rs` acknowledges its setup
+reflow (the file's `settle_setup_reflow` helper, which calls
+`TerminalEmulator::acknowledge_reflow`), because the GUI acknowledges every
+reflow on its next frame: each measures the steady state, with no reflow log on
+the snapshot. `build_snapshot_80x24_clean_pending_reflow` is the one exception
+and isolates the unacknowledged cost:
+
+| Group ID               | ID                                          | What it isolates                                                                                                                               |
+| ---------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bench_build_snapshot` | `build_snapshot_80x24_clean_pending_reflow` | `build_snapshot_80x24_clean` without the acknowledgement: the per-snapshot cost of a pending reflow, between a resize and the GUI's next frame |
 
 ## freminal/benches/render_loop_bench.rs
 
@@ -201,12 +216,13 @@ the real `HiddenSizing::frame` through the hidden `window_bench` seam
 clock, and a stored snapshot standing in for each PTY thread's answer to a
 resize. Group and IDs:
 
-| Group ID        | ID              | What it isolates                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `hidden_sizing` | `steady/1x1`    | One `HiddenSizing::frame` in which nothing changed, with no hidden pane: the fixed cost of the per-frame call (recency, an empty target scan, a scheduler poll)                                                                                                                                                                                                                                  |
-| `hidden_sizing` | `steady/16x4`   | The same unchanged frame over 16 tabs of 4 panes (60 hidden): target computation for every hidden pane and the comparison with the last set. The cost every frame pays whenever more than one tab is open                                                                                                                                                                                        |
-| `hidden_sizing` | `drag/16x4`     | A whole simulated drag over 60 hidden panes: 120 frames at changing widths, the settle wait, then every dispatched resize answered by a stored snapshot until the queue is empty. Each iteration goes the other way from the last, so every one reflows every hidden pane exactly once. The batch size is the machine's (half the cores, 1 to 8), so the settle frame count is machine-dependent |
-| `hidden_sizing` | `active_grid/4` | The active pane loop's grid computation for one four-pane tab (`tab_pane_layout`, then `pane_content_rect` and `pane_grid` per pane)                                                                                                                                                                                                                                                             |
+| Group ID        | ID                           | What it isolates                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `hidden_sizing` | `steady/1x1`                 | One `HiddenSizing::frame` in which nothing changed, with no hidden pane: the fixed cost of the per-frame call (recency, an empty target scan, a scheduler poll)                                                                                                                                                                                                                                  |
+| `hidden_sizing` | `steady/16x4`                | The same unchanged frame over 16 tabs of 4 panes (60 hidden): target computation for every hidden pane and the comparison with the last set. The cost every frame pays whenever more than one tab is open                                                                                                                                                                                        |
+| `hidden_sizing` | `follow_reflows/steady/16x4` | `follow_reflows_in_tabs` for one frame with nothing reflowed over 16 tabs of 4 panes (64 panes, hidden ones included): one snapshot load and one `ReflowLog::since` generation comparison per pane, nothing translated or sent. The cost every frame pays for keeping GUI row anchors on their text                                                                                              |
+| `hidden_sizing` | `drag/16x4`                  | A whole simulated drag over 60 hidden panes: 120 frames at changing widths, the settle wait, then every dispatched resize answered by a stored snapshot until the queue is empty. Each iteration goes the other way from the last, so every one reflows every hidden pane exactly once. The batch size is the machine's (half the cores, 1 to 8), so the settle frame count is machine-dependent |
+| `hidden_sizing` | `active_grid/4`              | The active pane loop's grid computation for one four-pane tab (`tab_pane_layout`, then `pane_content_rect` and `pane_grid` per pane)                                                                                                                                                                                                                                                             |
 
 Read `steady/16x4` as a share of a 16.7 ms frame, and `drag/16x4` as the total
 work of one drag (spread over the drag and the following settle, not a

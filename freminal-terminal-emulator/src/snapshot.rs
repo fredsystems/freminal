@@ -18,6 +18,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use crate::reflow_log::{ReflowGeneration, ReflowLog, ReflowSince};
 use freminal_buffer::{
     image_store::InlineImage,
     placement_store::{PlaceholderRun, ResolvedPlacement},
@@ -551,6 +552,38 @@ pub struct TerminalSnapshot {
     /// this to apply 2× horizontal scaling for DECDWL rows and 2× scaling in
     /// both dimensions (with top/bottom clipping) for DECDHL rows.
     pub visible_line_widths: Arc<Vec<freminal_buffer::row::LineWidth>>,
+
+    /// The generation of the newest reflow (or reset of the row numbers) as
+    /// of this snapshot; [`ReflowGeneration::ZERO`] if there has been none.
+    ///
+    /// Present even when [`Self::reflow_log`] is `None`, so a consumer can
+    /// tell whether it is current without touching the log. Compare it
+    /// against the generation last applied, or ask [`Self::reflow_since`].
+    ///
+    /// Invariant: when [`Self::reflow_log`] is `Some`, this equals its
+    /// [`ReflowLog::latest`].
+    pub reflow_latest: ReflowGeneration,
+
+    /// The recent width-changing reflows, oldest first, each stamped with a
+    /// [`ReflowGeneration`].
+    ///
+    /// A reflow renumbers buffer rows. A consumer that holds row anchors of
+    /// its own (the GUI's selection, for one) translates them through the
+    /// entries newer than the generation it last applied
+    /// ([`Self::reflow_since`]); it may have skipped any number of snapshots
+    /// in between, which is why the log carries several reflows and not just
+    /// the latest.
+    ///
+    /// `Some` only while the log holds entries. `None` means there is
+    /// nothing to translate through: either nothing has reflowed, or every
+    /// reflow was acknowledged, or the row numbers were reset outright. A
+    /// consumer whose applied generation is behind [`Self::reflow_latest`]
+    /// while this is `None` has a gap and must drop its anchors.
+    ///
+    /// Shared, not copied, per snapshot: every snapshot built without a reflow
+    /// in between holds the same allocation. When `None`, a snapshot carries
+    /// no allocation and no reference count at all.
+    pub reflow_log: Option<Arc<ReflowLog>>,
 }
 
 impl TerminalSnapshot {
@@ -581,6 +614,29 @@ impl TerminalSnapshot {
     pub fn retained_index_of(&self, row: RowNumber) -> Option<usize> {
         row.rows_after(self.row_base)
             .filter(|&index| index < self.total_rows)
+    }
+
+    /// The reflows a consumer that has applied everything up to and including
+    /// `applied` still has to apply to its row anchors.
+    ///
+    /// [`ReflowSince::Current`] when `applied` is at or past
+    /// [`Self::reflow_latest`]; [`ReflowSince::Gap`] when it is behind but no
+    /// log is carried (nothing left to translate through); otherwise the
+    /// log's answer.
+    #[must_use]
+    pub fn reflow_since(&self, applied: ReflowGeneration) -> ReflowSince<'_> {
+        debug_assert!(
+            self.reflow_log
+                .as_ref()
+                .is_none_or(|log| log.latest() == self.reflow_latest),
+            "a snapshot's reflow_latest must equal its log's latest generation"
+        );
+        if applied >= self.reflow_latest {
+            return ReflowSince::Current;
+        }
+        self.reflow_log
+            .as_ref()
+            .map_or(ReflowSince::Gap, |log| log.since(applied))
     }
 
     /// The inline images the visible window shows, by image id; empty when the
@@ -666,6 +722,8 @@ impl TerminalSnapshot {
             image_placements: None,
             image_placeholder_runs: None,
             visible_line_widths: Arc::new(Vec::new()),
+            reflow_latest: ReflowGeneration::ZERO,
+            reflow_log: None,
             cursor_color_override: None,
             pointer_shape: PointerShape::Default,
             progress: ProgressReport::default(),
@@ -680,6 +738,17 @@ mod tests {
     #[test]
     fn empty_snapshot_shows_the_primary_screen() {
         assert_eq!(TerminalSnapshot::empty().active_screen, BufferType::Primary);
+    }
+
+    #[test]
+    fn empty_snapshot_has_no_reflows() {
+        let snapshot = TerminalSnapshot::empty();
+        assert_eq!(snapshot.reflow_latest, ReflowGeneration::ZERO);
+        assert!(snapshot.reflow_log.is_none());
+        assert!(matches!(
+            snapshot.reflow_since(ReflowGeneration::ZERO),
+            ReflowSince::Current
+        ));
     }
 
     #[test]
