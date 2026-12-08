@@ -3,10 +3,12 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+pub mod child_exit_status;
+pub use child_exit_status::ChildExitStatus;
 pub mod gui_reply;
 pub use gui_reply::{GuiReply, Osc99CloseTracking, WindowStateReport};
 pub mod pane_spawn_env;
-pub use pane_spawn_env::PaneSpawnEnv;
+pub use pane_spawn_env::{PaneProgram, PaneSpawnEnv};
 pub mod pty;
 pub use pty::{FreminalPtyInputOutput, PtySpawnConfig, ReplyQueue};
 pub mod shell_features;

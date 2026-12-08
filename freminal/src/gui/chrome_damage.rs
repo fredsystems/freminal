@@ -39,7 +39,7 @@
 //! no `egui` context, no window state — so it is directly unit-testable.
 
 use crate::gui::panes::PaneId;
-use crate::gui::tabs::TabId;
+use crate::gui::tabs::{Tab, TabId, TabManager};
 
 /// Number of frames after window creation during which chrome is always
 /// forced `Changed`. The font atlas, layout, and
@@ -84,11 +84,15 @@ pub struct ChromeSignals {
     pub active_pane_changed: bool,
     /// Tab count, tab-id-list, or active-tab id changed vs. last frame.
     pub tab_set_changed: bool,
-    /// Any tab's resolved display name changed vs. last frame (rename, OSC
-    /// title, or a `TabTitlePolicy` recombination of the two).
+    /// Any tab's label changed vs. last frame: its resolved display name
+    /// (rename, OSC title, or a `TabTitlePolicy` recombination of the two) or
+    /// its bell dot.
     pub tab_title_changed: bool,
     /// The active tab's rendered pane set (split/close) or zoom state
-    /// changed vs. last frame — pane borders move/appear/disappear.
+    /// changed vs. last frame — pane borders move/appear/disappear — or the
+    /// bars around the terminal band moved ([`ChromeLayoutSample`]): the
+    /// menu bar or tab bar appeared, vanished or changed position, so the
+    /// whole terminal band shifted.
     pub pane_layout_changed: bool,
     /// The active tab's broadcast-input flag changed vs. last frame — the
     /// broadcast label and border tint appear/disappear/retint.
@@ -140,6 +144,42 @@ pub struct ChromeSignals {
     /// reason. See `chrome_damage::pane_forces_foreground_overlay_open`
     /// for the per-pane decision that computes this field's contribution.
     pub foreground_overlay_open: bool,
+    /// A popup that is drawn over the window -- a menu-bar dropdown, the tab
+    /// rename editor, the terminal context menu or the command-history
+    /// palette -- opened, closed or changed, compared with the previous
+    /// frame's drawn set ([`PopupPresence`]).
+    ///
+    /// `any_overlay_open` and `foreground_overlay_open` are levels read after
+    /// the frame's widgets ran, and a popup that closes during its own draw
+    /// pass has already cleared them by then, so the frame that must erase the
+    /// popup would otherwise find nothing set. Diffing the drawn set against
+    /// the previous frame's catches the closing frame itself.
+    ///
+    /// **Classification: GLOBAL**, like the other chrome overlays: these popups
+    /// paint above the terminal band with no recorded extent.
+    pub popup_presence_changed: bool,
+    /// A bell flash that was painted last frame is gone this frame
+    /// ([`BellFlash`]). The flash tints the pane; nothing else repaints that
+    /// tint once `bell_since` clears, and the level `bell_active` is already
+    /// false on that frame.
+    ///
+    /// **Classification: BOUNDABLE-WITH-WORK.** The tint covers the pane's own
+    /// rect, so a pane-bounded region exists in principle, but the pane
+    /// rect-to-framebuffer geometry is only available inside the terminal
+    /// widget's `show`, and every frame while the flash is set is already
+    /// presented in full. Bounding only the last frame would save nothing, so
+    /// the clear frame is presented in full as well.
+    pub bell_flash_cleared: bool,
+    /// The menu bar's recording dot appeared or vanished since the previous
+    /// frame ([`RecordingDot`]). Recording is toggled by a key binding or the
+    /// Session menu, and nothing else repaints the menu bar for it when the
+    /// recording toast is disabled. The dot is sampled as the menu bar drew it.
+    ///
+    /// **Classification: BOUNDABLE-WITH-WORK.** The dot sits at a known place in
+    /// the menu bar, but the menu bar's rect is not turned into a bounded
+    /// damage region (chrome damage is `Changed` or `Unchanged`), so the change
+    /// is presented in full.
+    pub recording_dot_changed: bool,
 }
 
 impl ChromeSignals {
@@ -162,12 +202,15 @@ impl ChromeSignals {
             || self.focus_changed
             || self.warming_up
             || self.foreground_overlay_open
+            || self.popup_presence_changed
+            || self.bell_flash_cleared
+            || self.recording_dot_changed
     }
 }
 
 #[cfg(feature = "frame-profiling")]
 impl ChromeSignals {
-    /// Frame-profiling instrumentation: name/value pairs for all 15 signal fields, in
+    /// Frame-profiling instrumentation: name/value pairs for all 18 signal fields, in
     /// declaration order, used solely by the (feature-gated) per-signal
     /// frame-profiling counters in `app_impl.rs`.
     ///
@@ -175,9 +218,9 @@ impl ChromeSignals {
     /// `ChromeSignals`, this will fail to compile ("pattern does not
     /// mention field `whatever`") until updated here, which is exactly the
     /// exhaustiveness guarantee the harness needs: a silently-uncounted
-    /// 16th signal would make "which signal fired" investigations wrong
+    /// extra signal would make "which signal fired" investigations wrong
     /// forever, and this makes that impossible to forget.
-    pub(crate) const fn named_fields(self) -> [(&'static str, bool); 15] {
+    pub(crate) const fn named_fields(self) -> [(&'static str, bool); 18] {
         let Self {
             any_overlay_open,
             style_changed,
@@ -194,6 +237,9 @@ impl ChromeSignals {
             focus_changed,
             warming_up,
             foreground_overlay_open,
+            popup_presence_changed,
+            bell_flash_cleared,
+            recording_dot_changed,
         } = self;
         [
             ("any_overlay_open", any_overlay_open),
@@ -211,6 +257,9 @@ impl ChromeSignals {
             ("focus_changed", focus_changed),
             ("warming_up", warming_up),
             ("foreground_overlay_open", foreground_overlay_open),
+            ("popup_presence_changed", popup_presence_changed),
+            ("bell_flash_cleared", bell_flash_cleared),
+            ("recording_dot_changed", recording_dot_changed),
         ]
     }
 }
@@ -260,13 +309,55 @@ pub fn dismissible_presence_transitioned(
     prev != current
 }
 
-/// Per-tab/pane snapshot used to detect the "tab set changed" / "tab
-/// title changed" / "pane layout changed" / "broadcast state changed" rows
-/// between frames. Captured once per frame from data the app already has;
-/// comparing two snapshots (via [`diff_tab_snapshots`]) yields the four
-/// independent booleans those rows need.
+/// Whether a tab's bell dot is drawn in the tab bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabBellDot {
+    /// The tab is in the background and its active pane rang the bell.
+    Shown,
+    /// No dot is drawn for this tab.
+    Hidden,
+}
+
+impl TabBellDot {
+    /// The dot the tab bar draws for `tab`. The active tab never shows one
+    /// (the user is already looking at it). This is the single definition:
+    /// the tab bar draws from it and [`TabBarSample`] diffs it.
+    #[must_use]
+    pub fn of(tab: &Tab, activity: TabActivity) -> Self {
+        match activity {
+            TabActivity::Active => Self::Hidden,
+            TabActivity::Background => {
+                if tab.active_pane().is_some_and(|pane| pane.bell_active) {
+                    Self::Shown
+                } else {
+                    Self::Hidden
+                }
+            }
+        }
+    }
+}
+
+/// Whether a tab is the window's active tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabActivity {
+    /// The tab being shown.
+    Active,
+    /// Any other tab.
+    Background,
+}
+
+/// What the tab bar shows: the tab set, which tab is active, each tab's
+/// label and each tab's bell dot.
+///
+/// Sampled at the moment the tab bar is drawn, **before** anything that can
+/// change those values later in the same frame (the window-command drain that
+/// writes OSC 0/2 titles and bells runs after the bar is drawn). Diffing the
+/// sample against the previous frame's therefore reports what the bar
+/// actually displayed, so a change the frame could not show yet is reported
+/// by the first frame that draws it rather than by the frame that merely
+/// observed it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ChromeTabSnapshot {
+pub struct TabBarSample {
     /// Tab ids in display order — captures add/remove/reorder.
     pub tab_ids: Vec<TabId>,
     /// The active tab's id — captures a tab switch even when the id list
@@ -275,19 +366,364 @@ pub struct ChromeTabSnapshot {
     /// Each tab's resolved display name (under the active `TabTitlePolicy`),
     /// in the same order as `tab_ids` — captures rename / OSC-title changes.
     pub tab_titles: Vec<String>,
+    /// Each tab's bell dot, in the same order as `tab_ids`.
+    pub tab_bell_dots: Vec<TabBellDot>,
+}
+
+impl TabBarSample {
+    /// Sample what the tab bar shows for `tabs` under the given title policy,
+    /// into a new sample. `update()` refills a recycled one instead; this is
+    /// the plain form the tests compare it against.
+    #[cfg(test)]
+    #[must_use]
+    pub fn sample(
+        tabs: &TabManager,
+        title_policy: freminal_common::config::TabTitlePolicy,
+        title_separator: &str,
+    ) -> Self {
+        let mut sample = Self::default();
+        sample.refill(tabs, title_policy, title_separator);
+        sample
+    }
+
+    /// Overwrite this sample with what the tab bar shows for `tabs`, reusing
+    /// the sample's buffers (and each title's `String`) so a frame whose tab
+    /// set did not grow allocates nothing. The result equals a freshly built
+    /// sample of the same tabs.
+    pub fn refill(
+        &mut self,
+        tabs: &TabManager,
+        title_policy: freminal_common::config::TabTitlePolicy,
+        title_separator: &str,
+    ) {
+        let active_index = tabs.active_index();
+        self.active_tab_id = Some(tabs.active_tab().id);
+        self.tab_ids.clear();
+        self.tab_ids.extend(tabs.iter().map(|t| t.id));
+        self.tab_titles.truncate(tabs.tab_count());
+        for (index, tab) in tabs.iter().enumerate() {
+            let title = tab.display_name(title_policy, title_separator);
+            match self.tab_titles.get_mut(index) {
+                Some(slot) => {
+                    slot.clear();
+                    slot.push_str(&title);
+                }
+                None => self.tab_titles.push(title.into_owned()),
+            }
+        }
+        self.tab_bell_dots.clear();
+        self.tab_bell_dots.extend(
+            tabs.iter()
+                .enumerate()
+                .map(|(index, tab)| Self::bell_dot_at(tab, index, active_index)),
+        );
+    }
+
+    /// Whether `tabs` still shows exactly what this sample recorded, decided
+    /// without building a second sample.
+    ///
+    /// Equivalent to comparing against a freshly built sample of `tabs`, but it compares each tab against the recorded values
+    /// as it goes, so the common frame (nothing changed) allocates nothing. A
+    /// title is only composed into a new string when a tab has both a custom
+    /// name and a shell title under a combining policy.
+    #[must_use]
+    pub fn still_shows(
+        &self,
+        tabs: &TabManager,
+        title_policy: freminal_common::config::TabTitlePolicy,
+        title_separator: &str,
+    ) -> bool {
+        let count = tabs.tab_count();
+        if self.active_tab_id != Some(tabs.active_tab().id)
+            || self.tab_ids.len() != count
+            || self.tab_titles.len() != count
+            || self.tab_bell_dots.len() != count
+        {
+            return false;
+        }
+        let active_index = tabs.active_index();
+        tabs.iter()
+            .zip(&self.tab_ids)
+            .zip(&self.tab_titles)
+            .zip(&self.tab_bell_dots)
+            .enumerate()
+            .all(|(index, (((tab, id), title), dot))| {
+                tab.id == *id
+                    && tab.display_name(title_policy, title_separator).as_ref() == title.as_str()
+                    && Self::bell_dot_at(tab, index, active_index) == *dot
+            })
+    }
+
+    /// The bell dot the bar draws for the tab at `index`, given which index is
+    /// the active tab.
+    fn bell_dot_at(tab: &Tab, index: usize, active_index: usize) -> TabBellDot {
+        TabBellDot::of(
+            tab,
+            if index == active_index {
+                TabActivity::Active
+            } else {
+                TabActivity::Background
+            },
+        )
+    }
+}
+
+/// Where the chrome bars and the terminal band they frame sit on screen.
+///
+/// Every layout-only config change (tab bar Top/Bottom, hide menu bar, show
+/// the tab bar for a single tab) moves or adds a bar without changing the tab
+/// set, a pane id, the window size or any pane's content, so no other signal
+/// sees it. Sampling what was actually laid out -- rather than the config
+/// values that cause it -- also catches a bar whose height changes for any
+/// other reason.
+///
+/// **Classification: GLOBAL.** A moved bar shifts the central panel and with
+/// it every pane, so no smaller complete extent exists; it belongs to the
+/// grouped chrome geometry category (`size_changed`, `ppp_changed`) rather
+/// than being bounded.
+///
+/// The pane rects are sampled too, because a pane divider moved by a keyboard
+/// resize changes neither the pane set, the zoom, the bars nor (when the cell
+/// grid is unchanged) any pane's content: only the divider pixels move.
+/// **Classification: BOUNDABLE-WITH-WORK.** The old and new divider extents
+/// follow from two consecutive samples, but chrome damage has no bounded form
+/// (it is `Changed` or `Unchanged`), so the change is reported through the
+/// same `pane_layout_changed` row and presented in full.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChromeLayoutSample {
+    /// The menu-bar and tab-bar rects, in the order they were laid out
+    /// (empty when neither was drawn).
+    head_rects: Vec<egui::Rect>,
+    /// The rect left for the terminal band after the bars were reserved, or
+    /// `None` before the first frame.
+    central_rect: Option<egui::Rect>,
+    /// Each laid-out pane's rect, in layout order.
+    pane_rects: Vec<egui::Rect>,
+}
+
+impl ChromeLayoutSample {
+    /// Sample this frame's layout into a new sample. `head_rects` is `None`
+    /// only before the first frame has published any, which samples as no
+    /// bars. `update()` refills a recycled sample instead; this is the plain
+    /// form.
+    #[cfg(test)]
+    #[must_use]
+    pub fn of(
+        head_rects: Option<&[egui::Rect]>,
+        central_rect: egui::Rect,
+        pane_layout: &[(PaneId, egui::Rect)],
+    ) -> Self {
+        let mut sample = Self::default();
+        sample.refill(head_rects, central_rect, pane_layout);
+        sample
+    }
+
+    /// Overwrite this sample with this frame's layout, reusing its buffers.
+    /// The result equals a freshly built sample of the same layout.
+    pub fn refill(
+        &mut self,
+        head_rects: Option<&[egui::Rect]>,
+        central_rect: egui::Rect,
+        pane_layout: &[(PaneId, egui::Rect)],
+    ) {
+        self.head_rects.clear();
+        self.head_rects.extend_from_slice(head_rects.unwrap_or(&[]));
+        self.central_rect = Some(central_rect);
+        self.pane_rects.clear();
+        self.pane_rects
+            .extend(pane_layout.iter().map(|(_, rect)| *rect));
+    }
+
+    /// Whether this sample equals a fresh sample of the given layout, decided
+    /// without building one. Every field [`Self::refill`] writes is compared.
+    #[must_use]
+    pub fn still_lays_out(
+        &self,
+        head_rects: Option<&[egui::Rect]>,
+        central_rect: egui::Rect,
+        pane_layout: &[(PaneId, egui::Rect)],
+    ) -> bool {
+        self.head_rects.as_slice() == head_rects.unwrap_or(&[])
+            && self.central_rect == Some(central_rect)
+            && self
+                .pane_rects
+                .iter()
+                .eq(pane_layout.iter().map(|(_, rect)| rect))
+    }
+}
+
+/// A popup drawn over the window, identified so that two frames' sets can be
+/// compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenPopup {
+    /// A menu-bar dropdown is expanded.
+    MenuDropdown,
+    /// The inline tab rename editor replaces a tab label.
+    TabRenameEditor,
+    /// The right-click context menu of this pane.
+    ContextMenu(PaneId),
+    /// The command-history palette of this pane.
+    CommandHistory(PaneId),
+}
+
+/// Whether a menu-bar dropdown was expanded when the menu bar was drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MenuDropdown {
+    /// A dropdown is expanded.
+    Open,
+    /// No dropdown is expanded, or the menu bar is hidden.
+    #[default]
+    Closed,
+}
+
+/// The popups drawn over the window this frame.
+///
+/// Sampled once the frame's widgets have run, so it reflects what the frame
+/// drew, and diffed against the previous frame's sample: a popup that closes
+/// during its own draw pass is gone from the level signals by the time they are
+/// read, but it is present in last frame's set, and its pixels are still on
+/// screen until a frame presents. This mirrors [`DismissiblePresence`] for the
+/// popups that are not dialogs.
+///
+/// **Classification: GLOBAL.** These popups paint above the terminal band with
+/// no recorded extent (a dropdown or the context menu can extend past any pane),
+/// which is the reason `foreground_overlay_open` is global too.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PopupPresence {
+    /// Every open popup, in a fixed order: the dropdown, the rename editor,
+    /// then the per-pane popups in pane layout order.
+    open: Vec<OpenPopup>,
+}
+
+impl PopupPresence {
+    /// The popups open this frame, as a new set. `pane_popups` are the
+    /// per-pane popups in layout order. `update()` refills a recycled set
+    /// instead; this is the plain form.
+    #[cfg(test)]
+    #[must_use]
+    pub fn sample(
+        menu_dropdown: MenuDropdown,
+        tab_rename_editor: Option<TabId>,
+        pane_popups: &[OpenPopup],
+    ) -> Self {
+        // A default set does not allocate: the common frame has no popup open.
+        let mut sample = Self::default();
+        sample.refill(menu_dropdown, tab_rename_editor, pane_popups);
+        sample
+    }
+
+    /// Overwrite this set with the popups open this frame, reusing its buffer.
+    /// The result equals a freshly built set of the same popups.
+    pub fn refill(
+        &mut self,
+        menu_dropdown: MenuDropdown,
+        tab_rename_editor: Option<TabId>,
+        pane_popups: &[OpenPopup],
+    ) {
+        self.open.clear();
+        if menu_dropdown == MenuDropdown::Open {
+            self.open.push(OpenPopup::MenuDropdown);
+        }
+        if tab_rename_editor.is_some() {
+            self.open.push(OpenPopup::TabRenameEditor);
+        }
+        self.open.extend_from_slice(pane_popups);
+    }
+
+    /// Whether this set equals a fresh set of the given popups, decided
+    /// without building one: the same popups in the same fixed order
+    /// [`Self::refill`] writes them.
+    #[must_use]
+    pub fn still_open(
+        &self,
+        menu_dropdown: MenuDropdown,
+        tab_rename_editor: Option<TabId>,
+        pane_popups: &[OpenPopup],
+    ) -> bool {
+        let dropdown = (menu_dropdown == MenuDropdown::Open).then_some(OpenPopup::MenuDropdown);
+        let rename_editor = tab_rename_editor.map(|_| OpenPopup::TabRenameEditor);
+        self.open.iter().copied().eq(dropdown
+            .into_iter()
+            .chain(rename_editor)
+            .chain(pane_popups.iter().copied()))
+    }
+}
+
+/// Whether the menu bar drew its recording dot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecordingDot {
+    /// The menu bar is drawn and a recording is in progress.
+    Shown,
+    /// No dot is drawn.
+    #[default]
+    Hidden,
+}
+
+/// Whether any rendered pane painted a bell flash this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BellFlash {
+    /// At least one rendered pane still has its bell flash set.
+    Active,
+    /// No rendered pane has a bell flash.
+    #[default]
+    Idle,
+}
+
+/// Per-tab/pane snapshot used to detect the "tab set changed" / "tab
+/// title changed" / "pane layout changed" / "broadcast state changed" /
+/// "popup presence changed" / "bell flash cleared" / "recording dot changed"
+/// rows between frames. Captured once per frame from data the app already has;
+/// comparing two snapshots (via [`diff_tab_snapshots`]) yields the independent
+/// booleans those rows need.
+///
+/// The tab bar's own state is the [`TabBarSample`] taken when the bar was
+/// drawn; the pane-layout fields are read when the signals are staged, after
+/// the terminal band was laid out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChromeTabSnapshot {
+    /// What the tab bar showed this frame.
+    pub tab_bar: TabBarSample,
     /// Leaf pane ids actually laid out this frame, in layout order — the
     /// same set/order `pane_layout` produces. Captures split/close.
     pub pane_ids: Vec<PaneId>,
     /// The active tab's zoomed pane, if any — captures zoom enter/exit.
     pub zoomed_pane: Option<PaneId>,
+    /// Where the bars, the terminal band and the panes were laid out this
+    /// frame.
+    pub layout: ChromeLayoutSample,
     /// The active tab's broadcast-input flag.
     pub broadcast_input: bool,
+    /// The popups drawn this frame.
+    pub popups: PopupPresence,
+    /// Whether any rendered pane still had a bell flash this frame.
+    pub bell_flash: BellFlash,
+    /// Whether the menu bar drew its recording dot this frame.
+    pub recording_dot: RecordingDot,
+}
+
+/// How a frame began its [`ChromeTabSnapshot`]: whether the tab bar needed
+/// sampling at all.
+///
+/// A frame whose tab bar still shows exactly what the previous snapshot's
+/// [`TabBarSample`] recorded would sample an equal one, so it samples nothing.
+/// Which of the two it was is decided from the live tabs by
+/// [`crate::gui::window::PerWindowState::begin_chrome_snapshot`], at the
+/// moment the bar is drawn, the same moment the sample was always taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromeSnapshotStart {
+    /// The tab bar shows what the previous snapshot's [`TabBarSample`]
+    /// recorded; that sample is the frame's tab-bar sample.
+    TabBarUnchanged,
+    /// The tab bar differs from (or there was no) previous sample: the window's
+    /// spare snapshot holds a fresh tab-bar sample, taken in place, and every
+    /// other field of it is stale.
+    TabBarSampledIntoSpare,
 }
 
 /// Result of comparing two [`ChromeTabSnapshot`]s: one boolean per row
 /// this snapshot covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-// Four independent table rows, each an unrelated per-frame observation
+// Independent table rows, each an unrelated per-frame observation
 // (not a state machine) -- same rationale as `ChromeSignals`/`DismissiblePresence`.
 #[allow(clippy::struct_excessive_bools)]
 pub struct ChromeTabSnapshotDiff {
@@ -295,21 +731,34 @@ pub struct ChromeTabSnapshotDiff {
     pub tab_title_changed: bool,
     pub pane_layout_changed: bool,
     pub broadcast_state_changed: bool,
+    pub popup_presence_changed: bool,
+    pub bell_flash_cleared: bool,
+    pub recording_dot_changed: bool,
 }
 
-/// Pure diff of two [`ChromeTabSnapshot`]s into the four booleans it
-/// covers. See [`ChromeTabSnapshotDiff`] for the field-to-row mapping.
+/// Pure diff of two [`ChromeTabSnapshot`]s into the booleans it covers. See
+/// [`ChromeTabSnapshotDiff`] for the field-to-row mapping.
+///
+/// A bell flash counts only when it *clears*: the frames while it is set are
+/// forced by `ChromeSignals::bell_active`, and a flash starting is covered by
+/// that same level.
 pub fn diff_tab_snapshots(
     prev: &ChromeTabSnapshot,
     current: &ChromeTabSnapshot,
 ) -> ChromeTabSnapshotDiff {
     ChromeTabSnapshotDiff {
-        tab_set_changed: prev.tab_ids != current.tab_ids
-            || prev.active_tab_id != current.active_tab_id,
-        tab_title_changed: prev.tab_titles != current.tab_titles,
+        tab_set_changed: prev.tab_bar.tab_ids != current.tab_bar.tab_ids
+            || prev.tab_bar.active_tab_id != current.tab_bar.active_tab_id,
+        tab_title_changed: prev.tab_bar.tab_titles != current.tab_bar.tab_titles
+            || prev.tab_bar.tab_bell_dots != current.tab_bar.tab_bell_dots,
         pane_layout_changed: prev.pane_ids != current.pane_ids
-            || prev.zoomed_pane != current.zoomed_pane,
+            || prev.zoomed_pane != current.zoomed_pane
+            || prev.layout != current.layout,
         broadcast_state_changed: prev.broadcast_input != current.broadcast_input,
+        popup_presence_changed: prev.popups != current.popups,
+        bell_flash_cleared: prev.bell_flash == BellFlash::Active
+            && current.bell_flash == BellFlash::Idle,
+        recording_dot_changed: prev.recording_dot != current.recording_dot,
     }
 }
 
@@ -410,9 +859,11 @@ pub fn pane_forces_foreground_overlay_open(inputs: PaneForegroundOverlayInputs) 
 #[cfg(test)]
 mod tests {
     use super::{
-        ChromeSignals, ChromeTabSnapshot, DismissiblePresence, PaneForegroundOverlayInputs,
-        WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots, dismissible_presence_transitioned,
-        is_chrome_warming_up, pane_forces_foreground_overlay_open, point_in_chrome_rects,
+        BellFlash, ChromeLayoutSample, ChromeSignals, ChromeTabSnapshot, DismissiblePresence,
+        MenuDropdown, OpenPopup, PaneForegroundOverlayInputs, PopupPresence, RecordingDot,
+        TabBarSample, TabBellDot, WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots,
+        dismissible_presence_transitioned, is_chrome_warming_up,
+        pane_forces_foreground_overlay_open, point_in_chrome_rects,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::search::SearchOverlaySafety;
@@ -441,7 +892,7 @@ mod tests {
     #[test]
     fn each_signal_field_alone_forces_changed() {
         type Setter = fn(&mut ChromeSignals);
-        let setters: [(&str, Setter); 15] = [
+        let setters: [(&str, Setter); 18] = [
             ("any_overlay_open", |s| s.any_overlay_open = true),
             ("style_changed", |s| s.style_changed = true),
             ("active_pane_changed", |s| s.active_pane_changed = true),
@@ -460,6 +911,13 @@ mod tests {
             ("warming_up", |s| s.warming_up = true),
             ("foreground_overlay_open", |s| {
                 s.foreground_overlay_open = true;
+            }),
+            ("popup_presence_changed", |s| {
+                s.popup_presence_changed = true;
+            }),
+            ("bell_flash_cleared", |s| s.bell_flash_cleared = true),
+            ("recording_dot_changed", |s| {
+                s.recording_dot_changed = true;
             }),
         ];
 
@@ -806,30 +1264,46 @@ mod tests {
     #[test]
     fn tab_snapshot_diff_all_unchanged_is_all_false() {
         let snap = ChromeTabSnapshot {
-            tab_ids: vec![TabId::first()],
-            active_tab_id: Some(TabId::first()),
-            tab_titles: vec!["shell".to_owned()],
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first()],
+                active_tab_id: Some(TabId::first()),
+                tab_titles: vec!["shell".to_owned()],
+                tab_bell_dots: vec![TabBellDot::Hidden],
+            },
             pane_ids: vec![PaneId::first()],
             zoomed_pane: None,
+            layout: ChromeLayoutSample::default(),
             broadcast_input: false,
+            popups: PopupPresence::default(),
+            bell_flash: BellFlash::Idle,
+            recording_dot: RecordingDot::Hidden,
         };
         let diff = diff_tab_snapshots(&snap, &snap.clone());
         assert!(!diff.tab_set_changed);
         assert!(!diff.tab_title_changed);
         assert!(!diff.pane_layout_changed);
         assert!(!diff.broadcast_state_changed);
+        assert!(!diff.popup_presence_changed);
+        assert!(!diff.bell_flash_cleared);
+        assert!(!diff.recording_dot_changed);
     }
 
     #[test]
     fn tab_snapshot_diff_detects_tab_set_change() {
         let prev = ChromeTabSnapshot {
-            tab_ids: vec![TabId::first()],
-            active_tab_id: Some(TabId::first()),
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first()],
+                active_tab_id: Some(TabId::first()),
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let current = ChromeTabSnapshot {
-            tab_ids: vec![TabId::first(), TabId::offset(1)],
-            active_tab_id: Some(TabId::first()),
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                active_tab_id: Some(TabId::first()),
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let diff = diff_tab_snapshots(&prev, &current);
@@ -842,13 +1316,19 @@ mod tests {
     #[test]
     fn tab_snapshot_diff_detects_active_tab_change_with_same_id_list() {
         let prev = ChromeTabSnapshot {
-            tab_ids: vec![TabId::first(), TabId::offset(1)],
-            active_tab_id: Some(TabId::first()),
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                active_tab_id: Some(TabId::first()),
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let current = ChromeTabSnapshot {
-            tab_ids: vec![TabId::first(), TabId::offset(1)],
-            active_tab_id: Some(TabId::offset(1)),
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                active_tab_id: Some(TabId::offset(1)),
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let diff = diff_tab_snapshots(&prev, &current);
@@ -858,15 +1338,198 @@ mod tests {
     #[test]
     fn tab_snapshot_diff_detects_tab_title_change() {
         let prev = ChromeTabSnapshot {
-            tab_titles: vec!["old".to_owned()],
+            tab_bar: TabBarSample {
+                tab_titles: vec!["old".to_owned()],
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let current = ChromeTabSnapshot {
-            tab_titles: vec!["new".to_owned()],
+            tab_bar: TabBarSample {
+                tab_titles: vec!["new".to_owned()],
+                ..TabBarSample::default()
+            },
             ..ChromeTabSnapshot::default()
         };
         let diff = diff_tab_snapshots(&prev, &current);
         assert!(diff.tab_title_changed);
+        assert!(!diff.tab_set_changed);
+    }
+
+    #[test]
+    fn tab_bar_sample_reads_titles_ids_and_background_bell_dots() {
+        use crate::gui::tabs::Tab;
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut tabs, _receivers) = window_of(&mut ids, 2);
+        tabs.switch_to(0).expect("tab 0 exists");
+        for (index, tab) in tabs.iter_mut().enumerate() {
+            if let Some(pane) = Tab::active_pane_mut(tab) {
+                pane.title = format!("title-{index}");
+                pane.bell_active = true;
+            }
+        }
+
+        let sample = TabBarSample::sample(&tabs, TabTitlePolicy::Prefix, ": ");
+
+        assert_eq!(sample.tab_ids.len(), 2);
+        assert_eq!(sample.active_tab_id, Some(tabs.active_tab().id));
+        assert_eq!(sample.tab_titles, ["title-0", "title-1"]);
+        assert_eq!(
+            sample.tab_bell_dots,
+            [TabBellDot::Hidden, TabBellDot::Shown],
+            "only the background tab shows its bell"
+        );
+    }
+
+    #[test]
+    fn still_shows_agrees_with_resampling_for_every_kind_of_change() {
+        use crate::gui::tabs::{Tab, TabManager};
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut tabs, _receivers) = window_of(&mut ids, 3);
+        tabs.switch_to(0).expect("tab 0 exists");
+        for (index, tab) in tabs.iter_mut().enumerate() {
+            if let Some(pane) = Tab::active_pane_mut(tab) {
+                pane.title = format!("title-{index}");
+            }
+        }
+        let policy = TabTitlePolicy::Prefix;
+        let sample = TabBarSample::sample(&tabs, policy, ": ");
+
+        // Whatever `still_shows` says must be what comparing a fresh sample
+        // says; it only avoids building that sample.
+        let agrees = |tabs: &TabManager, expected: bool, what: &str| {
+            let resampled = TabBarSample::sample(tabs, policy, ": ") == sample;
+            assert_eq!(resampled, expected, "{what}: sample equality");
+            assert_eq!(
+                sample.still_shows(tabs, policy, ": "),
+                expected,
+                "{what}: still_shows"
+            );
+        };
+
+        agrees(&tabs, true, "nothing changed");
+
+        // A custom name composed with the shell title is a different string.
+        if let Some(tab) = tabs.iter_mut().nth(1) {
+            tab.custom_name = Some("pinned".to_owned());
+        }
+        agrees(&tabs, false, "a custom name was added");
+        if let Some(tab) = tabs.iter_mut().nth(1) {
+            tab.custom_name = None;
+        }
+        agrees(&tabs, true, "the custom name was removed again");
+
+        if let Some(pane) = tabs.iter_mut().nth(2).and_then(Tab::active_pane_mut) {
+            pane.title = "renamed by the shell".to_owned();
+        }
+        agrees(&tabs, false, "a shell title changed");
+        if let Some(pane) = tabs.iter_mut().nth(2).and_then(Tab::active_pane_mut) {
+            pane.title = "title-2".to_owned();
+        }
+
+        if let Some(pane) = tabs.iter_mut().nth(1).and_then(Tab::active_pane_mut) {
+            pane.bell_active = true;
+        }
+        agrees(&tabs, false, "a background tab rang the bell");
+        if let Some(pane) = tabs.iter_mut().nth(1).and_then(Tab::active_pane_mut) {
+            pane.bell_active = false;
+        }
+
+        // The active tab never shows a bell dot, so its bell changes nothing.
+        if let Some(pane) = tabs.iter_mut().next().and_then(Tab::active_pane_mut) {
+            pane.bell_active = true;
+        }
+        agrees(&tabs, true, "the active tab's bell is not drawn");
+
+        tabs.switch_to(2).expect("tab 2 exists");
+        agrees(&tabs, false, "the active tab changed");
+        tabs.switch_to(0).expect("tab 0 exists");
+        agrees(&tabs, true, "back on the sampled active tab");
+
+        let (extra, _extra_receiver) =
+            crate::gui::test_support::tab_with_input_rx(TabId::offset(3), ids.next_id());
+        tabs.add_tab(extra);
+        tabs.switch_to(0).expect("tab 0 exists");
+        agrees(&tabs, false, "a tab was added");
+    }
+
+    #[test]
+    fn refilling_a_used_sample_equals_a_fresh_sample_whatever_it_held_before() {
+        use crate::gui::tabs::Tab;
+        use crate::gui::test_support::window_of;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut three, _three_rx) = window_of(&mut ids, 3);
+        let (mut one, _one_rx) = window_of(&mut ids, 1);
+        for (index, tab) in three.iter_mut().enumerate() {
+            if let Some(pane) = Tab::active_pane_mut(tab) {
+                pane.title = format!("a-much-longer-title-{index}");
+            }
+        }
+        if let Some(pane) = one.iter_mut().next().and_then(Tab::active_pane_mut) {
+            pane.title = "x".to_owned();
+        }
+        let policy = TabTitlePolicy::Prefix;
+
+        // Shrinking: a buffer that held three tabs is refilled for one.
+        let mut sample = TabBarSample::sample(&three, policy, ": ");
+        sample.refill(&one, policy, ": ");
+        assert_eq!(sample, TabBarSample::sample(&one, policy, ": "));
+
+        // Growing: and back to three.
+        sample.refill(&three, policy, ": ");
+        assert_eq!(sample, TabBarSample::sample(&three, policy, ": "));
+    }
+
+    #[test]
+    fn refilling_layout_and_popups_equals_fresh_samples_whatever_they_held_before() {
+        let rect = |x: f32| egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(10.0, 10.0));
+        let head = [rect(1.0), rect(2.0)];
+        let panes = [(PaneId::first(), rect(3.0)), (second_pane_id(), rect(4.0))];
+
+        let mut layout = ChromeLayoutSample::of(Some(&head), rect(5.0), &panes);
+        layout.refill(None, rect(6.0), &panes[..1]);
+        assert_eq!(layout, ChromeLayoutSample::of(None, rect(6.0), &panes[..1]));
+
+        let mut popups = PopupPresence::sample(
+            MenuDropdown::Open,
+            Some(TabId::first()),
+            &[OpenPopup::ContextMenu(PaneId::first())],
+        );
+        popups.refill(MenuDropdown::Closed, None, &[]);
+        assert_eq!(
+            popups,
+            PopupPresence::sample(MenuDropdown::Closed, None, &[])
+        );
+    }
+
+    #[test]
+    fn tab_snapshot_diff_reports_a_bell_dot_as_a_label_change() {
+        let prev = ChromeTabSnapshot {
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                tab_bell_dots: vec![TabBellDot::Hidden, TabBellDot::Hidden],
+                ..TabBarSample::default()
+            },
+            ..ChromeTabSnapshot::default()
+        };
+        let current = ChromeTabSnapshot {
+            tab_bar: TabBarSample {
+                tab_ids: vec![TabId::first(), TabId::offset(1)],
+                tab_bell_dots: vec![TabBellDot::Hidden, TabBellDot::Shown],
+                ..TabBarSample::default()
+            },
+            ..ChromeTabSnapshot::default()
+        };
+        let diff = diff_tab_snapshots(&prev, &current);
+        assert!(diff.tab_title_changed, "the background tab gained a dot");
         assert!(!diff.tab_set_changed);
     }
 
@@ -916,6 +1579,262 @@ mod tests {
         assert!(!diff.tab_set_changed);
         assert!(!diff.tab_title_changed);
         assert!(!diff.pane_layout_changed);
+    }
+
+    // ── chrome layout ─────────────────────────────────────────
+
+    fn rect(min: (f32, f32), max: (f32, f32)) -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(min.0, min.1), egui::pos2(max.0, max.1))
+    }
+
+    /// Menu bar on top, tab bar directly beneath it, the band below both.
+    fn bars_on_top() -> ChromeLayoutSample {
+        ChromeLayoutSample::of(
+            Some(&[
+                rect((0.0, 0.0), (800.0, 24.0)),
+                rect((0.0, 24.0), (800.0, 52.0)),
+            ]),
+            rect((0.0, 52.0), (800.0, 600.0)),
+            &[],
+        )
+    }
+
+    /// The same two bars, with the tab bar moved to the bottom edge. The total
+    /// height of chrome is unchanged, so no row or column count changes.
+    fn tab_bar_at_bottom() -> ChromeLayoutSample {
+        ChromeLayoutSample::of(
+            Some(&[
+                rect((0.0, 0.0), (800.0, 24.0)),
+                rect((0.0, 572.0), (800.0, 600.0)),
+            ]),
+            rect((0.0, 24.0), (800.0, 572.0)),
+            &[],
+        )
+    }
+
+    fn snapshot_with(layout: ChromeLayoutSample) -> ChromeTabSnapshot {
+        ChromeTabSnapshot {
+            layout,
+            ..ChromeTabSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn an_unchanged_layout_reports_no_pane_layout_change() {
+        let diff = diff_tab_snapshots(&snapshot_with(bars_on_top()), &snapshot_with(bars_on_top()));
+        assert!(!diff.pane_layout_changed);
+    }
+
+    #[test]
+    fn moving_the_tab_bar_is_reported_even_though_total_chrome_height_is_unchanged() {
+        let diff = diff_tab_snapshots(
+            &snapshot_with(bars_on_top()),
+            &snapshot_with(tab_bar_at_bottom()),
+        );
+        assert!(diff.pane_layout_changed);
+        assert!(!diff.tab_set_changed);
+        assert!(!diff.tab_title_changed);
+    }
+
+    #[test]
+    fn hiding_the_menu_bar_is_reported() {
+        let no_menu_bar = ChromeLayoutSample::of(
+            Some(&[rect((0.0, 0.0), (800.0, 28.0))]),
+            rect((0.0, 28.0), (800.0, 600.0)),
+            &[],
+        );
+        let diff = diff_tab_snapshots(&snapshot_with(bars_on_top()), &snapshot_with(no_menu_bar));
+        assert!(diff.pane_layout_changed);
+    }
+
+    #[test]
+    fn showing_the_tab_bar_for_a_single_tab_is_reported() {
+        let menu_bar_only = ChromeLayoutSample::of(
+            Some(&[rect((0.0, 0.0), (800.0, 24.0))]),
+            rect((0.0, 24.0), (800.0, 600.0)),
+            &[],
+        );
+        let diff = diff_tab_snapshots(&snapshot_with(menu_bar_only), &snapshot_with(bars_on_top()));
+        assert!(diff.pane_layout_changed);
+    }
+
+    #[test]
+    fn a_central_rect_that_moved_alone_is_reported() {
+        let head = [rect((0.0, 0.0), (800.0, 24.0))];
+        let diff = diff_tab_snapshots(
+            &snapshot_with(ChromeLayoutSample::of(
+                Some(&head),
+                rect((0.0, 24.0), (800.0, 600.0)),
+                &[],
+            )),
+            &snapshot_with(ChromeLayoutSample::of(
+                Some(&head),
+                rect((0.0, 30.0), (800.0, 600.0)),
+                &[],
+            )),
+        );
+        assert!(diff.pane_layout_changed);
+    }
+
+    // ── popups, bell flash, recording dot, pane rects ─────────
+
+    fn popups(menu: MenuDropdown, rename: Option<TabId>, panes: &[OpenPopup]) -> PopupPresence {
+        PopupPresence::sample(menu, rename, panes)
+    }
+
+    fn snapshot_with_popups(popups: PopupPresence) -> ChromeTabSnapshot {
+        ChromeTabSnapshot {
+            popups,
+            ..ChromeTabSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn an_unchanged_popup_set_is_not_reported() {
+        let open = popups(
+            MenuDropdown::Open,
+            None,
+            &[OpenPopup::ContextMenu(PaneId::first())],
+        );
+        let diff = diff_tab_snapshots(
+            &snapshot_with_popups(open.clone()),
+            &snapshot_with_popups(open),
+        );
+        assert!(!diff.popup_presence_changed);
+    }
+
+    /// Each popup, present last frame and gone this frame, is reported: the
+    /// closing frame is the one that must erase it.
+    #[test]
+    fn each_popup_closing_is_reported() {
+        let pane = PaneId::first();
+        let cases = [
+            ("dropdown", popups(MenuDropdown::Open, None, &[])),
+            (
+                "rename editor",
+                popups(MenuDropdown::Closed, Some(TabId::first()), &[]),
+            ),
+            (
+                "context menu",
+                popups(MenuDropdown::Closed, None, &[OpenPopup::ContextMenu(pane)]),
+            ),
+            (
+                "command history",
+                popups(
+                    MenuDropdown::Closed,
+                    None,
+                    &[OpenPopup::CommandHistory(pane)],
+                ),
+            ),
+        ];
+        for (name, was_open) in cases {
+            let diff = diff_tab_snapshots(
+                &snapshot_with_popups(was_open),
+                &snapshot_with_popups(PopupPresence::default()),
+            );
+            assert!(diff.popup_presence_changed, "closing the {name}");
+        }
+    }
+
+    #[test]
+    fn a_popup_opening_or_moving_to_another_pane_is_reported() {
+        let first = PaneId::first();
+        let second = second_pane_id();
+        let none = PopupPresence::default();
+        let on_first = popups(MenuDropdown::Closed, None, &[OpenPopup::ContextMenu(first)]);
+        let on_second = popups(
+            MenuDropdown::Closed,
+            None,
+            &[OpenPopup::ContextMenu(second)],
+        );
+        assert!(
+            diff_tab_snapshots(
+                &snapshot_with_popups(none),
+                &snapshot_with_popups(on_first.clone())
+            )
+            .popup_presence_changed
+        );
+        assert!(
+            diff_tab_snapshots(
+                &snapshot_with_popups(on_first),
+                &snapshot_with_popups(on_second)
+            )
+            .popup_presence_changed
+        );
+    }
+
+    #[test]
+    fn a_bell_flash_is_reported_only_on_the_frame_it_clears() {
+        let with = |bell_flash| ChromeTabSnapshot {
+            bell_flash,
+            ..ChromeTabSnapshot::default()
+        };
+        let diff =
+            |prev, current| diff_tab_snapshots(&with(prev), &with(current)).bell_flash_cleared;
+        assert!(diff(BellFlash::Active, BellFlash::Idle), "the clear frame");
+        assert!(
+            !diff(BellFlash::Active, BellFlash::Active),
+            "still flashing"
+        );
+        assert!(
+            !diff(BellFlash::Idle, BellFlash::Active),
+            "starting is a level"
+        );
+        assert!(!diff(BellFlash::Idle, BellFlash::Idle), "idle");
+    }
+
+    #[test]
+    fn the_recording_dot_appearing_or_vanishing_is_reported() {
+        let with = |recording_dot| ChromeTabSnapshot {
+            recording_dot,
+            ..ChromeTabSnapshot::default()
+        };
+        let diff =
+            |prev, current| diff_tab_snapshots(&with(prev), &with(current)).recording_dot_changed;
+        assert!(diff(RecordingDot::Hidden, RecordingDot::Shown));
+        assert!(diff(RecordingDot::Shown, RecordingDot::Hidden));
+        assert!(!diff(RecordingDot::Shown, RecordingDot::Shown));
+        assert!(!diff(RecordingDot::Hidden, RecordingDot::Hidden));
+    }
+
+    /// The recording dot, with nothing else changing, forces chrome `Changed`
+    /// through the signal it feeds.
+    #[test]
+    fn a_recording_dot_change_alone_forces_changed() {
+        let signals = ChromeSignals {
+            recording_dot_changed: diff_tab_snapshots(
+                &ChromeTabSnapshot::default(),
+                &ChromeTabSnapshot {
+                    recording_dot: RecordingDot::Shown,
+                    ..ChromeTabSnapshot::default()
+                },
+            )
+            .recording_dot_changed,
+            ..ChromeSignals::default()
+        };
+        assert_eq!(
+            decide_chrome_damage(&signals, false, false),
+            ChromeDamage::Changed
+        );
+    }
+
+    #[test]
+    fn a_pane_divider_moving_with_the_same_panes_is_reported() {
+        let first = PaneId::first();
+        let second = second_pane_id();
+        let central = rect((0.0, 0.0), (800.0, 600.0));
+        let split_at = |x: f32| {
+            snapshot_with(ChromeLayoutSample::of(
+                None,
+                central,
+                &[
+                    (first, rect((0.0, 0.0), (x, 600.0))),
+                    (second, rect((x, 0.0), (800.0, 600.0))),
+                ],
+            ))
+        };
+        assert!(diff_tab_snapshots(&split_at(400.0), &split_at(300.0)).pane_layout_changed);
+        assert!(!diff_tab_snapshots(&split_at(400.0), &split_at(400.0)).pane_layout_changed);
     }
 
     // ── warm-up ───────────────────────────────────────────────
@@ -1180,10 +2099,10 @@ mod tests {
 mod named_fields_tests {
     use super::ChromeSignals;
 
-    /// The 15 names `named_fields` must produce, in declaration order --
+    /// The 18 names `named_fields` must produce, in declaration order --
     /// pinned so a reordering (harmless for correctness, since consumers
     /// zip name with value pairwise) is at least a visible test diff.
-    const EXPECTED_NAMES: [&str; 15] = [
+    const EXPECTED_NAMES: [&str; 18] = [
         "any_overlay_open",
         "style_changed",
         "active_pane_changed",
@@ -1199,6 +2118,9 @@ mod named_fields_tests {
         "focus_changed",
         "warming_up",
         "foreground_overlay_open",
+        "popup_presence_changed",
+        "bell_flash_cleared",
+        "recording_dot_changed",
     ];
 
     #[test]
@@ -1222,7 +2144,7 @@ mod named_fields_tests {
     #[test]
     fn named_fields_reports_exactly_the_field_that_fired() {
         type Setter = fn(&mut ChromeSignals);
-        let setters: [(&str, Setter); 15] = [
+        let setters: [(&str, Setter); 18] = [
             ("any_overlay_open", |s| s.any_overlay_open = true),
             ("style_changed", |s| s.style_changed = true),
             ("active_pane_changed", |s| s.active_pane_changed = true),
@@ -1241,6 +2163,13 @@ mod named_fields_tests {
             ("warming_up", |s| s.warming_up = true),
             ("foreground_overlay_open", |s| {
                 s.foreground_overlay_open = true;
+            }),
+            ("popup_presence_changed", |s| {
+                s.popup_presence_changed = true;
+            }),
+            ("bell_flash_cleared", |s| s.bell_flash_cleared = true),
+            ("recording_dot_changed", |s| {
+                s.recording_dot_changed = true;
             }),
         ];
 

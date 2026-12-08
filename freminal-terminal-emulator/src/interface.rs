@@ -70,11 +70,12 @@ type SnapshotPlacementLists = (
 
 // Re-export input types from `input` so existing `interface::` import paths
 // continue to compile without modification.
-pub use crate::input::{KeyModifiers, TerminalInput, TerminalInputPayload, collect_text};
+pub use crate::input::{KeyModifiers, TerminalInputPayload};
 
 use conv2::ValueFrom;
 
 use crate::error::InterfaceError;
+use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
 use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite};
 use crate::snapshot::TerminalSnapshot;
@@ -90,7 +91,7 @@ use freminal_common::buffer_states::command_block::CommandBlock;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::{
     alternate_scroll::AlternateScroll, application_escape_key::ApplicationEscapeKey,
-    decarm::Decarm, decbkm::Decbkm, decckm::Decckm, keypad::KeypadMode, lnm::Lnm,
+    decanm::Decanm, decarm::Decarm, decbkm::Decbkm, decckm::Decckm, keypad::KeypadMode, lnm::Lnm,
     meta_sends_escape::MetaSendsEscape, mouse::MouseEncoding, mouse::MouseTrack,
     rl_bracket::RlBracket, s8c1t::S8c1t,
 };
@@ -108,6 +109,7 @@ struct SnapshotModeFields {
     repeat_keys: Decarm,
     cursor_key_app_mode: Decckm,
     keypad_app_mode: KeypadMode,
+    vt52_mode: Decanm,
     skip_draw: bool,
     modify_other_keys: u8,
     application_escape_key: ApplicationEscapeKey,
@@ -424,10 +426,13 @@ impl TerminalEmulator {
     /// `scrollback_limit` overrides the default scrollback history size when
     /// `Some(n)` is provided.  `None` keeps the compiled-in default (10000).
     ///
-    /// `spawn_env` carries the pane's own spawn settings (working directory,
-    /// extra environment, shell override, shell integration, resolved `TERM`);
-    /// see [`PaneSpawnEnv`].  Its `term` is set on the child's environment and
-    /// reported by XTGETTCAP `TN`, so the two cannot disagree.
+    /// `spawn_env` carries the pane's own spawn settings (what to run, working
+    /// directory, extra environment, shell override, shell integration,
+    /// resolved `TERM`); see [`PaneSpawnEnv`].  `args` supplies only `--shell`:
+    /// the command line's positional command is not read here, so a command
+    /// runs only in the panes whose `program` is a command.  The spawn
+    /// environment's `term` is set on the child's environment and reported by
+    /// XTGETTCAP `TN`, so the two cannot disagree.
     ///
     /// # Errors
     ///
@@ -439,6 +444,7 @@ impl TerminalEmulator {
         spawn_env: PaneSpawnEnv<'_>,
     ) -> Result<(Self, Receiver<PtyRead>), InterfaceError> {
         let PaneSpawnEnv {
+            program,
             cwd,
             extra_env,
             shell_override,
@@ -461,26 +467,11 @@ impl TerminalEmulator {
         let pending_resize = Arc::new(arc_swap::ArcSwapOption::const_empty());
         let (pty_tx, pty_rx) = unbounded();
 
-        // Derive the command tuple from the positional `command` arg.
-        // If `command` is non-empty, it takes precedence over `--shell`.
-        let command = if args.command.is_empty() {
-            None
-        } else {
-            let mut iter = args.command.iter().cloned();
-            // SAFETY: we just checked `is_empty()` above; first element exists.
-            let prog = iter.next().unwrap_or_default();
-            Some((prog, iter.collect()))
-        };
-
-        // When a positional command is specified, shell is ignored.
-        // A layout-level shell_override takes precedence over args.shell.
-        let shell = if command.is_some() {
-            None
-        } else {
-            shell_override
-                .map(ToOwned::to_owned)
-                .or_else(|| args.shell.clone())
-        };
+        // A command runs only when the caller's `program` is one; the shell
+        // chain (pane override, then `--shell`) applies otherwise.  The
+        // command line's own positional command is the caller's concern.
+        let ResolvedProgram { command, shell } =
+            program.resolve(shell_override, args.shell.as_deref());
 
         let io = FreminalPtyInputOutput::new(
             read_rx,
@@ -503,17 +494,22 @@ impl TerminalEmulator {
             pane_id,
         )?;
 
+        // The model starts at the size the child was spawned with, so the
+        // first snapshot and the first size query agree with the kernel's
+        // window size instead of the default grid.
+        //
+        // The handler answers queries through the bounded `reply_tx`.  The
+        // state's own `write_tx` carries user input (`TerminalState::write`,
+        // focus events), so it stays on the unbounded user channel: a full
+        // reply queue must never block or drop a keystroke.
+        let mut internal = TerminalState::with_size(reply_tx, scrollback_limit, &initial_size);
+
         send_or_log!(
             write_tx,
             PtyWrite::Resize(initial_size),
             "Failed to send resize to pty"
         );
 
-        // The handler answers queries through the bounded `reply_tx`.  The
-        // state's own `write_tx` carries user input (`TerminalState::write`,
-        // focus events), so it stays on the unbounded user channel: a full
-        // reply queue must never block or drop a keystroke.
-        let mut internal = TerminalState::new(reply_tx, scrollback_limit);
         internal.write_tx = write_tx.clone();
         internal.handler.set_control_tx(write_tx.clone());
         internal.handler.set_reply_budget(queued_reply_bytes);
@@ -543,14 +539,14 @@ impl TerminalEmulator {
 
     /// Return the child-exit receiver from the PTY I/O layer.
     ///
-    /// Returns `Some(Receiver<()>)` in normal mode (where a real PTY child
+    /// Returns `Some(Receiver<ChildExitStatus>)` in normal mode (where a real PTY child
     /// process exists) or `None` in headless/benchmark/playback mode.
     ///
     /// Used by `main.rs` to add a third arm to the `select!` loop so the
     /// consumer thread can detect child exit on platforms (Windows) where the
     /// PTY read pipe does not close when the child exits.
     #[must_use]
-    pub fn child_exit_rx(&self) -> Option<crossbeam_channel::Receiver<()>> {
+    pub fn child_exit_rx(&self) -> Option<crossbeam_channel::Receiver<crate::io::ChildExitStatus>> {
         self.pty_io.as_ref().map(|io| io.child_exit_rx.clone())
     }
 
@@ -731,21 +727,10 @@ impl TerminalEmulator {
         self.extra_flatten_rows = 0;
     }
 
-    /// Write to the terminal
-    ///
-    /// # Errors
-    /// Will error if the terminal cannot be locked
-    pub fn write(&self, to_write: &TerminalInput) -> Result<(), InterfaceError> {
-        self.internal
-            .write(to_write)
-            .map_err(|e| InterfaceError::PtySendFailed(e.to_string()))
-    }
-
     /// Write raw bytes directly to the PTY write channel.
     ///
     /// Used by the PTY consumer thread to forward keyboard input bytes that
-    /// arrived via `InputEvent::Key(bytes)` without re-encoding them through
-    /// `TerminalInput`.
+    /// arrived via `InputEvent::Key(bytes)`, already encoded by the GUI.
     ///
     /// # Errors
     /// Returns an error if the send to the PTY write channel fails.
@@ -1099,6 +1084,7 @@ impl TerminalEmulator {
             repeat_keys: mode_fields.repeat_keys,
             cursor_key_app_mode: mode_fields.cursor_key_app_mode,
             keypad_app_mode: mode_fields.keypad_app_mode,
+            vt52_mode: mode_fields.vt52_mode,
             skip_draw: mode_fields.skip_draw,
             modify_other_keys: mode_fields.modify_other_keys,
             application_escape_key: mode_fields.application_escape_key,
@@ -1249,6 +1235,43 @@ impl TerminalEmulator {
         }
     }
 
+    /// Time remaining until the `?2026` auto-resume timeout fires, so the PTY
+    /// consumer thread can arm its idle deadline for exactly that instant.
+    ///
+    /// The timeout itself is applied only inside [`Self::build_snapshot`]; this
+    /// accessor is read-only and never starts, advances or clears the clock.
+    ///
+    /// Returns `None` when synchronized updates are not suppressing drawing, or
+    /// when the clock has not started yet (it starts in the first snapshot built
+    /// while `DontDraw` is active). Returns `Some(Duration::ZERO)` once the
+    /// timeout has elapsed but the snapshot that applies it has not been built.
+    #[must_use]
+    pub fn time_until_sync_updates_timeout(&self) -> Option<Duration> {
+        if !self.internal.skip_draw_always() {
+            return None;
+        }
+        let entered_at = self.dont_draw_entered_at?;
+        Some(Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS).saturating_sub(entered_at.elapsed()))
+    }
+
+    /// Test support: age both time-driven clocks by `by`, so the `?2026`
+    /// auto-resume and OSC 9;4 progress-staleness paths can be driven without
+    /// sleeping.
+    ///
+    /// Each clock moves only if it has started: the sync-update clock starts in
+    /// the first snapshot built while `DontDraw` is active, and the progress
+    /// clock when an OSC 9;4 report is received. A clock that has not started,
+    /// or that the platform cannot represent `by` earlier, is left untouched.
+    /// Compiled only for this crate's tests and the `test-utils` feature, which
+    /// production builds never enable.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn backdate_time_driven_clocks(&mut self, by: Duration) {
+        self.dont_draw_entered_at = self
+            .dont_draw_entered_at
+            .and_then(|entered_at| entered_at.checked_sub(by));
+        self.internal.handler.backdate_progress_clock(by);
+    }
+
     /// Enforce the 200 ms auto-resume timeout for `SynchronizedUpdates::DontDraw`.
     ///
     /// DEC ?2026 lets programs suppress rendering while composing a frame.  A
@@ -1293,6 +1316,7 @@ impl TerminalEmulator {
             repeat_keys: self.internal.modes.repeat_keys,
             cursor_key_app_mode: self.internal.cursor_key_mode(),
             keypad_app_mode: self.internal.modes.keypad_mode,
+            vt52_mode: self.internal.handler.vt52_mode(),
             skip_draw: self.internal.skip_draw_always(),
             modify_other_keys: self.internal.handler.modify_other_keys_level(),
             application_escape_key: self.internal.handler.application_escape_key(),
@@ -1567,6 +1591,125 @@ mod tests {
 
         emu.handle_incoming_data(b"\x1bc");
         assert_eq!(emu.build_snapshot().s8c1t, S8c1t::SevenBit);
+    }
+
+    // ── build_snapshot: DECANM ────────────────────────────────────────────────
+
+    #[test]
+    fn build_snapshot_vt52_mode_follows_decanm() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
+
+        emu.handle_incoming_data(b"\x1b[?2l");
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Vt52);
+
+        emu.handle_incoming_data(b"\x1b<");
+        assert_eq!(emu.build_snapshot().vt52_mode, Decanm::Ansi);
+    }
+
+    // ── time_until_sync_updates_timeout ───────────────────────────────────────
+
+    /// Pretend `DontDraw` was first observed `age` ago, instead of sleeping.
+    fn backdate_sync_clock(emu: &mut TerminalEmulator, age: Duration) {
+        emu.dont_draw_entered_at = Some(
+            Instant::now()
+                .checked_sub(age)
+                .expect("backdated instant must not underflow"),
+        );
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_none_outside_dont_draw() {
+        let mut emu = make_headless();
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+
+        // A snapshot built in the default Draw mode starts no clock.
+        let _ = emu.build_snapshot();
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_none_until_the_first_snapshot_starts_the_clock() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+
+        // DontDraw is set but no snapshot has been built, so the timeout has no
+        // start instant yet and the accessor must not invent one.
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+
+        let _ = emu.build_snapshot();
+        let remaining = emu
+            .time_until_sync_updates_timeout()
+            .expect("the first DontDraw snapshot starts the clock");
+        assert!(
+            remaining <= Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS),
+            "remaining time must not exceed the full timeout"
+        );
+        assert!(
+            remaining > Duration::ZERO,
+            "a fresh clock must not already be expired"
+        );
+    }
+
+    #[test]
+    fn sync_timeout_accessor_reports_the_time_left_inside_dont_draw() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+
+        backdate_sync_clock(&mut emu, Duration::from_millis(120));
+        let remaining = emu
+            .time_until_sync_updates_timeout()
+            .expect("DontDraw with a running clock has a remaining time");
+        // At least 120 ms have elapsed, so at most 80 ms remain.
+        assert!(
+            remaining <= Duration::from_millis(80),
+            "remaining time must shrink as the clock ages, got {remaining:?}"
+        );
+        assert!(
+            remaining > Duration::ZERO,
+            "120 ms is inside the 200 ms window"
+        );
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_zero_once_expired_and_none_after_the_reset() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        assert!(
+            emu.build_snapshot().skip_draw,
+            "DontDraw suppresses drawing"
+        );
+
+        backdate_sync_clock(
+            &mut emu,
+            Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS) + Duration::from_secs(1),
+        );
+        assert_eq!(
+            emu.time_until_sync_updates_timeout(),
+            Some(Duration::ZERO),
+            "an elapsed deadline saturates to ZERO until a snapshot applies it"
+        );
+
+        // The accessor is read-only: asking did not apply the timeout.
+        assert!(emu.internal.skip_draw_always());
+
+        let snap = emu.build_snapshot();
+        assert!(!snap.skip_draw, "the snapshot applies the timeout");
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
+    }
+
+    #[test]
+    fn sync_timeout_accessor_is_none_after_the_program_resets_the_mode() {
+        let mut emu = make_headless();
+        emu.handle_incoming_data(b"\x1b[?2026h");
+        let _ = emu.build_snapshot();
+        assert!(emu.time_until_sync_updates_timeout().is_some());
+
+        // The mode flips back before the next snapshot clears the clock; the
+        // stale start instant must not be reported as a pending deadline.
+        emu.handle_incoming_data(b"\x1b[?2026l");
+        assert_eq!(emu.time_until_sync_updates_timeout(), None);
     }
 
     // ── build_snapshot: cache invalidation ────────────────────────────────────
@@ -1857,36 +2000,57 @@ mod tests {
         }
     }
 
-    // ── write (TerminalInput) ────────────────────────────────────────────────
+    // ── key encoding under the modes the terminal publishes ─────────────────
 
-    #[test]
-    fn write_terminal_input_sends_bytes() {
-        let (emu, rx) = TerminalEmulator::new_headless(None);
-        while rx.try_recv().is_ok() {}
+    /// The bytes `key` encodes to under the modes `emu` publishes now.
+    fn encoded_under_published_modes(
+        emu: &mut TerminalEmulator,
+        key: &crate::input::KeyEvent,
+    ) -> Vec<u8> {
+        let modes = crate::input::EncodeModes::from_snapshot(&emu.build_snapshot());
+        match key.encode(&modes) {
+            TerminalInputPayload::Single(byte) => vec![byte],
+            TerminalInputPayload::Many(bytes) => bytes.to_vec(),
+            TerminalInputPayload::Owned(bytes) => bytes,
+        }
+    }
 
-        emu.write(&TerminalInput::Ascii(b'A')).unwrap();
-
-        match rx.try_recv() {
-            Ok(PtyWrite::Write(bytes)) => {
-                assert_eq!(bytes, b"A");
-            }
-            other => panic!("expected PtyWrite::Write with 'A', got: {other:?}"),
+    fn plain_press(key: crate::input::FunctionalKey) -> crate::input::KeyEvent {
+        crate::input::KeyEvent {
+            key: crate::input::KeyId::Functional(key),
+            mods: KeyModifiers::NONE,
+            event: crate::input::KeyEventType::Press,
+            text: None,
         }
     }
 
     #[test]
-    fn write_enter_sends_carriage_return() {
-        let (emu, rx) = TerminalEmulator::new_headless(None);
-        while rx.try_recv().is_ok() {}
+    fn cursor_key_encoding_follows_decckm_and_s8c1t_set_through_the_stream() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let up = plain_press(crate::input::FunctionalKey::Up);
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x1b[A");
 
-        emu.write(&TerminalInput::Enter).unwrap();
+        emu.handle_incoming_data(b"\x1b G");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x9bA");
 
-        match rx.try_recv() {
-            Ok(PtyWrite::Write(bytes)) => {
-                assert!(!bytes.is_empty(), "Enter should produce non-empty bytes");
-            }
-            other => panic!("expected PtyWrite::Write for Enter, got: {other:?}"),
-        }
+        emu.handle_incoming_data(b"\x1b[?1h");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x8fA");
+
+        emu.handle_incoming_data(b"\x1b F");
+        assert_eq!(encoded_under_published_modes(&mut emu, &up), b"\x1bOA");
+    }
+
+    #[test]
+    fn enter_encoding_follows_lnm_set_through_the_stream() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let enter = plain_press(crate::input::FunctionalKey::Enter);
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r");
+
+        emu.handle_incoming_data(b"\x1b[20h");
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r\n");
+
+        emu.handle_incoming_data(b"\x1b[20l");
+        assert_eq!(encoded_under_published_modes(&mut emu, &enter), b"\r");
     }
 
     // ── echo_off_atomic ────────────────────────────────────────────────────────
@@ -2463,6 +2627,53 @@ mod tests {
         // Headless defaults are 100x100
         assert!(w > 0);
         assert!(h > 0);
+    }
+
+    // ── spawn size ───────────────────────────────────────────────────────────
+
+    /// `TerminalEmulator::new` builds its model at the size it spawns the child
+    /// with, through a real PTY spawn: the first snapshot reports the spawn
+    /// grid rather than the default one.  The cell size the state derives from
+    /// the spawn size is covered by the `TerminalState::with_size` tests; the
+    /// reply channel here belongs to the PTY writer thread, so it cannot be
+    /// read back.
+    #[cfg(unix)]
+    #[test]
+    fn new_starts_the_model_at_the_spawn_size() {
+        let initial_size = FreminalTerminalSize {
+            width: 132,
+            height: 43,
+            pixel_width: 132 * 7,
+            pixel_height: 43 * 15,
+        };
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            String::from(":"),
+        ];
+        let term = freminal_common::term_name::TermName::default();
+        let cwd = std::env::temp_dir();
+        let spawn_env = PaneSpawnEnv {
+            program: crate::io::PaneProgram::Command(&command),
+            cwd: Some(&cwd),
+            extra_env: None,
+            shell_override: None,
+            term_program: crate::io::TermProgramEnv::Omit,
+            sudo_terminfo: crate::io::SudoTerminfo::Unchanged,
+            term: &term,
+        };
+
+        let (mut emu, _pty_rx) =
+            TerminalEmulator::new(&Args::default(), None, initial_size, 0, spawn_env)
+                .expect("spawn a PTY child");
+
+        assert_eq!(emu.win_size(), (132, 43));
+        let snapshot = emu.build_snapshot();
+        assert_eq!(
+            (snapshot.term_width, snapshot.term_height),
+            (132, 43),
+            "the first snapshot must carry the spawn grid, not the default one"
+        );
     }
 
     // ── scrollback limit ─────────────────────────────────────────────────────

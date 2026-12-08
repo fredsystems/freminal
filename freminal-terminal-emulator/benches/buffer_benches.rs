@@ -19,8 +19,8 @@
 //! - Sustained output at the default 10,000-row scrollback capacity
 //!   (`handle_incoming_data()` with every line feed evicting a row)
 //! - Sixel decoding (`parse_sixel()`) of a 400x300 image
-//! - Keyboard encoding (`TerminalInput::to_payload`) over a representative key
-//!   mix, legacy and kitty-keyboard paths
+//! - Key-event encoding (`KeyEvent::encode`) over a representative key mix and
+//!   over a mix exercising every kitty-keyboard flag
 
 // Benchmark harness, not production code: unwrap/expect on setup is acceptable.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -28,7 +28,8 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use freminal_common::buffer_states::{
     modes::{
-        application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm, lnm::Lnm,
+        application_escape_key::ApplicationEscapeKey, decanm::Decanm, decbkm::Decbkm,
+        decckm::Decckm, keypad::KeypadMode, lnm::Lnm, meta_sends_escape::MetaSendsEscape,
         s8c1t::S8c1t,
     },
     sixel::parse_sixel,
@@ -36,7 +37,10 @@ use freminal_common::buffer_states::{
 };
 use freminal_terminal_emulator::{
     ansi::FreminalAnsiParser,
-    input::{KeyEventMeta, KeyModifiers, TerminalInput, TerminalInputPayload},
+    input::{
+        EncodeModes, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
+        KeypadKey, TerminalInputPayload, TextKey,
+    },
     interface::TerminalEmulator,
     state::internal::TerminalState,
 };
@@ -545,61 +549,155 @@ fn bench_parse_sixel(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
-// bench_to_payload — keyboard encoding
+// bench_encode_key — key-event encoding
 // ---------------------------------------------------------------
 
-/// A representative key mix: printable and control keys, arrows in both
-/// cursor-key modes, modified arrows, Home/End, the `CSI ~` keys, function
-/// keys in the SS3 and CSI forms, and the focus reports.
-fn key_mix() -> Vec<(TerminalInput, Decckm)> {
+/// The modes `KeyEvent::encode` is benchmarked under, with `kitty_keyboard_flags` set.
+const fn encode_modes(kitty_keyboard_flags: u32) -> EncodeModes {
+    EncodeModes {
+        cursor_key_app_mode: Decckm::Ansi,
+        keypad_app_mode: KeypadMode::Numeric,
+        modify_other_keys: 0,
+        application_escape_key: ApplicationEscapeKey::Reset,
+        backarrow_sends_bs: Decbkm::BackarrowSendsDel,
+        line_feed_mode: Lnm::LineFeed,
+        s8c1t: S8c1t::SevenBit,
+        kitty_keyboard_flags,
+        meta_sends_escape: MetaSendsEscape::Set,
+        vt52: Decanm::Ansi,
+    }
+}
+
+fn text_event(c: char, mods: KeyModifiers, event: KeyEventType, text: Option<&str>) -> KeyEvent {
+    KeyEvent {
+        key: KeyId::Text(TextKey {
+            unshifted: c,
+            shifted: None,
+            base_layout: None,
+        }),
+        mods,
+        event,
+        text: text.map(Into::into),
+    }
+}
+
+const fn functional_event(key: FunctionalKey, mods: KeyModifiers, event: KeyEventType) -> KeyEvent {
+    KeyEvent {
+        key: KeyId::Functional(key),
+        mods,
+        event,
+        text: None,
+    }
+}
+
+const fn function_key(n: u8) -> FunctionalKey {
+    FunctionalKey::F(FunctionKeyNumber::new(n).unwrap())
+}
+
+/// A representative key mix: printable and control keys, arrows, Home/End, the
+/// `CSI ~` keys, and function keys in the SS3 and CSI forms.
+fn event_mix() -> Vec<KeyEvent> {
     let shift = KeyModifiers {
         shift: true,
         ..KeyModifiers::NONE
     };
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..KeyModifiers::NONE
+    };
     let none = KeyModifiers::NONE;
+    let press = KeyEventType::Press;
     vec![
-        (TerminalInput::Ascii(b'a'), Decckm::Ansi),
-        (TerminalInput::Ctrl(b'c'), Decckm::Ansi),
-        (TerminalInput::Enter, Decckm::Ansi),
-        (TerminalInput::Backspace, Decckm::Ansi),
-        (TerminalInput::ArrowUp(none), Decckm::Ansi),
-        (TerminalInput::ArrowDown(none), Decckm::Application),
-        (TerminalInput::ArrowLeft(shift), Decckm::Ansi),
-        (TerminalInput::Home(none), Decckm::Application),
-        (TerminalInput::End(none), Decckm::Ansi),
-        (TerminalInput::Delete(none), Decckm::Ansi),
-        (TerminalInput::PageUp(shift), Decckm::Ansi),
-        (TerminalInput::FunctionKey(1, none), Decckm::Ansi),
-        (TerminalInput::FunctionKey(5, none), Decckm::Ansi),
-        (TerminalInput::FunctionKey(9, shift), Decckm::Ansi),
-        (TerminalInput::InFocus, Decckm::Ansi),
-        (TerminalInput::LostFocus, Decckm::Ansi),
+        text_event('a', none, press, Some("a")),
+        text_event('c', ctrl, press, None),
+        functional_event(FunctionalKey::Enter, none, press),
+        functional_event(FunctionalKey::Backspace, none, press),
+        functional_event(FunctionalKey::Up, none, press),
+        functional_event(FunctionalKey::Down, none, press),
+        functional_event(FunctionalKey::Left, shift, press),
+        functional_event(FunctionalKey::Home, none, press),
+        functional_event(FunctionalKey::End, none, press),
+        functional_event(FunctionalKey::Delete, none, press),
+        functional_event(FunctionalKey::PageUp, shift, press),
+        functional_event(function_key(1), none, press),
+        functional_event(function_key(5), none, press),
+        functional_event(function_key(9), shift, press),
     ]
 }
 
-fn bench_to_payload(c: &mut Criterion) {
-    let keys = key_mix();
-    let mut group = c.benchmark_group("bench_to_payload");
-    group.throughput(Throughput::Elements(
-        u64::try_from(keys.len()).unwrap_or(u64::MAX),
-    ));
+/// A mix for every kitty-keyboard flag: modified text keys, every event type,
+/// keypad keys, and events carrying associated text.
+fn full_event_mix() -> Vec<KeyEvent> {
+    let shift = KeyModifiers {
+        shift: true,
+        ..KeyModifiers::NONE
+    };
+    let ctrl = KeyModifiers {
+        ctrl: true,
+        ..KeyModifiers::NONE
+    };
+    let alt = KeyModifiers {
+        alt: true,
+        ..KeyModifiers::NONE
+    };
+    let ctrl_shift = KeyModifiers {
+        ctrl: true,
+        shift: true,
+        ..KeyModifiers::NONE
+    };
+    let none = KeyModifiers::NONE;
+    let (press, repeat, release) = (
+        KeyEventType::Press,
+        KeyEventType::Repeat,
+        KeyEventType::Release,
+    );
+    vec![
+        text_event('a', none, press, Some("a")),
+        text_event('a', shift, press, Some("A")),
+        text_event('a', alt, press, Some("a")),
+        text_event('c', ctrl, press, None),
+        text_event('c', ctrl_shift, release, None),
+        text_event('1', shift, repeat, Some("!")),
+        text_event('e', none, press, Some("\u{e9}")),
+        text_event('a', none, release, Some("a")),
+        functional_event(FunctionalKey::Enter, none, press),
+        functional_event(FunctionalKey::Tab, shift, press),
+        functional_event(FunctionalKey::Escape, none, release),
+        functional_event(FunctionalKey::Up, ctrl, repeat),
+        functional_event(function_key(3), shift, release),
+        functional_event(function_key(14), none, press),
+        functional_event(FunctionalKey::Keypad(KeypadKey::Digit5), none, press),
+        functional_event(FunctionalKey::Keypad(KeypadKey::Add), shift, repeat),
+        functional_event(FunctionalKey::Keypad(KeypadKey::Enter), none, release),
+        KeyEvent {
+            key: KeyId::PureText,
+            mods: none,
+            event: press,
+            text: Some("ab".into()),
+        },
+    ]
+}
 
-    // Legacy path (no kitty-keyboard flags) and kitty path (disambiguate).
-    for (id, kitty_flags) in [("legacy_mix", 0_u32), ("kkp_mix", 1_u32)] {
+fn bench_encode_key(c: &mut Criterion) {
+    let mix = event_mix();
+    let full_mix = full_event_mix();
+    let mut group = c.benchmark_group("bench_encode_key");
+
+    // IDs are fixed so results stay comparable across encoder revisions.
+    for (id, events, kitty_flags) in [
+        ("legacy_mix", &mix, 0_u32),
+        ("kkp_mix", &mix, 1_u32),
+        ("kkp_full_mix", &full_mix, 31_u32),
+    ] {
+        let modes = encode_modes(kitty_flags);
+        group.throughput(Throughput::Elements(
+            u64::try_from(events.len()).unwrap_or(u64::MAX),
+        ));
         group.bench_function(id, |b| {
             b.iter(|| {
                 let mut total = 0_usize;
-                for (key, decckm) in &keys {
-                    let payload = std::hint::black_box(key).to_payload(
-                        *decckm,
-                        0,
-                        ApplicationEscapeKey::Reset,
-                        Decbkm::BackarrowSendsDel,
-                        Lnm::LineFeed,
-                        kitty_flags,
-                        S8c1t::SevenBit,
-                        &KeyEventMeta::PRESS,
-                    );
+                for event in events {
+                    let payload = std::hint::black_box(event).encode(&modes);
                     total += match payload {
                         TerminalInputPayload::Single(_) => 1,
                         TerminalInputPayload::Many(bytes) => bytes.len(),
@@ -795,10 +893,17 @@ fn bench_data_and_format_for_gui(c: &mut Criterion) {
 fn bench_build_snapshot(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_build_snapshot");
     group.throughput(Throughput::Elements((80 * 24) as u64));
+    // 100 samples over 5 s: the per-iteration ids below vary by a few percent
+    // per sample, so the file-wide 10 samples cannot resolve a 5% change.
+    group.sample_size(100);
+    group.measurement_time(Duration::from_secs(5));
 
     // ── Dirty path ──────────────────────────────────────────────────────────
     // Re-feed the fill payload before every snapshot call so every visible
-    // row is dirty.  Uses iter_batched to set up state per-sample.
+    // row is dirty. Uses iter_batched with one input per iteration: a batch of
+    // freshly set-up emulators held alive together grows with criterion's
+    // iteration count and makes later samples slower (colder caches), so each
+    // timed call runs right after its own setup with one emulator alive.
     group.bench_function("build_snapshot_80x24_dirty", |b| {
         b.iter_batched(
             || {
@@ -812,7 +917,7 @@ fn bench_build_snapshot(c: &mut Criterion) {
             |mut emulator| {
                 std::hint::black_box(emulator.build_snapshot());
             },
-            criterion::BatchSize::SmallInput,
+            criterion::BatchSize::PerIteration,
         );
     });
 
@@ -859,7 +964,7 @@ fn bench_build_snapshot(c: &mut Criterion) {
             |mut emulator| {
                 std::hint::black_box(emulator.build_snapshot());
             },
-            criterion::BatchSize::SmallInput,
+            criterion::BatchSize::PerIteration,
         );
     });
 
@@ -884,7 +989,7 @@ fn bench_build_snapshot(c: &mut Criterion) {
                     |mut emulator| {
                         std::hint::black_box(emulator.build_snapshot());
                     },
-                    criterion::BatchSize::SmallInput,
+                    criterion::BatchSize::PerIteration,
                 );
             },
         );
@@ -1731,7 +1836,7 @@ criterion_group!(
         bench_parse_osc9,
         bench_parse_kitty_apc_chunks,
         bench_parse_sixel,
-        bench_to_payload,
+        bench_encode_key,
         bench_parse_cup_writes,
         bench_parse_bursty,
         bench_handle_incoming_data,

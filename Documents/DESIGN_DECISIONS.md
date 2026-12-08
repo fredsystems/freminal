@@ -755,6 +755,60 @@ compositor delivered a proper size, causing the terminal to compute a tiny
 cell grid and then CUP-reflow when the real size arrived. The fix delays
 PTY spawn until the first `Resized` event with non-default dimensions.
 
+### Frames withheld from hidden windows (Task 157)
+
+On Wayland, winit delivers `RedrawRequested` only after the compositor's frame callback,
+and a hidden surface (minimised, on another workspace) gets none. User events and
+`about_to_wait` keep running; only the frame is lost. Everything `App::update` did for
+the child then stalled until the window was shown: XTWINOPS / title / OSC 52 / OSC 99
+replies, command-finished notifications, closing a dead pane's tab or window. X11 and
+macOS keep delivering redraws; Windows is compile-checked only.
+
+- **Detection is a windowing fact, not GUI policy.** A per-window `FrameWatchdog` arms on
+  every redraw request and clears on every frame. If 50 ms pass with no frame, the loop
+  calls `App::on_frame_withheld` (default: nothing), at most once per interval per window,
+  and only while repaint requests keep arriving. It is platform-agnostic: a platform that
+  delivers frames never reaches it.
+- **The windowing layer reports live facts the app cannot read without a frame:** focus
+  and minimised state on `WindowGeometry` (named enums, `Unknown` where the platform cannot
+  tell, Wayland's minimised state included). `WindowHandle::request_close` closes through
+  `App::on_close_requested`, as an OS close does, so guards and auto-save run.
+- **The window-command drain is egui-free.** It reads a `ViewportFacts` value (read once
+  per frame, remembered for frameless passes) and appends `ViewportEffect`s instead of
+  touching egui. In a frame the effects are applied at once. Outside a frame the replies
+  and GUI-state writes happen immediately, and the effects queue (bounded) for the next
+  frame, ahead of that frame's own, in arrival order. A query after a queued effect sees
+  the pre-effect state, as one inside a frame already does (egui applies viewport commands
+  after the pass). Calling egui outside a pass was rejected: it relies on undocumented
+  egui behaviour. A window that has never had a frame has no facts to answer from (a reply
+  would invent a window of size zero), so its commands stay queued for its first frame;
+  the rest of a frameless pass still runs.
+- **What a window that is not shown cannot wait for is applied at once.** The last title
+  a frameless drain produced is set on the OS window through the windowing layer
+  (`WindowHandle::set_title`) as well as queued, so egui's own record is brought in line by
+  the next frame, and it is folded into the remembered facts so a later `ReportTitle` sees
+  it (only the title: every other fact can only be read by a frame). A request for the
+  user's attention (the bell) is made at once through
+  `WindowHandle::request_user_attention` and is not queued, since attention asked for
+  when the window is finally shown is pointless. The frameless pass reaches the window
+  through a small `FramelessHost` trait (repaint wakes, title, attention, close),
+  implemented by `WindowHandle` and by a recording fake in tests.
+- **A frameless pass never requests a repaint of its own window.** For a withheld window
+  that would only re-arm the watchdog and spin the hook every interval. One exception,
+  which the pass does not control: raising the window for an activated OSC 99
+  notification of this window, done by the hook before the pass, is one-shot and
+  user-initiated. A change that needs a frame is recorded in the window's `FollowUpFrame`;
+  the first real frame after the window is shown re-samples the tab bar and the OSC 99
+  state itself, so that follow-up request is a belt-and-braces extra frame, not what
+  delivers the change.
+- **Hidden-pane sizing waits for a frame**, except that finished or timed-out in-flight
+  resizes are released, because the resize batch is shared by every window.
+- **Hot-path note.** Making the drain take an immutable facts reference let LLVM hoist the
+  reply arithmetic ahead of the drain loop, running it for every pane on every frame even
+  with an empty channel. The drain returns early on an empty channel. Measure such a
+  change by instructions as well as time: a few-hundred-nanosecond benchmark moves with
+  code layout, and only the instruction profile showed the real cause.
+
 ---
 
 ## FREC v2 Recording Rationale (Task 59)
@@ -1205,9 +1259,11 @@ have run, and a sequence-tagged seed lets that report win regardless of arrival 
 ### Broadcast
 
 Broadcast is per tab and keyboard-only. Mouse, scroll-derived arrow keys, mouse-tracking reports,
-resize, focus and selection are pane-local. A key or paste is broadcast as the active pane's encoded
-bytes (bracketed-paste wrapping decided by the active pane), not re-encoded per destination; Task 137
-owns encoding per destination.
+resize, focus and selection are pane-local. A key is encoded once per destination pane, under that
+pane's own modes (cursor-key mode, kitty keyboard flags, 8-bit controls, auto-repeat), so a pane in
+another mode gets bytes for its own mode. A paste goes to every broadcast target, each wrapped for
+bracketed paste from its own snapshot; the paste guard asks once, on the active pane's paste, and
+its decision applies to every target.
 
 ### Close guard
 
@@ -1604,7 +1660,8 @@ Three lifetime classes were separated, because only one was unowned:
   duplicate is a trap: `control_key` maps `Space` to `Ctrl(NUL)` and has a C0 table,
   `egui_key_to_terminal_input` maps `Space` to a space and has none, and both are right for their call
   sites. Characterisation tests pin the divergence (FUTURE_PLANS B.16). Its parameters were named
-  instead (`InputCarryState`, `PaneFocus`).
+  instead (`InputCarryState`, `PaneFocus`). Task 137 later deleted both functions: every key is now
+  encoded by `KeyEvent::encode` from a mode-free key event.
 - **Success criterion: the pointer-motion pane-resolution chain is headlessly testable**, not line
   counts.
 

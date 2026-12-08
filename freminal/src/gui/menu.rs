@@ -9,10 +9,20 @@ use freminal_common::keybindings::KeyAction;
 use tracing::debug;
 
 use super::TabBarAction;
+use super::chrome_damage::{RecordingDot, TabActivity, TabBellDot};
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::tabs::Tab;
 use super::window::PerWindowState;
+
+/// The zoom entries of the "Window" menu, in menu order. Each one is the
+/// zoom `KeyAction` the zoom keys dispatch, so the menu adds no zoom code
+/// path of its own.
+const ZOOM_MENU_ENTRIES: [(&str, KeyAction); 3] = [
+    ("Zoom In", KeyAction::ZoomIn),
+    ("Zoom Out", KeyAction::ZoomOut),
+    ("Reset Zoom", KeyAction::ZoomReset),
+];
 
 impl super::FreminalGui {
     /// Create a `Button` with the shortcut label for `action` from the active
@@ -25,6 +35,17 @@ impl super::FreminalGui {
             btn
         }
     }
+    /// The recording dot the menu bar draws right now. The single definition:
+    /// the bar draws the dot from it and the chrome-damage sample diffs it, so
+    /// the two cannot disagree about what was drawn.
+    pub(super) fn recording_dot(&self) -> RecordingDot {
+        if self.is_recording() {
+            RecordingDot::Shown
+        } else {
+            RecordingDot::Hidden
+        }
+    }
+
     /// Show the top menu bar.
     ///
     /// Contains a "Freminal" menu with Settings and Quit entries, a "Tab"
@@ -100,13 +121,7 @@ impl super::FreminalGui {
         }
 
         let window_resp = ui.menu_button("Window", |ui| {
-            if ui
-                .add(self.menu_button_for("New Window", KeyAction::NewWindow))
-                .clicked()
-            {
-                win.lifecycle_requests.request_new_window();
-                ui.close();
-            }
+            self.show_window_menu(ui, win);
         });
         if window_resp.inner.is_some() {
             *any_menu_open = true;
@@ -144,7 +159,7 @@ impl super::FreminalGui {
                 .active_tab()
                 .active_pane()
                 .is_some_and(|p| p.echo_off.load(std::sync::atomic::Ordering::Relaxed));
-        let show_rec = self.is_recording();
+        let show_rec = self.recording_dot() == RecordingDot::Shown;
 
         if show_lock || show_rec {
             // Semantic indicator colors come from the centralized themed
@@ -169,6 +184,31 @@ impl super::FreminalGui {
                     ui.label(egui::RichText::new("REC").color(error_color).strong());
                 }
             });
+        }
+    }
+
+    /// Render the "Window" dropdown menu contents: "New Window", then the
+    /// zoom entries.
+    ///
+    /// The zoom entries only enqueue their `KeyAction` onto
+    /// `win.pending_menu_actions`; `dispatch_menu_action` forwards it to the
+    /// deferred-action pipeline, so a click is applied by exactly the code the
+    /// zoom keys and Ctrl + wheel reach, to the active pane, with its
+    /// follow-up frame request.
+    fn show_window_menu(&self, ui: &mut egui::Ui, win: &mut PerWindowState) {
+        if ui
+            .add(self.menu_button_for("New Window", KeyAction::NewWindow))
+            .clicked()
+        {
+            win.lifecycle_requests.request_new_window();
+            ui.close();
+        }
+        ui.separator();
+        for (label, action) in ZOOM_MENU_ENTRIES {
+            if ui.add(self.menu_button_for(label, action)).clicked() {
+                win.pending_menu_actions.push(action);
+                ui.close();
+            }
         }
     }
 
@@ -881,7 +921,6 @@ impl super::FreminalGui {
         title_separator: &str,
     ) -> (TabBarAction, egui::Rect) {
         let mut action = TabBarAction::None;
-        let pane = tab.active_pane();
         // Resolve the tab label under the configured title policy, combining
         // the user-assigned custom name with the shell-asserted OSC title.
         // An empty result falls back to a "Shell" placeholder.
@@ -892,7 +931,14 @@ impl super::FreminalGui {
             resolved.as_ref()
         };
 
-        let has_bell = pane.is_some_and(|p| p.bell_active) && !is_active;
+        let has_bell = TabBellDot::of(
+            tab,
+            if is_active {
+                TabActivity::Active
+            } else {
+                TabActivity::Background
+            },
+        ) == TabBellDot::Shown;
 
         // The tab label text itself; status indicators (broadcast, lock, bell)
         // are drawn as separate bundled-icon glyphs ahead of it (see the icon
@@ -1092,5 +1138,135 @@ impl super::FreminalGui {
         }
 
         confirmed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use freminal_common::config::Config;
+    use freminal_common::keybindings::KeyAction;
+    use freminal_windowing::WindowId;
+
+    use super::ZOOM_MENU_ENTRIES;
+    use crate::gui::FreminalGui;
+    use crate::gui::follow_up_frame::FollowUpFrame;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+
+    fn window_id() -> WindowId {
+        WindowId::for_test(1)
+    }
+
+    /// Focusable entries drawn before the zoom entries ("New Window"), so
+    /// the keyboard focus order is it first, then the zoom entries.
+    const NEW_WINDOW_FOCUS_STEPS: usize = 1;
+
+    /// An app with one single-tab window, taken out of the app's map the way
+    /// `update()` holds it for the frame.
+    fn app_with_window() -> (FreminalGui, PerWindowState) {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        (gui, win)
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Draw the "Window" menu contents for one frame under `events`.
+    fn frame(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        events: Vec<egui::Event>,
+    ) {
+        let raw_input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw_input, |ui| {
+            gui.show_window_menu(ui, win);
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    /// Activate the `index`th zoom entry (0 = Zoom In) the way a keyboard
+    /// user would: Tab to it, then Enter. `show_window_menu` is the real
+    /// production menu code.
+    fn click_zoom_entry(gui: &FreminalGui, win: &mut PerWindowState, index: usize) {
+        let ctx = egui::Context::default();
+        frame(&ctx, gui, win, Vec::new());
+        for _ in 0..=(NEW_WINDOW_FOCUS_STEPS + index) {
+            frame(&ctx, gui, win, vec![key(egui::Key::Tab)]);
+        }
+        frame(&ctx, gui, win, vec![key(egui::Key::Enter)]);
+    }
+
+    #[test]
+    fn window_menu_lists_the_zoom_entries_in_order() {
+        let labels: Vec<_> = ZOOM_MENU_ENTRIES.iter().map(|(label, _)| *label).collect();
+        assert_eq!(labels, ["Zoom In", "Zoom Out", "Reset Zoom"]);
+        let actions: Vec<_> = ZOOM_MENU_ENTRIES
+            .iter()
+            .map(|(_, action)| *action)
+            .collect();
+        assert_eq!(
+            actions,
+            [KeyAction::ZoomIn, KeyAction::ZoomOut, KeyAction::ZoomReset]
+        );
+    }
+
+    #[test]
+    fn each_zoom_entry_queues_its_action_and_zooms_the_active_pane_with_a_frame() {
+        let (mut gui, mut win) = app_with_window();
+        let base = gui.config.font.size;
+
+        // Zoom in first so Zoom Out and Reset Zoom have something to undo.
+        for (index, expected_size) in [(0, base + 1.0), (1, base), (0, base + 1.0), (2, base)] {
+            let (_, action) = ZOOM_MENU_ENTRIES[index];
+            click_zoom_entry(&gui, &mut win, index);
+            assert_eq!(
+                win.pending_menu_actions,
+                vec![action],
+                "clicking the entry queues exactly its action"
+            );
+
+            // Drain the queue the way `update()` does, then apply the
+            // deferred actions the way the post-draw step does.
+            let mut deferred = Vec::new();
+            for queued in std::mem::take(&mut win.pending_menu_actions) {
+                FreminalGui::dispatch_menu_action(&mut win, queued, &mut deferred);
+            }
+            assert_eq!(
+                deferred,
+                vec![action],
+                "{action:?} goes to the deferred path"
+            );
+            assert_eq!(
+                win.follow_up,
+                FollowUpFrame::NotNeeded,
+                "setup: idle window"
+            );
+            for queued in deferred {
+                gui.apply_deferred_action(queued, &mut win, window_id());
+            }
+            assert_eq!(
+                win.follow_up.take(),
+                FollowUpFrame::Needed,
+                "{action:?} requests the frame that shows it"
+            );
+            let effective = win
+                .tabs
+                .active_tab()
+                .active_pane()
+                .map(|pane| pane.view_state.effective_font_size(base));
+            assert_eq!(effective, Some(expected_size), "{action:?}");
+        }
     }
 }

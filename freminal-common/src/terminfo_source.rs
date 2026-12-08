@@ -7,7 +7,7 @@
 //!
 //! The table-of-truth tests compare what the entry declares with what freminal
 //! sends. The encoders live in different crates (the emulator's
-//! `TerminalInput::to_payload`, the GUI's keypad path), so the parsed source
+//! `KeyEvent::encode`, the GUI's keypad path), so the parsed source
 //! has to be reachable from both. This module exists only under `cfg(test)` or
 //! the `test-utils` feature; a production build never enables it.
 

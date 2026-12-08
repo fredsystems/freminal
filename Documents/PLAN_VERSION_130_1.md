@@ -13,7 +13,7 @@ segmentation, graphics, the graphics placement model, keyboard, and macOS Option
 **Tiering inside this milestone.** The Phase 1 work (Task 134, Task 135 part A, and the
 keyboard seam: 137.1–137.4 and Task 152) is fully decomposed below, against the code at
 `d44588e0`. Task 136, Task 135 part B and the Task 137 encoder work (K2–K14) are decomposed
-when Phase 2 starts, because Phase 1 rewrites the code they touch (`Buffer::insert_text`,
+when Phase 2 starts (Task 137 Phase 2: decomposed 2026-12-06, awaiting decisions), because Phase 1 rewrites the code they touch (`Buffer::insert_text`,
 the `Cell` struct, the key-identity path). Their stubs keep every decision made so far.
 
 ## Tasks
@@ -23,13 +23,15 @@ the `Cell` struct, the key-identity path). Their stubs keep every decision made 
 | 134 | Unicode Width & Segmentation Conformance | v0.13.1   | XL    | Complete    | None                           |
 | 135 | Graphics Protocol Conformance            | v0.13.1   | L     | In progress | 126.2, 129, 130, 131           |
 | 136 | Graphics Placement Model & Z-Layers      | v0.13.1   | XL    | In progress | 134, 135 part A                |
-| 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | In progress | 128, 131; option (b) (decided) |
+| 137 | Keyboard Protocol Conformance            | v0.13.1   | XL    | Complete    | 128, 131; option (b) (decided) |
 | 152 | macOS Option as Alt & Per-Side Alt       | v0.13.1   | M     | Complete    | 147; 137.3–137.4 (the seam)    |
 | 153 | Cursor-Trail Damage (#592)               | v0.13.1   | M     | Complete    | 134 (merge order only)         |
-| 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Planned     | `main` merged (#594, #595)     |
-| 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | In progress | None                           |
+| 154 | xdg-terminal-exec: --app-id, --hold      | v0.13.1   | S     | Complete    | `main` merged (#594, #595)     |
+| 155 | Missing-Repaint Audit & Fixes (#570)     | v0.13.1   | M     | Complete    | None                           |
 | 156 | Steady-Load CPU Diagnosis & Fixes        | v0.13.1   | L     | Planned     | None (Phase 2: its Phase 1)    |
-| 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Planned     | 155 (windowing scheduler)      |
+| 157 | Replies While a Window Is Hidden         | v0.13.1   | L     | Complete    | 155 (windowing scheduler)      |
+| 158 | Hidden-Tab Sizing (first-switch flash)   | v0.13.1   | M     | Complete    | 154 (shared files)             |
+| 159 | GUI Anchors Through Reflow               | v0.13.1   | S     | Planned     | 158 (same lane)                |
 
 ## Activation record (2026-11-21)
 
@@ -78,7 +80,7 @@ Lane B: 135 part A ─► 137.1–137.4 ─► 152 ─► 137 K2–K14 ───
                                       └──► 153 ─► 136 + 135 part B (after 134 merges)
 Lane C: 155 ─► 154 (after `main` is merged in)
 Quiet slots: 156 Phase 1 ─► 156 Phase 2 (decomposed from its findings)
-After 155 merges: 157
+After 155 merges: 157; after 154: 158; after 158: 159
 ```
 
 Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
@@ -114,6 +116,8 @@ Tasks 153–156 were added on 2026-12-06; see "Tasks 153–156" below.
 | `task-155/repaint-audit`         | 155                          |
 | `task-156/steady-load-cpu`       | 156                          |
 | `task-157/hidden-window-replies` | 157 (after 155 merges)       |
+| `task-158/hidden-tab-sizing`     | 158 (after 154)              |
+| `task-159/gui-reflow-anchors`    | 159 (after 158)              |
 
 ---
 
@@ -6478,6 +6482,60 @@ were green at review time.
   grid and cell send nothing.
 - **Scheduled:** the orchestrator's merge resolution of this branch into the integration branch (or
   a follow-up commit there). It cannot be done on this branch, where that code is absent.
+- **Done (the merge of `v0.13.1-conformance`):** `hidden_sizing::send_resize` records the cell size with
+  the grid (`ViewState::record_sent_size`). A new pass, `resend_changed_cell_sizes`, runs on the
+  targets: a hidden pane whose grid is already the target but whose last-sent cell size
+  differs is sent through `Pane::send_size_if_changed`, the active loop's own comparison. It is not
+  batched or settled: the grid does not move, so there is no reflow to spread out.
+  It runs only when the cell size differs from the last run's or the layout decision is not `Keep`
+  (a pane that becomes a target later, such as a tab zoomed back to the shown font size, is a
+  retarget, and can be stale at an unchanged cell size). It finds each pane through its target's tab.
+  A pane whose grid must change is left to the scheduler, which sends the cell size with it. The spawn seed is the cell
+  size the GUI measured at the spawn site, carried with the PTY size as `pty::SpawnSize` into
+  `TabChannels::spawn_cell_px` and `Pane::from_channels`; it is not recovered from the PTY's pixel
+  size. A zero spawn grid seeds `(0, 0)`. Tests: a cell-only change re-sends once, an unchanged grid
+  and cell send nothing, grid and cell together are one scheduler resize, a hidden pane spawned at the
+  target sends nothing, and a freshly spawned pane sends no first `Resize`. Each fails with its change
+  reverted.
+- **Bench capture of the merged tree (2026-12-07 18:29, `target/bench136/hs_after/`).** Base is the
+  integration branch `8945bc96`; head is the merged tree with the gated pass. Two interleaved passes,
+  quiet-checked. Mean ns with the Criterion CI:
+
+  | Row                           | Pass | Base                        | Head                        | Head vs base |
+  | ----------------------------- | ---- | --------------------------- | --------------------------- | ------------ |
+  | `hidden_sizing/steady/1x1`    | p1   | 12.9[12.9,13.0]             | 14.0[13.9,14.0]             | +7.89%       |
+  | `hidden_sizing/steady/1x1`    | p2   | 13.0[13.0,13.0]             | 13.9[13.9,14.0]             | +7.14%       |
+  | `hidden_sizing/steady/16x4`   | p1   | 1410.3[1408.3,1412.4]       | 1508.2[1506.7,1509.4]       | +6.94%       |
+  | `hidden_sizing/steady/16x4`   | p2   | 1432.7[1429.6,1435.9]       | 1490.9[1487.6,1494.8]       | +4.06%       |
+  | `hidden_sizing/drag/16x4`     | p1   | 310330.0[308950.0,311800.0] | 333970.0[333300.0,334650.0] | +7.62%       |
+  | `hidden_sizing/drag/16x4`     | p2   | 315820.0[315120.0,316470.0] | 333710.0[333130.0,334300.0] | +5.66%       |
+  | `hidden_sizing/active_grid/4` | p1   | 58.0[57.6,58.2]             | 58.6[58.0,59.1]             | +1.09%       |
+  | `hidden_sizing/active_grid/4` | p2   | 57.9[57.7,58.2]             | 58.5[58.3,58.8]             | +1.14%       |
+
+  Over the 5% gate on both passes: `steady/1x1` (+7.9% / +7.1%, about 1 ns) and `drag/16x4`
+  (+7.6% / +5.7%). `steady/16x4` is over on one pass only (+6.9% / +4.1%). Attribution pending (orchestrator: trim, re-measure,
+  report). Do not run prettier over this plan file: the pre-commit hook excludes `.md` from prettier,
+  and a whole-file run reformats unrelated sections (it did once during the merge; rebuilt from the
+  index stages).
+- **Re-capture after the trim (2026-12-07 18:48, `target/bench136/hs_after2/`).** The gate reuses the
+  layout decision (no target copy or second compare), and the pass finds each pane through its tab.
+  Base is `8945bc96`. Two interleaved passes, quiet-checked:
+
+  | Row | Pass | Base | Head | Head vs base |
+  | --- | ---- | ---- | ---- | ------------ |
+  | `hidden_sizing/steady/1x1` | p1 | 12.9[12.9,13.0] | 13.5[13.3,13.7] | +4.55% |
+  | `hidden_sizing/steady/1x1` | p2 | 13.0[13.0,13.0] | 14.0[14.0,14.1] | +8.15% |
+  | `hidden_sizing/steady/16x4` | p1 | 1418.4[1414.5,1422.4] | 1401.5[1399.8,1404.1] | -1.19% |
+  | `hidden_sizing/steady/16x4` | p2 | 1422.8[1420.6,1424.7] | 1460.2[1456.9,1464.1] | +2.63% |
+  | `hidden_sizing/drag/16x4` | p1 | 309900.0[307890.0,312450.0] | 313890.0[312090.0,315210.0] | +1.29% |
+  | `hidden_sizing/drag/16x4` | p2 | 314610.0[314340.0,314880.0] | 316840.0[316000.0,317850.0] | +0.71% |
+  | `hidden_sizing/active_grid/4` | p1 | 57.0[56.9,57.2] | 58.1[57.9,58.4] | +1.94% |
+  | `hidden_sizing/active_grid/4` | p2 | 57.7[57.4,57.9] | 58.3[58.1,58.5] | +1.13% |
+
+  Within the gate on both passes: `steady/16x4` (-1.2% / +2.6%), `drag/16x4` (+1.3% / +0.7%) and
+  `active_grid/4` (+1.9% / +1.1%). `steady/1x1` is over on pass 2 only (+4.6% / +8.2%; 0.6–1.0 ns on
+  a 13 ns row with no hidden panes, where the profile put the whole delta in the gate's match and
+  `cell_px` compare). Not confirmed by the re-run rule.
 
 #### 136.C22 — A re-put mid-chain placement can push its descendants past the depth cap (R7)
 
@@ -6841,8 +6899,10 @@ across two or three crates. About the size of Task 134.
 
 ## Task 137 — Keyboard Protocol Conformance (stub, v0.13.1)
 
-**Goal.** The bytes emitted for every key event match kitty's `key_encoding.c` for every flag
-combination, in legacy mode as well.
+**Goal.** The bytes emitted for every key event match the kitty keyboard protocol spec for every
+flag combination, in legacy mode as well, with kitty's behaviour (`key_encoding.c`) as the
+tie-breaker only where the spec is silent. (Reworded 2026-12-06 from "match kitty's
+`key_encoding.c`", which contradicted the spec-first rule the 137.1 vectors follow.)
 
 **Audit findings (B1–B18).**
 
@@ -7875,7 +7935,7 @@ The other findings:
   struct for `show`, or clear it at the end of each pass.
 - **Verification:** no stale table is readable after a pass, with a test.
 - **Scheduling:** Phase 2 (`task-137/keyboard-encoder`), the first K-item that consumes
-  `KeyIdentity`.
+  `KeyIdentity`. Placed in 137.17.
 
 #### 137.C3 — `key_identity` is `pub mod` only for unused accessors
 
@@ -7886,7 +7946,7 @@ The other findings:
 - **Fix:** restore `pub(crate)` visibility once Phase 2 consumes the accessors. Reconsider the
   clone (an index into the record list instead).
 - **Verification:** clippy is clean at `pub(crate)`.
-- **Scheduling:** Phase 2, with 137.C2.
+- **Scheduling:** Phase 2, with 137.C2. Placed in 137.17.
 
 #### 137.C4 — Windows AltGr's fake LCtrl in the side tracker
 
@@ -7898,7 +7958,9 @@ The other findings:
 - **Fix:** check winit 0.30's behaviour on Windows, and add a tracker test and any rule it
   needs.
 - **Verification:** the tracker test.
-- **Scheduling:** Phase 2, with B14.
+- **Scheduling:** Phase 2, with B14. Placed in 137.6 (recon: winit drops the fake LCtrl
+  except on `WM_SETFOCUS`; a pinning test only).
+- **Done** in 137.6.
 
 #### 137.C5 — No test drives `App::update`'s key-identity resolution
 
@@ -7914,7 +7976,1827 @@ The other findings:
 - **Verification:** a test queues records through `on_key_record`, runs the prologue with an
   overlay open, and asserts that `key_side_modifiers` advanced and the queue is empty.
 - **Scheduling:** Phase 2 (`task-137/keyboard-encoder`), before the first K-item that
-  consumes `KeyIdentity`.
+  consumes `KeyIdentity`. Placed in 137.5 (narrowed seam; see the Phase 2 findings).
+- **Done** in 137.5.
+
+#### 137.C6 — AltGr sends the right-Alt code; Hyper, Meta and extra media keys send nothing
+
+- **Surface:** 137.8, the first run of the golden vectors through the real GUI path.
+- **What:** 17 vectors that the hand-written model called unrepresentable reach the GUI:
+  - Hyper or Meta held on a text key (A42/H, A42/M): winit and egui carry no Hyper or Meta
+    modifier, so `a` is sent instead of `CSI 97;17u` / `CSI 97;33u`.
+  - The Hyper and Meta keys alone (M09 ×4): no egui key, so nothing is sent.
+  - AltGr / ISO Level 3 (M10.Level3): winit names it `AltGraph` on physical `AltRight`; egui
+    falls back to `Key::AltRight`, so `CSI 57449u` (right Alt) is sent instead of `CSI 57453u`.
+  - Media Play, Pause, FastForward, Rewind and Record (Y03 ×10): no egui key and no blocked-key
+    physical code, so nothing is sent.
+- **Impact:** applications using kitty flags see a wrong or missing event for these keys.
+- **Fix:** 137.19 (Hyper and Meta tracked in `SideModifiers`; records with no egui emission and
+  `AltGraph` encoded from the record).
+- **Verification:** the 17 GUI-level `KNOWN_DEVIATIONS` entries (tag `MISSING-KEYS`) flip.
+- **Scheduling:** 137.19.
+- **Done** in 137.19.
+
+#### 137.C7 — The GUI-level pure-text vectors do not drive the real IME path
+
+- **Surface:** 137.8.
+- **What:** the GUI driver models a pure-text event (IME or emoji commit) as a record-less
+  `Event::Text`. A real commit arrives as `Event::Ime`, which the terminal widget neither
+  enables nor handles.
+- **Impact:** none in v0.13.1 (no IME on the terminal widget); the U11–U15 GUI-level vectors
+  test the record-less text path, not IME.
+- **Fix and verification:** Task 88 routes IME commits to the encoder's pure-text path and adds
+  the vectors on the real `Event::Ime` path (recorded in its stub, `PLAN_VERSION_160.md`).
+- **Scheduling:** Task 88 (v0.16.0), per P2-D11.
+
+#### 137.C8 — VT52 mode sends ANSI cursor and PF keys
+
+- **Surface:** 137.13 launch, reading every encoder path for the VT52 mode.
+- **What:** neither `to_payload` nor the GUI reads DECANM (it is not even in the snapshot),
+  so in VT52 mode the arrows send `CSI A` and F1–F4 send `SS3 P` instead of `ESC A` and
+  `ESC P` (xterm ctlseqs, "VT52-Style Function Keys").
+- **Impact:** applications in VT52 mode (vttest's VT52 tests) see ANSI key sequences.
+- **Fix and verification:** 137.13 encodes the VT52 key table in `KeyEvent::encode`, with tests;
+  the GUI sends it from 137.17 (`EncodeModes::from_snapshot` reads `vt52_mode`).
+- **Scheduling:** 137.13 (encoder) and 137.17 (GUI).
+
+#### 137.C9 — A trace span on every parsed CSI byte
+
+- **Surface:** 137.13b profile of the failed 137.13 `bench_build_snapshot` gate.
+- **What:** `AnsiCsiParser::push` and `ansiparser_inner_csi` (`ansi_components/csi.rs`), both
+  called once per CSI byte, carried `#[tracing::instrument(level = "trace", skip_all)]`. When
+  137.13 added code to the crate, codegen-unit partitioning changed: `push` stopped being
+  inlined (0.14% → 5.71% of cycles on `command_blocks/text_change/0`) and the span machinery
+  (`Span::record_all`, `Span::log`, the span drop; symbols the base binary does not even
+  contain) ran on the hot path, about 10.5% of cycles in total. Struct sizes were unchanged
+  (`TerminalSnapshot` 320 bytes, `SnapshotModeFields` 40 at both commits).
+- **Fix (maintainer ruling, option 1):** remove both attributes. Byte output and every emitted
+  event are unchanged; only the per-byte span context goes from trace-level logs.
+- **Verification:** the existing tests unchanged, the fuzz replay, and a re-run of the 137.13
+  gate (two interleaved pairs, base `fd237d8c` against the fix).
+- **Scheduling:** done now, before 137.14 (scope widened to `csi.rs` for this).
+- **Done** (2026-12-06): both attributes removed, no other change; `csi.rs` had no other
+  `#[tracing::instrument]`. Tests (11,724), clippy and the fuzz replay (11 targets) pass. The
+  gate re-run is recorded in "137 benchmark record".
+
+#### 137.C10 — VT52 text keys whose legacy form is `CSI u` still use `to_payload`
+
+- **Surface:** 137.15 review.
+- **What:** in VT52 mode a text key whose legacy encoding is a `CSI` form (Ctrl+Shift,
+  Super/Hyper/Meta chords, `modifyOtherKeys` level 2) is lowered to `TerminalInput` and
+  encoded by `to_payload` (`KeyEvent::encode_vt52_text_key`, `lower_text_key`, `ctrl_input`),
+  because the contract named no native VT52 rule for it. VT52 does not parse `CSI`, and xterm
+  sends no modifier parameter in VT52 mode (`allowModifierParm`).
+- **Impact:** none today (same bytes as before); it blocks deleting `to_payload` in 137.23.
+- **Fix:** a native VT52 rule in `text.rs`: in VT52 mode, the modifiers that only a `CSI`
+  form can carry are dropped before the legacy table (Super, Hyper and Meta; Shift under Ctrl,
+  so Ctrl+Shift+a sends `0x01`), and `modifyOtherKeys` is ignored. Then delete the adapter.
+- **Verification:** tests pinning VT52 Ctrl+Shift+a, Super+a and `modifyOtherKeys` 2 Ctrl+a;
+  no caller of `to_payload` left in `key_event`.
+- **Scheduling:** 137.23, before `to_payload`'s key arms are removed.
+- **Done** in 137.23.
+
+#### 137.C11 — A bound key's release is forwarded when the binding switched panes
+
+- **Surface:** 137.17 stage A review.
+- **What:** the keys whose press a binding consumed are remembered per pane
+  (`InputCarryState::bound_keys`). If the binding moves focus to another pane (pane navigation,
+  a new split), the release arrives at the new active pane, which does not know the press was
+  bound, so under kitty flag 2 it forwards a release with no press.
+- **Impact:** an application with flag 2 sees an unmatched release after a pane switch.
+- **Fix:** hold the bound-key list per window (beside `key_side_modifiers`), read by every pane's
+  key path; clear it on focus loss.
+- **Verification:** a test where a pane-switch binding's release is not forwarded to the new
+  pane under flag 2.
+- **Scheduling:** 137.18 (it reworks the window-level raw-key state in the same files).
+
+#### 137.C12 — Encoder-era helpers left unused by the switch
+
+- **Surface:** 137.17 stage A review.
+- **What:** `collect_text` and `collect_alt_text` (emulator crate, public) and the off-macOS branch
+  of `alt_text::text_modifier` have no production caller after the switch; a record-less
+  `Event::Copy` / `Event::Cut` sends nothing (production events always have records).
+- **Fix:** delete `collect_text` / `collect_alt_text` and their tests with the `TerminalInput`
+  key variants; reduce `text_modifier` to the macOS rule (or fold it into the builder) and move
+  its off-macOS tests; leave record-less Copy/Cut as is and pin it with a test.
+- **Verification:** clippy and machete clean; the pinned test.
+- **Scheduling:** 137.23.
+- **Done** in 137.23.
+
+#### 137.C14 — Two windowing paste paths have no direct test
+
+- **Surface:** 137.21 review.
+- **What:** `WindowHandle::request_paste` (that `WindowOp::RequestPaste` injects into the
+  window it names) and `EguiState::forward_paste_shortcut` (that the record claims both the
+  forwarded `Event::Key` and the appended `Event::Paste`, and that the clipboard-shortcut
+  setting is restored after the one event) are covered only through the key-vector model,
+  because a `WindowHandle` needs a live `EventLoopProxy` and the forward needs a winit `Window`.
+- **Impact:** a regression in either (wrong window, the setting left off, the paste not claimed)
+  would not fail a test.
+- **Fix:** extract what can be pure and test it directly — the op routing (`WindowOp` to target
+  window) as a function over the window map, and the forward's event-tail claim and setting
+  restore over a recorder and a fake event list — leaving only the egui-winit call itself
+  untested; if the `gl-pixel` offscreen harness can host a winit window and an egui-winit
+  `State`, drive the real forward there instead.
+- **Verification:** tests that fail if the op injects into another window, if the setting is not
+  restored, or if the record does not claim the paste.
+- **Scheduling:** 137.26 (a new subtask after 137.25, before the final review).
+- **Done** in 137.26.
+
+#### 137.C15 — Broadcast sends mouse reports and not pastes, against its design
+
+- **Surface:** 137.22 review, against `DESIGN_DECISIONS.md`, "Paste, Broadcast and Close
+  Guards" ("Broadcast is per tab and keyboard-only. Mouse, … mouse-tracking reports, … are
+  pane-local. A key or paste is broadcast …").
+- **What:** `write_input_to_terminal` broadcasts the active pane's mouse-tracking reports to
+  every target (its bytes, in its encoding, whether or not the target tracks the mouse), and no
+  paste path broadcasts at all.
+- **Impact:** with broadcast on, a click or wheel in an application that tracks the mouse injects
+  mouse reports into the other panes; a paste reaches only the active pane.
+- **Fix (maintainer ruling, 2026-12-07):** mouse reports are not broadcast; they stay in their own
+  pane. With broadcast on, a paste goes to every broadcast target (the other leaf panes of the
+  same tab, the same set as typed keys, never a pane outside it), each wrapped for bracketed
+  paste from its own snapshot; the paste guard runs once on the active pane's paste and its
+  decision applies to every target. With broadcast off, a paste stays in the active pane.
+- **Verification:** tests for whichever rule is ruled.
+- **Scheduling:** 137.22b (directly after 137.22), once ruled.
+- **Done** in 137.22b (2026-12-07): the mouse-report broadcast and `broadcast_mouse_report` are
+  deleted; `send_paste_to_active_pane` and `send_paste_to_target` (now `&PerWindowState`) send
+  to `paste_destinations(tab, source)`: the source pane, then the tab's other leaf panes when
+  that tab has broadcast on at send time, each wrapped from its own snapshot. Ten tests (mouse
+  stays local; Safe, bypassed and confirmed pastes fan out per pane; broadcast off; never into
+  another tab; one dialog; a closed target), shown to fail with the fan-out or the old mouse
+  broadcast restored.
+
+#### 137.C16 — Windows Ctrl+Alt+Shift+symbol is taken for AltGr
+
+- **Surface:** final review fix R1 (2026-12-07).
+- **Impact:** on Windows only, a real Ctrl+Alt+Shift chord on a key whose shifted character is not
+  a case change (Ctrl+Alt+Shift+`1`, text `!`) is read as the AltGr aggregate, so Ctrl and Alt are
+  dropped and `!` is sent instead of the chord. Linux, the BSDs and macOS are unaffected, and so are
+  Ctrl+Alt+letter, Ctrl+Alt+Space and Ctrl+Alt+digit without Shift on Windows.
+- **Scope of fix:** `freminal/src/gui/terminal/key_event_builder.rs` (`modifiers`,
+  `text_is_the_key`). The text alone cannot tell this chord from AltGr+Shift+`1`; the decision
+  needs what winit's Windows layout cache reports for a key with no AltGr level under Ctrl+Alt
+  (absent text, or the Shift-level character), which can only be confirmed on a Windows machine.
+- **Approach:** on Windows, check the record's `logical_key` / `text` for an unmapped Ctrl+Alt key
+  against `key_without_modifiers` and the layout's Shift level, then decide AltGr only when the
+  text is neither the key nor its Shift level.
+- **Verification:** the Windows run of the 137.25 manual checklist, plus a builder test with a
+  Windows-shaped record of the confirmed shape.
+- **Scheduling:** Task 88 (IME / CJK input, v0.16.0), which owns Windows text-input composition
+  and needs the same Windows verification. Not this task: no Windows machine is available to the
+  task, the chord is rare, and guessing winit's behaviour would trade one wrong case for another.
+
+#### 137.C17 — macOS Ctrl/Cmd+Option drops Alt under the kitty flags
+
+- **Surface:** re-review of the final review fixes (N1, 2026-12-07).
+- **Impact:** with `[keyboard] macos_option_as_alt` naming the held Option side, Ctrl+Option+a and
+  Cmd+Option+b lose the Alt bit in every encoding (`CSI 97;5u` under a kitty flag, not
+  `CSI 97;7u`). The legacy half is the Task 152 rule (no `ESC` prefix with Ctrl or Cmd held); it is
+  applied to the one modifier set every family reads. winit itself applies the policy only with
+  neither Control nor Command held, and reports the key with Option ignored.
+- **Scope of fix:** `freminal/src/gui/terminal/key_event_builder.rs` (`modifiers`, macOS arm) and
+  `alt_text.rs`; documented today as a difference in `KITTY_PROTOCOL_REFERENCE.md`.
+- **Approach:** a maintainer decision: keep the shipped behaviour (documented), or keep Alt for the
+  kitty family when the policy names that Option side (legacy unchanged). Changing it changes
+  user-visible bytes, so it is not done without a ruling.
+- **Verification:** builder tests for the ruled shape; the macOS checklist run.
+- **Scheduling:** decided with the 152.C2 macOS checklist run (maintainer), which is where the
+  behaviour can be observed; a change, if ruled, ships in the same post-v0.13.1 follow-up PR as
+  any 152.C2 fix.
+
+#### 137.C18 — Broadcast input reaches a held pane's ended program
+
+- **Surface:** merge of `v0.13.1-conformance` (Task 154's `--hold`) into the Task 137 branch,
+  2026-12-07; raised by the orchestrator.
+- **Impact:** with broadcast on, a key typed or a paste made in a running pane is also sent to
+  every other leaf pane of the tab. A held destination (its program has exited and `--hold`
+  keeps it open with the exit status) is not gated: the bytes go to a PTY whose child is gone, so
+  they are discarded, and the held pane stays open. Typing into the held pane directly closes it.
+  The merge keeps this behaviour unchanged: it is what the integration side did (its
+  `broadcast_key_bytes` wrote to every target sender without a gate), and the Task 137 per-pane
+  encoding and paste fan-out preserve it.
+- **Scope of fix:** `freminal/src/gui/terminal/key_input.rs` (`KeySender`, the broadcast
+  targets), `freminal/src/gui/actions.rs` (`paste_destinations`, `send_paste_from`), and the
+  broadcast target list built in `widget.rs` / `app_impl.rs`, with the close follow-up frame.
+- **Options (a maintainer ruling is needed):**
+  1. Close the held destination, as typing into it would: a broadcast key or paste that would
+     send bytes to a held pane marks it `CloseRequested` and requests the close frame. Consistent
+     with the direct-input rule; one broadcast keystroke can close several held panes at once.
+  2. Skip held destinations: they are left out of the broadcast target list, receive nothing and
+     stay open showing their exit status. Nothing is discarded silently into a dead PTY, and a
+     held pane closes only by input aimed at it.
+- **Verification:** tests that a broadcast key and a broadcast paste with a held destination
+  follow the ruled option, with the running destinations unaffected, and that a held source
+  still closes and sends nothing.
+- **Ruling (maintainer, 2026-12-07):** option 2. Held destinations are skipped: left out of the
+  broadcast target list, they receive nothing and stay open; a held pane closes only by input
+  aimed at it.
+- **Scheduling:** Task 159 (v0.13.1).
+
+### Phase 2: activation (2026-12-06)
+
+Decomposed on `task-137/keyboard-encoder` at `2eb2e1da`. That commit contains the Phase 1 seam,
+Tasks 152, 153 and 134, and `main`. Four READ-ONLY recon passes fed it: the encoder, the GUI
+key path, windowing with the frame-path harness, and xterm and kitty behaviour. kitty was read
+for behaviour only, and nothing was copied.
+
+**Status: decided.** The maintainer ruled every P2-D1 to P2-D12 as recommended on 2026-12-06
+(see "Maintainer rulings" below the table). Implementation starts at 137.5. Where a subtask
+says "if P2-Dn is (b) …", the condition is moot: every decision is (a), or (b) for P2-D8.
+
+#### Phase 2 findings
+
+**The encoder (`freminal-terminal-emulator/src/input.rs`, 4,169 lines).**
+
+- `TerminalInput::to_payload` takes eight positional mode arguments, under a
+  `too_many_arguments` allow.
+- The kitty path runs only when flag 1 or 8 is set (`:608`). Flags 2, 4 and 16 alone take the
+  legacy branch, which ignores `KeyEventMeta`. That is B10.
+- `TerminalInput` cannot express:
+  - modifiers on a text key (`Ascii`, `NonAscii`; `Ctrl(u8)` hard-codes modifier 5);
+  - modifiers on Enter, Tab, Backspace or Escape (unit variants);
+  - unshifted, shifted or base-layout identity (`us_qwerty_shifted`, and `base = codepoint`
+    at `:856`);
+  - a pure-text event (key number 0).
+- `InputModes` lives in the GUI (`gui/terminal/input.rs:1136`, `pub(super)`). The VT52 mode is
+  not in `TerminalSnapshot` at all, so P18 needs a snapshot field.
+- Locations, for the contracts below:
+  - B5: `build_csi_u` at `:842-863`.
+  - B6: `:644` and `:1054-1062`.
+  - B8: `:1136-1183` and `:1217-1225`.
+  - B9: `:1067`, `:1086` and `:1102`.
+  - B13: `:755`.
+  - N1: `:668` and `:1082`, with the GUI at `input.rs:~1995`.
+  - N2: the legacy branch, and `functional_event_code`.
+  - N3: the `KittyFunctional` arm at `:1378`.
+  - N4: no Menu encoding exists.
+  - N6: `:866-877`.
+  - `modifyOtherKeys`: only `Ctrl(c)` at `:641-647`.
+
+**The GUI path (`freminal/src/gui/terminal/input.rs`).**
+
+- `write_input_to_terminal` (`:1687-2979`, about 1,290 lines, `too_many_lines` allow) is one
+  loop over `raw.events`.
+- The only production reads of the identity table are `sides_at` at `:1780` (Super) and
+  `:1959` (macOS Option).
+- Where each finding lives:
+  - B2: modified Enter `continue`s at `:1970`.
+  - B3: the bare variants at `:2000`, `:2105` and `:2346`.
+  - B4: there is no text-key `Event::Key` arm, so identity comes only from `Event::Text`, and
+    every `Event::Text` is a Press.
+  - B7 and N5: `control_key` at `:998` drops Ctrl+0, Ctrl+1, Ctrl+9 and most punctuation.
+  - B12: only F1–F12 are matched. egui 0.37 has F13–F35.
+  - B16: `egui_key_to_terminal_input` at `:1064` rebuilds releases. It runs before the binding
+    check, so the release of a bound key is still forwarded.
+  - N6: the whole `Event::Text` is the associated text, at `:1926`.
+- The Task 114 raw path (keypad, media, print, pause, menu) gets no `KeyRecord`. It has no text,
+  location or sides, and it is drained after the pane's other input. B11 needs its identity.
+- **Broadcast (R33).** `broadcast_key_bytes` replays bytes encoded once with the active pane's
+  modes. Its doc comment ("each pane applies its own … mode") is wrong. Every pane's `arc_swap`
+  is readable on the GUI thread, so encoding per target needs no new channel.
+- **Paste (Q15).** The windowing paste intercept (`event_loop.rs:906-952`) consumes
+  `command` + `v` before egui-winit sees it, and builds no record.
+  - On Linux and Windows `command` is Ctrl, so a lone Ctrl+V always pastes, even though the
+    binding map's Paste is Ctrl+Shift+V.
+  - That is a hard-coded shortcut outside `BindingMap`, and it takes Ctrl+V from vim's
+    visual-block mode and readline's quoted-insert.
+- **IME.** The terminal widget never sets `PlatformOutput.ime`, so egui-winit never enables
+  IME and `Event::Ime` never reaches the terminal. K13 therefore has no production trigger in
+  v0.13.1.
+
+**Windowing.**
+
+- The tracker already gives a record the state after its own event. B14 is a GUI defect: the
+  modifier-key arms (`input.rs:2245-2324`) read egui's aggregate, which on X11, Wayland and macOS
+  is stale until the following `ModifiersChanged`.
+- **152.C1.** `ModifiersChanged.platform` cannot distinguish "not macOS" from "macOS named no
+  side". Both are `None`, so the tracker keeps the side it carried. The fix needs a typed
+  `PlatformSides { NotReported, Reported(SideModifiers) }` input.
+- **137.C4.** winit 0.30.13 drops AltGr's fake LCtrl (`windows/keyboard.rs:711-722`, on both the
+  down and up paths). The exception is `WM_SETFOCUS`, which synthesises a `ControlLeft` press
+  with AltGr held (`:94-98`, `:379-397`). The next `ModifiersChanged` (Control false while AltGr
+  is held) clears it. `next_sides` is already correct, and only a pinning test is needed.
+- **winit 0.30 has:**
+  - logical `Hyper`, `Meta`, `AltGraph` (xkb maps ISO_Level3 to it), `CapsLock`, `NumLock`,
+    `ScrollLock` and F13–F35;
+  - media Play, Pause, Record, FastForward, Rewind, TrackNext, TrackPrevious, Stop and
+    PlayPause.
+- **winit 0.30 does not have:**
+  - ISO_Level5 (unidentified);
+  - MediaReverse;
+  - lock state;
+  - aggregate hyper or meta.
+- egui 0.37 has no Hyper, Meta, AltGraph or the extra media keys. Those arrive as records that
+  emitted no egui event.
+
+**The frame-path harness (137.C5, 153.C2).**
+
+- **`update` cannot be driven in a test.**
+  - `WindowHandle` holds an `EventLoopProxy`, which needs a live winit event loop and a display.
+    `update` uses it eagerly (`notify_wake.retarget`).
+  - `drain_retired_gl` uses the `glow::Context` eagerly.
+  - The `gl-offscreen` alternative in 137.C5 therefore means changing the `WindowHandle` API as
+    well, not only adding a test constructor. It is rejected.
+- **`FreminalTerminalWidget::show` runs headless.** Its only GL use is inside the deferred
+  `PaintCallback` closure (`widget.rs:4336`). Every input is constructible today (see
+  `test_support.rs`), and no test calls it yet.
+- **The pass prologue** (`app_impl.rs:1565-1577`) needs only the window's own state, so it
+  extracts to a `PerWindowState` method.
+- **What stays untested:** that `update` calls the prologue before its two later early returns
+  (`:1839` and `:1862`), anything in the `PaintCallback`, and `update`'s damage aggregation.
+
+**Golden-vector harness.** 722 vectors.
+
+| List                   | Entries |
+| ---------------------- | ------- |
+| `KNOWN_DEVIATIONS`     | 238     |
+| `OPEN`                 | 43      |
+| `ACCEPTED_DIVERGENCES` | 8       |
+| `UNREPRESENTABLE`      | 20      |
+
+`KNOWN_DEVIATIONS` by tag:
+
+| Tag | Entries | Tag             | Entries |
+| --- | ------- | --------------- | ------- |
+| B7  | 57      | B12             | 8       |
+| B3  | 31      | B5              | 5       |
+| B8  | 26      | B16             | 5       |
+| B6  | 16      | N3              | 4       |
+| B4  | 16      | N1, N2, N4      | 2 each  |
+| B11 | 13      | MOK-ALT         | 2       |
+| B9  | 12      | LOCK-STATE      | 2       |
+| B2  | 12      | TEXT-MULTICHAR  | 1       |
+| B1  | 12      | KEYPAD-MODIFIER | 1       |
+| N5  | 9       |                 |         |
+
+`OPEN` by question:
+
+| Question                      | Entries |
+| ----------------------------- | ------- |
+| Q14                           | 18      |
+| Q6                            | 6       |
+| Q2                            | 5       |
+| Q15                           | 3       |
+| Q3, Q16                       | 2 each  |
+| Q1, Q4, Q7, Q9, Q10, Q12, Q17 | 1 each  |
+
+`lower_today` (`tests/kitty_keyboard_vectors/lowering.rs`) is a hand-written model of the GUI,
+because the emulator crate cannot depend on the GUI. A GUI fix therefore does not move the
+ratchet, which is why 137.8 moves the GUI half of the ratchet onto the real GUI code.
+
+**Benchmarks.** `bench_to_payload` (`legacy_mix`, `kkp_mix`; flags 0 and 1 only) does not
+cover flags 2, 4, 8 or 16, text with modifiers, the keypad, or event types. 137.7 adds coverage
+before any encoder change. The GUI's per-event loop has no benchmark. This follows the ruling
+at the 137.4 merge: its cost grows only with the pass's events, so it gets no capture.
+
+#### Corrections to the plan found by Phase 2 recon
+
+1. **The goal line contradicts the source rule.** "The bytes … match kitty's
+   `key_encoding.c` for every flag combination" contradicts `freminal-kitty-protocol-work`
+   (spec first, kitty only as tie-breaker). The 137.1 vectors already follow the spec.
+   Proposed wording: "match the kitty keyboard spec, with kitty's behaviour as the tie-breaker
+   where the spec is silent."
+2. **Q1's "0x1F per X" is likely wrong.** xterm has no special case for Ctrl+`-` and passes
+   Xlib's bytes, which leave `-` unchanged. Only Ctrl+Shift+`-` (`_`) gives 0x1F. Confidence is
+   medium, because the Xlib rule is not in `input.c`. The test `ctrl_minus_ascii_is_0x1f` pins
+   freminal's own behaviour, not xterm's.
+3. **O03 and O06 are suspect.** These are Alt+Tab and Alt+a at `modifyOtherKeys` 1, expecting
+   `CSI 27;3;…~`. That follows ctlseqs, but xterm's code (`filterAltMeta`) drops a bare Alt
+   when Alt and Meta share Mod1, which is the common keymap, so it sends the ESC prefix. The
+   documentation and the code disagree; see P2-D9.
+4. **The keypad note is half the story.** "The application keypad sends SS3 with no modifier;
+   xterm adds one" (A12/B5) holds only with NumLock off. With NumLock on and xterm's default
+   `numLock` resource, the keypad sends the plain character in DECKPAM (Q4).
+5. **K2–K11 were never enumerated.** The scope sketch named them only as a range. They are
+   defined by the subtasks below; see the mapping table.
+6. **K13 has no production trigger** (see IME above). The `U11`–`U15` vectors exercise the
+   encoder's pure-text path only.
+7. **The 137.C5 alternative is not small.** The offscreen-GL option is far larger than the
+   cleanup entry states, so the narrowed seam in 137.5 replaces it.
+8. **P18 needs a snapshot field.** VT52 mode is not in `TerminalSnapshot`. Adding the field is
+   in scope, and it is not a transport change.
+
+#### Answers to Q1–Q17
+
+These come from the spec text, from kitty as tie-breaker where the spec is silent, and from
+xterm for flag-0 keypad and `modifyOtherKeys` behaviour that the kitty spec does not cover.
+
+| Q   | Answer                                                                                          | Basis                                                                                                                                                                                           |
+| --- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q1  | Legacy Ctrl+`-` sends `-`                                                                       | Spec, "Legacy ctrl mapping of ASCII keys": "Any ASCII keys not in the table must be left untouched by ctrl." kitty agrees, and so does xterm (correction 2).                                    |
+| Q6  | Flag 2 alone is non-legacy: `\e[P`, and `\e[A` under DECCKM                                     | The spec is silent on the press form under flag 2. kitty as tie-breaker (`encode_function_key`; keys.py).                                                                                       |
+| Q8  | The base-layout key is omitted when it equals the key                                           | The spec allows both fields as optional. kitty as tie-breaker (it sets the alternate key only when it differs).                                                                                 |
+| Q9  | With DECBKM set, Ctrl+Backspace sends `0x7f`; reset, `0x08`                                     | This is flag-0 legacy. Spec: "Backspace and ctrl+Backspace are swapped in some terminals." xterm: `IsBackarrowToggle`, `Input()`.                                                               |
+| Q10 | Modified F3 sends `CSI 13;m~` in legacy mode as well                                            | Spec, "Legacy functional keys": the modified form's letter set `{ABCDEFHPQS}` has no `R`, and the note says "CSI R conflicts with the Cursor Position Report, so it was removed". kitty agrees. |
+| Q12 | A lock key's own event carries its bit, including the effect of the event                       | Spec, "Modifiers": "the corresponding modifier's bit must be set to the modifier state including the effect for the current event." Blocked by the missing lock state (P2-D6).                  |
+| Q16 | DECKPAM with NumLock off sends `SS3 <1+mods> <final>` (`\eO2j`); NumLock on sends the character | xterm `Input()` (the `IsKeypadKey` branch, `MODIFIER_PARM`). The kitty spec does not cover DECKPAM.                                                                                             |
+| Q16 | VT52 keypad sends `ESC ? <final>` with no modifier                                              | xterm (`allowModifierParm` skips at VT52).                                                                                                                                                      |
+| Q17 | `modifyOtherKeys` 2, Ctrl+Shift+a sends `CSI 27;6;65~`                                          | xterm `ModifyOtherKeys`, case 2 (`input_char` is the shifted keysym).                                                                                                                           |
+
+The Q16 and Q17 rows apply only once P2-D4 and P2-D9 are settled.
+
+Questions that are maintainer decisions:
+
+- Q2, Q3, Q4, Q7, Q11/Q14, Q13 and Q15, plus Q17's Alt case.
+- Q11 and Q14 are listed because the spec sentence can be read either way.
+
+They are P2-D1 to P2-D12 below.
+
+#### Maintainer decisions needed (P2-D1 to P2-D12)
+
+| #      | Question                                                                               | Options                                                                                                                                                                                                                                                                                                                                                                 | Recommendation                                                                                                                                                                                                                                            |
+| ------ | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P2-D1  | Q2: legacy Ctrl+Shift+digit or punctuation                                             | (a) `CSI <unshifted>;6u`, per the spec's example table (Ctrl+Shift+3 is `CSI 51; 6 u`) and its rule "Any other combination of modifiers … CSI u". (b) kitty: substitute the shifted key, then the Ctrl table (Ctrl+Shift+2 is `0x00`, Ctrl+Shift+3 is `#`).                                                                                                             | (a). It follows the spec text, which is explicit, and (b) loses Ctrl on Ctrl+Shift+3. Differs from kitty.                                                                                                                                                 |
+| P2-D2  | Q3: a text key's release under flag 2 without flag 8                                   | (a) kitty: `\e[97;1:3u`. (b) Nothing, per the spec note "Key events that result in text are reported as plain UTF-8 text, so events are not supported for them".                                                                                                                                                                                                        | (a). A release produces no text, and "Report event types" says releases are reported. kitty agrees. This keeps `A16` (a repeat sends `a`).                                                                                                                |
+| P2-D3  | Q11/Q14: modified Enter, Tab and Backspace under flag 1                                | (a) kitty: `CSI 9;2u`, `CSI 13;5u`, `CSI 127;3u`. (b) The legacy bytes, reading "The only exceptions are the Enter, Tab and Backspace keys which still generate the same bytes as in legacy mode" as covering modified keys too.                                                                                                                                        | (a). The exception exists so that "reset" can be typed, which needs only the unmodified keys. This resolves 18 OPEN vectors.                                                                                                                              |
+| P2-D4  | Q4: DECKPAM with NumLock on                                                            | (a) xterm's default: NumLock on sends the character. NumLock is inferred per key from the keypad key's logical key, and DECRQM `?1035` answers 3 (permanently set). (b) Keep SS3 (today).                                                                                                                                                                               | (a). `smkx` (`\E[?1h\E=`) turns DECKPAM on for every curses application, and (b) then breaks numpad digit entry. This changes the 147.5 behaviour and the escape-sequence documents.                                                                      |
+| P2-D5  | Q7: a pure-text event under flag 8, and under flags 8 and 16                           | (a) Spec for 8\|16, `CSI 0;;<cps>u`; raw UTF-8 for 8 alone. (b) kitty: always raw UTF-8 (its IME commit bypasses the encoder). (c) The spec form for both.                                                                                                                                                                                                              | (a). The spec names key 0 for this case under flag 16. The spec is silent for 8 alone, so the tie-breaker gives raw. The 8\|16 form differs from kitty. Moot until IME exists (P2-D11).                                                                   |
+| P2-D6  | K14: lock-key events under flag 8 without lock state                                   | (a) Ship CapsLock, NumLock and ScrollLock press and release under flag 8 without the lock bits, as the documented `LOCK-STATE` deviation. (b) Emit none until winit exposes lock state.                                                                                                                                                                                 | (a). The spec requires the events. The missing bit is the same deviation every flag-8 key already carries.                                                                                                                                                |
+| P2-D7  | Q13: legacy F13–F35, media, print and pause                                            | (a) `CSI u` at flag 0 (kitty, and the spec's "Any key events not described in this section are sent using the standard CSI u encoding"). (b) Ignore (today; the spec allows it). (c) A config option.                                                                                                                                                                   | (a). It follows the task goal and the spec's default sentence, and it resolves 8 `ACCEPTED_DIVERGENCES`.                                                                                                                                                  |
+| P2-D8  | Q15: a lone Ctrl+V on Linux and Windows                                                | (a) It keeps pasting, recorded as an accepted divergence. (b) It reaches the application (`0x16`, or `CSI 118;5u`), and paste happens only through `BindingMap` (Ctrl+Shift+V), the Paste key, and Cmd+V on macOS. That needs egui-winit's clipboard shortcuts turned off for terminal windows, and the windowing intercept narrowed to the Paste key plus macOS Cmd+V. | (b). Today's intercept is a hard-coded shortcut outside `BindingMap` (an architecture-skill violation), and it breaks vim's visual-block mode. A short audit (137.20) runs first. It is a user-visible change: Ctrl+V stops pasting on Linux and Windows. |
+| P2-D9  | Q17: Alt+a and Alt+Tab at `modifyOtherKeys` 1 (O03, O06)                               | (a) The ESC prefix, matching xterm's code with the common keymap, and `CSI 27;3;<c>~` only at `modifyOtherKeys` 2. (b) `CSI 27;3;<c>~` at level 1, matching ctlseqs.                                                                                                                                                                                                    | (a). It matches what xterm actually sends. O03 and O06 are corrected, and level-2 vectors are added.                                                                                                                                                      |
+| P2-D10 | Composed text (macOS Option not used as Alt, AltGr) under flags 8 and 16: the key code | (a) The physical key's unshifted code, with the composing modifiers removed (`CSI 97;;229u`). (b) Key 0, as in the spec's example `CSI 0;;229u`.                                                                                                                                                                                                                        | (a). The spec uses 0 only "if the terminal emulator receives no key information", and freminal has it. It also keeps press and release codes equal.                                                                                                       |
+| P2-D11 | K13 (IME)                                                                              | (a) Defer to Task 88 (v0.16.0); Phase 2 ships only the encoder's pure-text path. (b) Enable IME on the terminal widget now.                                                                                                                                                                                                                                             | (a). Enabling IME is Task 88's scope (candidate window, preedit rendering).                                                                                                                                                                               |
+| P2-D12 | Structure: the encoder API and the harness split                                       | (a) As decomposed below: a new mode-free `KeyEvent` plus `EncodeModes` in the emulator crate; the shared vector table behind a `test-utils` feature; a GUI-level vector driver on the real GUI path. (b) Extend `TerminalInput` variants in place.                                                                                                                      | (a). (b) cannot carry key identity without becoming (a) with worse names. Per-destination broadcast (R33) needs a mode-free event.                                                                                                                        |
+
+#### Maintainer rulings (2026-12-06)
+
+Every decision is ruled as recommended. Details the rulings add:
+
+- **P2-D1.** Legacy Ctrl+Shift+digit or punctuation sends `CSI <unshifted>;6u`. Differs from
+  kitty.
+- **P2-D2.** A text key's release under flag 2 without flag 8 is reported (`\e[97;1:3u`).
+- **P2-D3.** Modified Enter, Tab and Backspace under flag 1 use `CSI u`; unmodified keys keep
+  their legacy bytes. Recorded interpretation: the spec sentence "The only exceptions are the
+  Enter, Tab and Backspace keys which still generate the same bytes as in legacy mode" exists so
+  that `reset` can be typed after a crashed program, which needs only the unmodified keys.
+- **P2-D4.** xterm's default: with NumLock on the keypad sends its character even under
+  DECKPAM; NumLock is inferred per key from the keypad key's logical key; DECRQM `?1035` answers
+  3 (permanently set). **This changes Task 147.5's behaviour** (DECKPAM sent SS3 for every
+  keypad key). The 147.5 tests and the coverage documents are updated with it (137.18 and
+  137.25).
+- **P2-D5.** Pure text: `CSI 0;;<cps>u` under flags 8 and 16, raw UTF-8 under flag 8 alone.
+- **P2-D6.** Lock-key events ship under flag 8 without lock bits, as the documented
+  `LOCK-STATE` deviation.
+- **P2-D7.** Legacy F13–F35, media, print and pause send `CSI u`.
+- **P2-D8.** A lone Ctrl+V reaches the application. The hard-coded windowing paste on
+  `command` + `v` is removed; paste stays on the `BindingMap`'s Ctrl+Shift+V (and the Paste
+  key, and Cmd+V on macOS). The user-visible change is documented in `config_example.toml` and
+  in "v0.13.1 release notes material" below (137.21).
+- **P2-D9.** ESC prefix at `modifyOtherKeys` 1, `CSI 27;3;<c>~` at 2.
+- **P2-D10.** Composed text uses the physical key's unshifted code.
+- **P2-D11.** IME is deferred to Task 88; the absorption line is in `PLAN_VERSION_160.md`.
+- **P2-D12.** The new `KeyEvent` encoder and the two-level ratchet, as decomposed.
+
+The corrections listed above are applied: the goal line is reworded to spec-first; Q1 is
+answered `-`; O03 and O06 are corrected in 137.14; the 137.C5 alternative is replaced by
+137.5's seam; P18's snapshot field is in 137.13.
+
+#### Maintainer ruling at 137.14 (2026-12-06): legacy Ctrl/Alt on non-ASCII keys
+
+The spec is silent on legacy Ctrl or Alt with a non-ASCII key, so kitty is the tie-breaker
+(user ruling). kitty's behaviour, read clean-room from `encode_key()` in `key_encoding.c`
+(no code copied; `keys.py` has no test of this path, so it is from the code alone): in legacy
+mode, when the modifiers are exactly Ctrl, Alt or Ctrl+Alt, the key is not a legacy ASCII key
+and its base-layout key (the key at the same position on the US layout) is one, the base-layout
+key is encoded instead; every other case is `CSI <code point>;<m>u`. freminal follows it fully:
+
+| Key (Russian layout, physical `c`) | Bytes         |
+| ---------------------------------- | ------------- |
+| Ctrl+с                             | `0x03`        |
+| Ctrl+Alt+с                         | `ESC 0x03`    |
+| Alt+с                              | `ESC c`       |
+| Ctrl+Shift+с                       | `CSI 1089;6u` |
+| Super+с                            | `CSI 1089;9u` |
+| Ctrl+ä, no ASCII base-layout key   | `CSI 228;5u`  |
+| Alt+ä, no ASCII base-layout key    | `CSI 228;3u`  |
+| Alt+Shift+non-ASCII                | `CSI <cp>;4u` |
+
+This partly reverses Task 147.24's legacy Alt + non-ASCII rule (`ESC` + the typed text). With
+`?1036` reset, Alt is still ignored (freminal's own; kitty has no `?1036`). macOS Option used
+as a composer is unaffected: the GUI drops the composing modifier first (P2-D10).
+
+#### Maintainer rulings at 137.20 (2026-12-07): the paste path
+
+All as recommended:
+
+- **P2-D13.** egui-winit's clipboard shortcuts are disabled for the one lone-Ctrl+V event only
+  (off macOS); they stay on otherwise, so egui text fields keep Ctrl+C/X/V.
+- **P2-D14.** The windowing layer reads the clipboard for a lone Ctrl+V on the first press
+  only, not on auto-repeat.
+- **P2-D15.** Ctrl+Shift+V does not paste inside an egui text field (bindings are suppressed
+  while an overlay is open); Ctrl+V still does.
+- **P2-D16.** The bound paste is one frame asynchronous; two requests in a frame keep the last
+  guard mode.
+- **P2-D17.** macOS Cmd+V chords paste as today; the Cmd intercept carries the guard bypass
+  (Cmd+Alt+V) as `PasteGuardMode`.
+- **P2-D18.** On a layout whose V-position key has a non-Latin logical key, the physical V key
+  counts as Ctrl+V (the 137.14 base-layout rule).
+- Accepted: `App::on_key_record`'s documentation is extended (a Ctrl+V record claims a
+  windowing-injected paste event); an image-only clipboard no longer yields `PasteImage` on
+  Ctrl+V (the terminal never handled it).
+- Architecture: the windowing layer gains mechanism only (`WindowHandle::request_paste`, the
+  one-event shortcut toggle, the cross-window read); the guard policy stays in the GUI.
+
+#### v0.13.1 release notes material (Task 137)
+
+User-visible keyboard changes, collected for the v0.13.1 release notes as each lands:
+
+- (137.21) On Linux and Windows, Ctrl+V no longer pastes; it reaches the application (vim's
+  visual-block mode, readline's quoted-insert). Paste with Ctrl+Shift+V (configurable as
+  `paste` under `[keybindings]`).
+- (137.21) Ctrl+Shift+V no longer pastes into freminal's own text fields (settings, rename,
+  search); Ctrl+V does there. In the terminal, Ctrl+Shift+V pastes as before.
+- (137.21) Alt with the keyboard's Paste key, off macOS, now goes through the paste guard; it
+  previously bypassed it. The unguarded paste is `paste_unsafe` (Ctrl+Shift+Alt+V), and Cmd+Alt+V
+  on macOS.
+- (137.18) With NumLock on, the numeric keypad types digits even when an application enables
+  the application keypad (`smkx`), matching xterm's default. The keypad `.` (NumLock on) types
+  `.` there too, instead of `ESC O n`.
+- (137.18) Under kitty keyboard flag 1 (disambiguate) without flag 8, the keypad operators
+  (`+ - * / = ,` and `.`) type their character, as the spec requires for text-producing keypad
+  keys, instead of `CSI 57413u` and similar. With Ctrl or Alt held they are still `CSI u`, and
+  flag 8 is unchanged.
+
+- (137.13, sent from 137.17) In VT52 mode the cursor keys send `ESC A`–`ESC D`, F1–F4 send
+  `ESC P`–`ESC S`, and the application keypad sends `ESC ? <final>`, per xterm's VT52-style
+  function-key table; freminal sent ANSI sequences there before.
+
+- (137.14, sent from 137.17) Legacy Alt with a non-ASCII key whose physical position is an
+  ASCII key sends `ESC` and the Latin base letter (Alt+с on a Russian layout is `ESC c`, which
+  readline and emacs bind as Alt+c), instead of `ESC` and the typed character.
+- (137.14, sent from 137.17) Legacy Alt or Alt+Shift with a non-ASCII key that has no ASCII
+  base-layout key sends `CSI <code point>;3u` / `;4u` instead of `ESC` and the typed character.
+- (137.14, sent from 137.17) Legacy Ctrl+Shift with a non-ASCII key sends
+  `CSI <code point>;6u`.
+
+- (137.22) With broadcast input on, each pane receives a typed key encoded for its own modes
+  (cursor-key mode, kitty flags, 8-bit controls, auto-repeat), instead of the active pane's
+  bytes.
+- (137.22b) With broadcast input on, mouse clicks and wheel reports in an application that
+  tracks the mouse no longer reach the other panes.
+- (137.22b) With broadcast input on, a paste now reaches every pane in the tab, bracketed for
+  each pane's own mode; the paste guard asks once.
+
+#### Phase 2 subtasks
+
+**Common contract.** These apply to every subtask unless it says otherwise.
+
+- **Verification:** `cargo xtask test` and
+  `cargo clippy --all-targets --all-features -- -D warnings`. Run `cargo xtask check-windows`
+  for any change under `freminal-windowing/` or any `cfg(windows)` or `cfg(target_os)` code.
+- **Ratchet:** each encoder or GUI subtask names the vectors it must flip. Their
+  `KNOWN_DEVIATIONS` or `OPEN` entries are deleted, and the rows become `Expect::Bytes` where
+  an OPEN question is answered. Every other entry must keep its pinned bytes, and a change to
+  pinned bytes is a stop.
+- **Prohibitions:**
+  - no file outside the stated scope;
+  - no change to a decision recorded here;
+  - no copied kitty code (behaviour only);
+  - no `as` casts (`conv2`);
+  - no new bool fields or parameters (`freminal-state-representation`);
+  - no plan or task numbers in source (`freminal-source-comments`);
+  - no change to a test's asserted bytes except those the subtask names;
+  - do not proceed to the next subtask.
+- **Stop:** report the files changed, the vectors flipped and the verification results, then
+  await review. Also stop and report if a pinned vector's bytes change unexpectedly, if the spec
+  and the recorded answer disagree, or if a function would grow past its allow for lack of a home
+  (`freminal-extend-or-extract`).
+
+**Order and K mapping.**
+
+| Subtask | K item                                 | Tags and questions closed                                |
+| ------- | -------------------------------------- | -------------------------------------------------------- |
+| 137.5   | (137.C5, 153.C2)                       | none                                                     |
+| 137.6   | B14 (windowing half)                   | 152.C1, 137.C4                                           |
+| 137.7   | K1/K2: the encoder model               | none (no behaviour change)                               |
+| 137.8   | K2: the GUI-level ratchet              | none (moves the GUI half of the ratchet)                 |
+| 137.9   | Baseline capture                       | none                                                     |
+| 137.10  | K3: navigation, F-keys and system keys | B8, B10/Q6, B13/Q10, N2, N4, Q13                         |
+| 137.11  | K4: Enter, Tab, Backspace and Escape   | B3 and B9 (encoder halves), Q9, Q11/Q14; `kcbt`          |
+| 137.12  | K5: modifier, lock and keypad keys     | N3, B11 (encoder), Q4, Q16, KEYPAD-MODIFIER, K14 encoder |
+| 137.13  | K5b: VT52 keypad                       | P18                                                      |
+| 137.14  | K6: text keys and Ctrl mapping         | B1, B6, B7, N1 (encoder halves), Q1, Q2, Q17, MOK-ALT    |
+| 137.15  | K7: alternate keys and associated text | B5, Q8, N6, Q7, TEXT-MULTICHAR                           |
+| 137.16  | K8: the GUI `KeyEvent` builder         | B14 (GUI half); P2-D10                                   |
+| 137.17  | K9: the GUI switches to `KeyEvent`     | B2, B3, B4, B7/N5, B12, B16 (GUI); 137.C2, 137.C3        |
+| 137.18  | K10: raw-key identity                  | B11 (GUI)                                                |
+| 137.19  | K11: missing keys and lock-key events  | MISSING-KEYS, K14 (GUI)                                  |
+| 137.20  | Q15 audit (READ-ONLY)                  | none                                                     |
+| 137.21  | Q15: Ctrl+V                            | Q15 (if P2-D8 is (b))                                    |
+| 137.22  | R33: per-destination broadcast         | R33                                                      |
+| 137.23  | Delete the old key encoding            | none                                                     |
+| 137.24  | After-capture and gate                 | none                                                     |
+| 137.25  | K12: documentation                     | none                                                     |
+| K13     | IME                                    | deferred to Task 88 (P2-D11)                             |
+
+Sequencing:
+
+- The subtasks run strictly in order on one branch: no two implementers at once, and no
+  parallel lanes.
+- 137.5 is first because 137.16 is the first consumer of `KeyIdentity` beyond the 137.4 Super
+  and Option reads.
+- 137.10–137.15 change only the encoder. Each is checked at both ratchet levels.
+  - The encoder lists are checked against `KeyEvent` vectors.
+  - The GUI lists cannot move until 137.17, because the GUI still sends `TerminalInput`.
+- 137.17 flips the GUI-level entries whose encoder halves are already fixed.
+
+##### 137.5 — Frame-path harness: the pass prologue and `show()` (137.C5, 153.C2)
+
+- **Scope.**
+  - `freminal/src/gui/window.rs`;
+  - `freminal/src/gui/app_impl.rs`, the prologue call site only;
+  - `freminal/src/gui/terminal/widget.rs`, its test module and one `#[cfg(test)]` accessor for
+    `key_identities`;
+  - `freminal/src/gui/terminal/test_support.rs`.
+- **What.**
+  - Move the block at `app_impl.rs:1565-1577` into
+    `PerWindowState::resolve_key_pass(&mut self, ctx: &egui::Context)`. It reads `raw.events`,
+    runs `KeyIdentityTable::resolve_pass` and installs the table. `update` calls it as the first
+    statement after `windows.remove(&window_id)`, with a comment stating why it is first. There
+    is no behaviour change.
+  - Add `ShowHarness` to `test_support.rs`. It holds:
+    - a headless `egui::Context`, used for the widget and every pass;
+    - a `FreminalTerminalWidget::new(&ctx, &Config::default())`;
+    - a `new_render_state(...)`, a `PaneRenderCache::new()` and a `ViewState::new()`;
+    - the channels, a `PresentRegion` and a `BindingMap`.
+
+    It runs `show()` in `ctx.run_ui` with an explicit `screen_rect`, calls
+    `drop_without_applying_deltas()`, and never executes the paint callback. Snapshots come from
+    `TerminalEmulator::new_headless` with a steady cursor (`\x1b[2 q`) and the trail off.
+- **Tests.**
+  - 137.C5: queue records through `on_key_record`, then run `resolve_key_pass`. Assert that the
+    queue is empty, `key_side_modifiers` advanced, and the widget's table is populated. A second
+    pass with no events yields an empty table.
+  - 153.C2: through `show()` itself, over two frames, one test per arm.
+    - The reuse arm keeps `previous_cursor_quad`, and the damage is `Unchanged`.
+    - The cursor-only arm (`CUP` only) records `CursorQuadRect::drawn` of the new position. The
+      test confirms first that `row_epochs` are unchanged; if they are not, stop and report.
+    - The full-rebuild arm records the fresh quad.
+    - The `cursor_state_changed`-gated `BoundedDamageSpans` fields: content plus cursor versus
+      content only.
+
+    Each test must fail if its arm records the wrong quad. Check this by temporarily breaking
+    the arm, and say so in the report.
+  - One key test through `show()`: an `Event::Key` with a record reaches `input_rx`. This
+    proves `show` passes the table to the input path.
+- **Untested, recorded in the done note:**
+  - that `update` calls the prologue before the `:1839` and `:1862` early returns;
+  - the `PaintCallback`;
+  - `update`'s damage aggregation.
+- **Prohibitions.**
+  - No change to `show`'s parameters.
+  - No helper extracted only for a test, apart from the prologue, which 137.C5 names and which
+    is one cohesive unit: the window's key state, resolved once per pass.
+
+**Done** (2026-12-06). `PerWindowState::resolve_key_pass` is called first after
+`windows.remove`. `ShowHarness` lives in `freminal/src/gui/test_support.rs` (the contract's
+`terminal/test_support.rs` path does not exist). Seven tests: one prologue test (`window.rs`)
+and six `show_frame_tests` (`widget.rs`), each shown to fail when its arm, the gate, or the
+table hand-off is broken. The cursor-only premise holds once the first frame touches the
+bottom row: a buffer grows rows only down to the cursor, so a `CUP` to a new lower row
+changes `row_epochs` by itself. Untested, as listed: the prologue's position before the two
+later early returns, the `PaintCallback`, and `update`'s damage aggregation. Closes 137.C5
+and 153.C2.
+
+##### 137.6 — Side tracker: macOS no-side, AltGr focus-in (152.C1, 137.C4)
+
+- **Scope:** `freminal-windowing/src/modifier_tracker.rs` and `freminal-windowing/src/key_record.rs`
+  (the adapter call), with their tests.
+- **What.**
+  - Replace `ModifiersChanged.platform: SideModifiers` with
+    `platform: PlatformSides { NotReported, Reported(SideModifiers) }`.
+    `side_event_from_window_event` builds `Reported` on macOS and `NotReported` elsewhere.
+  - Under `Reported`, a held modifier whose reported side is `None` becomes `Unknown`. It does
+    not keep the side it carried.
+  - Under `NotReported`, the current rules are unchanged.
+  - Update `platform_reported_sides_overwrite_the_tracked_state_where_pressed` for the new type.
+- **Tests.**
+  - 152.C1: a macOS `ModifiersChanged` with Alt held and no side yields `Unknown` after a
+    tracked `Left`.
+  - 137.C4: a synthetic `ControlLeft` press (origin `FocusSynthesized`, no aggregate Control),
+    then `ModifiersChanged(empty)`, gives Control `None`.
+- **Verification** includes `cargo xtask check-windows`.
+
+**Done** (2026-12-06). `PlatformSides` replaces the bare `SideModifiers`; under `Reported` a
+held modifier with no named side is `Unknown`. `key_record.rs` needed no edit (it never builds
+the event). Four new tracker tests (the two contract cases, a reporting platform still
+clearing, and the `NotReported` carried-side rule pinned) plus three updated. Closes 152.C1
+and 137.C4.
+
+##### 137.7 — K1/K2: the mode-free `KeyEvent` and `EncodeModes` (no behaviour change)
+
+- **Scope.**
+  - new `freminal-terminal-emulator/src/input/key_event.rs`, declared from `input.rs`;
+  - `freminal-terminal-emulator/src/input.rs`, exports only;
+  - `freminal-terminal-emulator/tests/kitty_keyboard_vectors.rs` and a new
+    `tests/kitty_keyboard_vectors/encoder.rs` beside its siblings;
+  - `freminal-terminal-emulator/benches/buffer_benches.rs`.
+- **Types.** All are plain data, `Clone`, `Debug` and `PartialEq`.
+  - `KeyEvent { key: KeyId, mods: KeyModifiers, event: KeyEventType, text: Option<Box<str>> }`.
+  - `KeyId { Text(TextKey), Functional(FunctionalKey), PureText }`.
+  - `TextKey { unshifted: char, shifted: Option<char>, base_layout: Option<char> }`.
+  - `FunctionalKey`. Its variants are:
+    - `Escape`, `Enter`, `Tab`, `Backspace`, `Insert`, `Delete`;
+    - `Left`, `Right`, `Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End`;
+    - `CapsLock`, `ScrollLock`, `NumLock`, `PrintScreen`, `Pause`, `Menu`;
+    - `F(FunctionKeyNumber)`, where `FunctionKeyNumber` is a newtype that accepts 1–35 only;
+    - `Keypad(KeypadKey)`, `Media(MediaKey)` and `Modifier(ModifierKey)`.
+  - `KeypadKey`. Its variants are:
+    - `Digit0` to `Digit9`;
+    - `Decimal`, `Divide`, `Multiply`, `Subtract`, `Add`, `Enter`, `Equal`, `Separator`;
+    - `Left`, `Right`, `Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End`, `Insert`, `Delete`,
+      `Begin`.
+  - `MediaKey`. Its variants are `Play`, `Pause`, `PlayPause`, `Reverse`, `Stop`,
+    `FastForward`, `Rewind`, `TrackNext`, `TrackPrevious`, `Record`, `LowerVolume`,
+    `RaiseVolume` and `MuteVolume`.
+  - `ModifierKey`. Its variants are `Shift`, `Control`, `Alt`, `Super`, `Hyper` and `Meta`, each
+    with a `KeySide { Left, Right }`, plus `IsoLevel3Shift` and `IsoLevel5Shift`.
+  - `EncodeModes`. It holds today's eight `InputModes` fields with their existing types, plus
+    `meta_sends_escape: MetaSendsEscape` and `vt52: Decanm`.
+    - The VT52 mode type already exists: `Decanm` (`buffer_states/modes/decanm.rs`, held by the
+      parser and the handler). No new enum is added (task-lead correction at 137.7 launch).
+    - `EncodeModes::from_snapshot` is not in this subtask. The emulator constructs it and the
+      GUI keeps `InputModes` until 137.17.
+  - Each functional key's spec code point is a `const fn` on its type. The existing `KKP_*`
+    constants are reused, not duplicated.
+- **Behaviour.** `KeyEvent::encode(&self, &EncodeModes) -> TerminalInputPayload` is in this
+  subtask an adapter. It lowers to today's `TerminalInput` plus `KeyEventMeta` and calls
+  `to_payload`, choosing the closest variant, so output is byte-identical to today wherever
+  today can express the event. Later subtasks replace the adapter arm by arm with native
+  encoding.
+- **Harness.**
+  - `encoder.rs` maps every key `Vector` to a `KeyEvent` directly, which is pure data mapping
+    from the model.
+  - It runs `encode` with a second set of lists, `ENCODER_DEVIATIONS`, `ENCODER_OPEN` and
+    `ENCODER_UNREPRESENTABLE`, populated with today's adapter bytes and governed by the same
+    ratchet rules.
+  - The existing `lower_today` lists are untouched.
+- **Benchmark.** Add the group `bench_encode_key` with the IDs:
+  - `legacy_mix`: flags 0;
+  - `kkp_mix`: flags 1;
+  - `kkp_full_mix`: flags 31, with text keys with modifiers, events of every type, keypad keys,
+    and associated text.
+
+  The IDs are fixed here and must not change later. Each feeds a fixed event list through
+  `KeyEvent::encode`.
+- **Tests.**
+  - `FunctionKeyNumber` accepts 1 and 35, and rejects 0 and 36.
+  - Code-point tables against the spec's functional key table, as literal rows.
+  - The adapter is byte-identical to `to_payload` on `bench_to_payload`'s mix.
+
+**Done** (2026-12-06). `input/key_event.rs` with the types and the adapter; the encoder-level
+ratchet (`tests/kitty_keyboard_vectors/encoder.rs`) runs every key vector through
+`KeyEvent::encode`: 231 `ENCODER_DEVIATIONS`, 43 `ENCODER_OPEN`, 0 unrepresentable, and the
+shipped `ACCEPTED_DIVERGENCES` reused unchanged. `bench_encode_key` (`legacy_mix`, `kkp_mix`,
+`kkp_full_mix`) is added. Review deviations accepted:
+
+- `FunctionKeyNumber::codepoint` and `FunctionalKey::codepoint` are plain `fn`, not `const fn`:
+  `u32::from` is not usable in `const` and a raw `as` is forbidden.
+- The Ctrl lowering falls back to `base_layout` when the typed key has no control code, as the
+  GUI does today through the physical key (Ctrl+Cyrillic с).
+- 32 encoder deviations whose GUI call-site guard hid them carry the nearest existing tag
+  (B4, N2, B1, B9, B11, N3, B16). They are transient: each is resolved by the encoder
+  subtasks 137.10–137.15.
+
+##### 137.8 — K2: the GUI-level ratchet on the real GUI path
+
+- **Scope.**
+  - `freminal-terminal-emulator/Cargo.toml`: a `test-utils` feature;
+  - new `freminal-terminal-emulator/src/test_support/kitty_key_vectors/` (`mod.rs`, `model.rs`,
+    `vectors.rs`), behind `test-utils`;
+  - `freminal-terminal-emulator/tests/kitty_keyboard_vectors*`;
+  - `freminal/Cargo.toml`: the dev-dependency feature;
+  - new `freminal/src/gui/terminal/key_vector_tests.rs`, a `#[cfg(test)]` module declared from
+    `terminal/mod.rs`.
+- **What.**
+  - Move `model.rs` and `vectors.rs` (the table and its types) under `test-utils`. Both harnesses
+    import from there.
+  - The GUI driver, per vector:
+    - builds the `KeyRecord` that winit would deliver: physical code, location, logical key,
+      key without modifiers, text, text with all modifiers, transition, repeat and sides;
+    - builds the egui events egui-winit 0.37 would emit for it, by porting the emission model
+      from `lowering.rs` (137.1 item 2);
+    - resolves a `KeyIdentityTable`;
+    - runs the real `write_input_to_terminal`, the raw-key drain for Task 114 keys, through the
+      `super_hold_state_tests` helpers (`run_pane`, `record`);
+    - reads the bytes from `input_rx`.
+  - Move the `KNOWN_DEVIATIONS`, `OPEN`, `ACCEPTED_DIVERGENCES` and `UNREPRESENTABLE` lists to
+    the GUI module unchanged. They must pass as-is against the real GUI.
+    - A vector whose real-GUI bytes differ from `lower_today` is a finding. Stop and report it,
+      with the list of differences.
+  - Delete `lowering.rs`. The emulator harness keeps the encoder-direct vectors (N2, N3) and the
+    137.7 encoder lists.
+- **Rule from here on.** A GUI behaviour change flips GUI-level entries, and an encoder change
+  flips encoder-level entries. A subtask flips both where both apply.
+- **Prohibitions.**
+  - No change to `write_input_to_terminal` or the encoder.
+  - The emission model stays test-only.
+  - `test-utils` adds no production dependency, which `cargo machete` checks.
+
+**Done** (2026-12-06).
+
+- `freminal_terminal_emulator::test_support::kitty_key_vectors` (`model`, `vectors`, `ratchet`)
+  behind `test-utils`; the emulator's integration tests reach it through a self
+  dev-dependency with the feature. `lowering.rs` is deleted.
+- The GUI driver (`freminal/src/gui/terminal/key_vector_tests/`: `driver.rs`, `emission.rs`,
+  `deviations.rs`) builds each vector's `KeyRecord` and egui-winit 0.37 events, sets the modes
+  by feeding a headless emulator the real escape sequences, and runs the real
+  `write_input_to_terminal` or `drain_pending_raw_keys`. `run_pane` is re-implemented there
+  (the `input.rs` helpers are private and out of scope).
+- **Comparison with `lower_today`:** 685 of 702 key vectors identical; 17 differed, all in
+  `UNREPRESENTABLE`. Each was classified (report to the orchestrator, 2026-12-06): the real
+  path's bytes are wrong per the spec and the expected bytes are unchanged; they move to
+  GUI-level `KNOWN_DEVIATIONS` (tag `MISSING-KEYS`, today's real bytes pinned) and are fixed
+  by 137.19 (137.C6). No user-visible byte changed and no P2-D ruling was touched.
+  `UNREPRESENTABLE` keeps M10.Level5 and Y03.Reverse ×2.
+- **Lists.** GUI level: 243 known (incl. the 17), 43 open, 8 accepted, 3 unrepresentable.
+  Encoder level: 231 known, 43 open, 8 accepted (`ENCODER_ACCEPTED`, a copy so each level moves
+  its own entries), 0 unrepresentable, and 12 `DIRECT_DEVIATIONS` for the encoder-direct
+  vectors (B9 ×6, N2 ×2, N3 ×4).
+- Modelling assumptions documented in the driver: AltGr on physical `AltRight`, extra media
+  keys with an unidentified physical code, pure text as a record-less `Event::Text`
+  (137.C7).
+- **Accepted by the orchestrator (2026-12-06):** the emulator crate's self dev-dependency with
+  `test-utils` (so its integration tests see `test_support`), and the per-level copy of the 8
+  accepted divergences (`ENCODER_ACCEPTED` beside the GUI-level `ACCEPTED_DIVERGENCES`), so a
+  change at one level moves only that level's entries.
+
+##### 137.9 — Baseline capture
+
+- **Scope:** no code.
+- **What.** On a quiet machine, with the orchestrator pausing other lanes, capture
+  `bench_encode_key` and `bench_to_payload` as `before_137_phase2`. Record the numbers in the
+  "137 benchmark record" below, using the `performance-benchmarks` format.
+- **The gate:** 5%, confirmed on a re-run (maintainer correction, 2026-12-06: the hot-path gate
+  is 5%, not the 15% default; key encoding is on the input hot path).
+
+**Done** (2026-12-06). Recorded in "137 benchmark record" below.
+
+##### 137.10 — K3: navigation, function and system keys
+
+- **Scope:** `key_event.rs` and the emulator tests (the encoder-level harness lists).
+- **Sequencing correction (task lead, at 137.10 launch).** `to_payload` stays as it is until
+  137.23, because the GUI sends through it until 137.17. Therefore:
+  - the terminfo changes (`kf15` … `kf63` here, `kcbt` in 137.11) move to 137.17, where the GUI
+    starts sending those bytes; declaring them earlier would make the entry claim bytes the
+    shipped GUI does not send (`freminal-terminfo`: implement first, declare second);
+  - the 137.1-named `to_payload` pin tests are not edited; they are deleted with `to_payload`'s
+    key arms in 137.23, and the spec bytes are pinned now by new `key_event.rs` tests.
+- **What.** Native `encode` for the arrows, Home, End, Insert, Delete, PageUp, PageDown, F1–F35,
+  PrintScreen, Pause, Menu and the media keys.
+  - **Legacy (flags 0).** Use the spec's "Legacy functional encoding" table.
+    - SS3 for DECCKM only when unmodified.
+    - Modified F3 is `CSI 13;m~` (Q10).
+    - Menu is `CSI 29~` (N4).
+    - F13–F35 and media are `CSI u` per P2-D7. If P2-D7 is (b) or (c), the contract changes
+      before work starts.
+    - Lock bits are never encoded.
+  - **Flag 1, 2 or 8.** Non-legacy forms: `CSI [ABCDEFHPQS]` or `CSI n ~`, no SS3 (B8, Q6).
+    Event types under flag 2.
+  - **Release or repeat without flag 2.** A release sends nothing; a repeat is encoded as a
+    press (N2, spec "Report event types").
+- **Ratchet.** At encoder level: B8 ×26, N4 ×2, and the N2 functional rows. Resolve OPEN Q6 ×6
+  and Q10 ×1. Resolve ACCEPTED F19 and Y02 if P2-D7 is (a).
+- **Tests.** New `key_event.rs` tests pin the spec bytes for every case above (legacy and
+  each flag, DECCKM, S8C1T introducers, modified F3, Menu, F13–F35, media, release and repeat
+  with and without flag 2). The 137.1 B8 and B13 pins on `to_payload` stay until 137.23.
+- **Benchmark:** no measurement here; benchmarks run only in orchestrator-granted quiet slots
+  (137.24 captures). `cargo bench --no-run` must build.
+
+**Done** (2026-12-06). Native encoder in `input/key_event/functional.rs`; unmodified 7-bit
+fixed-form presses return a static slice and every other sequence is one allocation (review
+fix: the first version built 3–4 `String`s per key on the benchmarked path).
+
+- Encoder level: B8 ×26 and N4 ×2 flipped; Q10 (`F07`) and Q6 ×6 (`F13/P`, `F13/L`, `N05` ×4)
+  resolved to `Expect::Bytes`; `F19.F13` and `Y02` ×7 (P2-D7) now expect `CSI u`, so
+  `ENCODER_ACCEPTED` is empty. The table has no functional N2 rows; release and repeat are
+  pinned by the new `functional.rs` tests.
+- GUI level (the GUI still sends through `to_payload`): those resolved vectors move to
+  `KNOWN_DEVIATIONS` with today's bytes: `F07` → B13, the Q6 ones → B10, and `F19.F13` plus
+  `Y02` ×7 → the new tag `LEGACY-CSI-U`. GUI-level `ACCEPTED_DIVERGENCES` is empty.
+
+##### 137.11 — K4: Enter, Tab, Backspace and Escape
+
+- **Scope:** `key_event.rs`, the emulator tests, `terminfo_truth_tests.rs`, and
+  `freminal-terminal-emulator/tests/terminal_input_payload.rs` (pinned tests only).
+- **What.** Native `encode`.
+  - **Legacy.** Use the spec's C0 controls table: Alt gives the ESC prefix, Shift+Tab gives
+    `CSI Z`, Ctrl+Backspace gives `0x08`. DECBKM swaps Backspace and Ctrl+Backspace (Q9). LNM
+    and `?7727` keep today's behaviour.
+  - **Flag 1.** Unmodified keys use legacy bytes, and modified keys and Escape use `CSI u`
+    (Q11/Q14 per P2-D3; if P2-D3 is (b), the contract changes first).
+  - **Release and repeat.** Under flags 1|2 without 8, a release sends nothing and a repeat
+    sends the legacy bytes (B9).
+  - **Flag 8.** Always `CSI u`, with event types under flag 2.
+  - **modifyOtherKeys 2.** Modified Tab, Enter and Backspace become `CSI 27;m;<code>~` (O04).
+- **Ratchet.** At encoder level: B3, B9, and O04. Resolve OPEN Q14 ×18 and Q9 ×1.
+
+**Done** (2026-12-06). Native encoder in `input/key_event/functional/control.rs` (a child of
+`functional.rs`, so it shares that module's private helpers without widening visibility).
+Scope correction at launch: `kcbt` and the `to_payload` pins are not touched here (137.17 and
+137.23). Legacy rows follow the C0 controls table, other combinations are `CSI <code>;<m>u`,
+DECBKM swaps the plain/Ctrl columns, `modifyOtherKeys` ≥ 2 gives `CSI 27;m;code~` and level 1
+keeps the table; the kitty family keeps legacy bytes only for unmodified Enter, Tab and
+Backspace (P2-D3).
+
+- Encoder level: 60 entries flipped (every `E00`, `E02`/`E03`, the GUI-guard `E04`/`E07`
+  rows, `E09`, `O04`); Q14 ×18 and Q9 (`E13` expects `0x7f`) resolved.
+- O03 (Alt+Tab at `modifyOtherKeys` 1) corrected to the ESC prefix per P2-D9 (`\x1b\t`,
+  source xterm) and flipped here rather than in 137.14, because Tab is this subtask's key.
+- GUI level: the 19 resolved rows and O03 are `KNOWN_DEVIATIONS` with today's bytes, tag B3.
+- `?7727` applies only in the legacy family: with flag 2 alone an unmodified Escape is now
+  `CSI 27u` (Q6), pinned by a test.
+- `OPEN_QUESTIONS` drops the questions no list uses any more (Q6, Q8–Q11, Q13, Q14).
+
+##### 137.12 — K5: modifier, lock and keypad keys
+
+- **Scope:** `key_event.rs` and the emulator tests.
+- **What.** Native `encode`.
+  - **Modifier and lock keys** report only under flag 8 (N3). Lock keys report without lock
+    bits, per P2-D6.
+  - **Keypad, legacy (flags 0):**
+    - Text-producing keys (NumLock on) send their text.
+    - NumLock-off navigation keys send their non-keypad equivalents: KP Up gives `CSI A` or SS3
+      under DECCKM, and KP Delete gives `CSI 3~`.
+    - KP Begin is `CSI E`.
+    - DECKPAM: with NumLock on, the character (P2-D4 (a)); with NumLock off,
+      `SS3 [1+mods] <final>` (Q16). The NumLock state is carried by which `KeypadKey` variant
+      the event is (a `Digit` or `Decimal` versus a navigation key), so `EncodeModes` needs no
+      lock field.
+    - **Correction from xterm source (task lead, at 137.12 launch; `input.c` `Input()`, the
+      `KP_Home..KP_Begin` keysym translation and the `IsCursorKey` / edit-key branches).**
+      NumLock-off navigation keys are never keypad forms: xterm folds them into the cursor and
+      editing keys before the keypad branch, so DECKPAM does not affect them. Unmodified:
+      KP Up/Down/Right/Left/Home/End/Begin are `CSI A B C D H F E` (`SS3` under DECCKM);
+      KP PageUp/PageDown/Insert/Delete are `CSI 5~ 6~ 2~ 3~`. Modified: `CSI 1;m <final>`
+      (even under DECCKM) and `CSI <code>;m~`. The `SS3 [1+mods] <final>` form (Q16) applies in
+      DECKPAM to the keypad keys whose NumLock state the key itself does not reveal: the
+      operators (`+ - * / = ,`) and KP Enter, which are encoded as NumLock off (today's
+      behaviour, `SS3 k`, `SS3 M`; terminfo `kent=\EOM`). The digits and Decimal are the
+      NumLock-on keys and send their character even under DECKPAM (P2-D4).
+  - **Flag 1.** Text-producing keypad keys send their text (P03), and non-text keypad keys send
+    `CSI <57399+>u` (P11, P12).
+  - **Maintainer rulings at 137.12 review (2026-12-06).**
+    - Text presence decides: a keypad event that carries text, with no non-lock modifier, is a
+      text keypad key and sends its text under flags 1/2 without 8; an event with no text is a
+      non-text keypad key and sends `CSI u` (spec, "Disambiguate escape codes": "all non text
+      keypad keys will be reported as separate keys with CSI u encoding"; consistent with
+      P03). The P16 vectors (no text) keep `CSI u`; seven with-text vectors expect the
+      character. User-visible at 137.18: real operators carry text, so KP `+` under flag 1
+      becomes `+`.
+    - P15.Decimal (DECKPAM) expects `.`: keypad Decimal is a NumLock-on key (NumLock off reports
+      KP_Delete), and xterm's `Input()` forces `keypad_mode` to 0 for a one-byte keypad string
+      with NumLock set, so the character is sent (P2-D4 applied to Decimal). User-visible at
+      137.18: `ESC O n` becomes `.`.
+  - **Flag 8.** Always the keypad code point.
+- **Ratchet.** At encoder level: N3 ×4, KEYPAD-MODIFIER ×1, and the encoder half of B11. Resolve
+  OPEN Q4 ×1 and Q16 ×2.
+
+**Done** (2026-12-06). `functional/modifier.rs` and `functional/keypad.rs`. Modifier and lock
+keys report only under flag 8. Keypad text keys are decided by text presence (ruling above);
+digits follow the same rule, and the P01/P03 vectors gained the text `5` that the 137.1 audit
+rows specify (the table had built them without it). The legacy keypad delegates to the main-row
+text, Enter and navigation encoders; DECKPAM gives `SS3 [1+mods] <final>` for the operators and
+KP Enter only.
+
+- Encoder level: 21 B11 entries and 3 N3 entries flipped (the fourth N3, `L02/enc.LeftShift`,
+  is a direct `to_payload` call, deleted with it in 137.23); Q4 (`P02` → `5`) and Q16
+  (`P17.C+KP5` → `\x1d`, `P17.S+KPEnter` → `\x1bO2M`) resolved; `P15.Decimal` corrected to
+  `.`; seven with-text P16 vectors added. KEYPAD-MODIFIER (`P18`, VT52) moves to 137.13.
+- GUI level: the resolved and new rows are `KNOWN_DEVIATIONS` with today's bytes (B11 and
+  KEYPAD-MODIFIER); they flip at 137.18.
+- `OPEN_QUESTIONS` drops Q4 and Q16.
+
+##### 137.13 — K5b: VT52 keypad (P18)
+
+- **Scope:**
+  - `freminal-terminal-emulator/src/snapshot.rs` and the `build_snapshot` field copy;
+  - `key_event.rs` and the emulator tests.
+- **What.** `TerminalSnapshot::vt52_mode: Decanm`, copied from the handler's existing VT52
+  state. With VT52 set, the keypad in DECKPAM sends `ESC ? <final>` without modifiers, and the
+  arrows send `ESC A`–`ESC D` as today.
+- **Correction (task lead, at 137.13 launch).** "As today" is wrong: no encoder path reads the
+  VT52 mode, so in VT52 mode freminal sends ANSI cursor keys (`CSI A`) today. 137.C8 records
+  it; this subtask fixes it. The VT52 key table is xterm ctlseqs, "VT52-Style Function Keys":
+  - cursor keys `ESC A` `ESC B` `ESC C` `ESC D` in both cursor-key modes;
+  - PF1–PF4 (F1–F4) `ESC P` `ESC Q` `ESC R` `ESC S`;
+  - keypad numeric: the character (Enter `CR`); keypad application: `ESC ? <final>` (`p`–`y`
+    for 0–9, `j k l m n o X` for `* + , - . / =`, `M` for Enter). The NumLock-on digits and
+    Decimal still send their character (P2-D4), as in ANSI mode;
+  - no modifier parameter anywhere in VT52 mode (xterm `allowModifierParm` returns false at
+    the VT52 level); the kitty flags do not apply (CSI is not parsed in VT52 mode, so an
+    application cannot set them there);
+  - every other key keeps its ANSI encoding (the table has no entry for it).
+- **Ratchet:** the P18 vectors.
+- **P18 correction (task lead, at review).** P18 is a NumLock-on digit in the VT52 application
+  keypad, and expected `ESC ? u`. xterm's `Input()` drops to the numeric keypad for a one-byte
+  keypad string with NumLock set before any VT52 branch, so the digit types `5` (P2-D4, as for
+  P15.Decimal); `ESC ? p`–`y` and `ESC ? n` are unreachable from the NumLock-on keys. P18 now
+  expects `5`, and `P18.Multiply` (`ESC ? j`) covers the `ESC ? <final>` path. GUI level: both
+  are `KNOWN_DEVIATIONS` (`\x1bOu` B11, `\x1bOj` KEYPAD-MODIFIER) until 137.17.
+- **Benchmark:** `bench_build_snapshot`, before and after. One `Copy` field is expected to be
+  noise. The gate is 5% (hot path), confirmed on two clean runs; see the gate procedure in
+  "137 benchmark record".
+
+**Done** (2026-12-06). Gate passed after 137.C9 and the bench methodology change (see
+"137 benchmark record"). `functional/vt52.rs`
+encodes the VT52 key table (137.C8); `TerminalSnapshot::vt52_mode` is copied from a new
+`TerminalHandler::vt52_mode()` accessor (the handler's field is private) in
+`collect_mode_fields`; `TerminalSnapshot::empty()` is `Decanm::Ansi`. No keypad key falls
+through to the adapter in VT52 mode any more. P18 corrected as above.
+
+##### 137.14 — K6: text keys and the Ctrl mapping
+
+- **Scope:** `key_event.rs` and the emulator tests (encoder-level lists and the vector table
+  edit below).
+- **What.** Native `encode` for `KeyId::Text`.
+  - **Legacy.** Apply the spec's "Legacy text keys" algorithm to the listed ASCII keys with
+    Shift, Alt, Ctrl, Shift+Alt and Ctrl+Alt.
+    - Alt gives ESC.
+    - Ctrl uses the spec's Ctrl table literally, so `-` is unchanged (Q1).
+    - Otherwise the shifted text, otherwise the key.
+    - Ctrl+Space is `0x00`.
+    - Every other combination, including Ctrl+Shift (P2-D1) and Super, gives `CSI u` with the
+      unshifted code.
+    - Non-listed keys and non-ASCII keys send their text, with Alt giving ESC per
+      `meta_sends_escape`, which keeps the 147.24 rules.
+  - **Flag 1.** Alt, Ctrl, Ctrl+Alt and Shift+Alt give `CSI u` with the full modifiers (B1, B6).
+    Ctrl+J is `CSI 106;5u` (N1). Text keys with no modifier, or with Shift only, send text.
+  - **Flag 8.** Always `CSI u`.
+  - **modifyOtherKeys.** Ctrl+Shift+a is `CSI 27;6;65~` (Q17). Alt at level 1 is the ESC prefix
+    and at level 2 is `CSI 27;3;<c>~` (P2-D9). Correct O06 (O03 was corrected in 137.11) and add
+    the level-2 vectors.
+    This is a vector-table change, and it is the only table edit allowed in this subtask.
+- **Ratchet.** At encoder level: B1, B6, B7 and N1, plus MOK-ALT. Resolve OPEN Q1 ×1, Q2 ×5 and
+  Q17 ×1.
+- **Tests.** New `key_event.rs` tests pin `-` for legacy Ctrl+`-` and the rest of the legacy
+  table; `ctrl_minus_ascii_is_0x1f` (a `to_payload` pin) goes in 137.23 (see the 137.10
+  sequencing correction).
+
+**Done** (2026-12-06). `input/key_event/text.rs` encodes text keys natively; the shared
+sequence helpers moved from `functional.rs` to `input/key_event/sequence.rs` (private to
+`key_event`). Events that would carry a flag-4 or flag-16 field still use the adapter, marked
+`TODO(137.15)`.
+
+- **Rules added at review:** the kitty rule for legacy Ctrl/Alt on non-ASCII keys (the
+  maintainer ruling above); `?1036` reset strips Alt before every legacy rule (Alt+ä gives
+  `ä`, Ctrl+Alt+с gives `0x03`); `modifyOtherKeys` level 2 reports the typed key's own code
+  (Ctrl+с gives `CSI 27;5;1089~`, xterm reports the typed key at level 2; today's GUI sends
+  `27;5;99`).
+- **Vectors:** Q1 (`C19.-` → `-`), Q2 ×5 (`C21` → `CSI <key>;6u`), Q17 (`O05` →
+  `CSI 27;6;65~`) resolved; O06 corrected to `ESC a`; O07 (`CSI 27;3;97~`) and O08
+  (`CSI 27;3;9~`) added. A21 split: flag 2 alone is the non-legacy family (the Q6 ruling,
+  kitty tie-breaker), so `A21/f2` expects `CSI 97;5u`. A17 (Q3, P2-D2) expects
+  `CSI 97;1:3u`. `OPEN_QUESTIONS` drops Q1, Q2, Q3 and Q17.
+- **Encoder level:** 96 entries flipped (B1 ×12, B6 ×14, B7 ×54, MOK-ALT `O06`, B4 ×6, B16 ×5,
+  N2 ×2, LOCK-STATE `A49`). Six stay for 137.15 (`A28` ×2, `A36`, `A56`, `A57`, `X08`: they
+  carry a flag-4/16 field).
+- **GUI level:** the resolved and new rows are `KNOWN_DEVIATIONS` with today's bytes (B7, B6,
+  MOK-ALT, B3 for `O08`, B10 for `A21/f2` and `A17/f2`); `O06` and `A17/f1|2` already match.
+- **Existing tests whose asserted bytes changed here** (encoder only):
+  `key_event.rs::alt_text_gets_the_escape_prefix_only_without_a_kitty_flag` (flag 1: `a` →
+  `CSI 97;3u`) and `a_ctrl_key_with_no_control_code_encodes_to_nothing`, renamed
+  `a_ctrl_key_the_spec_table_does_not_list_is_sent_unchanged` (Ctrl+`;`: nothing → `;`). The GUI
+  tests that change at the switch are listed in 137.17.
+
+##### 137.15 — K7: alternate keys, associated text and pure text
+
+- **Scope:** `key_event.rs` and the emulator tests.
+- **What.**
+  - **Flag 4** uses `TextKey`. The shifted key is present only when Shift is held and it
+    differs from the key. The base layout is present only when it differs, with `::` when there
+    is no shifted key (B5, Q8).
+  - **Flag 16** text drops code points below U+0020 and in the C0 and C1 blocks. Multiple code
+    points are colon-joined in a single event (N6).
+  - **`KeyId::PureText`** follows P2-D5.
+  - **Composed text** follows P2-D10. The GUI drops the composing modifiers, and the encoder
+    needs nothing special.
+- **Ratchet.** At encoder level: B5 ×5 and TEXT-MULTICHAR ×1. Resolve OPEN Q7 ×1.
+- **Tests.** New `key_event.rs` tests pin the spec bytes for flag 4 (shifted, base layout,
+  `::`), flag 16 (filtering, multi-code-point) and pure text. The four B5 pins on `to_payload`
+  (`kkp_flag_4_uppercase_a`, `kkp_flags_8_4_16_uppercase_a_with_text`,
+  `build_csi_u_reports_the_shifted_key_only_when_shift_is_held`,
+  `alt_text_with_all_kitty_flags_reports_alternates_for_ascii_only`) go in 137.23.
+  `us_qwerty_shifted` stays until then too (still used by `to_payload`).
+
+**Done** (2026-12-06). `text.rs` carries the flag-4 alternate keys (kitty-family `CSI u` only;
+the legacy fallback carries none) and the flags-8+16 associated text (filtered, colon-joined,
+`;;` when it stands alone, omitted for a release and for a Ctrl, Alt, Super, Hyper or Meta
+chord, the kitty tie-breaker that X08 already expected); pure text follows P2-D5; the adapter
+is gone except for the VT52 path in 137.C10. Maintainer rulings confirmed at review: flag 4
+alone sends no alternates (spec over kitty; `A28/f4` expects `CSI 97;6u`, recorded in
+`KITTY_PROTOCOL_REFERENCE.md`'s keyboard differences); associated text is omitted for chords.
+
+- Vectors corrected to the spec's "Key codes" rule (the base-layout key is present when it
+  differs; the 137.1 rows had omitted it): `A57` (Ctrl+`+` on QWERTZ, at the US `]`
+  position) expects `CSI 43::93;5u`; `U05` (Shift+É at the US `e` position) expects
+  `CSI 233:201:101;2u`. Q7 resolved (`U13/f8` sends the raw text).
+- Encoder level: 20 entries flipped (B5 ×5, TEXT-MULTICHAR, A28 ×2, B4 and others ×10, A57,
+  U05). GUI level: `U13/f8` is `KNOWN_DEVIATIONS` (B4) with today's bytes; A57 and U05 keep
+  their GUI entries (the GUI still sends the old bytes).
+- Removed adapter-only tests (rewritten against the native encoder):
+  `a_csi_u_that_would_carry_the_shifted_key_is_the_adapters`,
+  `a_csi_u_that_would_carry_the_base_layout_key_is_the_adapters`,
+  `a_csi_u_that_would_carry_associated_text_is_the_adapters`,
+  `flags_four_and_sixteen_leave_forms_with_no_extra_field_native`.
+
+##### 137.16 — K8: the GUI `KeyEvent` builder
+
+- **Scope:** new `freminal/src/gui/terminal/key_event_builder.rs`, `terminal/mod.rs`, and
+  `alt_text.rs` (its API, only if the builder needs the decision returned rather than
+  `TerminalInput`).
+- **What.** Two pure functions, with no egui context and no channel.
+  - `build_key_event(record: &KeyRecord, sides: SideModifiers, platform: HostPlatform, option_policy: MacosOptionAsAlt) -> Option<KeyEvent>`:
+    - **`key`.** `KeyId::Text` from `key_without_modifiers`, if it is a single character.
+      `shifted` is the logical key's character when Shift is held and it differs.
+      `base_layout` comes from the physical `KeyCode` through a literal PC-101 US table in the
+      module, when it differs. Otherwise `KeyId::Functional` from the logical key, with the
+      physical code and location for the keypad and for sides.
+    - **`mods`.** From `sides`, with `Unknown` counting as held. That fixes B14 for modifier-key
+      events and B4's Caps-Lock-as-Shift. Hyper, Meta and the lock bits stay false until
+      137.19.
+    - **`event`.** From `transition` and `repeat`.
+    - **`text`.** The record's `text`.
+    - **The `alt_text` decision.** When the modifiers composed the text (AltGr, or macOS Option
+      not used as Alt), the composing modifiers are removed (P2-D10).
+  - `build_key_event_from_egui(event: &egui::Event, sides: SideModifiers) -> Option<KeyEvent>`:
+    the lossy fallback for record-less events. In production, only tests and fixtures produce
+    them.
+- **Tests.** Literal rows, synthetic `KeyRecord` to the expected `KeyEvent`, covering:
+  - US, AZERTY and Cyrillic;
+  - Shift, Caps Lock and AltGr on Windows (Ctrl+Alt aggregate);
+  - macOS Option per policy;
+  - the keypad with NumLock on and off;
+  - F13, the modifier keys with stale egui modifiers (B14), and repeat versus release.
+- **Prohibitions.** No consumer yet; `write_input_to_terminal` is unchanged.
+
+**Done** (2026-12-06). `gui/terminal/key_event_builder.rs`: `build_key_event` and
+`build_key_event_from_egui`, with a literal PC-101 US base-layout table and one function-key
+table shared by the winit and egui paths; 52 row tests. `alt_text.rs`'s `TextModifier` and
+`text_modifier` are `pub(super)` (unchanged behaviour). The module carries one temporary
+`expect(dead_code)` with `TODO(137.17)`. Composition is recognised only when the record's text
+is printable, so a real Ctrl+Alt chord (control text) and macOS Option+Arrow keep their
+modifiers.
+
+##### 137.17 — K9: the GUI sends `KeyEvent` (the switch)
+
+- **Scope:**
+  - `freminal/src/gui/terminal/input.rs`;
+  - `key_identity.rs`;
+  - `widget.rs` (the table's plumbing only);
+  - `app_impl.rs` (`resolve_key_pass` and the table's lifetime only);
+  - `alt_text.rs` (call-site changes only);
+  - `key_vector_tests.rs`, and the existing GUI tests whose asserted bytes are named below.
+- **What.**
+  - **The keyboard arms** of `write_input_to_terminal` are replaced: `Event::Key`, `Event::Text`,
+    `Event::Copy`, `Event::Cut` and the release path.
+    - The binding check runs first, as today, and it also suppresses the record's other events,
+      including its `Text` for any modifier, not only Alt.
+    - Otherwise the event's record yields one `KeyEvent`, built at the record's first matched
+      event. Its other matched events are consumed.
+    - The event is encoded with `EncodeModes`. `InputModes` is renamed into the emulator's
+      `EncodeModes` and gains `from_snapshot`.
+    - A record-less event uses `build_key_event_from_egui`.
+    - `control_key`, `egui_key_to_terminal_input` and the Enter, Backspace, Tab and Escape arms
+      are deleted.
+    - DECARM repeat suppression is kept: a repeat is dropped when DECARM is off.
+    - Releases come from the release record. A release whose press was bound is not forwarded
+      (B16).
+  - **The keyboard arms are moved** into a new `freminal/src/gui/terminal/key_input.rs`, called
+    from the loop, so that `write_input_to_terminal` shrinks instead of growing.
+  - **137.C2.** `KeyIdentityTable` is cleared at the end of `show`'s input pass (`take()` into a
+    local) so no later pass reads it. A test proves that a second `show` without
+    `resolve_key_pass` sees an empty table.
+  - **137.C3.** `key_identity` becomes `pub(crate)`. The table stores record indices, not cloned
+    records (`Vec<KeyRecord>` owned once per pass, `identities: Vec<Option<usize>>`). Clippy must
+    be clean.
+- **Terminfo (moved here from 137.10 and 137.11).** `kf15`, `kf27`, `kf39`, `kf51` and `kf63`
+  become `\E[13;2~`, `\E[13;5~`, `\E[13;6~`, `\E[13;3~` and `\E[13;4~`; `kcbt` moves from
+  `DECLARED_NOT_SENT` to the checked set. The table-of-truth test checks the entry against
+  `KeyEvent::encode` (scope adds `res/freminal.ti`, `res/terminfo/`, `res/terminfo.tar`,
+  `terminal_handler/dcs/terminfo_truth_tests.rs` and any matching `lookup_termcap` arm in
+  `terminal_handler/dcs.rs`). Run `cargo xtask terminfo` (`freminal-terminfo`).
+- **Ratchet.** At GUI level: flip B2, B3, B4, B7, N5, B12, B16, and every entry whose encoder
+  half was fixed in 137.10–137.15. Report the list.
+- **GUI tests whose asserted bytes change at the switch (listed at 137.14 review; each is
+  updated to the new rule in this subtask and named in its commit message, no silent
+  re-baselining):**
+  - `key_vector_tests.rs`: `ctrl_j_is_a_line_feed_under_every_flag` (flags 1 and 8 become
+    `CSI 106;5u`), `super_does_not_suppress_text_on_the_host` (Super+a becomes `CSI 97;9u`),
+    `alt_text_gets_the_escape_prefix_only_without_a_kitty_flag` (flag 1 becomes `CSI 97;3u`).
+  - `input.rs` `alt_text_tests::kitty_flags_leave_alt_text_as_it_was` (Alt+b under flags 1,
+    2, 8, 11 becomes `CSI 98;3u`).
+  - `alt_text.rs::any_kitty_flag_leaves_alt_text_unchanged` (Alt+b under flags with 1, 2 or 8
+    becomes `CSI 98;3u`; Alt+é becomes `CSI 233;3u`).
+  - The `é` tests (`alt_text.rs::multi_byte_alt_text_gets_one_prefix`,
+    `input.rs::multi_byte_alt_text_gets_a_single_prefix`): `ESC é` becomes `CSI 233;3u` when
+    `é` has no ASCII base-layout key, or `ESC` + the base letter when it has one (the 137.14
+    ruling).
+  - Event-model dependent, checked in this subtask: the AltGr tests
+    (`altgr_text_is_never_prefixed`, `altgr_as_ctrl_alt_is_never_prefixed`) and the macOS
+    composed-text tests (`option_text_on_macos_is_plain_*`,
+    `right_option_under_left_policy_sends_the_composed_text`,
+    `left_option_under_right_policy_sends_the_composed_text`) keep their bytes because the
+    builder drops the composing modifiers (P2-D10); if one does not, stop and report.
+- **Benchmarks.** None are mandated (the 137.4 ruling). The encoder is unchanged by this
+  subtask.
+- **Stop:** if the builder's identity disagrees with a vector in a way the spec does not settle.
+
+**Stage A done** (2026-12-06). `gui/terminal/key_input.rs` (`KeyInput`, `KeyOutcome`) handles
+every keyboard event: one `KeyEvent` per record, read at the record's first matched event and
+its other events consumed; the binding check runs first over all the record's events, and a
+bound press is remembered (`InputCarryState::bound_keys`, cleared on focus loss) so its release
+is not forwarded; a record with no protocol key but printable text is sent as pure text;
+record-less events use the egui fallback. `EncodeModes::from_snapshot` replaces `InputModes`.
+`control_key`, `egui_key_to_terminal_input`, `alt_text::text_inputs` and the carried-modifier
+fields are deleted. DECARM reset now drops every repeat (DEC semantics), not only text; key
+events are recorded to FREC as before, empty encodings included, releases excluded.
+
+- 137.C2: only the active pane takes the key-identity table at the end of its input pass;
+  inactive panes read an empty one (tested through `ShowHarness::show_frame_as`). 137.C3:
+  `key_identity` is `pub(crate)` and the table stores record indices, not clones.
+- GUI ratchet: 244 entries flipped (B1 12, B2 12, B3 52, B4 14, B5 5, B6 17, B7 63, B8 26, B9 6,
+  B10 8, B12 8, B13 1, B16 5, N1 2, N5 9, LEGACY-CSI-U 1, MISSING-KEYS 1, MOK-ALT 1,
+  TEXT-MULTICHAR 1). `A46`, `A47` and `A48` are re-pinned as `LOCK-STATE` (the Caps-as-Shift
+  bug is fixed; the caps-lock bit is the documented deviation).
+- Tests whose asserted bytes changed: `ctrl_j_is_a_line_feed_under_every_flag` (renamed
+  `…_only_in_the_legacy_encoding`; flags 1 and 8 → `CSI 106;5u`),
+  `super_does_not_suppress_text_on_the_host` (renamed
+  `super_with_a_text_key_is_reported_as_a_modified_key`; → `CSI 97;9u`),
+  `alt_text_gets_the_escape_prefix_only_without_a_kitty_flag` (flag 1 → `CSI 97;3u`),
+  `kitty_flags_leave_alt_text_as_it_was` (renamed `kitty_flags_report_alt_text_as_a_modified_key`;
+  → `CSI 98;3u`), `multi_byte_alt_text_gets_a_single_prefix` (replaced: `CSI 233;3u` with no
+  ASCII base key, `ESC 2` with a Digit2 base), `macos_command_or_control_in_the_record_blocks_the_prefix`
+  (renamed `…keeps_that_modifier_and_drops_the_option`; Command → `CSI 98;9u`, Control →
+  `0x02`), and the macOS half of `altgr_text_is_never_prefixed` (now
+  `macos_control_and_option_with_printable_text_is_the_control_encoding_of_the_key`, `0x11`).
+  Unchanged: `altgr_as_ctrl_alt_is_never_prefixed` and the macOS composed-text tests. Deleted
+  with the functions they tested: the `text_inputs` tests in `alt_text.rs`,
+  `modifier_keys_as_keys_tests`, `key_encoding_characterisation_tests`, four
+  `key_modifiers_tests` cases, and five carried-modifier tests.
+- Recorded as cleanup entries: 137.C11 (bound keys per pane) and 137.C12 (unused helpers).
+
+**Stage B done** (2026-12-06). `res/freminal.ti`: `kf15`, `kf27`, `kf39`, `kf51` and `kf63` are
+`\E[13;2~`, `\E[13;5~`, `\E[13;6~`, `\E[13;3~` and `\E[13;4~`; `res/terminfo/` and
+`res/terminfo.tar` regenerated with `cargo xtask terminfo` (a second run is a no-op). The table
+of truth now encodes every key capability with `KeyEvent::encode`; `kcbt` (Shift+Tab, `CSI Z`)
+and `kent` (keypad Enter under `smkx`, `SS3 M`) are checked there, so `DECLARED_NOT_SENT` holds
+only `kmous` and `CHECKED_IN_GUI` is gone; `kxIN` / `kxOUT` (focus reports) still use
+`to_payload`. `lookup_termcap` has no arm for these names, so it is unchanged. The GUI test
+`keypad_enter_matches_terminfo_kent` stays (it covers the raw keypad path until 137.18); its
+doc comment no longer names `CHECKED_IN_GUI`.
+
+##### 137.18 — K10: raw-key identity for the Task 114 keys
+
+- **Scope:** `freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/key_record.rs`,
+  `freminal-windowing/src/lib.rs`, and the raw-key functions in `freminal/src/gui/app_impl.rs`
+  and `input.rs`.
+- **What.**
+  - The blocked-key intercept builds a `KeyRecord` for the event with the same recorder, with
+    `emitted` empty, and the tracker is applied. It is delivered as
+    `RawKeyEvent { record: KeyRecord }`, which replaces `key_code`, `pressed`, `repeat` and
+    `RawKeyMods`.
+  - `drain_pending_raw_keys` builds a `KeyEvent` with `build_key_event` and encodes it with
+    `EncodeModes`.
+  - `kitty_keycode_to_codepoint`, `legacy_keypad_byte(s)` and `raw_mods_to_key_modifiers` are
+    deleted.
+  - Ordering stays as today (drained after the pane's other input), and the done note records
+    it.
+- **P2-D4 goes live here.** The GUI infers NumLock per keypad key from the record's logical key.
+  DECRQM `?1035` answers 3 (permanently set): scope adds the `?1035` arm in
+  `freminal-terminal-emulator/src/terminal_handler/mod.rs` and its DECRQM test. The 147.5 GUI
+  tests that pinned SS3 for a NumLock-on keypad digit in DECKPAM change to the digit; NumLock-off
+  keys keep SS3. Add the release-notes line above.
+- **Ratchet.** At GUI level: B11 ×13 and P03.
+- Includes 137.C11 (window-level bound-key list).
+- **Verification** includes `cargo xtask check-windows`.
+
+**Done** (2026-12-06). The blocked-key intercept delivers `RawKeyEvent { record }` built by the
+window's own recorder (`EguiState::record_intercepted_key`, emitted empty); `RawKeyMods` and
+the `mods` argument of `App::on_raw_key_event` are gone. `drain_pending_raw_keys` builds a
+`KeyEvent` and sends it through `KeySender`, shared with the egui path (encoding, DECARM,
+broadcast); raw keys are still not recorded to FREC, still skip the binding map, and are still
+drained after the active pane's other input. A press synthesized at focus-in is skipped (as
+egui-winit does); a synthetic release is forwarded. `kitty_keycode_to_codepoint`,
+`legacy_keypad_byte(s)`, `application_keypad_final` and `raw_mods_to_key_modifiers` are
+deleted. P2-D4 is live: DECRQM `?1035` answers `CSI ? 1035 ; 3 $ y` (7- and 8-bit tested;
+`freminal-terminal-emulator/tests/decrpm_integration.rs`), DECSET/DECRST `?1035` change nothing.
+137.C11: the bound-key list is a window-level field on `FreminalTerminalWidget`, tested with a
+pane-switching binding. Out-of-scope edits accepted: `egui_integration.rs` (the accessor) and
+`decrpm_integration.rs`.
+
+- GUI ratchet: 35 entries flipped (B11 ×29, KEYPAD-MODIFIER ×3, LEGACY-CSI-U ×7, N4 ×2).
+- Tests whose asserted bytes changed (`gui/terminal/input.rs`):
+  `application_mode_sends_ss3_for_every_keypad_key` (split into
+  `numlock_on_keys_send_their_character_in_application_mode` and
+  `operators_and_enter_send_ss3_in_application_mode`; digits and Decimal → their character),
+  `application_mode_uses_the_eight_bit_ss3_after_s8c1t` (digits and Decimal → their character),
+  `deckpam_then_deckpnm_switches_the_encoding` (renamed `…_of_the_operators`, uses `+`),
+  `kitty_mode_is_unchanged_in_application_mode` (now flag 8; flag 1 KP1 is `1`),
+  `unmapped_key_sends_nothing_in_application_mode` (replaced: Menu is `CSI 29~`),
+  `drain_produces_no_bytes_when_kkp_is_off` (replaced: a media key at flag 0 is `CSI 57430u`),
+  `drain_reports_a_distinguishable_release_when_event_types_are_on` (flags 3 → 10),
+  `drain_ignores_unmapped_key` (replaced by `a_keypad_key_with_no_identity_is_skipped`),
+  `kitty_csi_u_follows_s8c1t_through_the_raw_key_path` (flag 1 → 8). Deleted with the removed
+  helpers: the four `kitty_keycode_to_codepoint` table tests and
+  `legacy_keypad_byte_maps_operators_and_enter`.
+- Behaviour change: raw-key repeats are dropped while DECARM is reset, as every other key's.
+
+##### 137.19 — K11: missing keys and lock-key events
+
+- **Scope:** `freminal-windowing/src/modifier_tracker.rs` (Hyper and Meta),
+  `key_event_builder.rs`, `key_input.rs`, and their tests.
+- **What.**
+  - **`SideModifiers` gains `hyper` and `meta`.** They are tracked from `Named::Hyper` and
+    `Named::Meta` key events only, because the aggregate never reports them. They clear on
+    release and on focus loss; `ModifiersChanged` never clears them. The builder sets the hyper
+    and meta bits from them.
+  - **Records with no emission are encoded from the record:**
+    - Hyper and Meta keys;
+    - AltGraph as `IsoLevel3Shift`;
+    - Play, Pause, Record, FastForward and Rewind;
+    - CapsLock, NumLock and ScrollLock (P2-D6).
+  - **Remaining gaps,** each moving from `UNREPRESENTABLE` to an `ACCEPTED_DIVERGENCES` entry
+    with its reason: `IsoLevel5Shift` (no winit key) and `MediaReverse` (no winit key).
+- **Ratchet.** At GUI level: the 17 `MISSING-KEYS` entries moved from `UNREPRESENTABLE` to
+  `KNOWN_DEVIATIONS` by 137.8 (A42/H, A42/M, M09 ×4, M10.Level3, Y03 Play, Pause, FastForward,
+  Rewind and Record ×2), and the event half of K14. Closes 137.C6.
+- **Verification** includes `cargo xtask check-windows`.
+
+**Done** (2026-12-06). `SideModifiers` gains `hyper` and `meta`, tracked from their key events
+only (`ModifiersChanged` never touches them; focus loss clears them); the builder sets the two
+bits. `KeyIdentityTable` keeps the records that produced no egui event at their position, and
+`write_input_to_terminal` hands them to `KeyInput::handle_unemitted` before the event at that
+position (or after the last event): builder, DECARM, recording, send, broadcast, no binding
+lookup; a press synthesized at focus-in is skipped. Correction applied: `M10.Level5` and
+`Y03.Reverse` stay `UNREPRESENTABLE` (`MISSING-KEYS`, winit 0.30 names neither key), because
+`ACCEPTED_DIVERGENCES` holds only vectors with no expected bytes.
+
+- GUI ratchet: 16 `MISSING-KEYS` entries flipped (A42/H, A42/M, M09 ×4, Y03 Play, Pause,
+  FastForward, Rewind, Record ×2); `M10.Level3` already matched (AltGraph sits on physical
+  AltRight, so egui emits a key event). Closes 137.C6.
+- L01 (CapsLock press, flag 8) expects the spec bytes `CSI 57358;65u` (Q12 answered by the
+  spec's "Modifiers" section); GUI level pins it as `LOCK-STATE` (`CSI 57358u`, no lock state
+  from winit, P2-D6). `OPEN_QUESTIONS` now holds only Q15. The lock keys always had an egui
+  event (egui names them), so their behaviour is unchanged.
+- Behaviour change noted for 137.20/137.21: a Ctrl+V with an empty clipboard falls through the
+  windowing paste intercept and egui-winit emits nothing, so its record now reaches the
+  application as Ctrl+V; before, it was dropped.
+- No existing test's asserted bytes changed; two ratchet self-tests swapped the label `Q12`
+  for `Q15` (accepted out-of-scope edits, with the `encoder.rs` L01 entry removal).
+
+##### 137.20 — Q15 audit: the paste shortcut path (READ-ONLY)
+
+- **Scope:** read-only.
+  - `freminal-windowing/src/event_loop.rs` (the paste intercept);
+  - egui-winit 0.37 `clipboard_shortcuts`;
+  - `KeyAction::Paste` dispatch (`dispatch_deferred_action`) and its clipboard read on Wayland
+    child windows.
+- **Deliverable.** The exact change that makes P2-D8 (b) work without regressing the Wayland
+  child-window paste fix, as a file list and a step list for 137.21.
+
+**Done** (2026-12-06; READ-ONLY, findings below; decisions P2-D13 to P2-D18 ruled 2026-12-07,
+see "Maintainer rulings at 137.20").
+
+- **egui-winit's own paste shortcut is narrow.** `is_paste_command` matches only a lone
+  `command` + V (no Shift, no Alt) or the Paste key (and Shift+Insert on Windows), and swallows
+  the key. Ctrl+Shift+V already arrives as `Event::Key`.
+- **freminal's windowing intercept is wider.** It matches `command` + V with any extra
+  modifiers, so today it also takes Ctrl+Shift+V and Ctrl+Shift+Alt+V before the binding map,
+  and the GUI guesses `PasteUnsafe` from Alt.
+- **The bound Paste action does not read the clipboard reliably.** `guarded_paste` and
+  `unguarded_paste` (`gui/actions.rs`) use `arboard`, which the code itself calls unreliable on
+  Wayland; only the intercept's cross-window read protects Wayland child windows today. Narrowing
+  the intercept without replacing that read would regress Ctrl+Shift+V there (and the Edit-menu
+  Paste already has the weakness).
+- **`set_clipboard_shortcuts(false)`** exists in egui-winit 0.37 but is global: it also removes
+  Ctrl+C/X/V from egui text fields (settings, rename, save-layout, search).
+- **Copy and Cut need no change**; macOS Cmd+V cannot be a binding (`BindingModifiers` has no
+  Command), so it must stay an intercept; a record can already claim both a `Key` and a `Paste`
+  event.
+
+Recommended mechanism (for 137.21): keep clipboard shortcuts on; for a lone Ctrl+V off macOS,
+forward the event to egui-winit with the shortcuts off for that one call (it emits
+`Event::Key` and a record), then append `Event::Paste` read through the cross-window clipboard,
+claimed by the same record. The terminal treats a `Paste` whose record also has a key as a
+by-product and sends Ctrl+V; text fields still paste. The Paste key and macOS Cmd+V stay
+record-less `Event::Paste`. The bound `Paste` / `PasteUnsafe` actions request the paste from the
+windowing layer (`WindowHandle::request_paste`, the same cross-window read) with a typed
+`PasteGuardMode { Enforced, Bypassed }` intent; `arboard` paste helpers are deleted. Q15 is
+then resolved (`C01.v` expects `0x16` / `CSI 118;5u`).
+
+##### 137.21 — Q15: a lone Ctrl+V reaches the application
+
+- **Scope:** fixed by 137.20, plus `config_example.toml` (the `[keybindings]` paste comment
+  states that Ctrl+V is sent to the application) and this plan's release-notes material.
+- **What:** per 137.20. The windowing `command` + `v` intercept is removed; paste stays on the
+  `BindingMap`.
+- **Ratchet:** resolve OPEN Q15 ×3.
+- **Tests.**
+  - Ctrl+Shift+V pastes through `BindingMap`.
+  - Ctrl+V sends `0x16` (legacy) and `CSI 118;5u` (flag 1).
+  - macOS Cmd+V still pastes.
+
+**Done** (2026-12-07). Windowing (mechanism only): `paste_shortcut` classifies a press as
+`PasteOnly` (the Paste key, macOS Cmd+V chords), `CtrlV` (a lone Ctrl+V; physical V when the
+logical key is not ASCII) or `None`; one shared cross-window clipboard read
+(`read_shared_clipboard`, `\r\n` normalised); `EguiState::forward_paste_shortcut` forwards the
+Ctrl+V with egui-winit's clipboard shortcuts off for that event only and appends the
+`Event::Paste` the same record claims (the clipboard is read on the first press only);
+`WindowOp::RequestPaste` / `WindowHandle::request_paste` always inject one paste. GUI: a paste
+whose record has a key is part of the keystroke, so the terminal sends Ctrl+V; bound
+`Paste` / `PasteUnsafe` request the paste with `PerWindowState::paste_request:
+Option<PasteGuardMode>`; `PendingPaste.bypass_guard` became `origin_guard_mode`
+(`PasteGuardMode::for_unrecorded_paste`: only macOS Cmd+Alt+V bypasses); `guarded_paste` /
+`unguarded_paste` (`arboard`) are deleted. Q15 resolved (`C01.v` expects `0x16` /
+`CSI 118;5u`); `OPEN_QUESTIONS` is empty and the ratchet's `Lists` names its question table.
+`config_example.toml` documents the change.
+
+- Accepted deviations: `layout_ops.rs` gained the `paste_request: None` initialiser;
+  `PasteGuardMode` lives in `view_state.rs`; a focus-synthesized Ctrl+V press is not treated as
+  the shortcut; Alt with the Paste key off macOS is now guarded (the old Alt heuristic is gone).
+- Untested by unit test (need a live event loop or window): `WindowHandle::request_paste`'s
+  window id and `forward_paste_shortcut`; both are exercised by the model and vector tests.
+- Changed tests: `a_lone_ctrl_v_is_consumed_as_paste` → `a_lone_ctrl_v_reaches_the_application_as_ctrl_v`
+  (`Dropped` → `0x16` / `CSI 118;5u`);
+  `ctrl_v_is_a_paste_the_windowing_layer_injects_with_no_record` →
+  `a_lone_ctrl_v_is_a_key_with_the_clipboard_text_appended_and_one_record`.
+
+##### 137.22 — R33: broadcast encodes per destination
+
+- **Scope:** `freminal/src/gui/app_impl.rs` (the broadcast target list), `input.rs` and
+  `key_input.rs` (`broadcast_key_bytes`), and `widget.rs` (the target list's type only).
+- **What.**
+  - Broadcast targets become `BroadcastTarget { input_tx, snapshot: Arc<ArcSwap<TerminalSnapshot>> }`.
+    `show`'s parameter type changes and its count does not.
+  - Each key is encoded once per target, with that target's `EncodeModes::from_snapshot`. This
+    covers the main path, the release path and the raw-key drain.
+  - The wrong doc comments at `:1245` and `:2926` are corrected.
+- **Tests.**
+  - Two panes, one with DECCKM set and one in kitty flags 1. Up sends `\eOA` to one and `\e[A`
+    to the other.
+  - S8C1T on one target.
+
+**Done** (2026-12-07). `BroadcastTarget { input_tx, snapshot }` (`key_input.rs`, re-exported
+from `input.rs`); `KeySender` encodes each key once per target with
+`EncodeModes::from_snapshot` of that target's snapshot (loaded once per key) and the target's
+own DECARM, on the main path, releases and the raw-key drain; only non-empty payloads are sent.
+`broadcast_key_bytes` is gone; mouse reports use `broadcast_mouse_report` (unchanged
+behaviour, see 137.C15). Tests: DECCKM vs flag-1 targets, the active pane's modes not deciding,
+S8C1T targets, releases only to flag-2 targets, per-target DECARM, snapshot re-read per key, a
+closed target, and the raw drain.
+
+##### 137.23 — Delete the old key encoding
+
+- **Scope:**
+  - `freminal-terminal-emulator/src/input.rs`;
+  - `freminal-terminal-emulator/src/state/internal.rs`;
+  - `terminfo_truth_tests.rs`;
+  - `buffer_benches.rs`;
+  - the emulator tests and their encoder-direct vectors;
+  - `freminal/src/gui/terminal/alt_text.rs`, which loses its `TerminalInput` output.
+- **What.**
+  - Remove the `TerminalInput` key variants and their `to_payload` arms once no production
+    caller remains. Focus reporting keeps its variants, or moves to a `FocusReport` input, and
+    the done note records which.
+  - The terminfo table of truth encodes through `KeyEvent`.
+  - The encoder-direct vectors (N2, N3) become `KeyEvent` vectors.
+  - The `bench_to_payload` IDs that measured removed variants are retired, and the
+    `bench_encode_key` IDs stay. The benchmark record notes the retirement.
+  - The `too_many_arguments` allow on `to_payload` goes.
+  - The 137.1 pin tests on `to_payload` key arms (B5, B8, B13, Q1) go with those arms; their
+    spec-correct replacements already exist in `key_event.rs`.
+- **Stop:** if a production caller of a removed variant remains outside scope.
+- Includes 137.C10 (native VT52 rule for `CSI`-only text-key rows) before the deletion, and
+  137.C12.
+
+**Done** (2026-12-07). `TerminalInput`, `to_payload`, `KeyEventMeta`, `collect_text`,
+`collect_alt_text` and `us_qwerty_shifted` are deleted; focus reports use
+`FocusReport { Gained, Lost }::encode` (`CSI I` / `CSI O`, S8C1T-aware), sent by a private
+`TerminalState::write_focus_report`; the generic `write` and `TerminalEmulator::write` are gone.
+The GUI's alternate-screen wheel arrows are `KeyEvent`s. 137.C10: in VT52 mode text keys drop the
+modifiers only a `CSI` form can carry (Super, Hyper, Meta; Shift under Ctrl; Ctrl on a key with no
+listed base-layout key) and ignore `modifyOtherKeys`, so no path to the old encoder remains.
+137.C12: the helpers are deleted, `alt_text::text_modifier` holds only the macOS rule, and a
+record-less Copy/Cut is pinned to send nothing. The harness `Vector` holds its `KeyEvent`
+directly (the encoder-direct vectors were each covered by a key-event vector of the same event,
+except `L02/LeftShift/f1`, added). `bench_to_payload` is retired (see the benchmark record);
+`bench_encode_key` is unchanged. `tests/terminal_input_payload.rs` and the other `to_payload`
+pin tests are deleted; each category maps to a `KeyEvent`-level test (functional, control and
+text suites), and the tests with no equivalent were ported (focus reports, the S8C1T and
+Alt-bracket key tests, DECCKM and LNM through the stream, the vttest LNM test). The suite goes
+from 11,976 to 11,620 tests.
+
+##### 137.24 — After-capture and gate
+
+- **Scope:** no code.
+- **What.** On a quiet machine, re-run the `before_137_phase2` groups. `bench_encode_key`'s three
+  IDs are gated at 5% (hot path, maintainer correction 2026-12-06), confirmed on a re-run. Any ID
+  past the gate is a stop: profile, and record a cleanup entry or
+  a fix subtask.
+
+**Done** (2026-12-07). Gate passed; see "137 benchmark record".
+
+##### 137.25 — K12: documentation
+
+- **Scope:**
+  - `Documents/KITTY_PROTOCOL_REFERENCE.md`, the keyboard section and its differences: P2-D1,
+    P2-D5, Q3 if it differs, `LOCK-STATE`, `IsoLevel5Shift`, `MediaReverse`, and K13 deferred;
+  - `Documents/ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md`: `?1035` per P2-D4, the
+    keypad and VT52 keypad rows, and the `modifyOtherKeys` rows;
+  - `config_example.toml`, only if P2-D8 changes the documented paste behaviour.
+- **What.** Each document matches the shipped behaviour (`freminal-escape-sequence-docs`,
+  `freminal-kitty-protocol-work`), with "Last updated" set.
+- **Manual checklist for the maintainer.** `kitten show-key -m kitty` inside freminal, compared
+  with kitty, on X11, Wayland, macOS and Windows. Cover:
+  - text keys with Shift, Alt, Ctrl and Super;
+  - Shift+Tab and Ctrl+Enter;
+  - the keypad with NumLock on and off;
+  - modifier-key press and release;
+  - AltGr.
+
+  The results are recorded here when they are run.
+
+  Status: not yet run (maintainer).
+
+**Done** (2026-12-07; written by the task lead after the documentation implementer was blocked
+twice by a provider filter). `KITTY_PROTOCOL_REFERENCE.md`: the keyboard section's opening,
+the modifier and functional-key notes, the Ctrl table (`ctrl+9` is 57), a "Where the spec is
+silent and freminal follows kitty" list, and a current-state subsection replacing the 101.1
+audit deltas; the differences list (137.15) stands. `ESCAPE_SEQUENCE_COVERAGE.md`: header,
+DECPAM, `?1035` (done, permanently set), XTMODKEYS, the four kitty keyboard rows (done),
+DECANM's VT52 key table, the remaining-gaps list. `ESCAPE_SEQUENCE_GAPS.md`: header, summary,
+"Keyboard Gaps" (closed rows removed; ISO_Level5, MEDIA_REVERSE and IME rows), `?1035` removed
+from the DEC private mode gaps and the not-planned lists. `DESIGN_DECISIONS.md`: the Broadcast
+paragraph (keys per destination, pastes to every target, guard once, mouse pane-local).
+
+##### 137.26 — Direct tests for the windowing paste paths (137.C14)
+
+- **Scope:** `freminal-windowing/src/event_loop.rs`, `freminal-windowing/src/egui_integration.rs`,
+  `freminal-windowing/src/lib.rs` (extraction and tests only; no behaviour change), and the
+  `gl-pixel` harness files if the offscreen route is taken.
+- **What:** per 137.C14.
+- **Verification:** `cargo xtask test`, clippy, `cargo xtask check-windows`; each new test shown to
+  fail when its path is broken.
+
+**Done** (2026-12-07). `event_loop.rs`: `trait PasteWindow` and `serve_paste_request` (the
+`WindowOp::RequestPaste` arm calls it; `read_shared_clipboard` is generic over it), six tests.
+`egui_integration.rs`: `trait ClipboardShortcutSwitch` with `with_clipboard_shortcuts_off`, and
+`append_paste_and_record_key` (both called by the forward), six tests. Each test was shown to
+fail when its path was broken (wrong window, no repaint, empty text skipped, setting not
+restored, paste inserted instead of appended, paste outside the claimed tail). Untested, as
+documented at the call sites: `egui_winit::State::on_window_event`, the `EventLoopProxy`
+wake-up, and the `egui_winit::State` impl of the switch (building one needs a display handle).
+Closes 137.C14.
+
+**Estimated size.** The work is XL: 21 implementation subtasks, a READ-ONLY audit and two
+captures.
+
+- Six of the subtasks are large: 137.5, 137.8, 137.14, 137.16, 137.17 and 137.18.
+- The work is about the size of Task 134's main line.
+- It is strictly sequential on one branch, because nearly every subtask touches `key_event.rs`
+  or the GUI key path.
+
+### 137 final review (2026-12-07)
+
+An adversarial reviewer read the whole branch diff (`2eb2e1da..0a75fe85`) against this section.
+Every finding and its disposition:
+
+| #   | Severity | Finding                                                                     | Disposition                                                                                                |
+| --- | -------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| R1  | blocking | Linux Ctrl+Alt+key dropped both modifiers (winit's Linux text is Ctrl-free) | Fixed: Ctrl+Alt is the AltGr aggregate only on Windows, and only when the text is not the key; model fixed |
+| R2  | should   | Modified Enter/Tab/Backspace reported a release under flag 2 without 8      | Fixed per the spec's "Report event types" note; one test flipped (below)                                   |
+| R3  | should   | A stale bypass paste request could apply to a later paste                   | Fixed: `PasteRequest` lives for the one frame that carries the injected paste                              |
+| R4  | should   | Kitty flags left over from ANSI mode changed functional keys in VT52 mode   | Fixed: VT52 encodes every key in the legacy family, 7-bit, ignoring flags, `modifyOtherKeys` and `?7727`   |
+| R5  | should   | Two stale `ESCAPE_SEQUENCE_COVERAGE.md` rows (kitty summary, `?1036`)       | Fixed                                                                                                      |
+| R6  | should   | Docs and skills still named the deleted encoder (B.16, three skills)        | Fixed: B.16 removed as resolved; terminfo, bench-table, architecture skills and DESIGN_DECISIONS updated   |
+| R7  | should   | `write_input_to_terminal` doc said pastes are not mirrored                  | Fixed                                                                                                      |
+| R8  | should   | No test that `modifyOtherKeys` leaves cursor and function keys alone        | Fixed: test at levels 1 and 2                                                                              |
+| R9  | nit      | Plan question numbers in a ratchet assertion string                         | Fixed                                                                                                      |
+| R10 | nit      | Duplicate private `nothing()` in `control.rs`                               | Fixed                                                                                                      |
+| R11 | nit      | Misleading "unreachable" comment on the functional fallback                 | Fixed                                                                                                      |
+| R12 | nit      | Copy/Cut recorded to FREC as Ctrl regardless of held modifiers              | Fixed: the recorded bits come from the built key event                                                     |
+| R13 | nit      | `vt52.rs` "S8C1T does not apply" was true only for its own table            | Fixed with R4: true for every key                                                                          |
+| R14 | nit      | The VT52 summary row did not mention the key table                          | Fixed                                                                                                      |
+
+Found while fixing: the Windows Ctrl+Alt+Shift+symbol case (137.C16, scheduled to Task 88).
+
+A second pass by the same reviewer over the fix commit (`58fd1887`) found nothing blocking, and
+confirmed that a lost paste request fails safe (it resolves to the paste's own origin). Its
+findings:
+
+| #   | Severity | Finding                                                                       | Disposition                                                                                          |
+| --- | -------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| F1  | should   | VT52 still sent modifier parameters and `CSI u` for keys with no VT52 entry   | Fixed: such keys are encoded unmodified; `CSI u`-only keys send nothing; control keys keep the table |
+| N1  | nit      | macOS Ctrl/Cmd+Option drops Alt under the kitty flags too                     | Documented as a difference; 137.C17, decided with the 152.C2 macOS run (accepted by the maintainer)  |
+| N2  | nit      | Builder doc implied control-character text comes from real input              | Fixed: described as a defensive guard                                                                |
+| N3  | nit      | The test model's Ctrl transform was narrower than xkbcommon's                 | Fixed: the full transform, with a test                                                               |
+| N4  | nit      | A Ctrl+Shift+C copy was recorded to FREC as "Ctrl+C"                          | Fixed: the name comes from the held modifiers                                                        |
+| N5  | nit      | The coverage header did not list the rewritten `?1036` row                    | Fixed                                                                                                |
+
+Changed asserted bytes (F1, VT52 mode only): F13 `CSI 57376u` → nothing; Shift+Home `CSI 1;2H`
+→ `CSI H` (`ESC O H` under application cursor keys); Ctrl+Delete `CSI 3;5~` → `CSI 3~`; Shift+F5
+`CSI 15;2~` → `CSI 15~`; Shift+Menu `CSI 29;2~` → `CSI 29~`. ANSI mode is unchanged.
+
+Changed asserted bytes (R2, `flag_two_without_flag_eight_reports_a_modified_repeat_but_no_release`,
+formerly `flag_two_reports_the_event_of_a_modified_enter_tab_backspace`): at flags 2 and 1|2,
+Shift+Enter release `CSI 13;2:3u` → nothing, Alt+Backspace release `CSI 127;3:3u` → nothing. R4:
+the VT52 control-key test now expects flags-0 bytes under any flags and level, and the VT52
+modifier-key test expects nothing (was `CSI 57441;2u` under flag 8).
+
+### 137 benchmark record
+
+Filled by 137.9 and 137.24.
+
+**137.9 baseline `before_137_phase2`** (2026-12-06, at `f6ac8199`, quiet slot granted by the
+orchestrator: Tasks 136 and 155 idle). Prebuilt `bench` binary
+(`cargo bench -p freminal-terminal-emulator --bench buffer_benches`, criterion's 10-sample
+config). Before each group: `uptime` load 2.0 and falling (1-minute), CPU PSI `some avg10=0.00`,
+`vmstat` 94–96% idle; heavy unrelated disk writes (about 0.7 GB/s `bo`) throughout, no CPU
+contention. A confirmation run against the baseline straight after stayed within ±3% on every
+ID.
+
+| Group              | ID             | Baseline (mean) | Confirmation run |
+| ------------------ | -------------- | --------------- | ---------------- |
+| `bench_encode_key` | `legacy_mix`   | 228.68 ns       | +2.6%            |
+| `bench_encode_key` | `kkp_mix`      | 276.75 ns       | +2.3%            |
+| `bench_encode_key` | `kkp_full_mix` | 1.2411 µs       | −1.8%            |
+| `bench_to_payload` | `legacy_mix`   | 121.07 ns       | −1.2%            |
+| `bench_to_payload` | `kkp_mix`      | 173.89 ns       | −0.2% (n.s.)     |
+
+`bench_to_payload` was retired at 137.23 with `TerminalInput::to_payload`; its baseline above
+stays as a record only. `bench_encode_key` measures the 137.7 adapter (lowering to `TerminalInput` plus `to_payload`,
+with the event text cloned into the meta), so its `legacy_mix` and `kkp_mix` sit above
+`bench_to_payload`'s over the same keys. 137.24 gates `bench_encode_key` at 5%.
+
+**Gate procedure (maintainer correction, 2026-12-06).** The hot-path gate is **5%, confirmed on
+a re-run**, not the 15% default: it applies to `bench_build_snapshot` (137.13) and
+`bench_encode_key` (137.24). An ID passes when it is within 5% on two clean runs. For the
+10-sample `dirty` IDs, whose confidence intervals are about ±15% wide, one pair does not
+decide: take two interleaved clean pairs (base binary, after binary, base, after). A `dirty` ID
+over 5% in both pairs is reported to the orchestrator with its intervals, not called either
+way.
+
+**137.13 baseline `before_137_13`** (2026-12-06, the prebuilt `fd237d8c` bench binary, saved
+before any 137.13 edit; quiet slot granted by the orchestrator with Task 136 paused). A first
+run began under residual load (1-minute load 16.6, CPU PSI `avg60` 6.85) and was discarded;
+the recorded run started at load 4.5 and falling, PSI `avg10` 0.00, `vmstat` 96% idle. Its
+means agree with the discarded run within ±3% on every ID except the 10-sample `dirty`
+variants, whose own confidence intervals are about ±15% wide.
+
+| ID                                                      | Baseline (mean) |
+| ------------------------------------------------------- | --------------- |
+| `build_snapshot_80x24_dirty`                            | 22.630 µs       |
+| `build_snapshot_80x24_clean`                            | 127.77 ns       |
+| `build_snapshot_80x24_partial_dirty`                    | 20.410 µs       |
+| `build_snapshot_80x24_dirty_cjk`                        | 24.100 µs       |
+| `build_snapshot_80x24_dirty_combining`                  | 20.818 µs       |
+| `build_snapshot_80x24_dirty_emoji_zwj_flags`            | 20.451 µs       |
+| `build_snapshot_80x24_dirty_mixed`                      | 29.089 µs       |
+| `snapshot_10k_scrollback_dirty`                         | 3.2996 ms       |
+| `snapshot_10k_scrollback_clean`                         | 127.77 ns       |
+| `bench_build_snapshot_command_blocks/clean/0`           | 130.21 ns       |
+| `bench_build_snapshot_command_blocks/text_change/0`     | 650.29 ns       |
+| `bench_build_snapshot_command_blocks/clean/500`         | 174.49 ns       |
+| `bench_build_snapshot_command_blocks/text_change/500`   | 2.3526 µs       |
+| `bench_build_snapshot_command_blocks/clean/10000`       | 800.31 ns       |
+| `bench_build_snapshot_command_blocks/text_change/10000` | 3.0439 µs       |
+
+**137.13 gate run** (2026-12-06, quiet slot granted by the orchestrator: Task 136 paused, Task
+154 writing contracts only). Two interleaved pairs from the worktree root: base binary
+`fd237d8c` saved `gate13_1`, after binary `98684fbc` compared against it, then the same with
+`gate13_2`. Before each run: 1-minute load 8.5 → 4.9 → 7.0 and falling from earlier work,
+CPU PSI `some avg10` 0.00–0.29, `vmstat` 95–96% idle (heavy unrelated disk writes as before).
+Change of the after binary against the base, criterion's interval `[low mean high]`:
+
+| ID                                 | Pair 1                        | Pair 2                         |
+| ---------------------------------- | ----------------------------- | ------------------------------ |
+| `80x24_dirty`                      | [−13.3% −4.7% +3.2%] n.s.     | [−11.9% −4.0% +3.6%] n.s.      |
+| `80x24_clean`                      | [+0.2% +0.8% +1.3%]           | [+0.6% +0.8% +1.0%]            |
+| `80x24_partial_dirty`              | [−9.5% +5.2% +21.9%] n.s.     | [−12.2% +2.2% +19.9%] n.s.     |
+| `80x24_dirty_cjk`                  | [−15.7% −1.2% +17.0%] n.s.    | [−16.7% −1.8% +15.9%] n.s.     |
+| `80x24_dirty_combining`            | [−8.8% +7.7% +29.4%] n.s.     | [−23.9% −6.3% +10.0%] n.s.     |
+| `80x24_dirty_emoji_zwj_flags`      | [−12.3% +4.6% +24.1%] n.s.    | [−14.3% +2.5% +23.0%] n.s.     |
+| `80x24_dirty_mixed`                | [−11.6% +3.3% +20.3%] n.s.    | [−9.2% +3.5% +17.9%] n.s.      |
+| `snapshot_10k_scrollback_dirty`    | **[+7.5% +10.1% +13.5%]**     | **[+3.9% +8.0% +12.0%]**       |
+| `snapshot_10k_scrollback_clean`    | [−0.2% +0.2% +0.6%] n.s.      | [−1.2% −0.8% −0.4%]            |
+| `command_blocks/clean/0`           | [−3.1% −2.8% −2.5%]           | [−0.7% −0.2% +0.2%] n.s.       |
+| `command_blocks/text_change/0`     | **[+14.8% +15.1% +15.4%]**    | **[+14.0% +14.3% +14.5%]**     |
+| `command_blocks/clean/500`         | [−4.3% −3.7% −3.0%]           | [−0.9% −0.1% +0.8%] n.s.       |
+| `command_blocks/text_change/500`   | **[+4.9% +5.6% +6.2%]**       | **[+6.4% +8.2% +11.2%]**       |
+| `command_blocks/clean/10000`       | [−1.4% −0.9% −0.2%]           | [+1.3% +1.7% +2.2%]            |
+| `command_blocks/text_change/10000` | [+1.1% +2.3% +3.2%]           | [+4.4% +4.9% +5.2%]            |
+
+**Result: the 5% gate fails.** Three IDs are over 5% in both pairs with tight intervals:
+`command_blocks/text_change/0` (+15.1%, +14.3%; 650 → 750 ns), `snapshot_10k_scrollback_dirty`
+(+10.1%, +8.0%) and `command_blocks/text_change/500` (+5.6%, +8.2%). No 10-sample `dirty`
+80x24 ID is over 5% in both pairs. Stopped and reported to the orchestrator; 137.14 has not
+started. The cause is not yet profiled: the only snapshot change is one `Copy` field read
+through a `const fn` accessor in `collect_mode_fields`, so struct layout or code placement is
+the first suspect.
+
+**137.13 gate re-run after 137.C9** (2026-12-06, quiet slot granted: Tasks 136 and 154 paused).
+Two interleaved pairs, base binary `fd237d8c` (`regate13_1`, `regate13_2`) against `417ebd95`.
+Before each run: 1-minute load 13.2 → 8.2 → 5.6 → 5.6, falling; CPU PSI `some avg10`
+0.04–0.63; `vmstat` 94–96% idle, except one sample of 79% idle (18% user) at the start of
+pair 2's base run, so pair 2's base may be slowed and its "after" deltas biased faster.
+
+| ID                                 | Pair 1                      | Pair 2                       |
+| ---------------------------------- | --------------------------- | ---------------------------- |
+| `80x24_dirty`                      | [−5.9% +2.3% +12.3%] n.s.   | [−13.1% −3.5% +6.4%] n.s.    |
+| `80x24_clean`                      | [−2.2% −1.5% −0.7%]         | [−0.5% +0.3% +0.9%] n.s.     |
+| `80x24_partial_dirty`              | [−16.0% −1.5% +16.0%] n.s.  | [−9.3% +5.3% +22.5%] n.s.    |
+| `80x24_dirty_cjk`                  | [−16.1% −0.9% +18.7%] n.s.  | [−7.3% +8.4% +26.7%] n.s.    |
+| `80x24_dirty_combining`            | [−14.2% +6.7% +31.3%] n.s.  | [−3.8% +16.5% +41.0%] n.s.   |
+| `80x24_dirty_emoji_zwj_flags`      | [−19.0% −2.7% +15.7%] n.s.  | [−4.5% +13.3% +35.6%] n.s.   |
+| `80x24_dirty_mixed`                | [−15.2% −3.0% +11.8%] n.s.  | [−21.2% −8.3% +5.7%] n.s.    |
+| `snapshot_10k_scrollback_dirty`    | [−0.4% +0.8% +2.1%] n.s.    | [−27.7% −17.1% −6.0%]        |
+| `snapshot_10k_scrollback_clean`    | [−0.1% +0.4% +0.8%] n.s.    | [−3.6% −2.9% −2.3%]          |
+| `command_blocks/clean/0`           | [−1.5% −1.1% −0.8%]         | [−0.6% −0.3% −0.0%] n.s.     |
+| `command_blocks/text_change/0`     | [−5.0% −4.6% −4.1%]         | [−2.9% −2.2% −1.5%]          |
+| `command_blocks/clean/500`         | [−7.9% −7.5% −7.1%]         | [−3.4% −2.8% −2.1%]          |
+| `command_blocks/text_change/500`   | [−0.5% +0.0% +0.4%] n.s.    | [−4.2% −3.3% −2.2%]          |
+| `command_blocks/clean/10000`       | [−4.2% −3.9% −3.5%]         | [−2.1% −1.8% −1.5%]          |
+| `command_blocks/text_change/10000` | [−3.8% −3.4% −3.0%]         | [−0.3% −0.1% +0.2%] n.s.     |
+
+**Result.** The three IDs that failed are fixed: `command_blocks/text_change/0` −4.6% / −2.2%,
+`snapshot_10k_scrollback_dirty` +0.8% (n.s.) / −17.1% (disturbed pair), and
+`command_blocks/text_change/500` +0.0% / −3.3%. Every tight-interval ID is within 5% in both
+pairs. One 10-sample `dirty` ID has its mean over 5% in both pairs and is reported to the
+orchestrator with its intervals, not called (gate procedure): `80x24_dirty_combining`, +6.7%
+[−14.2%, +31.3%] and +16.5% [−3.8%, +41.0%], neither significant. `dirty_emoji_zwj_flags`
+(+13.3%) and `dirty_cjk` (+8.4%) are over 5% in pair 2 only.
+
+**Methodology change for `bench_build_snapshot` (maintainer ruling, 2026-12-06).** The
+`dirty` intervals of about ±15–20% in every 10-sample figure above were not random noise.
+criterion's saved samples show the per-iteration time climbing with the iterations per
+sample, because `iter_batched(…, BatchSize::SmallInput)` holds a batch of freshly set-up
+emulators alive together and the batch grows with the iteration count (colder caches and TLB
+in later samples). Per-iteration µs by sample, `regate13_1`:
+
+| ID                      | 1    | 2    | 3    | 4    | 5    | 6    | 7    | 8    | 9    | 10   |
+| ----------------------- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- | ---- |
+| `80x24_dirty`           | 16.5 | 15.7 | 19.9 | 21.5 | 23.1 | 22.5 | 22.5 | 21.9 | 22.3 | 22.2 |
+| `80x24_dirty_combining` | 11.8 | 11.1 | 13.7 | 16.2 | 16.7 | 18.3 | 19.2 | 19.9 | 20.1 | 20.3 |
+| `80x24_partial_dirty`   | 10.4 | 16.0 | 18.5 | 20.0 | 21.2 | 22.6 | 20.1 | 20.5 | 20.6 | 20.8 |
+
+The per-sample coefficient of variation was 12–24% for these IDs and about 1% for
+`80x24_clean` (`iter`, no batch) and `snapshot_10k_scrollback_dirty` (`LargeInput`).
+Change, applied identically to HEAD and to a `/tmp` `git archive` export of `fd237d8c`:
+
+- the seven `iter_batched` IDs of `bench_build_snapshot` (`dirty`, `partial_dirty` and the
+  five `dirty_*`) use `BatchSize::PerIteration`, so each timed call runs right after its own
+  setup with one emulator alive (timer overhead is tens of ns against about 20 µs);
+- the group uses `sample_size(100)` and `measurement_time(5 s)`; the rest of the file keeps
+  its 10-sample, 2-second configuration.
+
+Figures for these IDs recorded before this change (the 137.13 baseline and both gate runs)
+do not carry across: the IDs now measure one warm emulator rather than one among many. The
+edit also serves 137.24 and Task 136's 136.20.
+
+**137.13 gate under the new method** (2026-12-06; quiet slot granted, Tasks 136 and 154 paused).
+Base: the `fd237d8c` export with the bench edit; after: `039efb19` (HEAD, with 137.C9). Two
+interleaved pairs of the `bench_build_snapshot` group (`pi13_1`, `pi13_2`), about 43 s per run.
+`uptime`, CPU PSI and `vmstat` were logged before and after every run: 1-minute load 7.1 → 3.5
+and falling, PSI `some avg10` 0.00–0.54, 94–96% idle in every before- and after-state except a
+single 83%-idle sample just before pair 2's base run started; no after-state showed contention,
+so no run was marked contaminated. Per-sample spread is now 0.7–4.0% (it was 12–24%).
+
+| ID                            | After, pair 1 | Change, pair 1         | Change, pair 2         |
+| ----------------------------- | ------------- | ---------------------- | ---------------------- |
+| `80x24_dirty`                 | 12.302 µs     | [−13.2% −12.4% −11.8%] | [−12.1% −11.8% −11.5%] |
+| `80x24_clean`                 | 126.86 ns     | [−2.8% −2.6% −2.3%]    | [−1.3% −1.0% −0.7%]    |
+| `80x24_partial_dirty`         | 5.8154 µs     | [−10.9% −10.1% −9.4%]  | [−6.3% −5.6% −4.8%]    |
+| `80x24_dirty_cjk`             | 11.715 µs     | [−1.8% −1.4% −1.0%]    | [−4.1% −3.7% −3.2%]    |
+| `80x24_dirty_combining`       | 9.0857 µs     | [−5.2% −4.6% −4.0%]    | [−7.2% −6.7% −6.3%]    |
+| `80x24_dirty_emoji_zwj_flags` | 9.6942 µs     | [−2.2% −1.9% −1.5%]    | [−6.1% −5.7% −5.3%]    |
+| `80x24_dirty_mixed`           | 13.456 µs     | [−4.2% −4.0% −3.8%]    | [−4.0% −3.4% −2.6%]    |
+
+**Result: the 137.13 gate passes.** Every ID is faster than the base in both pairs, with
+intervals under ±1%. The size of the speed-up (−12% on `80x24_dirty`, where 137.13 and 137.C9
+change nothing that is timed) says code placement still moves these IDs by several percent
+in either direction; it is recorded, not claimed as an improvement.
+
+**137.24 gate** (2026-12-07; quiet slot granted, Task 136 idle and Task 158 paused). Base: a
+`/tmp` export of `f6ac8199` (the `before_137_phase2` commit, the 137.7 adapter); after: HEAD
+`84ef1a6b` (the native encoder); the `bench_encode_key` event lists are identical in both. Two
+interleaved pairs (`g24_1`, `g24_2`), `uptime`, CPU PSI and `vmstat` logged before and after
+each run: 1-minute load 3.5 → 2.8 and falling, PSI `some avg10` 0.00–0.12, 96–97% idle in every
+after-state (one 85%-idle sample just before pair 2's HEAD run; its after-state was clean). The
+base runs reproduce the 137.9 baseline (228.8 / 283.7 / 1210 ns against 228.7 / 276.8 /
+1241 ns).
+
+| ID             | After, pair 1 | Change, pair 1         | Change, pair 2         |
+| -------------- | ------------- | ---------------------- | ---------------------- |
+| `legacy_mix`   | 175.31 ns     | [−24.6% −23.9% −23.4%] | [−23.3% −22.9% −22.5%] |
+| `kkp_mix`      | 196.72 ns     | [−31.1% −30.4% −29.8%] | [−30.1% −29.9% −29.7%] |
+| `kkp_full_mix` | 643.81 ns     | [−47.2% −46.9% −46.7%] | [−46.0% −45.8% −45.6%] |
+
+**Result: the 137.24 gate passes.** Every ID is faster than the adapter baseline in both pairs,
+with intervals under ±0.6%.
 
 ## Task 152 — macOS Option as Alt & Per-Side Alt (stub, v0.13.1)
 
@@ -8148,7 +10030,8 @@ run; the maintainer runs it before merge.**
   as no match for `Left` and `Right`.
 - **Verification:** a tracker test with that `ModifiersChanged` input on macOS.
 - **Scheduling:** Task 137 Phase 2 (`task-137/keyboard-encoder`), with 137.C4 and B14, the
-  other side-tracker rules. It is outside 152's file scope.
+  other side-tracker rules. It is outside 152's file scope. Placed in 137.6.
+- **Done** in 137.6.
 
 #### 152.C2 — Docs describe the macOS behaviour before it is verified
 
@@ -8465,7 +10348,8 @@ Same procedure. The quiet test passed before every side (PSI some avg10 0.00, id
   `PaneRenderCache::previous_cursor_quad` and `last_frame_cursor_damage`. Do not extract a
   helper only to make a test possible (`freminal-extend-or-extract`).
 - Verification: tests that fail if any arm records the wrong quad, through `show()` itself.
-- Scheduled: Task 137 Phase 2, with 137.C5 (one GUI frame-path harness).
+- Scheduled: Task 137 Phase 2, with 137.C5 (one GUI frame-path harness). Placed in 137.5.
+- Done in 137.5 (`show_frame_tests` in `widget.rs`).
 
 **Out of scope.** Presenting several rects instead of one bounding box
 (`PresentRegion::Region` is a single `DamageRect`). That is measured in Task 156.
@@ -8495,6 +10379,29 @@ lands in the **same commit** as its flag. A key without its flag makes every lau
 - Whether `--app-id` applies to every window the process opens, or only the first.
   Decided: every window of that process, since a launcher-opened app is one window group.
 
+**Rulings at task start (2026-12-06; A and scope by the orchestrator, B–D by the maintainer).**
+
+- A. The Settings window keeps the app ID `freminal-settings` whatever `--app-id` says; it is
+  not a terminal window, and compositor rules written for it keep working.
+- B. A held pane closes on any key or paste that would be sent to the program. freminal's own
+  bindings (copy, scroll, search, new tab, ...) keep working on a held pane.
+- C. `--hold` applies only to the pane(s) running the command given on the command line; with
+  no command, the first shell pane is held. Later tabs and panes behave normally.
+- D. The line reads `[process exited with status N]`; a signal death reads
+  `[process exited with signal SIGTERM]` (the signal's name); Windows shows the exit code;
+  `[process exited]` when the status is unknown. It is dimmed with ordinary SGR written into
+  the emulator's input stream on the PTY thread. It is local output: nothing is sent to the
+  PTY.
+- Desktop keys: `X-TerminalArgAppId=--app-id` and `X-TerminalArgHold=--hold`. A key value not
+  ending in `=` takes its value as a separate argument (xdg-terminal-exec spec), and launchers
+  place options before `-e`; parse tests cover `--app-id <id>`, `--app-id=<id>` and that order.
+- Scope additions. 154.1 also covers every terminal-window creation site
+  (`freminal/src/gui/tab_spawning.rs`, `layout_ops.rs`, `app_impl.rs`), with one function
+  supplying the app ID (fallback `freminal`) and no config field. 154.2 also covers
+  `freminal-terminal-emulator/src/io/pty.rs` (carrying the exit status), the pane-death signal
+  (a named enum, not a bool) and the GUI key and paste dispatch files named in its contract.
+  `freminal-architecture` holds: the PTY thread owns the emulator, the GUI decides closing.
+
 ### Subtasks (Task 154)
 
 Verification, prohibitions and stop condition are as for Task 134's subtasks. Branch
@@ -8509,14 +10416,240 @@ What: the flag sets the Wayland `app_id` / X11 `WM_CLASS` (no-op on other platfo
 `WindowConfig::app_id`; the desktop key lands in the same commit. Parse tests, including the
 xdg-terminal-exec argument order.
 
+Done (2026-12-06): `Args::app_id` / `window_app_id()` (fallback `DEFAULT_APP_ID`, also for an
+empty value) feeds every terminal-window `WindowConfig`; Settings keeps `freminal-settings`.
+`desktop-file-validate` is not in the dev shell, so the entry was not machine-validated.
+
+#### 154.1b — Only the startup pane runs the command-line command
+
+Added 2026-12-06 (maintainer, option 2), before 154.2. Recon for 154.2 found that
+`TerminalEmulator::new` (`freminal-terminal-emulator/src/interface.rs`) reads `args.command`
+on **every** spawn, and every spawn site passes `&self.args`: after `freminal btop`, a new tab,
+a split, New Window and every layout leaf run `btop` again, ignoring `--shell`, the config
+shell and a layout leaf's `shell`. kitty and Alacritty open the normal shell there. Ruling C
+(`--hold` holds only the command's pane) is not well-defined until this is fixed.
+
+Scope:
+
+- `freminal-terminal-emulator/src/io/pane_spawn_env.rs` (the new type lives beside
+  `PaneSpawnEnv`, whose doc it changes) and `freminal-terminal-emulator/src/interface.rs`
+  (`TerminalEmulator::new` and its tests).
+- `freminal/src/gui/pty.rs` (`PtyTabConfig`, `spawn_pty_tab`), `freminal/src/gui/tab_spawning.rs`
+  (`spawn_new_tab`, `spawn_split_pane`, `spawn_pane_from_leaf`), `freminal/src/gui/layout_ops.rs`,
+  `freminal/src/gui/app_impl.rs` (the subsequent-window spawn and
+  `create_first_window_with_default_pty`, `resolve_startup_layout_or_session`),
+  `freminal/src/gui/session.rs` (`will_layout_or_restore_apply`).
+- Every other caller of `TerminalEmulator::new` / `spawn_pty_tab` that must compile (tests,
+  benches, fuzz targets), changed mechanically.
+- `README.md` ("Command line"), and tests.
+
+What:
+
+- A named enum `PaneProgram<'a>` (`Shell` / `Command(&'a [String])`) is a field of
+  `PaneSpawnEnv`. `TerminalEmulator::new` runs the command only for `Command`; for `Shell` it
+  uses the pane's shell override, then `--shell`, then the default, exactly as a no-command
+  launch does today. `args.command` is no longer read by `TerminalEmulator::new`.
+- `PtyTabConfig` carries the `PaneProgram`. `create_first_window_with_default_pty` passes
+  `Command(&args.command)` when the command line gave one; every other spawn site passes
+  `Shell`: new tab, split, New Window (the subsequent-window spawn), a layout loaded from the
+  menu, and session restore.
+- Startup `--layout` leaves follow rule (a) below (ruled). If the startup layout fails to
+  resolve and the default first pane is spawned instead, that pane is `Shell` when `--layout`
+  was given (its trailing arguments are layout positionals, not a command).
+- README: one sentence under "Command line" that a command runs only in the first pane; new
+  tabs, splits and windows open your shell; and the `--layout` positionals. The user-visible
+  changes go in "Release-notes material (Task 154)" below.
+
+Tests: `TerminalEmulator::new` (or the helper that derives the program) picks the command for
+`Command` and the shell chain for `Shell`, including a shell override and `--shell` with a
+command line present; each GUI spawn path passes the expected `PaneProgram` (asserted on the
+value handed to `spawn_pty_tab`, through a pure helper per path if the spawn itself needs a
+real PTY: the helpers must be the code the spawn path calls, not a test-only copy).
+
+Done (2026-12-06): `PaneProgram` in `PaneSpawnEnv`; `Args::startup_command` /
+`layout_positionals` are the one answer to "is there a command" (startup pane program,
+`startup_source`, auto-save, initial cwd, the `--shell` warning in `main.rs`, added to scope at
+review); `StartupSource` decides layout / restore / default pane; 154.C1 fixed.
+
+**Layout positionals (154.1b; ruled (a) by the maintainer, 2026-12-06).** The positional arguments after
+`--layout` are documented as layout positionals `$1`, `$2` (`Documents/LAYOUT_FORMAT.md`,
+"Substitution Forms", and the `--layout` doc in `freminal-common/src/args.rs`). The code does
+not do that: clap puts them in `args.command`, so `freminal --layout dev ~/proj` runs
+`~/proj` as the program in every leaf, and `$1` is built only from `--var` values without `=`
+(`resolve_startup_layout_or_session`, `freminal/src/gui/app_impl.rs`). That is 154.C1.
+
+- Rule (a), ruled: with `--layout`, the startup leaves never get the command-line command.
+  Each leaf runs its own `shell` (or the shell chain) and its `command` is typed into it, as
+  `LAYOUT_FORMAT.md` defines; the trailing positionals become `$1`, `$2` (fixing 154.C1 in
+  this subtask, `app_impl.rs`, with the `args.rs` doc kept accurate). This aligns the code with
+  `LAYOUT_FORMAT.md` and the `--layout` help text. `--layout` with `-e` is a parse error with a
+  clear message (a parse test), since a layout has no single command pane.
+- Rule (b), not taken: keep today's code semantics for startup leaves.
+
+Under (a), 154.2's "first shell pane" with `--layout` is the first pane of the first tab of
+the first window.
+
+**A command with only `[startup] layout` configured (ruled by the maintainer, 2026-12-06).**
+Today `will_layout_or_restore_apply` (`freminal/src/gui/session.rs`) applies a configured
+`startup.layout` even when a command is given, and every leaf runs the command. Ruled: a
+command-line command skips the configured `startup.layout`, exactly as it already skips session
+restore, so `freminal -e btop` opens btop alone in the default first pane; an explicit
+`--layout` keeps rule (a). `session.rs` (`will_layout_or_restore_apply`) and
+`resolve_startup_layout_or_session` (`app_impl.rs`) implement it, with tests for: command plus
+config layout (layout skipped, command pane), `--layout` plus positionals (layout applied,
+positionals as `$1`), and no command (config layout applied). The fallback addition above (a
+failed startup `--layout` opens the default pane with the shell) was accepted the same day.
+
+**Release-notes material (Task 154).** Collected for the final PR description (there is no
+release-notes file; GitHub generates release notes from pull-request titles).
+
+- `--app-id <ID>` sets the Wayland `app_id` / X11 `WM_CLASS` of every terminal window (the
+  Settings window keeps `freminal-settings`); the desktop entry declares
+  `X-TerminalArgAppId=--app-id` for xdg-terminal-exec launchers.
+- A command given on the command line (`freminal btop`, `freminal -e btop`) now runs only in
+  the first pane. New tabs, splits and windows open your shell (honouring `--shell` and the
+  config) instead of running the command again.
+- `--layout <name> a b` now passes `a`, `b` to the layout as `$1`, `$2`, as documented, instead
+  of running `a` as the program in every pane. `--layout` together with `-e` is an error.
+- A command on the command line skips a configured `[startup] layout`, as it already skipped
+  session restore: `freminal -e btop` opens btop alone instead of running btop in every pane of
+  the configured layout.
+- `--hold` keeps the first pane open after its program exits (the command, or the shell or
+  the first layout pane when there is no command), with its output and a dim
+  `[process exited with status N]` line; any key or paste that would go to the program closes
+  it, while freminal's shortcuts, selection and scrollback keep working. The desktop entry
+  declares `X-TerminalArgHold=--hold`.
+- `--layout <name> a b` now auto-saves the session like `--layout <name>` (the trailing
+  arguments used to be mistaken for a command, which skipped auto-save).
+- A `--var` value without `=` is ignored; it no longer becomes the layout's `$1` (that path was
+  undocumented; use trailing arguments after `--layout`).
+
 #### 154.2 — `--hold` with `X-TerminalArgHold`
 
-Scope: `args.rs`, the pane-death path (`freminal/src/gui/pty.rs` and the GUI code that closes
-a dead pane), the desktop file and flake, the README, and tests.
+Scope (widened by the rulings above):
 
-What: with `--hold`, a pane whose child exits stays open with its output, as decided above;
-the desktop key lands in the same commit. Tests: a held pane survives child exit and closes on
-the decided key; without `--hold`, behaviour is unchanged.
+- `freminal-common/src/args.rs` and `freminal-common/tests/arg_tests.rs` (`--hold`).
+- `portable-pty/src/lib.rs` (`ExitStatus::signal_number`, with tests) and
+  `freminal-terminal-emulator/Cargo.toml` (nix `signal` feature, `cfg(unix)` table).
+- `freminal-terminal-emulator/src/io/pty.rs`: the child watcher sends portable-pty's
+  `ExitStatus` instead of `()`; `RunTerminalResult`, `FreminalPtyInputOutput` and
+  `TerminalEmulator::child_exit_rx` (`interface.rs`) carry it; their tests (`SpawnedChild`,
+  `kill_and_reap`, the headless test) follow.
+- `freminal/src/gui/pty.rs`: `PtyTabConfig` gains the hold choice; `spawn_pty_consumer_thread`
+  child-exit and read-closed arms; the `pty_dead` channel carries a named enum.
+- `freminal/src/gui/panes/mod.rs` (`Pane`, `from_channels`) and every `Pane { .. }` fixture
+  (`panes/mod.rs` tests, `tabs.rs`, `test_support.rs`, `app_impl/window_bench.rs`,
+  `frame_drain.rs`, `actions.rs`, `freminal/benches/pane_resolution_bench.rs`).
+- `freminal/src/gui/frame_drain.rs` (`process_dead_panes`).
+- Send paths that close a held pane instead of sending: `freminal/src/gui/input.rs` (typed key
+  sends, the raw-key drain, the kitty key-release send, `send_mouse_report`),
+  `freminal/src/gui/actions.rs` (`send_paste_to_pane_ref`), `freminal/src/gui/terminal/widget.rs`
+  (`handle_file_drop`), `freminal/src/gui/command_history.rs`, and the dispatch in
+  `freminal/src/gui/app_impl.rs` that applies the close.
+- `freminal/src/gui/app_impl.rs` / `tab_spawning.rs` only to pass the hold choice to the startup
+  pane (the same sites 154.1b changes).
+- `assets/freminal.desktop`, `flake.nix` (`X-TerminalArgHold=--hold`, same commit), `README.md`.
+
+What:
+
+- `--hold` (bool flag in `Args`; clap bool is the TOML/CLI-toggle exception) maps to a named
+  enum `PaneExitPolicy` (`Close` / `Hold`) passed to the startup pane(s) only (ruling C): the
+  pane running the command-line command, or with no command the first shell pane. Every other
+  spawn passes `Close`.
+- Child exit on a `Hold` pane: the PTY thread drains output as today (200 ms), then feeds the
+  emulator, locally (never the PTY), `\r\n` + SGR 2 + the line from ruling D + SGR 0. The
+  status comes from the watcher's `ExitStatus`: `[process exited with status N]` for an exit
+  code; `[process exited with signal NAME]` for a signal; `[process exited]` when unknown.
+  The vendored portable-pty keeps only the `strsignal` description ("Terminated"), not the
+  number, and its Unix child hides the raw `std::process::ExitStatus`. The contract therefore
+  adds (approved 2026-12-06; minimal and tested) `ExitStatus::signal_number() -> Option<i32>`
+  to `portable-pty/src/lib.rs` (set in the Unix `From` impl, `None` elsewhere) and resolves
+  the name with `nix::sys::signal::Signal::try_from(n).as_str()` ("SIGTERM"), adding nix's
+  `signal` feature to the `cfg(unix)` target dependency table of
+  `freminal-terminal-emulator/Cargo.toml` (Windows must not pull nix; `cargo machete` and
+  `cargo xtask check-windows` verify). A number nix does not name prints as `signal N`.
+  When the read
+  channel closes before the child-exit message, the thread waits a bounded time for the status
+  (falling back to "unknown"). It posts a snapshot, signals the GUI `PaneDeath::Held`, replaces
+  the two exhausted receivers with `crossbeam_channel::never()` and keeps serving `input_rx`
+  (resize, scroll, theme, search, selection) until the input channel closes. `Close` panes
+  behave exactly as today (`PaneDeath::Closed`).
+- GUI: `process_dead_panes` closes on `Closed`; on `Held` it marks the pane held (a named enum
+  on `Pane`) and leaves it open. On a held pane, any key, text or paste that would be sent to
+  the program closes the pane instead of being sent; freminal's bindings (copy, scroll, search,
+  new tab, ...) are matched first and keep working. Mouse reports and focus events for a held
+  pane are dropped without closing it. Closing reuses the existing pane-close path (last pane
+  closes the tab, last tab closes the window).
+- Desktop key and README row land in the same commit.
+
+Tests: the status-line formatter (code, signal, unknown); a consumer-thread test with a
+`Hold` policy and a fake child-exit status shows the line in the snapshot, the thread still
+answers a resize afterwards, and `PaneDeath::Held` is signalled; with `Close` the old sequence
+is unchanged; the GUI gate closes a held pane on a typed key and a paste, keeps a bound action
+working, and drops a mouse report without closing; `--hold` parse tests including the
+xdg-terminal-exec order; without `--hold` behaviour is unchanged.
+
+Done (2026-12-06): `ChildExitStatus` (watcher -> consumer thread, `signal_number` in
+portable-pty, nix `signal` unix-only), `PaneExitPolicy` / `PaneDeath` / `PaneLife` with one
+gate (`PaneLife::gate_input`); the held pane is the first pane of the first tab of the startup
+window whatever the startup source. Review fixes: close requests a follow-up frame; the status
+line resets SGR and charset (CAN, SGR 0, `ESC ( B`, SI) before SGR 2; a held pane's mouse
+tracking is treated as off (local selection works); alternate-screen wheel arrows are dropped
+on a held pane without closing it. A program that exits on the alternate screen leaves it
+shown: that is the final output the maintainer decision keeps.
+Benchmarks (orchestrator ruling, 2026-12-06): no capture. The changed code runs per user
+input event (keys and pastes on the GUI side, one match guard per input event on the PTY
+thread) and once per child exit, not per byte or per frame, and no `freminal-bench-table` id
+exercises it; neighbouring ids would only measure unchanged code.
+
+#### 154.3 — Final-review fixes
+
+The branch review (2026-12-06) found no blocking defects and 14 should-fix items and nits,
+all fixed here:
+
+- R1/R2: a held pane's keyboard protocol is treated as legacy (kitty flags 0), as its mouse
+  tracking is treated as off, so key releases and modifier-only presses produce no bytes and
+  cannot close it before a shortcut completes.
+- R3: a held pane's reaped `child_pid` is cleared, so new tabs, splits and session saves never
+  read `/proc/<pid>/cwd` of a reused PID.
+- R4: each spawn path takes its program and exit policy from one pure function keyed by a
+  spawn-site enum, tested per site.
+- R5: a write to a PTY whose child has ended (in-band resize, theme reports) does not log at
+  error level on every write.
+- R6–R8: comments and tests: recording logs the gesture; broadcast into a held pane is dropped
+  without closing it; file drop, history submit and the immediate motion report are tested.
+- R9, R13, R14: documented limits (the read-closed-first test's timing; a failed first layout
+  tab holds nothing; a child that closes its PTY but keeps running shows `[process exited]`).
+- R10, R11: `[COMMAND]` help mentions `--hold`; release-notes material corrected.
+- R12: the exit types and helpers move from `gui/pty.rs` to `gui/pane_exit.rs`.
+
+Re-review of 154.3 (2026-12-06): no blocking or should-fix findings; nits N1 (spawn-site items
+`pub(crate)`), N2 (spawn-site half split into `gui/pane_spawn_site.rs`), N4 (`process_pty_write`
+tested with a failing writer; the held pane's single error line documented) and N5 (no bare
+`bool` test-helper parameters) fixed in a follow-up commit; N3 is 154.C2.
+
+#### 154.C2 — No test that each spawn site passes the right site
+
+Surface: 154.3 re-review (N3). Impact: `pane_spawn_choice` is tested per `PaneSpawnSite`, but a
+call site passing the wrong constant (for example `Startup` where `NewTab` belongs) would make a
+new tab run the command-line command or be held, and no test would catch it. Every site was
+checked by hand at review (`NewWindow` app_impl, `Startup` app_impl, `NewTab` / `Split` / leaf
+tab_spawning, `LayoutPane` layout_ops, `StartupLayoutFirstPane` via `layout_first_pane_site`).
+Scope of fix: the GUI spawn entry points. Approach: per-site tests that each entry point hands
+`spawn_pty_tab` the right site and program. Verification: each test fails when its site's
+constant is changed. Scheduled: Task 158, which reworks these same spawn paths (startup sizing
+of every tab's panes): add the per-site tests while those paths are being reworked; use the
+137.5 `ShowHarness` or a spawn seam if a real PTY spawn is not viable.
+
+#### 154.C1 — `--layout` positionals become the command (pre-existing)
+
+Surface: 154.2 recon (2026-12-06). Impact: `freminal --layout dev ~/proj` runs `~/proj` as the
+program in every layout leaf and leaves `$1` empty, contrary to `LAYOUT_FORMAT.md` and the
+`--layout` help text. Scope of fix: `freminal/src/gui/app_impl.rs`
+(`resolve_startup_layout_or_session` positionals), `freminal-common/src/args.rs`. Approach:
+with `--layout`, trailing positionals feed `apply_variables` and are not a command.
+Verification: a test that `--layout x a b` yields positionals `[a, b]` and no command, and that
+the layout's `$1` resolves to `a`. Scheduling: fixed in 154.1b (rule (a) ruled).
 
 ## Task 155 — Every display change repaints promptly (issue #570 and audit)
 
@@ -8562,6 +10695,101 @@ today, gap yes/no, worst-case delay) and, if the gaps share a cause, a proposed 
 frame) in place of per-call-site patches. `freminal-extend-or-extract` applies to that choice.
 Stop: report the table and the proposal to the orchestrator before any fix.
 
+**Findings (2026-12-06, five read-only audits; the lead re-checked the rows marked †).**
+File references are to `46a0c1b7`. `EL` = `freminal-windowing/src/event_loop.rs`,
+`AI` = `freminal/src/gui/app_impl.rs`, `SD` = `freminal/src/gui/settings_dispatch.rs`,
+`W` = `freminal/src/gui/terminal/widget.rs`.
+
+How frames get scheduled today:
+
+- Each window has one deadline slot, `repaint_at` (EL). `RedrawRequested` clears it, then
+  sets egui's delay (floored to 16 ms), then runs the queued `WindowHandle` ops: a
+  `request_repaint_after` is min-merged into that slot. A later deadline is lost whenever
+  an earlier frame runs first.
+- A frame that consumed egui input gets two follow-up frames from egui: the input frame
+  reports zero delay and so does the next one. †Confirmed against egui 0.37.0 with a
+  standalone probe (key frame `0`, next `0`, then `MAX`). Every key and menu action is
+  dispatched after the terminal and chrome are drawn and damage is staged (deferred
+  actions at AI:3793), so these actions are shown only by that implicit follow-up. No
+  freminal code requests it.
+- `effective_repaint_delay` (EL:149) replaces egui's zero with the app's own delay (the
+  500 ms cursor blink), or a 500 ms fallback, when `suppressed_pointer_since_last_frame`
+  is set. †EL:853 _assigns_ that flag (`= !schedule_repaint`) on every pointer event, so a
+  suppressed `CursorMoved` arriving after a key press and before its frame re-sets it,
+  and the key's follow-up frame becomes 500 ms. This is the only code path found that
+  gives the "up to half a second" of #570.
+- The cursor-blink wake exists only for a visible blinking cursor in the active pane of a
+  focused window (AI:3153-3210). Every "until the next unrelated frame" below is
+  therefore unbounded for an unfocused window, a hidden cursor or blink off.
+
+| ID  | Path                                                                                                                                                                       | What changes on screen                  | How a frame is scheduled today                                                                                                                                          | Gap               | Worst-case delay                                       |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------ |
+| R1  | Zoom keys (Ctrl `+` / `-` / `0`): `apply_zoom` (`actions.rs:145`) †                                                                                                        | Font size; then PTY resize              | Applied post-draw at AI:3793; no request. Relies on egui's follow-up, which R2 can turn into 500 ms. The follow-up frame does present it (`ChangedRows::All`)           | yes               | 16 ms normally; 500 ms under R2                        |
+| R2  | Suppression-flag overwrite (EL:853) †                                                                                                                                      | Anything shown by an input follow-up    | Any key/click follow-up is replaced by the app delay or 500 ms fallback                                                                                                 | yes               | 500 ms                                                 |
+| R3  | Every other deferred key action (tabs, panes, broadcast, search open, palette, settings)                                                                                   | Tab bar, layout, overlays               | Same as R1: post-draw at AI:3793, implicit follow-up only                                                                                                               | yes (via R2)      | 16 ms; 500 ms under R2                                 |
+| R4  | Post-draw drains: paste dialog (AI:3801), close pane (3817), focus move (3823), click-to-focus (3090-3114), layout load (4285)                                             | Dialog, pane set, active border         | Implicit follow-up only                                                                                                                                                 | yes (via R2)      | 16 ms; 500 ms under R2                                 |
+| R5  | Debounced font / background-image / shader preview (SD:879, 1044, 1140) †                                                                                                  | Font, image, shader in terminal windows | `request_repaint_after(settings window, 200 ms)` is min-merged away by the 16 ms follow-up, then lost (one slot). `tick_visual_preview_debounces` only polls            | yes               | Until another event reaches the Settings window        |
+| R6  | Toast pushed outside the window that shows it (Settings "Test Notification", "Test Paste" info/error toasts at SD:1267/1287/1308; a toast pushed in window A for window B) | Toast                                   | Shared `ToastStack`; `push_*` wakes no window                                                                                                                           | yes               | Unbounded                                              |
+| R7  | OSC 0/2 title on the tab label; bell dot on a background tab †                                                                                                             | Tab bar                                 | Window-command drain (AI:2101) runs after the tab bar is drawn (AI:1956). `tab_title_changed` makes that frame Full but stale; the next frame has no chrome signal      | yes + damage      | Unbounded (even a later frame may not present the bar) |
+| R8  | DEC ?2026 sync-update 200 ms timeout †                                                                                                                                     | Frozen display resumes                  | Checked only inside `build_snapshot` (`interface.rs:896`, `1162`); the PTY loop has no timer for it                                                                     | yes               | Unbounded while idle                                   |
+| R9  | `build_snapshot` time effects on a `NoRepaint` input (`pty.rs:1491-1507`)                                                                                                  | Sync resume (R8), progress expiry       | The snapshot is published with `request_repaint = false`                                                                                                                | yes               | Next unrelated frame                                   |
+| R10 | Shader hot-reload (AI:1759-1792); compile error from the paint callback (AI:1604)                                                                                          | Shader, error toast                     | mtime polled only on frames; other windows get `pending_shader` with no wake; the error is drained next frame with no wake                                              | yes               | Unbounded                                              |
+| R11 | Fold-placeholder hover †, gutter strip with no blocks, OSC 22 shape across panes                                                                                           | Hand cursor / pointer icon              | `pointer_motion_needs_repaint` (AI:1216, `pointer_motion.rs`) has no term for these, so the motion is suppressed                                                        | yes               | Unbounded (500 ms with blink)                          |
+| R12 | Search corpus refresh throttle (`view_state.rs:832-845`)                                                                                                                   | Matches for the last output             | A throttled request (< 250 ms) has no trailing wake                                                                                                                     | yes               | Unbounded while idle                                   |
+| R13 | Command-history seed loader thread (`shell_history.rs:486-520`)                                                                                                            | Palette entries                         | Publishes into an `ArcSwap` with no wake                                                                                                                                | yes (minor)       | Next keystroke                                         |
+| R14 | ReloadConfig while Settings is open (SD:462)                                                                                                                               | Settings draft                          | No request for the Settings window                                                                                                                                      | yes (minor)       | Next event on Settings                                 |
+| R15 | `ctx.request_repaint()` at AI:4026, AI:2505, W:3273, `osc99/glue.rs:743`                                                                                                   | GL retirement, OSC 99 work, scroll      | Zero delay, so substituted by 500 ms under R2's flag                                                                                                                    | yes (minor)       | 500 ms                                                 |
+| D1  | Background image opacity / fit mode (preview, Apply, Reload) †                                                                                                             | Image opacity, fit                      | Repaint requested, but `RenderState` copies them only inside a full rebuild (W:4035); not in `content_changed`; the pending path is consumed only in the paint callback | damage            | Until the pane's next full rebuild                     |
+| D2  | Layout-only config: tab bar Top/Bottom, `hide_menu_bar`, gutter on/off, `show_single_tab`, duration labels                                                                 | Chrome and terminal origin              | Repaint requested; no chrome signal for moved chrome rects; `dims_changed` needs a row/column change                                                                    | damage            | Until the next Full frame                              |
+| D3  | Closing the context menu, history palette, menu-bar dropdowns, tab rename editor                                                                                           | Popup disappears                        | Scheduled by the click; "overlay open" is a level, not a transition, and these are not in `DismissiblePresence`                                                         | damage (inferred) | Until the next Full frame                              |
+| D4  | REC indicator with the recording toast disabled; keyboard pane resize border; bell clear frame                                                                             | Menu bar dot, divider, last flash tint  | No chrome signal                                                                                                                                                        | damage (inferred) | Until the next Full frame                              |
+
+No gap (sample; all traced to code): focus in/out, resize, scale factor, occlusion and OS
+theme events (egui-winit reports `repaint: true`, EL:982; focus read live at AI:1801 †);
+scroll keys, clear scrollback, search next/prev, prev/next command (PTY `Repaint` events
+wake the GUI); folds, copy, Select All from the menu (applied before the draw); menu-bar
+zoom-pane, split and recording toggles (inside the menu closure); New Window / Quit All
+(drained at the end of the same frame); settings Apply / Cancel / Reload and every
+non-debounced preview (explicit `request_repaint_all_windows`); toasts pushed in the
+window's own frame (†`stack.show` returns 16 / 250 ms, AI:3975); OSC 99 expiry; progress
+expiry on an idle pane (†`pty.rs:1393-1465` re-arms for the exact deadline); PTY output,
+pointer shape, OSC 52, kitty images and animation, PTY death; cursor blink, text blink,
+bell flash, cursor trail, resize overlay, renderer retirement.
+
+**Plan premises the code contradicts.** There is no Ctrl + wheel zoom (the wheel handler
+ignores Ctrl, `terminal/input.rs:2754-2833`; the comment at W:5215 is stale) and no menu
+entry for font zoom (`menu.rs:539-560` is pane zoom). 155.2's "zoom from every entry point"
+test list names both.
+
+**Shared causes and proposed structural fix (`freminal-extend-or-extract`).** The gaps
+come from four causes, not from scattered call sites:
+
+1. _A change lands after the frame has drawn, and nothing requests the next frame_ (R1,
+   R3, R4, R10's error, R7). Proposal: give the post-draw stage of `update()` one owner of
+   "this frame changed displayable state after drawing". A small per-window
+   `FollowUpFrame` request (a named type, not a bool) set by the deferred-action dispatch
+   and the post-draw drains, turned into one explicit `WindowHandle::request_repaint` at
+   the end of `update()`. For R7, move the window-command drain ahead of the menu and tab
+   bar draw, so the frame that sees a new title draws it and signals it.
+2. _The windowing scheduler loses requests_ (R2, R5, R15). Proposal, in `freminal-windowing`:
+   replace the assigned flag with a per-window input classification that only moves toward
+   "real input" until the frame consumes it, and keep requested future deadlines across
+   earlier frames (a small schedule type that drops only deadlines at or before the frame
+   that ran) instead of one min-merged slot.
+3. _A producer writes shared state outside the frame that displays it_ (R6, R10's other
+   windows, R13, R14). Proposal: the shared toast stack and the other shared producers
+   record "changed since last drained", and the end of every `update()` (terminal or
+   Settings window) wakes the windows that display it; worker threads use the existing
+   `RepaintProxy`.
+4. _Hand-maintained lists drift from what is drawn_ (R11, D2, D3, D4). Proposal for R11:
+   derive the pointer-motion gate from the same hover resolution the cursor icon uses.
+   The D rows are damage-signal omissions, not scheduling. They are listed for the
+   orchestrator's ruling on whether 155.2 takes them (D1 and D2 are confirmed in code; D3
+   and D4 need a pixel-harness check).
+
+R8 and R9 need a deadline the PTY loop can arm (time until the sync-update timeout), which
+needs an accessor in `freminal-terminal-emulator`, outside 155.2's scope as written.
+
 #### 155.2 — Fix the gaps, pin them
 
 Scope: the GUI files the audit names, and tests. A gap whose fix lies outside the GUI crate
@@ -8573,6 +10801,479 @@ next frame shows the change; zoom from every entry point (keys, Ctrl + wheel, th
 settings font size), with the PTY resize that follows still going through the normal resize
 path. A repaint that is not needed must not be added: idle frame count stays unchanged
 (`freminal-bench-table` / the frame-count measurements from Task 156.1 where available).
+
+**Rulings on 155.1 (orchestrator and maintainer, 2026-12-06).**
+
+- Proposals 1–4 accepted. The windowing scheduler change carries windowing-level unit tests
+  for both halves and an idle frame-count measurement before and after (idle and with a
+  blinking cursor; counts, not a benchmark slot).
+- D1–D4 are in 155.2: a display change that never reaches the screen is the same bug.
+  `freminal-damage-model` applies (each trigger classified; no `Full` without it). D3 and D4
+  are confirmed with the pixel harness first; unconfirmed ones become cleanup entries saying
+  so.
+- R8/R9: 155.2 is widened to a read-only "time until the sync-update timeout" accessor in
+  `freminal-terminal-emulator` and the PTY-thread wake that uses it. The PTY thread still owns
+  the emulator; the GUI still only reads snapshots.
+- Zoom entry points (maintainer rulings): menu entries Zoom In, Zoom Out and Reset Zoom are
+  added, dispatching the same `KeyAction`s as the keys, showing the `BindingMap` shortcut,
+  applying to the active pane exactly as the keys do. Ctrl + wheel zoom is added: wheel up
+  zooms in, down zooms out, one step per notch (smooth and pixel deltas accumulate into
+  notches, so a trackpad does not zoom per pixel); the event is consumed, never sent to the
+  application (even with mouse reporting on) and never scrolls; it dispatches the same zoom
+  `KeyAction`s. Ctrl+Shift and Ctrl+Alt + wheel keep their current behaviour. The stale
+  comment at W:5215 is fixed.
+
+155.2 runs as the subtasks below, in order, one implementer at a time.
+
+#### 155.2a — Windowing scheduler keeps every request (R2, R5, R15)
+
+Scope: `freminal-windowing/src/event_loop.rs` (and a new module there if the schedule type
+needs a home), tests. What: (1) replace the assigned `suppressed_pointer_since_last_frame`
+with a per-window classification of input since the last frame that only moves toward "real
+input" until the frame consumes it; (2) keep requested future deadlines across an earlier
+frame (drop only those at or before the frame that ran) instead of one min-merged slot; this
+also makes the dead write at EL:1171 and the 50 ms follow-ups at SD:146-149 / SD:575-580
+real. Unit tests for both. Idle and blinking-cursor frame counts before and after.
+
+Done: `InputSinceFrame` and `RepaintSchedule` (next-frame requests vs at-or-after deadlines,
+collapsed within 16 ms, capped at 8). Accepted trade-off (orchestrator): each keystroke in
+a debounced Settings field (font, background image path, shader path) sets its own deadline,
+so typing can cost up to one extra Settings-window frame per keystroke, bounded by the cap;
+idle frames are unaffected. Frame counts, release build, Xvfb, focused window,
+120 s after warm-up: blinking cursor 239 before / 240 after (2.0 fps); steady cursor 2 / 2.
+
+#### 155.2b — One owner for post-draw follow-up frames (R1, R3, R4, R7, R10 error, R15)
+
+Scope: `freminal/src/gui/app_impl.rs`, `actions.rs`, `window.rs`, a new GUI module for the
+request type if needed, tests. What: a named per-window follow-up request set by deferred-
+action dispatch and every post-draw step, turned into one `WindowHandle::request_repaint` at
+the end of `update()`; the bare `ctx.request_repaint()` sites route through it; the
+window-command drain moves ahead of the menu and tab bar draw (R7); the stale W:5215 comment.
+Amended (orchestrator ruling): the drain stays where it is, because the window-size reports it
+answers read the central panel's geometry, which does not exist before the menu and tab bar are
+laid out. Instead the chrome-damage tab snapshot records the tab bar as drawn, and a drain that
+changes tab-visible state requests a follow-up frame. The W:5215 comment moves to 155.2c, which
+makes Ctrl + wheel zoom real.
+
+Done: `FollowUpFrame` (`gui/follow_up_frame.rs`) on `PerWindowState`, raised by deferred-action
+dispatch (only when an action changed something), tab-bar/menu actions, paste, close pane,
+pane focus switches (one `focus_pane_in_active_tab`), forced close, GL retirement, the OSC 99
+wake, the shader hand-off and layout application; flushed once at the end of `update()`.
+`TabBarSample` records the tab bar as drawn. Covered only indirectly: the flush itself (no
+`WindowHandle` outside an event loop) and the inline `update()` call sites.
+Tests: zoom keys and the settings font size request a frame and the next frame presents it;
+each post-draw path requests a frame.
+
+#### 155.2c — Zoom menu entries and Ctrl + wheel zoom
+
+Scope: `freminal/src/gui/menu.rs`, the wheel handling in `terminal/input.rs`,
+`config_example.toml` and the user docs that describe the zoom keys, tests. What: Zoom In,
+Zoom Out, Reset Zoom in the existing menu that fits (a View menu if one exists), each
+dispatching its `KeyAction` through the same path as the keys, with the shortcut label from
+the `BindingMap`; Ctrl + wheel zoom as ruled above. Tests: each menu entry dispatches its
+action and requests a frame; Ctrl + wheel up/down zooms the active pane and requests a frame;
+with mouse reporting on, no wheel report reaches the PTY; plain wheel is unchanged.
+
+Done: Window menu gets Zoom In / Zoom Out / Reset Zoom via `menu_button_for` and
+`pending_menu_actions`. Ctrl alone + wheel defers `ZoomIn`/`ZoomOut` through
+`dispatch_binding_action` (one per notch, `ZoomWheelAccumulator` on `ViewState`, points
+converted by egui's `line_scroll_speed`), consumed, also while the search box is open
+(maintainer ruling). Wheel input is still not read while a modal, context menu, history palette
+or scrollbar drag holds it, so Ctrl + wheel does nothing there, as plain wheel.
+
+#### 155.2d — Shared producers wake their displays (R5 check, R6, R10, R12, R13, R14)
+
+Scope: `freminal/src/gui/toast/**`, `mod.rs`, `app_impl.rs`, `settings_dispatch.rs`,
+`shell_history.rs`, `view_state.rs`, tests. What: the shared toast stack records "changed
+since drained" and the end of every `update()` (terminal or Settings window) wakes the
+windows that display it; shader hot-reload wakes the windows it hands a shader to; the
+history loader wakes through `RepaintProxy`; Reload Config wakes the Settings window; the
+search corpus throttle schedules its trailing request; confirm the debounce wake fires after
+155.2a.
+
+Done: `ToastChange` on the stack (set by pushes, keyed replaces that change content, fades
+started by `close_keyed`; never by sweep or show) and `wake_toast_displays` at every `update()`
+return, waking every terminal window once per change; shader hot-reload wakes the windows it
+hands a shader to and, while a hot-reload shader is configured but not running, re-arms a 1 s
+frame-derived poll (one frame per second in that error state only); both history loaders take a
+`repaint_wake`; Reload Config wakes the Settings window; `CorpusRequest::RetryAfter` schedules
+the throttled request. The debounce wake needed no change (at-or-after deadlines). Covered only
+indirectly: the `WindowHandle` / `RepaintProxy` calls themselves.
+
+#### 155.2e — Pointer-motion gate follows the hover resolver (R11)
+
+Scope: `freminal/src/gui/pointer_motion.rs`, `app_impl.rs` (`pointer_motion_needs_repaint`),
+the hover/cursor-icon resolution in `terminal/widget.rs`, tests. What: the gate answers from
+the same hover sources that set the cursor icon, so fold placeholders, the gutter strip
+without blocks and per-pane OSC 22 shapes are covered by construction.
+
+Done: the widget publishes `PaneHoverTargets` (gutter strip, fold placeholder rects, OSC 22
+shape) next to its pointer-report inputs; the gate samples it with the widget's own
+`PointerHover::resolve` / `cursor_icon_for` at both endpoints and forces on a difference
+(`hover_target_forced`, its own frame-profiling counter). Per-motion cost: one map lookup and a
+few rect tests per endpoint, no allocation. No benchmark covers the gate (the
+`pane_resolution` benches measure pane-tree functions this does not change), so no capture.
+
+#### 155.2f — Sync-update timeout wake (R8, R9)
+
+Scope: a read-only accessor in `freminal-terminal-emulator/src/interface.rs`,
+`freminal/src/gui/pty.rs`, tests. What: the PTY loop arms its idle deadline for the time
+until the ?2026 timeout as it does for progress, and a snapshot published for a `NoRepaint`
+input whose build changed time-based state (sync resume, progress expiry) wakes the GUI.
+
+Done: read-only `TerminalEmulator::time_until_sync_updates_timeout`; the PTY loop arms its
+deadline for the earliest of the compaction cadence (only with a backlog), the progress
+deadline and the sync deadline (`idle_wake_delay`), re-armed after each snapshot so the ?2026
+clock is armed as it starts; `publish_snapshot` upgrades a `NoRepaint` publish to a wake when
+the sync mode or progress report changed in the build. No integration test of the real
+resume-on-`NoRepaint` path (the emulator's clock is private and the accessor is read-only);
+the decision is covered by pure-helper tests. `build_snapshot` and the per-read path are
+unchanged; the PTY thread adds two small reads per publish, so no capture.
+
+#### 155.2g — Damage gaps (D1–D4)
+
+Scope: `freminal/src/gui/terminal/{widget.rs,frame_dirty.rs}`, `chrome_damage.rs`,
+`app_impl.rs`, the `gl-pixel` harness, tests. What: classify and fix D1 (background image
+opacity/fit) and D2 (moved chrome); confirm D3 (popup close) and D4 (REC dot, pane-resize
+border, bell clear frame) with the pixel harness, then fix or record them.
+
+Done: D1 (`BackgroundImageStyle` and a queued `pending_bg_image` in `content_changed`,
+BOUNDABLE-NOW: the pane rect) and D2 (`ChromeLayoutSample` of the drawn menu/tab bar and
+central rects folded into `pane_layout_changed`, GLOBAL; gutter on/off and duration labels via
+`CommandBlockOverlayStyle`, BOUNDABLE-NOW: the pane rect). D3/D4 could not be reached by either
+pixel harness (neither drives `FreminalTerminalWidget::show`, the menu bar or `update()`);
+decision-level characterisation tests (`popup_and_geometry_damage_tests`) confirm five of them
+decide `FrameDamage::None` on the frame that should erase them: 155.C10–155.C13. No benchmark
+covers the damage decision; the per-frame additions are a few comparisons, so no capture.
+
+#### 155.2h — GUI cleanup entries 155.C1–155.C4
+
+Scope: the files each entry names, tests.
+
+Done: C1 (`resolve_frame_action`: an edit in the same frame as a Delete Layout / Test click is
+previewed first and the click delivered next frame), C2 (`os_prefers_dark` reads egui's
+system theme via `ctx.theme()`, never `Visuals::dark_mode`), C3 for `SelectAll` (one
+`select_all_in_active_pane` shared with the menu) and `ToggleMenuBar` (live toggle of
+`ui.hide_menu_bar` plus the preview baseline; session-only, not written to `config.toml`:
+maintainer decision 2026-12-06),
+C4 (`settled_repaint_delay`: the next hover-hold or fade boundary, capped at 250 ms). C3's
+`LoadLayout` is 155.C14.
+
+#### 155.2i — Size 155.C5–155.C7 (READ-ONLY), then fix or schedule
+
+Done: sizing recorded in the entries below.
+
+#### 155.2j — Asynchronous copy (155.C7)
+
+Scope and fix as in 155.C7. Tests: a slow reply completes on a later frame without blocking;
+a late reply is not applied to the next copy; the selection is cleared only if unchanged; a
+timeout shows a toast; `ExtractSelection` wakes the GUI.
+
+Deviation (orchestrator ruling): instead of draining stale replies before a request with a
+bounded channel that replaces or drops, the GUI counts outstanding `ExtractSelection` requests
+and a reply completes the in-flight copy only when it is the last one outstanding. Replies
+carry no request id, so draining cannot tell an older reply from a newer one and breaks when
+two requests go out before a receive; an id would change `InputEvent` in
+`freminal-terminal-emulator`. Keeping the count right means a reply is never dropped, so the
+reply channel is unbounded and the PTY-side send never blocks; it is bounded in practice by
+user-initiated copies.
+
+Done: `CopyTracker` (`panes/copy_request.rs`) on `ViewState`; `show()` polls with `try_recv`
+and wakes for the 2 s deadline; `CopyNotice` drives the "Copied" toast or a "Copy failed"
+warning in the clipboard category; a new selection made while a copy is in flight is kept;
+`ExtractSelection` wakes the GUI. Not unit-tested: `show()` and the toast routing in
+`app_impl` (no harness calls `show()`); the tracker covers the decisions.
+
+#### 155.2k — `echo_off` stored before the read is announced (155.C5a)
+
+Scope: `freminal-terminal-emulator/src/io/pty.rs`, tests. What: the reader reads termios and
+stores `echo_off` before `send_tx.send`, so the consumer (and the GUI frame it wakes) never
+sees new bytes with the old echo state. Test: the flag is already updated when the `PtyRead`
+arrives.
+
+Done: termios read and `swap` moved ahead of the send (the channel gives the happens-before
+edge, `Relaxed` kept); `echo_off_is_stored_before_the_read_is_announced` repeats a real-PTY
+burst 30 times and failed 5/5 against the old order.
+
+#### 155.2l — Test seam for the sync-update clock (155.C9)
+
+Scope and fix as in 155.C9.
+
+Done: `test-utils` feature on `freminal-terminal-emulator` exposing
+`TerminalEmulator::backdate_time_driven_clocks` (cfg `test` or the feature; enabled only from
+`freminal`'s dev-dependencies). Four `pty.rs` tests drive the real paths: a `NoRepaint` publish
+after the sync timeout and after progress staleness each wake the GUI; the idle deadline equals
+the remaining sync time and fires at once when expired. Release clippy without the feature and
+`cargo machete` are clean.
+
+#### 155.2m — Popup close, divider, bell clear and REC dot damage (155.C10–155.C13)
+
+Scope: the GUI files those entries name, tests. What: the fixes they describe; the
+`popup_and_geometry_damage_tests` characterisation tests are inverted to "the frame
+presents", not deleted.
+
+Done: `ChromeSignals` gains `popup_presence_changed` (C10, GLOBAL: the open-popup set as drawn,
+diffed frame to frame), `bell_flash_cleared` (C12, BOUNDABLE-WITH-WORK presenting in full: the
+in-flash frames are already full and the pane geometry lives only in `show()`) and
+`recording_dot_changed` (C13, sampled as the menu bar drew it via the one `recording_dot()`);
+`ChromeLayoutSample` records pane rects (C11, BOUNDABLE-WITH-WORK presenting in full: chrome
+damage has no bounded form). The characterisation tests are inverted (the frame presents; the
+next idle frame is `None`). Frame-profiling counters widened to eighteen.
+
+**Benchmark gate (orchestrator ruling).** No bench covers the damage decision; Task 153 adds
+one shared damage-decision group to `freminal/benches/render_loop_bench.rs` (no second bench
+here). Before this branch merges, report "ready for capture" with that group (and any bench
+that applies to the pointer-motion gate), with a base worktree mirroring the bench uncommitted
+at fork point `46a0c1b7`; the 5% gate applies to 155's damage-decision changes.
+
+**Why Task 153's `damage_decision` ids do not gate 155 (2026-12-06).** The group's seam
+(`terminal/widget/damage_bench.rs`) times `build_bounded_damage`, `cursor_only_damage` and
+`decide_frame_damage`. Task 155 changed none of them (`frame_damage.rs` is untouched; no 155
+hunk falls inside `build_bounded_damage`; `cursor_only_damage` arrived with Task 153), so a
+`46a0c1b7`-vs-head capture of those ids would measure Task 153's change, not 155's. 155's
+per-frame decision work is elsewhere: `evaluate_frame_dirty_state` (background-image style,
+D1), chrome staging (tab-bar / layout / popup / bell / REC samples, the snapshot diff and buffer
+recycling: D2, C10–C13, R10) and the pointer-motion gate's hover term (155.2e). Orchestrator
+ruling: add ids for those paths to the same `damage_decision` group through a hidden seam, and
+mirror them in the base worktree against `46a0c1b7`'s real functions. The base has no layout,
+popup, bell or REC samples, no buffer recycling and no hover term, so its mirror runs only what
+it ran; that asymmetry is inherent, since those samples are the fixes.
+
+**Capture (2026-12-06, 22:04:55Z–22:06:51Z).** Base mirror (`46a0c1b7` + uncommitted seam in
+`freminal-155-base`) vs head `16b0287b`, same toolchain (head dev shell, Rust 1.100.1),
+prebuilt binaries, interleaved base/head/base/head, `damage_decision` filter. Every side was
+preceded by a quiet check (PSI `some avg10` 0.00, vmstat idle 93.8–97.0%); uptime, PSI and
+vmstat logged before and after each side. Criterion mean, run 1 / run 2:
+
+| ID                                        | Base (ns)     | Head (ns)       | Delta run 1 | Delta run 2 |
+| ----------------------------------------- | ------------- | --------------- | ----------- | ----------- |
+| `evaluate_dirty_steady_frame`             | 62.87 / 63.05 | 66.48 / 67.58   | +5.7%       | +7.2%       |
+| `evaluate_dirty_image_style_change`       | 62.84 / 63.34 | 65.47 / 65.86   | +4.2%       | +4.0%       |
+| `stage_chrome_steady_frame`               | 59.57 / 59.90 | 68.02 / 66.58   | +14.2%      | +11.1%      |
+| `pointer_gate_move_within_content`        | 87.74 / 87.85 | 101.13 / 101.26 | +15.3%      | +15.3%      |
+| `pointer_gate_move_into_fold_placeholder` | 88.77 / 87.87 | 100.61 / 100.80 | +13.3%      | +14.7%      |
+
+Four of five gated ids exceed the 5% gate on both clean runs: a confirmed regression, so the
+task stopped for the orchestrator's ruling. The head side of `evaluate_dirty_*` also contains
+Task 153's `frame_dirty.rs` changes (merged at `dd0974ac`); the chrome and pointer ids are 155's
+own (the fix samples and the hover term).
+
+**Gate ruling and remediation (maintainer, 2026-12-06): options 2 and 3.** Option 2, three
+shortcuts with no visible behaviour change:
+
+- (a) `PaneHoverTargets` carries a `HoverSampling` flag set by `refresh`; a pane with no gutter
+  strip, no fold placeholders and the default OSC 22 shape returns the plain-content sample
+  without resolving (proved equal to the resolver).
+- (b) Deviation (accepted): exact in-place comparison instead of change counters. The sampled
+  fields are written from a dozen places, so counters could not be proven complete and a missed
+  writer would under-report damage. `TabBarSample::still_shows` and `chrome_snapshot_unchanged`
+  compare every live value against the previous snapshot without sampling or copying; a
+  mismatch takes the old full path; the comparison destructures the snapshot without `..`, so a
+  new field fails to compile until compared.
+- (c) The background-image style is compared only when `BackgroundImagePresence::Configured`
+  (set by `set_pending_bg_image`, its only writer). Deviation (accepted): a no-image pane whose
+  configured style differs from the recorded one now reports unchanged; nothing on screen
+  depends on it, and a test pins it.
+
+The dirty seam's `DirtyFrameScenario` gained an explicit `image` input: the steady id measures
+a pane without an image (the common case, and the only kind either base has), the style-change
+id a configured image. Option 3: a second base mirror at `2b39f783` (the integration tip with
+Task 153, in `freminal-155-base153`) carries the two `evaluate_dirty_*` ids, so the dirty
+decision is also compared against a base that already has Task 153.
+
+**Re-capture after the shortcuts (2026-12-06, 22:46:18Z–22:49:13Z).** Same method (head dev
+shell, prebuilt binaries, interleaved base / base153 / head twice; quiet check before every side:
+PSI `some avg10` 0.00–0.70, vmstat idle 96.0–96.4%; logs before and after each side). Head
+`33962c17`. Criterion mean, run 1 / run 2:
+
+| ID                                        | Base 46a0 (ns) | Base153 (ns)  | Head (ns)     | vs 46a0         | vs base153    |
+| ----------------------------------------- | -------------- | ------------- | ------------- | --------------- | ------------- |
+| `evaluate_dirty_steady_frame`             | 62.46 / 62.32  | 63.20 / 62.57 | 66.40 / 66.21 | +6.3% / +6.2%   | +5.1% / +5.8% |
+| `evaluate_dirty_image_style_change`       | 62.62 / 63.13  | 62.93 / 62.91 | 64.97 / 64.48 | +3.8% / +2.1%   | +3.2% / +2.5% |
+| `stage_chrome_steady_frame`               | 61.46 / 59.68  | —             | 32.90 / 33.58 | −46.5% / −43.7% | —             |
+| `pointer_gate_move_within_content`        | 87.13 / 90.12  | —             | 99.01 / 99.19 | +13.6% / +10.1% | —             |
+| `pointer_gate_move_into_fold_placeholder` | 88.14 / 90.41  | —             | 99.94 / 98.98 | +13.4% / +9.5%  | —             |
+
+Chrome staging is now 44–47% faster than the base. Still over the gate on both runs for 155's
+own reasons: `evaluate_dirty_steady_frame` against base153 (+5.1% / +5.8%; Task 153's own share is
+the base153-vs-46a0 difference, about +1%) and both pointer-gate ids (+10–14%). The
+within-content move runs before any placeholder is published, so the hover-sampling shortcut
+applies there; the remaining cost is outside the sampling (the per-endpoint hover-target lookup
+and the larger observation). The task stopped again for the orchestrator's ruling.
+
+**Second trim (maintainer ruling: option 2, then re-measure).** Pointer check: one published
+`pane_pointer` map holds each pane's report inputs and hover targets, so each endpoint does one
+lookup instead of two (`PointerObservation` stays 64 bytes; its hover field was already a
+2-byte `HoverSample`). Dirty decision: `BackgroundImagePresence` gains `Clearing` (a queued
+clear is never `Absent`; `take_pending_bg_image` settles it after the paint callback consumes
+it), so an `Absent` pane reads no pending flag and compares no style; a cache-based "presence
+changed" rule was rejected because a skipped-draw frame can apply a load unobserved and leave a
+later clear undetected. One existing test (`configuring_and_clearing_an_image_are_each_detected_
+through_the_real_writer`) changed to follow the new `Clearing` state and consumption path; on
+screen nothing changes.
+Both accepted by the orchestrator (the three-state presence as more correct than a cache rule,
+and that test's update as following the new state).
+
+**Third capture, after the second trim (2026-12-06, 23:04:10Z–23:07:05Z).** Same method (quiet
+check before every side: PSI `some avg10` 0.00, vmstat idle 94.2–96.2%). Head `107a92ac`.
+Criterion mean, run 1 / run 2:
+
+| ID                                        | Base 46a0 (ns) | Base153 (ns)  | Head (ns)     | vs 46a0         | vs base153      |
+| ----------------------------------------- | -------------- | ------------- | ------------- | --------------- | --------------- |
+| `evaluate_dirty_steady_frame`             | 62.79 / 62.25  | 62.54 / 62.58 | 71.43 / 71.73 | +13.8% / +15.2% | +14.2% / +14.6% |
+| `evaluate_dirty_image_style_change`       | 62.68 / 62.17  | 62.19 / 62.15 | 70.30 / 70.79 | +12.2% / +13.9% | +13.0% / +13.9% |
+| `stage_chrome_steady_frame`               | 58.94 / 59.48  | —             | 32.92 / 32.68 | −44.1% / −45.1% | —               |
+| `pointer_gate_move_within_content`        | 90.52 / 91.91  | —             | 93.53 / 95.59 | +3.3% / +4.0%   | —               |
+| `pointer_gate_move_into_fold_placeholder` | 90.77 / 91.61  | —             | 94.38 / 95.82 | +4.0% / +4.6%   | —               |
+
+The pointer check is now inside the gate and chrome staging stays 44–45% faster. The dirty
+decision got worse with the second trim (steady +5–6% before it, +14–15% now, both against
+base153, whose numbers did not move), so the three-state presence change costs about 5 ns more
+on every frame than the version it replaced. The task stopped again for the orchestrator's
+ruling.
+
+**Profile and hot-path restore (orchestrator ruling: option 1).** `perf stat` / `perf record`
+of `evaluate_dirty_steady_frame` at `33962c17` vs `107a92ac` (same toolchain): about 12% more
+retired instructions per iteration at similar IPC, with 25% of cycles in an out-of-line
+`HashMap<u64, usize>::from_iter` called from `build_image_pixel_ptrs` via `image_pixels_changed`.
+At `33962c17` that construction was inlined; the slightly larger function after the three-state
+match lost the inlining, and the per-frame map build (a `HashMap` and `RandomState` even for an
+empty image store, pre-existing code) became a real call. The tri-state logic itself is a few
+instructions. Fix: `image_pixels_changed` compares the live images against the recorded map in
+place (equal length, then every pointer equal), sharing one `selected_pixel_ptr` helper with
+`build_image_pixel_ptrs`; the three-state presence and the skipped-draw clear fix stay. Note for
+reading the next capture: this also removes a pre-existing per-frame allocation the bases still
+pay.
+
+**Fourth capture, dirty ids only (2026-12-06, 23:16:30Z–23:18:03Z).** Same method (quiet check
+before every side: PSI `some avg10` 0.00–0.88, vmstat idle 95.8–96.6%; the one-minute load
+average was 23.6 at the start and fell to 7.2). Head `f3da7eb1`. Criterion mean, run 1 / run 2:
+
+| ID                                  | Base 46a0 (ns) | Base153 (ns)  | Head (ns)     | vs 46a0       | vs base153    |
+| ----------------------------------- | -------------- | ------------- | ------------- | ------------- | ------------- |
+| `evaluate_dirty_steady_frame`       | 61.50 / 62.22  | 62.96 / 61.76 | 64.35 / 63.73 | +4.6% / +2.4% | +2.2% / +3.2% |
+| `evaluate_dirty_image_style_change` | 62.41 / 62.45  | 62.82 / 62.04 | 63.12 / 62.93 | +1.1% / +0.8% | +0.5% / +1.4% |
+
+With the third capture's pointer-check (+3–5%) and chrome-staging (−44–45%) results, every
+gated id is now inside the 5% gate. The benchmark gate is closed.
+
+**Cleanup entries (Task 155).**
+
+- **155.C1** — Settings preview diff dropped. Surface: 155.1 audit. When a Delete Layout,
+  Test Notification or Test Paste click returns early from `show_standalone`
+  (`settings.rs:625-635`), that frame's draft change is never previewed (`preview_before` is
+  recomputed next frame). Fix: compute and return the preview diff on every path. Verify: a
+  test where an edit and one of those clicks land in the same frame previews the edit.
+  Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`).
+- **155.C2** — OS theme detection reads `visuals.dark_mode` (AI:1704), which freminal itself
+  overwrites from the palette (`chrome_style.rs:276`). Fix: read the OS theme from egui's
+  system-theme input, not from visuals freminal wrote. Verify: a unit test that a palette-set
+  `dark_mode` does not register as an OS change. Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`).
+- **155.C3** — User-bound `SelectAll`, `ToggleMenuBar` and `LoadLayout` keys fall into the
+  "unexpected deferred" no-op arm (`actions.rs:714-727`). Fix: dispatch them as their menu
+  entries do. Verify: each bound key changes state. Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`) for `SelectAll` and `ToggleMenuBar`; `LoadLayout` is 155.C14.
+- **155.C4** — Toast settled poll (250 ms, `toast/mod.rs:1237`) is slower than the 400 ms exit
+  fade and 200 ms hover hold, so a fade can start in a step. Fix: wake at the next fade or
+  hold boundary instead of a fixed poll. Verify: a test of the returned delay at a fade
+  boundary; idle frame count unchanged. Scheduled: 155.2h. Fixed in 155.2h (`7079dfdb`).
+- **155.C5** — `echo_off` atomic stored by the PTY reader after `send_tx.send`
+  (`freminal-terminal-emulator/src/io/pty.rs:1064`, `1103`). Sized in 155.2i: (a) the store
+  comes after the send, so a frame can see new bytes with the old echo state; fix by reading
+  termios and storing before the send (S, `io/pty.rs` only, emulator crate); (b) a
+  `tcsetattr` with no following output (sudo/ssh restoring echo before a silent command) is
+  not seen until the next read, leaving the lock icon and hidden cursor; detecting it needs a
+  timed poll in the reader while echo is off (M, `io/pty.rs`, vendored `portable-pty`,
+  `gui/pty.rs`, Unix only). Scheduled (orchestrator ruling): (a) 155.2k; (b)
+  `FUTURE_PLANS.md` B.18, triggered by a user report of a wrong echo state that persists
+  until the next output. (a) fixed in 155.2k (`15e41cea`).
+- **155.C6** — GUI-frame-only drains stall when the platform withholds `RedrawRequested`.
+  Sized in 155.2i: confirmed on Wayland only (winit 0.30 withholds `RedrawRequested` while a
+  frame callback is outstanding, and compositors send none to hidden surfaces; X11 and macOS
+  do not withhold; Windows unverified). Casualties: XTWINOPS/title/OSC 52/OSC 99 replies,
+  command-finished notifications and dead-pane closing in a minimized window. Fix: a
+  windowing watchdog calling a new `App` hook that runs the frame-independent part of the
+  drain outside a frame (L: `freminal-windowing` `event_loop.rs` and `App` trait,
+  `frame_drain.rs`, `rendering.rs`, `app_impl.rs`). Scheduled: Task 157 (v0.13.1).
+  Fixed in Task 157 (`71c2fa8d`, `c00e9dc1`).
+- **155.C7** — The GUI blocks up to 100 ms on `clipboard_rx.recv_timeout` (W:1176, 1222,
+  3349). Sized in 155.2i: on timeout the copy fails silently and the late reply stays in the
+  channel, so the next copy pastes the previous selection's text; two requests without a
+  receive also block the PTY thread in `clipboard_tx.send`. Fix: asynchronous copy (one in
+  flight, completed on a later frame by `try_recv`, stale replies drained before a request,
+  timeout toast, `ExtractSelection` waking the GUI, non-blocking PTY-side send). Contained in
+  the GUI crate (W, `panes/mod.rs`, `actions.rs`, `terminal/input.rs`, `gui/pty.rs`).
+  Scheduled: 155.2j. Fixed in 155.2j (`aad920a2`).
+- **155.C8** — PTY output in a background tab wakes the GUI and runs a frame that presents
+  nothing (`FrameDamage::None`). Scheduled: Task 156 (input to 156.3 / 156.4).
+- **155.C9** — No test drives the real sync-resume wake path. Surface: 155.2f (`0a460a2c`).
+  The ?2026 clock (`dont_draw_entered_at`) is private to `TerminalEmulator`, so the `pty.rs`
+  tests cover the wake decision only through pure helpers (`effective_repaint_request`,
+  `idle_wake_delay`). Impact: a regression in how `publish_snapshot` / the idle arm call those
+  helpers would go unnoticed. Fix: a `test-utils` feature on `freminal-terminal-emulator`
+  exposing a test-only method that backdates the sync-update clock (and the progress clock),
+  enabled only from `freminal`'s dev-dependencies; production builds and the GUI keep their
+  read-only access. Then `pty.rs` tests: a `NoRepaint` publish after the backdated timeout
+  returns `Requested` and stores a snapshot with drawing resumed; the idle deadline chosen for
+  a running ?2026 equals the remaining time. Files: `freminal-terminal-emulator/Cargo.toml`,
+  `interface.rs`, `freminal/Cargo.toml` (dev-dependency feature), `freminal/src/gui/pty.rs`
+  tests. Scheduled (orchestrator ruling): 155.2l, after 155.2g, following the `test-utils`
+  precedent in `freminal-common` / `freminal-notify`. Fixed in 155.2l.
+- **155.C10** — Closing a popup is not damaged. Surface: 155.2g (`popup_and_geometry_damage_tests`).
+  Closing the terminal context menu, the command-history palette, a menu-bar dropdown or the
+  tab rename editor leaves the next frame at `FrameDamage::None`, because "overlay open" is
+  read as a level after the close and these are not in `DismissiblePresence`. Confirmed at the
+  decision level, not by pixels (the pixel harnesses cannot drive egui chrome from `update()`).
+  Fix: a closed-popup transition (the overlays' presence sampled before and after, like
+  `DismissiblePresence`), GLOBAL as chrome overlays are today. Verify: invert the
+  characterisation tests to "the closing frame presents". Scheduled (orchestrator ruling): 155.2m. Fixed in 155.2m.
+- **155.C11** — A pane divider moved by keyboard resize is not damaged when the PTY grid does
+  not change (same pane ids, zoom and bars). Decision-level confirmed. Fix: pane rects in
+  `ChromeLayoutSample`. Verify: inverted characterisation test. Scheduled (orchestrator ruling): 155.2m. Fixed in 155.2m.
+- **155.C12** — The bell flash's clear frame is not forced to present: `bell_since` is cleared
+  before `stage_frame_damage` reads it, so a tint of at most about 6/255 can remain.
+  Decision-level confirmed. Fix: a "bell cleared this frame" damage edge. Verify: inverted
+  characterisation test. Scheduled (orchestrator ruling): 155.2m. Fixed in 155.2m.
+- **155.C13** — The menu-bar REC dot has no chrome signal, so a keyboard toggle with the
+  recording toast disabled can leave it stale. Code-read only (no test: recording state is not
+  a chrome-signal input and a recording handle cannot be built in a unit test). Fix: recording
+  state as a chrome-signal input. Verify: a chrome-signal test with the new input. Scheduled
+  (orchestrator ruling): 155.2m. Fixed in 155.2m.
+- **155.C14** — A user-bound `load_layout` key does nothing. Surface: 155.2h. `KeyAction::LoadLayout`
+  is documented as opening a Load Layout dialog that does not exist; the Layouts menu loads a
+  named layout from `discovered_layouts`, so a bare key has no defined meaning. Scheduled
+  (orchestrator ruling): the layout picker, Task 83 (Command Palette, v0.14.0; recorded in
+  `PLAN_VERSION_140.md`). In this task `config_example.toml` and the action's doc comment say
+  the key currently has no effect. `ToggleMenuBar` is session-only (not written to
+  `config.toml`; maintainer decision 2026-12-06), as its doc comment and `config_example.toml`
+  say; the final review (R2) found Settings Apply could still save it, fixed with a session
+  override outside `Config` (`menu_bar_visibility.rs`).
+- **155.C15** — Settings Apply lost when a Delete Layout / Test Notification / Test Paste click
+  lands in the same frame. Pre-existing at `46a0c1b7` (`show` / `show_standalone` drained the
+  clicks before the Apply handling, so the frame returned the click and the running app never
+  adopted the saved config). Surface: final review, run 3. Fixed in the review fixes:
+  `Applied` wins; the click is delivered next frame when the session stays open and dropped
+  explicitly when OK closes it.
+
+**Final review (adversarial, whole branch `5c8c491b..4427ed40`) and dispositions.**
+
+| ID  | Severity   | Finding                                                                                   | Disposition                                                                                                                                   |
+| --- | ---------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1  | blocking   | `cargo xtask check-docs` failed: private intra-doc links on `show`                        | Fixed (`9655bb01`)                                                                                                                            |
+| R2  | should-fix | Settings Apply saved the session-only `ToggleMenuBar` value to `config.toml`              | Fixed: session override outside `Config` (run 3)                                                                                              |
+| R3  | should-fix | `RepaintSchedule` merged chains of close deadlines, delaying the first without bound      | Fixed: groups anchored on their first member (`bd774f1c`)                                                                                     |
+| R4  | should-fix | Shader hot-reload hand-off made every other window compile twice                          | Fixed: the receiving window's mtime is recorded (`bd774f1c`)                                                                                  |
+| R5  | should-fix | Repaint delivery (`flush_follow_up_frame`, `wake_toast_displays`) untested                | Fixed: `RepaintSink` with a recorder; the `update()` call sites themselves need a frame harness (not built)                                   |
+| R6  | nit        | Two copy outcomes in one frame raised only "Copy failed"                                  | Fixed: per-pane outcomes, one toast each (`9655bb01`)                                                                                         |
+| R7  | nit        | Edit-menu Copy compared against the selection read when the pane was next shown           | Fixed: selection recorded at send time (`9655bb01`)                                                                                           |
+| R8  | nit        | Copies polled only when their pane was drawn                                              | Fixed: every pane polled each frame; a fully hidden window is Task 157's boundary (`9655bb01`)                                                |
+| R9  | nit        | Every toast change wakes every window                                                     | Not a defect: every window draws every toast (a pane-anchored one falls back to window-centred); documented and pinned by a test (`bd774f1c`) |
+| R10 | nit        | New per-frame `String`/`Vec` allocations in the chrome samples                            | Fixed: in-place comparison and recycled snapshot buffers (`bd774f1c`, `24109279`)                                                             |
+| R11 | nit        | No cap on Ctrl + wheel zoom steps                                                         | Fixed: 10 steps per event (`9655bb01`)                                                                                                        |
+| R12 | nit        | A held-back Settings click could be lost silently on close                                | Fixed: dropped explicitly on close (run 3)                                                                                                    |
+| R13 | nit        | `request_at_or_after` allocated per call; `InputSinceFrame` extra-frame case undocumented | Fixed: in-place merge; doc sentence (`bd774f1c`)                                                                                              |
+| R14 | nit        | Plan bookkeeping (Fixed-in notes, C13 schedule text, benchmark gate)                      | Fixed here; benchmark gate open until the capture                                                                                             |
+| R15 | nit        | `config_example.toml` omitted where Ctrl + wheel does nothing                             | Fixed (`9655bb01`)                                                                                                                            |
+| R16 | nit        | `echo_off` tests left `sleep` children running                                            | Fixed: every child-spawning test kills, reaps and checks the pid is gone (`bd774f1c`, `24109279`)                                             |
 
 ## Task 156 — Steady-load CPU: diagnose, then fix
 
@@ -8653,6 +11354,10 @@ cleared and drawn on the GPU, against the cells that actually changed; the cost 
 bounding-box collapse; an estimate (prototype on a throwaway branch only) of multi-rect
 present.
 
+Input from Task 155 (155.C8): PTY output in a background tab wakes the GUI at 16 ms and runs
+a whole frame whose damage is `FrameDamage::None`. Count these wakes and their cost in 156.3
+and include them in 156.4's frames-versus-changed-cells account.
+
 #### 156.5 — Findings and fix proposal
 
 Scope: this plan document.
@@ -8660,6 +11365,9 @@ Scope: this plan document.
 What: a ranked list of causes with measured shares, laptop results included, and a proposed
 Phase 2 fix list with estimated gains and risks. Stop: the maintainer rules on the fix list,
 then Phase 2 is decomposed.
+
+Carried into Phase 2 from Task 158 (include when Phase 2 is decomposed): 158.C3 (hidden tabs with
+their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates per frame).
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
@@ -8683,3 +11391,1002 @@ grow GUI policy), and so do `freminal-reply-path` (reply ordering, the bounded q
 builds on. Lane C, after 154. Decomposed when it starts, against the code 155 leaves. Needs a
 Wayland reproduction first (this machine runs Hyprland); the first subtask writes it as a test
 where the windowing layer allows, and as a recorded manual procedure otherwise.
+
+### Decomposition (2026-12-07, against `117cd0df`)
+
+Branch `task-157/hidden-window-replies`, cut from `v0.13.1-conformance` at `117cd0df`.
+
+**Recon.** References are to `117cd0df`.
+
+- Every GUI wake from a PTY thread (`gui/pty.rs` `post_event`) goes `RepaintProxy` ->
+  `UserEvent::RequestRepaint[After]` -> `RepaintSchedule::request_next_frame` ->
+  `about_to_wait` `take_due` -> `window.request_redraw()` (`event_loop.rs` 1452-1511). On
+  Wayland winit 0.30 then withholds `RedrawRequested` until the compositor's frame callback,
+  which a hidden surface never gets (155.C6). User events and `about_to_wait` keep running:
+  only the frame is withheld. Nothing in the windowing layer notices.
+- The frame-only work that answers or affects the child (all inside `App::update`,
+  `app_impl.rs`):
+  - `drain_command_finished_events` (2038): already egui-free except window focus, read from
+    `ctx.input(|i| i.focused)`.
+  - `process_dead_panes` (2059): egui-free; its `CloseWindow` outcome closes through
+    `ctx.send_viewport_cmd(ViewportCommand::Close)`, which the event loop routes through
+    `on_close_requested` (1426-1439).
+  - `drain_window_manipulation_commands` (2363, `frame_drain.rs` 447) ->
+    `rendering::handle_window_manipulation` (`rendering.rs` 513), taking `&egui::Ui`. It
+    reads viewport facts (minimized, outer and inner rect, content rect, available size,
+    pixels per point, native pixels per point, monitor size, viewport title, fullscreen) and
+    produces egui side effects (`send_viewport_cmd` for move/resize/minimize/maximize/
+    fullscreen/title/user attention, `ctx.copy_text` for OSC 52). The replies themselves
+    (`send_gui_reply`) and the GUI-state writes (tab title, title stack, bell flag,
+    notification/OSC 99/OSC 52 collections) need no frame. `QueryClipboard` reads `arboard`
+    directly.
+  - `route_window_manipulation_events` (4858) and `wake_for_osc99_pending_work` take `&self` /
+    the follow-up request only: frame-free.
+- `WindowHandle` already has `set_title`, `set_minimized`, `close_window`, `request_repaint`,
+  `window_geometry` (size and position from winit events). `close_window` skips
+  `on_close_requested`. The windowing layer does not track focus (only `Focused(false)` for
+  the drag latch) or minimized state.
+- X11 and macOS deliver redraws to hidden windows (155.2i), so a frame-withheld detector that
+  only fires when a requested redraw does not arrive costs them nothing. Windows is unverified;
+  the same detector covers it if it withholds.
+- No benchmark covers the window-command drain or the event-loop wake path.
+
+**Design (subject to the decisions below).**
+
+1. Windowing: a per-window `FrameWatchdog` (new module `freminal-windowing/src/frame_watchdog.rs`,
+   pure, unit-tested). Armed with a deadline `now + W` whenever the loop asks winit for a
+   redraw and no deadline is armed; cleared by every `RedrawRequested`. When the deadline
+   passes with no frame (checked in `about_to_wait`, folded into `earliest_deadline` so
+   `WaitUntil` wakes for it), the loop calls a new `App::on_frame_withheld(window_id, &handle)`
+   (default: nothing), disarms, and processes the queued `WindowOp`s. It re-arms only on the
+   next redraw request, so it fires at most once per W per window and only while wakes keep
+   arriving without frames. It knows nothing about replies: it reports a windowing fact.
+2. GUI: `handle_window_manipulation` takes a `ViewportFacts` value and a `ViewportEffects` sink
+   instead of `&egui::Ui`. In a frame the facts are read from the `Ui` (as now), cached on
+   `PerWindowState`, and the effects applied to `ctx` right after the drain (same order, same
+   frame as now: no behaviour change). Outside a frame the facts come from that cache (with
+   live focus and minimized, decision D4), the replies and GUI-state writes happen at once, and
+   the effects queue on `PerWindowState` and are applied at the start of the next frame, before
+   that frame's own drain, in arrival order.
+3. GUI: `on_frame_withheld` runs the command-finished drain, the dead-pane poll, the
+   window-command drain and the routing, with the window's last-frame facts.
+
+**Rulings (maintainer, 2026-12-07): all as recommended.** D1 (a) W = 50 ms. D2 (a) replies
+and GUI state at once, egui side effects queued in arrival order for the next frame. D3 (a)
+new `WindowHandle::request_close`, routed through `on_close_requested`. D4 (a) the windowing
+layer tracks focus and minimized state where the platform can tell. D5 accepted: Windows is
+compile-checked only, its runtime behaviour unverified.
+
+**Hidden-pane sizing (Task 158) outside a frame (orchestrator ruling).** `HiddenSizing::frame`
+needs the frame's layout (central rect, cell metrics, font size) to compute targets, and a
+window that gets no frames shows nothing whose size could be stale, so retargeting and new
+dispatches wait for the next frame: that is fine. One part is not: the resize batch is shared
+by every window (`other_windows_in_flight`, `app_impl.rs` 3462), and an in-flight resize is
+released only by its own window's frame (`complete_in_flight`, including the timeout). A
+window hidden with resizes in flight therefore holds batch slots until it is shown, stalling
+hidden-pane sizing in the visible windows. The frameless pass releases finished and timed-out
+in-flight resizes (a `HiddenSizing` method wrapping `complete_in_flight`; no retarget, no
+dispatch). Added to 157.4.
+
+**Decisions (as presented, ruled above).**
+
+- **D1 — watchdog interval W.** (a) 50 ms; (b) 100 ms; (c) 250 ms. Latency of a reply from a
+  hidden window is W plus the PTY round trip; cost is one hook call per W per hidden window
+  while it receives wakes (a `try_recv` per pane when idle). Recommendation: (a) 50 ms, three
+  frame periods: comfortably above a normal redraw delay on X11/macOS (so it does not fire
+  for a frame that is merely slow, and firing early is harmless anyway), and well below the
+  100 ms+ timeouts applications give terminal queries.
+- **D2 — effects that need egui, outside a frame.** (a) Answer replies and apply GUI state at
+  once, queue egui effects (viewport commands, OSC 52 write, title, user attention) for the
+  next frame, in order. A query after a side effect sees the pre-effect state, exactly as it
+  does inside a frame today (egui applies viewport commands after the frame). (b) Stop a
+  pane's drain at its first command that needs egui and hold it until a frame. Strict order,
+  but shells set the title on every prompt, so most replies would stay stuck behind a title
+  and (b) fixes little. (c) Call `ctx.send_viewport_cmd` / `copy_text` on the egui context
+  outside a pass; relies on undocumented egui behaviour (`freminal-egui-upgrade`). Rejected.
+  Recommendation: (a).
+- **D3 — last dead pane outside a frame.** (a) A new `WindowHandle::request_close(id)` routed
+  through `App::on_close_requested` (as `ViewportCommand::Close` is), so auto-save and the
+  close guards run; (b) defer the close to the next frame (the window stays open, hidden, with
+  an exited shell until shown; one of the 155.C6 casualties stays). Recommendation: (a), a
+  generic windowing operation.
+- **D4 — window focus and minimized outside a frame.** The last frame's values are stale
+  exactly when it matters: a window moved to another workspace lost focus with no frame to see
+  it, so a command-finished notification routed `system_when_unfocused`, and the OSC 99 `o=`
+  check, would treat it as focused and show an in-window toast nobody sees. (a) The windowing
+  layer tracks `Focused(bool)` and samples `window.is_minimized()` (None where the platform
+  cannot tell, Wayland included) and exposes both through `WindowGeometry` as named enums;
+  the frameless pass uses them, falling back to the cached values. (b) Use the last frame's
+  values. Recommendation: (a): facts, not policy, and it makes the routing right.
+- **D5 — platforms.** No per-platform code: the watchdog fires only when a requested frame
+  does not come, wherever that happens. `cargo xtask check-windows` covers the compile.
+  Recommendation: accept; no Windows runtime verification in this task (none available).
+
+**Subtasks.** One implementer at a time, one commit each.
+
+#### 157.1 — Reproduction (manual procedure, recorded here)
+
+Scope: this plan document. What: the manual Wayland procedure below, run by the maintainer
+on the "before" build (expected: hangs) and the "after" build (expected: replies within about
+50 ms). The withheld `RedrawRequested` is winit behaviour on a real compositor and cannot be
+driven headless; the automated tests are the watchdog type (157.2) and the frameless hook
+driven without any egui frame (157.4). Done when the procedure is recorded.
+
+Procedure (Hyprland; any Wayland compositor that withholds frame callbacks from hidden
+surfaces). Builds:
+
+- **before**: integration branch `v0.13.1-conformance` at `117cd0df` (the commit this task's
+  branch was cut from);
+- **after**: `task-157/hidden-window-replies` at its head once the final-review fixes are
+  committed (157.4 is `c00e9dc1`; the review fixes refine the pre-first-frame and title
+  behaviour that checks A and B exercise, so use the head, not `c00e9dc1`).
+
+Steps, once per build:
+
+1. Check out the build in its own worktree and build it:
+   `nix develop --command cargo build --release`. Run `target/release/freminal` from a Hyprland
+   session, natively on Wayland (`WAYLAND_DISPLAY` set; confirm with
+   `hyprctl clients | grep -A3 freminal` that `xwayland: 0`).
+2. In `config.toml` set `[security] allow_clipboard_read = true` (for check C only), and copy
+   some text to the clipboard first.
+3. **A — window reports.** In freminal's shell paste and run (bash, so it also works from zsh):
+
+   ```bash
+   bash -c 'sleep 5; : > /tmp/157-a.txt; for q in "\e[21t" "\e[11t" "\e[14t"; do
+     printf "$q" > /dev/tty
+     if IFS= read -rs -t 3 -N 1 c < /dev/tty; then IFS= read -rs -t 0.3 -d "" r < /dev/tty
+       echo "ok $q" >> /tmp/157-a.txt
+     else echo "TIMEOUT $q" >> /tmp/157-a.txt; fi
+   done'
+   ```
+
+   Within the 5 s run, from another terminal, `hyprctl dispatch movetoworkspacesilent 9`
+   (an empty workspace) with freminal focused, or minimise it to the special workspace. Wait
+   15 s, bring the window back, `cat /tmp/157-a.txt`. Only the arrival of the first reply
+   byte within 3 s is judged; the rest is swallowed.
+4. **B — the same with a title change first** (shells set one at every prompt): prefix the
+   loop body with `printf '\e]2;hidden-%s\a' "$q";`. After the window is shown again its
+   title is the last one set.
+5. **C — clipboard read:** as A with the single query `'\e]52;c;?\a'`.
+6. **D — exit while hidden:** open a second tab, run `sleep 5; exit` in it, switch back to the
+   first tab, hide the window as in A, wait 15 s, show it: the second tab is gone. Then with a
+   single tab, `sleep 5; exit` and hide: the window is gone while hidden (check with
+   `hyprctl clients`), and session auto-save ran (if enabled).
+7. **E — command-finished notification** (shell integration on; `[notifications]`
+   `enabled = true`, `command_finished_threshold_secs = 1.0`,
+   `routing_command_finished = "system_when_unfocused"`): run `sleep 8`, then hide the window
+   as in A: a desktop notification appears while it is hidden.
+
+Expected: on **before**, A, B and C print `TIMEOUT` (and the late replies appear as typed
+input when the window is shown), D closes only when shown, E shows nothing until shown. On
+**after**, A, B and C print `ok` for every query, D closes while hidden, E notifies while
+hidden. Control: on X11 (`WAYLAND_DISPLAY= target/release/freminal`, running under
+Xwayland) both builds pass every check.
+
+#### 157.2 — Windowing: frame watchdog, `on_frame_withheld`, live focus and minimized, `request_close`
+
+Scope: `freminal-windowing/src/{frame_watchdog.rs (new), event_loop.rs, lib.rs}`, tests.
+What: design 1 with W from D1; every `window.request_redraw()` call site arms the watchdog
+through one helper; `WindowGeometry` gains focus and minimized state (D4) as named enums;
+`WindowHandle::request_close` (D3) routed through `on_close_requested`. Tests: the watchdog
+arms on request, ignores a second request while armed, clears on a frame, fires once at the
+deadline and not again until re-armed, and contributes its deadline; focus tracking and
+`request_close` routing where the loop allows (pure helpers otherwise). Prohibitions: no GUI
+types or reply knowledge in the windowing crate. Verification: workspace test, clippy,
+`check-windows`. Hot path: the wake path gains one `Option` check per redraw request and one
+per `earliest_deadline` window; no benchmark can drive the winit loop, so the watchdog type's
+operations are the measured unit only if the reviewer asks (recorded, not gated).
+
+#### 157.3 — Benchmark: window-command drain (before the refactor)
+
+Scope: `freminal/benches/render_loop_bench.rs`, the `window_bench` seam in `app_impl.rs`
+(if it needs a fixture), `.opencode/skills/freminal-bench-table/SKILL.md`. What: a
+`damage_decision` ID `drain_window_commands_steady` (one frame's drain over a 4x4 tab/pane
+window with empty channels) and `drain_window_commands_reports` (16 queued reports). Baseline
+captured at the orchestrator's GO only.
+
+Done: `DrainFixture` (`window_bench.rs`; `drain_frame(window_id, queued_per_pane)` times only
+the drain call inside an egui pass; the id is passed in because `WindowId::for_test` exists
+only with `test-utils`), IDs `drain_window_commands_steady` / `drain_window_commands_reports`
+in `damage_decision`, catalog row. Found: 157.C1.
+
+Baseline (2026-12-07, at `9b1b8042`, release bench profile, quiet machine: CPU PSI some
+avg10 0.00 and vmstat idle 96-97% before and after each run; criterion 10 samples, 2 s):
+
+| ID                              | Run 1 (`before_157_drain`) | Run 2 (`before_157_drain_r2`) |
+| ------------------------------- | -------------------------- | ----------------------------- |
+| `drain_window_commands_steady`  | 282.41 ns                  | 283.84 ns                     |
+| `drain_window_commands_reports` | 1.4777 µs                  | 1.4825 µs                     |
+
+#### 157.4 — GUI: `ViewportFacts` / `ViewportEffects` and the frameless pass
+
+Scope: `freminal/src/gui/{rendering.rs, frame_drain.rs, app_impl.rs, window.rs,
+hidden_sizing.rs}` (and a new `gui/viewport_effects.rs` if the types need a home), tests. What:
+design 2 and 3, D2(a), the dead-pane close via `request_close`, the hidden-sizing in-flight
+release (ruling above; test: a hidden window's finished in-flight resize frees its batch slot
+without a frame); `App::on_frame_withheld` implemented; the frame path
+unchanged in behaviour (existing tests unchanged). Tests, all without an egui frame: a queued
+`ReportTitle`, `ReportWindowSizeInPixels`, `ReportWindowState` and `QueryClipboard` are
+answered by the hook; a `SetTitleBarText` updates the tab title at once and its viewport
+effect is applied by the next frame, ahead of that frame's own drain; effects keep arrival
+order; a dead last pane requests a close; a command-finished event routes as unfocused when
+the windowing layer says unfocused; the reply bound is unchanged (replies still go through
+`send_gui_reply`). After-capture of 157.3 at GO; 5% gate.
+
+Done (`c00e9dc1`, the "after" build for 157.1; the final-review fixes refine it):
+`viewport_effects.rs` (`ViewportFacts`, read once per frame under one egui lock by
+`refresh_from_ui` into the window's remembered facts; `ViewportEffect`; `PendingViewportEffects`,
+capped at 256, a full queue drops the oldest effect the new one overrides, else the oldest);
+`handle_window_manipulation` and `drain_window_manipulation_commands` take facts and an effects
+sink; one frame-path function `drain_frame_window_commands` used by `update()` and the bench;
+`FreminalGui::on_frame_withheld` over the testable `run_frameless_pass` (command-finished drain
+with the windowing layer's focus, dead-pane poll closing through `request_close`, the
+window-command drain from the last frame's facts, routing, `HiddenSizing::release_finished`);
+the pass never requests a repaint of its own window (owed frames wait in `FollowUpFrame`).
+`layout_ops.rs` builds its window through the new `new_per_window_state_with_tabs` (pure dedup;
+the added fields pushed it over clippy's line limit). Out-of-frame logging of missing facts is
+debug, not error.
+
+Benchmark gate (2026-12-07, quiet: CPU PSI some avg10 ≤ 0.03, vmstat idle 93-96%, before and
+after each run; against `before_157_drain`):
+
+| ID                              | Baseline  | First after (failed) | Final run 1 | Final run 2 |
+| ------------------------------- | --------- | -------------------- | ----------- | ----------- |
+| `drain_window_commands_steady`  | 282.41 ns | 533.51 ns (+88.8%)   | 209.50 ns   | 207.77 ns   |
+| `drain_window_commands_reports` | 1.4777 µs | 1.0940 µs (−25.8%)   | 1.0804 µs   | 1.0782 µs   |
+
+Final: steady −25.4% / −26.2%, reports −26.9% / −26.9%. Attribution of the first after-run's
++230 ns (perf, base exported from `9b1b8042`, separate target dirs, frame-pointer and plain
+builds, instruction/cycle/L1d/branch sampling normalised to `try_recv`, which does identical
+work on both sides): the facts read was already cheaper than the two egui reads it replaced, and
+applying queued effects was negligible. The cost was in `handle_window_manipulation`'s empty
+path (17x the instructions per pane): with `facts` a plain immutable reference, LLVM hoisted the
+reply arithmetic that depends only on it (window-size conversions, two rounding calls, a SIMD
+clamp) ahead of the drain loop, so it ran for every pane on every pass with an empty channel;
+in the old code those values came from opaque egui calls inside the arms. Fix: return before
+the loop when `window_cmd_rx.is_empty()` (also cheaper than an empty `try_recv`); a command
+arriving after the check is drained by the next pass (test
+`a_command_arriving_after_an_empty_pass_is_drained_by_the_next_pass`). The earlier
+single-lock, in-place facts refresh is kept (slightly cheaper, not the cause).
+
+#### 157.5 — Docs and the manual check
+
+Scope: `Documents/DESIGN_DECISIONS.md` (a short "frames withheld from hidden windows" entry),
+`freminal-windowing` crate docs for the hook, this plan. Then the maintainer runs 157.1 after.
+
+Done: `DESIGN_DECISIONS.md` "Frames withheld from hidden windows (Task 157)" (under the
+`freminal-windowing` crate section), the windowing crate doc names the hook, 155.C6 marked
+fixed. The maintainer's run of the 157.1 procedure on the after build is outstanding (157.C2).
+
+#### Cleanup entries
+
+- **157.C1** (nit) — `window_bench.rs`'s new `tab_manager_of` repeats the tab-and-split loop
+  in `HiddenSizingFixture::new`. Surface: 157.3. Impact: two copies of fixture construction
+  that can drift. Fix: `HiddenSizingFixture::new` builds its `TabManager` through
+  `tab_manager_of` (S, `window_bench.rs` only). Verification: the `window_bench` tests and
+  `cargo bench --no-run`; the `hidden_sizing` bench IDs are unchanged. Scheduled: after 157.4,
+  before the final review (it touches the seam 157.4's after-capture uses, so not between the
+  two captures). Fixed: `HiddenSizingFixture::new` builds through `tab_manager_of` (same pane
+  order and split pattern); `window_bench` and `hidden_sizing` tests pass, both benches build.
+- **157.C2** — The fix has no automated end-to-end test on a real compositor: winit's withheld
+  `RedrawRequested` cannot be driven headless, so the automated tests stop at the watchdog type
+  and the frameless pass. Surface: 157.1. Impact: a regression in how winit/Hyprland withhold
+  frames, or in the hook wiring, would pass CI. Fix: the maintainer runs the 157.1 procedure
+  (checks A-E plus the X11 control) on the "before" and "after" builds and records the result
+  here. Verification: every check as "Expected" in 157.1. Scheduled: the maintainer, before
+  `task-157/hidden-window-replies` merges into `v0.13.1-conformance`. **Done 2026-12-07:** the
+  maintainer ran checks A-E on Hyprland (native Wayland). Before build: `CSI 21 t`, `CSI 11 t`
+  and the OSC 52 read timed out and their replies arrived as typed input once the window was
+  shown; `CSI 14 t` answered (the PTY thread answers it without the GUI). After build: every
+  check passed. The procedure's loop as first written redirected the queries into the output
+  file with the results, so they never reached the terminal; the corrected loop below writes
+  queries to `/dev/tty` and only the results to the file.
+- **157.C3** — OS window title and bell user-attention produced while a window is hidden were
+  applied only when it was next shown (useless for attention; a stale taskbar title). Surface:
+  final review (R6). Fix: a generic `WindowHandle::request_user_attention`; the frameless pass
+  applies a title at once through `WindowHandle::set_title` (and still queues it for egui's
+  state) and user attention at once instead of queueing it. Verification: tests for both.
+  Scheduled: this task, with the final-review fixes. Fixed with them: `UserAttention`,
+  `WindowHandle::request_user_attention`, `settle_frameless_effects` over a `FramelessHost`.
+
+#### Final review (adversarial, whole branch) — findings and dispositions
+
+| #   | Severity   | Finding                                                        | Disposition                                     |
+| --- | ---------- | -------------------------------------------------------------- | ----------------------------------------------- |
+| R1  | should-fix | Frameless-pass tests could reach the real notification service | Fixed: injectable sink, recording sink in tests |
+| R2  | should-fix | Before the first frame, size queries answered `0;0`            | Fixed (a): no window-command drain before facts |
+| R3  | should-fix | Title queries stale while hidden after a title change          | Fixed: the pass's last title folded into facts  |
+| R4  | should-fix | Windowing wiring (`RequestClose`, hook selection) untested     | Fixed: pure helpers with tests                  |
+| R5  | nit        | OSC 99 activation raise can repaint the window itself          | Fixed: documented as the one-shot exception     |
+| R6  | nit        | Title / user attention from a hidden window wait for a frame   | 157.C3, fixed in this task                      |
+| R7  | nit        | Stale function names in `window_bench.rs` docs                 | Fixed                                           |
+| R8  | nit        | Early-return comment describes one build's codegen             | Fixed: durable reason only                      |
+| R9  | nit        | `is_minimized` sampled on every `Resized` (X11 round trip)     | Fixed: sampled where it is consumed             |
+| R10 | nit        | Trait doc hard-codes 50 ms twice                               | Fixed                                           |
+| R11 | nit        | `on_frame_withheld` shim untested                              | Fixed: `withheld_frame_pass` over the host seam |
+| R12 | nit        | Docs imply `FollowUpFrame` delivers owed frames                | Fixed: wording (behaviour kept)                 |
+| R13 | nit        | 157.1 "after" build names no commit                            | Fixed: `c00e9dc1` named; 157.1 uses the head    |
+| R14 | nit        | `MASTER_PLAN.md` still `Planned` for Task 157                  | Orchestrator's (status at merge, by rule)       |
+| R15 | nit        | Uneven doc-comment line breaks                                 | Fixed                                           |
+
+## Task 158 — Hidden tabs are kept at their real size (first tab-switch flash)
+
+**Goal.** With several tabs open at startup, switching to a tab for the first time no longer
+flashes, and no tab is ever at a stale size when it is shown. Added to v0.13.1 on 2026-12-06
+(maintainer report and decision).
+
+**Diagnosis (2026-12-06, read-only, against `9a39cc4c`).**
+
+- Startup (`create_first_window_from_layout_or_restore` → `build_tabs_for_window` →
+  `spawn_pane_from_leaf`) spawns every pane of every tab at once, at one window-derived grid
+  (`compute_initial_size`, `layout_ops.rs`): the whole inner window, chrome and split halves
+  ignored.
+- The emulator model starts at 100×100 (`TerminalState::new`, `DEFAULT_WIDTH`/`DEFAULT_HEIGHT`);
+  the spawn size reaches only the OS PTY, so the shell lays out for one width and the buffer
+  records another.
+- Only the active tab is laid out and sent `InputEvent::Resize` (`app_impl.rs`, the multi-pane
+  loop over `active_tab()`); hidden tabs get no size until first shown, after a window resize
+  too.
+- First switch: frame N draws the stale 100-column snapshot in the real pane rect while sending
+  the resize; frame N+1 shows the reflow and the shell's SIGWINCH redraw. That jump is the flash.
+- Secondary: each pane's GL programs and glyph atlas are built lazily on first show (slow frame,
+  not blank).
+- The root cause predates v0.13.1 (Task 67 sized the PTY at spawn but never the model), but the
+  maintainer has not seen the flash in a year of daily use, so something on this branch made it
+  visible. Finding that is the first subtask.
+
+**Design (maintainer decisions, 2026-12-06).**
+
+- Every tab's panes are sized at startup, before first show.
+- Each pane's emulator model is created at the size its PTY is spawned with (no 100×100 reflow).
+- On a window resize (and any cell-size change: font size, zoom applied to all panes), the active
+  tab follows live as today; hidden tabs are resized once the resize settles (about 100–200 ms
+  with no further change), so a hidden pane reflows once per resize, however long a drag lasts.
+- Hidden-pane resizes are batched: at most K panes reflow at once, K = half the available cores,
+  at least 1, capped at 8. A pane is done when its published snapshot reports the new grid; the
+  next queued pane is then sent its resize. The GUI is woken by the snapshot, so no polling.
+- Queue order: most recently used tabs first. Switching to a tab whose panes are still queued moves
+  them to the front and resizes them immediately. A further size change retargets the queue;
+  waiting panes are never resized twice.
+- GUI-side scheduling only; PTY threads and the emulator are unchanged apart from the starting
+  model size (`freminal-architecture`: PTY thread owns the emulator, GUI reads snapshots).
+
+### Subtasks (Task 158)
+
+Decomposed 2026-12-06 on `task-158/hidden-tab-sizing` (cut from `v0.13.1-conformance` at
+`3ae7bca8`), against the code then. The original planned shape (items 1–6) maps onto 158.1–158.8
+below: item 1 is 158.1 (plus 158.1b if a regression is found), item 2 is 158.2, items 3 and 4 are
+158.3–158.5, item 5 is 158.6, item 6's tests live with the subtask whose behaviour they pin, and
+its measurement is 158.7. Strictly sequential, one implementer at a time, one commit per subtask.
+
+Seams found (all `freminal/src/gui/` unless stated):
+
+- Pane grid maths lives inline in the active-tab pane loop of `app_impl.rs` (`central_body`,
+  "Multi-pane rendering loop"): `pane_rect` → border-shrunk `content_rect` → gutter inset →
+  `floor(width / logical_char_w)` × `max(1, floor(height / logical_char_h))`, then
+  `InputEvent::Resize` when it differs from `view_state.last_sent_size`. Hidden tabs have no
+  equivalent. The central rect is published each frame (`published.cached_central_rect()`).
+- Startup: `layout_ops.rs` `build_window_from_pending_layout` → `build_tabs_for_window` →
+  `build_tab_from_resolved` → `tab_spawning.rs` `spawn_pane_from_leaf` → `pty::spawn_pty_tab` →
+  `TerminalEmulator::new` (`freminal-terminal-emulator/src/interface.rs`), which spawns the PTY at
+  `initial_size` but builds `TerminalState::new` at `DEFAULT_WIDTH`×`DEFAULT_HEIGHT`.
+- Tab switches go through `TabManager` (`tabs.rs`), but `frame_drain.rs` also switches tabs
+  temporarily and restores; recency is therefore recorded where a tab is actually _shown_ (the
+  `active_pane_key` change in `central_body`), not in `TabManager`.
+- Font zoom is per tab (`view_state.zoom_delta`); the font manager holds one size at a time.
+- The 137.5 `ShowHarness` is not on this branch (Task 137 Phase 2), so 158.6 uses a spawn seam.
+- `app_impl/window_bench.rs` builds a real `PerWindowState` without a PTY or GL; 158.5's tests
+  and 158.7's benchmark reuse it.
+
+#### 158.1 — READ-ONLY: what made the flash visible on this branch
+
+Scope: read-only; `git diff main...HEAD` over the startup, first-show, presentation and damage
+paths (`app_impl.rs`, `layout_ops.rs`, `tab_spawning.rs`, `gui/pty.rs`, `window.rs`,
+`terminal/widget.rs`, `terminal/frame_dirty.rs`, `frame_damage.rs`, `chrome_damage.rs`,
+`follow_up_frame.rs`, `published_frame_state.rs`, `freminal-windowing/src/*`,
+`freminal-terminal-emulator/src/{interface.rs,io/pty.rs,state/internal.rs}`). What: identify the
+change(s) that made the latent first-switch flash visible, with commits and mechanism; classify as
+regression or intended change. Deliverable: findings recorded here. Prohibitions: no edits, no
+fix. Stop: report to the orchestrator before any subtask that depends on it. If it is a
+regression, the fix is 158.1b, decomposed from the finding.
+
+**Done (2026-12-06, static read, no build).** No change between `main` (`9d6a2c18`) and
+`3ae7bca8` makes the flash visible: the 100×100 starting model, the whole-window spawn grid
+(`compute_initial_size`; only its pixel fields changed, now grid × cell size), the active-tab-only
+`Resize` loop (byte-identical), tab switching (no `Resize` on either side), first-show damage (a
+newly shown pane is `NeverBuilt` and the frame is `Full` on both sides via `tab_set_changed`),
+the grid-change rebuild on frame N+1, the PTY thread's 16 ms publish wake, and lazy GL pass
+creation are all the same. 155.2a's `RepaintSchedule` and 155.2b's `FollowUpFrame` neither add
+nor remove the stale frame. Conclusion: the flash is the Task 67-era latent bug, present on both
+sides; no 158.1b. Remaining unverified explanations: the maintainer's daily `main` build or start
+source differs (154.1b changed which start source a session or `--layout` start uses), or a
+dynamic effect the diff cannot show (a `--recording-path` comparison with `sequence_decoder.py`
+would settle it). Side findings: 158.C1 and 158.C2.
+
+**Session-restore re-check (2026-12-07, static read).** The maintainer starts by session restore,
+and the report predates Task 154, so the comparison was `main` (`9d6a2c18`, equal to `main`'s tip)
+against the integration branch before 154 (`534ce8af`). The restore path is the same on both:
+the session format, `resolve_startup_layout_or_session`, `build_window_from_pending_layout` →
+`build_tabs_for_window` → `build_tab_from_resolved` → `spawn_pane_from_leaf` (every tab spawned
+eagerly, in saved order, at the pre-geometry `compute_initial_size` grid; the active index from the
+saved flag), the frame-1 `pending_geometry` resize (only the active tab follows it), the single
+`Resize` send site (active tab only) and the hidden-tab drain. No commit of Tasks 134, 135, 152,
+153 or 155 touches the session, layout, args, shell-integration or `res/` files. The only
+spawn-visible difference is the PTY's pixel fields (window pixels on `main`, grid × cell on the
+branch), which matters only to a shell that reads pixel size. **The trigger remains unexplained
+by code reading**; the candidates left are the maintainer's binary or saved geometry, or a dynamic
+effect, which a `--recording-path` capture on both builds would settle.
+
+#### 158.2 — The emulator model starts at the spawn size
+
+Scope: `freminal-terminal-emulator/src/state/internal.rs`, `freminal-terminal-emulator/src/interface.rs`,
+`freminal-terminal-emulator/src/terminal_handler/mod.rs` (only if a cell-pixel setter is needed).
+What: add `TerminalState::with_size(write_tx, scrollback_limit, initial_size: &FreminalTerminalSize)`
+that builds the handler at `initial_size.width`×`initial_size.height` (an axis of `0` falls back to
+`DEFAULT_WIDTH`/`DEFAULT_HEIGHT`) and records the cell pixel size `pixel_width / width`,
+`pixel_height / height` as `Reported` cell-size knowledge (158.C1; left `Unknown` at the handler
+default when the pixel size is `0`); `TerminalState::new`
+delegates to it with the defaults (no behaviour change for headless/test callers).
+`TerminalEmulator::new` builds its state with `with_size(&initial_size)`. No other caller changes.
+Deliverable: the constructor plus tests: `with_size` yields `win_size() == (w, h)` and the cell pixel
+size; zero axes fall back; `TerminalEmulator::new`'s state matches `initial_size` (a test through
+the real constructor if a PTY spawn is viable in tests, otherwise through `with_size` plus a test
+pinning that `new` uses it); the first snapshot after spawn reports the spawn grid, not 100×100.
+Verification: `cargo xtask test`, `cargo clippy --all-targets --all-features -- -D warnings`.
+Prohibitions: no change to resize semantics, `handle_resize`, `new_headless`, or the GUI.
+
+**Done (2026-12-07).** `TerminalState::with_size` plus `TerminalHandler::with_reported_cell_size`;
+`TerminalEmulator::new` builds its model at the spawn size (real-PTY test at 132×43); 158.C1 folded
+in (spawn cell size answers `CSI 14/16/18 t` before any resize).
+
+#### 158.3 — One pane-grid function for active and hidden panes (no behaviour change)
+
+Scope: new `freminal/src/gui/pane_grid.rs`, `freminal/src/gui/mod.rs` (module declaration),
+`freminal/src/gui/app_impl.rs` (the active pane layout and pane loop only). What: move the layout
+and grid maths out of `central_body` into pure, egui-free functions over
+`freminal_common::geometry::Rect`:
+
+- `PANE_BORDER_WIDTH: f32 = 1.0`; `PaneMultiplicity::{Single, Multiple}` (from the tree's pane
+  count, no bool).
+- `TabPaneLayout { panes: Vec<(PaneId, Rect)>, border_width: f32, multiplicity: PaneMultiplicity }`
+  and `fn tab_pane_layout(tab: &Tab, central_rect: Rect) -> TabPaneLayout`: the zoomed pane alone
+  at `central_rect` with border width 0, otherwise `pane_tree.layout(central_rect)` with
+  `PANE_BORDER_WIDTH` when multiple (0 when single), exactly as `central_body` does today.
+- `fn pane_content_rect(pane_rect, central_rect, multiplicity, border_width) -> Rect`: the
+  interior-edge half-border shrink.
+- `PaneGridMetrics { logical_char_w, logical_char_h, gutter_inset_logical }`, `PaneGrid { cols,
+  rows }` (named struct, not a tuple), `fn pane_grid(content_rect, &PaneGridMetrics) -> PaneGrid`
+  with today's exact arithmetic and error fallbacks (gutter removed from width and clamped at 0;
+  `floor`; a failed conversion logs and uses 10; `rows >= 1`).
+- `fn tab_pane_grids(tab, central_rect, &PaneGridMetrics) -> Vec<(PaneId, PaneGrid)>` composing
+  the three.
+
+`central_body` builds its `pane_layout` from `tab_pane_layout` (converted once through
+`geometry_interop`) and computes each pane's grid with `pane_content_rect` + `pane_grid`;
+`last_sent_size`, `has_multiple_panes`' other uses and every other line stay as they are.
+Deliverable: the module, `central_body` rewired, unit tests for each function (single pane,
+splits, interior-edge shrink, zoomed pane, gutter inset, zero/negative/degenerate widths and zero
+cell size fallbacks, `rows >= 1`) and a test that `tab_pane_grids` agrees with the per-pane
+`pane_content_rect` + `pane_grid` path for a split tab. Verification: as 158.2. Prohibitions: no
+behaviour change; do not touch hidden tabs, startup, the toast-stack layout copy or the resize
+overlay.
+
+**Done (2026-12-07).** `gui/pane_grid.rs` (23 tests); `central_body` uses `tab_pane_layout`,
+`pane_content_rect` and `pane_grid` with the arithmetic and fallbacks unchanged. `tab_pane_grids`
+carries a `TODO(158.5)` dead-code expectation until 158.5 calls it. Review: test pane helper
+triplicated, 158.C4.
+
+#### 158.4 — The hidden-pane resize scheduler (pure type, not wired)
+
+Scope: new `freminal/src/gui/hidden_resize.rs`, `freminal/src/gui/mod.rs` (module declaration).
+What: a GUI-side, egui-free, clock-injected scheduler (every time-dependent method takes
+`now: Instant`; no `Instant::now()` inside), using `pane_grid::PaneGrid`:
+
+- `TabRecency` — most-recently-shown order of `TabId`s: `shown(tab)` moves it to the front,
+  `retain(|TabId| -> bool)`, `rank(tab) -> Option<usize>` (0 = most recent).
+- `HiddenPaneTarget { tab: TabId, pane: PaneId, target: PaneGrid, last_sent: Option<PaneGrid> }`
+  (`last_sent` is the pane's `view_state.last_sent_size`, `None` when never sent).
+- `batch_limit_for(cores: usize) -> usize` = `(cores / 2).clamp(1, 8)`; `batch_limit()` applies it
+  to `std::thread::available_parallelism()` (1 on error).
+- `HiddenResizeScheduler::new(k: usize)` (`k` clamped to at least 1).
+- `retarget(now, targets: Vec<HiddenPaneTarget>, urgency: RetargetUrgency)` with
+  `RetargetUrgency::{Settle, Immediate}`. The waiting set is replaced by the new targets (a pane
+  absent from `targets` stops waiting; a waiting pane is resized once, to its latest target).
+  A target equal to `last_sent` is not queued. A pane already in flight keeps its slot; if its new
+  target differs from the grid in flight it is re-queued with the new target once it completes,
+  otherwise nothing more is queued for it. `Settle` sets the eligibility deadline to
+  `now + SETTLE_DELAY` (150 ms) and restarts it on every call; `Immediate` makes the queue
+  eligible at once. Once eligible the queue stays eligible until the next `Settle` retarget.
+- `promote(tab)` — removes that tab's panes from the waiting set and from flight (the active
+  pane loop resizes them live on the same frame), freeing their slots.
+- `forget(pane)` — drops the pane wherever it is.
+- `poll(now, observed: impl Fn(PaneId) -> Option<PaneGrid>, recency: &TabRecency) -> SchedulerStep`:
+  first completes in-flight panes whose observed grid equals the grid sent, or whose dispatch is
+  at least `IN_FLIGHT_TIMEOUT` (1 s) old (a program in DECCOLM or a dead PTY never reports the
+  target); `None` from `observed` means the pane is gone and it is forgotten. Then, if the queue
+  is eligible, dispatches waiting panes until `k` are in flight: tabs by `recency.rank` (shown tabs
+  first, most recent first), never-shown tabs after them in the order their targets were given,
+  and panes within a tab in the order given. `SchedulerStep { dispatch: Vec<(PaneId, PaneGrid)>,
+  next_wake: Option<Instant> }`: `next_wake` is the settle deadline while panes wait on it, and the
+  earliest in-flight timeout otherwise (snapshot publishes already wake the window for normal
+  completion); `None` when idle.
+- Read-only accessors for tests and wiring: `in_flight_len()`, `waiting_len()`,
+  `is_pending(pane)` (waiting or in flight).
+
+Deliverable: the module with unit tests: one dispatch per pane across a simulated drag (many
+`Settle` retargets inside `SETTLE_DELAY`, then the deadline passes); nothing dispatched before the
+deadline; `Immediate` dispatches on the first poll; never more than `k` in flight; the next pane is
+dispatched only after an observed completion; dispatch follows recency then given order; a
+promoted tab leaves the queue and frees its slots; retarget while in flight re-queues once with the
+latest target and not when unchanged; a target equal to `last_sent` is skipped; timeout completes a
+stuck pane; `observed` returning `None` forgets a pane; `next_wake` values; `batch_limit_for`
+clamping (0, 1, 2, 3, 16, 64 cores); `TabRecency` ordering and `retain`. Verification: as 158.2.
+Prohibitions: no wiring into `PerWindowState`/`app_impl`; no egui types; no `bool` parameters or
+fields (`freminal-state-representation`); no threads or timers.
+
+**Done (2026-12-07).** `gui/hidden_resize.rs` (24 tests). Review: `next_wake` returned only the
+settle deadline while panes waited on it, so a stuck in-flight pane could be noticed late during a
+drag; now the earlier of the deadline and the earliest in-flight timeout.
+
+#### 158.5a — A pane's last-sent size starts at its spawn grid
+
+Scope: `freminal/src/gui/pty.rs` (`TabChannels`, `spawn_pty_tab`), `freminal/src/gui/panes/mod.rs`
+(`Pane::from_channels`), and the `TabChannels` literals in `panes/mod.rs` and `panes/pane_life.rs`
+tests and `freminal/benches/pane_resolution_bench.rs`. What: since 158.2 the PTY and the model both
+start at the spawn grid, so that grid has in effect been sent. `TabChannels` (public API) gains
+`pub spawn_grid: (usize, usize)` (columns, rows from `initial_size.width`/`height`; the same shape
+as `last_sent_size`, because `PaneGrid` is crate-private), and `Pane::from_channels` sets
+`view_state.last_sent_size` to it. Effect: the first frame of a pane already at its real size sends
+no `Resize` (no redundant `SIGWINCH`), and a hidden pane spawned at its real size is neither queued
+by the scheduler nor resized on first show. Paths that reset `last_sent_size` to `(0, 0)` to force
+a resend are unchanged. Deliverable: the field, the initialisation, and tests: a pane built by
+`from_channels` starts with `last_sent_size` equal to the spawn grid; the existing spawn and resize
+tests still pass. Verification: as 158.2. Prohibitions: no change to the active pane loop, the
+scheduler, or any `(0, 0)` reset site.
+
+**Done (2026-12-07).** `TabChannels::spawn_grid` seeds `last_sent_size` in `from_channels`. Review
+note: the first attempt stopped because `PaneGrid` is crate-private and `TabChannels` is public API
+(and the bench builds one); ruled to a `(usize, usize)` field with the bench literal in scope. An
+audit of every `last_sent_size` reader found none relying on a fresh pane starting at `(0, 0)`; new
+tab and split sizing (`tab_spawning.rs`) now start from the real spawn grid instead of the default.
+
+#### 158.5b — Wire the scheduler: settle-then-batch, switch priority, startup sizing
+
+Scope: new `freminal/src/gui/hidden_sizing.rs`, `freminal/src/gui/mod.rs` (module declaration),
+`freminal/src/gui/window.rs` (`PerWindowState` field), `freminal/src/gui/app_impl.rs`
+(`central_body`: one call, plus folding its wake into the frame's repaint delay),
+`freminal/src/gui/layout_ops.rs` and `freminal/src/gui/app_impl/window_bench.rs` (field
+initialisers), `freminal/src/gui/hidden_resize.rs` and `freminal/src/gui/pane_grid.rs` (removing
+their `TODO(158.5)` dead-code expectations only). What: a GUI-side glue type, egui-free, that
+`PerWindowState` owns:
+
+- `HiddenSizing { scheduler: HiddenResizeScheduler, recency: TabRecency, laid_out:
+  HiddenLayoutState }`, `HiddenLayoutState::{NeverLaidOut, Targeted(Vec<(TabId, PaneId, PaneGrid)>)}`;
+  `HiddenSizing::new()` uses `batch_limit()`.
+- `fn frame(&mut self, tabs: &mut TabManager, now: Instant, central_rect: Rect, metrics:
+  &PaneGridMetrics, cell_px: (usize, usize), fonts: FontSizes) -> Option<Instant>` with
+  `FontSizes { base: f32, active: f32 }`, called once per frame from `central_body` after the
+  active pane loop (when `win.tabs` is no longer borrowed), with the frame's central rect, the
+  `grid_metrics`, `(font_width, font_height)` and `(config.font.size, effective)`. Each call:
+  1. `recency.shown(active tab id)` and `scheduler.promote(active tab id)`.
+  2. Targets: for every non-active tab, `tab_pane_grids(tab, central_rect, metrics)`, skipping a
+     pane whose `view_state.effective_font_size(base)` differs from `active` (decision D2,
+     158.C3); `last_sent` is `last_sent_size`, `None` when `(0, 0)`.
+  3. Key = the `(tab, pane, target)` list. `NeverLaidOut` → `retarget(Immediate)` (startup sizing,
+     D1); key differs from the stored one → `retarget(Settle)`; equal → no retarget. Store the
+     key; on each retarget also `recency.retain` the live tabs.
+  4. `poll(now, observed, &recency)` where `observed(pane)` is the pane's published snapshot
+     `(term_width, term_height)` as a `PaneGrid`, `None` when the pane no longer exists in `tabs`.
+  5. For each dispatch: send `InputEvent::Resize(cols, rows, cell_px.0, cell_px.1)` on the pane's
+     `input_tx` and set its `last_sent_size` (only when the send succeeds; log otherwise).
+  6. Return `next_wake`; `central_body` folds `next_wake - now` into the frame's shortest repaint
+     delay.
+- Closed panes and tabs need no extra calls: a changed tab set changes the key (the waiting set is
+  replaced), and an in-flight pane that disappears is forgotten by `observed`.
+
+Deliverable: the module and wiring, with tests on `HiddenSizing::frame` over a `TabManager` of
+PTY-less panes with input receivers (the `test_support` pattern): the first frame sizes every
+hidden pane (`Immediate`, K-batched; completions simulated by storing a snapshot with the new
+grid), so hidden tabs have their real grid before first show; after a resize settles every hidden
+pane matches; during a simulated drag (many frames with changing `central_rect` inside the settle
+window) each hidden pane receives at most one `Resize`; at most `k` are in flight; switching to a
+queued tab removes it from the queue on that frame (the active loop then sends its resize);
+switching to an already-sized tab: the active loop's grid equals `last_sent_size`, so no `Resize`;
+a zoomed-font hidden pane is not targeted; a closed tab's panes leave the scheduler; `next_wake`
+is returned. Verification: as 158.2. Prohibitions: PTY thread and emulator unchanged; no new
+damage triggers (a hidden pane's snapshot publish already wakes the window; nothing hidden is
+drawn); no change to the active-tab live path; no egui types in `hidden_sizing.rs`; no `bool`
+fields or parameters.
+
+**Done (2026-12-07).** `gui/hidden_sizing.rs` (18 tests), called once per frame after the active
+pane loop; its wake is folded into the frame's repaint delay. Accepted deviations: a failed send
+also `forget`s the pane (frees its slot rather than waiting for the timeout); `is_pending` is
+`cfg(test)`. Review: a tab switch changed the key and restarted the settle wait for still-queued
+panes (including startup sizing); fixed with `RetargetUrgency::KeepEligibility`, used when the
+geometry (central rect, cell metrics, font sizes) is unchanged and only the set of hidden panes
+changed. Flaky test seen during the run: 158.C6.
+
+#### 158.6 — Absorbs 154.C2: each spawn site passes the right site (and 158.C5)
+
+Scope: `freminal/src/gui/pty.rs` (a `cfg(test)` spawn recorder in `spawn_pty_tab`, and the
+158.C5 test), `freminal/src/gui/pane_spawn_site.rs`, `freminal/src/gui/tab_spawning.rs`,
+`freminal/src/gui/layout_ops.rs`, `freminal/src/gui/app_impl.rs` (spawn call sites only),
+`freminal/src/gui/test_support.rs` (a test-only `FreminalGui` / window builder if needed). What:
+
+- Seam: under `cfg(test)`, `spawn_pty_tab` records each call's spawn choice (program as an owned
+  test enum: shell or the command's argv; the exit policy) in a thread-local recorder that tests
+  drain. Production code is unchanged.
+- One test per entry point, driving the real entry point and asserting the recorded choice:
+  `NewWindow` and `Startup` (`app_impl.rs`), `NewTab` (`spawn_new_tab`), `Split`, the layout leaf
+  (`spawn_pane_from_leaf` through `build_tab_from_resolved`: first pane of a startup layout →
+  `StartupLayoutFirstPane`, every other leaf and a layout loaded at runtime → `LayoutPane`), with
+  `Args` that make the sites distinguishable (`freminal --hold btop`: only `Startup` runs `btop`
+  and is held; only `StartupLayoutFirstPane` is held with a shell; every other site is a shell and
+  closes). Real PTY children are allowed (as in 158.2's emulator test). Where an entry point cannot
+  be driven without a GL context or event loop, the site choice is extracted into a named function
+  in that file that the call site uses, and the test pins that function instead; each such case is
+  listed in the commit message.
+- 158.C5: a test calls `spawn_pty_tab` with a known `initial_size` (e.g. 132×43) and a trivial
+  child, and asserts `TabChannels::spawn_grid == (132, 43)`.
+
+Deliverable: the seam, the tests, and a one-off hand check (recorded in the commit message) that
+each site test fails when its call site's constant is changed. Verification: as 158.2.
+Prohibitions: no change to which site any entry point passes; no production behaviour change.
+
+**Done (2026-12-07).** A `cfg(test)` per-thread recorder in `spawn_pty_tab`; tests drive the real
+`NewTab`, `Split`, layout-leaf, `build_tab_from_resolved`, `build_tabs_for_window` and runtime
+layout paths (the runtime path through `apply_layout_to_window`, the first-window half of
+`apply_layout` moved out unchanged). `NewWindow` and `Startup` spawn inside the window-creation
+callback (needs a live event loop), so they use the fallback: `new_window_spawn_choice` /
+`startup_spawn_choice`, pinned by tests. All 11 constants hand-mutated once; every test failed.
+158.C5's test is `spawn_pty_tab_reports_the_spawn_grid_as_columns_then_rows`. Gap: 158.C7.
+
+#### 158.7 — Measure a simulated drag with many hidden panes
+
+Scope: `freminal/src/gui/app_impl/window_bench.rs` (a `#[doc(hidden)]` seam for `HiddenSizing`,
+in the existing seam's style), new `freminal/benches/hidden_sizing_bench.rs`, `freminal/Cargo.toml`
+(`[[bench]]`), `.opencode/skills/freminal-bench-table/SKILL.md` (catalog rows). What: a seam
+(`HiddenSizingFixture`) that builds a `TabManager` of `T` tabs × `P` PTY-less panes (split
+trees) plus a `HiddenSizing`, and exposes three timed operations that call the real
+`HiddenSizing::frame` with an injected clock: one steady frame (nothing changed: the every-frame
+cost), a whole simulated drag (120 frames, each with a different central rect, then the settle,
+then every dispatched pane's completion simulated by publishing a snapshot at its target, frame by
+frame, until the queue is empty), and the active-loop grid computation for one tab
+(`tab_pane_layout` + `pane_content_rect` + `pane_grid` per pane). Bench group `hidden_sizing`
+with IDs `steady/1x1`, `steady/16x4`, `drag/16x4`, `active_grid/4`. Capture (quiet slot, after
+the orchestrator's GO): the new group on the branch (two clean runs), and the existing per-frame
+window groups `chrome_frame_record` and `chrome` before (branch base `3ae7bca8`) and after, 5%
+gate, two clean runs; record all numbers here and state the steady-frame cost as a share of a
+16.7 ms frame. Deliverable: the seam, the bench, the catalog rows, then the recorded numbers.
+Prohibitions: no tolerance loosening; a confirmed regression is a stop; no production change.
+
+**Bench code done (2026-12-07).** `HiddenSizingFixture` in `window_bench.rs` (with tests that the
+drag resizes every hidden pane exactly once to the final grid), `benches/hidden_sizing_bench.rs`,
+catalog rows. K on the capture machine is 8 (32 cores).
+
+**Captured (2026-12-07 07:52–07:55, quiet slot, two interleaved rounds; load 5–9 on 32 cores, no
+other cargo or rustc running before or after any run).** Base is `3ae7bca8` (exported with
+`git archive`, own target dir); branch is `a63ceb1f`. Criterion mean, round 1 / round 2:
+
+| Group / ID                                  | Base               | Branch             | Delta         |
+| ------------------------------------------- | ------------------ | ------------------ | ------------- |
+| `chrome_frame_record/run_ui_and_tessellate` | 17.354 / 17.585 µs | 17.303 / 17.103 µs | −0.3% / −2.7% |
+| `chrome/construct_4tabs_3borders`           | 11.255 / 11.057 µs | 11.233 / 11.085 µs | −0.2% / +0.3% |
+| `chrome/tessellate`                         | 4.207 / 4.255 µs   | 4.221 / 4.207 µs   | +0.3% / −1.1% |
+
+No regression past the 5% gate on either run. New group, branch only (no base counterpart):
+
+| ID                            | Round 1  | Round 2  |
+| ----------------------------- | -------- | -------- |
+| `hidden_sizing/steady/1x1`    | 10.86 ns | 10.93 ns |
+| `hidden_sizing/steady/16x4`   | 1.346 µs | 1.349 µs |
+| `hidden_sizing/drag/16x4`     | 296.9 µs | 298.8 µs |
+| `hidden_sizing/active_grid/4` | 57.42 ns | 57.53 ns |
+
+The every-frame cost with 16 tabs × 4 panes open is about 1.35 µs, 0.008% of a 16.7 ms frame; a
+whole 120-frame drag plus the settle and all 60 hidden resizes costs about 0.3 ms of GUI time in
+total (the reflows themselves run on the panes' PTY threads, K at a time).
+
+#### 158.8 — Cleanup entries assigned to this task
+
+Every `158.CN` scheduled to Task 158 is executed here before the final review.
+
+**Done (2026-12-07).** 158.C2 (`34f2625c`) and 158.C4 (`d34927ae`); C1, C5 and C6 were fixed in
+158.2, 158.6 and right after 158.5b. C3 and C8 go to Task 156 Phase 2, C7 and C9 to Task 159.
+
+#### 158.9 — Final-review fixes
+
+The final adversarial review of `3ae7bca8..b0192435` (2026-12-07) reported R1–R18; dispositions:
+
+| Finding                                        | Disposition                               |
+| ---------------------------------------------- | ----------------------------------------- |
+| R1 hidden panes checked against their own zoom | fixed in 158.9a                           |
+| R2 K is per window, not app-wide               | fixed in 158.9a                           |
+| R3 first frame's central rect may not be final | fixed in 158.9a                           |
+| R4 rescheduled entries missing in target tasks | Task 156 pointer added; Task 159 at merge |
+| R5 branch `MASTER_PLAN.md` stale               | orchestrator's merge step                 |
+| R6 158.6 commit message lacks the hand check   | accepted deviation, details in 158.6 note |
+| R7 key ignores a reset `last_sent`             | fixed in 158.9a                           |
+| R8 `spawn_grid` disagrees on a zero axis       | fixed in 158.9b                           |
+| R9 three comments on `(0, 0)` resets are stale | fixed in 158.9a                           |
+| R10 runtime layout keeps old sizing state      | fixed in 158.9a                           |
+| R11 per-frame allocation                       | 158.C8, Task 156 Phase 2                  |
+| R12 fallback error log repeats per hidden pane | fixed in 158.9a                           |
+| R13 no test of the `central_body` call site    | 158.C9, Task 159                          |
+| R14 `Args` built field by field in a test      | fixed in 158.9b                           |
+| R15 plan layout                                | fixed (entries reordered, 158.8 note)     |
+| R16 a non-answering pane holds a slot for 1 s  | contract behaviour; documented in 158.9a  |
+| R17 dead channel logs an error per resize      | fixed in 158.9a                           |
+| R18 font and ppp changes wait out the settle   | maintainer-specified; no change           |
+
+##### 158.9a — Hidden sizing review fixes (R1, R2, R3, R7, R9, R10, R12, R16, R17)
+
+Scope: `freminal/src/gui/hidden_sizing.rs`, `freminal/src/gui/hidden_resize.rs`,
+`freminal/src/gui/app_impl.rs` (the `frame` call and the R9 comment), `freminal/src/gui/window.rs`
+(R9 comments), `freminal/src/gui/layout_ops.rs` (R10), `freminal/src/gui/app_impl/window_bench.rs`
+(seam updates for the new signature). What:
+
+- R1: a hidden tab is measured at its active pane's effective font size (as `central_body` measures
+  a shown tab); the whole tab is skipped when that differs from `fonts.active` (158.C3 still
+  applies to such tabs). Tests: a two-pane hidden tab whose active pane is zoomed is not targeted
+  at all; one whose active pane is unzoomed and sibling zoomed is fully targeted.
+- R2: the batch is app-wide. `HiddenResizeScheduler::poll` takes the number of free slots from
+  the caller (`free_slots: usize`, replacing the internal `k - in_flight` computation) and
+  exposes `in_flight_len`; `HiddenSizing::frame` takes `other_windows_in_flight: usize` and passes
+  `batch_limit - (own in flight + other windows')`, saturating. `central_body` sums
+  `hidden_sizing.in_flight_len()` over `self.windows` (the current window is removed from the map
+  while it draws). Tests: two `HiddenSizing`s sharing a budget of K never exceed K together.
+- R3: startup sizing waits for a stable layout: `HiddenLayoutState::NeverLaidOut` →
+  `FirstSeen { geometry, since: Instant }` on the first frame (no retarget); a later frame
+  retargets `Immediate` when its geometry equals the stored one, and otherwise stores the new
+  geometry (keeping `since`). Bound (orchestrator ruling 2026-12-07): once `SETTLE_DELAY` has
+  passed since `since` without two equal frames, the frame retargets `Settle` instead, so a window
+  whose layout never stabilises is still sized by the ordinary settle path. Tests: a frame-1
+  geometry that changes on frame 2 (pending window geometry) dispatches only at the frame-2 grid,
+  once; a geometry that changes every frame still gets every hidden pane sized once, after the
+  settle, at the final grid.
+- R7: the key includes each target's `last_sent`, so a reset to `(0, 0)` re-queues the pane.
+  Test: resetting a hidden pane's `last_sent_size` with an unchanged target re-sends it once.
+- R9: correct the comments at `window.rs` (the `resize_is_genuine` doc and the overlay comment)
+  and `app_impl.rs` (resize overlay) that say new tabs and splits reset `last_sent_size`.
+- R10: `apply_layout_to_window` resets `win.hidden_sizing` to `HiddenSizing::new()` when it
+  replaces the tabs.
+- R12: `frame` returns early (no targets, no retarget, still polls) when `logical_char_w` or
+  `logical_char_h` is not finite and positive.
+- R16: document in `hidden_resize.rs` that a pane that never reports its grid (DECCOLM, a held
+  synchronized update) holds its slot for `IN_FLIGHT_TIMEOUT`, per the design.
+- R17: a send that fails because the channel is disconnected logs at `debug` (the pane is dead and
+  is reaped by the dead-pane drain); other failures stay at `error`.
+
+Verification: as 158.2, plus `cargo bench --no-run -p freminal`. Prohibitions: no change outside
+scope; no damage triggers; no `bool` fields or parameters.
+
+**Done (2026-12-07).** All bullets with their tests (16 new). Accepted implementer choices:
+`frame` takes the existing `HiddenGeometry` (central rect, metrics, fonts) to stay within seven
+arguments; while startup sizing waits for its confirming frame with hidden panes to size, `frame`
+asks for an immediate wake, so a window that goes idle after frame 1 still sizes its hidden tabs
+(bounded by the `SETTLE_DELAY` fallback); the batch limit moved from the scheduler to
+`HiddenSizing` (`with_batch_limit` for tests); `frame` completes finished resizes before counting
+free slots. Tests that assumed sizing on frame 1 now take one leading frame. The `hidden_sizing`
+group's code changed after the 158.7 capture (a completion pass before counting slots, a wider
+key); its recorded numbers predate this commit.
+
+**Re-capture on the final tip (2026-12-07 09:08–09:09, `c2d2594c`, quiet slot granted by the
+orchestrator: no other cargo, rustc or perf; 1-minute load 7–9 on 32 cores).** Change is the
+mean of the two final rounds against the 158.7 numbers:
+
+| ID                            | 158.7 (`a63ceb1f`) | Final round 1 | Final round 2 | Change |
+| ----------------------------- | ------------------ | ------------- | ------------- | ------ |
+| `hidden_sizing/steady/1x1`    | 10.86 ns           | 12.87 ns      | 12.76 ns      | +17.5% |
+| `hidden_sizing/steady/16x4`   | 1.346 µs           | 1.381 µs      | 1.397 µs      | +3.2%  |
+| `hidden_sizing/drag/16x4`     | 296.9 µs           | 311.2 µs      | 310.4 µs      | +4.7%  |
+| `hidden_sizing/active_grid/4` | 57.42 ns           | 57.58 ns      | 56.85 ns      | −0.4%  |
+
+`steady/1x1` is confirmed above 5% on both runs (+2 ns per frame, 0.00001% of a 16.7 ms frame):
+the single-tab frame now also runs the cell-metrics check, the in-flight completion pass and the
+free-slot count that the R2 and R12 fixes added. `steady/16x4` and `drag/16x4` are under 5%.
+Both comparisons are within the branch; the code did not exist on the base, and the gated
+existing groups (`chrome_frame_record`, `chrome`) do not run it. Raised to the orchestrator for a
+ruling.
+
+##### 158.9b — Spawn-grid fallback and `Args::default` (R8, R14)
+
+Scope: `freminal/src/gui/pty.rs`, `freminal-common/src/args.rs`,
+`freminal-terminal-emulator/src/interface.rs` (test helper). What: R8: `spawn_grid` is `(0, 0)`
+when either axis of `initial_size` is 0 (the model then starts at the default grid, so nothing
+matching has been sent); test. R14: `Args` derives (or implements) `Default` with every field at
+its no-flag value, with a test that `Args::default()` equals parsing `["freminal"]` (in
+`freminal-common`, where clap is available); `interface.rs`'s `empty_args()` becomes
+`Args::default()`. Verification: as 158.2. Prohibitions: no CLI behaviour change.
+
+**Done (2026-12-07).** `reported_spawn_grid` (extracted to keep `spawn_pty_tab` under the line
+limit) returns `(0, 0)` on a zero axis, with a real-PTY test; `Args` derives `Default`, `PartialEq`
+and `Eq`, pinned equal to parsing a bare `freminal`; the emulator test uses `Args::default()`.
+
+#### 158.C1 — A pane reports no cell size until it is first shown
+
+Surface: 158.1 audit. Impact: `cell_size_knowledge` starts `Unknown`
+(`terminal_handler/mod.rs`) and becomes `Reported` only on the first GUI resize, so a hidden
+pane answers `CSI 14 t` / `CSI 16 t` with 0, fails the `XTSMGRAPHICS` read and reports 0 pixels
+in an in-band resize, while the kernel's window size already holds real pixels; `CSI 18 t`
+reports 100×100 against the PTY's grid. Scope of fix: the starting-model constructor. Approach:
+158.2's `with_size` records the spawn cell size as `Reported` when the pixel size is non-zero.
+Verification: a pane built at a known size answers `CSI 14 t`, `CSI 16 t` and `CSI 18 t` with
+the spawn values before any resize. Scheduled: folded into 158.2. **Fixed in 158.2.**
+
+#### 158.C2 — Loading a layout at runtime spawns every pane at 100×100
+
+Surface: 158.1 audit. Impact: `apply_layout` (`layout_ops.rs`) spawns at the default grid
+regardless of the window, so even the visible tab reflows and the shell gets a `SIGWINCH` on
+first show (both `main` and this branch). Scope of fix: `layout_ops.rs` `apply_layout`. Approach:
+size the spawn from the window's published central rect (or the window inner size when none is
+published yet) with the 158.3 grid function, as the startup sites do; hidden tabs it creates then
+go through the 158.5 scheduler like any other. Verification: a test that a runtime layout load
+spawns at the window grid, not 100×100. Scheduled: 158.8, after 158.5.
+
+**Fixed (2026-12-07, 158.8).** `runtime_layout_spawn_size`: the published central rect's grid
+(cell size over the scale factor the frame published for the active pane, gutter as the frame
+computes it), else `compute_initial_size` over the last known inner size, else the default; five
+tests.
+
+#### 158.C3 — Hidden panes with their own font zoom are not pre-sized
+
+Surface: decision D2 (2026-12-07). Impact: a hidden pane whose effective font size
+(`view_state.effective_font_size`) differs from the active tab's keeps today's behaviour: its
+first show draws the stale grid for one frame and then reflows (the flash, for zoomed tabs only).
+Scope of fix: the 158.5 scheduler's target computation, `FontManager` (cell metrics for a size
+other than the current one, without rebuilding the atlas). Approach: measure the cell size for
+each distinct effective font size among hidden panes and compute their grids with it. Verification:
+a hidden tab zoomed to a different size has its real grid before first show. Scheduled: Task 156
+Phase 2 (maintainer ruling 2026-12-07).
+
+#### 158.C4 — Copies of the detached test pane constructor
+
+Surface: 158.3 review; re-counted at 158.8. Impact: PTY-less `Pane`s are built field by field in
+`pane_grid.rs` tests, `panes/mod.rs` tests (`dummy_pane`), `test_support.rs` (`tab_with_input_rx`),
+`actions.rs` tests (`tab_with_input_rx`), `frame_drain.rs` tests, `app_impl/window_bench.rs`
+(`make_pane_with_input`) and `benches/pane_resolution_bench.rs` (`make_bench_pane`), so a new
+`Pane` field must be added in every one. Scope of fix: those files only. Approach: one constructor,
+`window_bench::detached_pane(id) -> (Pane, Receiver<InputEvent>)` (the seam is compiled without
+`cfg(test)` and is reachable from the bench crate), used by every site; a site that needs a
+non-default field (title, snapshot, life, channel ends) calls it and then sets that field, or keeps
+its own construction only where it must own a channel end the shared constructor drops (listed in
+the commit). Verification: a grep for `Pane {` struct literals outside `panes/mod.rs` production
+code and the shared constructor finds none (or only the listed exceptions); `cargo xtask test`,
+clippy, bench compile. Scheduled: 158.8 (after 158.5b's tests, which use `test_support`).
+
+**Fixed (2026-12-07, 158.8).** `window_bench::detached_pane` is the one PTY-less constructor;
+`test_support`, the `pane_grid`, `panes`, `actions` (duplicate `tab_with_input_rx` deleted),
+`frame_drain` and `tabs` tests and the bench use it. Kept on purpose: `pane_from_channels_with_spawn_grid`
+(it tests `Pane::from_channels`).
+
+#### 158.C5 — `spawn_pty_tab`'s `spawn_grid` capture is untested
+
+Surface: 158.5a review. Impact: `spawn_pty_tab` copies `initial_size.width`/`height` into
+`TabChannels::spawn_grid`; the tests cover only `Pane::from_channels`, so a capture of the wrong
+fields (or a swapped pair) would go unnoticed and every pane would get a redundant or missing first
+resize. Scope of fix: the 158.6 spawn seam. Approach: 158.6's seam observes what each spawn entry
+point hands to the PTY spawn; extend it (or a `spawn_pty_tab` test with a real PTY child, as
+158.2's emulator test does) to assert `spawn_grid == (initial_size.width, initial_size.height)`.
+Verification: the test fails when the two fields are swapped. Scheduled: folded into 158.6.
+**Fixed in 158.6.**
+
+#### 158.C6 — Flaky toast expiry test (pre-existing)
+
+Surface: 158.5b full-suite run (2026-12-07): `gui::toast::tests::kind_default_keyed_toast_expires_like_an_unkeyed_one`
+failed once under load and passed on rerun. Cause: the test pushes two toasts, each stamped with
+its own `Instant::now()`, then checks both against the first entry's `created` with a 1 ms margin;
+when more than 1 ms passes between the two pushes, the other toast's expiry falls outside the
+margin. Impact: a red suite at random (`flaky-tests-are-bugs`). Scope of fix:
+`freminal/src/gui/toast/mod.rs` (that test only). Approach: check each toast against its own
+`created`, and sweep at the latest `created` plus the lifetime plus the margin. Verification: the
+test holds with an artificial delay between the two pushes (checked once by hand), and passes in a
+loop of full-suite runs. Scheduled: next, right after 158.5b commits (before 158.6).
+
+**Fixed (2026-12-07).** Each toast is checked against its own `created`; the sweep runs at the
+latest `created`. Passes with a forced 5 ms gap between the pushes and 200 consecutive runs. The
+one look-alike, `keyed_fixed_toast_expiry_records_closed_on_sweep`, was checked: whichever entry
+is first, the keyed toast is at least 2001 ms old at the sweep and the unkeyed one has a 6 s life,
+so it cannot flake.
+
+#### 158.C7 — The startup-layout window passes its first-pane site untested
+
+Surface: 158.6. Impact: `build_window_from_pending_layout` computes `layout_first_pane_site` and
+passes it to `build_tabs_for_window`; both halves are tested, but the hand-off itself is not,
+because the function needs a `WindowHandle` (a live event loop). A call site passing a constant
+instead would make a restored session's first pane miss `--hold` (or hold every first pane of
+later layout windows) with no failing test. Scope of fix: a test that drives
+`build_window_from_pending_layout` (or `on_window_created`) for the first and a later window and
+reads the 158.6 spawn recorder. Approach: a harness that builds windows without a real event loop
+(137.5's `ShowHarness`, or a window-creation seam). Verification: the test fails when the hand-off is replaced by
+either constant. Scheduled: Task 159 — use 137.5's ShowHarness if Task 137 has merged by then,
+otherwise a window-creation seam.
+
+#### 158.C8 — Hidden-tab sizing allocates every frame
+
+Surface: final review R11. Impact: with more than one tab open each frame allocates the target
+list, a layout and grid vector per hidden tab, and the key; measured at 1.35 µs per frame for 16
+tabs × 4 panes (0.008% of a frame), so no user-visible cost. Scope of fix: `hidden_sizing.rs`.
+Approach: a zero-allocation fast path (compare geometry and a walk of `(tab, pane)` ids against
+the stored key before building targets). Verification: `hidden_sizing/steady/16x4` drops and
+behaviour tests still pass. Scheduled: Task 156 Phase 2 (steady-load CPU), as an input to its fix
+list; dropping it needs that task's measured reason.
+
+#### 158.C9 — No test of the `central_body` call site of hidden sizing
+
+Surface: final review R13. Impact: the hidden-sizing tests drive a copy of the active pane loop;
+nothing tests that `central_body` calls `HiddenSizing::frame` after that loop with the same
+central rect, metrics and font sizes. Scope of fix: a frame-level test. Approach: the same
+window harness as 158.C7 (137.5's `ShowHarness` if Task 137 has merged, otherwise a
+window-creation seam), running two frames with a hidden tab and asserting its resize. Verification:
+the test fails if the call moves before the loop or is given another rect. Scheduled: Task 159,
+with 158.C7.
+
+Decisions (raised at decomposition 2026-12-06, ruled by the maintainer 2026-12-07):
+
+- **D1 (startup sizing), ruled.** The chrome heights (menu bar, tab bar) are known only after the
+  first frame, so a pre-frame spawn cannot use the real central rect. Hidden tabs are sized on the
+  first laid-out frame (`Immediate` retarget, no settle delay, K-batched, before any switch is
+  possible); the PTY keeps spawning at the whole-window grid (the shell sees one early `SIGWINCH`,
+  as the active tab already does). The spawn-time split-rect alternative was not taken.
+  Refined in 158.9a (final review R3, orchestrator ruling 2026-12-07): sizing runs on the first
+  frame whose layout equals the previous frame's (normally frame 2), because frame 1 can lay out
+  before a restored window geometry or a tiling window manager's resize applies; a layout that
+  never stabilises falls back to the settle path after `SETTLE_DELAY`.
+- **D2 (per-tab zoom), ruled.** A hidden pane with its own font zoom has a different cell size,
+  and the font manager measures one size at a time. Such panes are not pre-sized and keep
+  resizing on first show; recorded as 158.C3, scheduled to Task 156 Phase 2. (158.9a, R1: a tab is drawn at its
+  active pane's zoom, so the test is per tab: a hidden tab whose active pane's effective size
+  differs from the shown tab's is skipped whole.)
+
+## Task 159 — GUI anchors follow a reflow (from 136.C16)
+
+**Goal.** When a width change reflows the buffer, the GUI's row anchors move with the text: the
+selection, the last click and the context-menu target. Added to v0.13.1 on 2026-12-07
+(maintainer decision), from the Task 136 audit entry 136.C16.
+
+**Finding (136.C16, see that entry for file:line evidence).** The buffer translates its own anchors
+through `ReflowRemap` at reflow time (prompt marks, command blocks, placements, the saved cursor).
+The GUI's selection, last click and context-menu cell hold row numbers but never receive a remap:
+after a width change their numbers fall below the new `row_base`, `SelectionState::reconcile`
+clears or clamps the selection, and the other two have no reconcile step. This predates v0.13.1 and
+contradicts `freminal-row-addressing` and `DESIGN_DECISIONS.md`.
+
+**Approach (decided at decomposition).** Carry the remap from the buffer to the GUI with the
+snapshot (the handler's take/pending path stays for this, per the 136.C11 withdrawal), and apply it
+to every GUI-side logical anchor before use. `freminal-row-addressing` and `freminal-architecture`
+apply (the GUI reads snapshots; nothing new is shared).
+
+**Placement.** Lane C, after Task 158 (same resize area). Decomposed when it starts. Tests:
+a selection, a last click and a context-menu target each survive a width change at the right
+cells, in both directions, including anchors held in a hidden tab's pane (Task 158 reflows hidden
+panes in the background, so they hit this more often than before).
+
+**Carried in from Task 158.** 158.C7: `build_window_from_pending_layout` hands its first-pane spawn
+site to `build_tabs_for_window` untested (needs a live event loop); use 137.5's `ShowHarness` if
+Task 137 has merged by then, otherwise a window-creation seam. 158.C9: no test pins where
+`central_body` calls hidden-pane sizing (after the active pane loop). Task 137 merged first, so 158.C7 uses
+137.5's `ShowHarness`. 137.C18: broadcast input skips a `--hold` pane whose program has ended
+(maintainer ruling, option 2; see that entry).
+
+## Release sequence (maintainer decision, 2026-12-07)
+
+After every v0.13.1 task has merged into `v0.13.1-conformance` and that branch has merged into
+`main`, two items run last, before the v0.13.1 release is tagged:
+
+1. **Orchestration lessons into skills.** Codify what this version's lanes learned that no skill
+   carries yet: the profiling method (user-space `perf` on frame-pointer builds, instruction
+   counts normalised against identical work, disassembly for hoisting and inlining, benchmarks
+   that measure what they are named for); benchmark hygiene (PSI and vmstat quiet test,
+   interleaved prebuilt base and head, separate target directories per tree, identical
+   bench-only edits on both sides, evidence before calling a row noise, the trim / re-measure /
+   report / maintainer-decides escalation, and the gate threshold that `performance-benchmarks`
+   states as 15% where this version ran 5%); break-checked tests and test models that match the
+   real library; "unread is not unneeded" checked against the invariant skills; merge-in-the-task
+   worktree with semantics carried into rewritten code; the lane mechanics (absolute hooks path,
+   cargo through `nix develop <worktree>`, pause and resume, resuming after a cut-off). Also the
+   cost measures: fewer relayed status updates, smaller per-task plan documents, a mechanical
+   quiet-slot lock, verification run once per layer, shorter default reports, model choice per
+   subtask kind. The shared skills live in the nixos repository; freminal's in `.opencode/`.
+2. **Dependency bump.** Every dependency to its latest version, with the full verification suite,
+   `cargo deny`, and the benchmark and egui-upgrade rules where they apply.

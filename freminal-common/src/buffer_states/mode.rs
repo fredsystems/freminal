@@ -162,8 +162,9 @@ pub enum Mode {
     HiliteMouseTracking(HiliteMouseTracking),
     /// Meta sets the eighth bit (`?1034`) — recognised, not implemented.
     MetaSendsEighthBit(MetaSendsEighthBit),
-    /// `NumLock` overrides the application keypad (`?1035`) — recognised, not
-    /// implemented.
+    /// `NumLock` overrides the application keypad (`?1035`) — reported as
+    /// permanently set, because the keypad's `NumLock`-on keys always send
+    /// their character; set and reset change nothing.
     NumLockOverridesKeypad(NumLockOverridesKeypad),
     /// Meta sends escape (`?1036`) -- gates the legacy Alt prefix.
     MetaSendsEscape(MetaSendsEscape),

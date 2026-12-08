@@ -44,9 +44,11 @@ use crate::{
         dcs::{ReplayModes, passthrough_payload_is_kitty_graphics},
         tracer::BoundedDisplay,
     },
-    input::{KeyEventMeta, TerminalInput, TerminalInputPayload},
-    io::PtyWrite,
+    input::{FocusReport, TerminalInputPayload},
+    io::{FreminalTerminalSize, PtyWrite},
 };
+
+use conv2::ValueFrom;
 
 use crate::terminal_handler::TerminalHandler as NewHandler;
 
@@ -120,13 +122,72 @@ impl TerminalState {
     ///
     /// `scrollback_limit` overrides the default scrollback history size when
     /// `Some(n)` is provided.  `None` keeps the compiled-in default (10000).
+    ///
+    /// The terminal starts at the default grid size with an unknown cell
+    /// pixel size; use [`Self::with_size`] when the real size is known at
+    /// construction.
     #[must_use]
     pub fn new(
         write_tx: crossbeam_channel::Sender<PtyWrite>,
         scrollback_limit: Option<usize>,
     ) -> Self {
+        Self::with_size(
+            write_tx,
+            scrollback_limit,
+            &FreminalTerminalSize {
+                width: usize::from(DEFAULT_WIDTH),
+                height: usize::from(DEFAULT_HEIGHT),
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        )
+    }
+
+    /// Create a new `TerminalState` whose terminal model starts at `initial_size`.
+    ///
+    /// A pane's child process is told its size when it is spawned, so the model
+    /// must hold the same grid from the first byte: a model that started at the
+    /// default size would report that size until the first resize reached it.
+    ///
+    /// An axis of `0` falls back to the default width or height.  The cell
+    /// pixel size is `pixel_width / width` by `pixel_height / height` and is
+    /// recorded as known (so size queries answer with it) only when both
+    /// results are non-zero; otherwise the cell size stays unknown until a
+    /// resize carries one.
+    ///
+    /// `scrollback_limit` is as for [`Self::new`].
+    #[must_use]
+    pub fn with_size(
+        write_tx: crossbeam_channel::Sender<PtyWrite>,
+        scrollback_limit: Option<usize>,
+        initial_size: &FreminalTerminalSize,
+    ) -> Self {
+        let width = if initial_size.width == 0 {
+            usize::from(DEFAULT_WIDTH)
+        } else {
+            initial_size.width
+        };
+        let height = if initial_size.height == 0 {
+            usize::from(DEFAULT_HEIGHT)
+        } else {
+            initial_size.height
+        };
+        // Divide by the size as given, not the fallback: a pixel size spanning
+        // a grid of unknown extent says nothing about the cell.
+        let cell_pixel_width = initial_size
+            .pixel_width
+            .checked_div(initial_size.width)
+            .and_then(|px| u32::value_from(px).ok())
+            .unwrap_or(0);
+        let cell_pixel_height = initial_size
+            .pixel_height
+            .checked_div(initial_size.height)
+            .and_then(|px| u32::value_from(px).ok())
+            .unwrap_or(0);
+
         let handler = {
-            let mut h = NewHandler::new(DEFAULT_WIDTH as usize, DEFAULT_HEIGHT as usize);
+            let mut h = NewHandler::new(width, height)
+                .with_reported_cell_size(cell_pixel_width, cell_pixel_height);
             if let Some(limit) = scrollback_limit {
                 h = h.with_scrollback_limit(limit);
             }
@@ -208,13 +269,13 @@ impl TerminalState {
             return;
         }
 
-        let to_write = if focused {
-            TerminalInput::InFocus
+        let report = if focused {
+            FocusReport::Gained
         } else {
-            TerminalInput::LostFocus
+            FocusReport::Lost
         };
 
-        if let Err(e) = self.write(&to_write) {
+        if let Err(e) = self.write_focus_report(report) {
             error!("Failed to write focus change: {e}");
         }
 
@@ -805,51 +866,169 @@ impl TerminalState {
         debug!("Finished handling incoming data");
     }
 
-    /// Write data to the terminal
+    /// Write a focus report to the terminal, framed in the application's
+    /// current S8C1T mode.
     ///
     /// # Errors
-    /// Will return an error if the write fails
-    pub fn write(&self, to_write: &TerminalInput) -> Result<(), InternalStateError> {
-        let decckm = self.cursor_key_mode();
-        let modify_other_keys = self.handler.modify_other_keys_level();
-        let application_escape_key = self.handler.application_escape_key();
-        let backarrow_sends_bs = self.modes.backarrow_key_mode;
-        let line_feed_mode = self.modes.line_feed_mode;
-        let kitty_keyboard_flags = self.handler.kitty_keyboard_flags();
-        match to_write.to_payload(
-            decckm,
-            modify_other_keys,
-            application_escape_key,
-            backarrow_sends_bs,
-            line_feed_mode,
-            kitty_keyboard_flags,
-            *self.handler.s8c1t_mode(),
-            &KeyEventMeta::PRESS,
-        ) {
-            TerminalInputPayload::Single(c) => {
-                self.write_tx
-                    .send(PtyWrite::Write(vec![c]))
-                    .map_err(|e| InternalStateError::PtySendFailed(e.to_string()))?;
-            }
-            TerminalInputPayload::Many(to_write) => {
-                self.write_tx
-                    .send(PtyWrite::Write(to_write.to_vec()))
-                    .map_err(|e| InternalStateError::PtySendFailed(e.to_string()))?;
-            }
-            TerminalInputPayload::Owned(bytes) => {
-                self.write_tx
-                    .send(PtyWrite::Write(bytes))
-                    .map_err(|e| InternalStateError::PtySendFailed(e.to_string()))?;
-            }
-        }
-
-        Ok(())
+    /// Will return an error if the PTY write channel is closed
+    fn write_focus_report(&self, report: FocusReport) -> Result<(), InternalStateError> {
+        let bytes = match report.encode(*self.handler.s8c1t_mode()) {
+            TerminalInputPayload::Single(c) => vec![c],
+            TerminalInputPayload::Many(bytes) => bytes.to_vec(),
+            TerminalInputPayload::Owned(bytes) => bytes,
+        };
+        self.write_tx
+            .send(PtyWrite::Write(bytes))
+            .map_err(|e| InternalStateError::PtySendFailed(e.to_string()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Starting size ──────────────────────────────────────────────
+
+    /// A state built at `size`, and the receiver of everything it writes to the PTY.
+    fn state_with_size(
+        size: &FreminalTerminalSize,
+    ) -> (TerminalState, crossbeam_channel::Receiver<PtyWrite>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        (TerminalState::with_size(tx, None, size), rx)
+    }
+
+    /// Feed `bytes` and return everything written to the PTY meanwhile.
+    fn feed(
+        state: &mut TerminalState,
+        rx: &crossbeam_channel::Receiver<PtyWrite>,
+        bytes: &[u8],
+    ) -> Vec<u8> {
+        state.handle_incoming_data(bytes);
+        rx.try_iter()
+            .filter_map(|msg| match msg {
+                PtyWrite::Write(bytes) => Some(bytes),
+                PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// An 80x24 grid of 9x17 pixel cells, as the whole-window pixel size.
+    fn size_80x24_cells_9x17() -> FreminalTerminalSize {
+        FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 80 * 9,
+            pixel_height: 24 * 17,
+        }
+    }
+
+    #[test]
+    fn with_size_starts_the_grid_at_the_given_size() {
+        let (mut state, _rx) = state_with_size(&size_80x24_cells_9x17());
+        assert_eq!(state.win_size(), (80, 24));
+    }
+
+    #[test]
+    fn with_size_zero_axes_fall_back_to_the_default_grid() {
+        let default = (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT));
+        let zero_axis = |width, height| FreminalTerminalSize {
+            width,
+            height,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+
+        let (mut both, _rx) = state_with_size(&zero_axis(0, 0));
+        assert_eq!(both.win_size(), default);
+
+        let (mut no_width, _rx) = state_with_size(&zero_axis(0, 24));
+        assert_eq!(no_width.win_size(), (default.0, 24));
+
+        let (mut no_height, _rx) = state_with_size(&zero_axis(80, 0));
+        assert_eq!(no_height.win_size(), (80, default.1));
+    }
+
+    #[test]
+    fn new_starts_at_the_default_grid_with_an_unknown_cell_size() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = TerminalState::new(tx, None);
+        assert_eq!(
+            state.win_size(),
+            (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
+        );
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+    }
+
+    #[test]
+    fn with_size_answers_size_queries_with_the_given_size_before_any_resize() {
+        let (mut state, rx) = state_with_size(&size_80x24_cells_9x17());
+
+        // CSI 14 t: text area in pixels, height then width (24 x 17, 80 x 9).
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[14t"),
+            b"\x1b[4;408;720t".to_vec()
+        );
+        // CSI 16 t: cell size in pixels, height then width.
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;17;9t".to_vec());
+        // CSI 18 t: text area in characters, rows then columns.
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[18t"),
+            b"\x1b[8;24;80t".to_vec()
+        );
+    }
+
+    #[test]
+    fn with_size_and_no_pixel_size_leaves_the_cell_size_unknown() {
+        let (mut state, rx) = state_with_size(&FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+
+        assert_eq!(state.win_size(), (80, 24));
+        assert_eq!(feed(&mut state, &rx, b"\x1b[14t"), b"\x1b[4;0;0t".to_vec());
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[18t"),
+            b"\x1b[8;24;80t".to_vec()
+        );
+    }
+
+    #[test]
+    fn with_size_and_one_zero_pixel_axis_leaves_the_cell_size_unknown() {
+        let (mut state, rx) = state_with_size(&FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 80 * 9,
+            pixel_height: 0,
+        });
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+    }
+
+    #[test]
+    fn with_size_and_a_zero_grid_axis_leaves_the_cell_size_unknown() {
+        // A pixel size over a grid of unknown width gives no cell width.
+        let (mut state, rx) = state_with_size(&FreminalTerminalSize {
+            width: 0,
+            height: 24,
+            pixel_width: 720,
+            pixel_height: 24 * 17,
+        });
+        assert_eq!(feed(&mut state, &rx, b"\x1b[16t"), b"\x1b[6;0;0t".to_vec());
+    }
+
+    #[test]
+    fn with_size_cell_size_is_replaced_by_the_first_resize() {
+        let (mut state, rx) = state_with_size(&size_80x24_cells_9x17());
+        state.set_win_size(100, 30, 10, 20);
+        assert_eq!(
+            feed(&mut state, &rx, b"\x1b[16t"),
+            b"\x1b[6;20;10t".to_vec()
+        );
+        assert_eq!(state.win_size(), (100, 30));
+    }
 
     // ── Bounded trace logging ──────────────────────────────────────
 
@@ -1084,37 +1263,6 @@ mod tests {
         assert!(state.leftover_data.is_none());
     }
 
-    // ── send_terminal_input via write() ──────────────────────────────────────
-
-    #[test]
-    fn write_ascii_sends_single_byte_to_channel() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let state = TerminalState::new(tx, None);
-        state
-            .write(&crate::input::TerminalInput::Ascii(b'A'))
-            .expect("write should succeed");
-        let msg = rx.try_recv().expect("should have received a message");
-        match msg {
-            PtyWrite::Write(bytes) => assert_eq!(bytes, vec![b'A']),
-            PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => panic!("unexpected resize"),
-        }
-    }
-
-    #[test]
-    fn write_enter_sends_carriage_return() {
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let state = TerminalState::new(tx, None);
-        state
-            .write(&crate::input::TerminalInput::Enter)
-            .expect("write should succeed");
-        let msg = rx.try_recv().expect("should have received a message");
-        // Default LNM=Normal → Enter sends CR (0x0D)
-        match msg {
-            PtyWrite::Write(bytes) => assert_eq!(bytes, vec![b'\r']),
-            PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => panic!("unexpected resize"),
-        }
-    }
-
     // ══════════════════════════════════════════════════════════════════════════
     //  Coverage gap tests
     // ══════════════════════════════════════════════════════════════════════════
@@ -1228,30 +1376,6 @@ mod tests {
         // Third call: complete the sequence
         state.handle_incoming_data(&[0x94]); // 0xE2 0x80 0x94 = em dash
         assert!(state.leftover_data.is_none());
-    }
-
-    // ── Lines 674-675: write() with Owned payload ───────────────────────────
-    #[test]
-    fn write_arrow_with_modifier_sends_owned_payload() {
-        use crate::input::{KeyModifiers, TerminalInput};
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let state = TerminalState::new(tx, None);
-        // Arrow right with Shift produces an Owned payload (modified_csi_final)
-        let shift = KeyModifiers {
-            shift: true,
-            ..KeyModifiers::NONE
-        };
-        state
-            .write(&TerminalInput::ArrowRight(shift))
-            .expect("write should succeed");
-        let msg = rx.try_recv().expect("should have received a message");
-        match msg {
-            PtyWrite::Write(bytes) => {
-                // Shift+Right = ESC [ 1 ; 2 C
-                assert_eq!(bytes, b"\x1b[1;2C");
-            }
-            PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => panic!("unexpected resize"),
-        }
     }
 
     /// Wrap `inner` in `levels` nested `ESC P tmux; ... ESC \` envelopes.

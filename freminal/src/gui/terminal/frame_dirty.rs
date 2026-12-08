@@ -30,6 +30,9 @@ use super::widget::{
     image_pixels_changed,
 };
 
+#[doc(hidden)]
+pub mod dirty_bench;
+
 /// Per-`*_changed` dirty-tracking observations computed once per frame by
 /// [`evaluate_frame_dirty_state`].
 ///
@@ -488,6 +491,95 @@ impl PaneRenderCache {
     }
 }
 
+/// How the background image is drawn behind a pane: its opacity and fit mode.
+///
+/// Both are copied from config, never computed, so "unchanged" means
+/// bit-identical. The renderer reads them from [`RenderState`], where only a
+/// full rebuild refreshes them; [`evaluate_frame_dirty_state`] compares this
+/// frame's value with the one the last full rebuild recorded
+/// ([`PaneRenderCache::previous_bg_image`]) so an idle pane still takes that
+/// rebuild when the user changes either.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BackgroundImageStyle {
+    /// Image opacity (`0.0..=1.0`).
+    pub(super) opacity: f32,
+    /// How the image is fitted to the viewport.
+    pub(super) mode: freminal_common::config::BackgroundImageMode,
+}
+
+impl BackgroundImageStyle {
+    /// Whether `other` draws identically: same opacity bits and the same mode.
+    pub(super) fn same_as(self, other: Self) -> bool {
+        self.opacity.to_bits() == other.opacity.to_bits() && self.mode == other.mode
+    }
+}
+
+/// Whether a pane has a background image that its renderer may draw, or has
+/// an image operation queued that it has yet to apply.
+///
+/// The opacity and fit mode only reach the screen through an image, so a pane
+/// with none has nothing for a style change to repaint. `Absent` is the one
+/// state that means *no texture exists and no image operation is queued*, which
+/// is what lets the dirty decision skip all image bookkeeping for it.
+///
+/// Written by exactly two places. [`RenderState::set_pending_bg_image`], which
+/// every config apply, new window and new tab goes through, sets
+/// [`Self::Configured`] for a load and [`Self::Clearing`] for a clear, at the
+/// moment the operation is *queued*. [`RenderState::take_pending_bg_image`],
+/// which the paint callback uses to consume the queued operation, settles a
+/// consumed clear to [`Self::Absent`]. A clear therefore never reads as
+/// `Absent` while it is still queued: the pane's texture may still be on screen
+/// and the queued clear must still force the rebuild that repaints without it.
+/// A load that later fails leaves the pane `Configured` with no texture, which
+/// only costs the style comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum BackgroundImagePresence {
+    /// No image was ever queued for this pane, or the last clear was applied.
+    #[default]
+    Absent,
+    /// An image load was queued for this pane and no clear has followed.
+    Configured,
+    /// A clear was queued and the paint callback has not applied it yet.
+    Clearing,
+}
+
+/// What the command-block gutter strip and the duration labels are drawn
+/// with: the effective gutter inset and the label threshold, or no label at
+/// all.
+///
+/// Both overlays are painted by the plain egui painter every frame, outside
+/// the vertex buffers, so no content signal covers a config change to either.
+/// [`PaneRenderCache::previous_command_block_overlay_style`] holds the value
+/// the pane last drew with; a difference damages the pane's own rect.
+///
+/// Fields are the *effective* drawn state rather than raw config: the inset is
+/// already zero when command blocks are disabled or the gutter is off, and a
+/// duration label exists only when labels are enabled and command blocks are
+/// on, which is why neither is a bare `bool` here. Floats are held as bits
+/// because the values are copied from config, never computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CommandBlockOverlayStyle {
+    /// Bits of the gutter inset in logical points (zero when no gutter).
+    gutter_inset_bits: u32,
+    /// Bits of the duration-label threshold in seconds, or `None` when no
+    /// label is drawn.
+    duration_threshold_bits: Option<u32>,
+}
+
+impl CommandBlockOverlayStyle {
+    /// The style a pane draws with this frame.
+    pub(super) fn of(
+        gutter_inset: f32,
+        config: &freminal_common::config::CommandBlocksConfig,
+    ) -> Self {
+        Self {
+            gutter_inset_bits: gutter_inset.to_bits(),
+            duration_threshold_bits: (config.enabled && config.show_duration)
+                .then_some(config.duration_threshold_secs.to_bits()),
+        }
+    }
+}
+
 /// Compute this frame's dirty-tracking decision: which vertex-rebuild path
 /// [`FreminalTerminalWidget::show`] should take, plus every derived
 /// observation the two candidate branches (and the post-branch animation
@@ -529,6 +621,8 @@ pub(super) struct FrameDirtyContext<'a> {
     /// colour that decides which cell backgrounds are baked, so a change
     /// stales every vertex of the pane.
     pub(super) bg_opacity: f32,
+    /// The background image's opacity and fit mode this frame.
+    pub(super) bg_image: BackgroundImageStyle,
 }
 
 /// Pixel geometry [`evaluate_frame_dirty_state`] needs to translate the
@@ -608,6 +702,7 @@ pub(super) fn evaluate_frame_dirty_state(
         fold_epoch,
         command_blocks_config,
         bg_opacity,
+        bg_image,
     } = ctx;
     let FrameDirtyGeometry {
         pane_rect,
@@ -715,6 +810,56 @@ pub(super) fn evaluate_frame_dirty_state(
     let bg_opacity_changed = cache
         .previous_bg_opacity
         .is_none_or(|previous| previous.to_bits() != bg_opacity.to_bits());
+    // The background image: either its opacity/fit mode differs from what the
+    // last full rebuild handed the renderer, or a new image (load or clear) is
+    // queued and only the paint callback consumes it. Both reach the screen
+    // only if this pane repaints, and an idle pane would otherwise report
+    // nothing changed -> `FrameDamage::None` -> no paint callback at all.
+    //
+    // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW at pane
+    // level. The image is drawn inside this pane's terminal viewport and
+    // nowhere else, so the complete extent -- old and new, which are the same
+    // rect -- is the pane's own rect, already known at the decision point
+    // (same shape as `bg_opacity_changed`). It takes the pane full-rebuild
+    // path, which reports `PaneFrameDamage::Region(pane rect)`, never `Full`;
+    // siblings and chrome are untouched. A window-level post-process shader
+    // that recomposites every pane is its own global trigger and already
+    // forces `Full`.
+    //
+    // Everything about the image is gated on the pane's presence, read under
+    // the one lock that answers "never built" below. `Absent` means no texture
+    // exists and no image operation is queued (see
+    // [`BackgroundImagePresence`]), so the pending-op flag and the style
+    // comparison are skipped. A queued clear leaves `Absent` for `Clearing`
+    // until the paint callback applies it, so it is still read here, and still
+    // rebuilds the pane that must repaint without the image. A queued op is
+    // consumed by the next paint callback, so the flag reads true for exactly
+    // one drawn frame and adds no idle repaint.
+    //
+    // A missing style baseline reports a change whatever the presence: it means
+    // no rebuild has recorded a style yet.
+    let (never_built, bg_image_presence, bg_image_load_pending) = {
+        let rs = render_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let presence = rs.bg_image_presence;
+        let pending = match presence {
+            BackgroundImagePresence::Absent => false,
+            BackgroundImagePresence::Configured | BackgroundImagePresence::Clearing => {
+                rs.pending_bg_image.is_some()
+            }
+        };
+        (rs.cursor_vert_range.is_none(), presence, pending)
+    };
+    let bg_image_changed = match bg_image_presence {
+        BackgroundImagePresence::Absent => cache.previous_bg_image.is_none(),
+        BackgroundImagePresence::Configured | BackgroundImagePresence::Clearing => {
+            bg_image_load_pending
+                || cache
+                    .previous_bg_image
+                    .is_none_or(|previous| !previous.same_as(bg_image))
+        }
+    };
     // Detect terminal grid resize (cols or rows changed).  The cell
     // background and foreground instance VBOs hold per-cell vertices
     // that encode column indices and pixel positions based on the
@@ -739,6 +884,7 @@ pub(super) fn evaluate_frame_dirty_state(
         || resolved_colors_changed
         || screen_inversion_changed
         || bg_opacity_changed
+        || bg_image_changed
         || dims_changed
         || folds_changed
         || rows_changed.any();
@@ -1108,11 +1254,9 @@ pub(super) fn evaluate_frame_dirty_state(
     // empty `deco_verts` whenever its cursor is blink-off or hidden, and
     // treating that as "never built" would turn every blink-on frame into a
     // full rebuild and a `Full` present.
-    let never_built = render_state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .cursor_vert_range
-        .is_none();
+    //
+    // `never_built` itself is read near the top of this function, in the same
+    // lock that answers whether a background-image load is pending.
 
     let cursor_only = !content_changed
         && !selection_changed
@@ -1183,6 +1327,7 @@ pub(super) fn evaluate_frame_dirty_state(
         && !resolved_colors_changed
         && !screen_inversion_changed
         && !bg_opacity_changed
+        && !bg_image_changed
         && !dims_changed
         && !folds_changed
         && !text_blink_changed
@@ -1290,6 +1435,16 @@ mod evaluate_frame_dirty_state_tests {
         snap
     }
 
+    /// The background-image style every settled frame in these tests draws
+    /// with: opacity and mode are copied from config, so any fixed value works
+    /// as long as the cache and the context agree.
+    fn settled_bg_image_style() -> BackgroundImageStyle {
+        BackgroundImageStyle {
+            opacity: 0.5,
+            mode: freminal_common::config::BackgroundImageMode::Cover,
+        }
+    }
+
     /// A [`PaneRenderCache`] pre-populated to describe "the last full
     /// rebuild rendered exactly `snap`, with the given cursor-blink phase
     /// and cursor appearance" — i.e. a settled frame where
@@ -1305,6 +1460,7 @@ mod evaluate_frame_dirty_state_tests {
         cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
         cache.previous_screen_inversion = Some(snap.screen_inversion);
         cache.previous_bg_opacity = Some(1.0);
+        cache.previous_bg_image = Some(settled_bg_image_style());
         cache.previous_term_width = snap.term_width;
         cache.previous_term_height = snap.term_height;
         cache.previous_fold_epoch = 0;
@@ -1346,11 +1502,17 @@ mod evaluate_frame_dirty_state_tests {
     /// patch path to overwrite. With `false` it is a never-built render
     /// state (`cursor_vert_range == None`).
     ///
+    /// Models a pane that has a background image
+    /// ([`BackgroundImagePresence::Configured`]), so the style comparison the
+    /// tests below pin runs; the no-image pane is built explicitly where a
+    /// test is about it.
+    ///
     /// The flag is a test-fixture selector only; the production signal is the
     /// `Option` itself (see [`render_state_built_with_empty_deco_verts`] for
     /// why emptiness is not it).
     fn render_state_with_deco_verts(built: bool) -> Arc<Mutex<RenderState>> {
         let rs = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
+        rs.lock().unwrap().bg_image_presence = BackgroundImagePresence::Configured;
         if built {
             let mut guard = rs.lock().unwrap();
             guard.deco_verts.push(0.0);
@@ -1362,10 +1524,15 @@ mod evaluate_frame_dirty_state_tests {
     /// A render state that HAS been built but whose `deco_verts` is empty:
     /// the plain-shell pane (no underline/selection/search quads) whose
     /// cursor is currently blink-off or hidden, so the cursor range is
-    /// `Some { start: 0, len: 0 }`.
+    /// `Some { start: 0, len: 0 }`. Like [`render_state_with_deco_verts`] it
+    /// models a pane with a background image.
     fn render_state_built_with_empty_deco_verts() -> Arc<Mutex<RenderState>> {
         let rs = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
-        rs.lock().unwrap().cursor_vert_range = Some(CursorVertRange { start: 0, len: 0 });
+        {
+            let mut guard = rs.lock().unwrap();
+            guard.bg_image_presence = BackgroundImagePresence::Configured;
+            guard.cursor_vert_range = Some(CursorVertRange { start: 0, len: 0 });
+        }
         rs
     }
 
@@ -1429,6 +1596,7 @@ mod evaluate_frame_dirty_state_tests {
                 fold_epoch: 0,
                 command_blocks_config: &command_blocks_config,
                 bg_opacity: 1.0,
+                bg_image: settled_bg_image_style(),
             },
             view_state,
             FrameDirtyGeometry {
@@ -3225,6 +3393,434 @@ mod evaluate_frame_dirty_state_tests {
         let mut cache = settled_cache(&snap, true, solid());
         cache.invalidate_theme_cache();
         assert!(cache.previous_bg_opacity.is_none());
+    }
+
+    // ── Background image style and pending load ──────────────────────────
+
+    /// The style `settled_cache` recorded, with one field changed.
+    fn recorded_bg_image_style_differing_in_opacity() -> BackgroundImageStyle {
+        BackgroundImageStyle {
+            opacity: 0.9,
+            ..settled_bg_image_style()
+        }
+    }
+
+    #[test]
+    fn an_unchanged_background_image_with_nothing_pending_reports_no_change() {
+        // The no-idle-repaint half: a settled pane whose image style matches
+        // what the last rebuild recorded and has nothing queued stays quiet.
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(!outcome.observations.content_changed);
+        assert_eq!(
+            super::super::widget::decide_full_rebuild(
+                outcome.rebuild,
+                outcome.observations,
+                super::super::widget::PriorVertexState::of(&render_state),
+            ),
+            None,
+            "nothing changed, so the existing buffers are reused untouched"
+        );
+    }
+
+    #[test]
+    fn a_background_image_opacity_change_rebuilds_an_otherwise_idle_pane() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(outcome.observations.content_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_background_image_mode_change_rebuilds_an_otherwise_idle_pane() {
+        use freminal_common::config::BackgroundImageMode;
+
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(BackgroundImageStyle {
+            mode: BackgroundImageMode::Tile,
+            ..settled_bg_image_style()
+        });
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(outcome.observations.content_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_background_image_change_vetoes_the_cursor_only_fast_path() {
+        // The cursor blinked on the same frame the image style changed: the
+        // cursor-only patch would redraw with the stale style.
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            false,
+            solid(),
+        );
+
+        assert_ne!(outcome.rebuild, VertexRebuild::CursorOnly);
+        assert!(outcome.observations.content_changed);
+    }
+
+    #[test]
+    fn a_background_image_change_vetoes_a_bounded_rebuild() {
+        // One changed row alone is bounded; the image is drawn across the
+        // whole pane, so a row list is not a complete extent.
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_built_with_empty_deco_verts();
+        let mut changed = snap;
+        bump_one_row_epoch(&mut changed);
+
+        let outcome = call(
+            &changed,
+            &mut view_state,
+            &cache,
+            &render_state,
+            true,
+            solid(),
+        );
+
+        assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+    }
+
+    #[test]
+    fn a_missing_background_image_baseline_reports_changed() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = None;
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(outcome.observations.content_changed);
+    }
+
+    /// A queued image load or clear is consumed only by the pane's paint
+    /// callback, which a frame that reports no damage never runs. So a
+    /// pending op must itself make the pane repaint, for both variants.
+    #[test]
+    fn a_pending_background_image_op_rebuilds_an_otherwise_idle_pane() {
+        use super::super::widget::PendingGpuOp;
+
+        for pending in [
+            PendingGpuOp::Load(std::path::PathBuf::from("/nonexistent/background.png")),
+            PendingGpuOp::Clear,
+        ] {
+            let snap = base_snapshot();
+            let cache = settled_cache(&snap, true, solid());
+            let mut view_state = ViewState::new();
+            let render_state = render_state_with_deco_verts(true);
+            render_state.lock().unwrap().pending_bg_image = Some(pending);
+
+            let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+            assert!(outcome.observations.content_changed);
+            assert_eq!(outcome.rebuild, VertexRebuild::ReevaluateFullRebuild);
+        }
+    }
+
+    /// A built render state for a pane with no background image: what
+    /// `new_render_state` returns, marked as built.
+    fn render_state_without_image() -> Arc<Mutex<RenderState>> {
+        let rs = render_state_with_deco_verts(true);
+        rs.lock().unwrap().bg_image_presence = BackgroundImagePresence::Absent;
+        rs
+    }
+
+    /// The pane's content verdict and rebuild path for `snap` against `cache`.
+    fn dirty_verdict(
+        snap: &TerminalSnapshot,
+        cache: &PaneRenderCache,
+        render_state: &Arc<Mutex<RenderState>>,
+    ) -> (bool, VertexRebuild) {
+        let outcome = call(
+            snap,
+            &mut ViewState::new(),
+            cache,
+            render_state,
+            true,
+            solid(),
+        );
+        (outcome.observations.content_changed, outcome.rebuild)
+    }
+
+    /// Where the shortcut applies (no image) and the style is steady, the
+    /// verdict is the one the full comparison gives for the same frame.
+    #[test]
+    fn a_steady_pane_without_an_image_agrees_with_the_full_comparison() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+
+        let shortcut = dirty_verdict(&snap, &cache, &render_state_without_image());
+        let full = dirty_verdict(&snap, &cache, &render_state_with_deco_verts(true));
+
+        assert_eq!(shortcut, full);
+        assert_eq!(shortcut, (false, VertexRebuild::ReevaluateFullRebuild));
+    }
+
+    /// The shortcut is what skips the comparison: with no image a differing
+    /// style repaints nothing (it is drawn through the image alone), and the
+    /// same differing style on a pane with an image still rebuilds it.
+    #[test]
+    fn the_style_is_compared_only_for_a_pane_with_an_image() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+
+        let without = dirty_verdict(&snap, &cache, &render_state_without_image());
+        let with = dirty_verdict(&snap, &cache, &render_state_with_deco_verts(true));
+
+        assert_eq!(without, (false, VertexRebuild::ReevaluateFullRebuild));
+        assert_eq!(with, (true, VertexRebuild::ReevaluateFullRebuild));
+    }
+
+    /// Without a recorded style there is nothing to compare against, so the
+    /// pane rebuilds whether or not it has an image.
+    #[test]
+    fn a_missing_style_baseline_rebuilds_a_pane_without_an_image() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = None;
+
+        let (changed, _) = dirty_verdict(&snap, &cache, &render_state_without_image());
+
+        assert!(changed);
+    }
+
+    /// Configuring an image on a pane that had none, and clearing it again,
+    /// each rebuild the pane through the real writer, and the style
+    /// comparison is live exactly while the image is.
+    #[test]
+    fn configuring_and_clearing_an_image_are_each_detected_through_the_real_writer() {
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        let render_state = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
+        render_state.lock().unwrap().cursor_vert_range = Some(CursorVertRange { start: 0, len: 1 });
+        let style_now = settled_bg_image_style();
+        let consume_and_record = |cache: &mut PaneRenderCache| {
+            // What the paint callback and the full rebuild do afterwards.
+            render_state.lock().unwrap().take_pending_bg_image();
+            cache.previous_bg_image = Some(style_now);
+        };
+
+        // A fresh pane has no image: steady, and the style is not compared.
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Absent
+        );
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+
+        // none -> configured: detected, even with the recorded style stale.
+        render_state
+            .lock()
+            .unwrap()
+            .set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/a.png")));
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Configured
+        );
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+        consume_and_record(&mut cache);
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+
+        // With the image live, a style change is compared and detected.
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+        consume_and_record(&mut cache);
+
+        // configured -> none: detected, then quiet and uncompared again.
+        render_state.lock().unwrap().set_pending_bg_image(None);
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Clearing,
+            "a queued clear is not Absent while it is still queued"
+        );
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+        consume_and_record(&mut cache);
+        assert_eq!(
+            render_state.lock().unwrap().bg_image_presence,
+            BackgroundImagePresence::Absent,
+            "applying the clear settles the pane"
+        );
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+    }
+
+    /// A clear that is queued but not yet applied still rebuilds the pane, even
+    /// when the frame before it showed no image difference at all: the texture
+    /// the clear removes is still on screen until the pane repaints.
+    #[test]
+    fn a_queued_clear_rebuilds_a_pane_that_still_shows_the_image() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let render_state = render_state_with_deco_verts(true);
+        assert!(!dirty_verdict(&snap, &cache, &render_state).0);
+
+        render_state.lock().unwrap().set_pending_bg_image(None);
+
+        let (changed, rebuild) = dirty_verdict(&snap, &cache, &render_state);
+        assert!(changed);
+        assert_eq!(rebuild, VertexRebuild::ReevaluateFullRebuild);
+        // The same clear queued on a pane that has no image: nothing is on
+        // screen to remove, and the rebuild is the same one-frame cost.
+        let fresh = render_state_without_image();
+        fresh.lock().unwrap().set_pending_bg_image(None);
+        assert!(dirty_verdict(&snap, &cache, &fresh).0);
+    }
+
+    /// A load applied by a frame that evaluated nothing (a skipped draw) and
+    /// then replaced by a clear before any evaluation: the texture exists, the
+    /// recorded state never saw it, and the clear must still be detected.
+    #[test]
+    fn a_clear_queued_after_an_unobserved_load_is_still_detected() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let render_state = render_state_without_image();
+        {
+            let mut rs = render_state.lock().unwrap();
+            rs.set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/a.png")));
+            assert!(rs.take_pending_bg_image().is_some());
+            rs.set_pending_bg_image(None);
+        }
+
+        assert!(dirty_verdict(&snap, &cache, &render_state).0);
+    }
+
+    /// Taking the queued operation settles only a pending clear, and only a
+    /// pane that is still clearing.
+    #[test]
+    fn taking_the_pending_operation_settles_only_a_clear() {
+        let mut rs = new_render_state(Arc::new(Mutex::new(WindowPostRenderer::new())));
+        let rs = Arc::get_mut(&mut rs).unwrap().get_mut().unwrap();
+        assert!(rs.take_pending_bg_image().is_none());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Absent);
+
+        rs.set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/a.png")));
+        assert!(rs.take_pending_bg_image().is_some());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Configured);
+
+        rs.set_pending_bg_image(None);
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Clearing);
+        assert!(rs.take_pending_bg_image().is_some());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Absent);
+
+        // A clear replaced by a load before it was taken leaves the load's state.
+        rs.set_pending_bg_image(None);
+        rs.set_pending_bg_image(Some(std::path::PathBuf::from("/nonexistent/b.png")));
+        assert!(rs.take_pending_bg_image().is_some());
+        assert_eq!(rs.bg_image_presence, BackgroundImagePresence::Configured);
+    }
+
+    /// The trimmed path (no image) and the full path (an image) agree on every
+    /// frame that has no image difference, and the full path still reports
+    /// the differences the trim does not apply to.
+    #[test]
+    fn the_trimmed_and_full_paths_agree_where_the_trim_applies() {
+        let snap = base_snapshot();
+        for baseline in [
+            settled_bg_image_style(),
+            recorded_bg_image_style_differing_in_opacity(),
+        ] {
+            let mut cache = settled_cache(&snap, true, solid());
+            cache.previous_bg_image = Some(baseline);
+            let trimmed = dirty_verdict(&snap, &cache, &render_state_without_image());
+            let full = dirty_verdict(&snap, &cache, &render_state_with_deco_verts(true));
+            if baseline.same_as(settled_bg_image_style()) {
+                assert_eq!(trimmed, full);
+            } else {
+                // Only the style comparison differs, and only for a pane
+                // with no image to draw.
+                assert_eq!(trimmed, (false, VertexRebuild::ReevaluateFullRebuild));
+                assert_eq!(full, (true, VertexRebuild::ReevaluateFullRebuild));
+            }
+        }
+    }
+
+    /// Runs the real chain for an idle pane whose image opacity changed:
+    /// the dirty decision, the rebuild decision, the pane damage and the
+    /// terminal-wide frame decision. The frame must present exactly the
+    /// pane's own rect -- not `None` (the bug) and not `Full` (which would
+    /// over-report and repaint siblings and chrome).
+    #[test]
+    fn an_image_opacity_change_in_an_idle_pane_presents_that_panes_rect() {
+        use super::super::widget::{
+            FullRebuildDamage, PriorVertexState, decide_full_rebuild, pane_damage_for_full_rebuild,
+        };
+        use crate::gui::frame_damage::{PaneDamageInput, compose_with_chrome_damage};
+        use crate::gui::renderer::PaneDamageRect;
+
+        let pane_rect = PaneDamageRect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 300,
+        };
+        let snap = base_snapshot();
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_bg_image = Some(recorded_bg_image_style_differing_in_opacity());
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+        let rebuild = decide_full_rebuild(
+            outcome.rebuild,
+            outcome.observations,
+            PriorVertexState::of(&render_state),
+        );
+        assert_eq!(rebuild, Some(FullRebuildDamage::Full));
+
+        let frame = crate::gui::frame_damage::decide_frame_damage(
+            false,
+            false,
+            &[PaneDamageInput {
+                bell_active: false,
+                cursor_damage: pane_damage_for_full_rebuild(Some(pane_rect)),
+                search_overlay_rects: Vec::new(),
+            }],
+        );
+        let composed =
+            compose_with_chrome_damage(frame, freminal_windowing::ChromeDamage::Unchanged);
+        match composed {
+            freminal_windowing::FrameDamage::Partial(rects) => assert_eq!(
+                rects,
+                vec![freminal_windowing::DamageRect {
+                    x: pane_rect.x,
+                    y: pane_rect.y,
+                    width: pane_rect.width,
+                    height: pane_rect.height,
+                }]
+            ),
+            other => panic!("expected Partial bounded to the pane, got {other:?}"),
+        }
     }
 
     #[test]

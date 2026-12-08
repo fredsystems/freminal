@@ -45,13 +45,11 @@ it and emit sequences freminal then mangles. The durable rationale is
    - `TERMINFO_ONLY` -- declared in the entry, deliberately not answered over XTGETTCAP;
    - `NOT_IN_ENTRY` -- deliberately absent (unimplemented or unverified); keep the `.ti`
      header's "Deliberately absent" paragraph in step;
-   - `DECLARED_NOT_SENT` -- a `k*` capability the encoder cannot send yet;
-   - `CHECKED_IN_GUI` -- a `k*` capability the GUI-side encoder sends, with the name of the
-     GUI test that compares it against the parsed entry.
+   - `DECLARED_NOT_SENT` -- a `k*` capability the key encoder does not send (today only
+     `kmous`, which the mouse encoder produces).
 
-   Every other `k*` value is compared with `TerminalInput::to_payload` output. When an
-   encoder change makes a `DECLARED_NOT_SENT` key sendable (e.g. `kcbt` once Task 137 sends
-   `CSI Z`), move it to the checked set in the same change.
+   Every other `k*` value is compared with `KeyEvent::encode` output. When an encoder change
+   makes a `DECLARED_NOT_SENT` key sendable, move it to the checked set in the same change.
 
 5. **Regenerate:** `cargo xtask terminfo`. Building does **not** regenerate the tree or the
    tar (a build script may write only to `OUT_DIR`). Commit `res/freminal.ti`,

@@ -5,7 +5,7 @@
 
 //! The vocabulary of the keyboard golden-vector harness.
 //!
-//! A [`Vector`] describes one key event (or one encoder call) together with the
+//! A [`Vector`] describes one key event together with the
 //! terminal modes it is made under and the bytes the keyboard specification says
 //! it must produce. The description is deliberately independent of every
 //! freminal key type, so it can say things the GUI cannot yet express: a text key
@@ -15,7 +15,6 @@ use freminal_common::buffer_states::modes::{
     application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm,
     keypad::KeypadMode, lnm::Lnm, meta_sends_escape::MetaSendsEscape, s8c1t::S8c1t,
 };
-use freminal_terminal_emulator::input::{KeyEventMeta, TerminalInput};
 
 /// A set of held modifiers, using the kitty bit layout (the protocol's modifier
 /// parameter is `1 +` these bits).
@@ -414,20 +413,12 @@ impl Source {
     }
 }
 
-/// What a vector exercises.
-#[derive(Clone, Debug)]
-pub enum Subject {
-    /// A key event, lowered the way the GUI lowers it today.
-    Key(KeyEvent),
-    /// An encoder call made directly, for findings the GUI's guards hide.
-    Encoder(TerminalInput, KeyEventMeta),
-}
-
 /// One golden vector.
 #[derive(Clone, Debug)]
 pub struct Vector {
     pub id: String,
-    pub subject: Subject,
+    /// The key event, delivered the way the platform delivers it to the GUI.
+    pub event: KeyEvent,
     pub modes: Modes,
     pub expected: Expect,
     pub source: Source,
@@ -445,26 +436,7 @@ impl Vector {
     ) -> Self {
         Self {
             id: id.into(),
-            subject: Subject::Key(event),
-            modes,
-            expected,
-            source,
-        }
-    }
-
-    /// A vector that calls the encoder directly.
-    #[must_use]
-    pub fn encoder(
-        id: impl Into<String>,
-        input: TerminalInput,
-        meta: KeyEventMeta,
-        modes: Modes,
-        expected: Expect,
-        source: Source,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            subject: Subject::Encoder(input, meta),
+            event,
             modes,
             expected,
             source,
@@ -472,24 +444,11 @@ impl Vector {
     }
 }
 
-/// What the GUI does with a key event today.
-#[derive(Debug)]
-pub enum Lowered {
-    /// The inputs the GUI hands to `to_payload`, with the metadata they carry.
-    Inputs(Vec<TerminalInput>, KeyEventMeta),
-    /// Bytes the GUI writes without going through `to_payload`.
-    Bytes(Vec<u8>),
-    /// The GUI sends nothing, on purpose or because no code path matches.
-    Dropped(&'static str),
-    /// The event cannot reach the GUI's key path at all.
-    Unrepresentable(&'static str),
-}
-
-/// What a vector produces today.
+/// What a vector produces.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Outcome {
     Bytes(Vec<u8>),
-    /// The GUI sends nothing; the reason says why.
+    /// Nothing is sent; the reason says why.
     Dropped(&'static str),
     /// The event cannot reach the GUI's key path.
     Unrepresentable(&'static str),

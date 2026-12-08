@@ -14,6 +14,7 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{error, warn};
 
+use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::settings_dispatch::option_as_alt_for;
 use super::window::PerWindowState;
 use super::{FreminalGui, panes, pty, renderer, tabs};
@@ -40,6 +41,28 @@ pub(super) fn terminal_size_for_grid(
     }
 }
 
+/// The [`pty::SpawnSize`] of a `cols` x `rows` grid of `cell_width` x
+/// `cell_height` pixel cells: the PTY size of [`terminal_size_for_grid`] with the
+/// cell size it was measured at, unchanged.
+///
+/// The cell size is carried as given rather than recovered from the PTY's pixel
+/// size, so the pane's last-sent cell size is exactly the value every later
+/// frame compares against.
+pub(super) fn spawn_size_for_grid(
+    cols: usize,
+    rows: usize,
+    cell_width: u32,
+    cell_height: u32,
+) -> pty::SpawnSize {
+    pty::SpawnSize {
+        terminal: terminal_size_for_grid(cols, rows, cell_width, cell_height),
+        cell_px: (
+            cell_width.value_as::<usize>().unwrap_or(0),
+            cell_height.value_as::<usize>().unwrap_or(0),
+        ),
+    }
+}
+
 impl FreminalGui {
     /// Spawn a new PTY-backed tab and add it to the tab manager.
     ///
@@ -57,9 +80,9 @@ impl FreminalGui {
             .active_pane()
             .map_or((0, 0), |p| p.view_state.last_sent_size);
         let initial_size = if last_cols > 0 && last_rows > 0 {
-            terminal_size_for_grid(last_cols, last_rows, cell_w, cell_h)
+            spawn_size_for_grid(last_cols, last_rows, cell_w, cell_h)
         } else {
-            terminal_size_for_grid(
+            spawn_size_for_grid(
                 usize::from(DEFAULT_WIDTH),
                 usize::from(DEFAULT_HEIGHT),
                 cell_w,
@@ -96,6 +119,7 @@ impl FreminalGui {
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                spawn: pane_spawn_choice(PaneSpawnSite::NewTab, &self.args),
                 cwd: cwd_path,
                 shell_override: None,
                 extra_env: None,
@@ -144,7 +168,7 @@ impl FreminalGui {
     pub(super) fn initial_size_for_split(
         win: &PerWindowState,
         direction: panes::SplitDirection,
-    ) -> FreminalTerminalSize {
+    ) -> pty::SpawnSize {
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
         let (last_cols, last_rows) = win
             .tabs
@@ -160,9 +184,9 @@ impl FreminalGui {
                 panes::SplitDirection::Horizontal => last_rows,
                 panes::SplitDirection::Vertical => last_rows / 2,
             };
-            terminal_size_for_grid(cols.max(1), rows.max(1), cell_w, cell_h)
+            spawn_size_for_grid(cols.max(1), rows.max(1), cell_w, cell_h)
         } else {
-            terminal_size_for_grid(
+            spawn_size_for_grid(
                 usize::from(DEFAULT_WIDTH),
                 usize::from(DEFAULT_HEIGHT),
                 cell_w,
@@ -226,6 +250,7 @@ impl FreminalGui {
             &win.repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                spawn: pane_spawn_choice(PaneSpawnSite::Split, &self.args),
                 cwd: cwd_path,
                 shell_override: None,
                 extra_env: None,
@@ -316,7 +341,7 @@ impl FreminalGui {
             position: None,
             transparent: true,
             icon: self.icon.clone(),
-            app_id: Some("freminal".into()),
+            app_id: Some(self.args.window_app_id().to_owned()),
             option_as_alt: option_as_alt_for(self.config.keyboard.macos_option_as_alt),
         });
     }
@@ -332,7 +357,8 @@ impl FreminalGui {
         leaf: &freminal_common::layout::ResolvedLeaf,
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
-        initial_size: freminal_common::pty_write::FreminalTerminalSize,
+        initial_size: pty::SpawnSize,
+        site: PaneSpawnSite,
     ) -> Option<panes::Pane> {
         let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(false))
             .unwrap_or(&freminal_common::themes::CATPPUCCIN_MOCHA);
@@ -390,6 +416,7 @@ impl FreminalGui {
             repaint_handle,
             initial_size,
             pty::PtyTabConfig {
+                spawn: pane_spawn_choice(site, &self.args),
                 cwd,
                 shell_override,
                 extra_env,
@@ -447,5 +474,133 @@ mod tests {
     fn grid_pixel_size_saturates_instead_of_overflowing() {
         let size = terminal_size_for_grid(usize::MAX, 1, 2, 1);
         assert_eq!(size.pixel_width, usize::MAX);
+    }
+}
+
+/// The spawn sites each entry point passes, observed through the spawns the
+/// entry points make. Each spawns a real child (a plain shell), so this is
+/// Unix only.
+///
+/// Every spawn names an existing working directory: with none, the child
+/// starts in `$HOME`, which does not exist in a build sandbox, and the spawn
+/// fails.
+#[cfg(test)]
+#[cfg(unix)]
+mod spawn_site_tests {
+    use super::{PaneSpawnSite, panes, spawn_size_for_grid};
+    use crate::gui::FreminalGui;
+    use crate::gui::pane_exit::PaneExitPolicy;
+    use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
+    use crate::gui::renderer::WindowPostRenderer;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+    use freminal_common::args::Args;
+    use freminal_common::config::Config;
+    use freminal_common::layout::ResolvedLeaf;
+    use freminal_windowing::WindowId;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    /// A GUI started with `freminal --shell /bin/sh --hold btop` and its one
+    /// window of one tab.
+    ///
+    /// The command line makes every spawn site tell apart: only the startup
+    /// pane runs `btop` and is held, so any other site that wrongly took the
+    /// startup choice would record a different spawn. `--shell` points the
+    /// panes the tests really spawn at a plain shell.
+    fn gui_with_one_window() -> (FreminalGui, PerWindowState) {
+        use clap::Parser as _;
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        gui.args = Args::parse_from(["freminal", "--shell", "/bin/sh", "--hold", "btop"])
+            .with_execute_folded();
+        let win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("the fixture window");
+        // New tabs and splits start in the active pane's directory.
+        if let Some(pane) = win.tabs.active_tab().active_pane() {
+            let mut snapshot = (**pane.arc_swap.load()).clone();
+            snapshot.cwd = Some(EXISTING_DIRECTORY.to_owned());
+            pane.arc_swap.store(Arc::new(snapshot));
+        }
+        (gui, win)
+    }
+
+    /// A directory that exists wherever the tests run.
+    const EXISTING_DIRECTORY: &str = "/";
+
+    /// What a pane that opens the shell and closes with its child records.
+    const SHELL_AND_CLOSE: RecordedSpawn = RecordedSpawn {
+        program: RecordedProgram::Shell,
+        exit_policy: PaneExitPolicy::Close,
+    };
+
+    /// A new tab opens the shell and closes with its child; it does not repeat
+    /// the command-line command or hold.
+    #[test]
+    fn a_new_tab_opens_the_shell_and_closes() {
+        let (gui, mut win) = gui_with_one_window();
+        drop(spawn_recorder::take());
+
+        gui.spawn_new_tab(&mut win);
+
+        assert_eq!(spawn_recorder::take(), vec![SHELL_AND_CLOSE]);
+        assert_eq!(win.tabs.iter().count(), 2, "the tab was added");
+    }
+
+    /// A split opens the shell and closes with its child; it does not repeat
+    /// the command-line command or hold.
+    #[test]
+    fn a_split_opens_the_shell_and_closes() {
+        let (gui, mut win) = gui_with_one_window();
+        drop(spawn_recorder::take());
+
+        gui.spawn_split_pane(&mut win, panes::SplitDirection::Horizontal);
+
+        assert_eq!(spawn_recorder::take(), vec![SHELL_AND_CLOSE]);
+        assert_eq!(
+            win.tabs.active_tab().pane_tree.pane_count().ok(),
+            Some(2),
+            "the pane was added"
+        );
+    }
+
+    /// A layout leaf spawns with the site its caller names: the startup first
+    /// pane is held, any other layout pane is not, and neither runs the
+    /// command-line command.
+    #[test]
+    fn a_layout_leaf_spawns_with_the_site_it_is_given() {
+        let (gui, _win) = gui_with_one_window();
+        let leaf = ResolvedLeaf {
+            id: "main".to_owned(),
+            directory: Some(EXISTING_DIRECTORY.to_owned()),
+            command: None,
+            shell: Some("/bin/sh".to_owned()),
+            env: std::collections::HashMap::new(),
+            title: None,
+            active: true,
+        };
+        let repaint_handle = Arc::new(OnceLock::new());
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        let size = spawn_size_for_grid(80, 24, 8, 16);
+
+        for (site, expected_exit_policy) in [
+            (PaneSpawnSite::StartupLayoutFirstPane, PaneExitPolicy::Hold),
+            (PaneSpawnSite::LayoutPane, PaneExitPolicy::Close),
+        ] {
+            drop(spawn_recorder::take());
+
+            let pane =
+                gui.spawn_pane_from_leaf(&leaf, &repaint_handle, &window_post, size.clone(), site);
+
+            assert!(pane.is_some(), "{site:?}: the leaf spawned");
+            assert_eq!(
+                spawn_recorder::take(),
+                vec![RecordedSpawn {
+                    program: RecordedProgram::Shell,
+                    exit_policy: expected_exit_policy,
+                }],
+                "{site:?}"
+            );
+        }
     }
 }

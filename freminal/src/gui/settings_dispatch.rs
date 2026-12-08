@@ -12,6 +12,7 @@ use freminal_windowing::WindowId;
 use tracing::{error, warn};
 
 use super::FreminalGui;
+use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
 use super::osc99::{Osc99Filter, Osc99Registry};
 use super::settings::SettingsAction;
 use super::visual_preview::{
@@ -340,6 +341,13 @@ impl FreminalGui {
 
         self.apply_osc99_filters(&new_cfg);
 
+        // A configured menu bar visibility that differs from the live one
+        // (reload from disk, or an Apply that was not previewed) replaces the
+        // session-only `ToggleMenuBar` override, like a Settings preview of it.
+        if new_cfg.ui.hide_menu_bar != self.config.ui.hide_menu_bar {
+            self.menu_bar_override = MenuBarSessionOverride::FollowConfig;
+        }
+
         self.config = new_cfg;
 
         // Routing may now use the system leg: have the notification service
@@ -507,6 +515,12 @@ impl FreminalGui {
         // Re-sync the Settings modal's draft so opening Settings after a
         // reload shows the now-live values, not a stale draft.
         self.settings_modal.sync_from_config(&self.config);
+        // The reload came from a terminal window, but it just overwrote the
+        // draft an open Settings window is showing; that window gets no frame
+        // of its own from a reload.
+        if let Some(settings_window_id) = self.settings_window_id {
+            handle.request_repaint(settings_window_id);
+        }
         // Surface any config deprecation warnings as a toast so an
         // interactive reload makes them visible (they are also logged).
         for warning in &config_warnings {
@@ -816,8 +830,9 @@ impl FreminalGui {
         }
     }
 
-    /// Preview the "hide menu bar" toggle (GUI-side chrome layout only,
-    /// read directly from `self.config` at render time).
+    /// Preview the "hide menu bar" setting (GUI-side chrome layout only, read
+    /// from `self.config` at render time). A change also clears the
+    /// session-only `ToggleMenuBar` override so the setting is visible.
     fn apply_preview_hide_menu_bar(
         &mut self,
         diff: &VisualPreviewDiff,
@@ -826,7 +841,11 @@ impl FreminalGui {
         let Some(hidden) = diff.hide_menu_bar else {
             return;
         };
-        self.config.ui.hide_menu_bar = hidden;
+        self.set_configured_menu_bar(if hidden {
+            MenuBarVisibility::Hidden
+        } else {
+            MenuBarVisibility::Shown
+        });
         self.request_repaint_all_windows(handle);
     }
 
@@ -1698,5 +1717,66 @@ mod tests {
         for (_, rx) in windows.iter().flatten() {
             assert_eq!(capability_changes(rx), Vec::<HostCapabilities>::new());
         }
+    }
+
+    // ── Session-only menu bar override across a config commit ──────
+
+    use crate::gui::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
+    use crate::gui::settings::SettingsModal;
+
+    fn config_hiding_menu_bar(hidden: bool) -> Config {
+        let mut config = Config::default();
+        config.ui.hide_menu_bar = hidden;
+        config
+    }
+
+    #[test]
+    fn a_settings_session_opened_after_a_toggle_saves_the_configured_value() {
+        let (mut gui, _panes) = gui_with_windows(&config_hiding_menu_bar(false), &[1]);
+        gui.toggle_menu_bar();
+
+        let mut modal = SettingsModal::new(None);
+        modal.open(&gui.config, Vec::new(), false);
+        assert!(
+            !modal.applied_config().ui.hide_menu_bar,
+            "the draft, which Apply saves, carries the configured value"
+        );
+
+        // An unrelated edit and Apply: the toggled state is not committed.
+        let mut applied = modal.applied_config().clone();
+        applied.ui.background_opacity = 0.5;
+        assert!(!applied.ui.hide_menu_bar);
+        gui.apply_config_state(applied, None);
+
+        assert!(!gui.config.ui.hide_menu_bar);
+        assert_eq!(
+            gui.menu_bar_visibility(),
+            MenuBarVisibility::Hidden,
+            "an Apply that leaves the configured value alone keeps the override"
+        );
+    }
+
+    #[test]
+    fn a_config_commit_with_a_different_value_clears_the_override() {
+        let (mut gui, _panes) = gui_with_windows(&config_hiding_menu_bar(false), &[1]);
+        gui.toggle_menu_bar();
+
+        gui.apply_config_state(config_hiding_menu_bar(true), None);
+
+        assert_eq!(gui.menu_bar_override, MenuBarSessionOverride::FollowConfig);
+        assert_eq!(gui.menu_bar_visibility(), MenuBarVisibility::Hidden);
+    }
+
+    #[test]
+    fn a_config_commit_with_the_same_value_keeps_the_override() {
+        let (mut gui, _panes) = gui_with_windows(&config_hiding_menu_bar(false), &[1]);
+        gui.toggle_menu_bar();
+
+        gui.apply_config_state(config_hiding_menu_bar(false), None);
+
+        assert_eq!(
+            gui.menu_bar_override,
+            MenuBarSessionOverride::Set(MenuBarVisibility::Hidden)
+        );
     }
 }

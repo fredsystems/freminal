@@ -19,6 +19,9 @@ versions** as a result of the post-v0.7.0 senior-engineer audit:
 - **B.3 (Quick-Select / Hints)** → absorbed into **Task 82** in v0.14.0.
 - **B.8 (IME / CJK)** → absorbed into **Task 88** in v0.16.0.
 
+B.16 (reconcile the two key-encoding functions) was resolved by Task 137 (v0.13.1), which deleted
+both functions; every key is now encoded by `KeyEvent::encode`. Its entry is removed.
+
 Their entries below are retained for historical context but the source of truth is now the
 respective version plan document.
 
@@ -317,18 +320,6 @@ backlog exists, decaying once caught up) would give fast catch-up without a larg
 
 ---
 
-### B.16 — Reconcile the Two Key-Encoding Functions
-
-**Severity: Low** | **Reference: Task 122.C1**
-
-`control_key` and `egui_key_to_terminal_input` (`freminal/src/gui/terminal/input.rs`) look like
-duplicates and are not (they disagree on `Key::Space`, and only `control_key` has the C0 table).
-`key_encoding_characterisation_tests` pins both across the whole `egui::Key` range, so a
-reconciliation is safe to attempt, but any change must update those tests deliberately. Coordinate
-with Task 137, which owns key identity. **Scope:** Small.
-
----
-
 ### B.17 — Paged Cluster-Table Storage
 
 **Severity: Low** | **Reference: Unicode width and segmentation conformance (cluster table)**
@@ -339,6 +330,20 @@ keeps growing while snapshots are taken costs O(n) per snapshot cycle (bounded b
 table cap). Paged storage (fixed-size shared pages, a view sharing every full page) would make
 that O(page). **Trigger:** a profile showing cluster-table copy cost in a real workload, or a
 fuzz or trust-boundary finding that drives it. **Scope:** Small to medium.
+
+---
+
+### B.18 — Notice an Echo Change That No Output Follows
+
+**Severity: Low** | **Reference: Task 155.C5(b)**
+
+The PTY reader refreshes the `echo_off` flag (lock icon, hidden cursor) only after a read. A
+program that restores echo and then prints nothing (`sudo` or `ssh` before a silent command)
+leaves the stale state until the next output. Noticing it needs a timed poll in the reader while
+echo is off (`freminal-terminal-emulator/src/io/pty.rs`, a readiness method in the vendored
+`portable-pty`, and a wake in `freminal/src/gui/pty.rs`); Unix only, since ConPTY reports no echo
+state. **Trigger:** a user report of a wrong echo state that persists until the next output.
+**Scope:** Medium.
 
 ---
 

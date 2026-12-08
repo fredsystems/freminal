@@ -354,7 +354,7 @@ pub struct TerminalHandler {
     /// Level 1: currently behaves like level 0 in this implementation
     /// (Ctrl-key combinations still send C0 control bytes; no extended format).
     /// Level 2: ALL modified keys use the extended-format encoding as implemented
-    /// by `TerminalInput::to_payload`.
+    /// by `KeyEvent::encode`.
     modify_other_keys_level: u8,
     /// Whether Application Escape Key mode (`?7727`) is active.
     ///
@@ -506,6 +506,28 @@ impl TerminalHandler {
         self
     }
 
+    /// Return a new handler that already knows its cell pixel size, as if a
+    /// resize carrying that size had already arrived.  Builder-style chaining
+    /// method.
+    ///
+    /// The size is recorded only when both axes are non-zero (a resize marks
+    /// the cell size known under the same condition); otherwise the handler
+    /// keeps its placeholder size and continues to tell the child the cell
+    /// size is unknown.
+    #[must_use]
+    pub const fn with_reported_cell_size(
+        mut self,
+        cell_pixel_width: u32,
+        cell_pixel_height: u32,
+    ) -> Self {
+        if cell_pixel_width > 0 && cell_pixel_height > 0 {
+            self.cell_pixel_width = cell_pixel_width;
+            self.cell_pixel_height = cell_pixel_height;
+            self.cell_size_knowledge = scroll_ops::CellSizeKnowledge::Reported;
+        }
+        self
+    }
+
     /// Get the active theme palette.
     #[must_use]
     pub const fn theme(&self) -> &'static ThemePalette {
@@ -653,6 +675,19 @@ impl TerminalHandler {
         }
         let updated_at = self.progress_updated_at?;
         Some(Self::PROGRESS_STALE_TIMEOUT.saturating_sub(updated_at.elapsed()))
+    }
+
+    /// Test support: pretend the current progress report was last updated `by`
+    /// earlier, so staleness can be exercised without sleeping.
+    ///
+    /// Does nothing when no progress report has been stamped, or when the
+    /// platform's monotonic clock cannot represent an instant that far back.
+    /// Compiled only for this crate's tests and the `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(crate) fn backdate_progress_clock(&mut self, by: std::time::Duration) {
+        self.progress_updated_at = self
+            .progress_updated_at
+            .and_then(|updated_at| updated_at.checked_sub(by));
     }
 
     /// Set the configured cursor shape / blink style, and apply it.
@@ -1110,6 +1145,12 @@ impl TerminalHandler {
     #[must_use]
     pub const fn modify_other_keys_level(&self) -> u8 {
         self.modify_other_keys_level
+    }
+
+    /// Return whether the terminal is in ANSI or VT52 mode (DECANM, `?2`).
+    #[must_use]
+    pub const fn vt52_mode(&self) -> Decanm {
+        self.vt52_mode
     }
 
     /// Return the Application Escape Key mode (`?7727`) state.
@@ -1879,10 +1920,15 @@ impl TerminalHandler {
                     self.insert_mode = *irm;
                 }
 
-                // ── KAM (2), SRM (12), ?1001, ?1034, ?1035 — recognised, ──
-                // not implemented. Set and reset are logged and change
-                // nothing; DECRQM answers Ps=0 (not recognised), in the
-                // ANSI form for KAM/SRM and the DEC form for the rest.
+                // ── KAM (2), SRM (12), ?1001, ?1034 — recognised, not ──
+                // implemented; ?1035 — permanently set ──────────────────
+                // DECRQM answers each mode's own report: Ps=0 (not
+                // recognised) for the modes that are recognised but not
+                // implemented, in the ANSI form for KAM/SRM and the DEC form
+                // for the rest. ?1035 (NumLock overrides keypad) is reported
+                // as Ps=3 (permanently set) because the keypad's NumLock-on
+                // keys always send their character, even under the
+                // application keypad.
                 Mode::Kam(Kam::Query)
                 | Mode::Srm(Srm::Query)
                 | Mode::HiliteMouseTracking(HiliteMouseTracking::Query)
@@ -1890,12 +1936,19 @@ impl TerminalHandler {
                 | Mode::NumLockOverridesKeypad(NumLockOverridesKeypad::Query) => {
                     self.write_csi_response(&mode.report(None));
                 }
+                // Set and reset of the modes that are not implemented are
+                // logged and change nothing.
                 Mode::Kam(_)
                 | Mode::Srm(_)
                 | Mode::HiliteMouseTracking(_)
-                | Mode::MetaSendsEighthBit(_)
-                | Mode::NumLockOverridesKeypad(_) => {
+                | Mode::MetaSendsEighthBit(_) => {
                     tracing::debug!("Recognised but not implemented mode ignored: {mode}");
+                }
+                // Set and reset of ?1035 are logged and change nothing: the
+                // NumLock-on keys always send their character, so there is
+                // nothing to switch.
+                Mode::NumLockOverridesKeypad(_) => {
+                    tracing::debug!("Permanently set mode left unchanged: {mode}");
                 }
 
                 // ── Scroll Mode (DECSCLM, ?4) — recognised, never settable ──

@@ -18,8 +18,18 @@
 //! The table is built once per `App::update` pass, before any early return,
 //! from the records queued on the window. egui hands the events only to the
 //! first pass of a frame, so a later pass finds no records and no events and
-//! builds an empty table. A record that matched no event is dropped when the
-//! table is built; its modifier state still reaches the window.
+//! builds an empty table. The table owns the pass's records once, and each
+//! event refers to its record by index. The active pane takes the table out
+//! of the widget when it has read it (see `FreminalTerminalWidget::show`), so
+//! a pass that never rebuilt it finds it empty. A record that matched no
+//! event keeps its modifier state, which still reaches the window.
+//!
+//! # Records that produced no event
+//!
+//! A key egui-winit has no event for (Hyper, Meta, a media key with no
+//! physical code) has a record and no egui event. Such a record is kept, with
+//! the position in the frame's event list it was queued at, so the pane can
+//! act on it in order: [`KeyIdentityTable::unemitted_at`].
 //!
 //! # Per-event modifier state
 //!
@@ -32,7 +42,7 @@
 //! the end of the preceding record's events. A `WindowFocused` event applies
 //! `held_keys_after_focus_change`: focus loss clears the held modifiers.
 
-use freminal_windowing::{ClipboardEvent, KeyRecord, SideModifiers};
+use freminal_windowing::{ClipboardEvent, EmittedEvents, KeyRecord, SideModifiers};
 use tracing::debug;
 
 use super::input::held_keys_after_focus_change;
@@ -115,33 +125,55 @@ fn resolve_index(events: &[egui::Event], kind: EmittedKind, index: usize) -> Opt
 
 /// The per-event identities and modifier state of one `update` pass.
 ///
-/// Both vectors are parallel to the pass's `RawInput::events`. An empty
-/// (default) table answers "no identity, no modifiers held" for every index.
+/// `identities` and `sides` are parallel to the pass's `RawInput::events`;
+/// `identities` holds, for each event, the index in `records` of the record
+/// that produced it. An empty (default) table answers "no identity, no
+/// modifiers held" for every index.
 #[derive(Debug, Default)]
 pub struct KeyIdentityTable {
-    identities: Vec<Option<KeyIdentity>>,
+    records: Vec<KeyIdentity>,
+    identities: Vec<Option<usize>>,
     sides: Vec<SideModifiers>,
     final_sides: SideModifiers,
+    unemitted: Vec<UnemittedRecord>,
+}
+
+/// A record whose winit event produced no egui event, and where in the frame's
+/// event list it was queued.
+#[derive(Debug, Clone, Copy)]
+struct UnemittedRecord {
+    /// Index into [`KeyIdentityTable::records`].
+    record: usize,
+    /// The event it precedes: its `queued_at`, clamped to the event count, so
+    /// a record queued after the last event is at `events.len()`.
+    position: usize,
 }
 
 impl KeyIdentityTable {
     /// Resolve `records` against the pass's `events`.
     ///
     /// `carried` is the window's modifier state at the start of the frame.
-    /// Records are consumed in order; those that match no event are dropped
-    /// here, after contributing their modifier state.
+    /// Records are consumed in order; those that match no event contribute
+    /// their modifier state and nothing else.
     #[must_use]
     pub fn build(events: &[egui::Event], carried: SideModifiers, records: Vec<KeyRecord>) -> Self {
         let event_count = events.len();
-        let mut identities: Vec<Option<KeyIdentity>> = vec![None; event_count];
+        let mut identities: Vec<Option<usize>> = vec![None; event_count];
         // The state a record reports for the events it produced.
         let mut own: Vec<Option<SideModifiers>> = vec![None; event_count];
         // The state a record with no events applies from event `i` onwards;
         // the extra slot is the end of the frame.
         let mut applied_before: Vec<Option<SideModifiers>> = vec![None; event_count + 1];
+        let mut unemitted = Vec::new();
 
-        for record in records {
+        for (record_index, record) in records.iter().enumerate() {
             let emitted = record.emitted;
+            if emitted == EmittedEvents::default() {
+                unemitted.push(UnemittedRecord {
+                    record: record_index,
+                    position: record.queued_at.get().min(event_count),
+                });
+            }
             let claims = [
                 emitted.key.map(|i| (EmittedKind::Key, i.get())),
                 emitted.text.map(|i| (EmittedKind::Text, i.get())),
@@ -153,7 +185,7 @@ impl KeyIdentityTable {
             for (kind, claimed_index) in claims.into_iter().flatten() {
                 if let Some(index) = resolve_index(events, kind, claimed_index) {
                     matched_anything = true;
-                    identities[index] = Some(KeyIdentity(record.clone()));
+                    identities[index] = Some(record_index);
                     own[index] = Some(record.sides);
                 }
             }
@@ -184,9 +216,11 @@ impl KeyIdentityTable {
         }
 
         Self {
+            records: records.into_iter().map(KeyIdentity).collect(),
             identities,
             sides,
             final_sides: running,
+            unemitted,
         }
     }
 
@@ -213,7 +247,44 @@ impl KeyIdentityTable {
     /// matched it.
     #[must_use]
     pub fn identity_at(&self, index: usize) -> Option<&KeyIdentity> {
-        self.identities.get(index).and_then(Option::as_ref)
+        self.record_index_at(index)
+            .and_then(|record| self.records.get(record))
+    }
+
+    /// The position in this pass's record list of the record behind
+    /// `events[index]`, if one matched it. Two events with the same position
+    /// came from one winit event.
+    #[must_use]
+    pub fn record_index_at(&self, index: usize) -> Option<usize> {
+        self.identities.get(index).copied().flatten()
+    }
+
+    /// The indices of the events the record at `record_index` produced, in
+    /// event order.
+    pub fn events_of_record(&self, record_index: usize) -> impl Iterator<Item = usize> {
+        self.identities
+            .iter()
+            .enumerate()
+            .filter(move |(_, record)| **record == Some(record_index))
+            .map(|(event_index, _)| event_index)
+    }
+
+    /// Whether any record produced no egui event. A frame with such a record
+    /// has keyboard input to act on even when it has no events at all.
+    #[must_use]
+    pub const fn has_unemitted(&self) -> bool {
+        !self.unemitted.is_empty()
+    }
+
+    /// The records that produced no egui event and were queued just before
+    /// `events[position]`, in the order they arrived. `position` equal to the
+    /// number of events is the end of the frame.
+    pub fn unemitted_at(&self, position: usize) -> impl Iterator<Item = &KeyRecord> {
+        self.unemitted
+            .iter()
+            .filter(move |unemitted| unemitted.position == position)
+            .filter_map(|unemitted| self.records.get(unemitted.record))
+            .map(KeyIdentity::record)
     }
 
     /// The per-side modifier state `events[index]` is read under.
@@ -229,6 +300,7 @@ impl KeyIdentityTable {
     }
 
     /// Number of events the table covers.
+    #[cfg(test)]
     #[must_use]
     pub const fn len(&self) -> usize {
         self.identities.len()
@@ -236,6 +308,7 @@ impl KeyIdentityTable {
 
     /// Whether the table covers no events (a pass after the first, or a frame
     /// with no input).
+    #[cfg(test)]
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.identities.is_empty()
@@ -343,6 +416,55 @@ mod tests {
         let text = table.identity_at(1).expect("text identity");
         assert_eq!(key, text);
         assert_eq!(key.record().physical_key, PhysicalKey::Code(KeyCode::KeyA));
+    }
+
+    #[test]
+    fn the_events_of_one_record_share_its_record_index() {
+        let events = [
+            key_event(egui::Key::A, true),
+            egui::Event::Text("a".into()),
+            key_event(egui::Key::B, true),
+            egui::Event::PointerGone,
+        ];
+        let first = EmittedEvents {
+            key: Some(idx(0)),
+            text: Some(idx(1)),
+            clipboard: None,
+        };
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![
+                letter(SideModifiers::default(), first),
+                letter(SideModifiers::default(), key_at(2)),
+            ],
+        );
+        assert_eq!(table.record_index_at(0), Some(0));
+        assert_eq!(table.record_index_at(1), Some(0));
+        assert_eq!(table.record_index_at(2), Some(1));
+        assert_eq!(table.record_index_at(3), None, "an event no record made");
+        assert_eq!(table.record_index_at(9), None, "past the events");
+        assert_eq!(table.events_of_record(0).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(table.events_of_record(1).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(table.events_of_record(2).count(), 0);
+    }
+
+    #[test]
+    fn an_identity_is_the_record_the_index_names_not_a_copy_per_event() {
+        let events = [key_event(egui::Key::A, true), egui::Event::Text("a".into())];
+        let emitted = EmittedEvents {
+            key: Some(idx(0)),
+            text: Some(idx(1)),
+            clipboard: None,
+        };
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![letter(SideModifiers::default(), emitted)],
+        );
+        let key = table.identity_at(0).expect("key identity");
+        let text = table.identity_at(1).expect("text identity");
+        assert!(std::ptr::eq(key, text), "one stored record serves both");
     }
 
     #[test]
@@ -655,5 +777,102 @@ mod tests {
         );
         assert!(!table.sides_at(0).super_key.is_held());
         assert!(table.final_sides().super_key.is_held());
+    }
+
+    fn hyper_press() -> KeyRecord {
+        record(
+            Key::Named(NamedKey::Hyper),
+            KeyCode::Hyper,
+            SideModifiers::default(),
+            EmittedEvents::default(),
+        )
+    }
+
+    fn unemitted_codes(table: &KeyIdentityTable, position: usize) -> Vec<PhysicalKey> {
+        table
+            .unemitted_at(position)
+            .map(|record| record.physical_key)
+            .collect()
+    }
+
+    #[test]
+    fn a_record_with_no_emission_is_found_at_the_position_it_was_queued_at() {
+        let events = [
+            key_event(egui::Key::A, true),
+            egui::Event::PointerGone,
+            key_event(egui::Key::B, true),
+        ];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![
+                letter(SideModifiers::default(), key_at(0)),
+                queued_after(hyper_press(), 1),
+                letter(SideModifiers::default(), key_at(2)),
+            ],
+        );
+        assert!(table.has_unemitted());
+        assert_eq!(unemitted_codes(&table, 0), Vec::<PhysicalKey>::new());
+        assert_eq!(
+            unemitted_codes(&table, 1),
+            vec![PhysicalKey::Code(KeyCode::Hyper)]
+        );
+        assert_eq!(unemitted_codes(&table, 2), Vec::<PhysicalKey>::new());
+        assert_eq!(unemitted_codes(&table, 3), Vec::<PhysicalKey>::new());
+    }
+
+    #[test]
+    fn a_record_queued_after_the_last_event_is_at_the_end_of_the_frame() {
+        let events = [key_event(egui::Key::A, true)];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![
+                letter(SideModifiers::default(), key_at(0)),
+                queued_after(hyper_press(), 1),
+            ],
+        );
+        assert_eq!(
+            unemitted_codes(&table, 1),
+            vec![PhysicalKey::Code(KeyCode::Hyper)]
+        );
+        // A position past the events (a stale queued_at) is clamped to the end.
+        let clamped = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![queued_after(hyper_press(), 40)],
+        );
+        assert_eq!(
+            unemitted_codes(&clamped, 1),
+            vec![PhysicalKey::Code(KeyCode::Hyper)]
+        );
+    }
+
+    #[test]
+    fn records_with_no_emission_keep_their_arrival_order_at_one_position() {
+        let mut meta = hyper_press();
+        meta.physical_key = PhysicalKey::Code(KeyCode::Meta);
+        let table =
+            KeyIdentityTable::build(&[], SideModifiers::default(), vec![hyper_press(), meta]);
+        assert_eq!(
+            unemitted_codes(&table, 0),
+            vec![
+                PhysicalKey::Code(KeyCode::Hyper),
+                PhysicalKey::Code(KeyCode::Meta)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_record_that_produced_an_event_is_not_unemitted() {
+        let events = [key_event(egui::Key::A, true)];
+        let table = KeyIdentityTable::build(
+            &events,
+            SideModifiers::default(),
+            vec![letter(SideModifiers::default(), key_at(0))],
+        );
+        assert!(!table.has_unemitted());
+        assert_eq!(unemitted_codes(&table, 0), Vec::<PhysicalKey>::new());
+        assert!(!KeyIdentityTable::default().has_unemitted());
     }
 }

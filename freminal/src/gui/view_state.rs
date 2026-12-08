@@ -31,6 +31,7 @@ use freminal_terminal_emulator::{
 };
 
 use super::mouse::ImmediateMouseReportState;
+use super::panes::copy_request::CopyTracker;
 
 /// Duration of one text-blink tick (~167 ms).
 ///
@@ -693,8 +694,13 @@ pub enum BufferRequestState {
 /// What [`SearchState::step_corpus`] wants the caller to do this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorpusRequest {
-    /// Nothing to send.
+    /// Nothing to send, and nothing owed later.
     NotNeeded,
+    /// The corpus is stale but the last request is inside the throttle, so
+    /// nothing is sent this frame. The caller must arrange a frame after the
+    /// contained duration: with no further input or output the search would
+    /// otherwise never get the trailing request that catches it up.
+    RetryAfter(std::time::Duration),
     /// Send an `InputEvent::RequestSearchBuffer` to the PTY thread. The state
     /// already records the request as in flight; report a failed send with
     /// [`SearchState::corpus_request_failed`].
@@ -833,7 +839,8 @@ impl SearchState {
     /// no reply ever matched.) A new request is made only when the live extent
     /// has moved past the accepted one *and* the last request is at least
     /// [`Self::CORPUS_REFRESH_INTERVAL_SECONDS`] old; the very first request is
-    /// not delayed.
+    /// not delayed. A request that is due but held back by the throttle is
+    /// reported as [`CorpusRequest::RetryAfter`] with the time still to run.
     #[must_use]
     pub fn step_corpus(
         &mut self,
@@ -848,18 +855,23 @@ impl SearchState {
             self.last_known_extent = Some(reply.extent);
             self.buffer_request_state = BufferRequestState::Idle;
         }
-        let due = self
-            .last_corpus_request_at
-            .is_none_or(|at| now - at >= Self::CORPUS_REFRESH_INTERVAL_SECONDS);
-        if self.buffer_request_state == BufferRequestState::Idle
-            && self.corpus_is_stale(live)
-            && due
-        {
-            self.buffer_request_state = BufferRequestState::Pending;
-            self.last_corpus_request_at = Some(now);
-            CorpusRequest::Send
-        } else {
-            CorpusRequest::NotNeeded
+        if self.buffer_request_state != BufferRequestState::Idle || !self.corpus_is_stale(live) {
+            return CorpusRequest::NotNeeded;
+        }
+        let elapsed = self.last_corpus_request_at.map(|at| now - at);
+        match elapsed {
+            Some(elapsed) if elapsed < Self::CORPUS_REFRESH_INTERVAL_SECONDS => {
+                let remaining = Self::CORPUS_REFRESH_INTERVAL_SECONDS - elapsed;
+                CorpusRequest::RetryAfter(
+                    std::time::Duration::try_from_secs_f64(remaining)
+                        .unwrap_or(std::time::Duration::ZERO),
+                )
+            }
+            _ => {
+                self.buffer_request_state = BufferRequestState::Pending;
+                self.last_corpus_request_at = Some(now);
+                CorpusRequest::Send
+            }
         }
     }
 
@@ -1028,8 +1040,146 @@ impl CommandHistoryState {
     }
 }
 
-/// GUI-local view state for the terminal widget.
+/// Whole-notch accumulator for Ctrl + wheel zoom.
 ///
+/// A wheel notch is one `Line` unit of `1.0`. Smooth wheels and trackpads
+/// report many small pixel deltas instead, so each delta is converted to a
+/// fractional notch count and added to `pending`; only whole notches leave
+/// the accumulator, and the fractional remainder stays for the next event.
+/// Without it a trackpad would zoom once per reported pixel.
+///
+/// The accumulator is dropped ([`Self::reset`]) when the gesture that fed it
+/// ends: when Ctrl is released or any other modifier joins it, and when the
+/// wheel reverses direction, so a leftover fraction of an upward scroll can
+/// never cancel or complete the first notch of a downward one.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ZoomWheelAccumulator {
+    /// Fractional notches not yet reported; positive is wheel up.
+    pending: f32,
+}
+
+impl ZoomWheelAccumulator {
+    /// Add `notches` (positive = wheel up) and return the whole notches now
+    /// due, with the same sign. The sub-notch remainder is kept.
+    ///
+    /// A non-finite input is ignored: it would otherwise poison `pending`
+    /// permanently.
+    pub fn push(&mut self, notches: f32) -> i32 {
+        if !notches.is_finite() {
+            return 0;
+        }
+        if self.pending * notches < 0.0 {
+            // Direction reversed: the remainder belonged to the old gesture.
+            self.pending = 0.0;
+        }
+        self.pending += notches;
+        // `trunc` rounds toward zero so the remainder keeps its sign.
+        let whole = self.pending.trunc();
+        self.pending -= whole;
+        whole.approx_as::<i32>().unwrap_or(0)
+    }
+
+    /// Drop any pending fraction.
+    pub const fn reset(&mut self) {
+        self.pending = 0.0;
+    }
+}
+
+/// Whether the smart paste guard runs on a paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteGuardMode {
+    /// The guard analyses the payload and may ask for confirmation.
+    #[default]
+    Enforced,
+    /// The payload is sent as is: the user invoked the unguarded paste
+    /// (`KeyAction::PasteUnsafe`, or Cmd+Alt+V on macOS).
+    Bypassed,
+}
+
+impl PasteGuardMode {
+    /// The mode a drained paste runs under: the one requested through the
+    /// binding map when there is one, otherwise the one its event implies.
+    #[must_use]
+    pub const fn resolve(request: Option<Self>, origin: Self) -> Self {
+        match request {
+            Some(mode) => mode,
+            None => origin,
+        }
+    }
+
+    /// The mode a paste event implies by itself when no paste was requested
+    /// through the binding map: the windowing layer injects one for a shortcut
+    /// it takes whole (the Paste key, macOS Cmd+V) or egui-winit makes one
+    /// (Shift+Insert on Windows). Read from the modifiers held in the frame.
+    ///
+    /// Only Cmd+Alt+V (macOS) bypasses: `mac_cmd` is never set elsewhere, so
+    /// Alt held with the Paste key on another platform is still guarded.
+    #[must_use]
+    pub const fn for_unrecorded_paste(modifiers: egui::Modifiers) -> Self {
+        if modifiers.mac_cmd && modifiers.alt {
+            Self::Bypassed
+        } else {
+            Self::Enforced
+        }
+    }
+}
+
+/// A paste requested through the binding map, bound to the frame that carries
+/// the paste it asked for.
+///
+/// The request is made while a frame runs, and the paste it asks the windowing
+/// layer for lands in the next frame's input, so the request lives for exactly
+/// one later frame. It cannot outlive that frame: a paste that never reaches the
+/// active pane (a text field or overlay took it, the active pane changed, the
+/// window closed) must not leave a stale request behind to change the guard of a
+/// later, unrelated paste. Frames are counted, not passes: a frame can run its
+/// update more than once, and the injected paste is in the input of the first
+/// pass only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteRequest {
+    /// No request is outstanding.
+    #[default]
+    Idle,
+    /// Made during the frame that is running, and not yet seen by a paste
+    /// drain. Every request is made before the drain of its frame.
+    Requested(PasteGuardMode),
+    /// Seen by the paste drain of frame number `made_in`.
+    Awaiting {
+        /// The guard mode the request asks for.
+        mode: PasteGuardMode,
+        /// The frame the request was made in.
+        made_in: u64,
+    },
+}
+
+impl PasteRequest {
+    /// Move the request along at the paste drain of frame number `frame`.
+    ///
+    /// Returns the guard mode that applies to a paste drained in this frame, if
+    /// any, and the request as the next drain finds it. A request made in this
+    /// frame waits, because its paste is not in this frame's input. In the next
+    /// frame it applies to the paste drained then and is spent whether or not
+    /// one is drained. In any later frame it has expired and applies to nothing.
+    #[must_use]
+    pub const fn advance(self, frame: u64) -> (Option<PasteGuardMode>, Self) {
+        match self {
+            Self::Idle => (None, Self::Idle),
+            Self::Requested(mode) => (
+                None,
+                Self::Awaiting {
+                    mode,
+                    made_in: frame,
+                },
+            ),
+            Self::Awaiting { mode, made_in } => match frame.saturating_sub(made_in) {
+                0 => (None, self),
+                1 => (Some(mode), Self::Idle),
+                _ => (None, Self::Idle),
+            },
+        }
+    }
+}
+
 /// A paste payload awaiting handling by the GUI layer.
 ///
 /// Stashed by `write_input_to_terminal` when an `Event::Paste` arrives (the
@@ -1039,9 +1189,9 @@ impl CommandHistoryState {
 pub struct PendingPaste {
     /// The clipboard text to paste (already read by the windowing layer).
     pub text: String,
-    /// When `true`, skip the smart paste guard entirely and send directly —
-    /// the user invoked the `PasteUnsafe` action (Ctrl+Shift+Alt+V).
-    pub bypass_guard: bool,
+    /// The guard mode the event itself implies, used when no paste was
+    /// requested through the binding map for this window.
+    pub origin_guard_mode: PasteGuardMode,
 }
 
 /// What a pane's current size has changed to, compared with the size last sent
@@ -1100,6 +1250,12 @@ pub struct ViewState {
     /// frames so sub-line scroll events are not lost.
     pub previous_scroll_amount: f32,
 
+    /// Whole-notch accumulator for Ctrl + wheel zoom. Kept apart from
+    /// `previous_scroll_amount`: that one counts scrollback pixels and is
+    /// carried through `InputCarryState`, while a zoom gesture never scrolls
+    /// and has its own reset rule (see [`ZoomWheelAccumulator`]).
+    pub zoom_wheel: ZoomWheelAccumulator,
+
     /// GUI-owned, per-pane state for the out-of-frame immediate PTY
     /// motion-report path. Read and written by
     /// `FreminalGui::on_pointer_moved` (`terminal::pty_mouse_report`),
@@ -1134,7 +1290,7 @@ pub struct ViewState {
     /// The windowing layer intercepts paste shortcuts, reads the clipboard via
     /// the reliable egui-winit path, and injects `Event::Paste(text)`. The
     /// payload is stashed here by `write_input_to_terminal` and drained in
-    /// `update()`, where (unless `bypass_guard` is set) the smart paste guard
+    /// `update()`, where (unless the guard is bypassed) the smart paste guard
     /// runs with access to the config and the confirm dialog. Using the
     /// injected text avoids a second, unreliable `arboard` clipboard read on
     /// this path.
@@ -1316,6 +1472,13 @@ pub struct ViewState {
     /// This is distinct from `selection.is_selecting`,
     /// which is already `false` by the time the release branch runs.
     pub selection_committed_this_frame: bool,
+
+    /// The clipboard copy waiting for the PTY thread's reply, if any.
+    ///
+    /// Registered where an `ExtractSelection` request is sent and completed by
+    /// a later frame's non-blocking receive, so the GUI thread never waits for
+    /// the reply.
+    pub copy_request: CopyTracker,
 }
 
 impl Default for ViewState {
@@ -1327,6 +1490,7 @@ impl Default for ViewState {
             last_sent_cell_px: (0, 0),
             previous_key: None,
             previous_scroll_amount: 0.0,
+            zoom_wheel: ZoomWheelAccumulator::default(),
             immediate_mouse_report: ImmediateMouseReportState::default(),
             selection: SelectionState::default(),
             pending_paste: None,
@@ -1353,6 +1517,7 @@ impl Default for ViewState {
             command_history: CommandHistoryState::default(),
             image_anim_clocks: HashMap::new(),
             selection_committed_this_frame: false,
+            copy_request: CopyTracker::default(),
         }
     }
 }
@@ -2075,6 +2240,40 @@ mod tests {
             PaneSizeChange::Grid,
             "the next frame sends again"
         );
+    }
+
+    #[test]
+    fn zoom_wheel_returns_whole_notches_and_keeps_the_remainder() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(0.5), 0);
+        assert_eq!(acc.push(0.75), 1, "1.25 notches: one now, 0.25 kept");
+        assert_eq!(acc.push(0.75), 1, "1.0 notches exactly");
+        assert_eq!(acc.push(-2.5), -2, "downward: sign preserved");
+        assert_eq!(
+            acc.push(-0.5),
+            -1,
+            "the downward remainder of -0.5 is kept and completes a notch"
+        );
+    }
+
+    #[test]
+    fn zoom_wheel_reversal_and_reset_drop_the_remainder() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(0.75), 0);
+        assert_eq!(acc.push(-0.5), 0, "reversed: starts again at -0.5");
+        assert_eq!(acc.push(-0.5), -1);
+
+        assert_eq!(acc.push(0.75), 0);
+        acc.reset();
+        assert_eq!(acc.push(0.25), 0, "reset: 0.25, not 1.0");
+    }
+
+    #[test]
+    fn zoom_wheel_ignores_non_finite_input() {
+        let mut acc = ZoomWheelAccumulator::default();
+        assert_eq!(acc.push(f32::NAN), 0);
+        assert_eq!(acc.push(f32::INFINITY), 0);
+        assert_eq!(acc.push(1.0), 1, "the accumulator is not poisoned");
     }
 
     // ── Command-block folding ──────────────────────────────────────────
@@ -3979,20 +4178,78 @@ mod tests {
         let mut st = SearchState::default();
         let _ = st.step_corpus(None, extent(100, 1000), 0.0);
         // Reply accepted at once, but the live extent has already moved on.
-        assert_eq!(
-            st.step_corpus(Some(corpus(extent(100, 1000))), extent(101, 1000), 0.016),
-            CorpusRequest::NotNeeded,
+        assert!(
+            matches!(
+                st.step_corpus(Some(corpus(extent(100, 1000))), extent(101, 1000), 0.016),
+                CorpusRequest::RetryAfter(_)
+            ),
             "rate-limited: the last request was 16 ms ago"
         );
         let due = SearchState::CORPUS_REFRESH_INTERVAL_SECONDS;
-        assert_eq!(
+        assert!(matches!(
             st.step_corpus(None, extent(120, 1000), due - 0.001),
-            CorpusRequest::NotNeeded
-        );
+            CorpusRequest::RetryAfter(_)
+        ));
         assert_eq!(
             st.step_corpus(None, extent(120, 1000), due),
             CorpusRequest::Send,
             "the interval has elapsed and the extent advanced"
+        );
+    }
+
+    /// A stale corpus held back by the throttle owes a trailing request: the
+    /// state reports how long until it is due, so the caller can schedule the
+    /// frame that makes it. Without that frame an idle window would never
+    /// catch the search up.
+    #[test]
+    fn a_throttled_request_reports_the_time_remaining() {
+        let mut st = SearchState::default();
+        assert_eq!(
+            st.step_corpus(None, extent(100, 1000), 1.0),
+            CorpusRequest::Send
+        );
+        let _ = st.step_corpus(Some(corpus(extent(100, 1000))), extent(100, 1000), 1.01);
+
+        let CorpusRequest::RetryAfter(remaining) = st.step_corpus(None, extent(105, 1000), 1.1)
+        else {
+            panic!("a stale corpus inside the throttle must report the wait");
+        };
+        let expected = SearchState::CORPUS_REFRESH_INTERVAL_SECONDS - 0.1;
+        assert!(
+            (remaining.as_secs_f64() - expected).abs() < 1e-6,
+            "remaining {remaining:?} should be the throttle left after 0.1 s"
+        );
+
+        // Once that time has passed the request is made, not deferred again.
+        assert_eq!(
+            st.step_corpus(
+                None,
+                extent(105, 1000),
+                1.0 + SearchState::CORPUS_REFRESH_INTERVAL_SECONDS
+            ),
+            CorpusRequest::Send
+        );
+    }
+
+    /// Nothing is owed while a request is in flight or when the corpus is
+    /// current, so an idle search schedules no wake.
+    #[test]
+    fn no_wake_is_owed_when_nothing_is_stale_or_a_request_is_in_flight() {
+        let mut st = SearchState::default();
+        assert_eq!(
+            st.step_corpus(None, extent(0, 50), 0.0),
+            CorpusRequest::Send
+        );
+        assert_eq!(
+            st.step_corpus(None, extent(9, 50), 0.01),
+            CorpusRequest::NotNeeded,
+            "in flight: the reply is what wakes the window"
+        );
+        let _ = st.step_corpus(Some(corpus(extent(9, 50))), extent(9, 50), 0.02);
+        assert_eq!(
+            st.step_corpus(None, extent(9, 50), 0.03),
+            CorpusRequest::NotNeeded,
+            "current corpus: nothing to catch up"
         );
     }
 
@@ -4050,10 +4307,10 @@ mod tests {
         st.corpus_request_failed();
         assert_eq!(st.buffer_request_state, BufferRequestState::Idle);
         // The failed attempt still counts against the rate limit.
-        assert_eq!(
+        assert!(matches!(
             st.step_corpus(None, extent(0, 5), 0.01),
-            CorpusRequest::NotNeeded
-        );
+            CorpusRequest::RetryAfter(_)
+        ));
         assert_eq!(st.step_corpus(None, extent(0, 5), 1.0), CorpusRequest::Send);
     }
 
@@ -5523,5 +5780,104 @@ mod tests {
         assert!(is_word_char(&cluster));
         assert!(is_word_char(&TChar::from('é')));
         assert!(!is_word_char(&TChar::Space));
+    }
+
+    // ── Paste guard mode ───────────────────────────────────────────────
+
+    /// Advance `request` through the drains of `frames`, returning what applied
+    /// at each and the request left over.
+    fn drain_frames(
+        mut request: PasteRequest,
+        frames: &[u64],
+    ) -> (Vec<Option<PasteGuardMode>>, PasteRequest) {
+        let mut applied = Vec::new();
+        for &frame in frames {
+            let (mode, next) = request.advance(frame);
+            applied.push(mode);
+            request = next;
+        }
+        (applied, request)
+    }
+
+    #[test]
+    fn a_paste_request_applies_to_the_paste_of_the_next_frame_and_then_expires() {
+        for mode in [PasteGuardMode::Enforced, PasteGuardMode::Bypassed] {
+            // Made in frame 7. Two passes of frame 7 drain, then frame 8 does.
+            let (applied, request) = drain_frames(PasteRequest::Requested(mode), &[7, 7, 8, 8, 9]);
+            assert_eq!(applied, [None, None, Some(mode), None, None]);
+            assert_eq!(request, PasteRequest::Idle);
+        }
+    }
+
+    #[test]
+    fn a_paste_request_whose_paste_never_drains_does_not_affect_a_later_paste() {
+        // An unguarded paste is requested in frame 7, but the injected paste of
+        // frame 8 never reaches the active pane: frame 8 drains none, and the
+        // request is spent there.
+        let (_, request) = drain_frames(PasteRequest::Requested(PasteGuardMode::Bypassed), &[7, 8]);
+        assert_eq!(request, PasteRequest::Idle);
+        // A paste drained in any later frame runs under the mode its own event
+        // implies.
+        let (applies, _) = request.advance(9);
+        assert_eq!(
+            PasteGuardMode::resolve(applies, PasteGuardMode::Enforced),
+            PasteGuardMode::Enforced
+        );
+    }
+
+    #[test]
+    fn a_paste_request_not_drained_in_the_next_frame_expires_in_a_later_one() {
+        // The window drew no frame 8, so frame 12 is the first to drain again.
+        let (applied, request) =
+            drain_frames(PasteRequest::Requested(PasteGuardMode::Bypassed), &[7, 12]);
+        assert_eq!(applied, [None, None]);
+        assert_eq!(request, PasteRequest::Idle);
+    }
+
+    #[test]
+    fn an_idle_paste_request_applies_to_no_paste() {
+        assert_eq!(PasteRequest::Idle.advance(3), (None, PasteRequest::Idle));
+    }
+
+    #[test]
+    fn a_requested_guard_mode_wins_over_the_one_the_event_implies() {
+        for origin in [PasteGuardMode::Enforced, PasteGuardMode::Bypassed] {
+            assert_eq!(
+                PasteGuardMode::resolve(Some(PasteGuardMode::Enforced), origin),
+                PasteGuardMode::Enforced
+            );
+            assert_eq!(
+                PasteGuardMode::resolve(Some(PasteGuardMode::Bypassed), origin),
+                PasteGuardMode::Bypassed
+            );
+            assert_eq!(PasteGuardMode::resolve(None, origin), origin);
+        }
+    }
+
+    #[test]
+    fn only_cmd_with_alt_bypasses_an_unrequested_paste() {
+        let held = |mac_cmd: bool, alt: bool, ctrl: bool| egui::Modifiers {
+            mac_cmd,
+            alt,
+            ctrl,
+            command: mac_cmd || ctrl,
+            ..egui::Modifiers::NONE
+        };
+        assert_eq!(
+            PasteGuardMode::for_unrecorded_paste(held(true, true, false)),
+            PasteGuardMode::Bypassed
+        );
+        for modifiers in [
+            held(false, false, false),
+            held(true, false, false),
+            held(false, true, false),
+            held(false, true, true),
+        ] {
+            assert_eq!(
+                PasteGuardMode::for_unrecorded_paste(modifiers),
+                PasteGuardMode::Enforced,
+                "{modifiers:?}"
+            );
+        }
     }
 }

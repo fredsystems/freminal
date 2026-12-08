@@ -18,6 +18,11 @@
 //! the tree structure — they just own their `TerminalEmulator` and publish
 //! snapshots via `ArcSwap`.
 
+pub(crate) mod copy_request;
+mod pane_life;
+
+pub use pane_life::{PaneExit, PaneInputGate, PaneLife};
+
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -31,6 +36,7 @@ use freminal_common::geometry::{Point, Rect, point};
 use freminal_terminal_emulator::io::{InputEvent, SearchCorpus, WindowCommand};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
+use super::pane_exit::PaneDeath;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
 use super::terminal::PaneRenderCache;
 use super::terminal::RenderState;
@@ -162,10 +168,15 @@ pub struct Pane {
 
     /// Signals that this pane's PTY process has exited.
     ///
-    /// The PTY consumer thread sends `()` when the child exits or the PTY read
-    /// channel closes. The GUI polls this to close the pane (or the whole
-    /// tab when it is the last remaining pane).
-    pub pty_dead_rx: Receiver<()>,
+    /// The PTY consumer thread sends a [`PaneDeath`] when the child exits or
+    /// the PTY read channel closes. The GUI polls this (through
+    /// [`Pane::poll_exit`]) to close the pane (or the whole tab when it is the
+    /// last remaining pane), or to keep it open when it is held.
+    pub pty_dead_rx: Receiver<PaneDeath>,
+
+    /// Whether the pane's child is running, ended with the pane held open, or
+    /// the user asked to close a held pane.  See [`PaneLife`].
+    pub life: PaneLife,
 
     /// Pane title, set by OSC 0/2 escape sequences.
     ///
@@ -175,14 +186,6 @@ pub struct Pane {
 
     /// Whether a bell has fired in this pane and not yet been cleared.
     pub bell_active: bool,
-
-    /// Pending "Copy to clipboard" request triggered outside the widget
-    /// (e.g. from the Edit menu).  The widget drains this flag on its next
-    /// `show()` call: if set, it waits briefly for the PTY thread to reply
-    /// on `clipboard_rx` with the extracted selection text, then copies to
-    /// the system clipboard.  This is the menu-side analogue of the
-    /// `clipboard_pending` flag used by the in-widget keybinding path.
-    pub pending_copy: bool,
 
     /// Per-pane title stack for `SaveWindowTitleToStack` /
     /// `RestoreWindowTitleFromStack` (CSI 22/23 t). Each pane maintains its
@@ -355,6 +358,9 @@ impl Pane {
         window_post: Arc<Mutex<crate::gui::renderer::WindowPostRenderer>>,
         title: String,
     ) -> Self {
+        let mut view_state = super::view_state::ViewState::new();
+        view_state.last_sent_size = channels.spawn_grid;
+        view_state.last_sent_cell_px = channels.spawn_cell_px;
         Self {
             id: pane_id,
             arc_swap: channels.arc_swap,
@@ -364,11 +370,11 @@ impl Pane {
             clipboard_rx: channels.clipboard_rx,
             search_buffer_rx: channels.search_buffer_rx,
             pty_dead_rx: channels.pty_dead_rx,
+            life: PaneLife::Running,
             title,
             bell_active: false,
-            pending_copy: false,
             title_stack: TitleStack::new(),
-            view_state: super::view_state::ViewState::new(),
+            view_state,
             echo_off: channels.echo_off,
             window_cmd_budget: channels.window_cmd_budget,
             child_pid: channels.child_pid,
@@ -1777,42 +1783,9 @@ mod tests {
     /// Uses disconnected channels that will fail on send/recv, which is fine
     /// for testing the pane data model.
     fn dummy_pane(id: PaneId, title: &str) -> Pane {
-        let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
-        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
-        let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
-        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
-        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
-        let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
-        let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
-
-        Pane {
-            id,
-            arc_swap,
-            reply_tx: Arc::new(input_tx.clone()),
-            input_tx,
-            window_cmd_rx,
-            clipboard_rx,
-            search_buffer_rx,
-            pty_dead_rx,
-            title: title.to_owned(),
-            bell_active: false,
-            pending_copy: false,
-            title_stack: TitleStack::new(),
-            view_state: ViewState::new(),
-            echo_off: Arc::new(AtomicBool::new(false)),
-            window_cmd_budget: WindowCommandBudget::default(),
-            child_pid: None,
-            render_state: crate::gui::terminal::new_render_state(Arc::new(std::sync::Mutex::new(
-                crate::gui::renderer::WindowPostRenderer::new(),
-            ))),
-            render_cache: crate::gui::terminal::PaneRenderCache::new(),
-            command_event_rx,
-            recent_commands: VecDeque::new(),
-            history_seed: crate::gui::shell_history::new_seeded_history(),
-            shell_program: None,
-            shell_histfile_last_seen: None,
-            command_texts: HashMap::new(),
-        }
+        let (mut pane, _input_rx) = crate::gui::app_impl::window_bench::detached_pane(id);
+        title.clone_into(&mut pane.title);
+        pane
     }
 
     /// Create a dummy pane from a `PaneId` (for use as a `make_pane` closure).
@@ -1949,6 +1922,95 @@ mod tests {
         assert_eq!(pane2.view_state.scroll_offset, 0);
     }
 
+    // ── spawn grid seeding ──────────────────────────────
+
+    /// Build a pane through `from_channels` whose channels carry `spawn_grid`.
+    fn pane_from_channels_with_spawn_grid(spawn_grid: (usize, usize)) -> Pane {
+        pane_from_channels_with_spawn_size(spawn_grid, (0, 0)).0
+    }
+
+    /// Build a pane through `from_channels` whose channels carry `spawn_grid`
+    /// and `spawn_cell_px`.
+    fn pane_from_channels_with_spawn_size(
+        spawn_grid: (usize, usize),
+        spawn_cell_px: (usize, usize),
+    ) -> (Pane, Receiver<InputEvent>) {
+        let (input_tx, input_rx) = crossbeam_channel::unbounded::<InputEvent>();
+        let (_window_cmd_tx, window_cmd_rx) = crossbeam_channel::unbounded();
+        let (_clipboard_tx, clipboard_rx) = crossbeam_channel::bounded(1);
+        let (_search_buffer_tx, search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (_pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded(1);
+        let (_command_event_tx, command_event_rx) = crossbeam_channel::unbounded();
+
+        let channels = crate::gui::pty::TabChannels {
+            arc_swap: Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty())),
+            input_tx,
+            window_cmd_rx,
+            clipboard_rx,
+            search_buffer_rx,
+            pty_dead_rx,
+            command_event_rx,
+            echo_off: Arc::new(AtomicBool::new(false)),
+            window_cmd_budget: WindowCommandBudget::default(),
+            child_pid: None,
+            history_seed: crate::gui::shell_history::new_seeded_history(),
+            shell_program: None,
+            spawn_grid,
+            spawn_cell_px,
+        };
+        let window_post = Arc::new(Mutex::new(crate::gui::renderer::WindowPostRenderer::new()));
+        let pane = Pane::from_channels(PaneId(0), channels, window_post, "p".to_owned());
+        (pane, input_rx)
+    }
+
+    /// The PTY and model start at the spawn grid, so a pane's last-sent size
+    /// starts there too: a pane already at its real size sends no `Resize`.
+    #[test]
+    fn from_channels_starts_last_sent_size_at_the_spawn_grid() {
+        let pane = pane_from_channels_with_spawn_grid((132, 43));
+        assert_eq!(pane.view_state.last_sent_size, (132, 43));
+    }
+
+    /// A zero spawn grid means "nothing sent yet", the value that forces the
+    /// first frame to send a `Resize`.
+    #[test]
+    fn from_channels_zero_spawn_grid_leaves_last_sent_size_unset() {
+        let pane = pane_from_channels_with_spawn_grid((0, 0));
+        assert_eq!(pane.view_state.last_sent_size, (0, 0));
+    }
+
+    /// The cell size the spawn was measured at is what the pane has last
+    /// sent, so the first frame at that cell size sees no change.
+    #[test]
+    fn from_channels_starts_last_sent_cell_px_at_the_spawn_cell() {
+        let (pane, _rx) = pane_from_channels_with_spawn_size((132, 43), (7, 15));
+        assert_eq!(pane.view_state.last_sent_cell_px, (7, 15));
+    }
+
+    /// A freshly spawned pane whose grid and cell are what it was spawned at
+    /// sends no `Resize` on its first frame.
+    #[test]
+    fn a_freshly_spawned_pane_at_its_spawn_grid_and_cell_sends_no_resize() {
+        let (mut pane, rx) = pane_from_channels_with_spawn_size((132, 43), (7, 15));
+
+        let change = pane.send_size_if_changed((132, 43), (7, 15));
+
+        assert_eq!(change, PaneSizeChange::Unchanged);
+        assert!(resizes(&rx).is_empty(), "no spurious first Resize");
+    }
+
+    /// The spawn seed does not hide a real change: a different cell size on
+    /// the first frame is still sent.
+    #[test]
+    fn a_freshly_spawned_pane_is_sent_a_cell_size_that_differs_from_its_spawn_cell() {
+        let (mut pane, rx) = pane_from_channels_with_spawn_size((132, 43), (7, 15));
+
+        let change = pane.send_size_if_changed((132, 43), (8, 16));
+
+        assert_eq!(change, PaneSizeChange::CellSizeOnly);
+        assert_eq!(resizes(&rx), vec![(132, 43, 8, 16)]);
+    }
+
     // ── reply handle liveness ───────────────────────────
 
     /// A `Pane` built by `from_channels` holds the only strong handles on its
@@ -1981,6 +2043,8 @@ mod tests {
             child_pid: None,
             history_seed: crate::gui::shell_history::new_seeded_history(),
             shell_program: None,
+            spawn_grid: (0, 0),
+            spawn_cell_px: (0, 0),
         };
         let window_post = Arc::new(Mutex::new(crate::gui::renderer::WindowPostRenderer::new()));
         let pane = Pane::from_channels(PaneId(0), channels, window_post, "p".to_owned());

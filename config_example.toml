@@ -694,6 +694,11 @@ limit = 10000
 #     paste_unsafe    = "Ctrl+Shift+Alt+V"  # paste, skipping the paste-guard dialog
 #     select_all      = (unbound)
 #
+#     A lone Ctrl+V is not a paste shortcut: it is sent to the running program
+#     (0x16, or CSI 118;5u under the kitty keyboard protocol flags), where vim's
+#     visual-block mode and readline's quoted-insert use it. The keyboard's
+#     Paste key and, on macOS, Cmd+V also paste (Cmd+Alt+V skips the guard).
+#
 #   Search:
 #     open_search     = "Ctrl+Shift+F"
 #     search_next     = (unbound, Enter in search bar)
@@ -706,8 +711,23 @@ limit = 10000
 #     zoom_out        = "Ctrl+Minus"
 #     zoom_reset      = "Ctrl+0"
 #
+#     Ctrl + mouse wheel also zooms, and is not rebindable: wheel up zooms in
+#     and wheel down zooms out, one step per wheel notch (smooth and trackpad
+#     scrolling add up to notches). It needs Ctrl alone; Ctrl+Shift, Ctrl+Alt
+#     and Ctrl+Super + wheel keep their usual behaviour. The wheel event is
+#     consumed, so it is never reported to a mouse-aware application and never
+#     scrolls, even while the search box is open. It does nothing while a modal
+#     or dialog, a pane-border drag, the right-click context menu, the command
+#     history palette or a scrollbar drag has the wheel. A single wheel event
+#     zooms at most 10 steps.
+#     The same three actions are in the Window menu.
+#
 #   UI:
-#     toggle_menu_bar = (unbound)
+#     toggle_menu_bar = (unbound)      (show/hide the menu bar for this session
+#                                       only; not saved to config.toml, and
+#                                       replaced by hide_menu_bar when that
+#                                       setting is changed in Settings or by a
+#                                       config reload)
 #     open_settings   = "Ctrl+Shift+Comma"
 #
 #   Window management:
@@ -755,13 +775,19 @@ limit = 10000
 #   Session:
 #     toggle_recording = "Ctrl+Shift+R"      (start/stop FREC v2 session recording)
 #
+#   Layouts:
+#     load_layout    = (no default)         (currently has no effect when bound:
+#                                            there is no layout picker yet; load
+#                                            a named layout from the Layouts menu)
+#
 #   Configuration:
 #     reload_config  = (no default)         (re-read config.toml from disk and
 #                                            apply every change live; available
 #                                            from the Session menu)
 #
-# Example: remap copy/paste to Ctrl+C / Ctrl+V (warning: this will prevent
-# Ctrl+C from sending SIGINT to the running program):
+# Example: remap copy/paste to Ctrl+C / Ctrl+V (warning: binding Ctrl+C takes it
+# from the running program, so it can no longer send SIGINT, and binding Ctrl+V
+# takes it from the program, which then never receives 0x16):
 #
 # [keybindings]
 # copy = "Ctrl+C"
