@@ -876,7 +876,13 @@ fn bench_data_and_format_for_gui(c: &mut Criterion) {
 //     Measures the *clean path*: `build_snapshot` is called on an emulator
 //     whose rows are all clean (no mutation since the last snapshot).  This
 //     reflects the typical cost when the PTY is idle and the GUI polls for
-//     a fresh snapshot — the cached vectors are simply cloned.
+//     a fresh snapshot — the cached vectors are simply cloned. The setup
+//     resize's reflow is acknowledged, as the GUI does on its next frame, so
+//     the snapshot carries no reflow log.
+//
+//   build_snapshot_80x24_clean_pending_reflow
+//     The clean path without that acknowledgement: every snapshot carries one
+//     pending reflow entry, as between a resize and the GUI's next frame.
 //
 //   build_snapshot_80x24_partial_dirty
 //     Measures the *partial-dirty path*: exactly ONE visible row is dirtied
@@ -931,9 +937,40 @@ fn bench_build_snapshot(c: &mut Criterion) {
         let parsed = emulator.internal.parser.push(&payload);
         emulator.internal.handler.process_outputs(&parsed);
         // Warm the cache: first build_snapshot marks all rows clean.
+        let warm = emulator.build_snapshot();
+        // The GUI acknowledges every reflow on its next frame, so the steady
+        // state carries no reflow log; acknowledge the setup resize's reflow
+        // the same way, then warm once more from the acknowledged state.
+        emulator.acknowledge_reflow(warm.reflow_latest);
+        drop(warm);
         let _ = emulator.build_snapshot();
 
         group.bench_function("build_snapshot_80x24_clean", |b| {
+            b.iter(|| {
+                std::hint::black_box(emulator.build_snapshot());
+            });
+        });
+    }
+
+    // ── Clean path, reflow not yet acknowledged ─────────────────────────────
+    // The same fixture as above without the acknowledgement, so every snapshot
+    // carries the pending reflow entry from the setup resize. This isolates
+    // the per-snapshot cost while a reflow is unacknowledged, i.e. between a
+    // resize and the GUI's next frame.
+    {
+        let mut emulator = TerminalEmulator::dummy_for_bench();
+        emulator.internal.set_win_size(80, 24, 8, 16);
+        let payload = cup_writes_payload(80, 24);
+        let parsed = emulator.internal.parser.push(&payload);
+        emulator.internal.handler.process_outputs(&parsed);
+        let warm = emulator.build_snapshot();
+        assert!(
+            warm.reflow_log.is_some(),
+            "fixture must carry one pending reflow entry"
+        );
+        drop(warm);
+
+        group.bench_function("build_snapshot_80x24_clean_pending_reflow", |b| {
             b.iter(|| {
                 std::hint::black_box(emulator.build_snapshot());
             });
@@ -1040,6 +1077,12 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
         emulator.internal.set_win_size(80, 24, 8, 16);
         emulator.internal.handle_incoming_data(&payload);
         // Warm cache
+        let warm = emulator.build_snapshot();
+        // The GUI acknowledges every reflow on its next frame, so the steady
+        // state carries no reflow log; acknowledge the setup resize's reflow
+        // the same way, then warm once more from the acknowledged state.
+        emulator.acknowledge_reflow(warm.reflow_latest);
+        drop(warm);
         let _ = emulator.build_snapshot();
 
         group.bench_function("snapshot_10k_scrollback_clean", |b| {
@@ -1105,6 +1148,15 @@ fn bench_build_snapshot_command_blocks(c: &mut Criterion) {
         let mut emulator = build(blocks);
         let held = emulator.internal.handler.buffer().command_blocks().len();
         assert_eq!(held, blocks, "fixture must hold exactly {blocks} blocks");
+
+        // The GUI acknowledges every reflow on its next frame, so the steady
+        // state carries no reflow log; acknowledge the setup resize's reflow
+        // the same way, then warm once more from the acknowledged state. The
+        // `text_change` case below reuses this emulator.
+        let warm = emulator.build_snapshot();
+        emulator.acknowledge_reflow(warm.reflow_latest);
+        drop(warm);
+        let _ = emulator.build_snapshot();
 
         group.bench_function(BenchmarkId::new("clean", blocks), |b| {
             b.iter(|| std::hint::black_box(emulator.build_snapshot()));
@@ -1352,6 +1404,13 @@ fn bench_build_snapshot_images(c: &mut Criterion) {
 
         let mut emulator = build();
         assert_image_entries(&mut emulator, expected_entries, "fixture");
+        // The GUI acknowledges every reflow on its next frame, so the steady
+        // state carries no reflow log; acknowledge the setup resize's reflow
+        // the same way, then warm once more from the acknowledged state.
+        let warm = emulator.build_snapshot();
+        emulator.acknowledge_reflow(warm.reflow_latest);
+        drop(warm);
+        let _ = emulator.build_snapshot();
         group.bench_function(BenchmarkId::new("clean", count), |b| {
             b.iter(|| std::hint::black_box(emulator.build_snapshot()));
         });

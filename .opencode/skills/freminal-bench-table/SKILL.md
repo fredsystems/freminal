@@ -39,6 +39,10 @@ work:
 | Foreground vertex instances    | `instanced_fg_partial_dirty`       | `bench_fg_instances_partial_dirty` | Warm-atlas steady-state construction for all 50 rows vs. one middle row; NOT itself incremental                             |
 | Foreground atlas rasterization | `instanced_fg_atlas_rasterization` | `bench_fg_atlas_rasterization`     | Cold-atlas full-screen foreground build, separate from steady-state vertex construction                                     |
 
+The `build_snapshot_80x24_clean` baseline in that group acknowledges its setup
+reflow, as the GUI does on its next frame, so it measures the steady state (no
+reflow log on the snapshot). See the `buffer_benches.rs` section below.
+
 The plain (non-`_partial_dirty`) `instanced_bg` / `instanced_fg`
 groups (functions `bench_bg_instances` / `bench_fg_instances`, below)
 quantify the raw vertex-instance-build cost at 80x24 and 200x50 — the
@@ -106,6 +110,20 @@ mismatches here).
 | Alternate-screen transition, end-to-end (parser -> handler -> `build_snapshot`, cache-invalidation tax on `previous_visible_snap`)                                                   | `bench_alt_screen_transition_e2e`                                                                                                                               |
 | Real-world scrollback memory (bytes/line, colored corpora)                                                                                                                           | `scrollback_memory_realworld_build_output` / `scrollback_memory_realworld_ls_color` (bare ids, no group; defining function `bench_scrollback_memory_realworld`) |
 | Sustained output at default 10,000-row capacity (`seq 1 200` burst through `handle_incoming_data`, Task 125.12)                                                                      | `bench_sustained_output_at_capacity` (ID `seq_200_burst`)                                                                                                       |
+
+Every `clean` fixture in the `build_snapshot` groups above
+(`build_snapshot_80x24_clean`, `snapshot_10k_scrollback_clean`, and the
+`bench_build_snapshot_command_blocks` and `bench_build_snapshot_images`
+`clean/{N}` IDs) acknowledges its setup reflow
+(`TerminalEmulator::acknowledge_reflow`) after the warm-up snapshot and warms
+once more, because the GUI acknowledges every reflow on its next frame: the
+steady state carries no reflow log. The `bench_build_snapshot_command_blocks`
+`text_change` fixture reuses that acknowledged emulator. One extra ID keeps the
+unacknowledged cost visible:
+
+| Group ID               | ID                                          | What it isolates                                                                                                                               |
+| ---------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bench_build_snapshot` | `build_snapshot_80x24_clean_pending_reflow` | `build_snapshot_80x24_clean` without the acknowledgement: the per-snapshot cost of a pending reflow, between a resize and the GUI's next frame |
 
 ## freminal/benches/render_loop_bench.rs
 
