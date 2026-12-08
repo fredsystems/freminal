@@ -286,8 +286,9 @@ impl TerminalHandler {
         // always passes 0 when resizing.
         let _new_offset = self.buffer.set_size(width, height, 0);
         // A width change reflows the buffer, which leaves its row translation
-        // behind; the handler holds no row numbers, so it only drops it.
-        self.discard_reflow_remap();
+        // behind; it goes into the reflow log for consumers outside the
+        // emulator that hold row numbers.
+        self.record_reflow_remap();
         // A new cell size changes how many cells a placement covers; the grid
         // and the anchors are final now, so the new extents are held to them.
         self.rescale_placements_to_cell(old_cell);

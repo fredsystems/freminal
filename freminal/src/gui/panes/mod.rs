@@ -20,6 +20,7 @@
 
 pub(crate) mod copy_request;
 mod pane_life;
+pub(crate) mod reflow_anchors;
 
 pub use pane_life::{PaneExit, PaneInputGate, PaneLife};
 

@@ -60,6 +60,7 @@ use freminal_common::cursor::CursorVisualStyle;
 use freminal_common::themes::CATPPUCCIN_MOCHA;
 use freminal_terminal_emulator::LineWidth;
 use freminal_terminal_emulator::interface::TerminalEmulator;
+use freminal_terminal_emulator::io::SelectionShape;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::WindowId;
 use std::sync::Arc;
@@ -1334,7 +1335,7 @@ fn bench_bg_instances(c: &mut Criterion) {
                             stroke_size,
                             cursor: &cursor,
                             selection: None,
-                            selection_is_block: false,
+                            selection_shape: SelectionShape::Linear,
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -1449,7 +1450,7 @@ fn bench_bg_instances_decorated_group(
                             stroke_size,
                             cursor: &cursor,
                             selection: None,
-                            selection_is_block: false,
+                            selection_shape: SelectionShape::Linear,
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -1565,7 +1566,7 @@ fn bench_bg_instances_indexed(c: &mut Criterion) {
                             stroke_size,
                             cursor: &cursor,
                             selection: None,
-                            selection_is_block: false,
+                            selection_shape: SelectionShape::Linear,
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -1690,7 +1691,7 @@ fn bench_bg_instances_partial_dirty(c: &mut Criterion) {
                             stroke_size,
                             cursor: &cursor,
                             selection: None,
-                            selection_is_block: false,
+                            selection_shape: SelectionShape::Linear,
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -1725,7 +1726,7 @@ fn bench_bg_instances_partial_dirty(c: &mut Criterion) {
                             stroke_size,
                             cursor: &cursor,
                             selection: None,
-                            selection_is_block: false,
+                            selection_shape: SelectionShape::Linear,
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,

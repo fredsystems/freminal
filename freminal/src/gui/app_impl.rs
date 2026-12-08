@@ -34,6 +34,7 @@ use super::osc99::WindowMinimized;
 use super::pane_grid;
 use super::pane_spawn_site::{PaneSpawnChoice, PaneSpawnSite, pane_spawn_choice};
 use super::panes;
+use super::panes::reflow_anchors::{follow_reflow, follow_reflows_in_tabs};
 use super::pointer_motion::{
     self, PaneSnapshotInputs, PointerMotionInputs, PointerObservations,
     animation_in_flight_composed, pointer_motion_needs_repaint_decision,
@@ -49,9 +50,9 @@ use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     cursor_focus, resolve_cursor_appearance,
 };
-use super::terminal::input::{BroadcastTarget, PaneFocus};
+use super::terminal::input::{BroadcastTarget, PaneFocus, broadcast_targets};
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
-use super::view_state::{self, PaneSizeChange, PasteGuardMode};
+use super::view_state::{self, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
@@ -1025,7 +1026,7 @@ impl freminal_windowing::App for FreminalGui {
                 if let Some(cmds) = self.build_window_from_pending_layout(
                     window_id,
                     ctx,
-                    handle,
+                    Some(handle.event_loop_proxy()),
                     inner_size,
                     os_dark_mode,
                     None,
@@ -1848,6 +1849,10 @@ impl freminal_windowing::App for FreminalGui {
             return;
         };
 
+        // Translate every pane's row anchors through the reflows it has not
+        // seen, before anything below reads one.
+        follow_reflows_in_tabs(&mut win.tabs);
+
         // Resolve this pass's key records against its egui events. First, so
         // that it runs before any early return below and whether or not any
         // pane runs its input path: a modifier press or release in a frame
@@ -2133,7 +2138,7 @@ impl freminal_windowing::App for FreminalGui {
 
         // Load the latest snapshot from the PTY thread — no lock, single atomic load.
         let (snap, pane_scroll_offset) = {
-            let Some(active_pane_ref) = win.tabs.active_tab().active_pane() else {
+            let Some(active_pane_ref) = win.tabs.active_tab_mut().active_pane_mut() else {
                 warn!("update: active tab has no active pane; skipping render frame");
                 // `win` was moved out of `self.windows` at the
                 // top of this frame (`self.windows.remove(&window_id)`); every
@@ -2153,10 +2158,15 @@ impl freminal_windowing::App for FreminalGui {
                 self.wake_toast_displays(handle);
                 return;
             };
-            (
-                active_pane_ref.arc_swap.load_full(),
-                active_pane_ref.view_state.scroll_offset,
-            )
+            let snap = active_pane_ref.arc_swap.load_full();
+            // The snapshot loaded here can be newer than the one the frame's
+            // first pass saw.
+            follow_reflow(
+                &mut active_pane_ref.view_state,
+                &snap,
+                &active_pane_ref.input_tx,
+            );
+            (snap, active_pane_ref.view_state.scroll_offset)
         };
 
         // Sync the GUI's scroll offset from the snapshot.  When new PTY output
@@ -2488,36 +2498,15 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Broadcast input: when the active tab has broadcast
-            // enabled, collect the (pane id, target) of every leaf pane up
-            // front; a target is a pane's input sender and its snapshot, both
-            // cheap to clone. The active pane's render call sends its
-            // keyboard input to every *other* pane in this list, encoded under
-            // that pane's own modes. Empty when broadcast is off (the common
-            // case).
+            // enabled, collect the (pane id, target) of every running leaf
+            // pane up front; a target is a pane's input sender and its
+            // snapshot, both cheap to clone. A held pane is not a destination:
+            // it receives nothing and stays open. The active pane's render
+            // call sends its keyboard input to every *other* pane in this
+            // list, encoded under that pane's own modes. Empty when broadcast
+            // is off (the common case).
             let broadcast_senders: Vec<(panes::PaneId, BroadcastTarget)> =
-                if win.tabs.active_tab().broadcast_input {
-                    win.tabs
-                        .active_tab()
-                        .pane_tree
-                        .iter_panes()
-                        .map(|panes| {
-                            panes
-                                .into_iter()
-                                .map(|p| {
-                                    (
-                                        p.id,
-                                        BroadcastTarget {
-                                            input_tx: p.input_tx.clone(),
-                                            snapshot: Arc::clone(&p.arc_swap),
-                                        },
-                                    )
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+                broadcast_targets(win.tabs.active_tab());
 
             // When a pane is zoomed, render only that pane at full size.
             // Borders are hidden during zoom since there is only one visible pane.
@@ -2529,10 +2518,13 @@ impl freminal_windowing::App for FreminalGui {
             // `pane_layout` below is consumed by many egui-painting loops
             // further down, so convert once here (eagerly) rather than at
             // each of those use sites.
+            //
+            // `tab_layout` itself is kept: the sizing pass below measures
+            // every pane from this same layout, not a re-derived copy.
             let pane_layout: Vec<(panes::PaneId, egui::Rect)> = tab_layout
                 .panes
-                .into_iter()
-                .map(|(id, r)| (id, geometry_interop::rect_to_egui(r)))
+                .iter()
+                .map(|(id, r)| (*id, geometry_interop::rect_to_egui(*r)))
                 .collect();
             let grid_metrics = pane_grid::PaneGridMetrics {
                 logical_char_w,
@@ -3005,7 +2997,7 @@ impl freminal_windowing::App for FreminalGui {
             let present_region_for_panes = std::sync::Arc::clone(&win.present_region);
 
             // Resize overlay: whether any pane's char grid
-            // changed this frame (the debounced-resize check below). Only a
+            // changed this frame (reported by the sizing pass below). Only a
             // trigger — the displayed dimensions are recomputed from the
             // whole window content area after the loop, where `win.tabs` is
             // no longer borrowed. Captured here rather than written straight
@@ -3034,46 +3026,71 @@ impl freminal_windowing::App for FreminalGui {
             // handle, cloned here because the loop below borrows `win.tabs`.
             let history_wake_handle = Arc::clone(&win.repaint_handle);
 
+            // Size every pane before any is drawn: the shown tab's panes are
+            // sent their live resizes, then the panes of hidden tabs are kept
+            // at the size they would have if shown, from the same layout,
+            // central rect, cell metrics and font size so the two cannot
+            // disagree. Nothing hidden is drawn: that half only sends resizes.
+            //
+            // The batch of panes resizing at once is shared by every window.
+            // This window was removed from the map for the frame, so the sum
+            // over the map is exactly the other windows' share.
+            let other_windows_in_flight: usize = self
+                .windows
+                .values()
+                .map(|other| other.hidden_sizing.in_flight_len())
+                .sum();
+            let sizing = hidden_sizing::size_window_panes(
+                &mut win.tabs,
+                &mut win.hidden_sizing,
+                &tab_layout,
+                hidden_sizing::HiddenGeometry {
+                    central_rect,
+                    metrics: grid_metrics,
+                    fonts: hidden_sizing::FontSizes {
+                        base: self.config.font.size,
+                        active: effective,
+                    },
+                },
+                (font_width, font_height),
+                now,
+                other_windows_in_flight,
+            );
+            if sizing.grid == hidden_sizing::ActiveGridChange::Changed {
+                grid_size_changed = true;
+            }
+            if let Some(wake) = sizing.wake {
+                let delay = wake.saturating_duration_since(now);
+                shortest_repaint_delay =
+                    Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
+            }
+
             for (pane_id, pane_rect) in &pane_layout {
-                // Shrink the pane rect slightly to leave room for borders, then
-                // measure the character grid of what is left.
+                // The interior of the pane rect once room is left for the
+                // borders: what the pane draws into.
                 let content_rect = geometry_interop::rect_to_egui(pane_grid::pane_content_rect(
                     geometry_interop::rect_from_egui(*pane_rect),
                     central_rect,
                     pane_multiplicity,
                     border_width,
                 ));
-                let pane_grid::PaneGrid {
-                    cols: pane_width_chars,
-                    rows: pane_height_chars,
-                } = pane_grid::pane_grid(
-                    geometry_interop::rect_from_egui(content_rect),
-                    &grid_metrics,
-                );
 
-                // Look up the pane mutably for resize + render.
+                // Look up the pane mutably for render.
                 let pane_id = *pane_id;
                 let tab = win.tabs.active_tab_mut();
                 let Some(pane) = tab.pane_tree.find_mut(pane_id) else {
-                    // Should never happen — layout returned this id.
-                    error!("Pane {pane_id} not found in tree during render");
+                    // A dialog earlier in the frame (a forced close) can remove
+                    // a pane after the layout was taken, so the layout may
+                    // still name it.
+                    debug!(
+                        "Pane {pane_id} was closed after the layout was taken; not rendering it"
+                    );
                     continue;
                 };
 
-                // Debounced resize: only send when the char dims or the cell
-                // pixel size changed. A new cell size on an unchanged grid is
-                // sent too: the PTY thread re-derives what each placed image
-                // covers from it. Only a grid change counts toward the resize
-                // overlay.
-                let new_size = (pane_width_chars, pane_height_chars);
-                if pane.send_size_if_changed(new_size, (font_width, font_height))
-                    == PaneSizeChange::Grid
-                {
-                    grid_size_changed = true;
-                }
-
                 // Load this pane's snapshot and sync scroll offset.
                 let pane_snap = pane.arc_swap.load();
+                follow_reflow(&mut pane.view_state, &pane_snap, &pane.input_tx);
                 if pane.view_state.scroll_offset != pane_snap.scroll_offset {
                     pane.view_state.scroll_offset = pane_snap.scroll_offset;
                 }
@@ -3508,40 +3525,6 @@ impl freminal_windowing::App for FreminalGui {
                     shortest_repaint_delay =
                         Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
                 }
-            }
-
-            // Keep the panes of hidden tabs at the size they would have if
-            // shown. Runs after the active pane loop so a tab that became
-            // active this frame has already been resized live (it leaves the
-            // hidden queue here), and with the same central rect, cell
-            // metrics and font size that loop used, so the two cannot
-            // disagree. Nothing hidden is drawn: this only sends resizes.
-            //
-            // The batch of panes resizing at once is shared by every window.
-            // This window was removed from the map for the frame, so the sum
-            // over the map is exactly the other windows' share.
-            let other_windows_in_flight: usize = self
-                .windows
-                .values()
-                .map(|other| other.hidden_sizing.in_flight_len())
-                .sum();
-            if let Some(wake) = win.hidden_sizing.frame(
-                &mut win.tabs,
-                now,
-                hidden_sizing::HiddenGeometry {
-                    central_rect,
-                    metrics: grid_metrics,
-                    fonts: hidden_sizing::FontSizes {
-                        base: self.config.font.size,
-                        active: effective,
-                    },
-                },
-                (font_width, font_height),
-                other_windows_in_flight,
-            ) {
-                let delay = wake.saturating_duration_since(now);
-                shortest_repaint_delay =
-                    Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
             }
 
             // Resize overlay: show a transient cols×rows HUD only
@@ -5082,6 +5065,11 @@ impl FreminalGui {
         let Some(mut win) = self.windows.remove(&window_id) else {
             return DeadPaneOutcome::Continue;
         };
+
+        // A window that gets no frames still follows and acknowledges its
+        // panes' reflows, or the log would drop them and the anchors be lost.
+        follow_reflows_in_tabs(&mut win.tabs);
+
         let (window_focus, window_minimized) = frameless_window_state(
             geometry,
             WindowFocus::from_bool(win.prev_window_focused),
@@ -5480,7 +5468,7 @@ impl FreminalGui {
         let cmds_opt = self.build_window_from_pending_layout(
             window_id,
             ctx,
-            handle,
+            Some(handle.event_loop_proxy()),
             inner_size,
             os_dark_mode,
             Some((repaint_handle, window_post)),
@@ -8535,6 +8523,95 @@ mod frameless_pass_tests {
 
         assert_eq!(outcome, DeadPaneOutcome::Continue);
         assert_eq!(sink.requests(), []);
+    }
+
+    /// A window that is hidden or minimised runs only the frameless pass. Its
+    /// pane's emulator still reflows when the window resizes, so the pass must
+    /// move the pane's anchors onto their text and acknowledge the reflow.
+    #[test]
+    fn a_window_without_frames_still_follows_its_reflows() {
+        use crate::gui::view_state::{LogicalCell, SelectionState};
+        use freminal_terminal_emulator::interface::TerminalEmulator;
+        use freminal_terminal_emulator::io::SelectionShape;
+
+        // 36 characters: one row at 40 columns, two at 20.
+        let line = |n: usize| format!("L{n:03}abcdefghijklmnopqrstuvwxyz012345");
+        let first_row_of = |emu: &TerminalEmulator,
+                            snap: &freminal_terminal_emulator::snapshot::TerminalSnapshot,
+                            n: usize| {
+            let label = format!("L{n:03}");
+            (0..snap.total_rows)
+                .map(|index| snap.row_number_at(index))
+                .find(|&row| {
+                    emu.extract_selection_text(row, 0, row, 3, SelectionShape::Linear) == label
+                })
+                .unwrap_or_else(|| panic!("no row holds {label}"))
+        };
+
+        let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[1]);
+        let (pane_id, input_rx) = panes.remove(0).remove(0);
+        let (mut emu, _pty_write_rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(40, 10, 8, 16);
+        for n in 0..30 {
+            emu.handle_incoming_data(format!("{}\r\n", line(n)).as_bytes());
+        }
+
+        // The pane holds a selection on character 30 of line 20, up to date
+        // with the 40-column buffer.
+        let before = emu.build_snapshot();
+        let held = LogicalCell {
+            row: first_row_of(&emu, &before, 20),
+            col: 30,
+        };
+        {
+            let pane = pane_mut(&mut gui, window_id(WINDOW), pane_id);
+            pane.view_state.applied_reflow = before.reflow_latest;
+            pane.view_state.selection = SelectionState {
+                anchor: Some(held),
+                end: Some(held),
+                ..SelectionState::default()
+            };
+        }
+
+        // The window is withheld; the pane narrows and publishes the reflow.
+        emu.handle_resize_event(20, 10, 8, 16);
+        let after = emu.build_snapshot();
+        let latest = after.reflow_latest;
+        assert!(latest > before.reflow_latest, "fixture: a reflow");
+        pane_mut(&mut gui, window_id(WINDOW), pane_id)
+            .arc_swap
+            .store(std::sync::Arc::new(after.clone()));
+
+        pass(&mut gui, None, &RecordingSink::default());
+
+        // Character 30 of a 36-character line is column 10 of its second row.
+        let expected = LogicalCell {
+            row: first_row_of(&emu, &after, 20).saturating_add(1),
+            col: 10,
+        };
+        let pane = pane_mut(&mut gui, window_id(WINDOW), pane_id);
+        assert_eq!(pane.view_state.applied_reflow, latest);
+        assert_eq!(pane.view_state.selection.anchor, Some(expected));
+        assert_eq!(pane.view_state.selection.end, Some(expected));
+        assert_eq!(
+            emu.extract_selection_text(
+                expected.row,
+                expected.col,
+                expected.row,
+                expected.col,
+                SelectionShape::Linear
+            ),
+            "0",
+            "the selection is on the text it was made on"
+        );
+        let acknowledged: Vec<_> = input_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                InputEvent::ReflowApplied(generation) => Some(generation),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acknowledged, [latest]);
     }
 
     #[test]

@@ -35,7 +35,7 @@ use compression::BlockSlot;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
-pub use reflow_remap::ReflowRemap;
+pub use reflow_remap::{MappedCell, ReflowRemap};
 use row_store::RowStore;
 
 // Named only by intra-doc links on `BlockId`, `BlockRowRef` and the block

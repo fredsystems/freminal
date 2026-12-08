@@ -24,6 +24,9 @@
 //!   fixed cost of the call.
 //! * `steady/16x4`: the same frame with 60 hidden panes: the cost every frame
 //!   pays whenever more than one tab is open.
+//! * `follow_reflows/steady/16x4`: the per-frame reflow-anchor pass over the
+//!   same 64 panes with nothing reflowed: one snapshot load and generation
+//!   comparison per pane, hidden tabs included.
 //! * `drag/16x4`: a whole drag (120 frames at different widths, the settle
 //!   wait, then every hidden pane resized once and answered) over 60 hidden
 //!   panes. The batch size is the machine's (half the cores, 1 to 8), so the
@@ -69,6 +72,13 @@ fn bench_hidden_sizing(c: &mut Criterion) {
     assert!(many.steady_frame().is_none());
     group.bench_function("steady/16x4", |b| {
         b.iter(|| black_box(many.steady_frame()));
+    });
+
+    // The reflow-anchor pass every frame runs over every pane of every tab,
+    // here with nothing reflowed: a snapshot load and one generation compare
+    // per pane.
+    group.bench_function("follow_reflows/steady/16x4", |b| {
+        b.iter(|| black_box(many.follow_reflows_frame()));
     });
 
     // Each drag goes the other way from the last, so every iteration reflows

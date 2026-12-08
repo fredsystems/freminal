@@ -422,6 +422,7 @@ mod decoration_geometry {
     };
     use freminal_common::themes;
     use freminal_terminal_emulator::LineWidth;
+    use freminal_terminal_emulator::io::SelectionShape;
 
     use super::super::super::{
         colors::cursor_f,
@@ -577,7 +578,7 @@ mod decoration_geometry {
                 stroke_size: m.stroke_size,
                 cursor: &hidden_cursor(),
                 selection: None,
-                selection_is_block: false,
+                selection_shape: SelectionShape::Linear,
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,

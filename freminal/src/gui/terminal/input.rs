@@ -28,7 +28,7 @@ use freminal_terminal_emulator::{
         EncodeModes, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
         TerminalInputPayload,
     },
-    io::InputEvent,
+    io::{InputEvent, SelectionShape},
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
 };
@@ -42,7 +42,7 @@ use super::coords::{
 };
 use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
-pub use super::key_input::BroadcastTarget;
+pub use super::key_input::{BroadcastTarget, broadcast_targets};
 use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
 use super::widget::hit_test_placeholder;
 use crate::gui::command_blocks::BlockRows;
@@ -542,7 +542,8 @@ fn request_output_range_copy(
         start_col: 0,
         end_row: snap.row_number_at(end_row),
         end_col,
-        is_block: false,
+        reflow: view_state.applied_reflow,
+        shape: SelectionShape::Linear,
     }) {
         Ok(()) => view_state.copy_request.begin(
             SelectionAfterCopy::ClearIfUnchanged(view_state.selection.clone()),
@@ -589,7 +590,8 @@ pub(super) fn dispatch_binding_action(
                 start_col: start.col,
                 end_row: end.row,
                 end_col: end.col,
-                is_block: view_state.selection.is_block,
+                reflow: view_state.applied_reflow,
+                shape: view_state.selection.shape,
             }) {
                 error!("Failed to send ExtractSelection to PTY consumer: {e}");
             } else {
@@ -1141,7 +1143,8 @@ fn finalize_selection_drag(
             start_col: u32::try_from(anchor_at.col).unwrap_or(u32::MAX),
             end_row: u32::try_from(end_at.row).unwrap_or(u32::MAX),
             end_col: u32::try_from(end_at.col).unwrap_or(u32::MAX),
-            is_block: view_state.selection.is_block,
+            // The recording keeps the format's bool field.
+            is_block: view_state.selection.shape == SelectionShape::Block,
         });
     }
 
@@ -1635,7 +1638,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                     // Keep block mode in sync with the current Alt state so
                     // releasing or pressing Alt mid-drag switches mode live.
                     if view_state.click_count <= 1 {
-                        view_state.selection.is_block = input.modifiers.alt;
+                        view_state.selection.shape = if input.modifiers.alt {
+                            SelectionShape::Block
+                        } else {
+                            SelectionShape::Linear
+                        };
                     }
                     state_changed = true;
                 }
@@ -1830,7 +1837,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                                 // Alt+drag activates rectangular block selection.
                                 view_state.selection.anchor = Some(coord);
                                 view_state.selection.end = Some(coord);
-                                view_state.selection.is_block = modifiers.alt;
+                                view_state.selection.shape = if modifiers.alt {
+                                    SelectionShape::Block
+                                } else {
+                                    SelectionShape::Linear
+                                };
                             }
                             view_state.selection.is_selecting = true;
                         } else if view_state.selection.is_selecting {
@@ -5117,7 +5128,8 @@ mod logical_row_seam_tests {
                         start_col: 1,
                         end_row,
                         end_col: 6,
-                        is_block: false,
+                        shape: SelectionShape::Linear,
+                        ..
                     }] if *start_row == RowNumber::new(105) && *end_row == RowNumber::new(107)
                 ),
                 "base {base}: unexpected request {sent:?}"
@@ -6736,5 +6748,70 @@ mod held_pane_input_tests {
         );
         assert!(sent.is_empty(), "nothing reaches the PTY: {sent:?}");
         assert_eq!(life, PaneLife::CloseRequested);
+    }
+}
+
+/// A copy request carries the generation its row numbers are in: the pane's
+/// applied reflow, not whatever the snapshot has since published.
+#[cfg(test)]
+mod copy_reflow_tag_tests {
+    use super::*;
+    use crate::gui::view_state::{LogicalCell, SelectionState};
+    use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_terminal_emulator::ReflowGeneration;
+
+    fn selected_view_state(applied: ReflowGeneration) -> ViewState {
+        let mut vs = ViewState::new();
+        vs.applied_reflow = applied;
+        vs.selection = SelectionState {
+            anchor: Some(LogicalCell {
+                col: 0,
+                row: RowNumber::new(1),
+            }),
+            end: Some(LogicalCell {
+                col: 4,
+                row: RowNumber::new(2),
+            }),
+            ..SelectionState::default()
+        };
+        vs
+    }
+
+    /// The generation the one `ExtractSelection` on `rx` is tagged with.
+    fn tag_of(rx: &crossbeam_channel::Receiver<InputEvent>) -> ReflowGeneration {
+        let sent: Vec<InputEvent> = rx.try_iter().collect();
+        match sent.as_slice() {
+            [InputEvent::ExtractSelection { reflow, .. }] => *reflow,
+            other => panic!("expected one ExtractSelection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_copy_binding_tags_the_request_with_the_applied_generation() {
+        // The pane has applied one reflow; its snapshot is still at zero.
+        let applied = ReflowGeneration::ZERO.next();
+        let mut vs = selected_view_state(applied);
+        let (tx, rx) = crossbeam_channel::unbounded();
+
+        dispatch_binding_action(
+            KeyAction::Copy,
+            &mut vs,
+            &tx,
+            &TerminalSnapshot::empty(),
+            &mut Vec::new(),
+        );
+
+        assert_eq!(tag_of(&rx), applied);
+    }
+
+    #[test]
+    fn a_command_output_copy_tags_the_request_with_the_applied_generation() {
+        let applied = ReflowGeneration::ZERO.next();
+        let mut vs = selected_view_state(applied);
+        let (tx, rx) = crossbeam_channel::unbounded();
+
+        request_output_range_copy(&mut vs, &tx, &TerminalSnapshot::empty(), 0, 1);
+
+        assert_eq!(tag_of(&rx), applied);
     }
 }

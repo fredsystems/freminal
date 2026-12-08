@@ -21,6 +21,11 @@
 //! - Sixel decoding (`parse_sixel()`) of a 400x300 image
 //! - Key-event encoding (`KeyEvent::encode`) over a representative key mix and
 //!   over a mix exercising every kitty-keyboard flag
+//!
+//! Every `build_snapshot()` fixture measures the steady state: its setup
+//! resize's reflow is acknowledged, as the GUI does on its next frame, so
+//! snapshots carry no reflow log. `build_snapshot_80x24_clean_pending_reflow`
+//! is the one exception and isolates the cost while a reflow is unacknowledged.
 
 // Benchmark harness, not production code: unwrap/expect on setup is acceptable.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -861,10 +866,31 @@ fn bench_data_and_format_for_gui(c: &mut Criterion) {
     group.finish();
 }
 
+/// Put `emulator` into the steady state the GUI sees: the setup resize's
+/// reflow is acknowledged, as the GUI does on its next frame, so snapshots
+/// carry no reflow log.
+///
+/// Acknowledges the newest reflow generation straight from the handler and
+/// asserts the log is empty afterwards. It builds no snapshot, so it neither
+/// warms caches nor marks rows clean: a fixture's own snapshot builds are the
+/// same with or without it. Call it from fixture setup, never from a timed
+/// routine.
+fn settle_setup_reflow(emulator: &mut TerminalEmulator) {
+    let latest = emulator.internal.handler.reflow_log().latest();
+    emulator.acknowledge_reflow(latest);
+    assert!(
+        emulator.internal.handler.reflow_log().is_empty(),
+        "steady-state fixture must carry no reflow log"
+    );
+}
+
 // ---------------------------------------------------------------
 // bench_build_snapshot — snapshot production cost on pre-populated emulator
 //
-// Two sub-benchmarks:
+// Every fixture measures the steady state: its setup resize's reflow is
+// acknowledged, as the GUI does on its next frame, so snapshots carry no
+// reflow log. `build_snapshot_80x24_clean_pending_reflow` is the one
+// exception.
 //
 //   build_snapshot_80x24_dirty
 //     Measures the *dirty path*: every iteration re-marks all visible rows
@@ -877,6 +903,10 @@ fn bench_data_and_format_for_gui(c: &mut Criterion) {
 //     whose rows are all clean (no mutation since the last snapshot).  This
 //     reflects the typical cost when the PTY is idle and the GUI polls for
 //     a fresh snapshot — the cached vectors are simply cloned.
+//
+//   build_snapshot_80x24_clean_pending_reflow
+//     The clean path without the acknowledgement: every snapshot carries one
+//     pending reflow entry, as between a resize and the GUI's next frame.
 //
 //   build_snapshot_80x24_partial_dirty
 //     Measures the *partial-dirty path*: exactly ONE visible row is dirtied
@@ -912,6 +942,7 @@ fn bench_build_snapshot(c: &mut Criterion) {
                 let payload = cup_writes_payload(80, 24);
                 let parsed = emulator.internal.parser.push(&payload);
                 emulator.internal.handler.process_outputs(&parsed);
+                settle_setup_reflow(&mut emulator);
                 emulator
             },
             |mut emulator| {
@@ -932,8 +963,35 @@ fn bench_build_snapshot(c: &mut Criterion) {
         emulator.internal.handler.process_outputs(&parsed);
         // Warm the cache: first build_snapshot marks all rows clean.
         let _ = emulator.build_snapshot();
+        settle_setup_reflow(&mut emulator);
 
         group.bench_function("build_snapshot_80x24_clean", |b| {
+            b.iter(|| {
+                std::hint::black_box(emulator.build_snapshot());
+            });
+        });
+    }
+
+    // ── Clean path, reflow not yet acknowledged ─────────────────────────────
+    // The same fixture as above without the acknowledgement, so every snapshot
+    // carries the pending reflow entry from the setup resize. This isolates
+    // the per-snapshot cost while a reflow is unacknowledged, i.e. between a
+    // resize and the GUI's next frame.
+    {
+        let mut emulator = TerminalEmulator::dummy_for_bench();
+        emulator.internal.set_win_size(80, 24, 8, 16);
+        let payload = cup_writes_payload(80, 24);
+        let parsed = emulator.internal.parser.push(&payload);
+        emulator.internal.handler.process_outputs(&parsed);
+        let warm = emulator.build_snapshot();
+        assert_eq!(
+            warm.reflow_log.as_ref().map(|log| log.entries().len()),
+            Some(1),
+            "fixture must carry exactly one pending reflow entry"
+        );
+        drop(warm);
+
+        group.bench_function("build_snapshot_80x24_clean_pending_reflow", |b| {
             b.iter(|| {
                 std::hint::black_box(emulator.build_snapshot());
             });
@@ -954,6 +1012,7 @@ fn bench_build_snapshot(c: &mut Criterion) {
                 emulator.internal.handler.process_outputs(&parsed);
                 // Warm the cache: mark all rows clean.
                 let _ = emulator.build_snapshot();
+                settle_setup_reflow(&mut emulator);
                 // Dirty exactly one visible row: move to row 12, col 1, write
                 // a single character.
                 let edit = b"\x1b[12;1HZ";
@@ -984,6 +1043,7 @@ fn bench_build_snapshot(c: &mut Criterion) {
                         let mut emulator = TerminalEmulator::dummy_for_bench();
                         emulator.internal.set_win_size(80, 24, 8, 16);
                         emulator.internal.handle_incoming_data(&screen);
+                        settle_setup_reflow(&mut emulator);
                         emulator
                     },
                     |mut emulator| {
@@ -1003,6 +1063,8 @@ fn bench_build_snapshot(c: &mut Criterion) {
 //
 // Pre-populates 10,000 rows of scrollback, then measures snapshot building.
 // The visible window is 80×24 at the bottom, but Arc<Vec<Row>> wraps all rows.
+// Both fixtures acknowledge their setup resize's reflow, as the GUI does on its
+// next frame, so snapshots carry no reflow log.
 // ---------------------------------------------------------------
 fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_build_snapshot_with_scrollback");
@@ -1025,6 +1087,7 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
                 let mut emulator = TerminalEmulator::dummy_for_bench();
                 emulator.internal.set_win_size(80, 24, 8, 16);
                 emulator.internal.handle_incoming_data(&payload);
+                settle_setup_reflow(&mut emulator);
                 emulator
             },
             |mut emulator| {
@@ -1041,6 +1104,7 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
         emulator.internal.handle_incoming_data(&payload);
         // Warm cache
         let _ = emulator.build_snapshot();
+        settle_setup_reflow(&mut emulator);
 
         group.bench_function("snapshot_10k_scrollback_clean", |b| {
             b.iter(|| {
@@ -1060,6 +1124,9 @@ fn bench_build_snapshot_with_scrollback(c: &mut Criterion) {
 // (`fid`, `cwd`), so the copy is O(blocks) allocations whether or not any
 // block changed. This group measures that cost with 0 / 500 / 10 000 blocks
 // (10 000 is the retained-block cap at the default scrollback limit):
+//
+// Every fixture acknowledges its setup resize's reflow, as the GUI does on its
+// next frame, so snapshots carry no reflow log.
 //
 //   clean_<N>
 //     Snapshot already built, nothing changed -- the repeat-snapshot path.
@@ -1105,6 +1172,10 @@ fn bench_build_snapshot_command_blocks(c: &mut Criterion) {
         let mut emulator = build(blocks);
         let held = emulator.internal.handler.buffer().command_blocks().len();
         assert_eq!(held, blocks, "fixture must hold exactly {blocks} blocks");
+
+        // Acknowledge the setup resize's reflow, as the GUI does on its next
+        // frame. The `text_change` case below reuses this emulator.
+        settle_setup_reflow(&mut emulator);
 
         group.bench_function(BenchmarkId::new("clean", blocks), |b| {
             b.iter(|| std::hint::black_box(emulator.build_snapshot()));
@@ -1280,7 +1351,9 @@ fn assert_image_entries(emulator: &mut TerminalEmulator, expected_entries: usize
 // image map for the visible window on every call. This group measures that cost with
 // 0 / 8 / 64 visible kitty placements (2x1 cells each, laid out on a grid so
 // none overlap and none scroll off) and with one image shown through a 10x5
-// block of Unicode placeholder cells:
+// block of Unicode placeholder cells. Every fixture acknowledges its setup
+// resize's reflow, as the GUI does on its next frame, so snapshots carry no
+// reflow log:
 //
 //   clean/<N>
 //     Snapshot already built, nothing changed -- the repeat-snapshot path.
@@ -1346,6 +1419,7 @@ fn bench_build_snapshot_images(c: &mut Criterion) {
                 KittyPlacementKey::Distinct,
             ));
             let _ = emulator.build_snapshot();
+            settle_setup_reflow(&mut emulator);
             emulator
         };
         let expected_entries = count;
@@ -1379,6 +1453,7 @@ fn bench_build_snapshot_images(c: &mut Criterion) {
             .internal
             .handle_incoming_data(&placeholder_block_payload());
         let _ = emulator.build_snapshot();
+        settle_setup_reflow(&mut emulator);
         assert_image_entries(&mut emulator, 50, "placeholder fixture");
 
         let mut flip = false;
@@ -1594,6 +1669,8 @@ fn bench_sustained_output_at_capacity(c: &mut Criterion) {
 // `interface.rs` around the alternate-screen enter/leave handling),
 // forcing the next `build_snapshot()` to rebuild rather than reuse the
 // cached visible-row vectors. This group quantifies that end-to-end cost.
+// Every fixture acknowledges its setup resize's reflow, as the GUI does on its
+// next frame, so snapshots carry no reflow log.
 //
 // Three sub-benchmarks:
 //
@@ -1631,6 +1708,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 emulator.internal.handler.process_outputs(&parsed);
                 // Warm the cache on the primary screen before entering alt.
                 let _ = emulator.build_snapshot();
+                settle_setup_reflow(&mut emulator);
                 emulator
             },
             |emulator| {
@@ -1653,6 +1731,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 emulator.internal.handler.process_outputs(&parsed);
                 // Warm the cache on the primary screen.
                 let _ = emulator.build_snapshot();
+                settle_setup_reflow(&mut emulator);
                 // Enter alternate and establish an alt-screen snapshot baseline.
                 let parsed = emulator.internal.parser.push(b"\x1b[?1049h");
                 emulator.internal.handler.process_outputs(&parsed);
@@ -1685,6 +1764,7 @@ fn bench_alt_screen_transition_e2e(c: &mut Criterion) {
                 emulator.internal.handler.process_outputs(&parsed);
                 // Warm the cache on the primary screen.
                 let _ = emulator.build_snapshot();
+                settle_setup_reflow(&mut emulator);
                 emulator
             },
             |emulator| {
