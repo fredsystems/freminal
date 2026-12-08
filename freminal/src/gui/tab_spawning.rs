@@ -41,6 +41,28 @@ pub(super) fn terminal_size_for_grid(
     }
 }
 
+/// The [`pty::SpawnSize`] of a `cols` x `rows` grid of `cell_width` x
+/// `cell_height` pixel cells: the PTY size of [`terminal_size_for_grid`] with the
+/// cell size it was measured at, unchanged.
+///
+/// The cell size is carried as given rather than recovered from the PTY's pixel
+/// size, so the pane's last-sent cell size is exactly the value every later
+/// frame compares against.
+pub(super) fn spawn_size_for_grid(
+    cols: usize,
+    rows: usize,
+    cell_width: u32,
+    cell_height: u32,
+) -> pty::SpawnSize {
+    pty::SpawnSize {
+        terminal: terminal_size_for_grid(cols, rows, cell_width, cell_height),
+        cell_px: (
+            cell_width.value_as::<usize>().unwrap_or(0),
+            cell_height.value_as::<usize>().unwrap_or(0),
+        ),
+    }
+}
+
 impl FreminalGui {
     /// Spawn a new PTY-backed tab and add it to the tab manager.
     ///
@@ -58,9 +80,9 @@ impl FreminalGui {
             .active_pane()
             .map_or((0, 0), |p| p.view_state.last_sent_size);
         let initial_size = if last_cols > 0 && last_rows > 0 {
-            terminal_size_for_grid(last_cols, last_rows, cell_w, cell_h)
+            spawn_size_for_grid(last_cols, last_rows, cell_w, cell_h)
         } else {
-            terminal_size_for_grid(
+            spawn_size_for_grid(
                 usize::from(DEFAULT_WIDTH),
                 usize::from(DEFAULT_HEIGHT),
                 cell_w,
@@ -146,7 +168,7 @@ impl FreminalGui {
     pub(super) fn initial_size_for_split(
         win: &PerWindowState,
         direction: panes::SplitDirection,
-    ) -> FreminalTerminalSize {
+    ) -> pty::SpawnSize {
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
         let (last_cols, last_rows) = win
             .tabs
@@ -162,9 +184,9 @@ impl FreminalGui {
                 panes::SplitDirection::Horizontal => last_rows,
                 panes::SplitDirection::Vertical => last_rows / 2,
             };
-            terminal_size_for_grid(cols.max(1), rows.max(1), cell_w, cell_h)
+            spawn_size_for_grid(cols.max(1), rows.max(1), cell_w, cell_h)
         } else {
-            terminal_size_for_grid(
+            spawn_size_for_grid(
                 usize::from(DEFAULT_WIDTH),
                 usize::from(DEFAULT_HEIGHT),
                 cell_w,
@@ -335,7 +357,7 @@ impl FreminalGui {
         leaf: &freminal_common::layout::ResolvedLeaf,
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
-        initial_size: freminal_common::pty_write::FreminalTerminalSize,
+        initial_size: pty::SpawnSize,
         site: PaneSpawnSite,
     ) -> Option<panes::Pane> {
         let theme = freminal_common::themes::by_slug(self.config.theme.active_slug(false))
@@ -465,7 +487,7 @@ mod tests {
 #[cfg(test)]
 #[cfg(unix)]
 mod spawn_site_tests {
-    use super::{PaneSpawnSite, panes, terminal_size_for_grid};
+    use super::{PaneSpawnSite, panes, spawn_size_for_grid};
     use crate::gui::FreminalGui;
     use crate::gui::pane_exit::PaneExitPolicy;
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
@@ -559,7 +581,7 @@ mod spawn_site_tests {
         };
         let repaint_handle = Arc::new(OnceLock::new());
         let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
-        let size = terminal_size_for_grid(80, 24, 8, 16);
+        let size = spawn_size_for_grid(80, 24, 8, 16);
 
         for (site, expected_exit_policy) in [
             (PaneSpawnSite::StartupLayoutFirstPane, PaneExitPolicy::Hold),

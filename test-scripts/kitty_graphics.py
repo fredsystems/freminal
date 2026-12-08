@@ -69,8 +69,8 @@ def escaped(data: bytes) -> str:
     return "".join(out)
 
 
-def emit_apc(control: str, payload: bytes = b"") -> None:
-    """Build and write one kitty graphics APC escape sequence.
+def build_apc(control: str, payload: bytes = b"") -> bytes:
+    """Build one kitty graphics APC escape sequence.
 
     `control` is the already-comma-joined `key=value` control string (never
     base64 itself). `payload` is raw bytes -- pixel data, a PNG, a file
@@ -80,11 +80,26 @@ def emit_apc(control: str, payload: bytes = b"") -> None:
     """
     if payload:
         b64_payload = base64.b64encode(payload).decode("ascii")
-        sequence = f"{APC_START}{control};{b64_payload}{ST}".encode("ascii")
-    else:
-        sequence = f"{APC_START}{control}{ST}".encode("ascii")
+        return f"{APC_START}{control};{b64_payload}{ST}".encode("ascii")
+    return f"{APC_START}{control}{ST}".encode("ascii")
+
+
+def emit_apc(control: str, payload: bytes = b"") -> None:
+    """Write one kitty graphics APC escape sequence and print what was sent."""
+    sequence = build_apc(control, payload)
     print(f"    sending: {escaped(sequence)}")
     sys.stdout.buffer.write(sequence)
+    sys.stdout.buffer.flush()
+
+
+def emit_apc_silent(control: str, payload: bytes = b"") -> None:
+    """Write one APC without printing anything.
+
+    The steps that position the cursor by hand need this: a printed line
+    would move the cursor and the image would land on the wrong row. Callers
+    add `q=2` so no reply is written back either.
+    """
+    sys.stdout.buffer.write(build_apc(control, payload))
     sys.stdout.buffer.flush()
 
 
@@ -354,19 +369,20 @@ def step_10_relative_placement() -> None:
     step_header(
         10,
         "Relative placement (real parent)",
-        "Transmits + displays a 4x4 cyan image as id 5. Transmits a 4x4 "
-        "magenta image as id 6 (not yet displayed), then places it "
-        "relative to id 5's placement (P=5), offset 2 columns right and "
-        "1 row down (H=2,V=1). Expect the magenta square to appear offset "
-        "from the cyan one by roughly that amount, and the cursor to NOT "
-        "have moved after the relative placement.",
+        "Transmits + displays a 4x4 cyan image as id 5 with placement id 1. "
+        "Transmits a 4x4 magenta image as id 6 (not yet displayed), then "
+        "places it relative to id 5's placement 1 (P=5,Q=1), offset 2 "
+        "columns right and 1 row down (H=2,V=1). Expect the magenta square "
+        "to appear offset from the cyan one by roughly that amount, and the "
+        "cursor to NOT have moved after the relative placement. (Step 11 "
+        "relies on placement 1 being named.)",
     )
-    emit_apc("a=T,f=32,s=4,v=4,i=5", rgba_solid(4, 4, (0, 255, 255, 255)))
+    emit_apc("a=T,f=32,s=4,v=4,i=5,p=1", rgba_solid(4, 4, (0, 255, 255, 255)))
     print_response(read_response())
     emit_apc("a=t,f=32,s=4,v=4,i=6", rgba_solid(4, 4, (255, 0, 255, 255)))
     print_response(read_response())
-    print("    Placing image 6 relative to image 5's placement...")
-    emit_apc("a=p,i=6,P=5,H=2,V=1")
+    print("    Placing image 6 relative to image 5's placement 1...")
+    emit_apc("a=p,i=6,P=5,Q=1,H=2,V=1")
     print_response(read_response())
 
 
@@ -375,12 +391,14 @@ def step_11_relative_placement_errors() -> None:
         11,
         "Relative placement error cases (ENOPARENT / ECYCLE / ETOODEEP)",
         "Three error paths: (1) a placement whose P= names a nonexistent "
-        "image -- expect ENOPARENT. (2) a new placement of image 5 with "
-        "P=6, which would close the loop from step 10 (5 -> 6 -> 5) -- "
-        "expect ECYCLE. (3) a fresh chain of 9 relative placements (each "
-        "child of the previous), exceeding the required minimum depth of "
-        "8 -- expect ETOODEEP on the last link. No images should appear "
-        "for any of these three.",
+        "image -- expect ENOPARENT. (2) re-putting image 5's named "
+        "placement 1 (from step 10) under image 6, which is itself "
+        "relative to it (5 -> 6 -> 5) -- expect ECYCLE; run step 10 first. "
+        "(3) a fresh chain of ten placements: the first is absolute and "
+        "each later one is a child of the previous, so the chain holds "
+        "eight relative links (accepted) and the tenth placement is the "
+        "ninth link -- expect ETOODEEP on that last one only. No images "
+        "should appear for any of these three.",
     )
     emit_apc("a=t,f=32,s=1,v=1,i=7", rgba_solid(1, 1, (255, 255, 255, 255)))
     print_response(read_response())
@@ -388,13 +406,13 @@ def step_11_relative_placement_errors() -> None:
     emit_apc("a=p,i=7,P=999")
     print_response(read_response())
 
-    print("    (2) ECYCLE: placing a new placement of image 5 under image 6...")
-    emit_apc("a=p,i=5,p=2,P=6")
+    print("    (2) ECYCLE: re-putting image 5's placement 1 under image 6...")
+    emit_apc("a=p,i=5,p=1,P=6")
     print_response(read_response())
 
-    print("    (3) ETOODEEP: building a 9-deep relative placement chain...")
+    print("    (3) ETOODEEP: building a ten-placement chain (ninth link fails)...")
     base_id = 30
-    for depth in range(9):
+    for depth in range(10):
         image_id = base_id + depth
         emit_apc(
             f"a=t,f=32,s=1,v=1,i={image_id}",
@@ -432,7 +450,10 @@ def step_13_shared_memory() -> None:
         "object's name. Expect the orange square to appear and an OK "
         "response; freminal unlinks the shm object after a successful "
         "read, so our own unlink may report 'already gone' -- that's "
-        "expected and handled below.",
+        "expected and handled below. Needs `allow_kitty_file_transfer = "
+        "true` in the `[security]` section of freminal's config.toml: it is "
+        "off by default, and then freminal refuses every t=f/t=t/t=s "
+        "transmission with the same file-read error reply and draws nothing.",
     )
     try:
         import multiprocessing.shared_memory as shm_module
@@ -480,25 +501,44 @@ def step_14_clean_quadrant_crop() -> None:
 
 
 def step_15_delete() -> None:
+    # Self-contained: clear the screen and place this step's own images on the
+    # live screen, so the result does not depend on what earlier steps left in
+    # the scrollback.
+    write_text(f"{ESC}[H{ESC}[2J")
     step_header(
         15,
         "Delete (d=i / d=I / d=a)",
-        "First d=i,i=1 removes image 1's placements but keeps its pixel "
-        "data (the four-quadrant square from step 2 should vanish). Then "
-        "d=I,i=1 would free the data too (image already placement-less, "
-        "so this is a no-op visually but exercises the data-free path). "
-        "Finally d=a removes every remaining visible placement -- expect "
-        "everything on screen from earlier steps to disappear. None of "
-        "these produce a response (delete does not echo i=/OK).",
+        "Clears the screen and places three images on it: a four-quadrant "
+        "square (id 81, left) and two green squares (ids 82 and 83). Every "
+        "delete is the delete action a=d with a d= target. d=i,i=81 removes "
+        "id 81's placement but keeps its pixel data; d=I,i=81 then frees the "
+        "data too (no visible change). d=a removes every placement on the "
+        "live screen: both green squares disappear. Placements already "
+        "scrolled into the scrollback are not on the live screen and stay, "
+        "as in kitty, so do not scroll back before the deletes. None of "
+        "these produce a response: a delete never replies, in kitty or "
+        "freminal.",
     )
-    emit_apc("d=i,i=1")
-    print("    Image 1's placement should be gone; data is retained.")
-    pause("Press Enter to continue...")
-    emit_apc("d=I,i=1")
-    print("    Image 1's data is now freed too (no visible change expected).")
-    pause("Press Enter to delete everything else...")
-    emit_apc("d=a")
-    print("    All remaining visible placements should now be gone.")
+    print("    Placing the three images below...")
+    make_room(5)
+    emit_apc_silent("a=T,f=32,s=4,v=4,i=81,c=8,r=4,C=1,q=2", rgba_quadrants(4))
+    write_text(f"{ESC}[10C")
+    for image_id in (82, 83):
+        emit_apc_silent(
+            f"a=T,f=32,s=4,v=4,i={image_id},c=8,r=4,C=1,q=2",
+            rgba_solid(4, 4, (0, 200, 0, 255)),
+        )
+        write_text(f"{ESC}[10C")
+    write_text("\r" + cursor_down(5))
+    pause("Three images are on screen. Press Enter for d=i,i=81...")
+    emit_apc("a=d,d=i,i=81")
+    print("    The four-quadrant square should be gone; its data is retained.")
+    pause("Press Enter for d=I,i=81...")
+    emit_apc("a=d,d=I,i=81")
+    print("    Its data is now freed too (no visible change expected).")
+    pause("Press Enter for d=a...")
+    emit_apc("a=d,d=a")
+    print("    Both green squares should now be gone.")
 
 
 def step_16_quota_stress() -> None:
@@ -526,6 +566,178 @@ def step_16_quota_stress() -> None:
         print_response(read_response())
 
 
+def cursor_up(rows: int) -> str:
+    """CSI sequence moving the cursor up `rows` rows (stops at the top)."""
+    return f"{ESC}[{rows}A"
+
+
+def cursor_down(rows: int) -> str:
+    """CSI sequence moving the cursor down `rows` rows (stops at the bottom)."""
+    return f"{ESC}[{rows}B"
+
+
+def write_text(text: str) -> None:
+    """Write terminal text (not a graphics command) and flush."""
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
+def make_room(rows: int) -> None:
+    """Scroll if needed so `rows` rows exist below the cursor, then come back.
+
+    The cursor ends on the row it started on, so the steps below can place
+    images relative to it without the screen scrolling underneath them.
+    """
+    write_text("\n" * rows + cursor_up(rows))
+
+
+def put_over_text(image_id: int, z: int) -> None:
+    """Write a 3-row text block, then put an image over it at layer `z`.
+
+    Each row is ten characters on the default background followed by ten on a
+    blue background. The image covers the whole 20x3-cell block. It is put
+    with C=1 and q=2, silently, so the cursor stays where the placement was
+    made and no reply or printed line disturbs the rows; the cursor is then
+    moved back below the block.
+    """
+    make_room(4)
+    for _ in range(3):
+        write_text(f"left text {ESC}[44mright txt {ESC}[0m\n")
+    write_text(cursor_up(3))
+    emit_apc_silent(f"a=p,i={image_id},c=20,r=3,z={z},C=1,q=2")
+    write_text(cursor_down(3))
+
+
+def step_17_z_layers() -> None:
+    step_header(
+        17,
+        "z layers: under text, under backgrounds, over text",
+        "Each case writes a 3-row block of text (the left half on the default "
+        "background, the right half on a blue background) and puts a solid "
+        "red 20x3-cell image over it with a different z. (a) z=-1: the red "
+        "image is drawn over the cell backgrounds but UNDER the text, so the "
+        "blue is hidden by the red and the letters stay readable on top of "
+        "it. (b) z=-1073741825 (below -1073741824): the image is drawn UNDER "
+        "the cell backgrounds, so red shows behind the default-background "
+        "left half and the blue right half stays blue. (c) z=1: the image is "
+        "drawn over the text and hides it completely. The three puts are "
+        "sent silently (q=2) so that nothing is printed over the blocks.",
+    )
+    image_id = 70
+    emit_apc(f"a=t,f=32,s=4,v=4,i={image_id}", rgba_solid(4, 4, (255, 0, 0, 255)))
+    print_response(read_response())
+
+    print("    (a) z=-1: image under the text, over the blue backgrounds")
+    put_over_text(image_id, -1)
+    print("    (b) z=-1073741825: image under the backgrounds")
+    put_over_text(image_id, -1073741825)
+    print("    (c) z=1: image over the text")
+    put_over_text(image_id, 1)
+
+
+def step_18_text_over_images() -> None:
+    step_header(
+        18,
+        "Text and erases leave images alone; ED 2 removes them",
+        "Puts a solid green 20x3-cell image under the text (z=-1, C=1), then "
+        "writes text on its three rows, blanks and shifts characters in the "
+        "third row with ECH, ICH and DCH, erases the second row with EL 2 "
+        "and runs ED 0 below the image. The green image must stay whole "
+        "through all of it: only the text over it changes. After you press "
+        "Enter, ED 2 (erase the whole display, this CLEARS YOUR SCREEN) "
+        "removes the visible placement and the image disappears.",
+    )
+    image_id = 71
+    emit_apc(
+        f"a=t,f=32,s=4,v=4,i={image_id}",
+        rgba_solid(4, 4, (0, 255, 0, 255)),
+    )
+    print_response(read_response())
+    make_room(5)
+    emit_apc_silent(f"a=p,i={image_id},c=20,r=3,z=-1,C=1,q=2")
+    # C=1: the cursor did not move, so it is still on the image's top row.
+    write_text("first row: text written over the image\r\n")
+    write_text("second row: erased by EL 2\r\n")
+    write_text("third row: ECH, ICH and DCH act here")
+    write_text(f"\r{ESC}[10X{ESC}[3@{ESC}[3P")  # ECH 10, ICH 3, DCH 3 on row 3
+    write_text(f"{cursor_up(1)}\r{ESC}[2K")  # EL 2 on row 2
+    write_text(f"{cursor_down(2)}\r{ESC}[0J")  # ED 0 below the image
+    print("    The green image must still be whole.")
+    pause("Press Enter to clear the screen with ED 2...")
+    write_text(f"{ESC}[2J{ESC}[H")
+    print("    ED 2 ran: the image should now be gone.")
+
+
+def step_19_relative_follow() -> None:
+    step_header(
+        19,
+        "Relative placements follow their parent; deleting it cascades",
+        "Puts a cyan 6x3-cell parent (id 72, placement 1) and a magenta "
+        "3x3-cell child (id 73) relative to it, 8 columns right (H=8,V=0). "
+        "Then the parent is re-put (same id and placement id) 6 rows lower: "
+        "the child must move down with it, keeping its offset, and neither "
+        "image may be left behind at the old spot. Finally a lowercase "
+        "delete of the parent's placement (d=i,i=72,p=1) must remove the "
+        "child too, although it names only the parent. The puts are sent "
+        "silently (q=2) so that nothing is printed over the images.",
+    )
+    emit_apc("a=t,f=32,s=4,v=4,i=72", rgba_solid(4, 4, (0, 255, 255, 255)))
+    print_response(read_response())
+    emit_apc("a=t,f=32,s=4,v=4,i=73", rgba_solid(4, 4, (255, 0, 255, 255)))
+    print_response(read_response())
+    # The demo area starts on this row and spans 12 rows below it.
+    make_room(14)
+    emit_apc_silent("a=p,i=72,p=1,c=6,r=3,C=1,q=2")
+    emit_apc_silent("a=p,i=73,P=72,Q=1,H=8,V=0,c=3,r=3,q=2")
+    write_text(cursor_down(10))
+    pause("Parent and child are side by side. Press Enter to move the parent...")
+    # The prompt and the Enter moved the cursor to the row below the prompt.
+    write_text(cursor_up(11) + cursor_down(6))
+    emit_apc_silent("a=p,i=72,p=1,c=6,r=3,C=1,q=2")
+    write_text(cursor_down(5))
+    print("    Parent re-put 6 rows lower: the child should have followed it.")
+    pause("Press Enter to delete the parent's placement...")
+    emit_apc_silent("a=d,d=i,i=72,p=1,q=2")
+    print("    Parent and child should both be gone.")
+
+
+def step_20_placeholders_after_cr_lf() -> None:
+    step_header(
+        20,
+        "Placeholders: no inheritance across CR LF; they stay text",
+        "Creates a 2x2-cell virtual placement of a four-quadrant image "
+        "(id 74: red top-left, green top-right, blue bottom-left, yellow "
+        "bottom-right). Row 1 is one placeholder with explicit row and "
+        "column diacritics followed by one bare placeholder, which inherits "
+        "from the cell to its left on the same row (the next column): "
+        "expect red then green. Row 2, after CR LF, is a single bare "
+        "placeholder: it has no cell to its left on its own row, so it must "
+        "NOT inherit from the end of row 1; expect red (the top-left tile). "
+        "Row 3 gives explicit (1,0) then a bare one: blue, yellow. Then "
+        "d=I frees the image: the placeholders stay in the text (nothing is "
+        "drawn), and re-transmitting the image and putting the virtual "
+        "placement again brings the same cells back.",
+    )
+    image_id = 74
+    emit_apc(f"a=t,f=32,s=2,v=2,i={image_id},q=2", rgba_quadrants(2))
+    emit_apc(f"a=p,i={image_id},U=1,c=2,r=2,q=2")
+    sequence = sgr_fg_truecolor(image_id)
+    sequence += placeholder_cell(0, 0) + PLACEHOLDER_CODEPOINT + "\r\n"
+    sequence += PLACEHOLDER_CODEPOINT + "\r\n"
+    sequence += placeholder_cell(1, 0) + PLACEHOLDER_CODEPOINT + "\r\n"
+    sequence += f"{ESC}[0m"
+    print(f"    sending placeholder cells: {escaped(sequence.encode('utf-8'))}")
+    write_text(sequence)
+    print("    Expected: row 1 red green, row 2 red, row 3 blue yellow.")
+    pause("Press Enter to free the image (the placeholder text stays)...")
+    emit_apc(f"a=d,d=I,i={image_id}")
+    print("    The three rows should now show nothing, but remain text.")
+    pause("Press Enter to transmit the image again and put the virtual placement...")
+    emit_apc(f"a=t,f=32,s=2,v=2,i={image_id},q=2", rgba_quadrants(2))
+    emit_apc(f"a=p,i={image_id},U=1,c=2,r=2,q=2")
+    print("    The same three rows should show their tiles again.")
+
+
 STEPS = [
     (1, "Query support (a=q)", step_01_query),
     (2, "Transmit + display (a=T)", step_02_transmit_and_display),
@@ -543,6 +755,10 @@ STEPS = [
     (14, "Clean single-quadrant crop", step_14_clean_quadrant_crop),
     (15, "Delete (d=i/d=I/d=a)", step_15_delete),
     (16, "Storage quota (light exercise)", step_16_quota_stress),
+    (17, "z layers (under text, under backgrounds, over text)", step_17_z_layers),
+    (18, "Text and erases leave images; ED 2 removes them", step_18_text_over_images),
+    (19, "Relative placements follow and cascade", step_19_relative_follow),
+    (20, "Placeholders after CR LF stay text", step_20_placeholders_after_cr_lf),
 ]
 
 

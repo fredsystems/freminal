@@ -114,7 +114,7 @@ impl FreminalGui {
         ratio: f32,
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
-        initial_size: &freminal_common::pty_write::FreminalTerminalSize,
+        initial_size: &super::pty::SpawnSize,
         commands: &mut Vec<(panes::PaneId, String)>,
         active_pane: &mut Option<panes::PaneId>,
     ) -> Option<panes::PaneId> {
@@ -198,7 +198,7 @@ impl FreminalGui {
         spec: &NewTabSpec,
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
-        initial_size: &freminal_common::pty_write::FreminalTerminalSize,
+        initial_size: &super::pty::SpawnSize,
         commands: &mut Vec<(panes::PaneId, String)>,
     ) -> Option<(tabs::Tab, Option<panes::PaneId>)> {
         let root_node = resolved_tab.root.as_ref()?;
@@ -572,10 +572,7 @@ impl FreminalGui {
     /// The scale factor comes from the active pane's published pointer
     /// geometry: no egui context is reachable here, and the font manager's
     /// synced value is private to the terminal widget.
-    fn runtime_layout_spawn_size(
-        &self,
-        win: &PerWindowState,
-    ) -> freminal_common::pty_write::FreminalTerminalSize {
+    fn runtime_layout_spawn_size(&self, win: &PerWindowState) -> super::pty::SpawnSize {
         use conv2::ApproxFrom as _;
 
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
@@ -607,16 +604,14 @@ impl FreminalGui {
                     gutter_inset_logical,
                 },
             );
-            return super::tab_spawning::terminal_size_for_grid(
-                grid.cols, grid.rows, cell_w, cell_h,
-            );
+            return super::tab_spawning::spawn_size_for_grid(grid.cols, grid.rows, cell_w, cell_h);
         }
 
         if let Some([width, height]) = win.last_known_size {
             return Self::compute_initial_size(width, height, cell_w, cell_h);
         }
 
-        super::tab_spawning::terminal_size_for_grid(
+        super::tab_spawning::spawn_size_for_grid(
             usize::from(freminal_common::terminal_size::DEFAULT_WIDTH),
             usize::from(freminal_common::terminal_size::DEFAULT_HEIGHT),
             cell_w,
@@ -687,7 +682,7 @@ impl FreminalGui {
         resolved_window: &freminal_common::layout::ResolvedWindow,
         repaint_handle: &Arc<OnceLock<(RepaintProxy, WindowId)>>,
         window_post: &Arc<Mutex<renderer::WindowPostRenderer>>,
-        initial_size: &freminal_common::pty_write::FreminalTerminalSize,
+        initial_size: &super::pty::SpawnSize,
         first_pane_site: PaneSpawnSite,
     ) -> (Option<tabs::TabManager>, Vec<(panes::PaneId, String)>) {
         let mut commands: Vec<(panes::PaneId, String)> = Vec::new();
@@ -1057,7 +1052,7 @@ mod spawn_site_tests {
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
     use crate::gui::published_frame_state::PanePointerReportInputs;
     use crate::gui::renderer::WindowPostRenderer;
-    use crate::gui::tab_spawning::terminal_size_for_grid;
+    use crate::gui::tab_spawning::spawn_size_for_grid;
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::args::Args;
@@ -1163,7 +1158,7 @@ mod spawn_site_tests {
             },
             &repaint_handle,
             &window_post,
-            &terminal_size_for_grid(80, 24, 8, 16),
+            &spawn_size_for_grid(80, 24, 8, 16),
             &mut Vec::new(),
         );
 
@@ -1187,7 +1182,7 @@ mod spawn_site_tests {
             &window_of(vec![single_tab("one"), single_tab("two")]),
             &repaint_handle,
             &window_post,
-            &terminal_size_for_grid(80, 24, 8, 16),
+            &spawn_size_for_grid(80, 24, 8, 16),
             PaneSpawnSite::StartupLayoutFirstPane,
         );
 

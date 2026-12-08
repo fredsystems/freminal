@@ -15,11 +15,10 @@ use std::sync::Arc;
 
 use freminal_common::buffer_states::tchar::TChar;
 
+use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest},
-    cell::Cell,
-    image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
-    row::Row,
+    image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 
@@ -34,13 +33,10 @@ fn alt_buf() -> Buffer {
 fn place(buf: &mut Buffer, cols: usize, rows: usize) -> u64 {
     let image = InlineImage {
         id: next_image_id(),
-        pixels: Arc::new(vec![0u8; cols * rows * 4]),
+        pixels: Arc::from(vec![0u8; cols * rows * 4]),
         pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
-        display_cols: cols,
-        display_rows: rows,
-        size_mode: ImageSizeMode::NativePixels,
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
@@ -59,6 +55,7 @@ fn place(buf: &mut Buffer, cols: usize, rows: usize) -> u64 {
             placement_instance: 1,
             subcell_offset: None,
             mode: ImagePlacementMode::Inline,
+            size: native_size(cols, rows),
         },
     );
     id
@@ -75,14 +72,23 @@ fn fill_letters(buf: &mut Buffer, count: usize) {
     buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
 }
 
-/// Screen rows (indices into the store) whose first cell is an image cell.
+/// Screen rows (indices into the store) the placements cover. A kitty
+/// placement stamps no cell, so the rows come from the placement itself.
 fn image_rows(buf: &Buffer) -> Vec<usize> {
-    buf.rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.cells().first().is_some_and(Cell::has_image))
-        .map(|(i, _)| i)
-        .collect()
+    let mut rows: Vec<usize> = Vec::new();
+    for placement in buf.resolved_placements().iter() {
+        for offset in 0..usize::try_from(placement.size.rows).unwrap() {
+            if let Some(index) = buf
+                .rows
+                .index_of(placement.origin_row.saturating_add(offset))
+            {
+                rows.push(index);
+            }
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    rows
 }
 
 fn first_letter(buf: &Buffer, row: usize) -> TChar {
@@ -95,8 +101,6 @@ fn assert_consistent(buf: &Buffer) {
         HEIGHT,
         "alternate store must be height rows"
     );
-    let real: usize = buf.rows.iter().map(Row::count_image_cells).sum();
-    assert_eq!(buf.image_cell_count, real, "image_cell_count counter");
     buf.debug_assert_invariants();
 }
 

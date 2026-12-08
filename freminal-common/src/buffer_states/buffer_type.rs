@@ -8,7 +8,7 @@
 /// Terminals maintain a primary screen and an alternate screen. Programs like
 /// `vim` and `htop` switch to the alternate screen on entry and restore the
 /// primary screen on exit, leaving the user's scrollback history undisturbed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BufferType {
     /// The normal primary screen (with scrollback history).
     #[default]

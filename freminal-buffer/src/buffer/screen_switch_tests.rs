@@ -22,9 +22,10 @@ use freminal_common::{
     colors::TerminalColor,
 };
 
+use crate::buffer::images::native_size;
 use crate::{
     buffer::{Buffer, ImagePlacementMode, PlaceImageRequest, PlaceImageResult},
-    image_store::{AnimationControl, ImageProtocol, ImageSizeMode, InlineImage, next_image_id},
+    image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
     row::Row,
 };
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
@@ -60,13 +61,10 @@ fn line(buf: &mut Buffer, s: &str) {
 fn place_image_at(buf: &mut Buffer, col: usize, row: usize, cols: usize, rows: usize) -> u64 {
     let image = InlineImage {
         id: next_image_id(),
-        pixels: Arc::new(vec![0u8; cols * rows * 4]),
+        pixels: Arc::from(vec![0u8; cols * rows * 4]),
         pixel_format: crate::image_store::ImagePixelFormat::Rgba8,
         width_px: u32::try_from(cols * 8).unwrap(),
         height_px: u32::try_from(rows * 16).unwrap(),
-        display_cols: cols,
-        display_rows: rows,
-        size_mode: ImageSizeMode::NativePixels,
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
@@ -86,6 +84,7 @@ fn place_image_at(buf: &mut Buffer, col: usize, row: usize, cols: usize, rows: u
             placement_instance: 1,
             subcell_offset: None,
             mode: ImagePlacementMode::Inline,
+            size: native_size(cols, rows),
         },
     );
     assert!(matches!(result, PlaceImageResult { .. }));
@@ -116,7 +115,7 @@ fn buffer_with_parked_alternate() -> (Buffer, u64) {
 fn alternate_rows_and_images_persist_across_switches() {
     let (mut buf, id) = buffer_with_parked_alternate();
     assert_eq!(buf.kind(), BufferType::Primary);
-    assert_eq!(buf.image_cell_count, 0, "the primary has no image cells");
+    assert!(buf.placements().is_empty(), "the primary has no placements");
     assert!(
         !buf.image_store().contains(id),
         "image is on the alt screen"
@@ -125,7 +124,7 @@ fn alternate_rows_and_images_persist_across_switches() {
     buf.switch_to_alternate();
 
     assert_eq!(screen_text(&buf, 0), "ALT");
-    assert_eq!(buf.image_cell_count, 3);
+    assert_eq!(buf.placements().len(), 1);
     assert!(buf.image_store().contains(id));
     buf.debug_assert_invariants();
 
@@ -133,7 +132,7 @@ fn alternate_rows_and_images_persist_across_switches() {
     buf.switch_to_primary();
     buf.switch_to_alternate();
     assert_eq!(screen_text(&buf, 0), "ALT");
-    assert_eq!(buf.image_cell_count, 3);
+    assert_eq!(buf.placements().len(), 1);
 }
 
 #[test]
@@ -148,13 +147,16 @@ fn primary_rows_and_images_persist_across_an_alternate_visit() {
     let first_visible_text = row_text(&buf, first_visible);
 
     buf.switch_to_alternate();
-    assert_eq!(buf.image_cell_count, 0, "alt screen starts without images");
+    assert!(
+        buf.placements().is_empty(),
+        "alt screen starts without images"
+    );
     assert!(!buf.image_store().contains(id));
     buf.switch_to_primary();
 
     assert_eq!(buf.rows().len(), rows_before);
     assert_eq!(row_text(&buf, first_visible), first_visible_text);
-    assert_eq!(buf.image_cell_count, 2);
+    assert_eq!(buf.placements().len(), 1);
     assert!(buf.image_store().contains(id));
     buf.debug_assert_invariants();
 }
@@ -201,7 +203,6 @@ fn clear_alternate_screen_gives_blank_rows_with_fresh_higher_numbers() {
         numbers.windows(2).all(|pair| pair[0] < pair[1]),
         "row numbers are unique and ascending: {numbers:?}"
     );
-    assert_eq!(buf.image_cell_count, 0);
     assert!(!buf.image_store().contains(id), "alt image store emptied");
     buf.debug_assert_invariants();
 }
@@ -248,7 +249,6 @@ fn a_cleared_re_entry_renumbers_past_the_parked_store() {
     for i in 0..4 {
         assert_eq!(row_text(&buf, i), "", "row {i} is blank");
     }
-    assert_eq!(buf.image_cell_count, 0);
     assert!(!buf.image_store().contains(id), "alt image store emptied");
     buf.debug_assert_invariants();
 }
@@ -747,7 +747,6 @@ fn a_parked_row_in_the_wrong_namespace_trips_the_invariant_check() {
     let parked = buf.parked_alternate.as_mut().unwrap();
     parked.rows =
         crate::buffer::RowStore::from_rows_at(RowNumber::ZERO, (0..4).map(|_| Row::new(20)));
-    parked.image_cell_count = 0;
 
     buf.debug_assert_invariants();
 }
@@ -809,7 +808,6 @@ fn resizing_the_primary_clips_the_parked_alternate_width() {
     let parked = buf.parked_alternate.as_ref().unwrap();
     assert_eq!(parked.rows.len(), 4);
     assert!(parked.rows.iter().all(|row| row.max_width() == 6));
-    assert_eq!(parked.image_cell_count, 0, "the clipped image cells went");
     buf.debug_assert_invariants();
 
     buf.switch_to_alternate();
@@ -829,7 +827,6 @@ fn resizing_the_primary_shrinks_the_parked_alternate_height() {
 
     let parked = buf.parked_alternate.as_ref().unwrap();
     assert_eq!(parked.rows.len(), 2);
-    assert_eq!(parked.image_cell_count, 0, "the image row was trimmed");
     buf.debug_assert_invariants();
 
     // An alternate screen keeps its bottom rows on a shrink.
@@ -853,7 +850,7 @@ fn resizing_the_primary_grows_the_parked_alternate() {
     assert_eq!(buf.rows().len(), 7);
     assert_eq!(screen_text(&buf, 0), "ABCDEFGHIJ");
     assert_eq!(screen_text(&buf, 6), "");
-    assert_eq!(buf.image_cell_count, 3, "the image survived a grow");
+    assert_eq!(buf.placements().len(), 1, "the image survived a grow");
     buf.debug_assert_invariants();
 }
 
@@ -940,7 +937,7 @@ fn parking_the_primary_moves_its_image_store() {
 
     let parked = buf.parked_primary.as_ref().unwrap();
     assert!(parked.image_store.contains(id));
-    assert_eq!(parked.image_cell_count, 2);
+    assert_eq!(parked.placements.len(), 1);
     assert!(
         !buf.image_store().contains(id),
         "the active store is the alternate's, not a clone of the primary's"

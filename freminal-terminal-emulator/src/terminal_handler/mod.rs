@@ -8,7 +8,6 @@ use crate::ansi_components::csi_commands::el::EraseLineMode;
 use crate::io::SearchCorpus;
 use crate::snapshot::BufferExtent;
 use arc_swap::ArcSwapOption;
-use conv2::ValueFrom;
 use crossbeam_channel::Sender;
 use cursor_ops::SavedDecscState;
 use freminal_common::{
@@ -53,18 +52,13 @@ use freminal_common::{
         osc::ITerm2InlineImageData,
         pointer_shape::PointerShape,
         progress::ProgressReport,
-        row_number::RowNumber,
         tchar::TChar,
         terminal_output::{TabClearMode, TerminalOutput},
         terminal_sections::TerminalSections,
         unicode_cells::{self, Cluster},
-        unicode_placeholder::{
-            VirtualPlacement, color_to_image_id, color_to_placement_id, is_placeholder,
-            parse_placeholder_diacritics,
-        },
         window_manipulation::WindowManipulation,
     },
-    colors::{ColorPalette, DynamicColorSlot, ResolvedColors, TerminalColor},
+    colors::{ColorPalette, DynamicColorSlot, ResolvedColors},
     cursor::CursorVisualStyle,
     host_capabilities::{HostCapabilities, Osc99Support},
     pty_write::{FreminalTerminalSize, PtyWrite},
@@ -77,14 +71,12 @@ use reset::ResetKind;
 use screen_scoped::ScreenScoped;
 use scroll_ops::{AltScreenAction, AltScreenMode};
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::Instant;
 
 use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef};
-use freminal_buffer::image_store::{ImagePlacement, ImageProtocol};
 
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
@@ -95,13 +87,15 @@ mod dcs;
 mod edit_ops;
 mod graphics_iterm2;
 mod graphics_kitty;
-use graphics_kitty::signed_cell_offset;
 mod graphics_sixel;
 mod kitty_keyboard_stack;
+mod kitty_placement_size;
 mod notify_99;
 mod osc;
 mod osc_colors;
 mod osc_pointer;
+mod placement_evictions;
+mod placement_rescale;
 mod pointer_shape_stack;
 mod pty_writer;
 mod reports;
@@ -168,77 +162,6 @@ enum KittyTransfer {
     /// equal to that action, are dropped silently until the final `m=0` chunk.
     /// Any other command ends the discard and is processed.
     Discarding(KittyAction),
-}
-
-/// Tracked state for diacritic inheritance between consecutive placeholder cells.
-///
-/// When a U+10EEEE placeholder character omits some or all diacritics, the
-/// missing values are inherited from the previous placeholder cell if the
-/// foreground and underline colors match.
-#[derive(Debug, Clone)]
-struct PrevPlaceholder {
-    /// Image ID extracted from the foreground color.
-    image_id: u32,
-    /// Placement ID extracted from the underline color.
-    placement_id: u32,
-    /// Row index within the image.
-    row: u16,
-    /// Column index within the image.
-    col: u16,
-    /// MSB of the image ID (from 3rd diacritic).
-    id_msb: u16,
-    /// The foreground color used for comparison.
-    fg_color: TerminalColor,
-    /// The underline color used for comparison.
-    underline_color: TerminalColor,
-}
-
-/// A first-class record of a real (cell-stamped) kitty image placement.
-///
-/// Unlike per-cell `ImagePlacement` stamps, this records the placement's screen
-/// origin (top-left cell) and, for a relative placement, its parent — so a
-/// child can be positioned at `parent_origin + (H, V)` and the group can be
-/// cascade-deleted. Keyed by `(image_id, placement_id)` in
-/// `TerminalHandler::real_placements`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RealPlacement {
-    /// The image this placement displays.
-    pub image_id: u64,
-    /// This placement's id (`p=`; 0 if unspecified).
-    pub placement_id: u32,
-    /// Screen origin: the top-left cell row where the image was stamped, as a
-    /// stable logical row number. It stays attached to that row
-    /// as scrollback is evicted, and is translated through a reflow by
-    /// `TerminalHandler::apply_buffer_reflow_remap`. Convert to a retained
-    /// buffer index with `Buffer::row_index_of`; `None` means the row has
-    /// been evicted.
-    pub origin_row: RowNumber,
-    /// Screen origin: the top-left cell column.
-    pub origin_col: usize,
-    /// Display size in cells.
-    pub cols: u32,
-    /// Display size in cells.
-    pub rows: u32,
-    /// Parent placement `(image_id, placement_id)` for a relative placement,
-    /// else `None`.
-    pub parent: Option<(u64, u32)>,
-    /// z-index (`z=`).
-    pub z_index: i32,
-    /// Horizontal cell offset (`H=`) from the parent, for a relative
-    /// placement. `0` for a non-relative placement. Retained so a
-    /// virtual-parent child's position can be re-derived at render time
-    /// from the parent's live placeholder cells.
-    pub h_offset: i32,
-    /// Vertical cell offset (`V=`) from the parent. `0` for non-relative.
-    pub v_offset: i32,
-    /// Unique placement-instance id, minted once when this
-    /// placement was first stamped/registered. Stable across frames — a
-    /// virtual-parent relative child re-derives its per-cell stamps on
-    /// every call to `inject_virtual_parent_relatives`, and must reuse
-    /// this SAME instance id each time rather than minting a fresh one, or
-    /// the renderer would treat every frame's re-derivation as a new,
-    /// distinct placement.
-    pub placement_instance: u64,
 }
 
 /// Most cells the printable-ASCII chunk buffer keeps between chunks; a longer
@@ -400,31 +323,6 @@ pub struct TerminalHandler {
     /// subsequent `m=1` chunks, and consumed by a final `m=0` chunk. A cap
     /// error moves it to `Discarding` until the transfer's final chunk.
     kitty_transfer: KittyTransfer,
-    /// Virtual placements created by Kitty `a=p,U=1` or `a=T,U=1` commands,
-    /// one map per screen.
-    ///
-    /// Keyed by `(image_id, placement_id)`.  When U+10EEEE placeholder characters
-    /// appear in the text stream, these are looked up to determine image tile
-    /// dimensions.  Like kitty's per-screen graphics manager, every operation
-    /// acts on the active screen's map; the other screen's map is parked with
-    /// its image store and persists until that screen is cleared.
-    virtual_placements: ScreenScoped<HashMap<(u64, u32), VirtualPlacement>>,
-    /// First-class real (cell-stamped) placements, one map per screen, keyed by
-    /// (`image_id`, `placement_id`). Enables relative placements (parent link)
-    /// and cascade delete.  Per screen for the same reason as
-    /// `virtual_placements`.
-    real_placements: ScreenScoped<HashMap<(u64, u32), RealPlacement>>,
-    /// Per screen, the buffer's row base when that screen's `real_placements`
-    /// map was last pruned of entries whose origin row has been evicted.
-    /// Pruning only runs when the active screen's base has moved off this
-    /// value; see `TerminalHandler::prune_evicted_real_placements`.  Starts at
-    /// each screen's namespace origin.
-    placement_prune_base: ScreenScoped<RowNumber>,
-    /// State of the most recent placeholder cell, for diacritic inheritance.
-    ///
-    /// Reset to `None` on any non-placeholder text insertion, newline, or
-    /// cursor movement.
-    prev_placeholder: Option<PrevPlaceholder>,
     /// Width of a single terminal cell in pixels (updated on resize).
     ///
     /// Used by image handlers (iTerm2, Kitty, Sixel) to convert pixel
@@ -579,10 +477,6 @@ impl TerminalHandler {
             progress_updated_at: None,
             multipart_state: None,
             kitty_transfer: KittyTransfer::Idle,
-            virtual_placements: ScreenScoped::default(),
-            real_placements: ScreenScoped::default(),
-            placement_prune_base: ScreenScoped::new(RowNumber::ZERO, RowNumber::ALTERNATE_BASE),
-            prev_placeholder: None,
             cell_pixel_width: 8,
             cell_pixel_height: 16,
             cell_size_knowledge: scroll_ops::CellSizeKnowledge::Unknown,
@@ -839,7 +733,7 @@ impl TerminalHandler {
             && prev_width != restore_width
         {
             self.buffer.set_column_mode(restore_width);
-            self.apply_buffer_reflow_remap();
+            self.discard_reflow_remap();
             self.send_pty_resize(restore_width);
         }
     }
@@ -979,9 +873,10 @@ impl TerminalHandler {
     /// path, in which [`unicode_cells::Segmenter`] still emits a printable-ASCII
     /// tail one cell per byte without boundary tests.
     ///
-    /// If any grapheme cluster begins with U+10EEEE (the Kitty Unicode
-    /// placeholder character), it is intercepted and converted into an image
-    /// cell referencing the appropriate virtual placement.
+    /// A grapheme cluster that begins with U+10EEEE (the Kitty Unicode
+    /// placeholder character) is ordinary text here, stored with the current
+    /// SGR attributes; the image it names is resolved from the cell's text and
+    /// colours when the row is flattened.
     pub fn handle_data(&mut self, data: &[u8]) {
         if data.is_empty() {
             return;
@@ -1034,7 +929,7 @@ impl TerminalHandler {
         {
             // REP repeats what the cell now is, marks included, at the width
             // it has now (a widen that could only store the text leaves it
-            // narrow). A dropped attach (an image cell) drew nothing, so REP
+            // narrow). A dropped attach (a continuation cell) drew nothing, so REP
             // keeps what it had.
             self.last_graphic_char = Some(Cluster {
                 text: attach.text,
@@ -1045,17 +940,10 @@ impl TerminalHandler {
             return;
         }
 
-        // Fast path: if no virtual placements exist, no placeholder can resolve.
-        if self.active_virtual_placements().is_empty() {
-            if let Some(last) = segmented.clusters.last() {
-                self.last_graphic_char = Some(*last);
-            }
-            self.prev_placeholder = None;
-            self.insert_clusters_irm_aware(&segmented.clusters);
-            return;
+        if let Some(last) = segmented.clusters.last() {
+            self.last_graphic_char = Some(*last);
         }
-
-        self.handle_data_with_placeholders(&segmented.clusters);
+        self.insert_clusters_irm_aware(&segmented.clusters);
     }
 
     /// Whether nothing can attach to `prev`, the cell the cursor sits after,
@@ -1079,9 +967,7 @@ impl TerminalHandler {
     /// byte, with no decode or segmentation step.
     ///
     /// Leaves the handler as the general path does for such a chunk: REP
-    /// repeats the last byte and no placeholder run is in progress. A
-    /// printable-ASCII chunk holds no U+10EEEE, so virtual placements cannot
-    /// change what it inserts.
+    /// repeats the last byte.
     fn insert_ascii_run(&mut self, bytes: &[u8]) {
         let mut cells = std::mem::take(&mut self.ascii_cell_scratch);
         cells.clear();
@@ -1090,7 +976,6 @@ impl TerminalHandler {
             width: CellWidth::Single,
         }));
         self.last_graphic_char = cells.last().copied();
-        self.prev_placeholder = None;
         self.insert_clusters_irm_aware(&cells);
         // A very long chunk (a pasted file) should not pin its buffer.
         if cells.capacity() <= MAX_RETAINED_ASCII_CELLS {
@@ -1161,58 +1046,6 @@ impl TerminalHandler {
         (segmented, Some(cell))
     }
 
-    /// Slow path for `handle_data` when virtual placements exist.
-    ///
-    /// Scans the segmented cells for U+10EEEE placeholder graphemes, batching
-    /// normal cells for bulk insertion and converting placeholders into image
-    /// cells individually.
-    ///
-    /// A placeholder whose diacritics arrived in the same cluster is stamped
-    /// from them. A diacritic that arrives in a later chunk attaches to the
-    /// placeholder's image cell like any other mark (see
-    /// [`freminal_buffer::buffer::Buffer::apply_attach`]), which leaves an image
-    /// cell untouched, so it neither re-stamps the image nor changes
-    /// what the placeholder inherits for the next cell.
-    fn handle_data_with_placeholders(&mut self, clusters: &[Cluster]) {
-        let mut batch_start: usize = 0;
-
-        for (i, cluster) in clusters.iter().enumerate() {
-            // A placeholder with several diacritics can exceed the inline
-            // `Utf8` capacity and be a `Cluster`, so test the resolved bytes,
-            // not the variant. The bytes borrow the buffer's cluster table, so
-            // a placeholder is copied out (they are at most 16 bytes) before
-            // the handler is borrowed mutably.
-            let bytes = cluster.text.as_bytes_with(self.buffer.clusters());
-            let placeholder = is_placeholder(bytes).then(|| bytes.to_vec());
-
-            if let Some(placeholder) = placeholder {
-                // Flush any pending normal text batch.
-                if batch_start < i {
-                    let batch = &clusters[batch_start..i];
-                    if let Some(last) = batch.last() {
-                        self.last_graphic_char = Some(*last);
-                    }
-                    self.prev_placeholder = None;
-                    self.insert_clusters_irm_aware(batch);
-                }
-                batch_start = i + 1;
-
-                // Process the placeholder character.
-                self.handle_placeholder_char(&placeholder);
-            }
-        }
-
-        // Flush remaining normal text.
-        if batch_start < clusters.len() {
-            let batch = &clusters[batch_start..];
-            if let Some(last) = batch.last() {
-                self.last_graphic_char = Some(*last);
-            }
-            self.prev_placeholder = None;
-            self.insert_clusters_irm_aware(batch);
-        }
-    }
-
     /// Insert cells into the buffer, honouring the current IRM state.
     ///
     /// In replace mode (the default) the cells are written in bulk via
@@ -1231,168 +1064,6 @@ impl TerminalHandler {
             }
         } else {
             self.buffer.insert_clusters(clusters);
-        }
-    }
-
-    /// Process a single U+10EEEE placeholder character and insert an image cell.
-    ///
-    /// Extracts the image ID from the current foreground color, the placement
-    /// ID from the underline color, and row/col indices from combining
-    /// diacritics.  Applies the Kitty diacritic inheritance rules when
-    /// diacritics are omitted.
-    fn handle_placeholder_char(&mut self, bytes: &[u8]) {
-        let Some(diacritics) = parse_placeholder_diacritics(bytes) else {
-            return;
-        };
-
-        let fg = self.current_format.colors.color;
-        let ul = self.current_format.colors.underline_color;
-        let image_id_24 = color_to_image_id(&fg);
-        let placement_id = color_to_placement_id(&ul);
-
-        // Apply diacritic inheritance rules from the Kitty spec.
-        let (row, col, id_msb) =
-            self.resolve_placeholder_diacritics(diacritics, image_id_24, placement_id, fg, ul);
-
-        // Combine image ID with MSB from the 3rd diacritic.
-        let full_image_id = u64::from(image_id_24) | (u64::from(id_msb) << 24);
-
-        // Look up a matching virtual placement.
-        let vp = self
-            .active_virtual_placements()
-            .get(&(full_image_id, placement_id))
-            .or_else(|| {
-                // Fall back to placement_id=0 (any virtual placement for this image).
-                if placement_id != 0 {
-                    self.active_virtual_placements().get(&(full_image_id, 0))
-                } else {
-                    None
-                }
-            });
-
-        let Some(vp) = vp else {
-            tracing::warn!(
-                "Kitty placeholder: no virtual placement for image_id={full_image_id}, \
-                 placement_id={placement_id}; inserting space"
-            );
-            // No matching virtual placement — insert a space and move on.
-            self.buffer.insert_clusters(&[Cluster {
-                text: TChar::Space,
-                width: CellWidth::Single,
-            }]);
-            self.prev_placeholder = None;
-            return;
-        };
-
-        // Insert an image cell at the current cursor position.
-        //
-        // Stamp the placeholder cell with the virtual placement's own
-        // `placement_instance` — minted once at
-        // `register_virtual_placement` time and stable across every
-        // placeholder cell that resolves to this same virtual placement, so
-        // two independent `a=p,U=1` registrations of the same image with
-        // `p=0` (unspecified) coexist rather than merging into one bucket.
-        let placement = ImagePlacement {
-            image_id: full_image_id,
-            col_in_image: usize::from(col),
-            row_in_image: usize::from(row),
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: Some(placement_id),
-            z_index: 0,
-            // Unicode placeholder cells are not an `a=p`/`a=T` display path —
-            // source-crop does not apply here.
-            source_crop: None,
-            placement_instance: vp.placement_instance,
-            // Sub-cell X/Y offset only applies to the a=p/a=T
-            // display path's own quad, not placeholder-resolved cells.
-            subcell_offset: None,
-        };
-
-        let cursor_pos = self.buffer.cursor().pos;
-        let row_idx = cursor_pos.y;
-        let col_idx = cursor_pos.x;
-
-        // Ensure the row exists.
-        while row_idx >= self.buffer.rows().len() {
-            self.buffer.handle_lf();
-        }
-
-        self.buffer
-            .set_image_cell_at(row_idx, col_idx, placement, self.current_format.clone());
-
-        // Advance cursor by one column (placeholder occupies one cell).
-        self.buffer.advance_cursor_one();
-
-        // Update the inheritance tracker.
-        self.prev_placeholder = Some(PrevPlaceholder {
-            image_id: image_id_24,
-            placement_id,
-            row,
-            col,
-            id_msb,
-            fg_color: fg,
-            underline_color: ul,
-        });
-    }
-
-    /// Resolve diacritics for a placeholder, applying inheritance from the
-    /// previous placeholder cell when diacritics are omitted.
-    ///
-    /// Returns `(row, col, id_msb)` after applying the Kitty spec rules:
-    ///
-    /// 1. No diacritics + same fg/underline as previous → inherit row, col+1, msb
-    /// 2. Only row diacritic + same row/fg/underline as previous → inherit col+1, msb
-    /// 3. Row+col diacritics + previous has same row, fg, underline and col=current-1 → inherit msb
-    fn resolve_placeholder_diacritics(
-        &self,
-        diacritics: freminal_common::buffer_states::unicode_placeholder::PlaceholderDiacritics,
-        image_id: u32,
-        placement_id: u32,
-        fg: TerminalColor,
-        ul: TerminalColor,
-    ) -> (u16, u16, u16) {
-        let prev = match &self.prev_placeholder {
-            Some(p)
-                if p.image_id == image_id
-                    && p.placement_id == placement_id
-                    && p.fg_color == fg
-                    && p.underline_color == ul =>
-            {
-                Some(p)
-            }
-            _ => None,
-        };
-
-        match diacritics.diacritic_count {
-            0 => {
-                // Rule 1: inherit everything, col increments by 1.
-                prev.map_or((0, 0, 0), |p| (p.row, p.col.saturating_add(1), p.id_msb))
-            }
-            1 => {
-                // Rule 2: row is explicit; if same row as prev, col = prev.col+1.
-                prev.map_or((diacritics.row, 0, 0), |p| {
-                    if p.row == diacritics.row {
-                        (diacritics.row, p.col.saturating_add(1), p.id_msb)
-                    } else {
-                        (diacritics.row, 0, p.id_msb)
-                    }
-                })
-            }
-            2 => {
-                // Rule 3: row+col explicit; inherit msb if prev matches.
-                prev.map_or((diacritics.row, diacritics.col, 0), |p| {
-                    if p.row == diacritics.row && p.col.saturating_add(1) == diacritics.col {
-                        (diacritics.row, diacritics.col, p.id_msb)
-                    } else {
-                        (diacritics.row, diacritics.col, 0)
-                    }
-                })
-            }
-            _ => {
-                // All three diacritics present — no inheritance needed.
-                (diacritics.row, diacritics.col, diacritics.id_msb)
-            }
         }
     }
 
@@ -1655,51 +1326,10 @@ impl TerminalHandler {
             .any_visible_dirty_extended(scroll_offset, extra_rows)
     }
 
-    /// Extract image placements for all cells in the visible window.
+    /// Blank the alternate screen.
     ///
-    /// Returns a flat `Vec` of `Option<ImagePlacement>`, one entry per cell
-    /// in row-major order, matching the layout of `visible_chars`.
-    #[must_use]
-    pub fn visible_image_placements(
-        &self,
-        scroll_offset: usize,
-    ) -> Vec<Option<freminal_buffer::image_store::ImagePlacement>> {
-        self.buffer.visible_image_placements(scroll_offset)
-    }
-
-    /// The active screen's virtual (Unicode placeholder) placements.
-    ///
-    /// The kitty placement maps are per screen (kitty keeps one graphics
-    /// manager per screen), so every placement operation goes through the
-    /// active screen's map, selected by the buffer's own notion of which
-    /// screen is active.
-    const fn active_virtual_placements(&self) -> &HashMap<(u64, u32), VirtualPlacement> {
-        self.virtual_placements.get(self.buffer.kind())
-    }
-
-    /// Mutable form of [`Self::active_virtual_placements`].
-    const fn active_virtual_placements_mut(
-        &mut self,
-    ) -> &mut HashMap<(u64, u32), VirtualPlacement> {
-        self.virtual_placements.get_mut(self.buffer.kind())
-    }
-
-    /// The active screen's real (cell-stamped) placements; see
-    /// [`Self::active_virtual_placements`].
-    const fn active_real_placements(&self) -> &HashMap<(u64, u32), RealPlacement> {
-        self.real_placements.get(self.buffer.kind())
-    }
-
-    /// Mutable form of [`Self::active_real_placements`].
-    const fn active_real_placements_mut(&mut self) -> &mut HashMap<(u64, u32), RealPlacement> {
-        self.real_placements.get_mut(self.buffer.kind())
-    }
-
-    /// Blank the alternate screen and drop the kitty placements recorded
-    /// against it.
-    ///
-    /// The buffer clear empties the alternate image store, so a placement map
-    /// entry that survived would name an image that no longer exists.  Both
+    /// The buffer clear empties the alternate image store and placement store
+    /// (relative and virtual placements included).  Both
     /// alternate-screen clears (`?1049` enter, `?1047` leave) go through here.
     /// Valid only while the alternate screen is active, like the buffer's own
     /// clear; on the primary screen it does nothing.
@@ -1708,168 +1338,12 @@ impl TerminalHandler {
             return;
         }
         self.buffer.clear_alternate_screen();
-        self.virtual_placements
-            .get_mut(BufferType::Alternate)
-            .clear();
-        self.real_placements.get_mut(BufferType::Alternate).clear();
     }
 
-    /// Switch to the alternate screen and blank it, dropping the kitty
-    /// placements recorded against it: [`Self::clear_alternate_screen`]'s
-    /// bookkeeping around the buffer's single-store
+    /// Switch to the alternate screen and blank it: the buffer's single-store
     /// [`Buffer::switch_to_alternate_cleared`]. This is the `?1049` entry.
     pub(super) fn switch_to_alternate_cleared(&mut self) {
         self.buffer.switch_to_alternate_cleared();
-        self.virtual_placements
-            .get_mut(BufferType::Alternate)
-            .clear();
-        self.real_placements.get_mut(BufferType::Alternate).clear();
-    }
-
-    /// Like [`Self::visible_image_placements`] but extends the window upward by
-    /// `extra_rows` (command-block fold support). The returned vector matches
-    /// the extended `visible_chars` layout.
-    ///
-    /// Also derives and injects the per-cell stamps for every relative
-    /// placement whose parent is a VIRTUAL (Unicode placeholder) placement
-    /// — these are never written into the buffer itself, so
-    /// they must be computed fresh from the parent's current placeholder
-    /// cell positions on every call. This makes such a child follow its
-    /// parent through scroll and reflow with no buffer mutation.
-    #[must_use]
-    pub fn visible_image_placements_extended(
-        &self,
-        scroll_offset: usize,
-        extra_rows: usize,
-    ) -> Vec<Option<freminal_buffer::image_store::ImagePlacement>> {
-        let mut placements = self
-            .buffer
-            .visible_image_placements_extended(scroll_offset, extra_rows);
-        let term_width = self.win_size().0;
-        if term_width > 0 && !self.active_real_placements().is_empty() {
-            self.inject_virtual_parent_relatives(&mut placements, term_width);
-        }
-        placements
-    }
-
-    /// Derive and inject the per-cell placement stamps for every
-    /// `real_placements` entry whose parent is a VIRTUAL (Unicode
-    /// placeholder) placement.
-    ///
-    /// A real-parent relative child was already stamped into the buffer and
-    /// appears in `placements` from the base call; this only
-    /// handles the virtual-parent case, which is registered with a
-    /// placeholder origin and no stamped cells.
-    ///
-    /// For each such child, scans `placements` for the parent's live
-    /// placeholder cells (matched by `image_id`/`placement_id`), takes the
-    /// minimum row and column among them as the parent's current origin
-    /// (per spec), offsets by the child's stored `(h_offset, v_offset)`, and
-    /// writes the child's cell grid into `placements` at that position. If
-    /// the parent has no visible placeholder cells in the current window
-    /// (e.g. scrolled off), the child is skipped for this frame.
-    fn inject_virtual_parent_relatives(
-        &self,
-        placements: &mut [Option<ImagePlacement>],
-        term_width: usize,
-    ) {
-        if term_width == 0 {
-            return;
-        }
-        let window_rows = placements.len() / term_width;
-        if window_rows == 0 {
-            return;
-        }
-
-        for (&(child_img, child_pid), child) in self.active_real_placements() {
-            let Some(parent_key) = child.parent else {
-                continue;
-            };
-            if !self.active_virtual_placements().contains_key(&parent_key) {
-                // Real-parent child — already stamped into the buffer;
-                // nothing to derive here.
-                continue;
-            }
-
-            // Locate the parent's placeholder cells currently visible in
-            // the window and take the minimum row/col among them.
-            let mut min_row: Option<usize> = None;
-            let mut min_col: Option<usize> = None;
-            for (idx, cell) in placements.iter().enumerate() {
-                let Some(p) = cell else { continue };
-                if p.image_id != parent_key.0 {
-                    continue;
-                }
-                // A parent key with `placement_id == 0` was resolved from an
-                // unspecified `Q=`; match any placeholder placement id for
-                // that image. Otherwise require an exact placement id match.
-                let pid_matches = parent_key.1 == 0 || p.placement_id == Some(parent_key.1);
-                if !pid_matches {
-                    continue;
-                }
-                let row = idx / term_width;
-                let col = idx % term_width;
-                min_row = Some(min_row.map_or(row, |m: usize| m.min(row)));
-                min_col = Some(min_col.map_or(col, |m: usize| m.min(col)));
-            }
-
-            let (Some(min_row), Some(min_col)) = (min_row, min_col) else {
-                // Parent fully scrolled off — the child doesn't render this
-                // frame.
-                continue;
-            };
-
-            let child_row = signed_cell_offset(min_row, child.v_offset);
-            let child_col = signed_cell_offset(min_col, child.h_offset);
-
-            let child_cols = usize::value_from(child.cols).unwrap_or(0);
-            let child_rows = usize::value_from(child.rows).unwrap_or(0);
-
-            for img_row in 0..child_rows {
-                let row = child_row + img_row;
-                if row >= window_rows {
-                    break;
-                }
-                for img_col in 0..child_cols {
-                    let col = child_col + img_col;
-                    if col >= term_width {
-                        break;
-                    }
-                    let idx = row * term_width + col;
-                    if idx >= placements.len() {
-                        continue;
-                    }
-                    placements[idx] = Some(ImagePlacement {
-                        image_id: child_img,
-                        col_in_image: img_col,
-                        row_in_image: img_row,
-                        protocol: ImageProtocol::Kitty,
-                        image_number: None,
-                        placement_id: Some(child_pid),
-                        z_index: child.z_index,
-                        // Virtual-parent relative placements don't currently
-                        // carry crop data (source-crop is not supported
-                        // there — see `stamp_relative_placement_at_real_parent`
-                        // for the real-parent path, which does).
-                        source_crop: None,
-                        // Stable across frames: this child's `RealPlacement`
-                        // was minted its own `placement_instance` once, at
-                        // registration time, so re-deriving its synthetic
-                        // per-cell stamp on every frame here does not create
-                        // a new (and therefore re-bucketed) instance each
-                        // call.
-                        placement_instance: child.placement_instance,
-                        subcell_offset: None,
-                    });
-                }
-            }
-        }
-    }
-
-    /// Returns `true` if any cell in the visible window carries an image placement.
-    #[must_use]
-    pub fn has_visible_images(&self, scroll_offset: usize) -> bool {
-        self.buffer.has_visible_images(scroll_offset)
     }
 
     /// Process an array of `TerminalOutput` commands
@@ -1887,22 +1361,24 @@ impl TerminalHandler {
         for output in outputs {
             self.process_output_in_batch(output);
         }
-        self.finish_output_batch();
     }
 
-    /// End-of-batch housekeeping for callers that drive
-    /// [`Self::process_output_in_batch`] one output at a time.
+    /// Drop the translation a reflow left in the buffer.
     ///
-    /// Runs once per batch, not per line feed: see the cost note on
-    /// `prune_evicted_real_placements`.
-    pub(crate) fn finish_output_batch(&mut self) {
-        self.prune_evicted_real_placements();
+    /// The buffer applies a reflow's remap to every row number it holds
+    /// itself (marks, command blocks, placements); it keeps the remap only for
+    /// a consumer that holds row numbers elsewhere. The handler holds none, so
+    /// it takes the remap after every operation that may reflow (a resize,
+    /// DECCOLM) and discards it: left alone, the remaps of successive reflows
+    /// would accumulate in the buffer.
+    fn discard_reflow_remap(&mut self) {
+        let _ = self.buffer.take_reflow_remap();
     }
 
     /// Process a single `TerminalOutput` command as part of a batch.
     ///
-    /// The caller must call [`Self::finish_output_batch`] once after the last
-    /// output of the batch.
+    /// Nothing needs settling after the last output of a batch: the buffer
+    /// prunes the placements of evicted rows as it evicts them.
     // Inherently large: exhaustive match over all `TerminalOutput` variants. Each arm is
     // tightly coupled to buffer state. Splitting would require passing the full handler context
     // to sub-functions without any reduction in complexity.
@@ -2180,7 +1656,7 @@ impl TerminalHandler {
                         self.pre_deccolm_width = Some(self.buffer.terminal_width());
                     }
                     self.buffer.set_column_mode(132);
-                    self.apply_buffer_reflow_remap();
+                    self.discard_reflow_remap();
                     self.send_pty_resize(132);
                 }
                 Mode::Deccolm(Deccolm::Column80)
@@ -2192,7 +1668,7 @@ impl TerminalHandler {
                     // preceding CSI?3h).
                     let restore_width = self.pre_deccolm_width.take().unwrap_or(80);
                     self.buffer.set_column_mode(restore_width);
-                    self.apply_buffer_reflow_remap();
+                    self.discard_reflow_remap();
                     self.send_pty_resize(restore_width);
                 }
                 Mode::Deccolm(Deccolm::Query) => {
@@ -2668,6 +2144,7 @@ mod tests {
     use super::*;
     use freminal_common::buffer_states::charset::{CharacterSet, CharsetSlot};
     use freminal_common::buffer_states::osc_color::{ColorRequest, PaletteColorOp, PaletteReset};
+    use freminal_common::buffer_states::row_number::RowNumber;
 
     /// OSC 4 set of one palette entry.
     fn set_palette_osc(index: u8, r: u8, g: u8, b: u8) -> AnsiOscType {
@@ -5521,16 +4998,14 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // any_visible_dirty / has_visible_images
+    // any_visible_dirty
     // ------------------------------------------------------------------
 
     #[test]
-    fn any_visible_dirty_and_has_visible_images() {
+    fn any_visible_dirty_runs_on_text_only_buffer() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_data(b"test");
         let _dirty = handler.any_visible_dirty(0);
-        let _images = handler.has_visible_images(0);
-        let _placements = handler.visible_image_placements(0);
         // Just exercising these paths
     }
 
@@ -6005,222 +5480,91 @@ mod tests {
         // Should log a warning but not panic
     }
 
-    // ── Coverage gap: handle_data_with_placeholders ──────────────────
+    // ── Unicode placeholders are ordinary text ───────────────────────
 
-    #[test]
-    fn handle_data_with_placeholders_no_match() {
-        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
-
-        let mut handler = TerminalHandler::new(80, 24);
-        // Add a virtual placement so the placeholder path is taken
-        handler.active_virtual_placements_mut().insert(
-            (1, 0),
-            VirtualPlacement {
-                image_id: 1,
-                placement_id: 0,
-                rows: 1,
-                cols: 1,
-                placement_instance: 1,
-            },
-        );
-
-        // Send text that contains NO placeholders — should go through
-        // handle_data_with_placeholders but only flush the batch, never
-        // entering the placeholder branch.
-        handler.handle_data_with_placeholders(&[
-            Cluster {
-                text: TChar::Ascii(b'A'),
-                width: CellWidth::Single,
-            },
-            Cluster {
-                text: TChar::Ascii(b'B'),
-                width: CellWidth::Single,
-            },
-        ]);
-
-        // Verify text was inserted
-        let row = &handler.buffer.rows()[0];
-        assert_eq!(row.cells().len(), 2);
+    /// Register an unnamed virtual placement of `image_id`, `cols` x `rows`
+    /// cells, on the active screen, and return its instance id.
+    fn register_virtual(
+        handler: &mut TerminalHandler,
+        image_id: u64,
+        (cols, rows): (u32, u32),
+    ) -> u64 {
+        handler
+            .buffer
+            .register_virtual_placement(
+                freminal_buffer::placement_store::PlacementKey {
+                    image_id,
+                    placement_id: 0,
+                },
+                freminal_buffer::placement_store::PlacementSize {
+                    cols,
+                    rows,
+                    mode: freminal_buffer::image_store::ImageSizeMode::NativePixels,
+                },
+                0,
+            )
+            .instance
+            .get()
     }
 
-    #[test]
-    fn handle_data_with_placeholders_mixed_text_and_placeholder() {
-        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
-
-        let mut handler = TerminalHandler::new(80, 24);
-
-        // Create a virtual placement
-        handler.active_virtual_placements_mut().insert(
-            (1, 0),
-            VirtualPlacement {
-                image_id: 1,
-                placement_id: 0,
-                rows: 2,
-                cols: 2,
-                placement_instance: 1,
-            },
-        );
-
-        // Store an image in the image store so the placeholder can reference it
-        let img = freminal_buffer::image_store::InlineImage {
-            id: 1,
-            pixels: std::sync::Arc::new(vec![0; 4]),
-            pixel_format: freminal_buffer::image_store::ImagePixelFormat::Rgba8,
-            width_px: 1,
-            height_px: 1,
-            display_cols: 1,
-            display_rows: 1,
-            size_mode: freminal_buffer::image_store::ImageSizeMode::NativePixels,
-            frames: Vec::new(),
-            root_gap_ms: 0,
-            animation: freminal_buffer::image_store::AnimationControl::default(),
-            usage_hint: freminal_common::buffer_states::kitty_graphics::ImageUsageHint::Persistent,
-        };
-        handler.buffer.image_store_mut().insert(img);
-
-        // Set foreground color to encode image_id=1 (RGB: 0, 0, 1)
-        handler.current_format.colors.color =
-            freminal_common::colors::TerminalColor::Custom(0, 0, 1);
-        // Set underline color to encode placement_id=0
-        handler.current_format.colors.underline_color =
-            freminal_common::colors::TerminalColor::Custom(0, 0, 0);
-
-        // Build a placeholder TChar: U+10EEEE encoded as UTF-8
-        // U+10EEEE = 0xF4 0x8E 0xBB 0xAE (no diacritics = rule 1)
-        let placeholder_bytes: [u8; 4] = [0xF4, 0x8E, 0xBB, 0xAE];
-        let mut buf = [0u8; 14];
-        buf[..4].copy_from_slice(&placeholder_bytes);
-
-        let placeholder = TChar::Utf8(buf, 4);
-
-        // Mix text + placeholder + text
-        let text = [TChar::Ascii(b'X'), placeholder, TChar::Ascii(b'Y')].map(|text| Cluster {
-            text,
-            width: CellWidth::Single,
-        });
-
-        handler.handle_data_with_placeholders(&text);
-
-        // Verify: "X" was inserted, then placeholder, then "Y"
-        // The buffer should have cells written
-        let rows = handler.buffer.rows();
-        assert!(
-            !rows.is_empty(),
-            "buffer should have at least one row after text+placeholder"
-        );
+    /// Set the foreground colour (which names the image) for the text that
+    /// follows.
+    fn set_placeholder_colors(handler: &mut TerminalHandler, fg: TerminalColor) {
+        let mut tag = handler.current_format.clone();
+        tag.colors.color = fg;
+        handler.set_format(tag);
     }
 
-    // ── Coverage gap: resolve_placeholder_diacritics rule 3 col mismatch ──
-
-    #[test]
-    fn resolve_placeholder_diacritics_rule3_col_mismatch() {
-        use freminal_common::buffer_states::unicode_placeholder::PlaceholderDiacritics;
-        use freminal_common::colors::TerminalColor;
-
-        let mut handler = TerminalHandler::new(80, 24);
-        // Set up a prev_placeholder
-        handler.prev_placeholder = Some(PrevPlaceholder {
-            image_id: 42,
-            placement_id: 0,
-            row: 1,
-            col: 5,
-            id_msb: 0x10,
-            fg_color: TerminalColor::Custom(0, 0, 42),
-            underline_color: TerminalColor::Custom(0, 0, 0),
-        });
-
-        // Rule 3: two diacritics (row+col explicit), but col does NOT match prev.col+1
-        let diacritics = PlaceholderDiacritics {
-            diacritic_count: 2,
-            row: 1,
-            col: 10, // not prev.col+1 (6)
-            id_msb: 0,
-        };
-
-        let (row, col, msb) = handler.resolve_placeholder_diacritics(
-            diacritics,
-            42,
-            0,
-            TerminalColor::Custom(0, 0, 42),
-            TerminalColor::Custom(0, 0, 0),
-        );
-
-        assert_eq!(row, 1);
-        assert_eq!(col, 10);
-        assert_eq!(msb, 0, "col mismatch means msb should be 0, not inherited");
+    /// The placeholder runs of the visible window.
+    fn placeholder_runs(
+        handler: &TerminalHandler,
+    ) -> Arc<[freminal_buffer::placement_store::PlaceholderRun]> {
+        handler.buffer.placeholder_runs_in_window(0, 0)
     }
 
-    #[test]
-    fn resolve_placeholder_diacritics_all_three_present() {
-        use freminal_common::buffer_states::unicode_placeholder::PlaceholderDiacritics;
-        use freminal_common::colors::TerminalColor;
-
-        let mut handler = TerminalHandler::new(80, 24);
-        handler.prev_placeholder = Some(PrevPlaceholder {
-            image_id: 42,
-            placement_id: 0,
-            row: 1,
-            col: 5,
-            id_msb: 0x10,
-            fg_color: TerminalColor::Custom(0, 0, 42),
-            underline_color: TerminalColor::Custom(0, 0, 0),
-        });
-
-        // All three diacritics — no inheritance needed.
-        let diacritics = PlaceholderDiacritics {
-            diacritic_count: 3,
-            row: 2,
-            col: 3,
-            id_msb: 0x20,
-        };
-
-        let (row, col, msb) = handler.resolve_placeholder_diacritics(
-            diacritics,
-            42,
-            0,
-            TerminalColor::Custom(0, 0, 42),
-            TerminalColor::Custom(0, 0, 0),
-        );
-
-        assert_eq!(row, 2);
-        assert_eq!(col, 3);
-        assert_eq!(msb, 0x20, "all diacritics present: use explicit msb");
+    /// The tile of an image a placeholder cell shows, read from the run that
+    /// covers the cell.
+    struct ShownTile {
+        /// The image the cell shows.
+        image_id: u64,
+        /// The tile row of the image.
+        row_in_image: u32,
+        /// The tile column of the image.
+        col_in_image: u32,
+        /// The placement id of the virtual placement the cell names.
+        placement_id: u32,
+        /// The instance of the virtual placement the cell names.
+        placement_instance: u64,
     }
 
-    // ── Coverage gap: handle_placeholder_char with invalid diacritics ─
-
-    #[test]
-    fn handle_placeholder_char_invalid_bytes_returns_early() {
-        let mut handler = TerminalHandler::new(80, 24);
-        // Send bytes that don't parse as valid placeholder diacritics
-        handler.handle_placeholder_char(&[0x00, 0x01, 0x02]);
-        // Should return early without crashing
+    /// The tile the placeholder cell at `(row, col)` of the visible window
+    /// shows, or `None` when no run covers it.
+    fn shown_tile(handler: &TerminalHandler, (row, col): (usize, usize)) -> Option<ShownTile> {
+        let window_start = handler.buffer.placement_window(0, 0).0;
+        let col = u32::try_from(col).ok()?;
+        placeholder_runs(handler)
+            .iter()
+            .find(|run| {
+                run.origin_row.rows_after(window_start) == Some(row)
+                    && run.origin_col <= col
+                    && col < run.origin_col + run.len
+            })
+            .map(|run| ShownTile {
+                image_id: run.image_id,
+                row_in_image: run.tile_row,
+                col_in_image: run.tile_col + (col - run.origin_col),
+                placement_id: handler
+                    .buffer
+                    .placements()
+                    .virtual_by_instance(run.virtual_instance)
+                    .map_or(0, |v| v.key.placement_id),
+                placement_instance: run.virtual_instance.get(),
+            })
     }
 
-    #[test]
-    fn handle_placeholder_char_no_virtual_placement_inserts_space() {
-        let mut handler = TerminalHandler::new(80, 24);
-        // Don't register any virtual placements
-
-        // Set foreground color to encode image_id=99
-        handler.current_format.colors.color =
-            freminal_common::colors::TerminalColor::Custom(0, 0, 99);
-        handler.current_format.colors.underline_color =
-            freminal_common::colors::TerminalColor::Custom(0, 0, 0);
-
-        // U+10EEEE = F4 8E BB AE (just the base, no diacritics = 0 diacritics)
-        let bytes: [u8; 4] = [0xF4, 0x8E, 0xBB, 0xAE];
-        handler.handle_placeholder_char(&bytes);
-
-        // Should have inserted a space (no matching virtual placement)
-        let rows = handler.buffer.rows();
-        if !rows.is_empty() && !rows[0].cells().is_empty() {
-            assert_eq!(
-                rows[0].cells()[0].tchar(),
-                &TChar::Space,
-                "no virtual placement → should insert a space"
-            );
-        }
+    /// The text of the cell at `(row, col)`, marks included.
+    fn cell_text(handler: &TerminalHandler, (row, col): (usize, usize)) -> String {
+        handler.buffer.rows()[row].cells()[col].into_utf8(handler.buffer.clusters())
     }
 
     /// Register a 2x2 RGBA virtual (`U=1`) placement for `image_id` / `placement_id`.
@@ -6244,6 +5588,46 @@ mod tests {
         });
     }
 
+    /// Text beside a placeholder is stored as it arrived; the placeholder is a
+    /// cell of its own holding its cluster, and nothing is stamped.
+    #[test]
+    fn text_around_a_placeholder_is_ordinary_text() {
+        let mut handler = TerminalHandler::new(80, 24);
+        register_virtual(&mut handler, 1, (2, 2));
+        set_placeholder_colors(&mut handler, TerminalColor::Custom(0, 0, 1));
+
+        handler.handle_data("X\u{10EEEE}\u{0305}\u{0305}Y".as_bytes());
+
+        assert_eq!(cell_text(&handler, (0, 0)), "X");
+        assert_eq!(cell_text(&handler, (0, 1)), "\u{10EEEE}\u{0305}\u{0305}");
+        assert_eq!(cell_text(&handler, (0, 2)), "Y");
+        assert_eq!(handler.buffer.cursor().pos.x, 3);
+        let runs = placeholder_runs(&handler);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            (runs[0].image_id, runs[0].origin_col, runs[0].len),
+            (1, 1, 1)
+        );
+        assert!(shown_tile(&handler, (0, 1)).is_some());
+        assert!(shown_tile(&handler, (0, 0)).is_none());
+        assert!(shown_tile(&handler, (0, 2)).is_none());
+    }
+
+    /// A placeholder with no virtual placement to name is stored as text and
+    /// draws nothing.
+    #[test]
+    fn a_placeholder_without_a_virtual_placement_is_stored_as_text() {
+        let mut handler = TerminalHandler::new(80, 24);
+        set_placeholder_colors(&mut handler, TerminalColor::Custom(0, 0, 99));
+
+        handler.handle_data("\u{10EEEE}\u{0305}\u{0305}".as_bytes());
+
+        assert_eq!(cell_text(&handler, (0, 0)), "\u{10EEEE}\u{0305}\u{0305}");
+        assert_eq!(handler.buffer.cursor().pos.x, 1);
+        assert!(placeholder_runs(&handler).is_empty());
+        assert!(shown_tile(&handler, (0, 0)).is_none());
+    }
+
     /// `CSI 38;5;42 m` + U+10EEEE decodes image id 42 (kitty spec): the cell
     /// keeps `PaletteIndex(42)` and is not resolved to theme RGB first.
     #[test]
@@ -6260,10 +5644,24 @@ mod tests {
         );
         handler.handle_data(&[0xF4, 0x8E, 0xBB, 0xAE]);
 
-        let placement = handler.buffer.rows()[0].cells()[0]
-            .image_placement()
-            .expect("placeholder cell must carry an image placement");
+        let placement =
+            shown_tile(&handler, (0, 0)).expect("the placeholder cell must show an image");
         assert_eq!(placement.image_id, 42);
+    }
+
+    /// `SGR 31` (a named colour) names image 1: the colours 30-37 and 90-97
+    /// are ids 0-15 in the order kitty numbers them.
+    #[test]
+    fn placeholder_with_a_named_foreground_decodes_image_id_one() {
+        let mut handler = TerminalHandler::new(80, 24);
+        register_virtual_2x2(&mut handler, 1, 0);
+
+        handler.handle_sgr(&SelectGraphicRendition::Foreground(TerminalColor::Red));
+        handler.handle_data(&[0xF4, 0x8E, 0xBB, 0xAE]);
+
+        let placement =
+            shown_tile(&handler, (0, 0)).expect("the placeholder cell must show an image");
+        assert_eq!(placement.image_id, 1);
     }
 
     /// `CSI 58;5;7 m` gives placement id 7 (resolved against the registered
@@ -6281,11 +5679,10 @@ mod tests {
         ));
         handler.handle_data(&[0xF4, 0x8E, 0xBB, 0xAE]);
 
-        let placement = handler.buffer.rows()[0].cells()[0]
-            .image_placement()
-            .expect("placeholder cell must carry an image placement");
+        let placement =
+            shown_tile(&handler, (0, 0)).expect("the placeholder cell must show an image");
         assert_eq!(placement.image_id, 42);
-        assert_eq!(placement.placement_id, Some(7));
+        assert_eq!(placement.placement_id, 7);
     }
 
     /// An OSC 4 override of the palette entry must not change the decoded id.
@@ -6300,21 +5697,17 @@ mod tests {
         ));
         handler.handle_data(&[0xF4, 0x8E, 0xBB, 0xAE]);
 
-        let placement = handler.buffer.rows()[0].cells()[0]
-            .image_placement()
-            .expect("placeholder cell must carry an image placement");
+        let placement =
+            shown_tile(&handler, (0, 0)).expect("the placeholder cell must show an image");
         assert_eq!(placement.image_id, 42);
     }
 
     /// A placeholder followed by three diacritics that are each four bytes in
-    /// UTF-8 is sixteen bytes, longer than a `Utf8` cell holds inline. It must
-    /// still be recognised as a placeholder and stamp its image.
+    /// UTF-8 is sixteen bytes, longer than a `Utf8` cell holds inline. It is
+    /// stored as one cell and still resolves to its image.
     #[test]
-    fn placeholder_with_three_four_byte_diacritics_stamps_its_image() {
+    fn placeholder_with_three_four_byte_diacritics_shows_its_image() {
         use freminal_common::buffer_states::cluster_table::ClusterTable;
-        use freminal_common::buffer_states::unicode_placeholder::{
-            VirtualPlacement, parse_placeholder_diacritics,
-        };
 
         // U+1D242, U+1D243 and U+1D244 are in the diacritic table and encode
         // to four bytes each.
@@ -6324,143 +5717,103 @@ mod tests {
         assert_eq!(parsed.len(), 1, "the placeholder is a single grapheme");
         assert!(matches!(parsed[0], TChar::Cluster(_)));
 
-        let diacritics = parse_placeholder_diacritics(text.as_bytes()).unwrap();
-        assert_eq!(diacritics.diacritic_count, 3);
-        let full_image_id = 1u64 | (u64::from(diacritics.id_msb) << 24);
-
+        // The third mark is the image id's high byte; the resolver names the
+        // image the whole cluster stands for.
         let mut handler = TerminalHandler::new(80, 24);
-        handler.active_virtual_placements_mut().insert(
-            (full_image_id, 0),
-            VirtualPlacement {
-                image_id: full_image_id,
-                placement_id: 0,
-                rows: 2,
-                cols: 2,
-                placement_instance: 7,
-            },
-        );
-        handler.current_format.colors.color =
-            freminal_common::colors::TerminalColor::Custom(0, 0, 1);
-        handler.current_format.colors.underline_color =
-            freminal_common::colors::TerminalColor::Custom(0, 0, 0);
+        let image_id = {
+            use freminal_common::buffer_states::unicode_placeholder::{
+                PlaceholderCellInput, resolve_placeholder_row,
+            };
+            let fg = TerminalColor::Custom(0, 0, 1);
+            let underline = TerminalColor::DefaultUnderlineColor;
+            let resolved = resolve_placeholder_row(std::iter::once((
+                0,
+                Some(PlaceholderCellInput {
+                    text,
+                    fg: &fg,
+                    underline: &underline,
+                }),
+            )));
+            assert_eq!(resolved.len(), 1, "the cluster resolves");
+            resolved[0].image_id
+        };
+        let instance = register_virtual(&mut handler, image_id, (2, 2));
+        set_placeholder_colors(&mut handler, TerminalColor::Custom(0, 0, 1));
 
         handler.handle_data(text.as_bytes());
 
-        let cell = &handler.buffer.rows()[0].cells()[0];
-        let placement = cell
-            .image_placement()
-            .expect("a 16-byte placeholder must stamp its image");
-        assert_eq!(placement.image_id, full_image_id);
-        assert_eq!(placement.row_in_image, usize::from(diacritics.row));
-        assert_eq!(placement.col_in_image, usize::from(diacritics.col));
-        assert_eq!(placement.placement_instance, 7);
+        assert_eq!(cell_text(&handler, (0, 0)), text);
+        assert_eq!(handler.buffer.cursor().pos.x, 1);
+        let placement =
+            shown_tile(&handler, (0, 0)).expect("a 16-byte placeholder must show its image");
+        assert_eq!(placement.image_id, image_id);
+        assert_eq!(placement.placement_instance, instance);
     }
 
     /// A handler with a virtual placement for image 1 and the colours that
     /// encode it, ready for placeholder text.
     fn handler_with_virtual_placement() -> TerminalHandler {
-        use freminal_common::buffer_states::unicode_placeholder::VirtualPlacement;
-
         let mut handler = TerminalHandler::new(80, 24);
-        handler.active_virtual_placements_mut().insert(
-            (1, 0),
-            VirtualPlacement {
-                image_id: 1,
-                placement_id: 0,
-                rows: 4,
-                cols: 4,
-                placement_instance: 3,
-            },
-        );
-        handler.current_format.colors.color =
-            freminal_common::colors::TerminalColor::Custom(0, 0, 1);
-        handler.current_format.colors.underline_color =
-            freminal_common::colors::TerminalColor::Custom(0, 0, 0);
+        register_virtual(&mut handler, 1, (4, 4));
+        set_placeholder_colors(&mut handler, TerminalColor::Custom(0, 0, 1));
         handler
     }
 
-    /// A diacritic that arrives after its placeholder was placed attaches to
-    /// the placeholder's image cell, which an attach leaves untouched: the
-    /// image keeps the row and column it was stamped with, the cursor stays
-    /// put, and the next placeholder still inherits from the one before.
+    /// A diacritic that arrives in a later chunk attaches to the placeholder
+    /// cell and changes its tile: the cell grows by the mark and the cursor
+    /// stays put. The next bare placeholder continues from the changed tile.
     #[test]
-    fn a_later_diacritic_does_not_restamp_a_placeholder_cell() {
-        use freminal_common::buffer_states::unicode_placeholder::parse_placeholder_diacritics;
+    fn a_later_diacritic_attaches_to_a_placeholder_cell_and_changes_its_tile() {
+        let mut handler = handler_with_virtual_placement();
+        handler.handle_data("\u{10EEEE}\u{0305}".as_bytes());
+        let before = shown_tile(&handler, (0, 0)).expect("the placeholder shows an image");
+        assert_eq!((before.row_in_image, before.col_in_image), (0, 0));
+        assert_eq!(handler.buffer.cursor().pos.x, 1);
 
-        // Row 0 diacritic, then a different row's diacritic arriving later.
-        let first = "\u{10EEEE}\u{0305}";
-        let later = "\u{030D}";
-        let first_row = parse_placeholder_diacritics(first.as_bytes()).unwrap().row;
-        let later_row = parse_placeholder_diacritics(format!("\u{10EEEE}{later}").as_bytes())
-            .unwrap()
-            .row;
-        assert_ne!(
-            first_row, later_row,
-            "the diacritics must differ in meaning"
+        // U+030D is table index 1: with the row mark already present it is
+        // the column.
+        handler.handle_data("\u{030D}".as_bytes());
+
+        assert_eq!(handler.buffer.rows()[0].cells().len(), 1);
+        assert_eq!(cell_text(&handler, (0, 0)), "\u{10EEEE}\u{0305}\u{030D}");
+        assert_eq!(handler.buffer.cursor().pos.x, 1);
+        let after = shown_tile(&handler, (0, 0)).expect("the placeholder still shows an image");
+        assert_eq!(
+            (after.row_in_image, after.col_in_image),
+            (0, 1),
+            "the attached mark is the column"
         );
 
-        let mut handler = handler_with_virtual_placement();
-        handler.handle_data(first.as_bytes());
-        let stamped = handler.buffer.rows()[0].cells()[0]
-            .image_placement()
-            .expect("the placeholder is an image cell")
-            .clone();
-        assert_eq!(handler.buffer.cursor().pos.x, 1);
-
-        handler.handle_data(later.as_bytes());
-
-        let cells = handler.buffer.rows()[0].cells();
-        assert_eq!(cells.len(), 1, "the diacritic made no cell of its own");
-        let after = cells[0]
-            .image_placement()
-            .expect("the cell is still an image cell");
-        assert_eq!(after.row_in_image, stamped.row_in_image);
-        assert_eq!(after.col_in_image, stamped.col_in_image);
-        assert_eq!(after.image_id, stamped.image_id);
-        assert_eq!(cells[0].tchar(), &TChar::Space, "its text is untouched");
-        assert_eq!(handler.buffer.cursor().pos.x, 1);
-
-        // The next placeholder, with no diacritics, inherits from the first.
+        // The next placeholder, with no marks, continues from the cell to its
+        // left: same row, next column.
         handler.handle_data("\u{10EEEE}".as_bytes());
-        let cells = handler.buffer.rows()[0].cells();
-        let next = cells[1]
-            .image_placement()
-            .expect("the second placeholder is an image cell");
-        assert_eq!(next.row_in_image, usize::from(first_row));
-        assert_eq!(next.col_in_image, 1);
+        let next = shown_tile(&handler, (0, 1)).expect("the second placeholder shows an image");
+        assert_eq!((next.row_in_image, next.col_in_image), (0, 2));
+        let runs = placeholder_runs(&handler);
+        assert_eq!(runs.len(), 1, "the two cells are one run");
+        assert_eq!(
+            (runs[0].origin_col, runs[0].len, runs[0].tile_col),
+            (0, 2, 1)
+        );
     }
 
-    /// A diacritic dropped because its placeholder cell holds an image drew
-    /// nothing, so REP must keep repeating what it repeated before it and
-    /// never the dropped text.
+    /// REP repeats the placeholder as the cell now holds it, a late diacritic
+    /// included.
     #[test]
-    fn rep_after_a_dropped_attach_repeats_the_last_drawn_character() {
+    fn rep_after_a_late_diacritic_repeats_the_placeholder_with_its_marks() {
         let mut handler = handler_with_virtual_placement();
         handler.handle_data(b"a");
         handler.handle_data("\u{10EEEE}\u{0305}".as_bytes());
-        assert!(
-            handler.buffer.rows()[0].cells()[1]
-                .image_placement()
-                .is_some(),
-            "the placeholder is an image cell"
-        );
-        let before = handler.last_graphic_char;
-        assert!(before.is_some(), "REP has the 'a' to repeat");
-
         handler.handle_data("\u{030D}".as_bytes());
-        assert_eq!(handler.last_graphic_char, before, "nothing was drawn");
+        let placeholder = cell_text(&handler, (0, 1));
+        assert_eq!(placeholder, "\u{10EEEE}\u{0305}\u{030D}");
 
         handler.handle_repeat_character(3);
-        let buffer = &handler.buffer;
-        let texts: Vec<String> = buffer.rows()[0]
-            .cells()
-            .iter()
-            .map(|cell| cell.into_utf8(buffer.clusters()))
-            .collect();
-        assert_eq!(texts.len(), 5, "the placeholder cell and three repeats");
+        let texts: Vec<String> = (0..5).map(|col| cell_text(&handler, (0, col))).collect();
+        assert_eq!(texts[0], "a");
         assert!(
-            texts[2..].iter().all(|text| text == "a"),
-            "REP repeats the 'a': {texts:?}"
+            texts[1..].iter().all(|text| *text == placeholder),
+            "REP repeats the placeholder cluster: {texts:?}"
         );
     }
 

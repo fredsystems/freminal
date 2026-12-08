@@ -934,10 +934,10 @@ mod wasted_work_tests {
 /// what `HeadlessRenderer` drives. There is consequently no "clear
 /// happened" vs "clear was skipped" distinction this harness can even
 /// pose, let alone assert on. Confirming that would require instrumenting
-/// `freminal-windowing`, which is out of scope here. Separately,
-/// `HeadlessRenderer::draw_frame` (`headless.rs`) hardcodes `bg_opacity` to
-/// `1.0` and exposes no way to vary it from `SyntheticFrame` -- the knob
-/// the reproduction needs is therefore not available either.
+/// `freminal-windowing`, which is out of scope here. (The opacity knob the
+/// reproduction needs does exist: `SyntheticFrame::with_opacity_percent`
+/// sets the pane's `background_opacity`, and the translucent-fill tests
+/// use it. The missing half is the clear.)
 #[cfg(test)]
 mod present_region_scissor_tests {
     use super::super::headless::{CursorPresence, SyntheticFrame};
@@ -1065,7 +1065,7 @@ mod present_region_scissor_tests {
 ///
 /// Read the module doc above `present_region_scissor_tests` before reading
 /// this: this harness drives [`HeadlessRenderer`] directly and issues no
-/// `glClear` anywhere, and `bg_opacity` is hardcoded to `1.0`. That is why
+/// `glClear` anywhere. That is why
 /// the test below is built the way it is, rather than actually invoking
 /// two different `PaneFrameDamage` variants (there is nothing in this
 /// renderer that reads that type at all -- it lives in `widget.rs` and
@@ -1828,19 +1828,18 @@ mod decscnm_pixel_tests {
     }
 }
 
-/// With `background_opacity < 1` a cell
-/// background must blend with the window behind the pane exactly once.
+/// With `background_opacity < 1` only the pane's default background follows
+/// the opacity (a default-background cell emits no instance, so what shows is
+/// the base fill or the panel beneath); every other cell background is drawn
+/// opaque.
 ///
-/// * Normal video draws no base fill, so explicit backgrounds are the colour at
-///   the pane's opacity.
-/// * DECSCNM below full opacity draws no foreground base fill either (it would
-///   sit under every translucent cell and composite with it twice): the cells
-///   draw their own backgrounds over the panel, and the sub-cell remainder is
-///   not reversed. At full opacity the fill is kept.
-/// * **Characterisation:** an OSC 11 override still draws its base fill, so an
-///   explicit background over it is composited twice. That is a known limitation
-///   (fixing it needs blend/stencil control in `gl_facade` or a per-cell base
-///   fill); its test pins today's values so a fix cannot land silently.
+/// * Normal video draws no base fill. A default cell shows what lies beneath
+///   the pane; an explicit background is the colour itself, alpha 1.
+/// * DECSCNM draws the foreground as its base fill at every opacity, the
+///   sub-cell remainder included: a default cell shows it at the opacity and
+///   an explicit background is opaque over it.
+/// * An OSC 11 override draws its base fill at the opacity; an explicit
+///   background over it replaces it (it is not composited a second time).
 #[cfg(test)]
 mod translucent_base_fill_pixel_tests {
     use super::super::headless::{CursorPresence, EXPLICIT_BACKGROUND, SyntheticFrame};
@@ -1878,14 +1877,18 @@ mod translucent_base_fill_pixel_tests {
 
     /// The premultiplied RGBA8 a colour drawn at `OPACITY_PERCENT` over a
     /// transparent framebuffer reads back as.
-    fn translucent((r, g, b): (u8, u8, u8)) -> [u8; 4] {
-        let scale =
-            |c: u8| u8::try_from((u32::from(c) * u32::from(OPACITY_PERCENT) + 50) / 100).unwrap();
+    fn translucent(rgb: (u8, u8, u8)) -> [u8; 4] {
+        translucent_at(OPACITY_PERCENT, rgb)
+    }
+
+    /// [`translucent`] at an explicit opacity percentage.
+    fn translucent_at(percent: u8, (r, g, b): (u8, u8, u8)) -> [u8; 4] {
+        let scale = |c: u8| u8::try_from((u32::from(c) * u32::from(percent) + 50) / 100).unwrap();
         [
             scale(r),
             scale(g),
             scale(b),
-            u8::try_from((255 * u32::from(OPACITY_PERCENT) + 50) / 100).unwrap(),
+            u8::try_from((255 * u32::from(percent) + 50) / 100).unwrap(),
         ]
     }
 
@@ -1921,29 +1924,36 @@ mod translucent_base_fill_pixel_tests {
         assert!(close, "{what}: expected {expected:?} (+-1), got {actual:?}");
     }
 
+    /// The colour `explicit_rgb` as the opaque pixel it must read back as.
+    fn opaque_explicit() -> [u8; 4] {
+        let (r, g, b) = explicit_rgb();
+        [r, g, b, 255]
+    }
+
     /// The reference: in normal video there is no base fill, the explicit
-    /// cell is the colour at the pane's opacity, and a default cell is
-    /// untouched.
+    /// cell is the colour itself, fully opaque despite the pane's opacity,
+    /// and a default cell is untouched.
     #[test]
-    fn an_explicit_background_in_normal_video_is_the_colour_at_the_panes_opacity() {
+    fn an_explicit_background_in_normal_video_is_opaque() {
         let f = frame().with_explicit_background_cell(CELL.0, CELL.1);
         let Some(captured) = super::tests::capture_or_skip(&f, "translucent-normal") else {
             return;
         };
 
-        assert_close(
+        assert_eq!(
             pixel_at(&captured, CELL),
-            translucent(explicit_rgb()),
-            "explicit cell",
+            opaque_explicit(),
+            "explicit cell"
         );
         assert_eq!(pixel_at(&captured, (0, 0)), [0, 0, 0, 0], "default cell");
     }
 
     /// Under DECSCNM every cell swaps its colours, so an SGR 7 cell over an
     /// explicit background shows that background (the double reversal). Below
-    /// full opacity each cell blends with the panel alone.
+    /// full opacity the explicit cell is opaque and a default cell is the
+    /// reversed default background at the pane's opacity (the base fill).
     #[test]
-    fn an_explicit_background_under_decscnm_blends_with_the_panel_only() {
+    fn an_explicit_background_under_decscnm_is_opaque() {
         let f = decscnm_frame()
             .with_reversed_cell(CELL.0, CELL.1)
             .with_explicit_background_cell(CELL.0, CELL.1);
@@ -1958,7 +1968,7 @@ mod translucent_base_fill_pixel_tests {
     /// cursor-only arm must produce the cells and the (absent) base fill
     /// exactly as the full draw does.
     #[test]
-    fn a_decscnm_cursor_only_redraw_blends_with_the_panel_only() {
+    fn a_decscnm_cursor_only_redraw_draws_the_same_cells() {
         let f = decscnm_frame()
             .with_reversed_cell(CELL.0, CELL.1)
             .with_explicit_background_cell(CELL.0, CELL.1);
@@ -1979,30 +1989,35 @@ mod translucent_base_fill_pixel_tests {
     }
 
     /// The pixels of [`decscnm_frame`] with an SGR 7 cell and an explicit
-    /// background cell at [`CELL`]: every cell is the translucent colour it
-    /// draws, nothing is composited twice, and the remainder is not reversed.
+    /// background cell at [`CELL`]: a default cell is the translucent
+    /// reversed default background, the explicit cell is its colour at full
+    /// alpha, and the remainder is reversed with the cells (the same
+    /// translucent colour as a default cell).
     fn assert_decscnm_cells(captured: &PixelFrame) {
         assert_close(
             pixel_at(captured, (0, 0)),
             translucent(CATPPUCCIN_MOCHA.foreground),
             "a default cell is the reversed default background at the opacity",
         );
-        assert_close(
-            pixel_at(captured, CELL),
-            translucent(explicit_rgb()),
-            "the explicit background blends with the panel only",
-        );
         assert_eq!(
-            captured.pixel(captured.width - 1, captured.height - 1),
-            Some([0, 0, 0, 0]),
-            "the sub-cell remainder is not reversed below full opacity"
+            pixel_at(captured, CELL),
+            opaque_explicit(),
+            "the explicit background is opaque"
+        );
+        assert_close(
+            captured
+                .pixel(captured.width - 1, captured.height - 1)
+                .expect("pixel inside the frame"),
+            translucent(CATPPUCCIN_MOCHA.foreground),
+            "the sub-cell remainder is reversed with the cells below full opacity",
         );
     }
 
-    /// SGR 7 under DECSCNM draws the default background, which is what lies
-    /// beneath the pane below full opacity, so the cell shows the panel.
+    /// SGR 7 under DECSCNM resolves to the normal-video default background,
+    /// which is not the pane's default while DECSCNM is set, so below full
+    /// opacity the cell is drawn opaque (not translucent, not the panel).
     #[test]
-    fn a_double_reversed_cell_shows_the_panel_below_full_opacity() {
+    fn a_double_reversed_cell_is_the_opaque_default_background_below_full_opacity() {
         let f = frame()
             .with_screen_inversion(ScreenInversion::Reversed)
             .with_reversed_cell(CELL.0, CELL.1);
@@ -2011,7 +2026,8 @@ mod translucent_base_fill_pixel_tests {
             return;
         };
 
-        assert_eq!(pixel_at(&captured, CELL), [0, 0, 0, 0]);
+        let (r, g, b) = CATPPUCCIN_MOCHA.background;
+        assert_eq!(pixel_at(&captured, CELL), [r, g, b, 255]);
         assert_close(
             pixel_at(&captured, (0, 0)),
             translucent(CATPPUCCIN_MOCHA.foreground),
@@ -2040,8 +2056,8 @@ mod translucent_base_fill_pixel_tests {
 
     /// R17: the blend state follows each drawn frame. An opaque first frame
     /// (an OSC 11 fill) and a translucent second frame inside a scissor: the
-    /// second frame's cell composites over the first frame's pixels, and
-    /// nothing outside the scissor changes.
+    /// second frame's translucent fill composites over the first
+    /// frame's pixels, and nothing outside the scissor changes.
     #[test]
     fn a_translucent_second_frame_blends_over_an_opaque_first_frame() {
         const SCISSOR_CELL: (usize, usize) = (14, 2);
@@ -2049,7 +2065,9 @@ mod translucent_base_fill_pixel_tests {
         let first = SyntheticFrame::new(COLS, ROWS)
             .with_cursor(CursorPresence::Hidden)
             .with_base_fill(Some(FILL));
-        let second = frame().with_explicit_background_cell(SCISSOR_CELL.0, SCISSOR_CELL.1);
+        // Under DECSCNM below full opacity the base fill is the reversed
+        // default background at the pane's opacity, so it is translucent.
+        let second = frame().with_screen_inversion(ScreenInversion::Reversed);
         let Some(probe) = super::tests::capture_or_skip(&first, "translucent-second-frame") else {
             return;
         };
@@ -2065,8 +2083,8 @@ mod translucent_base_fill_pixel_tests {
         assert_eq!(pixel_at(&before, SCISSOR_CELL), fill, "premise");
         assert_close(
             pixel_at(&after, SCISSOR_CELL),
-            over(translucent(explicit_rgb()), fill),
-            "inside the scissor the translucent cell blends with the first frame",
+            over(translucent(CATPPUCCIN_MOCHA.foreground), fill),
+            "inside the scissor the translucent fill blends with the first frame",
         );
         let ix0 = u32::try_from(sx).unwrap();
         for y in 0..h {
@@ -2081,9 +2099,11 @@ mod translucent_base_fill_pixel_tests {
     }
 
     /// The same through the OSC 11 override: an explicit background over an
-    /// overridden default background.
+    /// overridden default background replaces it (exactly the explicit
+    /// colour at full alpha, no tint from the fill) while a default cell
+    /// shows the override at the pane's opacity.
     #[test]
-    fn an_explicit_background_over_an_osc_11_override_is_composited_over_it() {
+    fn an_explicit_background_over_an_osc_11_override_replaces_it() {
         let f = frame()
             .with_base_fill(Some([10, 200, 30]))
             .with_explicit_background_cell(CELL.0, CELL.1);
@@ -2097,11 +2117,44 @@ mod translucent_base_fill_pixel_tests {
             fill,
             "a default cell shows the override at the opacity",
         );
-        assert_close(
+        assert_eq!(
             pixel_at(&captured, CELL),
-            over(translucent(explicit_rgb()), fill),
-            "B9: today the explicit background also blends with the OSC 11 fill",
+            opaque_explicit(),
+            "the explicit background is opaque over the OSC 11 fill"
         );
+    }
+
+    /// Several opacities leave an explicit background exactly the same
+    /// pixel, and a default cell follows the opacity, under every kind of
+    /// pane default (none, an OSC 11 override).
+    #[test]
+    fn an_explicit_background_does_not_depend_on_the_opacity() {
+        for opacity_percent in [10_u8, 50, 99] {
+            for fill in [None, Some([10_u8, 200, 30])] {
+                let f = frame()
+                    .with_opacity_percent(opacity_percent)
+                    .with_base_fill(fill)
+                    .with_explicit_background_cell(CELL.0, CELL.1);
+                let Some(captured) =
+                    super::tests::capture_or_skip(&f, "translucent-opacity-independent")
+                else {
+                    return;
+                };
+                assert_eq!(
+                    pixel_at(&captured, CELL),
+                    opaque_explicit(),
+                    "explicit cell at {opacity_percent}% over {fill:?}"
+                );
+                let expected_default = fill.map_or([0, 0, 0, 0], |rgb| {
+                    translucent_at(opacity_percent, rgb.into())
+                });
+                assert_close(
+                    pixel_at(&captured, (0, 0)),
+                    expected_default,
+                    "a default cell follows the opacity",
+                );
+            }
+        }
     }
 
     /// Opaque panes are unaffected: with opacity 1 an explicit cell covers
@@ -2119,5 +2172,598 @@ mod translucent_base_fill_pixel_tests {
 
         let (r, g, b) = explicit_rgb();
         assert_eq!(pixel_at(&captured, CELL), [r, g, b, 255]);
+    }
+}
+
+#[cfg(test)]
+mod image_layer_pixel_tests {
+    use super::super::headless::{
+        CursorPresence, EXPLICIT_BACKGROUND, SyntheticFrame, SyntheticImage,
+    };
+    use super::{PixelFrame, capture, capture_cursor_only_over_cleared_framebuffer};
+    use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors};
+    use freminal_common::themes::CATPPUCCIN_MOCHA;
+
+    const COLS: usize = 6;
+    const ROWS: usize = 3;
+    /// The cell holding the explicit background, and the default-background
+    /// cell to its right.
+    const EXPLICIT_CELL: (usize, usize) = (2, 1);
+    const DEFAULT_CELL: (usize, usize) = (3, 1);
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    const BELOW_BACKGROUND: i32 = i32::MIN;
+    const BELOW_TEXT: i32 = -1;
+    const ABOVE_TEXT: i32 = 0;
+
+    fn base() -> SyntheticFrame {
+        SyntheticFrame::new(COLS, ROWS)
+            .with_cursor(CursorPresence::Hidden)
+            .with_explicit_background_cell(EXPLICIT_CELL.0, EXPLICIT_CELL.1)
+    }
+
+    /// An image of `rgba` at `z` over the explicit cell and the default cell
+    /// beside it.
+    fn over_both_cells(z_index: i32, rgba: [u8; 4]) -> SyntheticImage {
+        SyntheticImage::stretched(z_index, EXPLICIT_CELL, (2, 1), rgba)
+    }
+
+    fn cell_size(frame: &PixelFrame) -> (u32, u32) {
+        (
+            frame.width / u32::try_from(COLS).unwrap(),
+            frame.height / u32::try_from(ROWS).unwrap(),
+        )
+    }
+
+    /// The top-left pixel of `cell`, which no glyph reaches.
+    fn corner(frame: &PixelFrame, (col, row): (usize, usize)) -> (u32, u32) {
+        let (cw, ch) = cell_size(frame);
+        (
+            u32::try_from(col).unwrap() * cw,
+            u32::try_from(row).unwrap() * ch,
+        )
+    }
+
+    fn corner_pixel(frame: &PixelFrame, cell: (usize, usize)) -> [u8; 4] {
+        let (x, y) = corner(frame, cell);
+        frame.pixel(x, y).expect("pixel inside the frame")
+    }
+
+    /// The pixels of `cell` that `bare` (the frame without images) draws as
+    /// fully opaque, glyph pixels over a default background, with what they
+    /// read.
+    fn opaque_glyph_pixels(bare: &PixelFrame, cell: (usize, usize)) -> Vec<(u32, u32, [u8; 4])> {
+        let (cw, ch) = cell_size(bare);
+        let (x0, y0) = corner(bare, cell);
+        let mut found = Vec::new();
+        for y in y0..y0 + ch {
+            for x in x0..x0 + cw {
+                let px = bare.pixel(x, y).expect("pixel inside the frame");
+                if px[3] == 255 {
+                    found.push((x, y, px));
+                }
+            }
+        }
+        found
+    }
+
+    fn explicit_background() -> [u8; 4] {
+        let (r, g, b) = ResolvedColors::resolve(
+            &CATPPUCCIN_MOCHA,
+            &ColorPalette::default(),
+            &DynamicColorOverrides::default(),
+        )
+        .rgb(EXPLICIT_BACKGROUND);
+        [r, g, b, 255]
+    }
+
+    /// An image under the text covers a default background and an explicit
+    /// one, and the text is drawn over it.
+    #[test]
+    fn an_image_below_text_covers_backgrounds_and_sits_under_the_glyphs() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "image-below-text-bare") else {
+            return;
+        };
+        let with = capture(&base().with_image(over_both_cells(BELOW_TEXT, RED))).expect("capture");
+
+        assert_eq!(
+            corner_pixel(&bare, EXPLICIT_CELL),
+            explicit_background(),
+            "premise: the explicit cell shows its background"
+        );
+        assert_eq!(corner_pixel(&bare, DEFAULT_CELL), [0, 0, 0, 0], "premise");
+        for cell in [EXPLICIT_CELL, DEFAULT_CELL] {
+            assert_eq!(
+                corner_pixel(&with, cell),
+                RED,
+                "the image covers the {cell:?} cell's background"
+            );
+        }
+
+        for cell in [EXPLICIT_CELL, DEFAULT_CELL] {
+            let glyphs = opaque_glyph_pixels(&bare, cell);
+            let text: Vec<_> = glyphs
+                .iter()
+                .filter(|(_, _, px)| *px != explicit_background())
+                .collect();
+            assert!(
+                !text.is_empty(),
+                "premise: the {cell:?} cell has text pixels"
+            );
+            for &&(x, y, px) in &text {
+                assert_ne!(px, RED, "premise: the text is not red");
+                assert_eq!(
+                    with.pixel(x, y),
+                    Some(px),
+                    "the glyph pixel ({x}, {y}) of the {cell:?} cell is drawn over the image"
+                );
+            }
+        }
+    }
+
+    /// An image over the text covers the glyphs.
+    #[test]
+    fn an_image_above_text_covers_the_glyphs() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "image-above-text-bare") else {
+            return;
+        };
+        let with = capture(&base().with_image(over_both_cells(ABOVE_TEXT, RED))).expect("capture");
+
+        for cell in [EXPLICIT_CELL, DEFAULT_CELL] {
+            assert_eq!(corner_pixel(&with, cell), RED, "the {cell:?} cell's corner");
+            let glyphs = opaque_glyph_pixels(&bare, cell);
+            assert!(
+                !glyphs.is_empty(),
+                "premise: the {cell:?} cell has glyph pixels"
+            );
+            for (x, y, px) in glyphs {
+                assert_ne!(px, RED, "premise: the pixel is not red");
+                assert_eq!(
+                    with.pixel(x, y),
+                    Some(RED),
+                    "the glyph pixel ({x}, {y}) of the {cell:?} cell is covered"
+                );
+            }
+        }
+    }
+
+    /// An image under the backgrounds is hidden by an explicit background and
+    /// shows where the background is the default, with the glyphs over it.
+    #[test]
+    fn an_image_below_the_backgrounds_shows_only_under_default_backgrounds() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "image-below-background-bare")
+        else {
+            return;
+        };
+        let with =
+            capture(&base().with_image(over_both_cells(BELOW_BACKGROUND, RED))).expect("capture");
+
+        assert_eq!(
+            corner_pixel(&with, EXPLICIT_CELL),
+            explicit_background(),
+            "the explicit background hides the image"
+        );
+        assert_eq!(
+            corner_pixel(&with, DEFAULT_CELL),
+            RED,
+            "a default background shows the image"
+        );
+
+        let glyphs = opaque_glyph_pixels(&bare, DEFAULT_CELL);
+        assert!(
+            !glyphs.is_empty(),
+            "premise: the default cell has glyph pixels"
+        );
+        for (x, y, px) in glyphs {
+            assert_eq!(
+                with.pixel(x, y),
+                Some(px),
+                "the glyph pixel ({x}, {y}) is drawn over the image"
+            );
+        }
+    }
+
+    /// Below full opacity the same holds: an explicit background is opaque, so
+    /// it hides an image under the backgrounds completely (the image does not
+    /// show through it), while a default background still shows the image.
+    #[test]
+    fn an_image_below_the_backgrounds_is_hidden_by_an_opaque_explicit_background() {
+        let frame = base()
+            .with_opacity_percent(50)
+            .with_image(over_both_cells(BELOW_BACKGROUND, RED));
+        let Some(with) = super::tests::capture_or_skip(&frame, "image-below-background-50") else {
+            return;
+        };
+
+        assert_eq!(
+            corner_pixel(&with, EXPLICIT_CELL),
+            explicit_background(),
+            "the opaque explicit background hides the image"
+        );
+        assert_eq!(
+            corner_pixel(&with, DEFAULT_CELL),
+            RED,
+            "a default background shows the image"
+        );
+    }
+
+    /// Images of all three layers stack in order where they overlap: over the
+    /// default cell the one above the text wins, and a cursor-only frame
+    /// redrawn over a cleared framebuffer draws exactly the full frame.
+    #[test]
+    fn all_three_layers_stack_and_a_cursor_only_frame_draws_them_alike() {
+        let frame = base()
+            .with_image(over_both_cells(BELOW_BACKGROUND, RED))
+            .with_image(SyntheticImage::stretched(BELOW_TEXT, (0, 0), (1, 1), GREEN))
+            .with_image(SyntheticImage::stretched(
+                ABOVE_TEXT,
+                DEFAULT_CELL,
+                (1, 1),
+                BLUE,
+            ));
+        let Some(full) = super::tests::capture_or_skip(&frame, "image-layers-full") else {
+            return;
+        };
+        let redrawn = capture_cursor_only_over_cleared_framebuffer(&frame).expect("capture");
+
+        assert_eq!(corner_pixel(&full, EXPLICIT_CELL), explicit_background());
+        assert_eq!(corner_pixel(&full, (0, 0)), GREEN);
+        assert_eq!(corner_pixel(&full, DEFAULT_CELL), BLUE);
+        assert_eq!(
+            full.differing_pixels(&redrawn, 0),
+            Some(0),
+            "the cursor-only frame must draw every layer as the full frame does"
+        );
+    }
+}
+
+/// A native-size image is drawn at its own pixel size, and the cells the
+/// terminal says it covers are the cells that pixel rectangle lies in, after a
+/// change of the cell size.
+///
+/// Each case drives a real emulator: an image is displayed on cells of one
+/// size, the cells change to the harness's cell size, and the placement the
+/// emulator then publishes (its extent) is what the frame is drawn from.
+#[cfg(test)]
+mod native_image_cell_size_pixel_tests {
+    use freminal_terminal_emulator::ImageSizeMode;
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+
+    use super::super::headless::{CursorPresence, SyntheticFrame, SyntheticImage};
+    use super::{PixelFrame, capture};
+
+    const COLS: usize = 10;
+    const ROWS: usize = 8;
+    /// The cell the image's top-left sits in.
+    const ORIGIN: (usize, usize) = (1, 1);
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const ABOVE_TEXT: i32 = 0;
+
+    fn base() -> SyntheticFrame {
+        SyntheticFrame::new(COLS, ROWS).with_cursor(CursorPresence::Hidden)
+    }
+
+    fn cell_of(bare: &PixelFrame) -> (u32, u32) {
+        (
+            bare.width / u32::try_from(COLS).unwrap(),
+            bare.height / u32::try_from(ROWS).unwrap(),
+        )
+    }
+
+    /// `bytes` zero bytes, base64 encoded.
+    fn base64_zeros(bytes: usize) -> String {
+        let tail = match bytes % 3 {
+            0 => "",
+            1 => "AA==",
+            _ => "AAA=",
+        };
+        format!("{}{tail}", "AAAA".repeat(bytes / 3))
+    }
+
+    /// The `(cols, rows)` a terminal that placed an image of `image_px` pixels
+    /// (with `keys` added to the put) on cells of `old_cell` pixels has for it
+    /// after the cells become `new_cell`, and the same before.
+    fn extents(
+        image_px: (u32, u32),
+        keys: &str,
+        old_cell: (u32, u32),
+        new_cell: (u32, u32),
+    ) -> ((u32, u32), (u32, u32)) {
+        let to_usize = |n: u32| usize::try_from(n).unwrap();
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(COLS, ROWS, to_usize(old_cell.0), to_usize(old_cell.1));
+        // The put starts at the cursor: move it to the origin cell.
+        emu.handle_incoming_data(format!("\x1b[{};{}H", ORIGIN.1 + 1, ORIGIN.0 + 1).as_bytes());
+        let payload = base64_zeros(to_usize(image_px.0) * to_usize(image_px.1) * 4);
+        let put = format!(
+            "\x1b_Ga=T,f=32,s={},v={},i=1,q=2{keys};{payload}\x1b\\",
+            image_px.0, image_px.1
+        );
+        emu.handle_incoming_data(put.as_bytes());
+
+        let extent = |emu: &mut TerminalEmulator| {
+            let snap = emu.build_snapshot();
+            let placements = snap.image_placements();
+            assert_eq!(placements.len(), 1, "the image is placed");
+            let placement = &placements[0];
+            assert_eq!(
+                (
+                    placement.origin_col,
+                    placement.origin_row.rows_after(snap.row_number_at(0))
+                ),
+                (i64::try_from(ORIGIN.0).unwrap(), Some(ORIGIN.1),),
+                "the image sits at the origin cell"
+            );
+            (placement.size.cols, placement.size.rows)
+        };
+        let before = extent(&mut emu);
+        let _ = emu.set_win_size(COLS, ROWS, to_usize(new_cell.0), to_usize(new_cell.1));
+        let after = extent(&mut emu);
+        (before, after)
+    }
+
+    /// Whether every pixel of the rectangle `[x0, x0 + w) x [y0, y0 + h)` of
+    /// `frame` is [`RED`].
+    fn filled(frame: &PixelFrame, (x0, y0): (u32, u32), (w, h): (u32, u32)) -> bool {
+        (y0..y0 + h).all(|y| (x0..x0 + w).all(|x| frame.pixel(x, y) == Some(RED)))
+    }
+
+    fn origin_px(cell: (u32, u32)) -> (u32, u32) {
+        (
+            u32::try_from(ORIGIN.0).unwrap() * cell.0,
+            u32::try_from(ORIGIN.1).unwrap() * cell.1,
+        )
+    }
+
+    /// A native image of 2.5 x 1.5 cells, drawn from the extent the terminal
+    /// derives once its cells have become the harness's, after they were
+    /// `old_cell`: it is drawn at its pixel size, nothing beyond it is drawn,
+    /// and its pixel rectangle ends inside the last cell of the extent.
+    fn native_image_follows_the_cell_size(old_cell_of: impl Fn((u32, u32)) -> (u32, u32)) {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "native-cell-size-bare") else {
+            return;
+        };
+        let cell = cell_of(&bare);
+        let image_px = (cell.0 * 5 / 2, cell.1 * 3 / 2);
+        let old_cell = old_cell_of(cell);
+
+        let (before, after) = extents(image_px, "", old_cell, cell);
+
+        let expected = (image_px.0.div_ceil(cell.0), image_px.1.div_ceil(cell.1));
+        assert_eq!(expected, (3, 2), "premise: 2.5 x 1.5 cells span 3 x 2");
+        assert_eq!(after, expected, "the extent follows the new cell size");
+        assert_ne!(before, after, "premise: the cells did change the extent");
+
+        let frame = base().with_image(SyntheticImage {
+            z_index: ABOVE_TEXT,
+            origin: ORIGIN,
+            span: after,
+            rgba: RED,
+            source_px: image_px,
+            mode: ImageSizeMode::NativePixels,
+            rows_above_grid: 0,
+        });
+        let drawn = capture(&frame).expect("capture");
+
+        let (x0, y0) = origin_px(cell);
+        assert!(
+            filled(&drawn, (x0, y0), image_px),
+            "the image is drawn at its own pixel size"
+        );
+        assert_eq!(
+            drawn.pixel(x0 + image_px.0, y0),
+            bare.pixel(x0 + image_px.0, y0),
+            "nothing is drawn right of the image"
+        );
+        assert_eq!(
+            drawn.pixel(x0, y0 + image_px.1),
+            bare.pixel(x0, y0 + image_px.1),
+            "nothing is drawn below the image"
+        );
+        // One region: the rectangle drawn ends inside the last cell the
+        // extent names, so damage over those cells covers every drawn pixel.
+        assert!(image_px.0 <= after.0 * cell.0 && image_px.0 > (after.0 - 1) * cell.0);
+        assert!(image_px.1 <= after.1 * cell.1 && image_px.1 > (after.1 - 1) * cell.1);
+    }
+
+    /// The cells shrank (they were twice the size): the image covers more.
+    #[test]
+    fn a_native_image_covers_more_cells_after_the_cells_shrink() {
+        native_image_follows_the_cell_size(|cell| (cell.0 * 2, cell.1 * 2));
+    }
+
+    /// The cells grew (they were half the size): the image covers fewer.
+    #[test]
+    fn a_native_image_covers_fewer_cells_after_the_cells_grow() {
+        native_image_follows_the_cell_size(|cell| (cell.0 / 2, cell.1 / 2));
+    }
+
+    /// An image given both `c` and `r` keeps its cells and stretches over them
+    /// whatever the cells measure.
+    #[test]
+    fn an_image_with_c_and_r_keeps_its_cells_and_stretches_over_them() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "explicit-cell-size-bare") else {
+            return;
+        };
+        let cell = cell_of(&bare);
+        let image_px = (cell.0 * 5 / 2, cell.1 * 3 / 2);
+
+        let (before, after) = extents(image_px, ",c=3,r=2", (cell.0 * 2, cell.1 * 2), cell);
+
+        assert_eq!((before, after), ((3, 2), (3, 2)));
+        let frame = base().with_image(SyntheticImage::stretched(ABOVE_TEXT, ORIGIN, after, RED));
+        let drawn = capture(&frame).expect("capture");
+        let (x0, y0) = origin_px(cell);
+        let (w, h) = (after.0 * cell.0, after.1 * cell.1);
+        assert!(filled(&drawn, (x0, y0), (w, h)));
+        assert_eq!(drawn.pixel(x0 + w, y0), bare.pixel(x0 + w, y0));
+        assert_eq!(drawn.pixel(x0, y0 + h), bare.pixel(x0, y0 + h));
+    }
+}
+
+/// A native-size image taller than the screen, scrolled so its origin is above
+/// the grid: every row the renderer draws it on is a row the terminal damages
+/// when the image goes.
+///
+/// A real emulator places the image, so the extent and the damage are the
+/// terminal's, and the frame is drawn from the placement it published.
+#[cfg(test)]
+mod tall_native_image_pixel_tests {
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+    use freminal_terminal_emulator::{ImageSizeMode, MAX_PLACEMENT_EXTENT};
+
+    use super::super::headless::{CursorPresence, SyntheticFrame, SyntheticImage};
+    use super::{PixelFrame, capture};
+
+    const COLS: usize = 10;
+    const ROWS: usize = 3;
+    /// The image is this many rows tall, two more than the grid.
+    const IMAGE_ROWS: u32 = 5;
+    const RED: [u8; 4] = [255, 0, 0, 255];
+
+    fn base() -> SyntheticFrame {
+        SyntheticFrame::new(COLS, ROWS).with_cursor(CursorPresence::Hidden)
+    }
+
+    fn base64_zeros(bytes: usize) -> String {
+        let tail = match bytes % 3 {
+            0 => "",
+            1 => "AA==",
+            _ => "AAA=",
+        };
+        format!("{}{tail}", "AAAA".repeat(bytes / 3))
+    }
+
+    /// Whether any pixel of grid row `row` of `frame` is [`RED`], in the first
+    /// `width` pixels from the left.
+    fn row_is_drawn(frame: &PixelFrame, cell: (u32, u32), row: u32, width: u32) -> bool {
+        (row * cell.1..(row + 1) * cell.1)
+            .any(|y| (0..width).any(|x| frame.pixel(x, y) == Some(RED)))
+    }
+
+    #[test]
+    fn every_row_a_scrolled_tall_image_is_drawn_on_is_damaged_when_it_goes() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "tall-native-bare") else {
+            return;
+        };
+        let cell = (
+            bare.width / u32::try_from(COLS).unwrap(),
+            bare.height / u32::try_from(ROWS).unwrap(),
+        );
+        let image_px = (cell.0, cell.1 * IMAGE_ROWS);
+
+        // The emulator places the image at its first row: it is two rows
+        // taller than the grid, so three rows are above the grid afterwards.
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(
+            COLS,
+            ROWS,
+            usize::try_from(cell.0).unwrap(),
+            usize::try_from(cell.1).unwrap(),
+        );
+        emu.handle_incoming_data(b"\x1b[1;1H");
+        let payload = base64_zeros(
+            usize::try_from(image_px.0).unwrap() * usize::try_from(image_px.1).unwrap() * 4,
+        );
+        let put = format!(
+            "\x1b_Ga=T,f=32,s={},v={},i=1,q=2;{payload}\x1b\\",
+            image_px.0, image_px.1
+        );
+        emu.handle_incoming_data(put.as_bytes());
+        let placed = emu.build_snapshot();
+        let placement = placed.image_placements()[0];
+        assert_eq!(
+            (placement.size.cols, placement.size.rows),
+            (1, IMAGE_ROWS),
+            "the terminal keeps all five rows on a three-row screen"
+        );
+        let live_start =
+            placed.row_base.get() + u64::try_from(placed.total_rows - placed.term_height).unwrap();
+        let above_grid = live_start - placement.origin_row.get();
+        assert_eq!(above_grid, 3, "premise: three rows are above the grid");
+
+        // What the terminal repaints when the image is deleted.
+        emu.handle_incoming_data(b"\x1b_Ga=d,d=i,i=1,q=2\x1b\\");
+        let deleted = emu.build_snapshot();
+        let damaged: Vec<u32> = (0..ROWS)
+            .filter(|&row| placed.row_epochs[row] != deleted.row_epochs[row])
+            .map(|row| u32::try_from(row).unwrap())
+            .collect();
+
+        // What the renderer draws from the placement the terminal published.
+        let frame = base().with_image(SyntheticImage {
+            z_index: 0,
+            origin: (0, 0),
+            span: (placement.size.cols, placement.size.rows),
+            rgba: RED,
+            source_px: image_px,
+            mode: ImageSizeMode::NativePixels,
+            rows_above_grid: u32::try_from(above_grid).unwrap(),
+        });
+        let drawn_frame = capture(&frame).expect("capture");
+        let drawn: Vec<u32> = (0..u32::try_from(ROWS).unwrap())
+            .filter(|&row| row_is_drawn(&drawn_frame, cell, row, cell.0))
+            .collect();
+
+        assert_eq!(
+            drawn,
+            vec![0, 1],
+            "the last two image rows are on the grid; the row below is the cursor's"
+        );
+        for row in &drawn {
+            assert!(
+                damaged.contains(row),
+                "row {row} is drawn on but not damaged when the image goes: {damaged:?}"
+            );
+        }
+    }
+    /// A one-axis placement whose derived rows came to more than the cap is
+    /// cut to the cap: its last two stored rows are on the grid and the row
+    /// after them, which the terminal neither damages nor lists, is not drawn.
+    ///
+    /// The image is one pixel wide and 16 000 tall, four columns wide: on any
+    /// cell it is far more than 10 000 rows tall.
+    #[test]
+    fn nothing_is_drawn_below_the_stored_extent_of_a_placement_cut_to_the_cap() {
+        let Some(bare) = super::tests::capture_or_skip(&base(), "cut-extent-bare") else {
+            return;
+        };
+        let cell = (
+            bare.width / u32::try_from(COLS).unwrap(),
+            bare.height / u32::try_from(ROWS).unwrap(),
+        );
+        let source_px = (1, 16_000);
+        let cols = 4;
+        // Rows the picture is drawn over: 4 columns of cell-width pixels wide,
+        // scaled to the image's 1 : 16 000 aspect.
+        let derived_rows = u64::from(cols) * u64::from(cell.0) * u64::from(source_px.1)
+            / u64::from(source_px.0)
+            / u64::from(cell.1);
+        assert!(
+            derived_rows > 2 * u64::from(MAX_PLACEMENT_EXTENT),
+            "premise: cut"
+        );
+
+        // The last two stored rows are the first two rows of the grid.
+        let frame = base().with_image(SyntheticImage {
+            z_index: 0,
+            origin: (0, 0),
+            span: (cols, MAX_PLACEMENT_EXTENT),
+            rgba: RED,
+            source_px,
+            mode: ImageSizeMode::ExplicitColumns,
+            rows_above_grid: MAX_PLACEMENT_EXTENT - 2,
+        });
+        let drawn_frame = capture(&frame).expect("capture");
+
+        let drawn: Vec<u32> = (0..u32::try_from(ROWS).unwrap())
+            .filter(|&row| row_is_drawn(&drawn_frame, cell, row, cell.0))
+            .collect();
+        assert_eq!(
+            drawn,
+            vec![0, 1],
+            "the stored rows are drawn and the row below them is not"
+        );
     }
 }

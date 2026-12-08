@@ -13,6 +13,9 @@
 //! - `build_snapshot()` on a pre-populated emulator
 //! - End-to-end alternate-screen transitions (parse `?1049h`/`?1049l` ->
 //!   `build_snapshot()`)
+//! - `build_snapshot()` with visible kitty image placements and Unicode
+//!   placeholder cells, kitty `a=p` placement bursts, and text inserted over
+//!   images (all through the byte path)
 //! - Sustained output at the default 10,000-row scrollback capacity
 //!   (`handle_incoming_data()` with every line feed evicting a row)
 //! - Sixel decoding (`parse_sixel()`) of a 400x300 image
@@ -1136,6 +1139,367 @@ fn bench_build_snapshot_command_blocks(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Kitty graphics fixtures (byte path only)
+//
+// Everything below is built from kitty graphics APC sequences fed through
+// `handle_incoming_data` and observed through `build_snapshot`, so the
+// workloads depend only on the wire protocol and the public snapshot, not on
+// how the emulator stores placements internally.
+// ---------------------------------------------------------------
+
+/// Width of the emulator grid the kitty-graphics groups use.
+const KITTY_COLS: usize = 80;
+/// Height of the emulator grid the kitty-graphics groups use.
+const KITTY_ROWS: usize = 24;
+/// Pixel width of the transmitted test image.
+const KITTY_IMAGE_WIDTH: usize = 16;
+/// Pixel height of the transmitted test image.
+const KITTY_IMAGE_HEIGHT: usize = 32;
+
+/// Standard (padded) base64 of `data`.
+fn base64_encode(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map_or(0, u32::from);
+        let b2 = chunk.get(2).copied().map_or(0, u32::from);
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        let sextet =
+            |shift: u32| char::from(ALPHABET[usize::try_from((n >> shift) & 0x3F).unwrap()]);
+        out.push(sextet(18));
+        out.push(sextet(12));
+        out.push(if chunk.len() > 1 { sextet(6) } else { '=' });
+        out.push(if chunk.len() > 2 { sextet(0) } else { '=' });
+    }
+    out
+}
+
+/// A quiet (`q=2`) kitty transmit-only (`a=t`) of a 16x32 RGBA image with
+/// image id `id`. The pixel data is a deterministic gradient.
+fn kitty_transmit(id: u32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(KITTY_IMAGE_WIDTH * KITTY_IMAGE_HEIGHT * 4);
+    for y in 0..KITTY_IMAGE_HEIGHT {
+        for x in 0..KITTY_IMAGE_WIDTH {
+            pixels.push(u8::try_from(x * 16).unwrap());
+            pixels.push(u8::try_from(y * 8).unwrap());
+            pixels.push(128);
+            pixels.push(255);
+        }
+    }
+    format!(
+        "\x1b_Ga=t,f=32,s={KITTY_IMAGE_WIDTH},v={KITTY_IMAGE_HEIGHT},i={id},q=2;{}\x1b\\",
+        base64_encode(&pixels)
+    )
+    .into_bytes()
+}
+
+/// 1-based `(row, col)` of grid slot `slot`: slots are 4 columns apart, 20 per
+/// row, on every other row starting at row 2, so 2x1-cell placements never
+/// touch each other and the last row stays free for text.
+const fn kitty_grid_slot(slot: usize) -> (usize, usize) {
+    (2 + 2 * (slot / 20), 1 + 4 * (slot % 20))
+}
+
+/// `count` quiet kitty puts of image `id` at consecutive grid slots, each
+/// preceded by a CUP and carrying `C=1` so the cursor does not move. `cells` is
+/// the `(c, r)` size of every put; `key` says whether each put names its own
+/// placement id.
+fn kitty_put_run(
+    id: u32,
+    count: usize,
+    cells: (usize, usize),
+    distinct_p: KittyPlacementKey,
+) -> Vec<u8> {
+    let (c, r) = cells;
+    let mut out = Vec::new();
+    for slot in 0..count {
+        let (row, col) = kitty_grid_slot(slot);
+        out.extend_from_slice(format!("\x1b[{row};{col}H").as_bytes());
+        let p = match distinct_p {
+            KittyPlacementKey::Distinct => format!(",p={}", slot + 1),
+            KittyPlacementKey::Omitted => String::new(),
+        };
+        out.extend_from_slice(format!("\x1b_Ga=p,i={id}{p},c={c},r={r},C=1,q=2\x1b\\").as_bytes());
+    }
+    out
+}
+
+/// Whether each kitty put in a run names its own placement id.
+#[derive(Clone, Copy)]
+enum KittyPlacementKey {
+    /// Every put carries a distinct `p=` key.
+    Distinct,
+    /// No put carries a `p=` key.
+    Omitted,
+}
+
+/// A fresh 80x24 emulator that has been fed the transmit of image `id`.
+fn kitty_emulator_with_image(id: u32) -> TerminalEmulator {
+    let mut emulator = TerminalEmulator::dummy_for_bench();
+    emulator
+        .internal
+        .set_win_size(KITTY_COLS, KITTY_ROWS, 8, 16);
+    emulator.internal.handle_incoming_data(&kitty_transmit(id));
+    emulator
+}
+
+/// Number of image entries in `emulator`'s next snapshot: the listed
+/// placements plus the cells of every placeholder run.
+fn visible_image_entries(emulator: &mut TerminalEmulator) -> usize {
+    let snapshot = emulator.build_snapshot();
+    let run_cells: usize = snapshot
+        .image_placeholder_runs()
+        .iter()
+        .map(|run| usize::try_from(run.len).unwrap())
+        .sum();
+    snapshot.image_placements().len() + run_cells
+}
+
+/// Assert (outside timing) that `emulator`'s snapshot shows exactly
+/// `expected_entries` image entries (listed placements plus placeholder-run
+/// cells), and that it holds image data iff any are expected, so a benchmark
+/// built on the fixture measures what it claims.
+fn assert_image_entries(emulator: &mut TerminalEmulator, expected_entries: usize, what: &str) {
+    assert_eq!(
+        visible_image_entries(emulator),
+        expected_entries,
+        "{what}: visible image entry count"
+    );
+    assert_eq!(
+        emulator.build_snapshot().images().is_empty(),
+        expected_entries == 0,
+        "{what}: snapshot image map must be non-empty iff images are visible"
+    );
+}
+
+// ---------------------------------------------------------------
+// bench_build_snapshot_images
+//
+// `build_snapshot` assembles the placement list, the placeholder runs and the
+// image map for the visible window on every call. This group measures that cost with
+// 0 / 8 / 64 visible kitty placements (2x1 cells each, laid out on a grid so
+// none overlap and none scroll off) and with one image shown through a 10x5
+// block of Unicode placeholder cells:
+//
+//   clean/<N>
+//     Snapshot already built, nothing changed -- the repeat-snapshot path.
+//   text_change/<N>
+//     One short line rewritten on the last row (never over an image) between
+//     snapshots, the images untouched. The cursor never reaches the bottom
+//     margin as a line feed, so nothing scrolls and every placement stays
+//     visible on every iteration; the group asserts that after measurement.
+//   placeholder/1x10x5
+//     One image, one virtual placement, displayed by 50 placeholder cells
+//     (10 columns x 5 rows, row diacritics, colour-inherited ids), then the
+//     same text-change measurement.
+// ---------------------------------------------------------------
+
+/// Image id used by the Unicode-placeholder case (must be < 256 so it fits
+/// the 256-colour foreground that encodes it).
+const KITTY_PLACEHOLDER_ID: u32 = 42;
+
+/// Combining marks that encode placeholder rows 0..5.
+const PLACEHOLDER_ROW_DIACRITICS: [char; 5] =
+    ['\u{0305}', '\u{030D}', '\u{030E}', '\u{0310}', '\u{0312}'];
+
+/// A 10x5 block of Unicode placeholder cells for [`KITTY_PLACEHOLDER_ID`],
+/// positioned with CUP per row from row 2, column 1.
+fn placeholder_block_payload() -> Vec<u8> {
+    let mut out = Vec::new();
+    for (row, diacritic) in PLACEHOLDER_ROW_DIACRITICS.iter().enumerate() {
+        out.extend_from_slice(
+            format!("\x1b[{};1H\x1b[38;5;{KITTY_PLACEHOLDER_ID}m", row + 2).as_bytes(),
+        );
+        let mut cells = String::from('\u{10EEEE}');
+        cells.push(*diacritic);
+        cells.extend(std::iter::repeat_n('\u{10EEEE}', 9));
+        out.extend_from_slice(cells.as_bytes());
+        out.extend_from_slice(b"\x1b[0m");
+    }
+    out
+}
+
+fn bench_build_snapshot_images(c: &mut Criterion) {
+    // Every grid placement covers 2x1 cells.
+    const PLACEMENT_CELLS: usize = 2;
+
+    let mut group = c.benchmark_group("bench_build_snapshot_images");
+    group.throughput(Throughput::Elements(1));
+
+    // Alternating one-line rewrite on the last row, clear of every image.
+    let change = |flip: bool| -> &'static [u8] {
+        if flip {
+            b"\x1b[24;1Hbuild x"
+        } else {
+            b"\x1b[24;1Hbuild y"
+        }
+    };
+
+    for count in [0usize, 8, 64] {
+        let build = || {
+            let mut emulator = kitty_emulator_with_image(1);
+            emulator.internal.handle_incoming_data(&kitty_put_run(
+                1,
+                count,
+                (PLACEMENT_CELLS, 1),
+                KittyPlacementKey::Distinct,
+            ));
+            let _ = emulator.build_snapshot();
+            emulator
+        };
+        let expected_entries = count;
+
+        let mut emulator = build();
+        assert_image_entries(&mut emulator, expected_entries, "fixture");
+        group.bench_function(BenchmarkId::new("clean", count), |b| {
+            b.iter(|| std::hint::black_box(emulator.build_snapshot()));
+        });
+        assert_image_entries(&mut emulator, expected_entries, "after clean");
+
+        let mut emulator = build();
+        let mut flip = false;
+        group.bench_function(BenchmarkId::new("text_change", count), |b| {
+            b.iter(|| {
+                flip = !flip;
+                emulator.internal.handle_incoming_data(change(flip));
+                std::hint::black_box(emulator.build_snapshot())
+            });
+        });
+        assert_image_entries(&mut emulator, expected_entries, "after text_change");
+    }
+
+    // One virtual placement shown through a 10x5 block of placeholder cells.
+    {
+        let mut emulator = kitty_emulator_with_image(KITTY_PLACEHOLDER_ID);
+        emulator.internal.handle_incoming_data(
+            format!("\x1b_Ga=p,U=1,i={KITTY_PLACEHOLDER_ID},c=10,r=5,q=2\x1b\\").as_bytes(),
+        );
+        emulator
+            .internal
+            .handle_incoming_data(&placeholder_block_payload());
+        let _ = emulator.build_snapshot();
+        assert_image_entries(&mut emulator, 50, "placeholder fixture");
+
+        let mut flip = false;
+        group.bench_function("placeholder/1x10x5", |b| {
+            b.iter(|| {
+                flip = !flip;
+                emulator.internal.handle_incoming_data(change(flip));
+                std::hint::black_box(emulator.build_snapshot())
+            });
+        });
+        assert_image_entries(&mut emulator, 50, "placeholder after text_change");
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// bench_kitty_place
+//
+// The cost of placing images: parsing and executing a burst of kitty `a=p`
+// puts against an image that is already transmitted. Each timed call feeds
+// 64 puts (a CUP, then a 2x1-cell put with `C=1`) through
+// `handle_incoming_data` on a fresh 80x24 emulator, so placements never
+// accumulate across iterations.
+//
+//   p0
+//     No `p=` key: the 64 puts coexist as 64 independent placements.
+//   pN
+//     `p=1..=64`: 64 distinct placement ids.
+//
+// Each case asserts once, outside timing, that the burst leaves 64 placements
+// visible.
+// ---------------------------------------------------------------
+fn bench_kitty_place(c: &mut Criterion) {
+    const PUTS: usize = 64;
+
+    let mut group = c.benchmark_group("bench_kitty_place");
+    group.throughput(Throughput::Elements(u64::try_from(PUTS).unwrap()));
+
+    for (id, key) in [
+        ("p0", KittyPlacementKey::Omitted),
+        ("pN", KittyPlacementKey::Distinct),
+    ] {
+        let puts = kitty_put_run(1, PUTS, (2, 1), key);
+
+        let mut check = kitty_emulator_with_image(1);
+        check.internal.handle_incoming_data(&puts);
+        assert_image_entries(&mut check, PUTS, id);
+
+        group.bench_function(id, |b| {
+            b.iter_batched_ref(
+                || kitty_emulator_with_image(1),
+                |emulator| {
+                    emulator.internal.handle_incoming_data(&puts);
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
+// bench_insert_text_over_images
+//
+// The cost of writing ordinary text onto a screen that carries images:
+// 8 placements of 4x2 cells spread over the upper 16 rows, then a full
+// 24x80-character screen of printable text written with one CUP per row (no
+// line feeds, so nothing scrolls) through `handle_incoming_data`. The text
+// lands on the cells the images cover, so this isolates whatever per-cell
+// work inserting text does where images live. A fresh emulator per batch
+// keeps every timed call starting from the same 8 placements.
+// ---------------------------------------------------------------
+fn bench_insert_text_over_images(c: &mut Criterion) {
+    // 8 placements of 4x2 cells, two rows apart, columns spread out.
+    let mut placements = Vec::new();
+    for slot in 0..8usize {
+        let row = 1 + 2 * slot;
+        let col = 1 + 8 * slot;
+        placements.extend_from_slice(format!("\x1b[{row};{col}H").as_bytes());
+        placements.extend_from_slice(
+            format!("\x1b_Ga=p,i=1,p={},c=4,r=2,C=1,q=2\x1b\\", slot + 1).as_bytes(),
+        );
+    }
+    let build = || {
+        let mut emulator = kitty_emulator_with_image(1);
+        emulator.internal.handle_incoming_data(&placements);
+        emulator
+    };
+
+    let mut text = Vec::with_capacity(KITTY_ROWS * (KITTY_COLS + 8));
+    for row in 1..=KITTY_ROWS {
+        text.extend_from_slice(format!("\x1b[{row};1H").as_bytes());
+        text.extend((0..KITTY_COLS).map(|i| b'a' + u8::try_from((row + i) % 26).unwrap()));
+    }
+
+    let mut fixture = build();
+    assert_image_entries(&mut fixture, 8, "fixture");
+    let before = visible_image_entries(&mut fixture);
+    fixture.internal.handle_incoming_data(&text);
+    assert!(
+        visible_image_entries(&mut fixture) <= before,
+        "text must not add image entries"
+    );
+
+    let mut group = c.benchmark_group("bench_insert_text_over_images");
+    group.throughput(Throughput::Bytes(u64::try_from(text.len()).unwrap()));
+    group.bench_function("full_screen_8_placements", |b| {
+        b.iter_batched_ref(
+            build,
+            |emulator| {
+                emulator.internal.handle_incoming_data(&text);
+            },
+            BatchSize::SmallInput,
+        );
+    });
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_sustained_output_at_capacity
 //
 // Profiling found that sustained output (`seq`, `cat` of a large file) is
@@ -1481,6 +1845,9 @@ criterion_group!(
         bench_build_snapshot,
         bench_build_snapshot_with_scrollback,
         bench_build_snapshot_command_blocks,
+        bench_build_snapshot_images,
+        bench_kitty_place,
+        bench_insert_text_over_images,
         bench_sustained_output_at_capacity,
         bench_alt_screen_transition_e2e,
         bench_scrollback_memory_realworld,

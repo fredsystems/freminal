@@ -613,12 +613,6 @@ impl TerminalState {
     /// parser's end-of-read mode): a payload is a complete sequence, so it
     /// must neither splice into nor leave residue in whatever sequence the
     /// outer parser is part-way through.
-    ///
-    /// The end-of-batch housekeeping (`finish_output_batch`) is deliberately
-    /// **not** run here: it is a per-PTY-read cost (see
-    /// `prune_evicted_real_placements`), and nested payloads are part of the
-    /// same read.  `handle_incoming_data` runs it once per PTY read, after every
-    /// segment.
     fn process_outputs_at_depth(
         &mut self,
         outputs: &[TerminalOutput],
@@ -855,10 +849,6 @@ impl TerminalState {
             };
             rest = remaining;
         }
-
-        // The end-of-batch housekeeping is a per-read cost, so it runs once
-        // after every segment of the read, not once per segment.
-        self.handler.finish_output_batch();
 
         // Drain window commands queued by the new handler into the shared vec
         // so that the GUI's existing drain loop in handle_window_manipulation
@@ -1615,22 +1605,14 @@ mod tests {
 
         assert_eq!(replies(&rx), vec![KITTY_EFBIG_REPLY.to_vec()]);
         assert!(
-            state
-                .handler
-                .visible_image_placements(0)
-                .iter()
-                .all(Option::is_none),
+            state.handler.buffer().placements().is_empty(),
             "an abandoned transfer must not place an image"
         );
 
         // The final chunk ended the transfer: the next command is accepted.
         state.handle_incoming_data(b"\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,i=7,q=2;AAAA\x1b\\");
         assert!(
-            state
-                .handler
-                .visible_image_placements(0)
-                .iter()
-                .any(Option::is_some),
+            !state.handler.buffer().placements().is_empty(),
             "the command after the dropped chunk must work"
         );
         assert_eq!(replies(&rx), Vec::<Vec<u8>>::new());
@@ -1659,11 +1641,7 @@ mod tests {
                 PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize => None,
             })
             .collect();
-        let placed = state
-            .handler
-            .visible_image_placements(0)
-            .iter()
-            .any(Option::is_some);
+        let placed = !state.handler.buffer().placements().is_empty();
         (replies, placed)
     }
 

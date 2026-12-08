@@ -14,7 +14,7 @@
 //! [`CompactRow`] stores the same information with formatting and wide-glyph
 //! bookkeeping run-length-encoded instead of duplicated per cell. Conversion
 //! is lossless in both directions: [`CompactRow::from_row`] /
-//! [`CompactRow::to_row`] round-trip a compactable row exactly (see the
+//! [`CompactRow::to_row`] round-trip a row exactly (see the
 //! module's test suite).
 //!
 //! This module is a pure data transform with no knowledge of `Buffer`. It is
@@ -45,21 +45,6 @@ use crate::{
 /// that is run-length encoded alongside the characters.
 type CellClass = (CellRole, WidthSource);
 
-/// Returns `true` if `row` can be losslessly represented as a [`CompactRow`].
-///
-/// Rows containing any cell with an inline image placement are excluded:
-/// image placements are per-cell data that doesn't benefit from format-run
-/// sharing, and keeping them out of `CompactRow` keeps its representation
-/// simple (no `Option<Box<ImagePlacement>>` bookkeeping to carry through the
-/// run-length encoding). Callers that need to compact scrollback rows should
-/// check this before calling [`CompactRow::from_row`], though `from_row`
-/// itself also performs this check and returns `None` rather than silently
-/// dropping image data.
-#[must_use]
-pub fn is_compactable(row: &Row) -> bool {
-    !row.cells().iter().any(Cell::has_image)
-}
-
 /// A compact, format-run-sharing representation of a scrollback [`Row`].
 ///
 /// See the module documentation for the motivation. Construct via
@@ -83,6 +68,52 @@ pub struct CompactRow {
     origin: RowOrigin,
     join: RowJoin,
     line_width: LineWidth,
+}
+
+/// One cell of a [`CompactRow`], borrowed from it: what [`Cell`] holds, without
+/// owning a copy of the format.
+///
+/// Equal, field for field, to the [`Cell`] at the same column of the row's
+/// decompaction (see [`CompactRow::cells`]).
+#[derive(Debug, Clone, Copy)]
+pub struct CompactCell<'a> {
+    /// The cell's column in its row (the index of the stored cell).
+    pub col: usize,
+    /// The cell's text.
+    pub text: &'a TChar,
+    /// The cell's format.
+    pub tag: &'a FormatTag,
+    /// The part the cell plays in the column layout.
+    pub role: CellRole,
+    /// Where the cell's width came from.
+    pub width_source: WidthSource,
+}
+
+impl<'a> CompactCell<'a> {
+    /// The columns the cell contributes to its row: 1 for a narrow cell, 2 for
+    /// a wide head, 0 for a continuation filler (as [`Cell::columns`]).
+    #[must_use]
+    pub const fn columns(&self) -> usize {
+        self.role.columns()
+    }
+
+    /// Whether the cell is a wide-glyph continuation filler.
+    #[must_use]
+    pub const fn is_continuation(&self) -> bool {
+        matches!(self.role, CellRole::WideContinuation)
+    }
+
+    /// The cell's foreground colour.
+    #[must_use]
+    pub const fn foreground(&self) -> &'a TerminalColor {
+        &self.tag.colors.color
+    }
+
+    /// The cell's underline colour.
+    #[must_use]
+    pub const fn underline(&self) -> &'a TerminalColor {
+        &self.tag.colors.underline_color
+    }
 }
 
 /// Byte layout of a serialised [`CellClass`].
@@ -164,14 +195,10 @@ fn expand_runs<T>(runs: &[(T, u32)]) -> impl Iterator<Item = &T> {
 }
 
 impl CompactRow {
-    /// Build a `CompactRow` from `row`, or `None` if `row` contains any
-    /// image cell (see [`is_compactable`]).
+    /// Build a `CompactRow` from `row`. Every row is representable.
     #[must_use]
-    pub fn from_row(row: &Row) -> Option<Self> {
+    pub fn from_row(row: &Row) -> Self {
         let cells = row.cells();
-        if cells.iter().any(Cell::has_image) {
-            return None;
-        }
 
         let mut chars = Vec::with_capacity(cells.len());
         let mut tag_runs: Vec<(FormatTag, u32)> = Vec::new();
@@ -183,7 +210,7 @@ impl CompactRow {
             push_run(&mut class_runs, (cell.role(), cell.width_source()));
         }
 
-        Some(Self {
+        Self {
             chars,
             tag_runs,
             class_runs,
@@ -191,7 +218,7 @@ impl CompactRow {
             origin: row.origin,
             join: row.join,
             line_width: row.line_width,
-        })
+        }
     }
 
     /// Rebuild an equivalent [`Row`] from this compact representation.
@@ -243,6 +270,30 @@ impl CompactRow {
     #[must_use]
     pub const fn stored_cell_count(&self) -> usize {
         self.chars.len()
+    }
+
+    /// The stored cells in column order, read in place.
+    ///
+    /// Yields exactly what `to_row().cells()` would hold, cell for cell, but
+    /// borrows the text and format from this row instead of building a
+    /// [`Cell`] (and a [`Row`]) for each. For a reader that wants to look at
+    /// a cold row without paying for, or keeping, a decompaction.
+    ///
+    /// Allocates nothing: the format and column-class runs are walked in step
+    /// with the characters, one borrowed entry per cell.
+    pub fn cells(&self) -> impl Iterator<Item = CompactCell<'_>> {
+        self.chars
+            .iter()
+            .zip(expand_runs(&self.tag_runs))
+            .zip(expand_runs(&self.class_runs))
+            .enumerate()
+            .map(|(col, ((text, tag), &(role, width_source)))| CompactCell {
+                col,
+                text,
+                tag,
+                role,
+                width_source,
+            })
     }
 
     /// Serialize this row to bytes for LZ4 block compression
@@ -897,8 +948,6 @@ mod tests {
 
     use freminal_common::buffer_states::cell_width::CellWidth;
 
-    use crate::image_store::{ImagePlacement, ImageProtocol};
-
     use super::*;
 
     /// Guard the measured sizes of the types this module's space accounting
@@ -912,7 +961,7 @@ mod tests {
     fn cell_and_format_tag_sizes_match_documented_space_savings() {
         assert_eq!(
             core::mem::size_of::<Cell>(),
-            72,
+            64,
             "Cell size changed — re-measure CompactRow's space savings"
         );
         assert_eq!(
@@ -955,7 +1004,7 @@ mod tests {
     }
 
     fn assert_round_trip_exact(row: &Row) {
-        let compact = CompactRow::from_row(row).expect("row should be compactable");
+        let compact = CompactRow::from_row(row);
         let rebuilt = compact.to_row();
 
         assert_eq!(
@@ -979,7 +1028,7 @@ mod tests {
         let row = ascii_row(20, "hello world", &FormatTag::default());
         assert_round_trip_exact(&row);
 
-        let compact = CompactRow::from_row(&row).unwrap();
+        let compact = CompactRow::from_row(&row);
         // Uniform default formatting across the whole row -> a single run.
         assert_eq!(compact.tag_run_count(), 1);
     }
@@ -1008,7 +1057,7 @@ mod tests {
 
         assert_round_trip_exact(&row);
 
-        let compact = CompactRow::from_row(&row).unwrap();
+        let compact = CompactRow::from_row(&row);
         // 4 distinct runs: default(2), red(2), bold(2), red(2) — the two red
         // runs are NOT adjacent, so they are not coalesced into one.
         assert_eq!(compact.tag_run_count(), 4);
@@ -1032,8 +1081,8 @@ mod tests {
             varied.insert_text(i, &[TChar::Ascii(b'x')], &tag);
         }
 
-        let uniform_compact = CompactRow::from_row(&uniform).unwrap();
-        let varied_compact = CompactRow::from_row(&varied).unwrap();
+        let uniform_compact = CompactRow::from_row(&uniform);
+        let varied_compact = CompactRow::from_row(&varied);
 
         assert_eq!(uniform_compact.tag_run_count(), 1);
         assert_eq!(varied_compact.tag_run_count(), 40);
@@ -1062,7 +1111,7 @@ mod tests {
 
         assert_round_trip_exact(&row);
 
-        let compact = CompactRow::from_row(&row).unwrap();
+        let compact = CompactRow::from_row(&row);
         // The url-tagged run should be a single coalesced run (both cells
         // carry `==` tags).
         assert_eq!(compact.tag_run_count(), 2);
@@ -1135,7 +1184,7 @@ mod tests {
         assert_eq!(row.cells(), []);
         assert_round_trip_exact(&row);
 
-        let compact = CompactRow::from_row(&row).unwrap();
+        let compact = CompactRow::from_row(&row);
         assert_eq!(compact.tag_runs, []);
         assert_eq!(compact.class_runs, []);
         assert_eq!(compact.chars, [] as [TChar; 0]);
@@ -1165,41 +1214,6 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Image rows opt out
-    // -----------------------------------------------------------------------
-
-    fn image_placement() -> ImagePlacement {
-        ImagePlacement {
-            image_id: 1,
-            col_in_image: 0,
-            row_in_image: 0,
-            protocol: ImageProtocol::Kitty,
-            image_number: None,
-            placement_id: None,
-            z_index: 0,
-            source_crop: None,
-            placement_instance: 1,
-            subcell_offset: None,
-        }
-    }
-
-    #[test]
-    fn image_row_is_not_compactable() {
-        let mut row = Row::new(10);
-        row.set_image_cell(2, image_placement(), FormatTag::default());
-
-        assert!(!is_compactable(&row));
-        assert!(CompactRow::from_row(&row).is_none());
-    }
-
-    #[test]
-    fn compactable_row_without_images_reports_true() {
-        let row = ascii_row(10, "abc", &FormatTag::default());
-        assert!(is_compactable(&row));
-        assert!(CompactRow::from_row(&row).is_some());
-    }
-
-    // -----------------------------------------------------------------------
     // Size / heap-savings assertion
     // -----------------------------------------------------------------------
 
@@ -1216,7 +1230,7 @@ mod tests {
         let text = "x".repeat(width);
         let row = ascii_row(width, &text, &tag);
 
-        let compact = CompactRow::from_row(&row).unwrap();
+        let compact = CompactRow::from_row(&row);
         assert_eq!(compact.tag_run_count(), 1);
 
         let row_per_cell_cost = core::mem::size_of_val(row.cells());
@@ -1238,7 +1252,7 @@ mod tests {
     #[test]
     fn run_lengths_sum_to_chars_len() {
         let row = ascii_row(30, "some text here to test runs!!", &FormatTag::default());
-        let compact = CompactRow::from_row(&row).unwrap();
+        let compact = CompactRow::from_row(&row);
 
         let tag_total: u32 = compact.tag_runs.iter().map(|(_, len)| *len).sum();
         let wide_total: u32 = compact.class_runs.iter().map(|(_, len)| *len).sum();
@@ -1256,7 +1270,7 @@ mod tests {
     /// identical to the original (mirrors `assert_round_trip_exact`, but
     /// through the byte format rather than the in-memory `CompactRow`).
     fn assert_byte_round_trip_exact(row: &Row) {
-        let compact = CompactRow::from_row(row).expect("row should be compactable");
+        let compact = CompactRow::from_row(row);
         let bytes = compact.to_bytes();
         let (decoded, consumed) = CompactRow::from_bytes(&bytes).expect("bytes should decode");
         assert_eq!(
@@ -1552,7 +1566,7 @@ mod tests {
     #[test]
     fn from_bytes_truncated_input_never_panics() {
         let row = ascii_row(10, "hello", &FormatTag::default());
-        let compact = CompactRow::from_row(&row).unwrap();
+        let compact = CompactRow::from_row(&row);
         let bytes = compact.to_bytes();
 
         // Truncate at every possible prefix length: decoding must either
@@ -1591,7 +1605,7 @@ mod tests {
             ],
             &tag,
         );
-        let compact = CompactRow::from_row(&row).unwrap();
+        let compact = CompactRow::from_row(&row);
 
         let mut out = vec![0xAA, 0xBB];
         compact.write_bytes(&mut out);
@@ -1622,7 +1636,7 @@ mod tests {
 
             // The decoded row resolves to the same text through the table.
             let (decoded, _) =
-                CompactRow::from_bytes(&CompactRow::from_row(&row).unwrap().to_bytes()).unwrap();
+                CompactRow::from_bytes(&CompactRow::from_row(&row).to_bytes()).unwrap();
             let decoded = decoded.to_row();
             assert_eq!(
                 decoded.cells()[1].tchar().as_bytes_with(&table),
@@ -1639,7 +1653,7 @@ mod tests {
         let text = cluster_of_len(40);
         let mut row = Row::new(10);
         row.insert_text(0, &[TChar::from_cluster(&text, &mut table)], &tag);
-        let rebuilt = CompactRow::from_row(&row).unwrap().to_row();
+        let rebuilt = CompactRow::from_row(&row).to_row();
         assert!(matches!(rebuilt.cells()[0].tchar(), TChar::Cluster(_)));
         assert_eq!(
             rebuilt.cells()[0].tchar().as_bytes_with(&table),
@@ -1712,8 +1726,7 @@ mod tests {
         let tag = FormatTag::default();
         let mut row = Row::new(5);
         row.insert_text(0, &[TChar::Cluster(ClusterId::from_raw(999))], &tag);
-        let (decoded, _) =
-            CompactRow::from_bytes(&CompactRow::from_row(&row).unwrap().to_bytes()).unwrap();
+        let (decoded, _) = CompactRow::from_bytes(&CompactRow::from_row(&row).to_bytes()).unwrap();
         let decoded = decoded.to_row();
         assert_eq!(
             decoded.cells()[0]
@@ -1798,7 +1811,7 @@ mod tests {
                 let row = one_cell_row(role, source);
                 assert_round_trip_exact(&row);
 
-                let compact = CompactRow::from_row(&row).unwrap();
+                let compact = CompactRow::from_row(&row);
                 let bytes = compact.to_bytes();
                 let (decoded, consumed) = CompactRow::from_bytes(&bytes).unwrap();
                 assert_eq!(consumed, bytes.len());
@@ -1826,9 +1839,8 @@ mod tests {
 
     #[test]
     fn from_bytes_rejects_unknown_role_value() {
-        let mut bytes = CompactRow::from_row(&one_cell_row(CellRole::Narrow, WidthSource::Natural))
-            .unwrap()
-            .to_bytes();
+        let mut bytes =
+            CompactRow::from_row(&one_cell_row(CellRole::Narrow, WidthSource::Natural)).to_bytes();
         assert!(CompactRow::from_bytes(&bytes).is_some());
 
         let at = class_byte_index(&bytes);
@@ -1840,9 +1852,8 @@ mod tests {
 
     #[test]
     fn from_bytes_rejects_reserved_class_bits() {
-        let mut bytes = CompactRow::from_row(&one_cell_row(CellRole::Narrow, WidthSource::Natural))
-            .unwrap()
-            .to_bytes();
+        let mut bytes =
+            CompactRow::from_row(&one_cell_row(CellRole::Narrow, WidthSource::Natural)).to_bytes();
         let at = class_byte_index(&bytes);
         for bit in 3..8 {
             bytes[at] = 1 << bit;
@@ -1852,5 +1863,125 @@ mod tests {
             );
         }
         assert_eq!(decode_cell_class(0xFF), None);
+    }
+
+    // -----------------------------------------------------------------------
+    // The in-place cell reader agrees with the decompaction
+    // -----------------------------------------------------------------------
+
+    /// Assert that `compact.cells()` yields, cell for cell, what the
+    /// decompacted row holds, and that reading it builds no decompaction.
+    fn assert_cells_agree(row: &Row, compact: &CompactRow) {
+        let rebuilt = compact.to_row();
+        let expected = rebuilt.cells();
+        let seen: Vec<CompactCell<'_>> = compact.cells().collect();
+        assert_eq!(seen.len(), expected.len(), "one entry per stored cell");
+        assert_eq!(seen.len(), row.cells().len());
+        for (col, (view, cell)) in seen.iter().zip(expected).enumerate() {
+            assert_eq!(view.col, col);
+            assert_eq!(view.text, cell.tchar(), "text at {col}");
+            assert_eq!(view.tag, cell.tag(), "format at {col}");
+            assert_eq!(view.role, cell.role(), "role at {col}");
+            assert_eq!(view.width_source, cell.width_source(), "source at {col}");
+            assert_eq!(view.columns(), cell.columns(), "columns at {col}");
+            assert_eq!(view.is_continuation(), cell.is_continuation());
+            assert_eq!(view.foreground(), &cell.tag().colors.color);
+            assert_eq!(view.underline(), &cell.tag().colors.underline_color);
+        }
+    }
+
+    /// A small deterministic generator, so the varied rows are the same on
+    /// every run.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self, below: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap() % below
+        }
+    }
+
+    #[test]
+    fn cells_agree_with_the_decompaction_on_varied_rows() {
+        let mut table = ClusterTable::new();
+        let texts = [
+            TChar::Ascii(b'a'),
+            TChar::Space,
+            TChar::from('é'),
+            TChar::from('中'),
+            TChar::from_cluster(&cluster_of_len(40), &mut table),
+            TChar::from_cluster("\u{10EEEE}\u{0305}", &mut table),
+        ];
+        let mut tags = vec![FormatTag::default()];
+        for (fg, underline) in [
+            (TerminalColor::Red, TerminalColor::DefaultUnderlineColor),
+            (
+                TerminalColor::PaletteIndex(42),
+                TerminalColor::PaletteIndex(7),
+            ),
+            (
+                TerminalColor::Custom(1, 2, 3),
+                TerminalColor::Custom(4, 5, 6),
+            ),
+        ] {
+            let mut tag = FormatTag::default();
+            tag.colors.color = fg;
+            tag.colors.underline_color = underline;
+            tags.push(tag);
+        }
+        let roles = ALL_ROLES;
+        let sources = ALL_SOURCES;
+
+        let mut rng = Lcg(0x5EED);
+        for _ in 0..300 {
+            let len = rng.next(24);
+            let cells: Vec<Cell> = (0..len)
+                .map(|_| {
+                    Cell::from_parts(
+                        texts[rng.next(texts.len())],
+                        tags[rng.next(tags.len())].clone(),
+                        roles[rng.next(roles.len())],
+                        sources[rng.next(sources.len())],
+                    )
+                })
+                .collect();
+            let row = Row::from_cells(24, RowOrigin::HardBreak, RowJoin::NewLogicalLine, cells);
+            assert_cells_agree(&row, &CompactRow::from_row(&row));
+        }
+    }
+
+    #[test]
+    fn cells_agree_with_the_decompaction_on_wide_clustered_and_empty_rows() {
+        let mut table = ClusterTable::new();
+        let mut red = FormatTag::default();
+        red.colors.set_color(TerminalColor::Red);
+        let mut row = Row::new(20);
+        row.insert_text(0, &[TChar::from('中'), TChar::Ascii(b'x')], &red);
+        row.insert_text(
+            3,
+            &[TChar::from_cluster(&cluster_of_len(30), &mut table)],
+            &FormatTag::default(),
+        );
+        assert!(row.cells().iter().any(Cell::is_continuation));
+        assert_cells_agree(&row, &CompactRow::from_row(&row));
+
+        let empty = Row::new(20);
+        assert_cells_agree(&empty, &CompactRow::from_row(&empty));
+    }
+
+    #[test]
+    fn reading_cells_in_place_leaves_a_compact_row_undecompacted() {
+        let mut row = ascii_row(10, "hello", &FormatTag::default());
+        assert!(row.compact());
+        let before = row.storage_heap_bytes();
+
+        let compact = row.as_compact().expect("the row is compact");
+        assert_eq!(compact.cells().count(), 5);
+
+        assert!(row.is_compact());
+        assert_eq!(row.storage_heap_bytes(), before, "no decompaction memo");
     }
 }

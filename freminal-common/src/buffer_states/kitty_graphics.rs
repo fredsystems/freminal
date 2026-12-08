@@ -853,6 +853,9 @@ pub enum KittyGraphicsError {
     /// A relative placement was also marked virtual (`U=1`).
     #[error("EINVAL:relative placement cannot be virtual")]
     RelativePlacementVirtual,
+    /// A relative placement names itself as its own parent.
+    #[error("EINVAL:a placement cannot be its own parent")]
+    RelativePlacementSelfParent,
     /// The parent placement of a relative placement does not exist.
     #[error("ENOPARENT:parent placement not found")]
     ParentPlacementNotFound,
@@ -985,10 +988,12 @@ fn nonzero_signed_value(value: Option<i32>) -> Option<String> {
 /// instance). `files` says whether the host media (`t=f`, `t=t`, `t=s`) can
 /// be used at all: while it cannot, they are not supported.
 ///
-/// Gaps, each reported truthfully by omission:
+/// Two rules shape what is reported:
 ///
-/// - `z` is never reported for a placement (`a=T`, `a=p`): images always draw
-///   over text.
+/// - `z` is reported for a placement (`a=T`, `a=p`) as well as for the other
+///   actions that read it: a placement is drawn below cell backgrounds, below
+///   text or above text according to its `z`. `z=0` is the default and is
+///   never reported.
 /// - `N`, `C` and `U` are reported only when the value sent was exactly `1`,
 ///   the one non-default value each has; `N=3` or `C=2` is not reported.
 fn feature_query_value(
@@ -1089,7 +1094,12 @@ fn feature_query_value(
         {
             nonzero_value(control.src_y)
         }
-        b'z' if matches!(action, AnimationFrame | AnimationControl | Delete) => {
+        // For a placement `z` is the layer: below backgrounds, below text or
+        // above text. For a frame or an animation it is the gap, and for a
+        // delete the `z` to match.
+        b'z' if creates_placement(action)
+            || matches!(action, AnimationFrame | AnimationControl | Delete) =>
+        {
             nonzero_signed_value(control.z_index)
         }
         _ => None,
@@ -1585,6 +1595,10 @@ mod tests {
                 "EINVAL:relative placement cannot be virtual",
             ),
             (
+                E::RelativePlacementSelfParent,
+                "EINVAL:a placement cannot be its own parent",
+            ),
+            (
                 E::ParentPlacementNotFound,
                 "ENOPARENT:parent placement not found",
             ),
@@ -1618,6 +1632,21 @@ mod tests {
         ];
         for (error, wire) in table {
             assert_eq!(error.to_string(), wire, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_self_parent_refusal_is_einval_and_distinct_from_the_other_relative_errors() {
+        use KittyGraphicsError as E;
+        let self_parent = E::RelativePlacementSelfParent.to_string();
+        assert!(self_parent.starts_with("EINVAL:"), "{self_parent}");
+        for other in [
+            E::RelativePlacementVirtual,
+            E::ParentPlacementNotFound,
+            E::RelativePlacementCycle,
+            E::RelativePlacementTooDeep,
+        ] {
+            assert_ne!(self_parent, other.to_string(), "{other:?}");
         }
     }
 
@@ -2191,7 +2220,7 @@ mod tests {
             feature_reply(
                 "e=T,z=3,y=2,x=1,w=5,v=6,s=7,r=8,p=9,o=z,h=4,f=24,c=3,Y=2,X=1,V=-1,U=1,S=9,Q=2,P=1,O=3,N=1,H=-2,C=1"
             ),
-            "Gi=31,e=T,C=1,H=-2,N=1,O=3,P=1,Q=2,S=9,U=1,V=-1,X=1,Y=2,c=3,f=24,h=4,o=z,p=9,r=8,s=7,v=6,w=5,x=1,y=2;OK"
+            "Gi=31,e=T,C=1,H=-2,N=1,O=3,P=1,Q=2,S=9,U=1,V=-1,X=1,Y=2,c=3,f=24,h=4,o=z,p=9,r=8,s=7,v=6,w=5,x=1,y=2,z=3;OK"
         );
     }
 
@@ -2247,17 +2276,39 @@ mod tests {
     }
 
     #[test]
-    fn feature_query_reports_z_signed_for_frames_animation_and_delete_only() {
+    fn feature_query_reports_z_signed_for_frames_animation_placements_and_delete_only() {
         assert_eq!(feature_reply("e=f,z=-1"), "Gi=31,e=f,z=-1;OK");
         assert_eq!(feature_reply("e=a,z=-1"), "Gi=31,e=a,z=-1;OK");
         assert_eq!(feature_reply("e=a,z=40"), "Gi=31,e=a,z=40;OK");
         assert_eq!(feature_reply("e=d,z=-5"), "Gi=31,e=d,z=-5;OK");
-        // Layering against text is not implemented for placements.
-        for withheld in ["T", "p", "t", "q", "c"] {
+        // A placement's `z` picks its layer, so it is supported on both
+        // actions that create one, with any sign.
+        for placement in ["T", "p"] {
+            for z in ["-1073741825", "-5", "3"] {
+                assert_eq!(
+                    feature_reply(&format!("e={placement},z={z}")),
+                    format!("Gi=31,e={placement},z={z};OK"),
+                    "z={z} is reported for e={placement}"
+                );
+            }
+        }
+        // Actions that do not read `z` never report it.
+        for withheld in ["t", "q", "c"] {
             assert_eq!(
                 feature_reply(&format!("e={withheld},z=-1")),
                 format!("Gi=31,e={withheld};OK"),
                 "z is not reported for e={withheld}"
+            );
+        }
+    }
+
+    #[test]
+    fn feature_query_does_not_report_a_placement_z_of_zero() {
+        for placement in ["T", "p"] {
+            assert_eq!(
+                feature_reply(&format!("e={placement},z=0")),
+                format!("Gi=31,e={placement};OK"),
+                "z=0 is the default for e={placement}"
             );
         }
     }
@@ -2370,7 +2421,7 @@ mod tests {
             feature_reply(
                 "e=p,x=1,y=2,w=3,h=4,X=5,Y=6,C=1,p=7,c=8,r=9,U=1,P=2,Q=3,H=-1,V=-2,f=24,s=1,t=f,N=1,z=1"
             ),
-            "Gi=31,e=p,C=1,H=-1,P=2,Q=3,U=1,V=-2,X=5,Y=6,c=8,h=4,p=7,r=9,w=3,x=1,y=2;OK"
+            "Gi=31,e=p,C=1,H=-1,P=2,Q=3,U=1,V=-2,X=5,Y=6,c=8,h=4,p=7,r=9,w=3,x=1,y=2,z=1;OK"
         );
     }
 

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use conv2::{ApproxFrom, ConvUtil, ValueFrom};
 use egui::{self, CentralPanel, Panel, ViewportCommand};
 use egui_glow::CallbackFn;
+use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::config::{CommandBlocksConfig, ThemeMode};
 use freminal_common::geometry::Rect;
 use freminal_common::send_or_log;
@@ -50,7 +51,7 @@ use super::terminal::cursor_appearance::{
 };
 use super::terminal::input::{BroadcastTarget, PaneFocus};
 use super::terminal::{FreminalTerminalWidget, SplitBorderHover};
-use super::view_state::{self, PasteGuardMode};
+use super::view_state::{self, PaneSizeChange, PasteGuardMode};
 use super::viewport_effects::{FramelessHost, settle_frameless_effects};
 use super::visual_preview::ShaderErrorRoute;
 use super::window::PerWindowState;
@@ -806,7 +807,7 @@ fn classify_selecting_panes(active_tab: &Tab) -> pointer_motion::SelectingPanes 
 ///
 /// `command_blocks` feeds [`PaneSnapshotInputs::gutter_eligible`], computed
 /// here at the pane-lookup boundary (this function has `self.config` in
-/// scope via its caller) alongside `snap.is_alternate_screen`/
+/// scope via its caller) alongside `snap.active_screen`/
 /// `snap.command_blocks` — neither this function nor
 /// [`resolve_pane_under_pointer`] takes a `bool` for this
 /// (`freminal-state-representation` forbids bool parameters outright); the
@@ -856,7 +857,7 @@ fn resolve_pointer_observation_for(
                 PaneSnapshotInputs {
                     has_urls: snap.has_urls,
                     gutter_eligible: gutter_config_active
-                        && !snap.is_alternate_screen
+                        && snap.active_screen == BufferType::Primary
                         && !snap.command_blocks.is_empty(),
                     geometry,
                     hover_targets: published.and_then(PanePointerPublication::hover_targets),
@@ -3059,20 +3060,16 @@ impl freminal_windowing::App for FreminalGui {
                     continue;
                 };
 
-                // Debounced resize: only send when char dims changed.
+                // Debounced resize: only send when the char dims or the cell
+                // pixel size changed. A new cell size on an unchanged grid is
+                // sent too: the PTY thread re-derives what each placed image
+                // covers from it. Only a grid change counts toward the resize
+                // overlay.
                 let new_size = (pane_width_chars, pane_height_chars);
-                if new_size != pane.view_state.last_sent_size {
-                    if let Err(e) = pane.input_tx.send(InputEvent::Resize(
-                        pane_width_chars,
-                        pane_height_chars,
-                        font_width,
-                        font_height,
-                    )) {
-                        error!("Failed to send resize event for {pane_id}: {e}");
-                    } else {
-                        pane.view_state.last_sent_size = new_size;
-                        grid_size_changed = true;
-                    }
+                if pane.send_size_if_changed(new_size, (font_width, font_height))
+                    == PaneSizeChange::Grid
+                {
+                    grid_size_changed = true;
                 }
 
                 // Load this pane's snapshot and sync scroll offset.

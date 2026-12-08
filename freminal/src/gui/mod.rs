@@ -10,7 +10,6 @@ use conv2::ConvUtil;
 use egui;
 use freminal_common::args::Args;
 use freminal_common::config::Config;
-use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
 use freminal_windowing::{RepaintProxy, WindowId};
 use renderer::WindowPostRenderer;
@@ -895,7 +894,7 @@ impl FreminalGui {
         pixel_height: u32,
         cell_width: u32,
         cell_height: u32,
-    ) -> FreminalTerminalSize {
+    ) -> pty::SpawnSize {
         let pw = pixel_width.value_as::<usize>().unwrap_or(0);
         let ph = pixel_height.value_as::<usize>().unwrap_or(0);
         let cw = cell_width.value_as::<usize>().unwrap_or(0);
@@ -906,7 +905,7 @@ impl FreminalGui {
         } else {
             ((pw / cw).max(1), (ph / ch).max(1))
         };
-        tab_spawning::terminal_size_for_grid(cols, rows, cell_width, cell_height)
+        tab_spawning::spawn_size_for_grid(cols, rows, cell_width, cell_height)
     }
 }
 
@@ -1010,7 +1009,13 @@ mod initial_size_tests {
     #[test]
     fn initial_size_is_the_fitting_grid_at_cell_size() {
         // 1000x700 window, 9x17 cells: 111 columns (999 px), 41 rows (697 px).
-        let size = FreminalGui::compute_initial_size(1000, 700, 9, 17);
+        let spawn = FreminalGui::compute_initial_size(1000, 700, 9, 17);
+        assert_eq!(
+            spawn.cell_px,
+            (9, 17),
+            "the cell size is carried as measured"
+        );
+        let size = spawn.terminal;
         assert_eq!((size.width, size.height), (111, 41));
         assert_eq!(size.pixel_width, 111 * 9, "columns x cell width");
         assert_eq!(size.pixel_height, 41 * 17, "rows x cell height");
@@ -1018,7 +1023,7 @@ mod initial_size_tests {
 
     #[test]
     fn initial_size_without_a_window_size_uses_the_default_grid_at_cell_size() {
-        let size = FreminalGui::compute_initial_size(0, 0, 9, 17);
+        let size = FreminalGui::compute_initial_size(0, 0, 9, 17).terminal;
         assert_eq!(
             (size.width, size.height),
             (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))
@@ -1029,7 +1034,7 @@ mod initial_size_tests {
 
     #[test]
     fn initial_size_without_a_cell_size_has_unknown_pixels() {
-        let size = FreminalGui::compute_initial_size(1000, 700, 0, 0);
+        let size = FreminalGui::compute_initial_size(1000, 700, 0, 0).terminal;
         assert_eq!(
             (size.width, size.height),
             (usize::from(DEFAULT_WIDTH), usize::from(DEFAULT_HEIGHT))

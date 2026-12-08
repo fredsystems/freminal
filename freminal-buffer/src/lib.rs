@@ -22,6 +22,7 @@ pub mod cell;
 pub mod compact_row;
 pub mod compressed_block;
 pub mod image_store;
+pub mod placement_store;
 pub mod response;
 pub mod row;
 pub mod url_detect;

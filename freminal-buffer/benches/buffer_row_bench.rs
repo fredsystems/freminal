@@ -18,6 +18,7 @@ use freminal_buffer::compressed_block::CompressedBlock;
 use freminal_buffer::image_store::{
     AnimationControl, ImageProtocol, ImageSizeMode, ImageStore, InlineImage,
 };
+use freminal_buffer::placement_store::PlacementSize;
 use freminal_buffer::row::Row;
 use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use freminal_common::buffer_states::{
@@ -457,6 +458,11 @@ fn build_eviction_buffer(scenario: EvictionScenario, limit: usize) -> Buffer {
                     placement_instance: 1,
                     subcell_offset: None,
                     mode: ImagePlacementMode::Inline,
+                    size: PlacementSize {
+                        cols: 4,
+                        rows: 2,
+                        mode: ImageSizeMode::NativePixels,
+                    },
                 },
             );
         }
@@ -506,8 +512,8 @@ fn assert_eviction_scenario(scenario: EvictionScenario, limit: usize) {
             assert!(buf.command_blocks().len() >= limit / EVICTION_PROMPT_INTERVAL - 2);
         }
         EvictionScenario::Image => assert!(
-            buf.has_any_image_cell(),
-            "image scenario must retain image cells"
+            !buf.placements().is_empty(),
+            "image scenario must retain image placements"
         ),
     }
 }
@@ -553,9 +559,11 @@ fn bench_lf_eviction_at_capacity(c: &mut Criterion) {
     let payload = eviction_payload();
     let mut group = c.benchmark_group("bench_lf_eviction_at_capacity");
     group.throughput(Throughput::Elements(EVICTION_LF_BURST as u64));
-    // Per-group override of the file-wide 2 s: a single `image` burst takes
-    // ~370 ms (every LF rescans all live cells), so 10 samples need ~4.6 s.
-    // Without this Criterion warns it cannot finish in the default time.
+    // Per-group override of the file-wide 2 s: the `image` scenario is the
+    // slowest because eviction also drops the placements whose rows leave the
+    // buffer and frees the images they leave unplaced (a cost proportional to
+    // the placements held). A longer window keeps Criterion
+    // from warning that it cannot finish 10 samples in the default time.
     group.measurement_time(Duration::from_secs(5));
 
     for (name, scenario) in [
@@ -1450,17 +1458,17 @@ fn bench_command_block_record(c: &mut Criterion) {
 // store size (256 stored images) without allocating anywhere near the real
 // 320 MB quota — the scan cost scales with image COUNT, not pixel size, so
 // images are kept intentionally small (4 KB) to keep setup fast.
+//
+// Only the insert is timed: the routine returns the store, so Criterion drops
+// it outside the timed region. Teardown has its own benchmark below.
 // ---------------------------------------------------------------
 fn make_bench_image(id: u64) -> InlineImage {
     InlineImage {
         id,
-        pixels: std::sync::Arc::new(vec![0u8; 4096]),
+        pixels: std::sync::Arc::from(vec![0u8; 4096]),
         pixel_format: freminal_buffer::image_store::ImagePixelFormat::Rgba8,
         width_px: 32,
         height_px: 32,
-        display_cols: 4,
-        display_rows: 2,
-        size_mode: ImageSizeMode::NativePixels,
         frames: Vec::new(),
         root_gap_ms: 0,
         animation: AnimationControl::default(),
@@ -1482,8 +1490,33 @@ fn bench_image_store_insert_at_quota(c: &mut Criterion) {
             },
             |mut store| {
                 store.insert(make_bench_image(PRELOAD_COUNT));
-                std::hint::black_box(&store);
+                store
             },
+            BatchSize::SmallInput,
+        );
+    });
+}
+
+// ---------------------------------------------------------------
+// Benchmark: dropping a full ImageStore
+//
+// Times dropping a store of 257 images, the state the insert benchmark above
+// ends in. Production does this only on rare whole-store paths (pane close,
+// RIS, alternate-screen clear), so it is measured separately from the insert.
+// ---------------------------------------------------------------
+fn bench_image_store_teardown(c: &mut Criterion) {
+    const PRELOAD_COUNT: u64 = 256;
+
+    c.bench_function("image_store_teardown_full", |b| {
+        b.iter_batched(
+            || {
+                let mut store = ImageStore::new();
+                for id in 0..=PRELOAD_COUNT {
+                    store.insert(make_bench_image(id));
+                }
+                store
+            },
+            drop,
             BatchSize::SmallInput,
         );
     });
@@ -1523,7 +1556,7 @@ fn build_representative_compact_block(rows: usize, width: usize) -> Vec<CompactR
             let text = format!("scrollback line {i:06} of representative shell output data");
             let chars: Vec<TChar> = text.bytes().cycle().take(width).map(TChar::Ascii).collect();
             row.insert_text(0, &chars, &tag);
-            CompactRow::from_row(&row).expect("row should be compactable")
+            CompactRow::from_row(&row)
         })
         .collect()
 }
@@ -1563,7 +1596,7 @@ fn build_non_ascii_compact_block(
                 "every non-ASCII row must hold at least one multi-byte cell"
             );
             row.insert_text(0, &chars, &tag);
-            CompactRow::from_row(&row).expect("row should be compactable")
+            CompactRow::from_row(&row)
         })
         .collect()
 }
@@ -2028,6 +2061,7 @@ criterion_group!(
         bench_erase_display_bce,
         bench_command_block_record,
         bench_image_store_insert_at_quota,
+        bench_image_store_teardown,
         bench_compressed_block_round_trip,
         bench_scroll_into_compressed_region,
         bench_idle_compaction_tick,

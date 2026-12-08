@@ -4,9 +4,9 @@ in vec4  v_bg_color;
 
 out vec4 frag_color;
 
-uniform float u_bg_opacity;
-
 void main() {
-    float alpha = v_bg_color.a * u_bg_opacity;
-    frag_color = vec4(v_bg_color.rgb * alpha, alpha);
+    // The alpha is final: only cells whose background differs from the
+    // pane's default have an instance, and those stay opaque at any
+    // background opacity (the opacity applies to the base fill alone).
+    frag_color = vec4(v_bg_color.rgb * v_bg_color.a, v_bg_color.a);
 }

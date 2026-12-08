@@ -24,6 +24,12 @@
 //! - which panes can be targeted at all, and how many may be resized at once
 //!   across every window of the application.
 //!
+//! A hidden pane whose grid is already right but whose cell pixel size changed
+//! (a font or display scale change that left the column and row counts alone)
+//! is sent that size at once, outside the batch: its grid does not move, so
+//! there is no reflow to spread out, and the PTY thread still has to re-derive
+//! what every placed image covers from the cell size.
+//!
 //! A tab whose active pane is zoomed away from the shown tab's font size is
 //! not targeted: the font manager measures one size at a time, so its cell
 //! size is unknown here. It keeps resizing on first show.
@@ -44,6 +50,7 @@ use super::hidden_resize::{
 use super::pane_grid::{PaneGrid, PaneGridMetrics, tab_pane_grids};
 use super::panes::PaneId;
 use super::tabs::{TabId, TabManager};
+use super::view_state::PaneSizeChange;
 
 /// The font sizes a frame's cell metrics were measured at.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,6 +134,9 @@ pub(super) struct HiddenSizing {
     /// Most hidden panes that may be resizing at once across every window of
     /// the application; at least 1.
     batch_limit: usize,
+    /// The cell pixel size the cell-size pass last ran with; `None` before its
+    /// first run.
+    cell_pass_px: Option<(usize, usize)>,
 }
 
 impl HiddenSizing {
@@ -144,6 +154,7 @@ impl HiddenSizing {
             recency: TabRecency::default(),
             laid_out: HiddenLayoutState::NeverLaidOut,
             batch_limit: batch_limit.max(1),
+            cell_pass_px: None,
         }
     }
 
@@ -202,7 +213,9 @@ impl HiddenSizing {
         // targets as they were and let in-flight resizes finish.
         let layout_wake = if metrics_can_measure_a_grid(&geometry.metrics) {
             let targets = hidden_targets(tabs, active_tab, geometry);
-            self.retarget_if_changed(tabs, now, geometry, targets)
+            let decision = self.decide(now, geometry, &targets);
+            self.resend_changed_cell_sizes(tabs, &targets, decision, cell_px);
+            self.apply_layout_decision(tabs, now, geometry, targets, decision)
         } else {
             None
         };
@@ -244,7 +257,60 @@ impl HiddenSizing {
         }
     }
 
-    /// Hand `targets` to the scheduler when they differ from the last set.
+    /// Send each hidden pane in `targets` whose grid is already the target but
+    /// whose last-sent cell pixel size is not `cell_px`.
+    ///
+    /// The scheduler works in grids, so a pane that only needs the new cell size
+    /// never reaches it. The comparison and the record are the active pane loop's
+    /// own ([`Pane::send_size_if_changed`](super::panes::Pane::send_size_if_changed)),
+    /// so the two cannot disagree about what has been sent. A pane whose grid still
+    /// has to change is left to the scheduler, which sends the cell size with it.
+    ///
+    /// This is on the steady-state path, so it runs only when something it
+    /// depends on may have changed: the cell size differs from the last run's,
+    /// or the layout `decision` is not [`LayoutDecision::Keep`]. A pane's cell
+    /// size only goes stale when the cell size changes or when the pane becomes
+    /// a target, and the second always changes the targets, which `decide`
+    /// reports as a retarget (and the frames before the layout is trusted are
+    /// not `Keep` either). A geometry change with identical targets runs the
+    /// pass without need, which costs one scan and never misses a pane. A send
+    /// that fails (a dead pane) is not retried until one of those changes; the
+    /// dead-pane drain reaps the pane.
+    fn resend_changed_cell_sizes(
+        &mut self,
+        tabs: &mut TabManager,
+        targets: &[HiddenPaneTarget],
+        decision: LayoutDecision,
+        cell_px: (usize, usize),
+    ) {
+        if decision == LayoutDecision::Keep && self.cell_pass_px == Some(cell_px) {
+            return;
+        }
+        self.cell_pass_px = Some(cell_px);
+        for target in targets {
+            if target.last_sent != Some(target.target) {
+                continue;
+            }
+            // The target names its tab, so only that tab's tree is searched.
+            let Some(pane) = tabs
+                .iter_mut()
+                .find(|tab| tab.id == target.tab)
+                .and_then(|tab| tab.pane_tree.find_mut(target.pane))
+            else {
+                continue;
+            };
+            let grid = (target.target.cols, target.target.rows);
+            if pane.send_size_if_changed(grid, cell_px) == PaneSizeChange::CellSizeOnly {
+                debug!(
+                    "Hidden pane {} re-sent its cell size {cell_px:?}, its grid unchanged",
+                    target.pane
+                );
+            }
+        }
+    }
+
+    /// Act on `decision`, made by [`Self::decide`] for `targets`: hand them to
+    /// the scheduler when they differ from the last set.
     ///
     /// Startup sizing: the chrome heights are unknown before the first frame
     /// and the first frame's layout may still move, so hidden tabs are sized
@@ -260,14 +326,15 @@ impl HiddenSizing {
     /// Returns the instant to wake at when startup sizing is still waiting
     /// for a second frame and there are panes to size, so that frame happens
     /// without something else having to request it.
-    fn retarget_if_changed(
+    fn apply_layout_decision(
         &mut self,
         tabs: &TabManager,
         now: Instant,
         geometry: HiddenGeometry,
         targets: Vec<HiddenPaneTarget>,
+        decision: LayoutDecision,
     ) -> Option<Instant> {
-        match self.decide(now, geometry, &targets) {
+        match decision {
             LayoutDecision::Keep => None,
             LayoutDecision::AwaitStableLayout { since } => {
                 let wake = (!targets.is_empty()).then_some(now);
@@ -401,7 +468,8 @@ fn send_resize(
     pane.input_tx.send(InputEvent::Resize(
         grid.cols, grid.rows, cell_px.0, cell_px.1,
     ))?;
-    pane.view_state.last_sent_size = (grid.cols, grid.rows);
+    pane.view_state
+        .record_sent_size((grid.cols, grid.rows), cell_px);
     Ok(())
 }
 
@@ -504,14 +572,7 @@ mod tests {
             let grids = tab_pane_grids(self.tabs.active_tab(), central_rect, &METRICS);
             for (id, grid) in grids {
                 let pane = self.tabs.active_tab_mut().pane_tree.find_mut(id).unwrap();
-                if (grid.cols, grid.rows) != pane.view_state.last_sent_size {
-                    pane.input_tx
-                        .send(InputEvent::Resize(
-                            grid.cols, grid.rows, CELL_PX.0, CELL_PX.1,
-                        ))
-                        .unwrap();
-                    pane.view_state.last_sent_size = (grid.cols, grid.rows);
-                }
+                pane.send_size_if_changed((grid.cols, grid.rows), CELL_PX);
             }
         }
 
@@ -1251,6 +1312,213 @@ mod tests {
         let (again, _) = f.run_to_idle(ms + 2, rect);
         assert!(again.is_empty(), "and only once");
         assert_eq!(f.last_sent(1), (80, 30));
+    }
+
+    // ── a changed cell pixel size is sent to a hidden pane ────────────
+
+    /// A different cell pixel size from [`CELL_PX`], as after a font or display
+    /// scale change.
+    const OTHER_CELL_PX: (usize, usize) = (9, 17);
+
+    /// One frame at `ms` with the hidden-pane pass given `cell_px` (the active
+    /// loop is not run: it is the active tab's own business).
+    fn frame_at_cell(f: &mut Fixture, ms: u64, rect: Rect, cell_px: (usize, usize)) {
+        let now = f.at(ms);
+        f.sizing
+            .frame(&mut f.tabs, now, geometry_of(rect, METRICS), cell_px, 0);
+    }
+
+    /// Every resize each pane received, with the cell size it carried, in tab
+    /// order.
+    fn drain_with_cells(f: &Fixture) -> Vec<(usize, (usize, usize, usize, usize))> {
+        let mut resized = Vec::new();
+        for (index, rx) in f.receivers.iter().enumerate() {
+            for event in rx.try_iter() {
+                if let InputEvent::Resize(cols, rows, w, h) = event {
+                    resized.push((index, (cols, rows, w, h)));
+                }
+            }
+        }
+        resized
+    }
+
+    #[test]
+    fn a_cell_size_only_change_is_sent_to_a_hidden_pane() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        let (_, ms) = f.run_to_idle(0, rect);
+        assert_eq!(f.pane(1).view_state.last_sent_cell_px, CELL_PX);
+        drop(drain_with_cells(&f));
+
+        frame_at_cell(&mut f, ms + 1, rect, OTHER_CELL_PX);
+
+        assert_eq!(
+            drain_with_cells(&f),
+            vec![(1, (80, 30, OTHER_CELL_PX.0, OTHER_CELL_PX.1))],
+            "the hidden pane is re-sent its grid at the new cell size, and the \
+             active pane is left to the active loop"
+        );
+        assert_eq!(f.pane(1).view_state.last_sent_cell_px, OTHER_CELL_PX);
+        assert_eq!(f.last_sent(1), (80, 30));
+    }
+
+    #[test]
+    fn an_unchanged_grid_and_cell_size_send_nothing_to_a_hidden_pane() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        let (_, ms) = f.run_to_idle(0, rect);
+        drop(drain_with_cells(&f));
+
+        for step in 1..=5 {
+            frame_at_cell(&mut f, ms + step, rect, CELL_PX);
+        }
+
+        assert_eq!(drain_with_cells(&f), Vec::new());
+    }
+
+    #[test]
+    fn a_cell_size_change_is_sent_once_not_every_frame() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        let (_, ms) = f.run_to_idle(0, rect);
+        drop(drain_with_cells(&f));
+
+        for step in 1..=5 {
+            frame_at_cell(&mut f, ms + step, rect, OTHER_CELL_PX);
+        }
+
+        assert_eq!(drain_with_cells(&f).len(), 1);
+    }
+
+    #[test]
+    fn a_grid_and_cell_size_change_together_is_one_resize_from_the_scheduler() {
+        let mut f = Fixture::new(2, 8);
+        let (_, mut ms) = f.run_to_idle(0, central(800.0));
+        drop(drain_with_cells(&f));
+
+        // A wider window and a new cell size in the same frames: the grid
+        // moves, so the scheduler (after its settle) sends the pane once, at
+        // the new cell size; the cell-only pass leaves it alone.
+        let wider = central(900.0);
+        let mut found = Vec::new();
+        for _ in 0..64 {
+            ms += 1;
+            frame_at_cell(&mut f, ms, wider, OTHER_CELL_PX);
+            let resized = drain_with_cells(&f);
+            for &(index, (cols, rows, ..)) in &resized {
+                let mut snapshot = TerminalSnapshot::empty();
+                snapshot.term_width = cols;
+                snapshot.term_height = rows;
+                f.pane(index).arc_swap.store(Arc::new(snapshot));
+            }
+            found.extend(resized);
+            ms += 10;
+        }
+
+        assert_eq!(found, vec![(1, (90, 30, OTHER_CELL_PX.0, OTHER_CELL_PX.1))]);
+    }
+
+    #[test]
+    fn a_hidden_pane_spawned_at_the_target_grid_and_cell_is_sent_nothing() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        // What `Pane::from_channels` seeds from the spawn: the grid and the
+        // cell size the pane was spawned at.
+        f.pane_mut(1).view_state.record_sent_size((80, 30), CELL_PX);
+
+        let (all, ms) = f.run_to_idle(0, rect);
+        frame_at_cell(&mut f, ms + 1, rect, CELL_PX);
+
+        assert!(all.is_empty(), "no hidden resize on the first frames");
+        assert_eq!(drain_with_cells(&f), Vec::new());
+    }
+
+    // ── the cell-size pass only runs when its inputs changed ──────────
+
+    #[test]
+    fn an_unchanged_frame_does_not_revisit_the_hidden_panes_cell_sizes() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        let (_, ms) = f.run_to_idle(0, rect);
+        frame_at_cell(&mut f, ms + 1, rect, OTHER_CELL_PX);
+        drop(drain_with_cells(&f));
+
+        // A stale cell size the pass would fix, planted without changing the
+        // cell size or any target: the frame has nothing new to look at, so
+        // the pass leaves the pane alone.
+        f.pane_mut(1).view_state.last_sent_cell_px = CELL_PX;
+        frame_at_cell(&mut f, ms + 2, rect, OTHER_CELL_PX);
+
+        assert_eq!(drain_with_cells(&f), Vec::new());
+    }
+
+    #[test]
+    fn the_first_frame_sends_a_changed_cell_size_before_the_layout_is_trusted() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        // Spawned at the grid it will be targeted at, on an older cell size.
+        f.pane_mut(1).view_state.record_sent_size((80, 30), CELL_PX);
+
+        // The very first frame, which only waits for a second frame to agree
+        // with it, still brings the pane's cell size up to date.
+        frame_at_cell(&mut f, 0, rect, OTHER_CELL_PX);
+
+        assert_eq!(
+            drain_with_cells(&f),
+            vec![(1, (80, 30, OTHER_CELL_PX.0, OTHER_CELL_PX.1))]
+        );
+    }
+
+    #[test]
+    fn a_pane_that_becomes_a_target_with_a_stale_cell_size_is_sent_it() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(3, 8);
+        // Tab 1 is zoomed away from the shown font size, so it is not
+        // targeted. Its pane was last sent its grid at the old cell size.
+        f.pane_mut(1).view_state.zoom_delta = 4.0;
+        f.pane_mut(1).view_state.record_sent_size((80, 30), CELL_PX);
+        let (_, ms) = f.run_to_idle(0, rect);
+        frame_at_cell(&mut f, ms + 1, rect, OTHER_CELL_PX);
+        drop(drain_with_cells(&f));
+        assert_eq!(f.pane(1).view_state.last_sent_cell_px, CELL_PX);
+
+        // Unzoomed, with the cell size the same as the frame before: the pane
+        // becomes a target and has never been sent this cell size.
+        f.pane_mut(1).view_state.zoom_delta = 0.0;
+        frame_at_cell(&mut f, ms + 2, rect, OTHER_CELL_PX);
+
+        assert_eq!(
+            drain_with_cells(&f),
+            vec![(1, (80, 30, OTHER_CELL_PX.0, OTHER_CELL_PX.1))]
+        );
+    }
+
+    #[test]
+    fn a_pane_added_after_a_cell_size_change_is_not_sent_a_redundant_resize() {
+        let rect = central(800.0);
+        let mut f = Fixture::new(2, 8);
+        let (_, ms) = f.run_to_idle(0, rect);
+        frame_at_cell(&mut f, ms + 1, rect, OTHER_CELL_PX);
+        drop(drain_with_cells(&f));
+
+        // A pane split into the hidden tab now, spawned at the current grid
+        // and cell size, as `Pane::from_channels` seeds it.
+        let (new_id, _) = f.split_tab(1);
+        let grid = tab_pane_grids(f.tabs.iter().nth(1).unwrap(), rect, &METRICS)
+            .into_iter()
+            .find(|(id, _)| *id == new_id)
+            .map(|(_, grid)| (grid.cols, grid.rows))
+            .unwrap();
+        f.pane_by_id_mut(new_id)
+            .view_state
+            .record_sent_size(grid, OTHER_CELL_PX);
+        frame_at_cell(&mut f, ms + 2, rect, OTHER_CELL_PX);
+
+        let to_new_pane: Vec<_> = drain_with_cells(&f)
+            .into_iter()
+            .filter(|(index, _)| *index == f.receivers.len() - 1)
+            .collect();
+        assert_eq!(to_new_pane, Vec::new());
     }
 
     // ── cell metrics that cannot measure a grid ───────────────────────

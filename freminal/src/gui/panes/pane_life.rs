@@ -152,6 +152,7 @@ mod tests {
             history_seed: new_seeded_history(),
             shell_program: None,
             spawn_grid: (0, 0),
+            spawn_cell_px: (0, 0),
         };
         let pane = Pane::from_channels(
             PaneId::first(),
