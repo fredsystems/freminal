@@ -11464,7 +11464,10 @@ their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates p
   `checkFlags` only if they are genuinely PTY tests. Verification: `nix build .#freminal`
   succeeds, and the twelve tests still run under `cargo xtask test`. The capture script
   sidesteps it by building with `doCheck = false`. Scheduled: the maintainer is fixing it on a
-  separate branch (decision 2026-12-07), not in Task 159.
+  separate branch (decision 2026-12-07), not in Task 159. **Done** (`8945bc96`): the sandbox
+  HOME does not exist and portable-pty starts a cwd-less child in `$HOME`; the spawn and
+  echo_off tests now use cwd `/`, and the `checkFlags` skips are gone. The capture script keeps
+  `doCheck = false` (the tests are not what it measures).
 
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
