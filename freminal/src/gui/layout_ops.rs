@@ -1045,6 +1045,9 @@ mod tests {
 /// The spawn sites a layout builds its panes with, observed through the spawns
 /// the layout entry points make. Each spawns a real child (a plain shell), so
 /// this is Unix only.
+///
+/// Every leaf names an existing working directory: with none, the child starts
+/// in `$HOME`, which does not exist in a build sandbox, and the spawn fails.
 #[cfg(test)]
 #[cfg(unix)]
 mod spawn_site_tests {
@@ -1078,11 +1081,12 @@ mod spawn_site_tests {
         gui
     }
 
-    /// A leaf whose shell is a plain `/bin/sh`.
+    /// A leaf whose shell is a plain `/bin/sh`, started in `/`, a directory
+    /// that exists wherever the tests run.
     fn leaf(id: &str) -> ResolvedLeaf {
         ResolvedLeaf {
             id: id.to_owned(),
-            directory: None,
+            directory: Some("/".to_owned()),
             command: None,
             shell: Some("/bin/sh".to_owned()),
             env: std::collections::HashMap::new(),
