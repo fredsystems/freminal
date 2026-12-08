@@ -12776,3 +12776,11 @@ After every v0.13.1 task has merged into `v0.13.1-conformance` and that branch h
    `xtask` dependencies (`criterion`, `cargo_metadata`), not the shipped binary. The same check
    gates the `v0.13.1-conformance` to `main` pull request, so at least these two updates land on
    the integration branch before that pull request is opened.
+3. **Security-audit workflow report.** `.github/workflows/security-audit.yml` keeps failing the job
+   on an advisory (that is intended), but the tracking issue it writes is made readable: the body
+   carries only the error diagnostics, without inclusion trees, and warnings such as a yanked
+   crate in one line at most; a summary table leads it (advisory ID, crate and version, fixed
+   version, the `cargo update -p` command); and each advisory says whether it reaches the shipped
+   binary or only dev and `xtask` dependencies. Optional: a step that tries `cargo update -p` for
+   each affected crate and reports whether that alone clears the check. Issue #603's body is the
+   example of what it produces today. `ci-workflow-setup` applies.
