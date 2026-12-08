@@ -39,7 +39,7 @@
 
 use crossbeam_channel::Sender;
 use freminal_terminal_emulator::{
-    ReflowRemap, ReflowSince, io::InputEvent, snapshot::TerminalSnapshot,
+    MappedCell, ReflowRemap, ReflowSince, io::InputEvent, snapshot::TerminalSnapshot,
 };
 use tracing::debug;
 
@@ -70,14 +70,21 @@ struct Translation<'a> {
 }
 
 impl Translation<'_> {
-    /// Where `cell`'s text is after every stage, or `None` if it is gone.
+    /// Where `cell`'s text is after every stage, or `None` if its row was
+    /// evicted.
     fn cell(&self, cell: LogicalCell) -> Option<LogicalCell> {
-        let (row, col) = self
-            .stages
-            .iter()
-            .try_fold((cell.row, cell.col), |(row, col), stage| {
-                stage.map_cell(row, col)
-            })?;
+        let (row, col) =
+            self.stages
+                .iter()
+                .try_fold((cell.row, cell.col), |(row, col), stage| {
+                    // A cell past the last row (Select All in a young terminal,
+                    // a click below the text) has no text to follow; it keeps its
+                    // distance from the end of the rows.
+                    match stage.follow_cell(row, col) {
+                        MappedCell::At(row, col) => Some((row, col)),
+                        MappedCell::Gone => None,
+                    }
+                })?;
         Some(LogicalCell {
             row,
             col: col.min(self.last_col),
@@ -191,6 +198,7 @@ mod tests {
     use crate::gui::panes::copy_request::{CopyPoll, SelectionAfterCopy};
     use crate::gui::tabs::{Tab, TabId};
     use crate::gui::test_support::pane_with_input_rx;
+    use crate::gui::view_state::RowResidency;
 
     /// 32 distinct characters, so a column identifies its character.
     const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz012345";
@@ -513,9 +521,10 @@ mod tests {
     fn an_anchor_whose_text_is_gone_is_dropped_alone() {
         let mut world = World::new(40);
         world.hold_anchors(SelectionShape::Linear);
-        // A click far past the last row names no text.
+        // Row 0 was evicted before the reflow (the first resize of a fresh
+        // emulator advances the row base), so it names no text.
         world.view.last_click_pos = Some(LogicalCell {
-            row: RowNumber::new(1_000_000),
+            row: RowNumber::ZERO,
             col: 0,
         });
         world.resize(20);
@@ -535,7 +544,7 @@ mod tests {
         let mut world = World::new(40);
         world.hold_anchors(SelectionShape::Linear);
         world.view.selection.end = Some(LogicalCell {
-            row: RowNumber::new(1_000_000),
+            row: RowNumber::ZERO,
             col: 0,
         });
         world.resize(20);
@@ -607,6 +616,78 @@ mod tests {
 
         assert_eq!(world.view.selection.anchor, reselected.anchor);
         assert_eq!(world.view.selection.end, reselected.end);
+    }
+
+    /// A headless emulator `width` columns wide on a 10-row grid holding only
+    /// three fixture lines: a young terminal, whose window is taller than its
+    /// text.
+    fn young_emulator(width: usize) -> TerminalEmulator {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_resize_event(width, 10, 8, 16);
+        for n in 0..3 {
+            emu.handle_incoming_data(format!("{}\r\n", fixture_line(n)).as_bytes());
+        }
+        emu
+    }
+
+    /// How many rows past the last row of `snap`'s buffer `row` lies.
+    fn rows_past_the_end(snap: &TerminalSnapshot, row: RowNumber) -> Option<usize> {
+        row.rows_after(snap.row_base)
+            .and_then(|index| index.checked_sub(snap.total_rows))
+    }
+
+    /// Select All in a young terminal at `width` columns, then a reflow to
+    /// `resize_to`: the selection still starts on the first line's first
+    /// character and still ends the same distance past the last row, and so
+    /// does a click below the text.
+    fn assert_past_end_anchors_follow(width: usize, resize_to: usize) {
+        let mut emu = young_emulator(width);
+        let snap = emu.build_snapshot();
+        let mut view = ViewState::new();
+        view.applied_reflow = snap.reflow_log.latest();
+        view.selection.select_all(&snap);
+        let end = view.selection.end.expect("Select All sets an end");
+        assert_eq!(
+            end.residency(&snap),
+            RowResidency::PastEnd,
+            "fixture: a young terminal's Select All ends past the last row"
+        );
+        let click = LogicalCell {
+            row: snap.row_number_at(snap.total_rows + 2),
+            col: 5,
+        };
+        view.last_click_pos = Some(click);
+        let end_distance = rows_past_the_end(&snap, end.row);
+        let click_distance = rows_past_the_end(&snap, click.row);
+        assert!(
+            end_distance.is_some() && click_distance.is_some(),
+            "fixture"
+        );
+
+        emu.handle_resize_event(resize_to, 10, 8, 16);
+        let snap = emu.build_snapshot();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        assert_eq!(follow_reflow(&mut view, &snap, &tx), ReflowFollow::Followed);
+
+        let anchor = view.selection.anchor.expect("the selection is kept");
+        assert_eq!(anchor, cell_of(&emu, &snap, 0, 0, resize_to));
+        assert_eq!(text_at(&emu, anchor), "L");
+        let end = view.selection.end.expect("the selection keeps its end");
+        assert_eq!(end.residency(&snap), RowResidency::PastEnd);
+        assert_eq!(rows_past_the_end(&snap, end.row), end_distance);
+        let click = view.last_click_pos.expect("the click is kept");
+        assert_eq!(click.residency(&snap), RowResidency::PastEnd);
+        assert_eq!(rows_past_the_end(&snap, click.row), click_distance);
+    }
+
+    #[test]
+    fn select_all_and_a_click_past_the_last_row_follow_a_narrowing_reflow() {
+        assert_past_end_anchors_follow(40, 20);
+    }
+
+    #[test]
+    fn select_all_and_a_click_past_the_last_row_follow_a_widening_reflow() {
+        assert_past_end_anchors_follow(20, 40);
     }
 
     #[test]

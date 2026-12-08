@@ -83,7 +83,7 @@ use crate::snapshot::TerminalSnapshot;
 use crate::state::{TerminalSections, internal::TerminalState};
 use crate::terminal_handler::PtyResizeSend;
 use crossbeam_channel::{Receiver, unbounded};
-use freminal_buffer::buffer::CommandBlocksGeneration;
+use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
 use freminal_buffer::image_store::InlineImage;
 use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
 
@@ -581,8 +581,10 @@ impl TerminalEmulator {
     /// one names different text afterwards. When `reflow` is current this is
     /// [`Self::extract_selection_text`]. When later reflows are still in the
     /// log, both corners are carried through each of them in order, and the
-    /// text between the translated corners is extracted. If a corner's text no
-    /// longer exists, or the log no longer reaches back to `reflow` (so the
+    /// text between the translated corners is extracted. A corner past the
+    /// last row (Select All in a terminal younger than its window is tall)
+    /// stays past the last row and extracts as it did before. If a corner's
+    /// row was evicted before a reflow, or the log no longer reaches back to `reflow` (so the
     /// request no longer names known text), the result is the empty string.
     #[must_use]
     pub fn extract_selection_text_since(
@@ -599,10 +601,15 @@ impl TerminalEmulator {
                 self.extract_selection_text(start_row, start_col, end_row, end_col, shape)
             }
             ReflowSince::Stages(stages) => {
+                // A corner past the last row (Select All in a young terminal)
+                // stays past the new last row; the extraction clamps it.
                 let carry = |row: RowNumber, col: usize| {
-                    stages
-                        .iter()
-                        .try_fold((row, col), |(row, col), stage| stage.map_cell(row, col))
+                    stages.iter().try_fold((row, col), |(row, col), stage| {
+                        match stage.follow_cell(row, col) {
+                            MappedCell::At(row, col) => Some((row, col)),
+                            MappedCell::Gone => None,
+                        }
+                    })
                 };
                 match (carry(start_row, start_col), carry(end_row, end_col)) {
                     (Some((start_row, start_col)), Some((end_row, end_col))) => {

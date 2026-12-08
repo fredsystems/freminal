@@ -112,6 +112,27 @@ impl ReflowStage {
         Some((self.new_base.saturating_add(new_idx), new_x))
     }
 
+    /// Like [`Self::map_cell`], but a row past the end of the pre-reflow rows
+    /// keeps its distance from the end instead of being unmappable.
+    ///
+    /// `row` must be in the namespace this stage renumbers.
+    fn follow_cell(&self, row: RowNumber, x: usize) -> MappedCell {
+        // `None` here means the row was evicted before the reflow.
+        let Some(index) = row.rows_after(self.old_base) else {
+            return MappedCell::Gone;
+        };
+        let Some(meta) = self.old_rows.get(index) else {
+            // Past the end: same distance from the new end, same column.
+            let past_end = index.saturating_sub(self.old_rows.len());
+            let new_index = self.new_row_cells.len().saturating_add(past_end);
+            return MappedCell::At(self.new_base.saturating_add(new_index), x);
+        };
+        self.offset_to_new_cell(meta.line, meta.flat_start + x)
+            .map_or(MappedCell::Gone, |(new_idx, new_x)| {
+                MappedCell::At(self.new_base.saturating_add(new_idx), new_x)
+            })
+    }
+
     fn map_start(&self, row: RowNumber) -> Option<RowNumber> {
         let meta = self.old_rows.get(self.old_index(row)?)?;
         let new_idx = self.offset_to_new_row(meta.line, meta.flat_start)?;
@@ -129,6 +150,17 @@ impl ReflowStage {
     const fn covers_namespace(&self, row: RowNumber) -> bool {
         row.is_alternate() == self.old_base.is_alternate()
     }
+}
+
+/// Where a cell reference lands after a reflow. See [`ReflowRemap::follow_cell`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MappedCell {
+    /// The cell's row and column after the reflow. The column is not clamped
+    /// to the new width.
+    At(RowNumber, usize),
+    /// The cell's row was evicted before the reflow, so its text no longer
+    /// exists.
+    Gone,
 }
 
 /// The translation produced by one or more reflows, applied oldest first.
@@ -205,6 +237,31 @@ impl ReflowRemap {
             current = stage.map_cell(current.0, current.1)?;
         }
         Some(current)
+    }
+
+    /// Translate a cell reference like [`Self::map_cell`], but keep a cell
+    /// that lay past the last row the buffer had created.
+    ///
+    /// A selection endpoint can name a row that does not exist yet (Select All
+    /// in a terminal younger than its window is tall; a drag below the text).
+    /// Such a row has no text to follow, so it keeps its distance from the
+    /// end of the rows: after a stage it lies the same number of rows past the
+    /// new last row, in the same column. Only a row evicted before a reflow is
+    /// [`MappedCell::Gone`]. A row in a namespace a stage does not renumber
+    /// passes through that stage unchanged. The column is not clamped.
+    #[must_use]
+    pub fn follow_cell(&self, row: RowNumber, x: usize) -> MappedCell {
+        let mut current = (row, x);
+        for stage in &self.stages {
+            if !stage.covers_namespace(current.0) {
+                continue;
+            }
+            match stage.follow_cell(current.0, current.1) {
+                MappedCell::At(next_row, next_x) => current = (next_row, next_x),
+                MappedCell::Gone => return MappedCell::Gone,
+            }
+        }
+        MappedCell::At(current.0, current.1)
     }
 
     /// The first row at or after `row` that the reflow still had: `row`
@@ -409,6 +466,130 @@ mod tests {
         assert_eq!(
             remap.map_start(RowNumber::new(102)),
             Some(RowNumber::new(303))
+        );
+    }
+
+    /// The reverse of [`stage`]: four old rows (one logical line of 3 + 3 + 2
+    /// cells, then a line of 2) that re-wrap to two new rows, `[8, 2]`.
+    fn widening_stage() -> ReflowRemap {
+        ReflowRemap::single(
+            RowNumber::new(100),
+            RowNumber::new(200),
+            vec![
+                OldRowMeta {
+                    line: 0,
+                    flat_start: 0,
+                    cells: 3,
+                },
+                OldRowMeta {
+                    line: 0,
+                    flat_start: 3,
+                    cells: 3,
+                },
+                OldRowMeta {
+                    line: 0,
+                    flat_start: 6,
+                    cells: 2,
+                },
+                OldRowMeta {
+                    line: 1,
+                    flat_start: 0,
+                    cells: 2,
+                },
+            ],
+            vec![0, 1],
+            vec![8, 2],
+        )
+    }
+
+    #[test]
+    fn follow_cell_matches_map_cell_for_rows_that_exist() {
+        let remap = stage();
+        for (row, x) in [(100, 2), (100, 3), (101, 0), (101, 3), (102, 1), (102, 5)] {
+            let row = RowNumber::new(row);
+            assert_eq!(
+                Some(remap.follow_cell(row, x)),
+                remap.map_cell(row, x).map(|(r, c)| MappedCell::At(r, c)),
+                "row {row:?} column {x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_past_the_end_keeps_its_distance_from_the_end_when_narrowing() {
+        let remap = stage();
+        // Three old rows became four: the first row past the old end (103) is
+        // the first row past the new end (204), the column unchanged.
+        assert_eq!(
+            remap.follow_cell(RowNumber::new(103), 7),
+            MappedCell::At(RowNumber::new(204), 7)
+        );
+        assert_eq!(
+            remap.follow_cell(RowNumber::new(106), 0),
+            MappedCell::At(RowNumber::new(207), 0)
+        );
+        assert_eq!(remap.map_cell(RowNumber::new(103), 7), None);
+    }
+
+    #[test]
+    fn a_row_past_the_end_keeps_its_distance_from_the_end_when_widening() {
+        let remap = widening_stage();
+        // Four old rows became two.
+        assert_eq!(
+            remap.follow_cell(RowNumber::new(104), 7),
+            MappedCell::At(RowNumber::new(202), 7)
+        );
+        assert_eq!(
+            remap.follow_cell(RowNumber::new(106), 0),
+            MappedCell::At(RowNumber::new(204), 0)
+        );
+    }
+
+    #[test]
+    fn an_evicted_row_is_gone() {
+        for remap in [stage(), widening_stage()] {
+            assert_eq!(remap.follow_cell(RowNumber::new(99), 0), MappedCell::Gone);
+            assert_eq!(remap.follow_cell(RowNumber::new(0), 3), MappedCell::Gone);
+        }
+    }
+
+    #[test]
+    fn follow_cell_leaves_the_other_namespace_alone() {
+        let remap = stage();
+        let alt = RowNumber::ALTERNATE_BASE.saturating_add(7);
+        assert_eq!(remap.follow_cell(alt, 4), MappedCell::At(alt, 4));
+    }
+
+    #[test]
+    fn follow_cell_chains_stages_for_a_row_past_the_end() {
+        let mut remap = stage();
+        remap.chain(ReflowRemap::single(
+            RowNumber::new(200),
+            RowNumber::new(300),
+            (0..4)
+                .map(|i| OldRowMeta {
+                    line: i,
+                    flat_start: 0,
+                    cells: 1,
+                })
+                .collect(),
+            vec![0, 1, 2, 3],
+            vec![1, 1, 1, 1],
+        ));
+        // One row past the old end of the first stage: 104 -> 205 -> 305.
+        assert_eq!(
+            remap.follow_cell(RowNumber::new(104), 2),
+            MappedCell::At(RowNumber::new(305), 2)
+        );
+        // A row that exists follows both stages like `map_cell`.
+        assert_eq!(
+            remap.follow_cell(RowNumber::new(102), 1),
+            MappedCell::At(RowNumber::new(303), 1)
+        );
+        assert_eq!(
+            remap.follow_cell(RowNumber::new(99), 0),
+            MappedCell::Gone,
+            "an evicted row stays gone through the chain"
         );
     }
 

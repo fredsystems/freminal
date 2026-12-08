@@ -679,38 +679,66 @@ mod tests {
     }
 
     #[test]
-    fn a_request_whose_corner_no_longer_exists_extracts_nothing() {
+    fn a_request_whose_corner_was_evicted_before_the_reflow_extracts_nothing() {
         let mut emu = emulator_with_lines(40);
         let before = emu.build_snapshot().reflow_log.latest();
         let row = row_of_line_42(&emu);
-        // The end row is past the last row of the buffer.
-        let past_the_end = RowNumber::new(5_000);
+        // Row 0 is below the buffer's first row: the first resize advanced it.
+        let evicted = RowNumber::ZERO;
         assert!(
-            !emu.extract_selection_text_since(
-                before,
-                row,
-                0,
-                past_the_end,
-                35,
-                SelectionShape::Linear
-            )
-            .is_empty(),
+            !emu.extract_selection_text_since(before, evicted, 0, row, 35, SelectionShape::Linear)
+                .is_empty(),
             "fixture: an unreflowed request clamps to the buffer"
         );
 
         emu.handle_resize_event(20, 10, 8, 16);
 
         assert_eq!(
+            emu.extract_selection_text_since(before, evicted, 0, row, 35, SelectionShape::Linear),
+            ""
+        );
+    }
+
+    /// A request from fixture line 42 to a row far past the buffer's last row
+    /// (the end corner Select All leaves in a young terminal), tagged before
+    /// `resize_to` reflows the buffer, still extracts every character the
+    /// unreflowed request did. Whether the extraction marks wraps is not under
+    /// test.
+    fn assert_past_end_request_survives(width: usize, resize_to: usize) {
+        let mut emu = emulator_with_lines(width);
+        let before = emu.build_snapshot().reflow_log.latest();
+        let row = row_of_line_42(&emu);
+        let past_the_end = RowNumber::new(5_000);
+        let request = |emu: &TerminalEmulator| {
             emu.extract_selection_text_since(
                 before,
                 row,
                 0,
                 past_the_end,
-                35,
-                SelectionShape::Linear
-            ),
-            ""
+                width - 1,
+                SelectionShape::Linear,
+            )
+            .replace('\n', "")
+        };
+        let unreflowed = request(&emu);
+        assert!(
+            unreflowed.starts_with("L042"),
+            "fixture: the request clamps to the buffer"
         );
+
+        emu.handle_resize_event(resize_to, 10, 8, 16);
+
+        assert_eq!(request(&emu), unreflowed);
+    }
+
+    #[test]
+    fn a_request_ending_past_the_last_row_survives_a_narrowing_reflow() {
+        assert_past_end_request_survives(40, 20);
+    }
+
+    #[test]
+    fn a_request_ending_past_the_last_row_survives_a_widening_reflow() {
+        assert_past_end_request_survives(20, 40);
     }
 
     #[test]

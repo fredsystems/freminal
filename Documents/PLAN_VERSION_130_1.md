@@ -12611,6 +12611,10 @@ from "past the end": a past-end row keeps its distance from the end of the rows)
 anchors). Verification: a Select All selection and a drag below the text each survive a
 narrowing and a widening reflow, ending past the new last row; an evicted endpoint still maps
 to gone. Scheduled: this task, after 159.C2.
+**Done (2026-12-08).** `ReflowRemap::follow_cell` -> `MappedCell { At, Gone }`: a past-end row
+keeps its distance past the new end; only an evicted row is gone. Used by `follow_reflow` and
+`extract_selection_text_since`. Select All and a past-end click survive both directions; three
+existing tests that used a past-end row as "gone" now use an evicted one.
 
 #### Release-notes material (Task 159)
 
