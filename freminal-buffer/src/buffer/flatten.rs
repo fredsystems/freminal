@@ -51,6 +51,7 @@ use freminal_common::buffer_states::{
     url::Url,
 };
 
+use crate::cell::Cell;
 use crate::placement_store::{
     PlaceholderRun, PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement,
     RowClip,
@@ -2517,8 +2518,21 @@ impl Buffer {
     /// cell positions. The range is inclusive on both ends:
     /// `[start_row, start_col]` through `[end_row, end_col]`.
     ///
-    /// Trailing whitespace on each row is trimmed (standard terminal behaviour).
-    /// Rows are separated by `'\n'`.
+    /// Only a hard line end produces a newline. When a row is a soft-wrap
+    /// continuation of the row before it ([`RowJoin::ContinueLogicalLine`]),
+    /// nothing is emitted between the two, so a wrapped line copies as one
+    /// line, as xterm, kitty and `WezTerm` do. Trailing whitespace is trimmed
+    /// only at a hard line end (the last row of a logical line, or the end of
+    /// the range): blanks at the end of a row that continues onto the next
+    /// are real content and are kept, and a wrapping row whose stored cells stop
+    /// short of the wrap column (its tail was erased) is padded with spaces
+    /// there, within the selection. A wide glyph that did not fit at the end
+    /// of a row and wrapped to the next leaves no padding cell behind (the row
+    /// is stored one column short), and no space is added for it.
+    ///
+    /// The join flag is a plain field of the row, kept when its cells are
+    /// compacted or moved into a compressed block, so it is read the same way
+    /// for live, compacted and compressed rows.
     #[must_use]
     pub fn extract_text(
         &self,
@@ -2573,15 +2587,72 @@ impl Buffer {
                 write!(&mut row_text, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
             }
 
-            let trimmed = row_text.trim_end();
-            result.push_str(trimmed);
-
-            if row_idx < end_row {
-                result.push('\n');
+            // Only a hard line end (the end of the range, or a row followed
+            // by the start of a new logical line) trims and breaks the line.
+            // A row that wraps onto the next is kept whole, padded out to the
+            // wrap column where its stored cells stop short.
+            if row_idx < end_row && self.row_continues_on_next(row_idx) {
+                let padding = self.wrapped_row_padding(row_idx, &cells, col_begin);
+                row_text.extend(std::iter::repeat_n(' ', padding));
+                result.push_str(&row_text);
+            } else {
+                result.push_str(row_text.trim_end());
+                if row_idx < end_row {
+                    result.push('\n');
+                }
             }
         }
 
         result
+    }
+
+    /// Whether the row after `row_idx` is a soft-wrap continuation of it.
+    ///
+    /// Reads [`Row::join`] directly: it is a field of the row itself, so it is
+    /// valid even when the row's cells are compacted or live in a compressed
+    /// block. A missing next row never continues.
+    fn row_continues_on_next(&self, row_idx: usize) -> bool {
+        self.rows
+            .get(row_idx + 1)
+            .is_some_and(|next| next.join == RowJoin::ContinueLogicalLine)
+    }
+
+    /// How many blank columns to append to the copied text of row `row_idx`,
+    /// which soft-wraps onto the next row.
+    ///
+    /// Text only wraps once the row is full, so a wrapping row fills its wrap
+    /// column: the row's own width, halved on a double-width or double-height
+    /// row. Stored cells stop short of it when trailing blanks were erased
+    /// (stored rows are sparse); those columns are real blanks of the line and
+    /// are copied as spaces, but only those inside the selection (`col_begin`
+    /// onward; a row that wraps is never the last row of the range, so there
+    /// is no end column to respect).
+    ///
+    /// The one other way a wrapping row is short: a wide glyph found a single
+    /// column left, did not fit, and moved whole to the next row. That leaves
+    /// no padding cell, so the row is exactly one column short and the next row
+    /// begins with a wide head; nothing is added then. (A wide glyph never wraps
+    /// while two columns remain, so there is no "wrapped although it fit" case.)
+    fn wrapped_row_padding(&self, row_idx: usize, cells: &[Cell], col_begin: usize) -> usize {
+        let row = &self.rows[row_idx];
+        let wrap_width = if row.line_width.is_double_width() {
+            (row.width() / 2).max(1)
+        } else {
+            row.width()
+        };
+        let stored = cells.len();
+        if stored >= wrap_width {
+            return 0;
+        }
+        if wrap_width - stored == 1
+            && self
+                .row_cells_for_read(row_idx + 1)
+                .first()
+                .is_some_and(Cell::is_head)
+        {
+            return 0;
+        }
+        wrap_width.saturating_sub(stored.max(col_begin))
     }
 
     /// Extract a rectangular block of text from the buffer.
@@ -5885,5 +5956,231 @@ mod placeholder_cell_tests {
         let tc = cell(&s, &mut table);
         assert!(matches!(tc, TChar::Cluster(_)));
         assert!(!is_placeholder_cell(&tc, &table));
+    }
+}
+
+/// How `extract_text` treats a logical line that soft-wrapped over several rows.
+#[cfg(test)]
+mod extract_wrapped_line_tests {
+    use super::*;
+
+    const WIDTH: usize = 10;
+
+    fn text(s: &str) -> Vec<TChar> {
+        s.chars().map(TChar::from).collect()
+    }
+
+    fn row(n: u64) -> RowNumber {
+        RowNumber::new(n)
+    }
+
+    /// End the current logical line the way a shell does: LF then CR.
+    fn hard_break(buf: &mut Buffer) {
+        buf.handle_lf();
+        buf.handle_cr();
+    }
+
+    /// A buffer holding `s` as one logical line, wrapped at `WIDTH`.
+    fn buffer_with(s: &str) -> Buffer {
+        let mut buf = Buffer::new(WIDTH, 3).with_scrollback_limit(200);
+        buf.insert_text(&text(s));
+        buf
+    }
+
+    const LONG: &str = "abcdefghijklmnopqrstuvwxy";
+
+    #[test]
+    fn a_wrapped_line_copied_whole_is_one_line() {
+        let buf = buffer_with(LONG);
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+        assert_eq!(buf.rows[2].join, RowJoin::ContinueLogicalLine);
+
+        assert_eq!(buf.extract_text(row(0), 0, row(2), WIDTH - 1), LONG);
+    }
+
+    #[test]
+    fn a_wrapped_line_copied_from_mid_first_row_to_mid_third_row_is_one_line() {
+        let buf = buffer_with(LONG);
+
+        assert_eq!(
+            buf.extract_text(row(0), 3, row(2), 2),
+            "defghijklmnopqrstuvw"
+        );
+    }
+
+    #[test]
+    fn only_the_hard_break_between_two_wrapped_lines_is_a_newline() {
+        let mut buf = Buffer::new(WIDTH, 3).with_scrollback_limit(200);
+        buf.insert_text(&text("aaaaaaaaaaaaaaa"));
+        hard_break(&mut buf);
+        buf.insert_text(&text("bbbbbbbbbbbbbbb"));
+
+        assert_eq!(
+            buf.extract_text(row(0), 0, row(3), WIDTH - 1),
+            "aaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbb"
+        );
+    }
+
+    #[test]
+    fn blanks_at_the_wrap_point_are_kept() {
+        let buf = buffer_with("abc       def");
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+
+        assert_eq!(
+            buf.extract_text(row(0), 0, row(1), WIDTH - 1),
+            "abc       def"
+        );
+    }
+
+    #[test]
+    fn blanks_at_a_hard_line_end_are_still_trimmed() {
+        let mut buf = Buffer::new(WIDTH, 3).with_scrollback_limit(200);
+        buf.insert_text(&text("abc   "));
+        hard_break(&mut buf);
+        buf.insert_text(&text("x"));
+
+        assert_eq!(buf.extract_text(row(0), 0, row(1), WIDTH - 1), "abc\nx");
+    }
+
+    #[test]
+    fn blanks_at_the_end_of_the_range_are_still_trimmed() {
+        let buf = buffer_with("abc       def   ");
+
+        assert_eq!(
+            buf.extract_text(row(0), 0, row(1), WIDTH - 1),
+            "abc       def"
+        );
+        // The range ends on the first row of the wrapped line: its trailing
+        // blanks are the end of the copy, not a wrap.
+        assert_eq!(buf.extract_text(row(0), 0, row(0), WIDTH - 1), "abc");
+    }
+
+    #[test]
+    fn a_wide_glyph_wrapped_for_lack_of_room_leaves_no_stray_space() {
+        // Nine narrow cells leave one column, which a two-column glyph cannot
+        // use, so it wraps whole onto the next row.
+        let buf = buffer_with("abcdefghiあz");
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+
+        let copied = buf.extract_text(row(0), 0, row(1), WIDTH - 1);
+        assert_eq!(copied, "abcdefghiあz");
+        assert!(!copied.contains(' '), "no padding blank is copied");
+    }
+
+    /// The wrapped line with the tail of its first row erased from column 6.
+    fn buffer_with_erased_first_row_tail() -> Buffer {
+        let mut buf = buffer_with(LONG);
+        buf.set_cursor_pos(Some(6), Some(0));
+        buf.erase_line_to_end();
+        assert_eq!(buf.rows[0].stored_cell_count(), 6, "the tail is not stored");
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+        buf
+    }
+
+    #[test]
+    fn an_erased_tail_on_a_wrapping_row_copies_as_spaces() {
+        let buf = buffer_with_erased_first_row_tail();
+
+        assert_eq!(
+            buf.extract_text(row(0), 0, row(2), WIDTH - 1),
+            "abcdef    klmnopqrstuvwxy"
+        );
+    }
+
+    #[test]
+    fn erased_blanks_are_padded_only_inside_the_selection() {
+        let buf = buffer_with_erased_first_row_tail();
+
+        // Selection begins inside the stored text: the whole erased tail.
+        assert_eq!(
+            buf.extract_text(row(0), 3, row(2), 2),
+            "def    klmnopqrstuvw"
+        );
+        // Selection begins inside the erased tail: only its columns 8 and 9.
+        assert_eq!(buf.extract_text(row(0), 8, row(2), 2), "  klmnopqrstuvw");
+        // A range ending on the wrapping row itself has no wrap to join.
+        assert_eq!(buf.extract_text(row(0), 0, row(0), WIDTH - 1), "abcdef");
+    }
+
+    #[test]
+    fn a_double_width_row_pads_to_its_own_wrap_column() {
+        // A double-width row holds half as many columns, so it wraps at 5.
+        let mut buf = Buffer::new(WIDTH, 3).with_scrollback_limit(200);
+        buf.set_cursor_line_width(crate::row::LineWidth::DoubleWidth);
+        buf.insert_text(&text("abcdefgh"));
+        assert_eq!(buf.rows[1].join, RowJoin::ContinueLogicalLine);
+        buf.set_cursor_pos(Some(3), Some(0));
+        buf.erase_line_to_end();
+
+        assert_eq!(buf.extract_text(row(0), 0, row(1), WIDTH - 1), "abc  fgh");
+    }
+
+    #[test]
+    fn a_block_over_a_wrapped_line_is_still_one_line_per_row() {
+        let buf = buffer_with(LONG);
+
+        assert_eq!(
+            buf.extract_block_text(row(0), 0, row(2), WIDTH - 1),
+            "abcdefghij\nklmnopqrst\nuvwxy"
+        );
+        assert_eq!(
+            buf.extract_block_text(row(0), 2, row(2), 4),
+            "cde\nmno\nwxy"
+        );
+    }
+
+    /// A wrapped line that has scrolled into scrollback, followed by enough
+    /// output to leave it there.
+    fn buffer_with_wrapped_line_in_scrollback() -> Buffer {
+        let mut buf = buffer_with(LONG);
+        for _ in 0..6 {
+            hard_break(&mut buf);
+            buf.insert_text(&text("q"));
+        }
+        assert!(
+            buf.visible_window_start(0) >= 3,
+            "the wrapped line must be wholly in scrollback"
+        );
+        buf
+    }
+
+    #[test]
+    fn a_wrapped_line_in_compacted_scrollback_joins_the_same_way() {
+        let mut buf = buffer_with_wrapped_line_in_scrollback();
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        assert!(buf.rows[0].is_compact() && buf.rows[2].is_compact());
+
+        assert_eq!(buf.extract_text(row(0), 0, row(2), WIDTH - 1), LONG);
+        assert_eq!(
+            buf.extract_text(row(0), 3, row(2), 2),
+            "defghijklmnopqrstuvw"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_line_in_compressed_scrollback_joins_the_same_way() {
+        let mut buf = buffer_with_wrapped_line_in_scrollback();
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        let visible_start = buf.visible_window_start(0);
+        assert!(buf.compress_scrollback_block(0, visible_start));
+        assert!(buf.rows[0].is_evicted() && buf.rows[2].is_evicted());
+
+        assert_eq!(buf.extract_text(row(0), 0, row(2), WIDTH - 1), LONG);
+        assert_eq!(
+            buf.extract_text(row(0), 3, row(2), 2),
+            "defghijklmnopqrstuvw"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_line_split_across_a_compressed_block_and_compact_rows_joins() {
+        let mut buf = buffer_with_wrapped_line_in_scrollback();
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        // Rows 0 and 1 go into a block; the line's last row stays compact.
+        assert!(buf.compress_scrollback_block(0, 2));
+        assert!(buf.rows[1].is_evicted());
+        assert!(!buf.rows[2].is_evicted());
+
+        assert_eq!(buf.extract_text(row(0), 0, row(2), WIDTH - 1), LONG);
     }
 }

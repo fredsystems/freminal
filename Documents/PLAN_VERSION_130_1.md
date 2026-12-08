@@ -12591,6 +12591,13 @@ spaces; the existing copy tests. Scheduled: this task, after 159.C1.
 WezTerm do (only hard line ends become newlines). Tests also cover a wrapped line inside a block
 selection, trailing blanks at a wrap, and a wide character split across a wrap; plus a
 release-notes line.
+**Done (2026-12-08).** `extract_text` joins across `RowJoin::ContinueLogicalLine`, trims only
+at a hard line end, and pads a wrapping row whose tail was erased with spaces to its wrap column
+(half the width on a DECDWL/DECDHL row), within the selection; a row one column short whose next
+row starts with a wide head is the wide-glyph wrap and gets no space. 15 tests (compacted and
+compressed scrollback included; block selection pinned unchanged). Two ambiguities storage cannot
+resolve, accepted: a row one column short from an erase followed by a wide glyph copies with no
+space, and a row wrapped inside DECSLRM margins pads to the full row width.
 
 #### 159.C3 — A selection end past the last row is dropped by a reflow
 
