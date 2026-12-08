@@ -12770,3 +12770,9 @@ After every v0.13.1 task has merged into `v0.13.1-conformance` and that branch h
    subtask kind. The shared skills live in the nixos repository; freminal's in `.opencode/`.
 2. **Dependency bump.** Every dependency to its latest version, with the full verification suite,
    `cargo deny`, and the benchmark and egui-upgrade rules where they apply.
+   It closes issue #603 (`cargo deny` advisories failing on `main`, 2026-12-08):
+   `serde_json` 1.0.154 has RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (fixed in 1.0.157), and
+   `pin-project-lite` 0.2.18 is yanked. `serde_json` reaches the graph only through dev and
+   `xtask` dependencies (`criterion`, `cargo_metadata`), not the shipped binary. The same check
+   gates the `v0.13.1-conformance` to `main` pull request, so at least these two updates land on
+   the integration branch before that pull request is opened.
