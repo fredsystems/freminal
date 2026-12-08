@@ -20,6 +20,7 @@ multiple cursors. Every task is an enriched stub, decomposed at activation.
 | 143 | DECCARA / DECSACE                     | v0.13.2   | M     | Planned | 128, 140                 |
 | 144 | Color Control (OSC 21) & Colour Stack | v0.13.2   | L     | Planned | 128, 129, 130, 132       |
 | 145 | Kitty Shell-Integration Compatibility | v0.13.2   | M     | Planned | 129; maintainer decision |
+| 160 | Shared Main-Thread Clipboard          | v0.13.2   | M     | Planned | 156 (hybrid clipboard)   |
 
 ---
 
@@ -196,3 +197,31 @@ forward into v0.13.0 as cleanup.
 - Extras while scrolled back: hide, or draw at screen coordinates.
 - Extras in inactive panes: follow Task 127's hollow rule, or hide.
 - Resize: clip out-of-range extras.
+
+## Task 160 — Shared main-thread clipboard (stub, v0.13.2)
+
+**Goal.** Remove the clipboard's cross-thread wakeups on every Wayland compositor, GNOME
+included. Added on 2026-12-08 (maintainer decision) from Task 156's P2 investigation (156.8),
+which put the hybrid data-control clipboard in v0.13.1 and this option here.
+
+**Finding (156.8).** egui-winit creates one smithay-clipboard worker per window, each with its
+own event queue on freminal's Wayland connection. Every compositor event for freminal wakes the
+main thread and each worker, and they then wake each other: about 6 of 17 wakes per small update.
+A worker must track keyboard focus, input serials and selection offers continuously (the core
+`wl_data_device` clipboard only serves the focused client, and setting a selection needs a recent
+input serial), so a lazily started worker misses GNOME's selection, and an own connection has no
+focus or serial and loses every copy.
+
+**Approach (to be confirmed at activation).** One clipboard for the whole application, driven
+from the main thread on winit's own Wayland connection (Wayland has one selection per seat):
+track focus, the latest serial and the current offer from events the main thread already
+receives; copy creates the data source itself; paste reads the offer through a pipe that joins
+what the event loop waits on, so a paste from another client cannot stall while freminal is
+idle. Hooks into egui-winit's copy, paste and platform-clipboard paths. Removes the
+second-window paste workaround. Costs: one `unsafe` call (winit exposes its connection only as a
+raw display pointer; attaching a Wayland client to it is an unsafe constructor), which needs the
+maintainer's explicit approval at activation; about 500 lines; medium-high risk. Possibly
+upstreamable to smithay-clipboard later.
+
+**Verification.** The attribution method of Task 156 (wakes per update, per thread) on Hyprland
+and GNOME; the manual clipboard checklist from 156's hybrid subtask on GNOME, KDE and Hyprland.
