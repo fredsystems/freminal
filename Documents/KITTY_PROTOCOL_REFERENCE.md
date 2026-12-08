@@ -1940,7 +1940,7 @@ The placement model as built:
   a given `c` or `r` above the cap is cut to it (kitty keeps the number and
   bounds the work by scrolling at most 10 000 blank lines into the history and
   shifting the image's position for the rest), and a derived axis follows the
-  cut count. The client's `c` or `r` is kept; only a derived count that comes to
+  cut count. A given `c` or `r` within the cap is kept; a derived count that comes to
   more than the cap (the rows of a `c` placement of a tall narrow image, or the
   columns of an `r` placement of a wide short one) is cut to it, and the drawn
   picture is clipped there, in proportion, so what shows is the part of the image

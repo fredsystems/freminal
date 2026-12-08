@@ -6821,6 +6821,14 @@ change, and C37 recorded. It found S1–S5.
 - **Scheduling:** this task.
 - **Done:** in both documents.
 
+#### Final reviewer check (2026-12-07)
+
+The fourth pass over `e6f6cd98..HEAD` confirmed S1–S5 fixed. It found one nit: in
+KITTY_PROTOCOL_REFERENCE's cap entry, "the client's `c` or `r` is kept" read as contradicting the
+cut. Reworded to "a given `c` or `r` within the cap is kept" (this commit). Nothing else is open.
+Scheduled: 136.C27 (manual test before merge), 136.C31 (the merge with Task 158) and 136.C37
+(Task 156 Phase 2).
+
 #### 136.C27 — `kitty_graphics.py` steps 17–20 not run in freminal (R14)
 
 - **Scheduled:** the maintainer's manual test of the Task 136 branch before merge. The steps print
