@@ -547,7 +547,8 @@ finalize() {
 	local status=$?
 	trap - EXIT
 	set +e
-	if [[ ${PHASE} == running && ! -e ${RAW_DIR}/quiet-after.txt ]]; then
+	# After any run that started, whether it finished or was interrupted.
+	if [[ (${PHASE} == running || ${PHASE} == finished) && ! -e ${RAW_DIR}/quiet-after.txt ]]; then
 		quiet_check after "${RAW_DIR}/quiet-after.txt"
 	fi
 	if [[ -n ${RAW_DIR} ]]; then
