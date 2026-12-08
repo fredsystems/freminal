@@ -39,6 +39,14 @@ remap (prompts, command blocks, image extents, kitty placements, the saved curso
 remap in the same change, or it falls below `row_base` and is dropped. Test it with a narrowing
 and a widening reflow that moves the referenced text.
 
+The GUI's held anchors (selection endpoints, the last click, the context-menu cell, a copy's held
+selection, copy requests in flight) follow reflows through the snapshot's `ReflowLog`: entries are
+generation-stamped, bounded to `MAX_REFLOW_LOG_ENTRIES`, and pruned when the GUI sends
+`InputEvent::ReflowApplied`. `follow_reflow` applies it every frame to every pane, hidden tabs
+included. A pane that fell behind the oldest entry gets a gap and drops its anchors. A new
+GUI-held row anchor must be added to `follow_reflow` in the same change; a cell past the last
+row translates with `ReflowRemap::follow_cell`.
+
 ## Snapshot and GUI coordinates
 
 Snapshots carry rows in snapshot (visible-window) space plus `row_base`. Anything the GUI draws

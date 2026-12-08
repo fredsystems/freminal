@@ -1438,6 +1438,10 @@ fix it:
    release. `SelectionState::finalize_interrupted_drag` keeps a real range and clears a
    zero-length one, so `anchor`/`end` are never stranded (a stranded selection made the next
    press take the "clear, don't start a drag" branch).
+   Two later rules concern what a selection means once the text reflows. Copying a soft-wrapped line
+   joins its rows: only a hard line end becomes a newline, so the copied text does not depend on the
+   window width at the moment of the copy. And the selection's anchors follow reflows (see "GUI anchors
+   follow reflows through a bounded log").
 
 ## DECSLRM Scroll Confinement and Half-Width Wrap (Task 117)
 
@@ -2016,6 +2020,39 @@ keeps its cursor-quad-last invariant, which makes the cursor-only patch offset s
   across ED 3.
 - Result: a 200-line burst at capacity fell from 4.39 ms to ~118 us; eviction no longer scales with
   retained rows. `sustained-output` became 8.9 ms/s versus 19.2 and 37.5.
+
+### GUI anchors follow reflows through a bounded log
+
+The `ReflowRemap` above fixes the emulator's own references, but the GUI also holds row numbers
+outside it: the selection's endpoints, the last click, the context-menu cell, the selection an
+in-flight copy will clear, and the copy request itself. A width change renumbers every row, so each
+of these must be translated or it names different text.
+
+- **A log, not the latest remap.** The snapshot carries a `ReflowLog`: each reflow is stamped with a
+  generation, and the GUI translates its anchors through every entry newer than the generation it last
+  applied. Handing over only the latest remap loses a reflow whenever the GUI skips snapshots (many
+  are published per frame) or a hidden tab is not drawn. Composing the remaps into one was rejected:
+  it needs new composition code over every row and still has to know how far the GUI has got, which
+  the generation already tells it.
+- **Acknowledged on the input channel.** After applying, the GUI sends `InputEvent::ReflowApplied`,
+  and the PTY thread prunes the log through that generation. Riding the same channel as resizes keeps
+  the acknowledgement ordered with the reflows it answers. A copy request carries the generation its
+  row numbers are in, and the PTY thread translates it through any later reflow before extracting, so
+  a resize between forming and serving a copy does not change the text.
+- **Bounded.** The log holds at most `MAX_REFLOW_LOG_ENTRIES`, whether or not anything is
+  acknowledged, so the PTY side stays bounded when the GUI never answers (a window that is not
+  drawing). A GUI that falls behind the oldest entry gets a gap and drops its anchors; dropping is
+  always safe, translating through an incomplete chain is not.
+- **Every pane, every frame, hidden tabs included.** A hidden tab's PTY thread still reflows when the
+  window resizes, so waiting until the tab is shown could find its reflows already dropped. The common
+  frame has no reflow: one snapshot load and one generation comparison per pane
+  (`hidden_sizing/follow_reflows/steady/16x4`).
+- **A reflow is not a content change.** The content-changed selection auto-clear is skipped on the
+  frame that first draws a reflowed pane, because the translated selection still names the same text.
+  Text rewritten after that frame clears the selection as before.
+- **Past-the-end rows keep their distance.** An anchor beyond the last row (Select All in a young
+  terminal, a click below the text) has no text to follow; `ReflowRemap::follow_cell` keeps its
+  distance from the end of the rows.
 
 ### Benchmark-validity cautions
 
