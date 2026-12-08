@@ -9151,6 +9151,27 @@ Reading:
   The measurement that settles it is a per-thread `/proc` reading (`pidstat -t`) of
   freminal running btop under the maintainer's own config and window size.
 
+Maintainer's eyeball read, 2026-12-08: the laptop on battery and power-saver, his full system
+config (blinking cursor and the rest) on all three terminals. The build was the 156 branch:
+integration `dd82ca96` (Tasks 134, 135A, 137, 152-155, 157, 158; no 136) plus the Phase 1
+scripts. btop's default figure is a share of all 16 threads, so 0.1% is about 16 ms/s of
+one core.
+
+- freminal running btop shows about 0.3% at start, then settles to 0.0% and stays there.
+  Before, it never settled.
+- The older system-installed freminal also tends towards 0.0%.
+- Moving the mouse over the window gives spikes of about 0.1%, occasionally slightly
+  higher. These look as good as or better than WezTerm's and Ghostty's.
+
+Conclusions:
+
+- The original steady 0.3% does not reproduce on the current build, either by eye or in the
+  harness.
+- The measured remaining gap is small-update workloads. On spinner, status-line and watch,
+  freminal uses about 1.6x WezTerm's CPU and wakes about 2.2x as often per frame.
+- Pointer motion is added to 156.3's list. The harness's existing `pointer` workload
+  (`run-matrix.sh pointer-screen`, physical motion) covers it.
+
 Carried into Phase 2 from Task 158 (include when Phase 2 is decomposed): 158.C3 (hidden tabs with
 their own font zoom are not pre-sized) and 158.C8 (hidden-tab sizing allocates per frame).
 
