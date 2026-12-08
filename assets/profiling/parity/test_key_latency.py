@@ -292,6 +292,67 @@ class LatencyTests(unittest.TestCase):
             latencies(log)
 
 
+class BatchedTypingTests(unittest.TestCase):
+    """One wtype invocation per window changes when the keys are *typed*, never
+    what the parser anchors on: the press events in the terminal's own log."""
+
+    @staticmethod
+    def log_for(batched: bool, count: int = 60) -> Log:
+        log = Log().prelude()
+        if batched:
+            # One virtual keyboard: one keymap event at the start, then nothing but presses.
+            log.event(0.9, "wl_keyboard#47.keymap(1, fd 22, 1538)").event(0.9, "wl_keyboard#25.keymap(1, fd 21, 1538)")
+        for i in range(count):
+            at = 1.0 + 0.150 * i
+            if not batched:
+                # One wtype per key: a fresh keymap and modifier state before every press.
+                log.event(at - 0.01, "wl_keyboard#47.keymap(1, fd 22, 1538)")
+                log.event(at - 0.009, "wl_keyboard#25.keymap(1, fd 21, 1538)")
+                log.event(at - 0.005, "wl_keyboard#47.modifiers(5, 0, 0, 0, 0)")
+            key = 1 + i % 2
+            log.press(at, 0, key=key, keyboard=47).press(at + 0.000013, 0, key=key, keyboard=25)
+            log.buffer_commit(at + 0.0003).buffer_commit(at + 0.0062 + 0.0001 * (i % 3))
+        return log
+
+    def test_the_latencies_do_not_depend_on_how_the_keys_were_typed(self) -> None:
+        batched = self.log_for(True)
+        unbatched = self.log_for(False)
+        self.assertEqual(approx(latencies(batched)), approx(latencies(unbatched)))
+
+    def test_all_sixty_presses_are_found_in_a_batched_log(self) -> None:
+        log = self.log_for(True)
+        data = log.data()
+        presses, _ = kl.parse_log(data, 0, len(data))
+        self.assertEqual(len(presses), 120)
+        self.assertEqual(len(kl.dedupe_presses(presses)), 60)
+
+    def test_the_expected_press_count_check_still_works_for_a_batched_log(self) -> None:
+        log = self.log_for(True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.log"
+            path.write_bytes(log.data())
+            ok = subprocess.run(
+                [sys.executable, str(SCRIPT), str(path), "0", str(len(log.data())), "--expect", "60"],
+                capture_output=True, text=True, check=False,
+            )
+            wrong = subprocess.run(
+                [sys.executable, str(SCRIPT), str(path), "0", str(len(log.data())), "--expect", "59"],
+                capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(len(ok.stdout.splitlines()), 60)
+        self.assertEqual(wrong.returncode, 1)
+        self.assertIn("expected 59 distinct key presses, found 60", wrong.stderr)
+
+    def test_the_echo_anchored_figures_are_unchanged_too(self) -> None:
+        results = []
+        for batched in (True, False):
+            log = self.log_for(batched, count=6)
+            reads = [read_line(1.0 + 0.150 * i + 0.003) for i in range(6)]
+            results.append([rounded(t) for t in timings(log, reads)])
+        self.assertEqual(results[0], results[1])
+
+
 class WindowTests(unittest.TestCase):
     def test_only_presses_inside_the_offsets_are_measured(self) -> None:
         log = Log().prelude().press(1.0, 1000).buffer_commit(1.010)
@@ -661,7 +722,6 @@ class TypingTests(unittest.TestCase):
         script = f"""
         source '{WORKLOADS}'
         PARITY_NEW_WINDOW_ADDRESS=0xabc
-        sleep() {{ echo "$1" >>'{self.root}/sleeps'; }}
         parity_latency_keys {count} {interval_ms}
         """
         return subprocess.run(
@@ -672,23 +732,51 @@ class TypingTests(unittest.TestCase):
         path = self.root / "wtype.log"
         return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
-    def test_keys_alternate_a_and_backspace_so_the_line_never_grows(self) -> None:
-        result = self.run_keys(6, 150)
+    def focus_checks(self) -> int:
+        path = self.root / "focus-calls"
+        return int(path.read_text(encoding="utf-8")) if path.exists() else 0
+
+    def test_the_whole_sequence_is_one_wtype_invocation(self) -> None:
+        result = self.run_keys(60, 150)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.typed(), ["-k a", "-k BackSpace"] * 3)
+        self.assertEqual(len(self.typed()), 1, "one invocation means one virtual keyboard and one keymap upload")
 
-    def test_each_key_is_followed_by_the_spacing(self) -> None:
-        self.run_keys(3, 150)
-        self.assertEqual((self.root / "sleeps").read_text(encoding="utf-8").split(), ["0.150"] * 3)
+    def test_keys_alternate_a_and_backspace_with_the_spacing_between_them(self) -> None:
+        self.run_keys(4, 150)
+        self.assertEqual(self.typed(), ["-k a -s 150 -k BackSpace -s 150 -k a -s 150 -k BackSpace"])
 
-    def test_a_spacing_over_a_second_is_formatted(self) -> None:
-        self.run_keys(1, 1250)
-        self.assertEqual((self.root / "sleeps").read_text(encoding="utf-8").split(), ["1.250"])
+    def test_there_is_no_trailing_delay_and_a_single_key_is_just_that_key(self) -> None:
+        self.run_keys(1, 150)
+        self.assertEqual(self.typed(), ["-k a"])
 
-    def test_the_focus_guard_runs_before_every_key_and_stops_the_sequence(self) -> None:
-        result = self.run_keys(10, 100, FOCUS_LOST_AFTER="3")
+    def test_sixty_keys_make_a_short_argument_list(self) -> None:
+        self.run_keys(60, 150)
+        arguments = self.typed()[0].split()
+        self.assertEqual(arguments.count("-k"), 60)
+        self.assertEqual(arguments.count("-s"), 59)
+        self.assertEqual(arguments[:2], ["-k", "a"])
+        self.assertEqual(arguments[-2:], ["-k", "BackSpace"])
+        self.assertLess(len(arguments), 300)
+
+    def test_a_spacing_over_a_second_is_passed_in_milliseconds(self) -> None:
+        self.run_keys(2, 1250)
+        self.assertEqual(self.typed(), ["-k a -s 1250 -k BackSpace"])
+
+    def test_the_focus_guard_runs_before_and_after_the_invocation(self) -> None:
+        result = self.run_keys(10, 100)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.focus_checks(), 2)
+
+    def test_no_key_is_typed_when_focus_is_already_elsewhere(self) -> None:
+        result = self.run_keys(10, 100, FOCUS_LOST_AFTER="0")
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(len(self.typed()), 3, "no key may be typed once focus has left the window")
+        self.assertEqual(self.typed(), [])
+        self.assertIn("focus left spawned window", result.stderr)
+
+    def test_focus_leaving_during_the_sequence_fails_the_window(self) -> None:
+        result = self.run_keys(10, 100, FOCUS_LOST_AFTER="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.typed()), 1, "the keys were typed; the check afterwards rejects the window")
         self.assertIn("focus left spawned window", result.stderr)
 
 
@@ -827,6 +915,7 @@ class LatencyPassTests(unittest.TestCase):
         script = f"""
         source '{RUN_MATRIX}'
         ASSUME_READY=true
+        window_guards() {{ :; }}
         interaction_notice() {{ :; }}
         record_metadata() {{ :; }}
         verify_series_geometry() {{ :; }}

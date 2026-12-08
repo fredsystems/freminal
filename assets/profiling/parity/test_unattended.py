@@ -113,6 +113,9 @@ class FakeSession:
                 """
             ),
         )
+        # An `ss` with no sockets: the desktop resource guard (which runs whether or
+        # not a run is unattended) must see a healthy desktop, whatever this host is.
+        write_executable(self.bin / "ss", f"#!{BASH}\necho 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process'\n")
         (root / "live_sigs").write_text("sigA\n", encoding="utf-8")
         self.runtime = make_runtime_dir(root)
         self.set_monitors(HEALTHY_MONITORS)
@@ -140,6 +143,7 @@ class FakeSession:
         env["PATH"] = f"{self.bin}:{env['PATH']}"
         env["PARITY_PROC_ROOT"] = str(self.proc)
         env["XDG_SESSION_ID"] = "7"
+        env["PARITY_MAX_INFLIGHT_FDS"] = "1000000000"
         env["XDG_RUNTIME_DIR"] = str(self.runtime)
         env["WAYLAND_DISPLAY"] = "wayland-1"
         env["HYPRLAND_INSTANCE_SIGNATURE"] = "sigA"

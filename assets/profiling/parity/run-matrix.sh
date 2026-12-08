@@ -226,6 +226,10 @@ record_metadata() {
 		printf 'allow_gpu_unavailable=%s\n' "${PARITY_ALLOW_GPU_UNAVAILABLE}"
 		printf 'unattended=%s\n' "${unattended}"
 		parity_session_env_report
+		printf 'guard_max_inflight_fds=%s\n' "${PARITY_MAX_INFLIGHT_FDS:-default}"
+		printf 'guard_max_stuck_queue_bytes=%s\n' "${PARITY_MAX_STUCK_QUEUE_BYTES:-default}"
+		printf 'guard_stuck_reader_allow=%s\n' "${PARITY_STUCK_READER_ALLOW:-}"
+		printf 'guard_allow_input_sharing=%s\n' "${PARITY_ALLOW_INPUT_SHARING:-0}"
 		printf 'gpu_pci=%s\n' "${PARITY_GPU_PCI}"
 		printf 'equal_grid=%s\n' "$(parity_equal_grid_mode)"
 		printf 'target_grid_rows_cols=%s\n' "$(parity_target_grid)"
@@ -484,6 +488,8 @@ preflight() {
 	parity_preflight_tool btop "${BTOP_BIN}" "${PARITY_BTOP_ATTR}"
 	parity_preflight_tool htop "${HTOP_BIN}" "${PARITY_HTOP_ATTR}"
 	parity_preflight_tool watch "${WATCH_BIN}" "${PARITY_WATCH_ATTR}"
+	# The desktop must be in a state to be given windows and virtual input devices.
+	parity_resource_guard || return 1
 	printf 'Tracefs access is intentionally root-only; measurement capture will request sudo -v.\n'
 	printf 'Preflight passed without spawning a window.\n'
 }
@@ -978,6 +984,20 @@ start_workload_after_warmup() {
 	esac
 }
 
+# Before every window, attended or not: the desktop's own processes must not be
+# near a fault the harness could tip over (see parity_resource_guard), then, for an
+# unattended run, the session guard below. Failing here ends the run through the
+# normal cleanup path before another virtual input device or window is created.
+window_guards() {
+	local terminal=$1 workload=$2
+	if ! parity_resource_guard >/dev/null; then
+		printf 'aborting before the %s window for workload %s: the desktop is not in a state to be given more windows and virtual input devices\n' \
+			"${terminal}" "${workload}" >&2
+		return 1
+	fi
+	unattended_window_guard "${terminal}" "${workload}"
+}
+
 # Before every window of an unattended run: the session must still be unlocked,
 # awake and sudo-capable. Nothing is running yet at this point, so failing here
 # ends the run through the normal cleanup path with no half-measured window.
@@ -994,7 +1014,7 @@ unattended_window_guard() {
 capture_one() {
 	local output_dir=$1 repeat=$2 workload=$3 terminal=$4 csv=$5
 	local cursor run_dir pid
-	unattended_window_guard "${terminal}" "${workload}" || return 1
+	window_guards "${terminal}" "${workload}" || return 1
 	cursor=$(cursor_for_workload "${workload}")
 	interaction_notice "${terminal}" "${cursor}" "${workload}"
 	run_dir="${output_dir}/raw/${workload}/repeat-${repeat}/${terminal}"
@@ -1120,7 +1140,7 @@ FRAME_RUN_DIR=
 FRAME_LOG=
 frame_window_open() {
 	local run_dir=$1 workload=$2 terminal=$3 marker=$4 phase=$5 cursor
-	unattended_window_guard "${terminal}" "${workload}" || return 1
+	window_guards "${terminal}" "${workload}" || return 1
 	cursor=$(cursor_for_workload "${workload}")
 	interaction_notice "${terminal}" "${cursor}" "${workload}"
 	mkdir -p "${run_dir}"
@@ -1480,7 +1500,7 @@ main() {
 		usage
 		return 2
 	}
-	local command=$1 terminal
+	local command=$1 terminal guard_status
 	shift
 	parse_args "$@"
 	# Every command that touches the session resolves its environment first, so
@@ -1496,7 +1516,11 @@ main() {
 		preflight
 		;;
 	session-guard)
-		parity_session_guard
+		# Both guards always run, so every problem is reported at once.
+		guard_status=0
+		parity_session_guard || guard_status=1
+		parity_resource_guard || guard_status=1
+		return "${guard_status}"
 		;;
 	collector-preflight)
 		preflight

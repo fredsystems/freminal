@@ -550,6 +550,63 @@ Teardown is PID/start-time scoped. The driver records the launched PID and
 uses `KILL` only for surviving members of that exact tree. Process-name and
 pattern-based cleanup (`pkill`, `killall`, or `pkill -f`) is forbidden.
 
+### Desktop resource guards
+
+On 2026-12-08 the maintainer's own Freminal died twice with `Io error: Too many
+references: cannot splice (os error 109)` (`ETOOMANYREFS`). The kernel counts, per
+user, the file descriptors in flight in unix-socket messages (`SCM_RIGHTS`: the
+keymaps and buffers Wayland clients send) and refuses another when that count
+exceeds the sender's soft `RLIMIT_NOFILE`, 1024 for most desktop applications.
+The count had been pushed up by a client that stopped reading its Wayland socket
+(213 KB queued from Hyprland) and by a portal holding about 830 stale EIS sockets,
+and the harness fed it: every `wtype` run creates a virtual keyboard and uploads a
+keymap fd, about 540 per latency pass and 600 per 30-second `page-scroll-fast`
+window. Input-sharing tools such as lan-mouse receive every virtual keyboard and
+pointer the harness creates, which makes them an amplifier.
+
+Two changes follow. Key sequences are batched: one `wtype` invocation per latency
+window, and one per roughly one-second batch for `page-scroll-fast`; command
+workloads already used one each. And `desktop_guard.py check` runs before every
+window, **attended or not** (it protects the user's own processes), in `preflight`
+and `session-guard` (which also runs the session guards and reports everything at
+once), and in the per-window check of `capture_one`, `capture_frames_one` and
+`capture_latency_one`. A failure stops the run through the normal cleanup path
+before another window or virtual device is created. It never stops or starts
+anything itself. Three checks:
+
+- **In-flight fds.** The probe sends one fd over a socketpair under a lowered soft
+  `RLIMIT_NOFILE` and bisects for the smallest limit the kernel accepts, which is
+  the user's in-flight count (exact within the search; about twenty sends, nothing
+  left in flight). It refuses at or above `PARITY_MAX_INFLIGHT_FDS` (default 256),
+  printing the count, the 1024 limit desktop applications run with, and how to find
+  the holder: `ss -xpn` for a socket with a large queue, or one process with
+  hundreds of sockets.
+- **Stuck readers.** From `ss -xpn`: a stream socket owned by Hyprland or Xwayland
+  whose Send-Q exceeds `PARITY_MAX_STUCK_QUEUE_BYTES` (default 65536) means the
+  compositor cannot deliver to its peer, which is named by resolving the peer inode
+  in the same output; any socket with a Recv-Q above the same threshold names its
+  owner. Names listed in `PARITY_STUCK_READER_ALLOW` (comma separated, as `ss`
+  prints them, for example `1password`) are known benign and are printed as
+  warnings; anything else refuses. A missing `ss` refuses rather than assuming
+  health.
+- **Input sharing.** A running `lan-mouse`, `input-leap`/`input-leaps`/
+  `input-leapc`, `barrier`/`barriers`/`barrierc`, `deskflow` (`-server`, `-client`,
+  `-core`), `synergy` (`s`, `c`, `-core`) or `waynergy`, found by executable
+  basename in `/proc` (nix `.name-wrapped` forms included), or any process whose
+  socket is connected to an EIS socket under `/run/user` (an input-capture
+  session, resolved from the same `ss` output). The refusal names the process and
+  pid and prints `systemctl --user stop <unit>` and `systemctl --user start
+  <unit>` when it runs as a systemd user unit (read from `/proc/PID/cgroup`), or
+  the pid and "stop it and restart it afterwards" otherwise. Nothing in the
+  portal's D-Bus state is observable read-only; on the maintainer's host
+  lan-mouse's input-capture session showed no EIS connection while idle, so the
+  name list is what catches it. `PARITY_ALLOW_INPUT_SHARING=1` accepts the risk to
+  your desktop processes and turns the refusal into a warning.
+
+The knobs are recorded in the runner's `environment.txt`. With any of these tools
+running, `preflight` and so `capture-steady.sh --prepare-only` refuse until you
+stop it or set the override.
+
 ### Staged parity protocol
 
 The unattended workloads include `sustained-output` (a 200-line burst every
@@ -786,9 +843,11 @@ steady set:
   how a terminal copes with a flood rather than a fixed update rate.
 - `page-scroll-fast`: continuous scrolling through scrollback. After
   `seq 1 20000` is typed, a loop sends Shift+PageUp / Shift+PageDown every 50 ms
-  (plus the focus guard before each key), in sweeps of 40 pages up and then 40
-  down (`PARITY_PAGE_SCROLL_PAGES`), so the view keeps travelling over changing
-  content. Freminal binds Shift+Up/Shift+Down to line scrolling, but WezTerm and
+  in sweeps of 40 pages up and then 40 down (`PARITY_PAGE_SCROLL_PAGES`), so the
+  view keeps travelling over changing content. The keys go in batches of 20
+  (`PARITY_PAGE_SCROLL_BATCH`, about a second), one `wtype` invocation per batch
+  with Shift held across it (`-M shift -k Page_Up -s 50 -k Page_Up … -m shift`),
+  and the focus guard runs before each batch (see "Desktop resource guards"). Freminal binds Shift+Up/Shift+Down to line scrolling, but WezTerm and
   Ghostty have no default line-scroll key (`wezterm show-keys` and `ghostty
   +list-keybinds --default` list only Shift+PageUp/PageDown, Shift+Home/End), so
   there is no common line-wise key; Shift+PageUp/PageDown is the one pair all
@@ -811,7 +870,12 @@ Ghostty, launched with `WAYLAND_DEBUG=1` exactly as the steady frame pass does
 (same fixture shell, same grid equalisation, steady cursor), it injects single
 keys with `wtype -k` into the shell's prompt, which echoes them. The keys
 alternate `a` and `BackSpace` so the line never grows and every press changes
-the screen. A focus guard runs before each key.
+the screen. The whole sequence is **one `wtype` invocation**
+(`-k a -s 150 -k BackSpace -s 150 …`), with the focus guard before it and again
+after it (a window fails if focus left); batching changes nothing that is
+measured, because `key_latency.py` anchors on the press events in the terminal's
+own Wayland log, not on when `wtype` ran, and the expected-press-count check is
+unchanged.
 
 ```sh
 FREMINAL_BIN=/path/to/freminal assets/profiling/parity/run-matrix.sh latency /tmp/freminal-latency

@@ -549,22 +549,31 @@ parity_focus_guard() {
 
 # The key-latency workload: COUNT single key presses, alternating `a` and
 # `BackSpace` so the shell's line never grows and every press changes the screen,
-# INTERVAL_MS apart (long enough that each is drawn before the next). The focus
-# guard runs before every key; if focus left the spawned window the sequence
-# stops and fails.
+# INTERVAL_MS apart (long enough that each is drawn before the next). The whole
+# sequence is ONE wtype invocation (`-k a -s 150 -k BackSpace -s 150 ...`): every
+# wtype run creates a virtual keyboard and uploads a keymap fd, and hundreds of
+# them fed a compositor client that had stopped reading until the user's own
+# processes hit the per-user in-flight fd limit. What is measured does not change:
+# key_latency.py anchors on the press events in the terminal's own Wayland log, not
+# on when wtype ran. The focus guard runs before the invocation and after it; if
+# focus left the spawned window the sequence fails.
 parity_latency_keys() {
-	local count=$1 interval_ms=$2 index key pause
-	pause=$(printf '%d.%03d' "$((interval_ms / 1000))" "$((interval_ms % 1000))")
+	local count=$1 interval_ms=$2 index key
+	local -a wtype_args=()
 	for ((index = 0; index < count; index++)); do
-		parity_focus_guard || return 1
 		if ((index % 2 == 0)); then
 			key=a
 		else
 			key=BackSpace
 		fi
-		wtype -k "${key}" || return 1
-		sleep "${pause}"
+		wtype_args+=(-k "${key}")
+		if ((index < count - 1)); then
+			wtype_args+=(-s "${interval_ms}")
+		fi
 	done
+	parity_focus_guard || return 1
+	wtype "${wtype_args[@]}" || return 1
+	parity_focus_guard || return 1
 }
 
 parity_type_loop() {
@@ -599,20 +608,34 @@ parity_scroll_loop() {
 # line-scroll key (checked with `wezterm show-keys` and `ghostty +list-keybinds
 # --default`: only Shift+PageUp/PageDown), so the one key pair all three share
 # is used at a faster cadence than `scrollback`'s 250 ms: a Shift+PageUp or
-# Shift+PageDown every 50 ms (plus the focus guard), in sweeps of
-# PARITY_PAGE_SCROLL_PAGES (default 40) pages up and then the same down, so the
-# view keeps travelling over changing content instead of toggling between two
-# screens. The focus guard runs before every key.
+# Shift+PageDown every 50 ms, in sweeps of PARITY_PAGE_SCROLL_PAGES (default 40)
+# pages up and then the same down, so the view keeps travelling over changing
+# content instead of toggling between two screens. The keys go in batches of
+# PARITY_PAGE_SCROLL_BATCH (default 20, about a second) per wtype invocation, with
+# Shift held across the batch (`-M shift -k Page_Up -s 50 -k Page_Up ... -m shift`),
+# because every wtype run creates a virtual keyboard and uploads a keymap fd. The
+# focus guard runs before every batch; a batch never runs past the loop's time.
 parity_page_scroll_loop() {
-	local seconds=$1 pages=${PARITY_PAGE_SCROLL_PAGES:-40}
-	local end=$((SECONDS + seconds)) key step
+	local seconds=$1 pages=${PARITY_PAGE_SCROLL_PAGES:-40} batch_size=${PARITY_PAGE_SCROLL_BATCH:-20}
+	local end=$((SECONDS + seconds)) key left batch keys_left index
+	local -a wtype_args
 	while ((SECONDS < end)); do
 		for key in Page_Up Page_Down; do
-			for ((step = 0; step < pages; step++)); do
-				((SECONDS < end)) || return 0
+			for ((left = pages; left > 0; left -= batch)); do
+				keys_left=$(((end - SECONDS) * 20))
+				((keys_left > 0)) || return 0
+				batch=$((left < batch_size ? left : batch_size))
+				batch=$((batch < keys_left ? batch : keys_left))
+				wtype_args=(-M shift)
+				for ((index = 0; index < batch; index++)); do
+					wtype_args+=(-k "${key}")
+					if ((index < batch - 1)); then
+						wtype_args+=(-s 50)
+					fi
+				done
+				wtype_args+=(-m shift)
 				parity_focus_guard || return 1
-				wtype -M shift -k "${key}" -m shift || return 1
-				sleep 0.05
+				wtype "${wtype_args[@]}" || return 1
 			done
 		done
 	done
@@ -949,6 +972,28 @@ parity_session_guard() {
 		return 1
 	fi
 	printf 'unattended session guard passed: session unlocked, every monitor enabled with DPMS on, sudo non-interactive\n'
+}
+
+# ---------------------------------------------------------------------------
+# Desktop resource guard
+#
+# Unlike the session guards above, this protects the user's own processes, so it
+# runs before every window whether or not the run is unattended. desktop_guard.py
+# refuses when the user's in-flight SCM_RIGHTS fds are near the per-user limit
+# (PARITY_MAX_INFLIGHT_FDS, default 256), when a client has stopped reading its
+# socket (PARITY_MAX_STUCK_QUEUE_BYTES, default 65536; known benign process names
+# in PARITY_STUCK_READER_ALLOW), or when an input-sharing or seat-capture tool is
+# running (PARITY_ALLOW_INPUT_SHARING=1 accepts the risk). It never stops or
+# starts anything.
+# ---------------------------------------------------------------------------
+
+PARITY_WORKLOADS_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+readonly PARITY_WORKLOADS_DIR
+
+# Fails, with the reasons on stderr, when the desktop should not be given more
+# virtual input devices and windows. Prints one line of numbers when healthy.
+parity_resource_guard() {
+	python3 "${PARITY_WORKLOADS_DIR}/desktop_guard.py" check
 }
 
 # ---------------------------------------------------------------------------

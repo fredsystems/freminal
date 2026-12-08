@@ -295,40 +295,63 @@ class ThroughputWorkloadTests(Harness):
 @unittest.skipUnless(BASH and JQ, "needs bash and jq")
 class PageScrollWorkloadTests(Harness):
     def loop(self, seconds: int = 12, **env: str) -> subprocess.CompletedProcess:
-        # Every `sleep` advances the shell's clock by one second, so a loop of N
-        # seconds types exactly N keys regardless of how fast the machine is.
+        # The stub `wtype` logs its arguments and advances the shell's clock by one
+        # second per batch, so a loop of N seconds types a fixed number of batches
+        # however fast the machine is.
         return self.bash(
-            "sleep() { SECONDS=$((SECONDS + 1)); }\n"
+            f"wtype() {{ printf '%s\\n' \"$*\" >>'{self.root}/wtype.log'; SECONDS=$((SECONDS + 1)); }}\n"
             f"PARITY_NEW_WINDOW_ADDRESS=0xabc\nparity_page_scroll_loop {seconds}",
             source=WORKLOADS,
-            PARITY_PAGE_SCROLL_PAGES="3",
             **env,
         )
 
-    def test_it_sweeps_pages_up_then_the_same_number_down_with_shift(self) -> None:
-        result = self.loop()
+    def test_keys_go_in_batches_with_shift_held_across_each_batch(self) -> None:
+        result = self.loop(seconds=6, PARITY_PAGE_SCROLL_PAGES="5", PARITY_PAGE_SCROLL_BATCH="2")
         self.assertEqual(result.returncode, 0, result.stderr)
+        up2 = "-M shift -k Page_Up -s 50 -k Page_Up -m shift"
+        up1 = "-M shift -k Page_Up -m shift"
+        down2 = "-M shift -k Page_Down -s 50 -k Page_Down -m shift"
+        down1 = "-M shift -k Page_Down -m shift"
+        self.assertEqual(self.typed(), [up2, up2, up1, down2, down2, down1])
+
+    def test_a_sweep_goes_up_by_the_page_count_then_down_by_the_same(self) -> None:
+        self.loop(seconds=100, PARITY_PAGE_SCROLL_PAGES="40", PARITY_PAGE_SCROLL_BATCH="20")
         typed = self.typed()
-        self.assertEqual(len(typed), 12)
-        expected = ["-M shift -k Page_Up -m shift"] * 3 + ["-M shift -k Page_Down -m shift"] * 3
-        self.assertEqual(typed[:12], expected * 2)
+        self.assertEqual([line.count("-k") for line in typed[:4]], [20, 20, 20, 20])
+        self.assertTrue(all("Page_Up" in line for line in typed[:2]))
+        self.assertTrue(all("Page_Down" in line for line in typed[2:4]))
+        self.assertTrue(all("-s 50" in line and line.startswith("-M shift ") and line.endswith(" -m shift") for line in typed))
+
+    def test_the_defaults_are_forty_pages_in_batches_of_twenty(self) -> None:
+        self.loop(seconds=100)
+        self.assertEqual([line.count("-k") for line in self.typed()[:4]], [20, 20, 20, 20])
+
+    def test_a_batch_never_runs_past_the_loops_time(self) -> None:
+        # One second allows 20 keys at 50 ms, however large the batch setting.
+        self.loop(seconds=1, PARITY_PAGE_SCROLL_PAGES="100", PARITY_PAGE_SCROLL_BATCH="100")
+        (line,) = self.typed()
+        self.assertEqual(line.count("-k"), 20)
+
+    def test_the_loop_ends_when_its_time_is_up(self) -> None:
+        result = self.loop(seconds=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.typed()), 3)
+
+    def test_the_focus_guard_runs_before_every_batch_and_stops_the_loop(self) -> None:
+        result = self.loop(seconds=30, FOCUS_LOST_AFTER="2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.typed()), 2)
+        self.assertIn("focus left spawned window", result.stderr)
+
+    def test_one_wtype_invocation_per_batch_not_per_key(self) -> None:
+        self.loop(seconds=2)
+        self.assertEqual(len(self.typed()), 2, "two batches of 20 keys, so two wtype runs and two keymap uploads")
 
     def test_the_cadence_is_faster_than_the_scrollback_workload(self) -> None:
         text = WORKLOADS.read_text(encoding="utf-8")
         body = text.split("parity_page_scroll_loop() {")[1].split("\n}\n")[0]
-        self.assertIn("sleep 0.05", body)
+        self.assertIn("-s 50", body)
         self.assertIn("sleep 0.25", text.split("parity_scroll_loop() {")[1].split("\n}\n")[0])
-
-    def test_the_focus_guard_runs_before_every_key_and_stops_the_loop(self) -> None:
-        result = self.loop(seconds=30, FOCUS_LOST_AFTER="4")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(len(self.typed()), 4)
-        self.assertIn("focus left spawned window", result.stderr)
-
-    def test_the_loop_ends_when_its_time_is_up(self) -> None:
-        result = self.loop(seconds=5)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.typed()), 5)
 
     def test_its_scrollback_is_preloaded_by_typing_seq(self) -> None:
         result = self.bash(

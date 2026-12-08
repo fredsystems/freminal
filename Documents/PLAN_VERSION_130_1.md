@@ -12231,6 +12231,56 @@ scheduled.
   repeated runs present one frame per btop update. Scheduled: investigated alongside
   156.7's attribution run, before 156.7 is committed.
 
+  **Resolved (2026-12-08): not a freminal bug.** btop writes from two threads. `strace -f`
+  of the live btop shows its main thread writing the clock (104 bytes) every second, and
+  every 2 s a second thread writing the data update (about 13 KB) 12-13 ms later. The
+  earlier `strace -p` followed only the main thread. Under the old fixed 16 ms deadline the
+  two writes normally land in one frame, but a frame sometimes starts between them, which
+  gives the two frames 16 ms apart seen in the baseline. Whatever the pacing, a frame that
+  shows new content is correct.
+- **156.C4 — freminal exits when the Wayland connection fails with ETOOMANYREFS.**
+  - **Surface:** 2026-12-08, 13:57 and 15:27. The maintainer's freminal died twice: "Io
+    error: Too many references: cannot splice (os error 109)", then "event loop exited with
+    error: Exit Failure: 1".
+  - **Cause:** user fred's SCM_RIGHTS fds in flight reached the per-user limit. The kernel
+    checks that limit against the sender's `RLIMIT_NOFILE` soft limit, which is 1024 for
+    desktop-launched apps. Two processes had stopped draining their sockets: lan-mouse, with
+    213 KB queued from Hyprland, and xdg-desktop-portal-hyprland, holding about 830 stale EIS
+    sockets from lan-mouse's input-capture reconnect storm. The harness's many `wtype` calls
+    fed both (156.C5).
+  - **Why it is fatal:** winit's Wayland loop exits with code 1 on any flush error (see
+    `winit` `wayland/event_loop/mod.rs`, the flush before each poll), and libwayland makes
+    the connection fatal after a failed send. There is no recovery in the process.
+  - **Ruling (maintainer, 2026-12-08):** freminal does **not** raise its `RLIMIT_NOFILE`. That
+    would paper over a broken system state; a healthy system never reaches the limit. The
+    proposed raise, and the spawn-path work to restore the limit for children, are dropped.
+  - **Fix:** when the event loop exits because a Wayland send failed with ETOOMANYREFS
+    (os error 109), freminal logs and reports a clear, actionable error that names the
+    condition. For example: "Wayland connection failed: too many file descriptors are in
+    flight for this user; another program is holding them (check for a client that has
+    stopped reading, such as an input-sharing tool)". Other errors are unchanged.
+    - **Classification:** winit reports a failed Wayland flush only as `ExitFailure(1)`, with
+      no errno. So after such an exit freminal probes the condition directly: it passes one fd
+      over a fresh socketpair with `SCM_RIGHTS`, using a safe API, and checks for
+      ETOOMANYREFS.
+  - **Verification:** a test of the classification (ETOOMANYREFS gives the actionable
+    message; any other outcome leaves the original error), and the existing error path
+    unchanged.
+  - **Scheduled:** Task 156 Phase 2, now; maintainer approved 2026-12-08.
+- **156.C5 — the harness can push the user's in-flight fds to the limit.**
+  - **Surface:** the same two episodes. Each `wtype` invocation creates a virtual keyboard
+    and uploads a keymap. That was about 540 per latency pass and about 600 per 30 s
+    `page-scroll-fast` window, against about 72 per steady pass.
+  - **Fix:**
+    - one `wtype` per window, batched with `-s` delays; page-scroll in batches of about 1 s,
+      with the focus guard between batches;
+    - an fd-headroom guard: the socketpair threshold test, against a named threshold, before
+      the run and before every window;
+    - a stuck-reader guard: `ss -xpn` against a named queue threshold, naming the process.
+  - **Verification:** tests with a fake `ss`, a stubbed probe and the batched argument lists.
+    The latency measurement still anchors on the press timestamps.
+  - **Scheduled:** now, before any further harness run; maintainer approved 2026-12-08.
+
 ## Task 157 — Replies are sent while a window is hidden (155.C6)
 
 **Goal.** A program waiting for a reply from freminal (a terminal query answer, or anything
